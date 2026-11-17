@@ -2768,9 +2768,12 @@ pub const Inst = struct {
         pub const Flags = struct {
             /// The loop is `inline for`.
             pub const is_inline: u32 = 1 << 0;
-            /// The operand expression is a mutable local variable.
-            pub const operand_is_mutable_local: u32 = 1 << 1;
-            /// The operand expression is a dereference `expr.*`.
+            /// The operand expression has a storage location (a place): a bare
+            /// identifier, field, element, dereference, optional unwrap, or `@field`.
+            /// A value-typed place is rejected before the loop would materialize it.
+            pub const operand_is_place: u32 = 1 << 1;
+            /// The operand place is a dereference `expr.*`; only selects the
+            /// diagnostic note (the pointer can be passed directly).
             pub const operand_is_deref: u32 = 1 << 2;
             /// The loop is `zfor`, so `next` must be a zfn and the condition emits a `zcall`.
             pub const is_zfor: u32 = 1 << 3;

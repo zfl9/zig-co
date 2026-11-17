@@ -158,17 +158,19 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 ### `for`/`zfor` 迭代器协议：提案 §9.3 的后续项
 
-**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
+**状态**：v1 与操作数形式收紧均已落地（用户裁定 2026-11-17）。本条目只做跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
 `docs/z-guide.md`/`docs/z-spec.md` 登记（与 z 方言无关）；可挂起的 `zfor` 是 z 方言循环，
 已登记在 `docs/z-guide.md` §4.1 与 `docs/z-spec.md` §1.1/§1.2，设计与重开条件见下文。
 
 - **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
   （以及 `zfor`）。
-- **操作数形式收紧（已裁定，待实现）**：用户裁定 2026-11-17：值表达式物化进 `iterator_slot`；
+- **操作数形式（已落地）**：用户裁定 2026-11-17：值表达式物化进 `iterator_slot`；
   一级指针/`&place` 借用；值类型 place（局部、参数、capture、字段/元素/全局、`p.*`、`it.?`、
   `@field`）裸写 `for/zfor (it)` **对所有接收者**都拒绝，要求 `&place`/指针。`Self` 只 load copy，
-  `*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 没有复制例外。实现与 `for`/`zfor` 同批，
-  代码正名见 v1 §4.4。
+  `*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 没有复制例外。诊断与接收者无关；
+  indexable 操作数先按既有值语义处理，不会误入 place 拒绝。代码正名见 v1 §4.4。
+  当前语料（2026-11-17）：`tests-probe/iterator/` 19 例、`tests-probe/iterator-reject/` 30 例、
+  `tests/zfor-*.zig` 13 例、`tests-reject/rej-zfor-*.zig` 18 例。
 - **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
   匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
   不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
@@ -185,7 +187,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
-`tests-probe/iterator{,-reject}/`、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
+`tests-probe/iterator{,-reject}/`（19/30 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
+（13/18 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
 
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 

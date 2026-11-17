@@ -1012,8 +1012,8 @@ const ForLoopState = union(enum) {
 
 const ForIterator = struct {
     /// The storage `next` is called on: the borrowed pointer operand, or the
-    /// mutable temporary the loop materialized the iterator value into.
-    object_ptr: Air.Inst.Ref,
+    /// iterator slot the loop materialized a value expression into.
+    iterator_ptr: Air.Inst.Ref,
     next_fn: Air.Inst.Ref,
     /// The callee's declared function type: for a zfn this includes the hidden task/frame/result
     /// tail, which the condition site backfills with typed undefs.
@@ -4579,16 +4579,16 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return operand;
     }
 
-    // A single-item pointer to an iterator is an explicit borrow. A value type is
-    // materialized into a mutable slot owned by the loop, so `next(*Self)` gets a
-    // mutable receiver even when the operand expression is a temporary.
+    // A single-item pointer to an iterator is an explicit borrow. Any other
+    // operand is a value: a value expression the loop materializes, or a
+    // value-typed place, which is rejected below because it already has storage.
     const borrowed_child: ?Type = if (operand_ty.zigTypeTag(zcu) == .pointer and
         operand_ty.ptrSize(zcu) == .one)
         operand_ty.childType(zcu)
     else
         null;
-    const object_ty = borrowed_child orelse operand_ty;
-    const next_lookup = (try sema.lookupForIteratorNext(block, object_ty)) orelse {
+    const iterator_ty = borrowed_child orelse operand_ty;
+    const next_lookup = (try sema.lookupForIteratorNext(block, iterator_ty)) orelse {
         if (is_zfor) {
             return sema.failWithOwnedErrorMsg(block, msg: {
                 const msg = try sema.errMsg(src, "'zfor' operand has no 'next' method", .{});
@@ -4613,7 +4613,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     }
 
     if (!next_lookup.accessible) {
-        return sema.failWithPrivateForIteratorNext(block, src, object_ty, next_lookup.nav);
+        return sema.failWithPrivateForIteratorNext(block, src, iterator_ty, next_lookup.nav);
     }
     const next_value = try sema.analyzeNavVal(block, src, next_lookup.nav);
     const next_decl = ForIteratorDecl{
@@ -4657,38 +4657,38 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     // normal comptime-alloc path would let such a loop run, but then the
     // iterator's state would live only at comptime while the loop runs at
     // runtime; require the whole loop to be comptime instead.
-    if (!block.isComptime() and try object_ty.comptimeOnlySema(pt)) {
-        return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{object_ty.fmt(pt)});
+    if (!block.isComptime() and try iterator_ty.comptimeOnlySema(pt)) {
+        return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{iterator_ty.fmt(pt)});
     }
 
-    const next = try sema.analyzeForIteratorNext(block, src, next_decl, object_ty, is_zfor);
+    const next = try sema.analyzeForIteratorNext(block, src, next_decl, iterator_ty, is_zfor);
 
-    // `Self` and `*const Self` receivers cannot advance the iterator object's own
-    // fields, so copying a mutable local or a dereference is not observable there.
-    // Only a `*Self` receiver turns the copy into a lost advancement.
-    const advances_object = next.receiver == .by_pointer and !next.receiver_is_const;
-    // The advice must name the loop form the user wrote: suggesting `for` at a `zfor` would
-    // hand back a loop that rejects the same zfn `next` again.
+    // The operand form decides the storage; the receiver form only decides how
+    // each call is made. A value-typed place already has storage the user can
+    // name, so the loop must not copy it into a hidden slot: every receiver is
+    // rejected the same way, and an explicit `&` is the way to borrow it.
+    // The advice must name the loop form the user wrote: suggesting `for` at a
+    // `zfor` would hand back a loop that rejects the same zfn `next` again.
     const loop_kw = if (is_zfor) "zfor" else "for";
-    if (borrowed_child == null and advances_object) {
-        if (extra.flags & Zir.Inst.ForState.Flags.operand_is_mutable_local != 0) {
-            return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "{s} loop over a mutable iterator local would advance a copy", .{loop_kw});
-                errdefer msg.destroy(gpa);
-                try sema.errNote(src, msg, "use '{s} (&it)' to advance the existing local in place", .{loop_kw});
-                break :msg msg;
-            });
-        }
-        if (extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0) {
-            return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "{s} loop over a dereferenced iterator would advance a copy", .{loop_kw});
-                errdefer msg.destroy(gpa);
-                try sema.errNote(src, msg, "use the pointer directly when it is mutable, or bind a mutable copy and iterate '{s} (&copy)'", .{loop_kw});
-                break :msg msg;
-            });
-        }
+    if (borrowed_child == null and
+        extra.flags & Zir.Inst.ForState.Flags.operand_is_place != 0)
+    {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "{s} loop operand has a storage location", .{loop_kw});
+            errdefer msg.destroy(gpa);
+            if (extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0) {
+                try sema.errNote(src, msg, "use the pointer directly, or '{s} (&p.*)'", .{loop_kw});
+            } else {
+                try sema.errNote(src, msg, "use '{s} (&it)' to borrow the existing storage", .{loop_kw});
+                try sema.errNote(src, msg, "if the place is not directly addressable, bind it to a local first", .{});
+            }
+            break :msg msg;
+        });
     }
-    if (borrowed_child != null and advances_object and sema.typeOf(operand).isConstPtr(zcu)) {
+    // A borrowed pointer whose pointee is const cannot satisfy `*Self`. This is
+    // a property of the pointer operand, not of the place rule above.
+    const mutable_receiver = next.receiver == .by_pointer and !next.receiver_is_const;
+    if (borrowed_child != null and mutable_receiver and operand_ty.isConstPtr(zcu)) {
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "iterator 'next' requires a mutable receiver", .{});
             errdefer msg.destroy(gpa);
@@ -4697,24 +4697,28 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         });
     }
 
-    var object_ptr = operand;
-    if (borrowed_child == null) {
-        object_ptr = try sema.allocLocal(block, src, object_ty);
-        try sema.storePtr(block, src, object_ptr, operand);
+    // A value expression has no storage of its own, so the loop owns one: the
+    // materialized iterator slot also gives `next(*Self)` a mutable receiver.
+    // A pointer operand is borrowed as-is and gets no slot.
+    const needs_iterator_slot = borrowed_child == null;
+    var iterator_ptr = operand;
+    if (needs_iterator_slot) {
+        iterator_ptr = try sema.allocLocal(block, src, iterator_ty);
+        try sema.storePtr(block, src, iterator_ptr, operand);
     }
 
     const payload_opt_ty = try pt.optionalType(next.payload_ty.toIntern());
     const payload_slot = try sema.allocLocal(block, src, payload_opt_ty);
 
     try sema.for_loop_states.put(gpa, inst, .{ .iterator = .{
-        .object_ptr = object_ptr,
+        .iterator_ptr = iterator_ptr,
         .next_fn = next_decl.value,
         .next_fn_ty = next_decl.fn_ty,
         .payload_slot = payload_slot,
         .receiver = next.receiver,
         .is_zfor = is_zfor,
     } });
-    return object_ptr;
+    return iterator_ptr;
 }
 
 const ForIteratorDecl = struct {
@@ -4737,12 +4741,12 @@ const ForIteratorLookup = struct {
 fn lookupForIteratorNext(
     sema: *Sema,
     block: *Block,
-    object_ty: Type,
+    iterator_ty: Type,
 ) CompileError!?ForIteratorLookup {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    const namespace = object_ty.getNamespace(zcu).unwrap() orelse return null;
+    const namespace = iterator_ty.getNamespace(zcu).unwrap() orelse return null;
     const decl_name = try ip.getOrPutString(sema.gpa, pt.tid, "next", .no_embedded_nulls);
     const lookup = try sema.lookupInNamespace(block, namespace, decl_name) orelse return null;
     return .{ .nav = lookup.nav, .accessible = lookup.accessible };
@@ -4752,13 +4756,13 @@ fn failWithPrivateForIteratorNext(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
-    object_ty: Type,
+    iterator_ty: Type,
     nav: InternPool.Nav.Index,
 ) CompileError {
     const pt = sema.pt;
     const zcu = pt.zcu;
     return sema.failWithOwnedErrorMsg(block, msg: {
-        const msg = try sema.errMsg(src, "'next' of type '{f}' is not marked 'pub'", .{object_ty.fmt(pt)});
+        const msg = try sema.errMsg(src, "'next' of type '{f}' is not marked 'pub'", .{iterator_ty.fmt(pt)});
         errdefer msg.destroy(sema.gpa);
         try sema.errNote(zcu.navSrcLoc(nav), msg, "declared here", .{});
         break :msg msg;
@@ -4776,7 +4780,7 @@ fn analyzeForIteratorNext(
     block: *Block,
     src: LazySrcLoc,
     decl: ForIteratorDecl,
-    object_ty: Type,
+    iterator_ty: Type,
     /// z-dialect: the loop form. `zirForState` already required it to agree with the callee
     /// (a zfn for `zfor`, an ordinary function otherwise), so this selects how the signature is
     /// read: a zfn's declared type carries the hidden task/frame/result tail, and its user return
@@ -4845,11 +4849,11 @@ fn analyzeForIteratorNext(
     }
 
     const param_ty = Type.fromInterned(func_ty_info.param_types.get(ip)[0]);
-    const receiver: ForIteratorReceiver, const receiver_is_const: bool = if (param_ty.eql(object_ty, zcu)) .{
+    const receiver: ForIteratorReceiver, const receiver_is_const: bool = if (param_ty.eql(iterator_ty, zcu)) .{
         .by_value, false,
     } else if (param_ty.zigTypeTag(zcu) == .pointer and
         param_ty.ptrSize(zcu) == .one and
-        param_ty.childType(zcu).eql(object_ty, zcu))
+        param_ty.childType(zcu).eql(iterator_ty, zcu))
         .{ .by_pointer, param_ty.isConstPtr(zcu) }
     else
         return sema.failWithForIteratorSignature(block, src, decl_src, is_zfor);
@@ -4988,8 +4992,8 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     };
 
     const receiver = switch (it.receiver) {
-        .by_value => try sema.analyzeLoad(block, src, it.object_ptr, src),
-        .by_pointer => it.object_ptr,
+        .by_value => try sema.analyzeLoad(block, src, it.iterator_ptr, src),
+        .by_pointer => it.iterator_ptr,
     };
     if (it.is_zfor) {
         // The zfn signature ends in the hidden task/frame/result parameters; the pass backfills

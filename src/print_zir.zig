@@ -1003,7 +1003,7 @@ const Writer = struct {
         try self.writeInstRef(stream, extra.operand);
         try stream.print(", {d})", .{extra.input_index});
         try self.writeFlag(stream, " inline", extra.flags & Zir.Inst.ForState.Flags.is_inline != 0);
-        try self.writeFlag(stream, " mutable-local", extra.flags & Zir.Inst.ForState.Flags.operand_is_mutable_local != 0);
+        try self.writeFlag(stream, " place", extra.flags & Zir.Inst.ForState.Flags.operand_is_place != 0);
         try self.writeFlag(stream, " deref", extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0);
         try stream.writeAll(" ");
         try self.writeSrcNode(stream, inst_data.src_node);

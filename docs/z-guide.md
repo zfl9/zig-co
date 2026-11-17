@@ -148,7 +148,6 @@ zfn session(ctx: *Ctx) u32 {
   一级指针/`&place` 借用；值类型 place（局部、参数、capture、字段/元素/全局、`p.*`、`it.?`）
   裸写 `zfor (it)` 对所有接收者都拒绝，一律写 `zfor (&place)`/`zfor (p)` ✓。`Self` 只是从
   `iterator_ptr` load copy，指针接收者直接传 `iterator_ptr`。
-  > 该操作数形式收紧（用户裁定 2026-11-17）待落地；当前实现仍按 v1 旧规则（只拦截 `var` 局部/解引用 + `*Self`）。
 * 只有 `zfor` 能驱动 zfn `next`；普通 `for` 遇到 zfn `next` 报错并提示 `zfor` ✓。反过来
   `zfor` 只接受迭代器：indexable 操作数、纯 range、与有界 range 混用都拒绝（用 `for`）✓。
 * 索引写 `zfor (&it, 0..)` ✓：无界 range 与迭代器可以任意顺序（`zfor (0.., &it) |i, x|` 的
@@ -164,9 +163,9 @@ zfn session(ctx: *Ctx) u32 {
 * 位置限制与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`/`errdefer`、comptime 块里；leaf
   与 `zfor` 互斥；`inline zfor` 拒绝（挂起循环不按索引展开）✓。
 
-钉子：`tests/zfor-*.zig`（12 例：leaf/compositor `next`、值表达式/`iterator_slot`、`0..`、`else`、空体、payload
+钉子：`tests/zfor-*.zig`（13 例：leaf/compositor `next`、值表达式/`iterator_slot`、`&place`/指针借用、`0..`、`else`、空体、payload
 跨 zcall、嵌套、泛型实例、`Self`/`*const Self`、取消、资源 `defer`、`?E!T`）与
-`tests-reject/rej-zfor-*.zig`、`rej-for-zfn-next.zig`。
+`tests-reject/rej-zfor-*.zig`（18 例）、`rej-for-zfn-next.zig`。
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`

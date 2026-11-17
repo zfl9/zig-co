@@ -161,12 +161,14 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 文件 | 改动面 |
 |---|---|
 | `lib/std/zig/Zir.zig` | 三个新 tag `for_state`/`for_cond`/`for_capture`，全部落在既有 `pl_node` 载荷；`ForState`/`ForCapture` 是 extra 结构，不新增 `Data`/`FieldEnum` 成员（锁步表不变） |
-| `lib/std/zig/AstGen.zig` | `forExpr` 对每个非 range 输入发 `for_state`；条件改发 `for_cond`；捕获改发 `for_capture`；`forOperandOwnership` 只做纯语法判定 |
-| `src/Sema.zig` | 三个 handler、`for_loop_states` 状态表、`allocLocal`、`optionalPayloadValue`；`sema.code` 每次切换（内联调用体、泛型参数/返回类型求值）时同步换状态表，因为 key 是每文件 ZIR 索引 |
+| `lib/std/zig/AstGen.zig` | `forExpr` 对每个非 range 输入发 `for_state`；条件改发 `for_cond`；捕获改发 `for_capture`；`forOperandForm` 只做纯语法判定（值表达式/place/deref） |
+| `src/Sema.zig` | 三个 handler、`for_loop_states` 状态表、`allocLocal`、`optionalPayloadValue`；操作数形式决定 `iterator_slot`/借用/拒绝，接收者形式决定 `Self` load 或指针传参；`sema.code` 每次切换（内联调用体、泛型参数/返回类型求值）时同步换状态表，因为 key 是每文件 ZIR 索引 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 加入 iterator 措辞并新增一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
 
-契约：indexable/range 操作数与所有权语义完全不变；迭代器的 AIR 只用既有
+契约：indexable/range 操作数仍按既有值语义处理，绝不进入迭代器物化路径；迭代器操作数按语法形式分三类：
+值表达式物化进 `iterator_slot`，一级指针/`&place` 借用，值类型 place 对所有接收者都拒绝（要求
+`&place`/指针）。迭代器的 AIR 只用既有
 `.call`/`.load`/`.store`/`.alloc`/`.is_non_null`/`.optional_payload`/`.cmp_lt`/`elemVal`/`elemPtr`，
 不新增 AIR tag，`z_lowering.zig` 不感知。验收语料在 `tests-probe/iterator/` 与
 `tests-probe/iterator-reject/`，入口是 `work/suites/run-iterator.sh` 与

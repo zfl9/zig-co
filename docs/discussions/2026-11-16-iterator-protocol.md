@@ -184,8 +184,7 @@ pub fn next(self: *const Self) ?T
 
 ### 3.2 操作数形式与所有权
 
-> 用户裁定 2026-11-17：操作数形式与接收者形式正交。以下为新语义目标；实现前源码仍是旧规则，
-> 落地与语料状态见 §9.3。
+> 用户裁定 2026-11-17：操作数形式与接收者形式正交。本节是现行语义；语料读数见 §9.1。
 
 对每个非 range 操作数，先求值一次，再按**操作数形式**分类：
 
@@ -673,8 +672,8 @@ return if (maybe) |item| item else null;
 `ForState.flags` 使用 `u32` 位域而不是 packed struct，因为 `extraData` 只接受它列出的标量类型：
 
 - bit 0：`is_inline`；
-- bit 1：操作数是可变局部（`LocalPtr` + `id_cat == .@"local variable"`）；
-- bit 2：操作数是解引用 `expr.*`。
+- bit 1：`operand_is_place`，操作数是语法 place（裸标识符、字段、下标、解引用、optional unwrap、`@field`）；
+- bit 2：`operand_is_deref`，place 的最外层是解引用 `expr.*`，只用于选择诊断 note。
 
 `ForCapture.flags`：
 
@@ -713,21 +712,22 @@ unbounded range 是 `{ .none, .none }`；有界 range 是 `{ start, end }`。`fo
    - range 继续用 `.add(start, index)`；
    - 非 range 用 `for_capture(state, index, is_ptr)`。
 
-所有权 hint 的检查是纯 AST 的，不调用 `expr`：
+操作数形式的判定是纯 AST 的，不调用 `expr`、也不查 scope：
 
 ```zig
-fn forOperandOwnership(tree: Ast, scope: *Scope, node: Ast.Node.Index) OwnershipHint {
-    // .grouped_expression 递归；裸 identifier 解析 scope：
-    //   LocalPtr + id_cat == .@"local variable" -> .mutable_local
-    //   其他局部/参数/capture                 -> .none
-    // .deref                                    -> .deref
-    // 其他                                      -> .none
+fn forOperandForm(astgen: *AstGen, node: Ast.Node.Index) ForOperandForm {
+    // .grouped_expression 递归；
+    // .deref                                  -> .deref
+    // identifier / field_access / array_access /
+    // unwrap_optional / @field                -> .place
+    // call / 字面量 / if / switch / block / @as -> .value_expression
 }
 ```
 
-`Scope.LocalVal` 永远是 const 局部；`Scope.LocalPtr` 可能是 const 或 `var`，用 `id_cat` 区分。
-函数参数的 `id_cat` 是 `@"function parameter"`，不作为可变局部。字段、数组元素、全局变量不在
-AstGen 的可判定范围内，hint 为 `.none`。
+裸标识符一律 `.place`：AstGen 不区分 `var` 与 `const`，也不解析它绑定的是局部、参数还是 capture；
+字段/下标即使基址是值表达式（`makeS().it`、`getArray()[i]`）也保守按 `.place`，不递归追踪来源。
+`@field(base, "name")` 与 `.name` 同为字段投影。值类型 place 的接收者无关拒绝在 Sema 判定，
+因为“是不是指针”要等操作数类型求出来才知道。
 
 ### 4.4 Sema
 
@@ -977,12 +977,12 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 | 文件 | 改动 |
 |---|---|
-| `lib/std/zig/AstGen.zig` | `forExpr`；`forOperandOwnership`；`addEnsureResult` 的 value 组；`for_state` flags |
+| `lib/std/zig/AstGen.zig` | `forExpr`；`forOperandForm`；`addEnsureResult` 的 value 组；`for_state` flags |
 | `lib/std/zig/Zir.zig` | 新增 `for_state`/`for_cond`/`for_capture`；`ForState`/`ForCapture`；`data_tags`、`isNoReturn`、`isAlwaysVoid`、`findTrackableInner` |
-| `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
+| `src/Sema.zig` | 三个 handler；操作数形式判定（物化进 `iterator_slot`／借用指针／值类型 place 拒绝）；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 正例 17 例、反例 20 例 |
+| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 正例 19 例、反例 30 例 |
 | `work/suites/run-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
@@ -1099,6 +1099,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `for (&const_it)` 且 `next(Self)`/`next(*const Self)`：验证 const 借用；`next(*Self)` 的反例见 §6.2。
 - `@as`/`if`/`switch`/block 值表达式 + `Self`/`*Self`/`*const Self`：验证 `iterator_slot` 物化路径。
 - 字段/数组元素/全局显式 `&` 借用 + `Self`/`*Self`/`*const Self`：验证原存储被推进/读取；裸 `for (place)` 的反例见 §6.2。
+- indexable place（`for (arr)`、`for (slice)`、`for (ptr_to_array)`）：先按既有 indexable 值语义处理，
+  不被误判成值类型 place；`|*x|` 的别名语义不变。
 - 指针操作数 `for (p)` + `Self`/`*Self`/`*const Self`：验证借用指针；`*Self` 的 const 检查见 §6.2。
 - `next` 调用次数恰好 N+1；body 有副作用时验证顺序。
 - `break` / `continue` / 标签 / `else`。
@@ -1248,28 +1250,26 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ### 9.1 已验证
 
-> 以下读数记录 v1 落地时的状态；操作数形式收紧（§3.2）尚未实现。落地后按新语料重取，
-> 不要把这里的 17/18 计数当成新规则的验收读数。
-
-| 项 | 读数（2026-11-16，最终 stage3） |
+| 项 | 读数（2026-11-17，最终 stage3） |
 |---|---|
+| 源指纹 | `2e3b67e813f2300d51d863e59f8f4e2685c0c804aff6f826224c0ae251f711d7` |
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
-| 正例语料 | `tests-probe/iterator/` 17 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
-| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT |
-| z 语料定向 | for 语义定向 10 例（含 `iterator-zfn-suspend`）+ `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
-| z 反例 | 100/100 REJECT（Debug） |
-| 全量 z 正例 | 701/701 PASS（Debug） |
+| 反例语料 | `tests-probe/iterator-reject/` 30 例；三档 REJECT |
+| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug）；`tests-reject/rej-zfor-*.zig` 18 例 REJECT（Debug） |
+| z 反例 | 119/119 REJECT（Debug） |
+| 全量 z 正例 | 714/714 PASS（Debug） |
 | 编译器单测 | 91/91 |
-| 结构门 | 44/44 pass |
+| 结构门 | pass=44 red=0 skip=0 (total=44) |
 
 ### 9.2 与提案的差异（现状）
 
 - `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
   求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
   `tests-probe/iterator/recursive-comptime.zig` 钉住同函数递归分析。
-- 状态表值只存 `iterator_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver` 与（`zfor`
-  落地后）`is_zfor`；`receiver_is_const` 只在 `for_state` 分类时用于显式指针的 `*Self` 检查，
+- 状态表值只存 `iterator_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver` 与
+  `is_zfor`；`receiver_is_const` 只在 `for_state` 分类时用于显式指针的 `*Self` 检查，
   不进表。
 - comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
   `value with comptime-only type '{f}' depends on runtime control flow`。注意
@@ -1292,9 +1292,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
   `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
   这是独立的自举步骤，不在本次改动内。
-- **操作数形式收紧（待实现）**：用户裁定 2026-11-17，§3.2 是目标语义。实现前源码仍按旧规则
-  （只对 `var` 局部/解引用 + `*Self` 报错）；落地后更新 §9.1 语料读数。
-- **存储值判定边界**：新规则按语法 place 判定（裸标识符、字段、下标、解引用、optional unwrap、
+- **存储值判定边界**：按语法 place 判定（裸标识符、字段、下标、解引用、optional unwrap、
   `@field`）；值类型 place 对所有接收者都拒绝，要求 `&`/绑定。`makeS().it`/`getArray()[i]`
   保守按 place。`@as`/`if`/`switch`/block 是值表达式。完整递归基址追踪/来源追踪不在范围内。
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
@@ -1304,6 +1302,6 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
   落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。
 - **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
-  合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数
-  尚未在新指纹上重取。更新前不要把旧水线当现行基准。
+  该合并；§9.1 记录 2026-11-17 的新读数，但 §2 水线与 z-lowering 专用放置/帧读数尚未同批
+  重取。更新前不要把 §2 当现行基准。
 - **§8.2 的未确认项**（zip、多迭代器、`!?T` 支持）仍不在 v1；它记录的是重开条件，不是待办实现。

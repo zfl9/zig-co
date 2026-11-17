@@ -1,6 +1,7 @@
-// Expected: error: for loop over a dereferenced iterator would advance a copy
-// A dereference names storage; copying it loses the advancement. Iterate the
-// pointer directly (`for (p)`) or borrow the place (`for (&p.*)`).
+// Expected: error: for loop operand has a storage location
+// note: use the pointer directly, or 'for (&p.*)'
+// A dereference names existing storage. Passing the pointer itself borrows that
+// storage; `&p.*` spells the same borrow as a place.
 const It = struct {
     at: u32 = 0,
 

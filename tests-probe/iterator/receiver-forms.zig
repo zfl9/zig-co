@@ -54,7 +54,9 @@ pub fn main() void {
     var repeat = Repeat{ .value = 42 };
     repeat.value += 0;
     var repeat_count: u32 = 0;
-    for (repeat) |value| {
+    // `Self` cannot advance an own field, so a repeated value needs `break`; the
+    // named storage is borrowed explicitly.
+    for (&repeat) |value| {
         assert(value == 42, @src());
         repeat_count += 1;
         if (repeat_count == 3) break;
@@ -73,6 +75,7 @@ pub fn main() void {
     }
     assert(borrowed_count == 2, @src());
     assert(repeat.value == 42, @src());
+    assert(repeat_calls == 5, @src());
 
     var cursor: u32 = 0;
     var external_sum: u32 = 0;
@@ -86,13 +89,13 @@ pub fn main() void {
     assert(const_sum == 0 + 1 + 2, @src());
     assert(cursor == 3, @src());
 
-    // A mutable local with a `*const Self` receiver is an allowed owned copy:
-    // the copy cannot advance an own field, but its external cursor still moves.
+    // A mutable local with a `*const Self` receiver is borrowed explicitly; the
+    // pointee cannot advance an own field, but its external cursor still moves.
     var const_local_cursor: u32 = 0;
     var const_local = ConstView{ .cursor = &const_local_cursor, .end = 2 };
     const_local.end += 0;
     var const_local_sum: u32 = 0;
-    for (const_local) |value| const_local_sum += value;
+    for (&const_local) |value| const_local_sum += value;
     assert(const_local_sum == 0 + 1, @src());
     assert(const_local_cursor == 2, @src());
 

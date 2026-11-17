@@ -1,7 +1,8 @@
-// error: zfor loop over a mutable iterator local would advance a copy
-// note: use 'zfor (&it)' to advance the existing local in place
-// `next(*Self)` mutates the receiver, so driving a copy would leave the local at its start; the
-// borrow is explicit, and the advice names the loop form that was written.
+// error: zfor loop operand has a storage location
+// note: use 'zfor (&it)' to borrow the existing storage
+// note: if the place is not directly addressable, bind it to a local first
+// The `*const Self` receiver rejects the value-typed place just like the other two receivers;
+// there is no const-receiver copying exception.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
@@ -12,18 +13,15 @@ pub const ZTaskContext = struct {
 const Counter = struct {
     at: u32 = 0,
 
-    zfn next(self: *Counter) ?u32 {
+    zfn next(self: *const Counter) ?u32 {
         _ = @yield();
         if (self.at == 3) return null;
-        self.at += 1;
         return self.at;
     }
 };
 
 zfn worker() u32 {
-    var it = Counter{};
-    // Written so the local counts as mutated, which keeps the "never mutated" lint out of the way.
-    it.at += 0;
+    const it = Counter{};
     var total: u32 = 0;
     zfor (it) |value| {
         total += value;
