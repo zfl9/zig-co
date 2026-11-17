@@ -1,4 +1,4 @@
-// error: 'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'
+// error: 'next' cannot drive a zfor loop: expected 'zfn (X) ?T', 'zfn (*X) ?T' or 'zfn (*const X) ?T'
 // The receiver has to be the iterator type itself, by value or by one-level pointer.
 const std = @import("std");
 

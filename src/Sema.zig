@@ -4786,7 +4786,7 @@ fn analyzeForIteratorNext(
     const fn_ty = decl.fn_ty;
 
     if (fn_ty.zigTypeTag(zcu) != .@"fn") {
-        return sema.failWithForIteratorSignature(block, src, decl_src);
+        return sema.failWithForIteratorSignature(block, src, decl_src, is_zfor);
     }
     assert(fn_ty.isZFn(zcu) == is_zfor);
     const func_ty_info = zcu.typeToFunc(fn_ty).?;
@@ -4837,7 +4837,7 @@ fn analyzeForIteratorNext(
     else
         declared_param_count;
     if (user_param_count != 1) {
-        return sema.failWithForIteratorSignature(block, src, decl_src);
+        return sema.failWithForIteratorSignature(block, src, decl_src, is_zfor);
     }
 
     const param_ty = Type.fromInterned(func_ty_info.param_types.get(ip)[0]);
@@ -4848,7 +4848,7 @@ fn analyzeForIteratorNext(
         param_ty.childType(zcu).eql(object_ty, zcu))
         .{ .by_pointer, param_ty.isConstPtr(zcu) }
     else
-        return sema.failWithForIteratorSignature(block, src, decl_src);
+        return sema.failWithForIteratorSignature(block, src, decl_src, is_zfor);
 
     if (ret_ty.zigTypeTag(zcu) != .optional) {
         return sema.failWithOwnedErrorMsg(block, msg: {
@@ -4894,9 +4894,14 @@ fn failWithForIteratorSignature(
     block: *Block,
     src: LazySrcLoc,
     decl_src: LazySrcLoc,
+    is_zfor: bool,
 ) CompileError {
+    // The expected shapes are the loop form's: a `zfor` callee is a zfn, and naming the plain
+    // `fn` shapes there would send the user to a signature the loop rejects for a second reason.
+    const loop_kw = if (is_zfor) "zfor loop" else "for loop";
+    const fn_kw = if (is_zfor) "zfn" else "fn";
     return sema.failWithOwnedErrorMsg(block, msg: {
-        const msg = try sema.errMsg(src, "'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'", .{});
+        const msg = try sema.errMsg(src, "'next' cannot drive a {s}: expected '{s} (X) ?T', '{s} (*X) ?T' or '{s} (*const X) ?T'", .{ loop_kw, fn_kw, fn_kw, fn_kw });
         errdefer msg.destroy(sema.gpa);
         try sema.errNote(decl_src, msg, "declared here", .{});
         break :msg msg;
