@@ -183,7 +183,7 @@ label: zfor (operand) |capture| { ... }
 - `zfor` 只能与无界 range 组合（`0..`）；与有界 range/其他 indexable 混用按 v1 的多操作数规则拒绝。
 - `zfor` 在普通 `fn` 内：拒绝（同 `zcall`，`zfor is not allowed outside a zfn`）。
 - `zfor` 在 `defer`/`errdefer` 体内：拒绝（同 `zcall`）。
-- `zfor` 在 `comptime` 上下文：拒绝（`zfor is not allowed in a comptime block`）。
+- `zfor` 在 `comptime` 上下文：AstGen 拒绝（`zfor is not allowed in a comptime block`）。
 - `inline zfor`：拒绝；`zfor` 是挂起循环，不按索引展开。
 - `zfor` 与 `@yield` 同体：`zfor` 置 `has_call`，AstGen 的既有混用检查拒绝 leaf 里的 `zfor`；
   若 `@yield` 在 `zfor` 之前，`noteZFor` 在 `zfor` 处直接报错，诊断更近。
@@ -306,7 +306,7 @@ pub const ForCond = struct {
 - `Zir.Inst.Tag.for_cond` 仍映射到 `pl_node`，不新增 `Data`/`FieldEnum` 成员（锁步表不变）。
 - `ForState.Flags.is_zfor` 用 `u32` 位域（bit 3）；`ForState`/`ForCond` 都是 extra 结构。
 - refs 紧跟在 `ForCond` 之后，`sema.code.refSlice(extra.end, operands_len)`。
-- `print_zir.zig` 增加 `writePlNodeForCond`，打印 refs、`is_zfor` 与 cleanup 体。
+- `print_zir.zig` 的 `writePlNodeForState` 打印 `zfor` flag，`writePlNodeForCond` 打印 refs 与 cleanup 体。
 
 ### 4.3 Sema
 
@@ -321,8 +321,8 @@ pub const ForCond = struct {
   `is_zfor`。状态表沿用 v1 的 `for_loop_states`（key = `for_state` 的 ZIR index）与
   `sema.code` 换栈规则；`zfor` 不新建表。
 
-`zirForState` 的配对检查（在分类前完成；AstGen 拒绝词法 comptime 块，这里再拒绝
-comptime 求值的泛型实例）：
+`zirForState` 的配对检查（在分类前完成；comptime 块已由 AstGen 拒绝，zfn 体不会在
+comptime 帧里分析，所以这里不重复检查）：
 
 ```zig
 const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
@@ -330,7 +330,6 @@ const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
 // next 存在时：
 if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) fail "'zfor' requires next to be declared 'zfn'; use 'for'";
 if (!is_zfor and next_decl.fn_ty.isZFn(zcu)) fail "'for' requires next to be declared 'fn'; use 'zfor'";
-if (is_zfor and block.isComptime()) fail "zfor is not allowed in a comptime block";
 ```
 
 `zirForCond` 的迭代器分支：
@@ -401,7 +400,7 @@ fn attachZCallCleanup(
   可挂起形式是 `zfor` 并指向本文。
 - `docs/open-issues.md`：`zfor` 条目记录设计与已落地状态；普通 `for` 的迭代器协议仍不登记
   `docs/z-guide.md`/`docs/z-spec.md`。
-- **代码正名**：与 v1 §4.4 的命名表一致（`ForOperandForm`/`operand_is_place`/`iterator_slot`/
+- **命名**：与 v1 §4.4 的命名表一致（`ForOperandForm`/`operand_is_place`/`iterator_slot`/
   `needs_iterator_slot`/`iterator_ptr`/`mutable_receiver`）；`for` 与 `zfor` 共享同一 Sema 路径，
   不引入第二套命名。
 
@@ -416,7 +415,7 @@ fn attachZCallCleanup(
 | `zfor` 的操作数没有 `next` | `'zfor' operand has no 'next' method` | `zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'` |
 | 普通 fn 里的 `zfor` | `zfor is not allowed outside a zfn` | — |
 | `defer`/`errdefer` 里的 `zfor` | `zfor is not allowed in a defer or errdefer` | — |
-| comptime 里的 `zfor` | `zfor is not allowed in a comptime block` | — |
+| comptime 里的 `zfor` | `zfor is not allowed in a comptime block`（AstGen） | — |
 | `inline zfor` | `inline zfor is not supported` | `zfor is a suspendable loop; it is not unrolled` |
 | leaf + `zfor` | `zfn cannot mix zcall/zfor and @yield` | 指向另一处构造 |
 | 泛型 zfn next | `iterator 'next' must have a concrete signature` | 既有 note |
@@ -559,7 +558,7 @@ fn attachZCallCleanup(
   `'zfor' requires an iterator operand`。
 - 值类型 place 的诊断与接收者无关（任何接收者都拒绝），并按循环形式打印 `for`/`zfor`。
   给 `zfor` 用户建议 `for (&it)` 会再撞一条“next 是 zfn”，因此 note 必须打印用户写的循环形式。
-- `inline zfor` 的错误指向 `inline` token、note 在 `zfor` 节点；leaf 混用错误指向 `zfor`、note
+- `inline zfor` 的错误指向 `zfor` 节点、note 在 `inline` token；leaf 混用错误指向 `zfor`、note
   指向本体的第一个 `@yield`（`ZFnScope.first_yield_node`）。
 - `zfor` 的操作数没有 `next` 时用 `'zfor' operand has no 'next' method` 这一档诊断，不再复用普通
   `for` 的 not-indexable 报文。

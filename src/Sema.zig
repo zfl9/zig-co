@@ -4647,11 +4647,8 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             break :msg msg;
         });
     }
-    // AstGen rejects the lexical comptime block; this covers a generic instance evaluated at
-    // comptime, where the same body runs with `block.isComptime()` set.
-    if (is_zfor and block.isComptime()) {
-        return sema.fail(block, src, "zfor is not allowed in a comptime block", .{});
-    }
+    // `zfor` reaches this point only from a runtime zfn body: AstGen rejects a lexical comptime
+    // block, and every entry into a zfn body refuses comptime before analysis.
 
     // A runtime loop cannot hold a value with no runtime representation. The
     // normal comptime-alloc path would let such a loop run, but then the

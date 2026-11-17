@@ -804,7 +804,7 @@ return iterator_ptr
   不递归判断字段/下标的基址，也不追踪值从哪来。
 - `|*x|` 对迭代器在 `for_capture` 报错，不在 `for_state`。
 
-#### 命名与正名（实现时同批处理）
+#### 命名
 
 术语按“表达式 / 存储 / 动作”分层，避免用“临时值”同时指操作数和循环拥有的存储：
 
@@ -816,38 +816,6 @@ return iterator_ptr
 | 迭代器指针 | `iterator_ptr` | 指向 `iterator_slot`，或就是借用的指针；不区分来源 |
 | 动作 | `materialize`（物化） | value expression → `iterator_slot`；不要叫 result location |
 | 存储/调用 | 分开决定 | 操作数形式决定 slot/borrow；接收者形式决定 `Self` load vs 指针传递 |
-
-代码正名（旧名 → 新名）：
-
-| 旧名/概念 | 新名 | 说明 |
-|---|---|---|
-| `ForOperandOwnership` | `ForOperandForm` | 操作数形式不是所有权 |
-| `.none` | `.value_expression` | 无 place 的值表达式 |
-| `.mutable_local` | `.place` | 裸标识符一律 place；不再区分 `var`/`const` |
-| `.deref` | `.deref` | 保留为 place 中单独的分类，用于 `p.*` 的诊断 note |
-| `forOperandOwnership` | `forOperandForm` | 不再接收 `scope` 参数；裸标识符直接 place |
-| `ownership` / `ownership_hint` | `operand_form` | 不再叫 ownership |
-| `ForState.Flags.operand_is_mutable_local` | `operand_is_place` | 复用 bit 1；`place` 与 `deref` 都置位 |
-| `ForState.Flags.operand_is_deref` | `operand_is_deref` | 保留，仅用于 note 选择 |
-| `print_zir` 的 `mutable-local` | `place` | `for_state` 的 flag 输出 |
-| `need_temp` / `needs_loop_slot` | `needs_iterator_slot` | 仅在值类型 rvalue 时为真 |
-| `loop_slot` | `iterator_slot` | 迭代器对象的存储槽；不叫 loop slot |
-| `advances_object` | `mutable_receiver` | 只用于指针操作数/`&place` 的 `*Self` 可变性检查 |
-| `object_ptr` | `iterator_ptr` | 指向 `iterator_slot` 或借用指针 |
-| `object_ty` | `iterator_ty` | 迭代器对象类型（不是指针） |
-| `ForIterator.object_ptr` | `ForIterator.iterator_ptr` | 状态表字段 |
-| `allocLocal` + `storePtr` | `materialize`（注释/辅助函数） | 不强制新增函数；注释统一写 iterator slot |
-
-测试名称同步：
-
-- `tests/zfor-owned-temporary.zig` → `tests/zfor-operand-forms.zig`（value expression + pointer）。
-- `tests-probe/iterator/stored-copies.zig` → `tests-probe/iterator/stored-borrows.zig`（改写为显式借用）。
-- `tests-probe/iterator/borrow-and-copies.zig` → `tests-probe/iterator/operand-forms.zig`（rvalue/pointer/place 对照）。
-- `tests-probe/iterator-reject/rej-iterator-mutable-local-copy.zig` → `rej-iterator-stored-operand.zig`。
-- `tests-probe/iterator-reject/rej-iterator-deref-copy.zig` → `rej-iterator-deref-place.zig`。
-- `tests-reject/rej-zfor-mutable-local-copy.zig` → `rej-zfor-stored-operand.zig`。
-
-标识符重命名走 `work/tools/rename-identifiers.py`；文件移动用 `git mv`，并同步 README/套件与文档引用。
 
 #### `zirForLen`
 
@@ -1252,7 +1220,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 | 项 | 读数（2026-11-17，最终 stage3） |
 |---|---|
-| 源指纹 | `2e3b67e813f2300d51d863e59f8f4e2685c0c804aff6f826224c0ae251f711d7` |
+| 源指纹 | `ce171dcc2106e19e3542e59c0bf2ed9fe5d084d3742545830f5077abdf54afaf` |
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
 | 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
@@ -1301,7 +1269,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`（提示 `zfor`）。用户裁定 2026-11-17
   采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
   落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。
-- **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
-  该合并；§9.1 记录 2026-11-17 的新读数，但 §2 水线与 z-lowering 专用放置/帧读数尚未同批
-  重取。更新前不要把 §2 当现行基准。
+- **open-issues 水线**：`docs/open-issues.md` §2 的 `375fe…` 指纹与 700/700 读数早于
+  for iterator 合并及后续 zfor/操作数/打印改动；§9.1 记录当前指纹上的 714/714 等读数，
+  但 §2 水线与 z-lowering 专用放置/帧读数尚未同批重取。更新前不要把 §2 当现行基准。
 - **§8.2 的未确认项**（zip、多迭代器、`!?T` 支持）仍不在 v1；它记录的是重开条件，不是待办实现。

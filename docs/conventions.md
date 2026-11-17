@@ -348,7 +348,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 - **用例文件名必须自解释**：`rej-*` 的名字以**实际首错的主题**打头，变体形状在后
   （`rej-<area>-<subject>-<variant>.zig`）——不打开文件也要能判断“rej 的是什么”。
   **术语**：`area` 用被禁面的原语名——`call` = 普通调用语法/修饰符面，
-  `zcall`/`zfn`/`spawn` = 对应 z 原语面；`variant` 写清触发形状。改名时
+  `zcall`/`zfn`/`zfor`/`spawn` = 对应 z 原语面；`variant` 写清触发形状。改名时
   同步更新两处 README、账本引用与讨论档（见 §8.7），并跑一遍 `run-reject.sh` ＋ `gates.sh`（注解对账 mismatch=0）。
   活账本必须同步。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
@@ -743,12 +743,12 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 一律：`dev.Env` 加环境分支 + `Feature` 开关 + 分发点 `dev.check`
 （编译期失活）+ `Config` 静默强制 + CLI 忽略对应 `-fno-*`。
 
-**Zig 语法要点**：块体 `for` 后禁 `;`；`zcall`/`zfn` 是关键字，作为枚举成员或标识符时必须写成
-`@"zcall"`/`@"zfn"`；tag 名 `z_call` 不是关键字，`.z_call` 可以直接写。
+**Zig 语法要点**：块体 `for` 后禁 `;`；`zcall`/`zfn`/`zfor` 是关键字，作为枚举成员或标识符时必须写成
+`@"zcall"`/`@"zfn"`/`@"zfor"`；tag 名 `z_call` 不是关键字，`.z_call` 可以直接写。
 Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 **格式化**：一律用仓库根的 `./zig fmt`（符号链接到 stage3）。系统 `zig`（stock 0.15.2）不认识
-`zcall`/`zfn` 这些 fork 关键字，可能把 `@"zcall"`/`@"zfn"` 的引号当成冗余去掉，随后 fork 直接
+`zcall`/`zfn`/`zfor` 这些 fork 关键字，可能把 `@"zcall"`/`@"zfn"`/`@"zfor"` 的引号当成冗余去掉，随后 fork 直接
 解析失败。`zig fmt` 只在同一编译器内幂等：fork 与 stock 的输出不同，且 stock 的输出**不能编译**。
 同理，任何“拿系统 zig 试一下”的捷径在 fork 源码上都不成立。
 
@@ -1046,7 +1046,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   否则“`zir` 前缀 ⇒ 有同名 tag”的读者与工具会落空（反例见 `zirZCallFromField` 的档注）。
   tag 名里的 `ty`（`z_task_ty`）因此让 handler 保留 `Ty` 拼法（`zirZTaskTy`），不受 §8.3 函数名写全
   `Type` 的规则约束：1:1 拼法优先，改了 handler 名就丢了“有同名 tag”这条线索。
-- **源级与 tag 分层**：关键字是 `zfn`／`zcall`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
+- **源级与 tag 分层**：关键字是 `zfn`／`zcall`／`zfor`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
   只有 tag 及其数据字段用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
 - **tag 声明顺序按作用域分组**：`z_yield`／`z_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body），
   然后 `z_spawn`／`z_resume`／`z_cancel`（`Air.isZAnyBodyTag`，任何 body）；ZIR 辅助类型随后

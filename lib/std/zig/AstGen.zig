@@ -7058,8 +7058,9 @@ fn forExpr(
             const note = try astgen.errNoteTok(for_full.inline_token.?, "zfor is a suspendable loop; it is not unrolled", .{});
             return astgen.failNodeNotes(node, "inline zfor is not supported", .{}, &.{note});
         }
-        // A z primitive has no comptime semantics to fold to; the Sema side repeats this for
-        // generic instances analyzed at comptime.
+        // A z primitive has no comptime semantics to fold to. This lexical check is the only
+        // comptime gate: a zfn body is never analyzed from a comptime frame, because every way
+        // into it refuses a comptime block first.
         if (parent_gz.is_comptime) {
             return astgen.failNode(node, "zfor is not allowed in a comptime block", .{});
         }

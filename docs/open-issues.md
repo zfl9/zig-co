@@ -168,7 +168,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   一级指针/`&place` 借用；值类型 place（局部、参数、capture、字段/元素/全局、`p.*`、`it.?`、
   `@field`）裸写 `for/zfor (it)` **对所有接收者**都拒绝，要求 `&place`/指针。`Self` 只 load copy，
   `*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 没有复制例外。诊断与接收者无关；
-  indexable 操作数先按既有值语义处理，不会误入 place 拒绝。代码正名见 v1 §4.4。
+  indexable 操作数先按既有值语义处理，不会误入 place 拒绝。命名见 v1 §4.4。
   当前语料（2026-11-17）：`tests-probe/iterator/` 19 例、`tests-probe/iterator-reject/` 30 例、
   `tests/zfor-*.zig` 13 例、`tests-reject/rej-zfor-*.zig` 18 例。
 - **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；

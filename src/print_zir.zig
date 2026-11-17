@@ -987,7 +987,7 @@ const Writer = struct {
             if (i != 0) try stream.writeAll(", ");
             try self.writeInstRef(stream, arg);
         }
-        try stream.writeByte(')');
+        try stream.writeAll("})");
         if (extra.data.cleanup_len != 0) {
             const body = self.code.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
             try stream.writeAll(" cleanup=");
@@ -1003,6 +1003,7 @@ const Writer = struct {
         try self.writeInstRef(stream, extra.operand);
         try stream.print(", {d})", .{extra.input_index});
         try self.writeFlag(stream, " inline", extra.flags & Zir.Inst.ForState.Flags.is_inline != 0);
+        try self.writeFlag(stream, " zfor", extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0);
         try self.writeFlag(stream, " place", extra.flags & Zir.Inst.ForState.Flags.operand_is_place != 0);
         try self.writeFlag(stream, " deref", extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0);
         try stream.writeAll(" ");
