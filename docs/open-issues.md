@@ -170,7 +170,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   `*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 没有复制例外。诊断与接收者无关；
   indexable 操作数先按既有值语义处理，不会误入 place 拒绝。命名见 v1 §4.4。
   当前语料（2026-11-17）：`tests-probe/iterator/` 19 例、`tests-probe/iterator-reject/` 30 例、
-  `tests/zfor-*.zig` 13 例、`tests-reject/rej-zfor-*.zig` 19 例。
+  `tests/zfor-*.zig` 13 例、`tests-reject/rej-zfor-*.zig` 20 例。
 - **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
   匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
   不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
@@ -188,7 +188,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
 `tests-probe/iterator{,-reject}/`（19/30 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
-（13/19 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
+（13/20 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
 
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 
