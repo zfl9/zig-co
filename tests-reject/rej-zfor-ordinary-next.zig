@@ -1,5 +1,5 @@
-// error: 'zfor' requires next to be a zfn; use 'for'
-// note: next is an ordinary function
+// error: 'zfor' requires next to be declared 'zfn'; use 'for'
+// note: a zfor condition emits a zcall
 // A `zfor` condition is a zcall site; an ordinary `next` cannot be entered that way.
 const std = @import("std");
 

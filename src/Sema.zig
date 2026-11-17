@@ -4625,20 +4625,24 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     // z-dialect: pairing the loop form with the callee form is a property of the loop, not of
     // the operand's storage, so it is settled before any of the copy/receiver diagnostics below
     // can speak about the wrong problem.
+    // The two directions of one conflict get one sentence shape: the loop form is what the user
+    // must change, so it is the subject; the required side is named by its keyword (`fn`/`zfn`),
+    // not by an adjective the language never defines; and the note says which call kind that form
+    // emits. The declared-here note points at the callee whose kind does not fit.
     if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) {
         return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "'zfor' requires next to be a zfn; use 'for'", .{});
+            const msg = try sema.errMsg(src, "'zfor' requires next to be declared 'zfn'; use 'for'", .{});
             errdefer msg.destroy(gpa);
-            try sema.errNote(src, msg, "next is an ordinary function", .{});
+            try sema.errNote(src, msg, "a zfor condition emits a zcall", .{});
             try sema.errNote(zcu.navSrcLoc(next_decl.nav), msg, "declared here", .{});
             break :msg msg;
         });
     }
     if (!is_zfor and next_decl.fn_ty.isZFn(zcu)) {
         return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "iterator 'next' is a zfn; use 'zfor'", .{});
+            const msg = try sema.errMsg(src, "'for' requires next to be declared 'fn'; use 'zfor'", .{});
             errdefer msg.destroy(gpa);
-            try sema.errNote(src, msg, "a normal for cannot emit a zcall", .{});
+            try sema.errNote(src, msg, "a for loop emits an ordinary call", .{});
             try sema.errNote(zcu.navSrcLoc(next_decl.nav), msg, "declared here", .{});
             break :msg msg;
         });

@@ -126,7 +126,8 @@ payload 只 unwrap 一次之类的小规则。
 ### 2.1 v1 的边界
 
 v1 的普通 `for` 在 `src/Sema.zig` 的 `zirForState` 里按循环形式/callee 形式配对，拒绝 `next`
-为 `zfn`（`iterator 'next' is a zfn; use 'zfor'`），`zirForCond` 走 `analyzeCall(..., .call)`。
+为 `zfn`（`'for' requires next to be declared 'fn'; use 'zfor'`），`zirForCond` 走
+`analyzeCall(..., .call)`。
 `zfor` 不改变普通 `for`：后者继续拒绝 zfn `next`，并提示改用 `zfor`。
 
 ### 2.2 `.z_call` 已具备的机制
@@ -317,8 +318,8 @@ comptime 求值的泛型实例）：
 const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
 // indexable: zfor 拒绝；for 走既有值语义。
 // next 存在时：
-if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) fail "zfor requires next to be a zfn; use for";
-if (!is_zfor and next_decl.fn_ty.isZFn(zcu)) fail "iterator 'next' is a zfn; use zfor";
+if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) fail "'zfor' requires next to be declared 'zfn'; use 'for'";
+if (!is_zfor and next_decl.fn_ty.isZFn(zcu)) fail "'for' requires next to be declared 'fn'; use 'zfor'";
 if (is_zfor and block.isComptime()) fail "zfor is not allowed in a comptime block";
 ```
 
@@ -394,8 +395,8 @@ fn attachZCallCleanup(
 
 | 场景 | 主错误 | note |
 |---|---|---|
-| 普通 `for` + zfn next | `iterator 'next' is a zfn; use 'zfor'` | `a normal for cannot emit a zcall` |
-| `zfor` + 普通 next | `'zfor' requires next to be a zfn; use 'for'` | `next is an ordinary function` |
+| 普通 `for` + zfn next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call` |
+| `zfor` + 普通 next | `'zfor' requires next to be declared 'zfn'; use 'for'` | `a zfor condition emits a zcall` |
 | `zfor` + indexable | `'zfor' requires an iterator, found indexable type 'X'; use 'for'` | — |
 | `zfor` + 纯 range | `'zfor' requires an iterator operand` | — |
 | `zfor` 的操作数没有 `next` | `'zfor' operand has no 'next' method` | `zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'` |

@@ -1,5 +1,5 @@
-// error: iterator 'next' is a zfn; use 'zfor'
-// note: a normal for cannot emit a zcall
+// error: 'for' requires next to be declared 'fn'; use 'zfor'
+// note: a for loop emits an ordinary call
 // The loop form decides how `next` is called: `for` emits an ordinary call, which a zfn ABI does
 // not accept, so the pairing is rejected with the form that does work. The body carries a `zcall`
 // of its own because a zfn with no z elements is rejected earlier (an empty compositor).
