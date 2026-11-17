@@ -147,7 +147,10 @@ zfn session(ctx: *Ctx) u32 {
   `Self`/`*Self`/`*const Self`，可变局部配 `*Self` 时必须写 `zfor (&it)` ✓。
 * 只有 `zfor` 能驱动 zfn `next`；普通 `for` 遇到 zfn `next` 报错并提示 `zfor` ✓。反过来
   `zfor` 只接受迭代器：indexable 操作数、纯 range、与有界 range 混用都拒绝（用 `for`）✓。
-* 索引仍写 `zfor (&it, 0..)` ✓；`else`/`break`/标签与 `for` 同义 ✓。
+* 索引写 `zfor (&it, 0..)` ✓：无界 range 与迭代器可以任意顺序（`zfor (0.., &it) |i, x|` 的
+  捕获列表随输入顺序），起点也可非零（`1..` 从 1 数起）；带**终点**的 range（`0..n`）不能与
+  迭代器组合，理由与 `for` 相同——迭代器没有长度，等长规则无从检查 ✓。
+  `else`/`break`/标签与 `for` 同义 ✓。
 * **`deinit` 不在协议内** ✓：资源拥有型迭代器写显式块作用域 + `defer`；
   `zfor` 站点的取消清理跑的就是这条 `defer` ✓。迭代器不需要清理、也不需要循环后观察状态时，
   直接写 `zfor (makeIterator())`，循环拥有这个临时值 ✓。
