@@ -170,12 +170,15 @@ pub fn next(self: *const Self) ?T
 - 返回类型必须是 optional。`T` 本身可以是 error union、tuple、指针、optional 等。
 - `next` 不能是泛型函数。`for_state` 阶段需要提前确定 payload 类型并分配槽位；未实例化的返回类型
   不满足这个要求。
-- `next` 不能是 `zfn`。本 fork 禁止普通调用 zfn；`for` 发出的普通 `.call` 无法调用它。
+- `next` 不能是 `zfn`（普通 `for`）。可挂起 `next` 用 `zfor`，见
+  `2026-11-17-zfn-iterator-next.md`；普通 `for` 不发 zcall。
 - `next` 必须可访问：同文件内可以是非 `pub`，跨文件必须是 `pub`。
 - 可失败迭代器推荐返回 `?E!T`：optional 负责终止，error union 作为 payload；`!?T` 不在 v1 的
   `for` 支持范围，见 §3.7.1。
 
 协议不要求 marker、接口类型或注册表。任何带合法 `next` 的类型都可以被 `for` 使用。
+可挂起 `next`（`next` 是 `zfn`）不属于普通 `for`：它用 z 方言的 `zfor`，设计见
+`2026-11-17-zfn-iterator-next.md`。
 
 ### 3.2 操作数分类与所有权
 
@@ -346,15 +349,21 @@ for (&it) |item| { ... } // next(*Self) 时从上次停下的位置继续
 `for ... else` 不是清理钩子：`else` 只在循环正常耗尽时执行；`break`、`return`、body 中
 传播的错误都不会执行它。即使循环正常耗尽，临时形态也没有可供 `deinit` 的名字。
 
-持有资源的迭代器应采用命名借用 + 作用域清理：
+持有资源的迭代器应采用命名借用 + 作用域清理，并用块把名字限制在循环附近：
 
 ```zig
-var it = try ResourceIterator.open(...);
-defer it.deinit(); // 注册在函数/块作用域，不要放进循环体
-for (&it) |item| {
-    if (should_stop(item)) break;
+{
+    var it = try ResourceIterator.open(...);
+    defer it.deinit(); // 注册在块作用域，不要放进循环体
+    for (&it) |item| {
+        if (should_stop(item)) break;
+    }
 }
 ```
+
+`deinit` **不在协议内**：编译器不按名字探测、也不隐式调用它（用户裁定 2026-11-17：
+显式优于隐式；所有权矩阵没有唯一的自动清理答案）。`zfor` 站点的 cancel cleanup 会执行
+这条显式 `defer`，取消路径同样不需要隐式析构。
 
 这里假定 `next(*Self)`；若 `next` 是 `Self`/`*const Self`，`for (&it)` 不会推进对象自身字段，
 资源拥有迭代器通常应写 `*Self`。
@@ -858,7 +867,7 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 | 非 optional 返回 | `iterator 'next' must return an optional type, found '...'` | `'for' stops when 'next' returns null` |
 | 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'` |
 | 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the for loop starts` |
-| `zfn` 作为 `next` | `iterator 'next' cannot be a zfn` | `for calls next as an ordinary function` |
+| `zfn` 作为普通 `for` 的 `next` | `iterator 'next' is a zfn; use 'zfor'` | `a normal for cannot emit a zcall`；可挂起形式是 `zfor`，见 `2026-11-17-zfn-iterator-next.md` |
 | const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'` |
 | 可变局部复制 | `for loop over a mutable iterator local would advance a copy` | `use 'for (&it)' to advance the existing local in place` |
 | 解引用复制 | `for loop over a dereferenced iterator would advance a copy` | `use the pointer directly when it is mutable, or bind a mutable copy and iterate 'for (&copy)'` |
@@ -947,8 +956,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 10. **容器生命周期与析构**
     迭代器只保存容器指针时，容器必须活得比循环长。Zig 没有析构器，`for` 不会调用
-    `it.deinit()`，也不会清理循环拥有的副本；持有资源的迭代器用命名借用 + 作用域 `defer`
-    清理，见 §3.3.5。`for ... else` 不是清理钩子；`break`/`return`/错误都不会执行 else。
+    `it.deinit()`（协议不含 `deinit`，见 §3.3.5），也不会清理循环拥有的副本；持有资源的
+    迭代器用块作用域 + `defer` 清理，`zfor` 的 cancel cleanup 执行同一条 defer。
+    `for ... else` 不是清理钩子；`break`/`return`/错误都不会执行 else。
 
 11. **大 payload**
     `item` 是 payload 的按值拷贝；需要避免拷贝时让 `next` 返回 `?*T`。
@@ -1045,7 +1055,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `next` 返回非 optional。
 - `next` 返回 `!?T`。
 - `next` 是泛型函数（runtime 与 comptime block 各一例）。
-- `next` 是 `zfn`。
+- `next` 是 `zfn`（普通 `for` 拒绝并提示 `zfor`；`zfor` 的正反例见
+  `2026-11-17-zfn-iterator-next.md` §6）。
 - 跨文件非 `pub` 的 `next`。
 - `for (p)` 其中 `p: *const It` 且 `next(*Self)`：指针操作数的 mutable receiver 诊断（note
   描述被指对象，不假定操作数写作 `&it`）。
@@ -1175,12 +1186,13 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
   之前，否则 `?type` 会被误报成“泛型”。在 comptime block 中，泛型检查只把 `generic_poison`
   的参数/返回类型视为未解析；具体 comptime-only 签名可调用，由 `comptime-only.zig` 覆盖。
-- 语料放在 `tests-probe/iterator{,-reject}/`，入口
-  `work/suites/run-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
-  （用户裁定 2026-11-16：本特性与 z 方言无关）。
+- 普通 `for` 的语料放在 `tests-probe/iterator{,-reject}/`，入口
+  `work/suites/run-iterator{,-reject}.sh`；普通 `for` 的迭代器协议不登记
+  `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16：与 z 方言无关）。
+  `zfor` 是 z 方言循环，其 z 方言面与语料随实现登记。
 - zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已在 Debug / ReleaseSafe / ReleaseFast
-  验证：`tests/iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
-  zcall 路径，未在 v1 实现。
+  验证：`tests/iterator-zfn-suspend.zig`。`next` 本身是 zfn 的普通 `for` 仍按 §6.2 拒绝；
+  可挂起形式是 `zfor`，设计见 `2026-11-17-zfn-iterator-next.md`，尚未实现。
 
 ### 9.3 遗留事项
 
@@ -1196,9 +1208,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
   `tests-probe/iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
   它们纳入机器对账，需要让注解门读取第二个 transcript。
-- **zfn `next`**：不在 v1。`for_cond` 目前发普通调用，且普通函数不能调用 zfn；若要支持，需要
-  为隐式 `next` 生成 zcall（调用站点锚点、子帧、结果位置、cancel cleanup），并补上 AstGen 在
-  显式 zcall 后生成的 live plain defer 克隆。zfn 内的普通 `next` 已通过
+- **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`。用户裁定 2026-11-17 采用
+  `zfor` 作为 z 方言的循环形式；设计与实现方案见
+  `2026-11-17-zfn-iterator-next.md`，尚未实现。zfn 内的普通 `next` 已通过
   `tests/iterator-zfn-suspend.zig` 验证，不涉及这条路径。
 - **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
   合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数

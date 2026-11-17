@@ -156,17 +156,19 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 （任意单写值），且 16 例精确计数（含写两次与运行期索引两例反向对照）已经把它钉住。边界也写在
 `maintenance.md` §1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
 
-### `for` 迭代器协议：提案 §9.3 的后续项
+### `for`/`zfor` 迭代器协议：提案 §9.3 的后续项
 
-**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。详细的重开条件与验收语料在
-`docs/discussions/2026-11-16-iterator-protocol.md` §9.3；该提案不在
-`docs/z-guide.md`/`docs/z-spec.md` 登记（本特性与 z 方言无关）。
+**状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
+`docs/z-guide.md`/`docs/z-spec.md` 登记（与 z 方言无关）；可挂起的 `zfor` 是 z 方言循环，
+设计与重开条件见下文，登记随实现落。
 
-- **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`。
+- **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
+  （以及 `zfor`）。
 - **存储身份与包装表达式**：字段/数组元素/全局值迭代器、`it.?`/`@as(...)` 目前按 owned copy
   处理且不触发复制诊断；扩展需要 Sema 侧的可变性/存储身份判据。
-- **zfn `next`**：仍是 v1 拒绝；支持需要 `for` 生成 zcall（站点锚点、子帧、结果位置、cancel
-  cleanup）并补 live plain defer 克隆。zfn 内的普通 `next` 已由
+- **zfor（可挂起 `next`）**：普通 `for` 仍拒绝 zfn `next`。用户裁定 2026-11-17 采用
+  `zfor` 作为 z 方言的循环形式；设计与实现方案见
+  `docs/discussions/2026-11-17-zfn-iterator-next.md`，尚未实现。zfn 内的普通 `next` 已由
   `tests/iterator-zfn-suspend.zig` 覆盖。
 - **反例注解门禁**：`annot`/`dup` 尚未读取 `tests-probe/iterator-reject/` 的第二个 transcript。
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
