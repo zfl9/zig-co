@@ -8,7 +8,8 @@
 > 字段级的标量 coercion 算作一次整块拷贝。
 > **补充测量口径**（2026-11-17，stage3 `0.15.2+ztask.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
 > 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
-> `-ODebug` / `-OReleaseFast` LLVM IR；探针与列见文末“最小复现”。
+> `-ODebug` / `-OReleaseFast` LLVM IR；取地址／payload 捕获一节另用 `@typeName(@TypeOf(...))` 读指针
+> 类型，并看同一套 AIR。探针与列见文末“最小复现”。
 > **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费（术语表里是
 > “前端结果位置”一行）；`docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的
 > call result site（`CallResultTarget`），两者同名不同物，勿混用。
@@ -39,6 +40,13 @@
   拷贝”只发生在没有可用 RL 的形态，且永远只有一次拷贝。
 - 代价在代码体积：RL 转发把存储序列复制到每条 provider（`switch` 有 N 个 prong 就有 N 段 store），
   换掉的是那次整块临时值。
+- `.ref` 是“必须给我一个指针”的标签（`&` 的操作数、赋值 LHS、`*p` 捕获的操作数）。有 place 的
+  表达式直接把指针给出来；rvalue（调用结果、字面量、`@as(...)`）由 Sema 物化：`alloc` + store +
+  `bitcast(*const T)`。所以 `&f()` 合法，但类型是 `*const T`；`*p` 捕获对 rvalue 同样是 `*const`。
+- const 来自 **place 的 const 性**，不来自“rvalue”这个身份：物化出的 place 与 `const` 局部都是
+  const，`var` 的 place 才是 `*T`。
+- 物化出的槽是**函数帧里的一个 alloc**（每个 `&` 站点一个），不是到语句结束就销毁的临时；同一
+  函数内跨语句使用有效，但不能返回。
 - 这不是纯优化问题。字段初始化器读取目标、错误/panic 的部分写入、volatile/MMIO、packed struct
   的读-改-写，都会让两种写法产生可观察差异。机器码里的临时值只有在不可观察时才能被优化掉。
 - `.{}` 也不是无条件更快。它避免整块临时值，但可能把一次宽 store 拆成 N 次字段 store；
@@ -273,6 +281,49 @@ coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（ta
 表达式同样拿 `.coerced_ty`；`zirArrayInit` 的终局与 struct 同构（常量 / alloc + 逐元素 store /
 `addAggregateInit` + coerce）。
 
+### Sema：`.ref` 与 rvalue 的物化
+
+`&` 不给操作数 `.ptr`，也不用 `.ty`：它要的是“一个指针”，对应 `.ref`（操作数结果类型已知时用
+`.ref_coerced_ty`，因为还要按那个指针类型校验）：
+
+```zig
+.address_of => {
+    const operand_rl: ResultInfo.Loc = if (try ri.rl.resultType(gz, node)) |res_ty_inst| rl: {
+        _ = try gz.addUnTok(.validate_ref_ty, res_ty_inst, tree.firstToken(node));
+        break :rl .{ .ref_coerced_ty = res_ty_inst };
+    } else .ref;
+    const result = try expr(gz, scope, .{ .rl = operand_rl }, tree.nodeData(node).node);
+    return rvalue(gz, ri, result, node);
+},
+```
+
+`*p` 捕获走同一条路：`payload_is_ref` 为真时，被捕获表达式的 RL 变成 `.ref`，捕获指令换成指针版
+（`optional_payload_ptr` / `unwrap_errunion_payload_ptr`）。所以“指针捕获”并不要求操作数是 `var`：
+它只要求“给我一个指针”，给不出来就物化。
+
+`src/Sema.zig` 的 `zirRef` → `analyzeRef` 是物化的出口：
+
+```zig
+if (try sema.resolveValue(operand)) |val| { ... return uavRef(sema, val.toIntern()); }
+
+const ptr_type = try pt.ptrTypeSema(.{ .child = operand_ty.toIntern(), .flags = .{ .is_const = true, ... } });
+const mut_ptr_type = try pt.ptrTypeSema(.{ .child = operand_ty.toIntern(), .flags = .{ .address_space = ... } });
+const alloc = try block.addTy(.alloc, mut_ptr_type);
+if (!block.isComptime()) {
+    try sema.storePtr(block, src, alloc, operand);
+}
+// Cast to the constant pointer type. We do this directly rather than going via `coerce` to
+// avoid errors in the `block.isComptime()` case.
+return block.addBitCast(ptr_type, alloc);
+```
+
+三条出路：comptime-known 的值取常量地址（`uavRef`；`extern` 与函数取声明地址 `analyzeNavRef`，
+没有运行时对象）；有 place 的表达式在 `expr(..., .ref)` 里直接产指针（const 性随那个 place）；
+rvalue 才走 `alloc` + store + `bitCast(*const T)`。`*const` 不是优化，是这段代码写死的：`ptr_type`
+以 `.is_const = true` 建出，只有内部的 `mut_ptr_type` 拿去 store。
+
+z 方言加了一条拒绝：`zirRef` 对 zfn 报 `cannot take address of zfn`（zfn 没有函数指针语义）。
+
 ## 上下文矩阵
 
 | 写法 | 结果位置 / 路径 | AIR / 机器码形态 | 额外整块值 |
@@ -301,6 +352,12 @@ coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（ta
 | `p.* = switch (k) { ... => .{...} }` | 每 prong 各自 `.ptr` | 每 prong 逐字段/元素直写 | 无 |
 | `p.* = switch (k) { ... => T{...} }` | 每 prong 产出值 | 值 + `br` 合并 + 一次 store | 一个合并值（Debug 下每 prong 的临时值落栈） |
 | `p.* = for (...) ... else .{...}` / `while` | break 操作数与 `else` 体共享 `.ptr` | 每条产生值的路径各自直写 | 无 |
+| `&f()`（rvalue） | `.ref` → `analyzeRef` | `alloc T` + store + `bitcast(*const T)`，指针指向该槽 | 一个 T 值（物化） |
+| `&x`（`var` 局部/字段/元素） | `.ref`，操作数是 place | 直接取该 place 的地址 | 无 |
+| `&x`（`const` 局部） | `.ref` | const 局部要地址时被物化，结果 `*const T` | 一个（Debug 下） |
+| `&f().field` / `&@as(T, x)` | `.ref` | 先物化整个 rvalue，再取字段/元素指针 | 一个 T |
+| `if (f())` 的 `*p` 捕获 / `switch` prong | 操作数按 `.ref`，捕获用指针版 payload 指令 | optional/union 物化一次，`p: *const payload` | 一个 optional/union |
+| `if (m)` 的 `*p` 捕获（`m` 是 `var` 或 `*?T` 的 `m.*`） | 同上，操作数是 place | `p` 直指 `m` 的 payload | 无 |
 
 补充说明：
 
@@ -445,6 +502,46 @@ fn typed(p: *P, x: u8, y: u8) void {
 类型（或 coercion 无差异）时等价；目标类型与 `T` 不同时，可能一个能编译、另一个不能，或者经过
 不同的 coercion。
 
+### 取地址：const 与生命周期
+
+`@typeName(@TypeOf(&...))` 实测：
+
+| 表达式 | 结果 |
+|---|---|
+| `&var local` | `*u32` |
+| `&const local` | `*const u32` |
+| `&f()` | `*const T` |
+| `&f().a` | `*const u32` |
+| `&@as(u32, 3)` | `*const u32` |
+
+把它当可变指针用会立刻被拒：
+
+```zig
+fn wantsMutPtr(p: *S) void { p.a += 1; }
+
+wantsMutPtr(&optval().?);   // error: expected type '*S', found '*const S'
+                            // note: cast discards const qualifier
+const q = &optval().?;
+q.a = 1;                    // error: cannot assign to constant
+if (optval()) |*p| p.a = 5; // error: cannot assign to constant（操作数是 rvalue）
+```
+
+`*p` 捕获的三种操作数（AIR 同源）：
+
+| 操作数 | `p` 的类型 | 是否物化 |
+|---|---|---|
+| `optval()`（rvalue） | `*const S` | 是：`alloc ?S` + store，再 `optional_payload_ptr(*const S)` |
+| `var m: ?S` 或 `m: *?S` 的 `m.*` | `*S` | 否：`optional_payload_ptr(*S, m)` 直指原变量 |
+| `const cu: ?S` | `*const S` | 是：const 局部要地址时被物化 |
+
+按值捕获与按指针捕获还有一份拷贝的差别：`|p|` 先取 payload 值，再 `&p` 会为这个值**另开一个槽**
+（AIR：`optional_payload` → `alloc` → store），是两份对象；`|*p|` 只物化一次，直接指向那份
+optional。
+
+生命周期：物化的槽是函数帧里的一个 `alloc`，不是“到分号结束”的临时。实测一个 24 字节的
+`return .{...}` 临时，在两个各用 512 字节栈的 `noinline` 调用之后仍读到原值（`1 2 3`）；但它仍是
+本帧对象，返回它等于返回指向本帧的指针。
+
 ## 性能
 
 ### Debug
@@ -503,6 +600,12 @@ RL 转发不引入中间对象，代价是按 provider 复制存储序列。32 �
 属于后端未触发的合并机会，不应当作保证），比 `.{...}` 形态多一次整块拷贝：typed literal 放进
 prong 时，那份临时值会被复制到每条路径。
 
+### 取地址
+
+`&rvalue` 在 Debug 下是 `alloc` + 一次整块 store；comptime 已知的操作数走 `uavRef`，连槽都没有。
+Release* 下后端通常让 sret 目标直接落在该槽（与 `for (makeIt())` 的槽同形），简单无别名用例里
+这次 store 会消失。`*p` 捕获对 place 操作数不物化，比按值捕获后再 `&` 少一份副本。
+
 AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和 `memcpy` 在 Release* 下可能被 LLVM
 消掉（简单无别名用例实测）。alias、volatile、packed 等情况下不会被消掉，语义差异始终在。
 
@@ -536,6 +639,12 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
   指针不可用）；RLS 形态下每条路径直接写目标，没有合并。
 - **“有 RL 就零拷贝”**：源是变量/参数/调用结果这类独立对象时，一次整体写入不可避免；RL 能省的是
   “为字面量先造一个对象”那一份。
+- **“rvalue 没有地址，所以 `&f()` 非法、必须先绑一个 `var`”**：`&` 会为 rvalue 物化，合法；
+  非法的是把结果当可变指针用（`*const` → `*T` 报 `cast discards const qualifier`）。
+- **“指针捕获只能用在 `var` 上”**：rvalue 与 `const` 局部都能捕获，只是 `p: *const T`；写它触发
+  `cannot assign to constant`。
+- **“`*const` 表示只读存储”**：它只是“不要通过这个指针写”的契约，对象是普通帧内槽；`@constCast`
+  能去掉 qualifier，但改的是那份临时副本（本仓禁止 `@constCast`）。
 - **`&T{...}` 不是无条件 in-place。** 当前 `address_of` 在指针结果类型已知时给操作数
   `.ref_coerced_ty`，而 typed init 只对精确 `.ref` 走 `struct_init_ref`；所以
   `return &T{...}` / `const p: *const T = &T{...}` 在 32 字节用例的 Debug IR 中是两个 `alloca` +
@@ -565,6 +674,9 @@ grep -n 'fn labeledBlockExpr' lib/std/zig/AstGen.zig
 grep -n 'fn ifExpr' lib/std/zig/AstGen.zig
 grep -n 'fn forExpr' lib/std/zig/AstGen.zig
 grep -n 'fn whileExpr' lib/std/zig/AstGen.zig
+grep -n 'fn analyzeRef' src/Sema.zig
+grep -n 'Cast to the constant pointer type' src/Sema.zig
+grep -n 'payload_is_ref' lib/std/zig/AstGen.zig
 grep -n 'nodes_need_rl.contains(node)' lib/std/zig/AstGen.zig
 grep -n 'address_of =>' lib/std/zig/AstGen.zig
 grep -n 'Explicitly typed init does not participate in RLS' lib/std/zig/AstRlAnnotate.zig
