@@ -125,8 +125,8 @@ payload 只 unwrap 一次之类的小规则。
 
 ### 2.1 v1 的边界
 
-v1 的普通 `for` 在 `src/Sema.zig` 的 `analyzeForIteratorNext` 里直接拒绝 `next` 为 `zfn`
-（`iterator 'next' cannot be a zfn`），`zirForCond` 走 `analyzeCall(..., .call)`。
+v1 的普通 `for` 在 `src/Sema.zig` 的 `zirForState` 里按循环形式/callee 形式配对，拒绝 `next`
+为 `zfn`（`iterator 'next' is a zfn; use 'zfor'`），`zirForCond` 走 `analyzeCall(..., .call)`。
 `zfor` 不改变普通 `for`：后者继续拒绝 zfn `next`，并提示改用 `zfor`。
 
 ### 2.2 `.z_call` 已具备的机制
@@ -516,3 +516,35 @@ fn attachZCallCleanup(
 - **文档登记**：`zfor` 进 `docs/z-spec.md` §1.1（compositor 元素 + 原语行）与 `docs/z-guide.md`；
   普通 `for` 的迭代器协议仍不登记。
 - **诊断措辞**：§5 是提案；实现时按测试实际输出微调，不另开用户确认。
+
+## 9. 实施状态
+
+`zfor` 已落地：词法/语法/AstGen、`ForCond` 载荷、Sema 的配对与 zcall 条件、诊断、语料与
+`docs/z-spec.md`/`docs/z-guide.md` 登记同批。`z_lowering.zig` 零改动（§4.4 成立）。
+
+### 9.1 落地形状与本文的差异
+
+- 取消清理的分析抽成 `attachZCallCleanup(sema, block, z_inst, cleanup_body)`，显式 `zcall`
+  与 `zfor` 条件共用；`.none` 站点仍先分析后丢弃（保持原有降级语义：clone 里的诊断与入队分析
+  照常发生）。
+- 泛型 `next` 的拒绝抽成 `failWithGenericForIteratorNext`。`zfor` 在读 UserRet **之前**判泛型：
+  z 表没有 template 的注册（`recordZUserRetType` 跳过 poison）,否则会报“尚未注册”而不是真原因。
+- `zfor` 的纯 range 判定排在 AstGen 的 `unbounded for loop` 之前，所以 `zfor (0..)` 也报
+  `'zfor' requires an iterator operand`。
+- 复制/接收者诊断的措辞随循环形式（`{s} loop over ...` 打印 `for` 或 `zfor`）：给 `zfor` 用户
+  建议 `for (&it)` 会再撞一条“next 是 zfn”。
+- `inline zfor` 的错误指向 `inline` token、note 在 `zfor` 节点；leaf 混用错误指向 `zfor`、note
+  指向本体的第一个 `@yield`（`ZFnScope.first_yield_node`）。
+- `zfor` 的操作数没有 `next` 时用 `'zfor' operand has no 'next' method` 这一档诊断，不再复用普通
+  `for` 的 not-indexable 报文。
+
+### 9.2 语料
+
+- 正例 `tests/zfor-*.zig` 12 例：leaf `next`、compositor `next`、循环拥有的临时值/指针借用、
+  `0..` 索引与 `else`、空循环体与 `break`、payload 跨体内 zcall、嵌套与顺序两个站点、泛型消费者的
+  两个实例、`Self`/`*const Self` 接收者、取消清理、资源 `defer`（耗尽/break/return）、`?E!T`
+  payload 的 `if`/`try` 两条路径。
+- 反例 `tests-reject/rej-zfor-*.zig` 16 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
+  跨文件非 `pub` 的 zfn `next` 复用普通 `for` 的同一条报错路径，钉子仍是
+  `tests-probe/iterator-reject/rej-iterator-not-pub.zig`（`tests-reject/` 不能放 helper 文件，
+  否则引擎会把它当用例）。

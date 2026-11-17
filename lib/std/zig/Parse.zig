@@ -1237,7 +1237,7 @@ fn parseLoopStatement(p: *Parse) !?Node.Index {
 ///     <- ForPrefix BlockExpr ( KEYWORD_else Statement )?
 ///      / ForPrefix AssignExpr ( SEMICOLON / KEYWORD_else Statement )
 fn parseForStatement(p: *Parse) !?Node.Index {
-    const for_token = p.eatToken(.keyword_for) orelse return null;
+    const for_token = p.eatToken(.keyword_for) orelse p.eatToken(.keyword_zfor) orelse return null;
 
     const scratch_top = p.scratch.items.len;
     defer p.scratch.shrinkRetainingCapacity(scratch_top);
@@ -2049,12 +2049,12 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
                     .keyword_inline => {
                         p.tok_i += 3;
                         switch (p.tokenTag(p.tok_i)) {
-                            .keyword_for => return try p.parseFor(expectExpr),
+                            .keyword_for, .keyword_zfor => return try p.parseFor(expectExpr),
                             .keyword_while => return try p.parseWhileExpr(),
                             else => return p.fail(.expected_inlinable),
                         }
                     },
-                    .keyword_for => {
+                    .keyword_for, .keyword_zfor => {
                         p.tok_i += 2;
                         return try p.parseFor(expectExpr);
                     },
@@ -2075,12 +2075,12 @@ fn parsePrimaryExpr(p: *Parse) !?Node.Index {
         .keyword_inline => {
             p.tok_i += 1;
             switch (p.tokenTag(p.tok_i)) {
-                .keyword_for => return try p.parseFor(expectExpr),
+                .keyword_for, .keyword_zfor => return try p.parseFor(expectExpr),
                 .keyword_while => return try p.parseWhileExpr(),
                 else => return p.fail(.expected_inlinable),
             }
         },
-        .keyword_for => return try p.parseFor(expectExpr),
+        .keyword_for, .keyword_zfor => return try p.parseFor(expectExpr),
         .keyword_while => return try p.parseWhileExpr(),
         .l_brace => return try p.parseBlock(),
         else => return try p.parseCurlySuffixExpr(),
@@ -2533,12 +2533,12 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
                 .keyword_inline => {
                     p.tok_i += 3;
                     switch (p.tokenTag(p.tok_i)) {
-                        .keyword_for => return try p.parseFor(expectTypeExpr),
+                        .keyword_for, .keyword_zfor => return try p.parseFor(expectTypeExpr),
                         .keyword_while => return try p.parseWhileTypeExpr(),
                         else => return p.fail(.expected_inlinable),
                     }
                 },
-                .keyword_for => {
+                .keyword_for, .keyword_zfor => {
                     p.tok_i += 2;
                     return try p.parseFor(expectTypeExpr);
                 },
@@ -2569,12 +2569,12 @@ fn parsePrimaryTypeExpr(p: *Parse) !?Node.Index {
         .keyword_inline => {
             p.tok_i += 1;
             switch (p.tokenTag(p.tok_i)) {
-                .keyword_for => return try p.parseFor(expectTypeExpr),
+                .keyword_for, .keyword_zfor => return try p.parseFor(expectTypeExpr),
                 .keyword_while => return try p.parseWhileTypeExpr(),
                 else => return p.fail(.expected_inlinable),
             }
         },
-        .keyword_for => return try p.parseFor(expectTypeExpr),
+        .keyword_for, .keyword_zfor => return try p.parseFor(expectTypeExpr),
         .keyword_while => return try p.parseWhileTypeExpr(),
         .period => switch (p.tokenTag(p.tok_i + 1)) {
             .identifier => {
@@ -3651,7 +3651,7 @@ fn parseIf(p: *Parse, comptime bodyParseFn: fn (p: *Parse) Error!Node.Index) !?N
 ///
 /// ForTypeExpr <- ForPrefix TypeExpr (KEYWORD_else TypeExpr)?
 fn parseFor(p: *Parse, comptime bodyParseFn: fn (p: *Parse) Error!Node.Index) !?Node.Index {
-    const for_token = p.eatToken(.keyword_for) orelse return null;
+    const for_token = p.eatToken(.keyword_for) orelse p.eatToken(.keyword_zfor) orelse return null;
 
     const scratch_top = p.scratch.items.len;
     defer p.scratch.shrinkRetainingCapacity(scratch_top);

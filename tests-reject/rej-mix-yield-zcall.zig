@@ -1,4 +1,4 @@
-// error: zfn cannot mix zcall and @yield
+// error: zfn cannot mix zcall/zfor and @yield
 zfn inner() void {
     @yield();
 }

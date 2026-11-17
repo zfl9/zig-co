@@ -160,15 +160,16 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **状态**：v1 已合并，本条目只做跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
 `docs/z-guide.md`/`docs/z-spec.md` 登记（与 z 方言无关）；可挂起的 `zfor` 是 z 方言循环，
-设计与重开条件见下文，登记随实现落。
+已登记在 `docs/z-guide.md` §4.1 与 `docs/z-spec.md` §1.1/§1.2，设计与重开条件见下文。
 
 - **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
   （以及 `zfor`）。
 - **存储身份与包装表达式**：字段/数组元素/全局值迭代器、`it.?`/`@as(...)` 目前按 owned copy
   处理且不触发复制诊断；扩展需要 Sema 侧的可变性/存储身份判据。
-- **zfor（可挂起 `next`）**：普通 `for` 仍拒绝 zfn `next`。用户裁定 2026-11-17 采用
-  `zfor` 作为 z 方言的循环形式；设计与实现方案见
-  `docs/discussions/2026-11-17-zfn-iterator-next.md`，尚未实现。zfn 内的普通 `next` 已由
+- **zfor（可挂起 `next`）**：普通 `for` 拒绝 zfn `next` 并提示 `zfor`；反方向 `zfor` 只接受
+  zfn `next`。用户裁定 2026-11-17 采用 `zfor` 作为 z 方言的循环形式，设计与判据见
+  `docs/discussions/2026-11-17-zfn-iterator-next.md`。`deinit` 不进协议：资源拥有型迭代器写
+  显式块作用域 + `defer`，取消由站点 cleanup 执行。zfn 内的普通 `next` 仍由
   `tests/iterator-zfn-suspend.zig` 覆盖。
 - **反例注解门禁**：`annot`/`dup` 尚未读取 `tests-probe/iterator-reject/` 的第二个 transcript。
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。

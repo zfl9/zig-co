@@ -4014,6 +4014,32 @@ test "zig fmt: zcall with a member suffix" {
     );
 }
 
+test "zig fmt: zfor" {
+    try testCanonical(
+        \\zfn count(it: *It) u32 {
+        \\    var total: u32 = 0;
+        \\    zfor (it, 0..) |value, index| {
+        \\        total += value + @as(u32, @intCast(index));
+        \\    } else {
+        \\        total += 1;
+        \\    }
+        \\    return total;
+        \\}
+        \\
+    );
+}
+
+test "zig fmt: labeled zfor" {
+    try testCanonical(
+        \\zfn count(it: *It) void {
+        \\    outer: zfor (it) |value| {
+        \\        if (value == 0) break :outer;
+        \\    }
+        \\}
+        \\
+    );
+}
+
 test "zig fmt: Block after if" {
     try testCanonical(
         \\test {

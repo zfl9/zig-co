@@ -1015,11 +1015,16 @@ const ForIterator = struct {
     /// mutable temporary the loop materialized the iterator value into.
     object_ptr: Air.Inst.Ref,
     next_fn: Air.Inst.Ref,
+    /// The callee's declared function type: for a zfn this includes the hidden task/frame/result
+    /// tail, which the condition site backfills with typed undefs.
     next_fn_ty: Type,
     /// Holds the `?T` that `next` returned in the condition, so `for_capture`
     /// can unwrap it without calling `next` a second time.
     payload_slot: Air.Inst.Ref,
     receiver: ForIteratorReceiver,
+    /// z-dialect: the loop is `zfor`, so the condition calls `next` with `zcall` instead of an
+    /// ordinary call, and the site may carry a cancel cleanup.
+    is_zfor: bool,
 };
 
 const ForIteratorReceiver = enum {
@@ -4560,10 +4565,16 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     } });
     const operand = try sema.resolveInst(extra.operand);
     const operand_ty = sema.typeOf(operand);
+    // z-dialect: the loop form must agree with the callee form. A `zfor` drives a suspendable
+    // `next`; an ordinary `for` emits a plain call, which a zfn ABI does not accept.
+    const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
 
     // Indexable operands keep their existing value semantics. Materializing them
     // would copy the aggregate and break `|*x|` aliasing.
     if (operand_ty.isIndexable(zcu)) {
+        if (is_zfor) {
+            return sema.fail(block, src, "'zfor' requires an iterator, found indexable type '{f}'; use 'for'", .{operand_ty.fmt(pt)});
+        }
         try sema.for_loop_states.put(gpa, inst, .{ .indexable = operand });
         return operand;
     }
@@ -4577,8 +4588,17 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     else
         null;
     const object_ty = borrowed_child orelse operand_ty;
-    const next_lookup = (try sema.lookupForIteratorNext(block, object_ty)) orelse
+    const next_lookup = (try sema.lookupForIteratorNext(block, object_ty)) orelse {
+        if (is_zfor) {
+            return sema.failWithOwnedErrorMsg(block, msg: {
+                const msg = try sema.errMsg(src, "'zfor' operand has no 'next' method", .{});
+                errdefer msg.destroy(gpa);
+                try sema.errNote(src, msg, "zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'", .{});
+                break :msg msg;
+            });
+        }
         return sema.failWithInvalidForOperand(block, src, operand_ty);
+    };
 
     // The loop form is unsupported regardless of whether `next` could be called,
     // so reject it before the declaration is checked: an inline loop would never
@@ -4602,6 +4622,33 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .fn_ty = sema.typeOf(next_value),
     };
 
+    // z-dialect: pairing the loop form with the callee form is a property of the loop, not of
+    // the operand's storage, so it is settled before any of the copy/receiver diagnostics below
+    // can speak about the wrong problem.
+    if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "'zfor' requires next to be a zfn; use 'for'", .{});
+            errdefer msg.destroy(gpa);
+            try sema.errNote(src, msg, "next is an ordinary function", .{});
+            try sema.errNote(zcu.navSrcLoc(next_decl.nav), msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+    if (!is_zfor and next_decl.fn_ty.isZFn(zcu)) {
+        return sema.failWithOwnedErrorMsg(block, msg: {
+            const msg = try sema.errMsg(src, "iterator 'next' is a zfn; use 'zfor'", .{});
+            errdefer msg.destroy(gpa);
+            try sema.errNote(src, msg, "a normal for cannot emit a zcall", .{});
+            try sema.errNote(zcu.navSrcLoc(next_decl.nav), msg, "declared here", .{});
+            break :msg msg;
+        });
+    }
+    // AstGen rejects the lexical comptime block; this covers a generic instance evaluated at
+    // comptime, where the same body runs with `block.isComptime()` set.
+    if (is_zfor and block.isComptime()) {
+        return sema.fail(block, src, "zfor is not allowed in a comptime block", .{});
+    }
+
     // A runtime loop cannot hold a value with no runtime representation. The
     // normal comptime-alloc path would let such a loop run, but then the
     // iterator's state would live only at comptime while the loop runs at
@@ -4610,26 +4657,29 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{object_ty.fmt(pt)});
     }
 
-    const next = try sema.analyzeForIteratorNext(block, src, next_decl, object_ty);
+    const next = try sema.analyzeForIteratorNext(block, src, next_decl, object_ty, is_zfor);
 
     // `Self` and `*const Self` receivers cannot advance the iterator object's own
     // fields, so copying a mutable local or a dereference is not observable there.
     // Only a `*Self` receiver turns the copy into a lost advancement.
     const advances_object = next.receiver == .by_pointer and !next.receiver_is_const;
+    // The advice must name the loop form the user wrote: suggesting `for` at a `zfor` would
+    // hand back a loop that rejects the same zfn `next` again.
+    const loop_kw = if (is_zfor) "zfor" else "for";
     if (borrowed_child == null and advances_object) {
         if (extra.flags & Zir.Inst.ForState.Flags.operand_is_mutable_local != 0) {
             return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "for loop over a mutable iterator local would advance a copy", .{});
+                const msg = try sema.errMsg(src, "{s} loop over a mutable iterator local would advance a copy", .{loop_kw});
                 errdefer msg.destroy(gpa);
-                try sema.errNote(src, msg, "use 'for (&it)' to advance the existing local in place", .{});
+                try sema.errNote(src, msg, "use '{s} (&it)' to advance the existing local in place", .{loop_kw});
                 break :msg msg;
             });
         }
         if (extra.flags & Zir.Inst.ForState.Flags.operand_is_deref != 0) {
             return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "for loop over a dereferenced iterator would advance a copy", .{});
+                const msg = try sema.errMsg(src, "{s} loop over a dereferenced iterator would advance a copy", .{loop_kw});
                 errdefer msg.destroy(gpa);
-                try sema.errNote(src, msg, "use the pointer directly when it is mutable, or bind a mutable copy and iterate 'for (&copy)'", .{});
+                try sema.errNote(src, msg, "use the pointer directly when it is mutable, or bind a mutable copy and iterate '{s} (&copy)'", .{loop_kw});
                 break :msg msg;
             });
         }
@@ -4658,6 +4708,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         .next_fn_ty = next_decl.fn_ty,
         .payload_slot = payload_slot,
         .receiver = next.receiver,
+        .is_zfor = is_zfor,
     } });
     return object_ptr;
 }
@@ -4722,6 +4773,11 @@ fn analyzeForIteratorNext(
     src: LazySrcLoc,
     decl: ForIteratorDecl,
     object_ty: Type,
+    /// z-dialect: the loop form. `zirForState` already required it to agree with the callee
+    /// (a zfn for `zfor`, an ordinary function otherwise), so this selects how the signature is
+    /// read: a zfn's declared type carries the hidden task/frame/result tail, and its user return
+    /// type lives in the z table instead of the machine return type.
+    is_zfor: bool,
 ) CompileError!ForIteratorNext {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -4732,28 +4788,29 @@ fn analyzeForIteratorNext(
     if (fn_ty.zigTypeTag(zcu) != .@"fn") {
         return sema.failWithForIteratorSignature(block, src, decl_src);
     }
-    // A zfn's ABI does not match an ordinary call, and `for` emits one; check it
-    // before the argument count, whose hidden parameters would mask this reason.
-    if (fn_ty.isZFn(zcu)) {
-        return sema.failWithOwnedErrorMsg(block, msg: {
-            const msg = try sema.errMsg(src, "iterator 'next' cannot be a zfn", .{});
-            errdefer msg.destroy(sema.gpa);
-            try sema.errNote(src, msg, "for calls next as an ordinary function", .{});
-            try sema.errNote(decl_src, msg, "declared here", .{});
-            break :msg msg;
-        });
-    }
+    assert(fn_ty.isZFn(zcu) == is_zfor);
     const func_ty_info = zcu.typeToFunc(fn_ty).?;
+    // A generic zfn has no registered UserRet yet (the z table registers one per instance, and
+    // `recordZUserRetType` skips a poison return), so the generic shape has to be rejected before
+    // the lookup that reads it, or the loop reports the missing registration instead of the reason.
+    if (is_zfor and func_ty_info.is_generic) {
+        return sema.failWithGenericForIteratorNext(block, src, decl_src);
+    }
+    // `ret_ty` is the type the user wrote. For a zfn it is the z-side UserRet: its machine return
+    // type is the drive protocol's, not the loop payload's.
+    const ret_ty = if (is_zfor)
+        try sema.zUserRetTypeOfCallee(block, decl_src, decl.value)
+    else
+        Type.fromInterned(func_ty_info.return_type);
     // A comptime-only return type marks the declaration generic in Sema (it needs
     // comptime evaluation). Report the storage reason instead: the payload has no
     // runtime representation, so a runtime `for` cannot hold it. A genuinely
     // generic `next` still reports its own diagnostic below.
-    const ret_ty = Type.fromInterned(func_ty_info.return_type);
     if (!block.isComptime() and try ret_ty.comptimeOnlySema(pt)) {
         const comptime_only_ty = if (ret_ty.zigTypeTag(zcu) == .optional) ret_ty.optionalChild(zcu) else ret_ty;
         return sema.fail(block, src, "value with comptime-only type '{f}' depends on runtime control flow", .{comptime_only_ty.fmt(pt)});
     }
-    if (func_ty_info.is_generic) {
+    if (!is_zfor and func_ty_info.is_generic) {
         // `funcCommon` also marks a function generic when a parameter or the
         // return type is comptime-only: such a signature needs comptime
         // evaluation, not an unresolved type. A runtime loop still rejects every
@@ -4768,16 +4825,18 @@ fn analyzeForIteratorNext(
             }
         };
         if (!block.isComptime() or unresolved) {
-            return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
-                errdefer msg.destroy(sema.gpa);
-                try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
-                try sema.errNote(decl_src, msg, "declared here", .{});
-                break :msg msg;
-            });
+            return sema.failWithGenericForIteratorNext(block, src, decl_src);
         }
     }
-    if (func_ty_info.param_types.len != 1) {
+    // A zfn's declared type ends in the hidden task/frame/result parameters the call site
+    // backfills, so its user parameters stop before that tail; `next` takes exactly one (the
+    // receiver) in either form.
+    const declared_param_count: u32 = @intCast(func_ty_info.param_types.len);
+    const user_param_count = if (is_zfor)
+        Type.zAbiHiddenStart(true, declared_param_count)
+    else
+        declared_param_count;
+    if (user_param_count != 1) {
         return sema.failWithForIteratorSignature(block, src, decl_src);
     }
 
@@ -4797,10 +4856,11 @@ fn analyzeForIteratorNext(
             errdefer msg.destroy(sema.gpa);
             const is_fallible = ret_ty.zigTypeTag(zcu) == .error_union and
                 ret_ty.errorUnionPayload(zcu).zigTypeTag(zcu) == .optional;
+            const loop_kw = if (is_zfor) "zfor" else "for";
             if (is_fallible) {
-                try sema.errNote(src, msg, "for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'", .{});
+                try sema.errNote(src, msg, "{s} cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'", .{loop_kw});
             } else {
-                try sema.errNote(src, msg, "'for' stops when 'next' returns null", .{});
+                try sema.errNote(src, msg, "'{s}' stops when 'next' returns null", .{loop_kw});
             }
             try sema.errNote(decl_src, msg, "declared here", .{});
             break :msg msg;
@@ -4812,6 +4872,21 @@ fn analyzeForIteratorNext(
         .receiver_is_const = receiver_is_const,
         .payload_ty = ret_ty.optionalChild(zcu),
     };
+}
+
+fn failWithGenericForIteratorNext(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    decl_src: LazySrcLoc,
+) CompileError {
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
+        errdefer msg.destroy(sema.gpa);
+        try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
+        try sema.errNote(decl_src, msg, "declared here", .{});
+        break :msg msg;
+    });
 }
 
 fn failWithForIteratorSignature(
@@ -4876,8 +4951,11 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const tracy = trace(@src());
     defer tracy.end();
 
+    const pt = sema.pt;
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
-    const extra = sema.code.extraData(Zir.Inst.MultiOp, inst_data.payload_index);
+    const extra = sema.code.extraData(Zir.Inst.ForCond, inst_data.payload_index);
     const args = sema.code.refSlice(extra.end, extra.data.operands_len);
     const src = block.nodeOffset(inst_data.src_node);
 
@@ -4904,6 +4982,39 @@ fn zirForCond(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
         .by_value => try sema.analyzeLoad(block, src, it.object_ptr, src),
         .by_pointer => it.object_ptr,
     };
+    if (it.is_zfor) {
+        // The zfn signature ends in the hidden task/frame/result parameters; the pass backfills
+        // their values, so the site only has to satisfy the parameter list with typed undefs.
+        const func_ty_info = zcu.typeToFunc(it.next_fn_ty).?;
+        var next_args: [1 + z_hidden_param_count]Air.Inst.Ref = undefined;
+        next_args[0] = receiver;
+        for (1..next_args.len) |i| {
+            const hidden_ty = Type.fromInterned(func_ty_info.param_types.get(ip)[i]);
+            next_args[i] = Air.internedToRef((try pt.undefValue(hidden_ty)).toIntern());
+        }
+        _ = try sema.checkCallArgumentCount(block, it.next_fn, src, it.next_fn_ty, next_args.len, false);
+        const next_val = try sema.expandZCall(.{
+            .block = block,
+            .func = it.next_fn,
+            .func_ty = it.next_fn_ty,
+            .callee_src = src,
+            .call_src = src,
+            .args_len = 1,
+            .ensure_result_used = false,
+            // The condition has no `dbg_stmt` of its own to point the inner call at; the loop's
+            // node is the site, and `expandZCall` accepts none.
+            .call_dbg_node = null,
+            .args_info = .{ .resolved = .{ .src = src, .args = &next_args } },
+        });
+        // The cancel cleanup belongs to the site, not to an iteration: every drive that reaches
+        // this condition re-enters the same arms, and the clone was taken once at the loop header.
+        if (extra.data.cleanup_len != 0) {
+            const cleanup_body = sema.code.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
+            try sema.attachZCallCleanup(block, next_val, cleanup_body);
+        }
+        try sema.storePtr2(block, src, it.payload_slot, src, next_val, src, .store);
+        return sema.analyzeIsNull(block, next_val, true);
+    }
     var next_args = [1]Air.Inst.Ref{receiver};
     const next_val = try sema.analyzeCall(block, it.next_fn, it.next_fn_ty, src, src, .auto, false, .{
         .resolved = .{ .src = src, .args = &next_args },
@@ -8277,23 +8388,31 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     });
 }
 
-/// z-dialect: cancel cleanup range for one `zcall` site. The clone range is analyzed into a side
-/// sub-block, never inline: normal flow must not run it, and no AIR z instruction is emitted (the flat
-/// emitter splices the recorded indices onto the cancel arm of the site's done path). No AIR
-/// instruction references the range either: it is written into the site's own `z_call` payload, and
-/// the lowering tables it as a body from there and treats its members as live instructions.
-/// A z instruction with no associated site degrades to a skip, which is the behavior without any cleanup
-/// at all. Returns void, like the `.@"defer"` case, which likewise emits nothing itself.
-fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
-    const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
-    // The anchor names the `zcall` site this instruction follows in the ZIR stream, so it belongs
-    // to the point before the body analysis below -- that analysis is exactly where "now" stops
-    // being this instruction's position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer,
-    // so the body cannot move the anchor; the assertion turns that cross-file rule into a checked
-    // fact instead of a reason to read the slot late.
-    const owner = sema.z_last_zcall;
-    const owner_func = sema.z_last_zcall_func;
+/// z-dialect: attach one cancel cleanup to the `zcall` site it belongs to. The clone range is
+/// analyzed into a side sub-block, never inline: normal flow must not run it, and no AIR z
+/// instruction is emitted (the flat emitter splices the recorded indices onto the cancel arm of the
+/// site's done path). No AIR instruction references the range either: it is written into the
+/// site's own `z_call` payload, and the lowering tables it as a body from there and treats its
+/// members as live instructions.
+///
+/// Two callers own the two kinds of site: `zirZDeferCleanup` attaches the clone AstGen emitted
+/// after an explicit `zcall`, and the `zfor` condition attaches the clone taken at the loop
+/// header. Both pass the body; the site is already known, so nothing is looked up by position.
+/// `owner == .none` means the clone has no site (the explicit path's anchor belongs to another
+/// function or to no site at all): the body is analyzed and dropped.
+fn attachZCallCleanup(
+    sema: *Sema,
+    block: *Block,
+    owner: Air.Inst.Ref,
+    cleanup_body: []const Zir.Inst.Index,
+) CompileError!void {
+    // The association anchor names the `zcall` site the clone belongs to, so it has to be read
+    // before the body analysis: that analysis is exactly where "now" stops being the site's
+    // position. AstGen bans `zcall` (and `@yield`) inside defer/errdefer, so the body cannot move
+    // the anchor; the assertion turns that cross-file rule into a checked fact instead of a reason
+    // to read the slot late.
+    const anchor = sema.z_last_zcall;
+    const anchor_func = sema.z_last_zcall_func;
     var sub = block.makeSubBlock();
     defer sub.instructions.deinit(sema.gpa);
     // A cleanup body is closed by a trailing `.break_inline` exactly like a defer body, so the walk
@@ -8303,10 +8422,12 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
         error.ComptimeBreak => {},
         else => |e| return e,
     };
-    std.debug.assert(sema.z_last_zcall == owner and sema.z_last_zcall_func == owner_func);
+    std.debug.assert(sema.z_last_zcall == anchor and sema.z_last_zcall_func == anchor_func);
+    // A clone with no site of its own is only analyzed and then dropped: its own diagnostics and
+    // queued analyses are part of the program, but nothing will ever splice it.
+    if (owner == .none) return;
     // An empty cleanup never reaches here (AstGen skips emission); degrade to a skip.
-    if (sub.instructions.items.len == 0) return .void_value;
-    if (owner == .none or owner_func != sema.func_index) return .void_value;
+    if (sub.instructions.items.len == 0) return;
     // Record the members the way every other AIR body is recorded: as an `air_extra` slice of
     // instruction indices. That makes the cleanup a body the lowering can table and label like any
     // other, so its members reach the emitter through the same walk -- and the cross-suspend
@@ -8330,6 +8451,20 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
         @panic("zcall cleanup anchor is not an instruction");
     const owner_payload = sema.air_instructions.items(.data)[@intFromEnum(owner_inst)].ty_pl.payload;
     Air.setZCallCleanupRange(&sema.air_extra, owner_payload, .{ .off = off, .len = @intCast(members.len) });
+}
+
+/// z-dialect: cancel cleanup of an explicit `zcall`. AstGen emits this instruction right after the
+/// site, so the association comes from `z_last_zcall`. A site this analysis no longer owns (the
+/// anchor belongs to another function or there is none) degrades to a skip, which is the behavior
+/// without any cleanup at all. Returns void, like the `.@"defer"` case, which likewise emits
+/// nothing itself.
+fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].z_defer_cleanup;
+    const cleanup_body = sema.code.bodySlice(inst_data.index, inst_data.len);
+    // Read before the analysis below; `attachZCallCleanup` re-checks that the analysis left the
+    // anchor alone.
+    const owner: Air.Inst.Ref = if (sema.z_last_zcall_func == sema.func_index) sema.z_last_zcall else .none;
+    try sema.attachZCallCleanup(block, owner, cleanup_body);
     return .void_value;
 }
 
@@ -8518,13 +8653,16 @@ fn hasZCallPath(zcu: *const Zcu, gpa: Allocator, from: InternPool.Index, target:
 /// cuts it out of the block flow, and leaves the outer z instruction as the user-visible value.
 const ZCallSite = struct {
     block: *Block,
-    inst: Zir.Inst.Index,
     func: Air.Inst.Ref,
     func_ty: Type,
     callee_src: LazySrcLoc,
     call_src: LazySrcLoc,
     args_len: u32,
     ensure_result_used: bool,
+    /// The `dbg_stmt` the inner call is attributed to: the one AstGen emits ahead of the `zcall`
+    /// instruction itself. A site synthesized by Sema (a `zfor` condition) has no such statement
+    /// and passes null.
+    call_dbg_node: ?Zir.Inst.Index,
     /// `any_arg_is_error` may point at a local of the caller's frame; `analyzeCall` runs inside
     /// this call, so that frame is still live.
     args_info: CallArgsInfo,
@@ -8550,10 +8688,8 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
         }
     }
 
-    // AstGen ensures that a call instruction is always preceded by a dbg_stmt instruction.
-    const call_dbg_node: Zir.Inst.Index = @enumFromInt(@intFromEnum(site.inst) - 1);
     const call_start: usize = block.instructions.items.len;
-    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, call_dbg_node, .z_call);
+    const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, site.call_dbg_node, .z_call);
     // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
     // not have shrunk below our entry point; the cut below drops only our own appended suffix.
     // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
@@ -8718,7 +8854,9 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
 
     return sema.expandZCall(.{
         .block = block,
-        .inst = inst,
+        // AstGen emits a `dbg_stmt` immediately before a `zcall` instruction, so the site's own
+        // index names it by the predecessor.
+        .call_dbg_node = @enumFromInt(@intFromEnum(inst) - 1),
         .func = func,
         .func_ty = func_ty,
         .callee_src = callee_src,
@@ -8777,7 +8915,9 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     return sema.expandZCall(.{
         .block = block,
-        .inst = inst,
+        // AstGen emits a `dbg_stmt` immediately before a `zcall` instruction, so the site's own
+        // index names it by the predecessor.
+        .call_dbg_node = @enumFromInt(@intFromEnum(inst) - 1),
         .func = func,
         .func_ty = func_ty,
         .callee_src = callee_src,

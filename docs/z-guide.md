@@ -105,14 +105,61 @@ pub const ZTaskContext = struct {
 
 | 原语 | 可用位置 | 语义 |
 |---|---|---|
-| `zfn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield` 或 `zcall` ✓；**不**能 `@yield` 与 `zcall` 混用 ✓ |
+| `zfn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield`、`zcall` 或 `zfor` ✓；**不**能 `@yield` 与 `zcall`/`zfor` 混用 ✓ |
 | `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
 | `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
+| `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
 | `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZTaskContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.yielded`/`.resuming`/`.done`/`.canceled` ✓） |
 | `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
+
+### 4.1 可挂起迭代：`zfor`
+
+`next` 是 `zfn` 的迭代器由 `zfor` 驱动：每次条件求值是一条 `zcall`，所以解析到一半的中间状态
+留在 `next` 自己的帧里，循环按**元素粒度**推进 ✓。
+
+```zig
+const MsgIter = struct {
+    conn: *Conn,
+    buf: [4096]u8 = undefined,
+    end: usize = 0,
+
+    // compositor：不够一帧就 zcall 读 I/O（leaf 在那里 @yield）。
+    zfn next(self: *MsgIter) ?Msg { /* ... */ },
+};
+
+zfn session(ctx: *Ctx) u32 {
+    {
+        var it = MsgIter{ .conn = ctx.conn };
+        defer it.deinit(); // 块作用域管清理：正常退出、break、return 各一次
+        zfor (&it) |msg| {
+            _ = zcall handle(ctx, msg);
+        }
+    }
+    return 0;
+}
+```
+
+* 操作数：值或**一级指针**，其类型（或指针目标）的 `next` 必须是 `zfn`、非泛型、返回 `?T`
+  （`?E!T` 也接受，payload 是 `E!T`，body 自己 `try`/`catch`）；接收者仍是
+  `Self`/`*Self`/`*const Self`，可变局部配 `*Self` 时必须写 `zfor (&it)` ✓。
+* 只有 `zfor` 能驱动 zfn `next`；普通 `for` 遇到 zfn `next` 报错并提示 `zfor` ✓。反过来
+  `zfor` 只接受迭代器：indexable 操作数、纯 range、与有界 range 混用都拒绝（用 `for`）✓。
+* 索引仍写 `zfor (&it, 0..)` ✓；`else`/`break`/标签与 `for` 同义 ✓。
+* **`deinit` 不在协议内** ✓：资源拥有型迭代器写显式块作用域 + `defer`；
+  `zfor` 站点的取消清理跑的就是这条 `defer` ✓。迭代器不需要清理、也不需要循环后观察状态时，
+  直接写 `zfor (makeIterator())`，循环拥有这个临时值 ✓。
+* 取消：`next` 挂起期间 `@cancel`，站点在 `canceling` 下跳到取消臂 ⇒ 未投递的 `?T` 不会被
+  观察到，循环体与 `else` 都不跑，也不会再调 `next` ✓；站点处仍存活的 plain `defer` 各跑一次，
+  终态 `.canceled` ✓（`tests/zfor-cancel-cleanup.zig`）。
+* 位置限制与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`/`errdefer`、comptime 块里；leaf
+  与 `zfor` 互斥；`inline zfor` 拒绝（挂起循环不按索引展开）✓。
+
+钉子：`tests/zfor-*.zig`（12 例：leaf/compositor `next`、临时值、`0..`、`else`、空体、payload
+跨 zcall、嵌套、泛型实例、`Self`/`*const Self`、取消、资源 `defer`、`?E!T`）与
+`tests-reject/rej-zfor-*.zig`、`rej-for-zfn-next.zig`。
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`
@@ -122,15 +169,16 @@ pub const ZTaskContext = struct {
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
-* `defer` / `errdefer` **体内**挂起（`@yield` 或 `zcall`）✓；
-* **comptime 内**使用原语（`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
+* `defer` / `errdefer` **体内**挂起（`@yield`、`zcall` 或 `zfor`）✓；
+* **comptime 内**使用原语（`@yield`/`zcall`/`zfor`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
 * **递归**（直接 ✓ 或间接 ✓）—— 指 `zcall` 链上的递归：调用点的子帧按值内联进父帧，环会让帧成为无限
   类型，所以前端在闭合环的那次调用上报错。`@spawn` 的递归（自 spawn / 互相 spawn）**不受此限** ✓：
   新 task 单独分配，发起 @spawn 的帧只存指针，环只是用户程序。
 
 **b) `zfn` 自身的形状** ✓：
 
-* 空体 / 无体（`zfn` 必须含 `@yield` 或 `zcall` ✓）；`inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
+* 空体 / 无体（`zfn` 必须含 `@yield`、`zcall` 或 `zfor` ✓）；`@yield` 与 `zcall`/`zfor` 混用 ✓；
+  `inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
 * 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `zfn` ✓；
 * 返回**推断错误集** `!T` ✓（写显式错误集 ✓）。
 
@@ -139,6 +187,11 @@ pub const ZTaskContext = struct {
 * 像普通函数那样调用 `zfn` ✓（必须走 `zcall` ✓），手工补隐藏参数 ✓，`z` 调用修饰符语法 ✓；
 * `zcall` 的**操作数不是调用** ✓ / 被调者不是 `zfn` ✓ / 实参个数或类型不符（含把 `void` 值传给非 `void` 形参）✓；
 * 在普通 `fn` 或 comptime 里用 `zcall` ✓；
+* `zfor` 的位置：普通 `fn`、`defer`/`errdefer`、comptime 块、`inline zfor` ✓；
+* `zfor` 的操作数：不是迭代器（indexable ✓、纯 range ✓、与有界 range 混用 ✓、没有 `next` ✓）；
+  `next` 不是 zfn（配普通 `for` 时同样拒，提示换成 `zfor` ✓）；
+  `next` 形状不对（泛型 ✓、非 optional ✓、`!?T` ✓、接收者不是 `Self`/`*Self`/`*const Self` ✓）；
+  对迭代器元素做 `|*x|` 捕获 ✓；`var` 局部配 `next(*Self)`（会推进副本，提示写 `zfor (&it)` ✓）；
 * `@spawn` 的分配对齐 **`A > 32768`** ⇒ 编译错 ✓（任务头的 `alloc_align` 是 u16 字节字段，最大可表示
   的 2 的幂是 32768；`tests-reject/rej-spawn-align-too-large.zig` ✓）。
 

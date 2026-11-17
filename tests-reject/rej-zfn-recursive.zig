@@ -11,7 +11,7 @@
 // unused cycle is not rejected (bodies that no code path needs are never analyzed, so they
 // record no edges -- verified by probe).
 // The body deliberately uses zcall without @yield: with both, the mix guard
-// ("zfn cannot mix zcall and @yield") would fire first and hide the recursion path.
+// ("zfn cannot mix zcall/zfor and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

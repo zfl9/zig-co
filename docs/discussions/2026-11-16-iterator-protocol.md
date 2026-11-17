@@ -1179,8 +1179,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
   求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
   `tests-probe/iterator/recursive-comptime.zig` 钉住同函数递归分析。
-- 状态表值只存 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver`；
-  `receiver_is_const` 只在 `for_state` 分类时使用，不进表。
+- 状态表值只存 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver` 与（`zfor`
+  落地后）`is_zfor`；`receiver_is_const` 只在 `for_state` 分类时使用，不进表。
 - comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
   `value with comptime-only type '{f}' depends on runtime control flow`。注意
   `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
@@ -1189,10 +1189,11 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - 普通 `for` 的语料放在 `tests-probe/iterator{,-reject}/`，入口
   `work/suites/run-iterator{,-reject}.sh`；普通 `for` 的迭代器协议不登记
   `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16：与 z 方言无关）。
-  `zfor` 是 z 方言循环，其 z 方言面与语料随实现登记。
+  `zfor` 是 z 方言循环，已登记 `docs/z-spec.md` §1.1/§1.2 与 `docs/z-guide.md` §4.1，
+  语料在 `tests/zfor-*.zig` 与 `tests-reject/rej-zfor-*.zig`。
 - zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已在 Debug / ReleaseSafe / ReleaseFast
   验证：`tests/iterator-zfn-suspend.zig`。`next` 本身是 zfn 的普通 `for` 仍按 §6.2 拒绝；
-  可挂起形式是 `zfor`，设计见 `2026-11-17-zfn-iterator-next.md`，尚未实现。
+  可挂起形式 `zfor` 已落地，设计与判据见 `2026-11-17-zfn-iterator-next.md`。
 
 ### 9.3 遗留事项
 
@@ -1208,10 +1209,9 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
   `tests-probe/iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
   它们纳入机器对账，需要让注解门读取第二个 transcript。
-- **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`。用户裁定 2026-11-17 采用
-  `zfor` 作为 z 方言的循环形式；设计与实现方案见
-  `2026-11-17-zfn-iterator-next.md`，尚未实现。zfn 内的普通 `next` 已通过
-  `tests/iterator-zfn-suspend.zig` 验证，不涉及这条路径。
+- **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`（提示 `zfor`）。用户裁定 2026-11-17
+  采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
+  落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。
 - **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
   合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数
   尚未在新指纹上重取。更新前不要把旧水线当现行基准。

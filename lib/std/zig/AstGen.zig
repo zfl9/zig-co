@@ -87,6 +87,10 @@ const ZFnScope = struct {
     is_zfn: bool,
     has_yield: bool,
     has_call: bool,
+    /// z-dialect: the first `@yield` node of this body. A `zfor` in a leaf reports the mix at the
+    /// loop and names the earlier `@yield`, which is closer to both constructs than the function
+    /// declaration the tail check would point at.
+    first_yield_node: ?Ast.Node.Index = null,
 };
 /// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result).
 /// This is the single definition for the whole compiler: AstGen produces these parameters,
@@ -4634,10 +4638,10 @@ fn fnDeclInner(
     if (is_zfn) {
         const z_top = &astgen.zfn_stack.items[z_scope_base];
         if (z_top.has_yield and z_top.has_call) {
-            return astgen.failNode(decl_node, "zfn cannot mix zcall and @yield", .{});
+            return astgen.failNode(decl_node, "zfn cannot mix zcall/zfor and @yield", .{});
         }
         if (!z_top.has_yield and !z_top.has_call) {
-            return astgen.failNode(decl_node, "zfn must contain zcall or @yield", .{});
+            return astgen.failNode(decl_node, "zfn must contain zcall, zfor or @yield", .{});
         }
     }
     _ = try decl_gz.addBreakWithSrcNode(.break_inline, decl_inst, func_inst, decl_node);
@@ -7041,6 +7045,23 @@ fn forExpr(
     }
     const tree = astgen.tree;
     const gpa = astgen.gpa;
+    // z-dialect: `zfor` drives a suspendable `next`, so the loop form is visible in the syntax
+    // (a keyword) rather than inferred from the operand type.
+    const is_zfor = tree.tokenTag(for_full.ast.for_token) == .keyword_zfor;
+    if (is_zfor) {
+        if (is_inline) {
+            const note = try astgen.errNoteTok(for_full.inline_token.?, "zfor is a suspendable loop; it is not unrolled", .{});
+            return astgen.failNodeNotes(node, "inline zfor is not supported", .{}, &.{note});
+        }
+        // A z primitive has no comptime semantics to fold to; the Sema side repeats this for
+        // generic instances analyzed at comptime.
+        if (parent_gz.is_comptime) {
+            return astgen.failNode(node, "zfor is not allowed in a comptime block", .{});
+        }
+        // Registers the compositor before the operand expressions and the body, so a `zfor` in a
+        // leaf is reported at the loop instead of at the declaration the tail check would name.
+        try noteZFor(astgen, node);
+    }
 
     // For counters, this is the start value; for indexables, this is the base
     // pointer that can be used with elem_ptr and similar instructions.
@@ -7056,6 +7077,9 @@ fn forExpr(
     // per-input state Sema records.
     const states = try gpa.alloc(Zir.Inst.Ref, for_full.ast.inputs.len);
     defer gpa.free(states);
+    // z-dialect: whether any input is non-range. `zfor` needs one; only ranges would be a plain
+    // index loop, which is what `for` spells.
+    var any_non_range_input = false;
 
     // We will use a single zero-based counter no matter how many indexables there are.
     const index_ptr = blk: {
@@ -7116,6 +7140,7 @@ fn forExpr(
                 const ownership = try forOperandOwnership(astgen, scope, input);
                 var flags: u32 = 0;
                 if (is_inline) flags |= Zir.Inst.ForState.Flags.is_inline;
+                if (is_zfor) flags |= Zir.Inst.ForState.Flags.is_zfor;
                 switch (ownership) {
                     .none => {},
                     .mutable_local => flags |= Zir.Inst.ForState.Flags.operand_is_mutable_local,
@@ -7128,11 +7153,18 @@ fn forExpr(
                 });
 
                 any_len_checks = true;
+                any_non_range_input = true;
                 indexable_ref.* = state;
                 len_refs.* = .{ state, .none };
                 state_ref.* = state;
             }
         }
+    }
+
+    // The loop form is checked first: "requires an iterator operand" names what a `zfor` is
+    // missing, while the index-loop diagnostics below describe a loop the user did not write.
+    if (is_zfor and !any_non_range_input) {
+        return astgen.failNode(node, "'zfor' requires an iterator operand", .{});
     }
 
     if (!any_len_checks) {
@@ -7169,6 +7201,11 @@ fn forExpr(
     var cond_scope = parent_gz.makeSubBlock(&loop_scope.base);
     defer cond_scope.unstack();
 
+    // z-dialect: the `zfor` condition is a `zcall` site, so it owns the live plain defers as its
+    // cancel cleanup. The clone is taken once, at the loop header: every iteration re-enters the
+    // same site, and a cleanup range belongs to the site, not to an iteration.
+    const cleanup: ZBodyRange = if (is_zfor) try cloneZDefers(parent_gz, scope) else .{};
+
     // Check the condition. With an iterator operand the condition is produced by
     // calling `next`, so the shared length is not consulted; `for_len` returns a
     // dummy when only an iterator bounds the loop.
@@ -7178,9 +7215,11 @@ fn forExpr(
             state_count += @intFromBool(state_ref != .none);
         }
         const operands_len = state_count + 2;
-        try astgen.extra.ensureUnusedCapacity(gpa, @typeInfo(Zir.Inst.MultiOp).@"struct".fields.len + operands_len);
-        const cond_inst = try cond_scope.addPlNode(.for_cond, node, Zir.Inst.MultiOp{
+        try astgen.extra.ensureUnusedCapacity(gpa, @typeInfo(Zir.Inst.ForCond).@"struct".fields.len + operands_len);
+        const cond_inst = try cond_scope.addPlNode(.for_cond, node, Zir.Inst.ForCond{
             .operands_len = operands_len,
+            .cleanup_index = cleanup.index,
+            .cleanup_len = cleanup.len,
         });
         astgen.extra.appendAssumeCapacity(@intFromEnum(index));
         astgen.extra.appendAssumeCapacity(@intFromEnum(len));
@@ -10500,7 +10539,22 @@ fn zFnScopeTopOrFail(
 fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = try zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "@yield is not allowed in a defer or errdefer", .{});
+    if (!top.has_yield) top.first_yield_node = node;
     top.has_yield = true;
+}
+
+/// z-dialect: registers `zfor`. It must be inside a zfn (compositor), and the loop's condition
+/// emits a `zcall`, so it carries `zcall`'s placement rules and classification effect.
+/// A leaf that reaches a `zfor` mixes the two z element families: report that at the loop rather
+/// than at the function declaration, and name the earlier `@yield` so both sides are visible.
+fn noteZFor(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
+    const top = try zFnScopeTopOrFail(astgen, node, "zfor is not allowed outside a zfn");
+    if (astgen.z_defer_depth > 0) return astgen.failNode(node, "zfor is not allowed in a defer or errdefer", .{});
+    if (top.first_yield_node) |yield_node| {
+        const note = try astgen.errNoteNode(yield_node, "@yield here", .{});
+        return astgen.failNodeNotes(node, "zfn cannot mix zcall/zfor and @yield", .{}, &.{note});
+    }
+    top.has_call = true;
 }
 
 /// z-dialect: registers `zcall`. It must be inside a zfn (compositor), otherwise it is rejected gracefully.
@@ -10516,54 +10570,69 @@ fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     _ = try zFnScopeTopOrFail(astgen, node, "@task is not allowed outside a zfn");
 }
 
-/// z-dialect: splice a cancel cleanup sub-body into extra and emit its instruction. Must not be called
-/// for a body that turned out empty -- sites with no live plain defers cost nothing at all (no
-/// instruction, no Sema table entry).
-/// z-dialect: cancel cleanup for one `zcall` site. The live set is exactly the current scope stack,
-/// so the same genDefers call the normal exits use is reused verbatim into a side sub-body
-/// (errdefers excluded by .normal_only: a cancel is not an error return).
+/// z-dialect: a fresh clone range in `astgen.extra`, named `{index, len}` like the body ranges
+/// `.@"defer"` and `.z_defer_cleanup` share. `len == 0` means the clone is empty, and `index` is
+/// then meaningless.
+const ZBodyRange = struct {
+    index: u32 = 0,
+    len: u32 = 0,
+};
+
+/// z-dialect: clone the live plain defers at `scope` into a side sub-body appended to
+/// `astgen.extra`, and report its range. The live set is exactly the current scope stack, so the
+/// same `genDefers` call the normal exits use is reused verbatim (`normal_only`: a cancel is not
+/// an error return, so errdefers are excluded).
 ///
 /// `makeSubBlock` hands back a block whose `instructions` list *shares the caller's buffer*, and
 /// `unstack` re-winds only the sub-block's own length to the watermark taken here. An instruction
 /// added through the sub-block therefore never enters the caller's list -- the caller's next
 /// append reuses that slot and the marked index drops out of the body the analyzer walks. So the
-/// members are collected in the sub-block, spliced out of it, and the instruction is emitted through
-/// the caller's own `gz` only after the sub-block is wound back. The splice must stay before the
-/// `unstack` (and before any caller append), or the slice it reads is already reused memory.
+/// members are collected in the sub-block and spliced out of it before this function returns;
+/// the splice must stay before the `unstack` (and before any caller append), or the slice it
+/// reads is already reused memory.
 ///
-/// Counterparts: Sema (`zirZDeferCleanup`) degrades an empty range or an instruction with no associated
-/// site to a skip and records no table entry, and the flat emitter aborts (`abortCompilation`)
-/// when a recorded range was never spliced onto its site's cancel arm. The three layers therefore
-/// agree on the contract "no live plain defer -> no instruction -> no entry -> nothing to splice".
-fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!void {
+/// An empty clone appends nothing at all: a site with no live plain defers must cost no extra
+/// words, no Sema table entry and no instruction.
+fn cloneZDefers(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
     const astgen = gz.astgen;
-    const fn_gz = astgen.fn_block orelse return;
-    var index: u32 = 0;
-    var body_len: u32 = 0;
-    {
-        var cleanup_gz = gz.makeSubBlock(scope);
-        defer cleanup_gz.unstack();
-        try genDefers(&cleanup_gz, &fn_gz.base, scope, .normal_only);
-        // Checked before the closing break goes in: a site with no live plain defers must stay
-        // free of both an instruction and a Sema table entry, and the break alone is not a defer.
-        if (cleanup_gz.instructionsSlice().len == 0) return;
-        // A body the analyzer walks ends only on a terminator, so the cleanup body needs the same
-        // trailing break_inline a defer body gets; without it the walk runs off the end of the
-        // range instead of returning.
-        _ = try cleanup_gz.addBreak(.break_inline, @enumFromInt(0), .void_value);
-        const body = cleanup_gz.instructionsSlice();
-        body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
-        index = @intCast(astgen.extra.items.len);
-        try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
-        astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
-        // The instruction records a range into `astgen.extra` that Sema indexes back with `bodySlice`.
-        // Pin the two payments together so a `countBodyLen` / `appendBody` drift shows up here
-        // instead of as a wrong-length cleanup range (under-read) or a stolen following entry (over-read).
-        assert(astgen.extra.items.len - @as(usize, index) == @as(usize, body_len));
-    }
+    const fn_gz = astgen.fn_block orelse return .{};
+    var cleanup_gz = gz.makeSubBlock(scope);
+    defer cleanup_gz.unstack();
+    try genDefers(&cleanup_gz, &fn_gz.base, scope, .normal_only);
+    // Checked before the closing break goes in: the break alone is not a defer, and a site with
+    // no live plain defers must stay free of both a body and a Sema table entry.
+    if (cleanup_gz.instructionsSlice().len == 0) return .{};
+    // A body the analyzer walks ends only on a terminator, so the cleanup body needs the same
+    // trailing break_inline a defer body gets; without it the walk runs off the end of the
+    // range instead of returning.
+    _ = try cleanup_gz.addBreak(.break_inline, @enumFromInt(0), .void_value);
+    const body = cleanup_gz.instructionsSlice();
+    const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, &.{});
+    const index: u32 = @intCast(astgen.extra.items.len);
+    try astgen.extra.ensureUnusedCapacity(astgen.gpa, body_len);
+    astgen.appendBodyWithFixupsExtraRefsArrayList(&astgen.extra, body, &.{});
+    // The range is indexed back with `bodySlice`. Pin the two payments together so a
+    // `countBodyLen` / `appendBody` drift shows up here instead of as a wrong-length range
+    // (under-read) or a stolen following entry (over-read).
+    assert(astgen.extra.items.len - @as(usize, index) == @as(usize, body_len));
+    return .{ .index = index, .len = body_len };
+}
+
+/// z-dialect: cancel cleanup for one `zcall` site. The body is the clone `cloneZDefers` takes at
+/// the site; this instruction records its range in the ZIR stream so Sema can attach it to the
+/// `zcall` it follows.
+///
+/// Counterparts: Sema (`zirZDeferCleanup`) degrades an empty range or an instruction with no
+/// associated site to a skip and records no table entry, and the flat emitter aborts
+/// (`abortCompilation`) when a recorded range was never spliced onto its site's cancel arm. The
+/// three layers therefore agree on the contract "no live plain defer -> no instruction -> no
+/// entry -> nothing to splice".
+fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!void {
+    const range = try cloneZDefers(gz, scope);
+    if (range.len == 0) return;
     _ = try gz.add(.{
         .tag = .z_defer_cleanup,
-        .data = .{ .z_defer_cleanup = .{ .index = index, .len = body_len } },
+        .data = .{ .z_defer_cleanup = .{ .index = range.index, .len = range.len } },
     });
 }
 

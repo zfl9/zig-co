@@ -567,8 +567,10 @@ pub const Inst = struct {
         /// Evaluates the `for` loop condition. Without an iterator operand this is
         /// `index < len`. With an iterator operand it calls `next` exactly once,
         /// stores the optional result into the iterator's payload slot, and yields
-        /// whether that result is non-null.
-        /// Uses the `pl_node` field with payload `MultiOp`:
+        /// whether that result is non-null. A `zfor` calls it with `zcall`, so the
+        /// site also carries its cancel cleanup range.
+        /// Uses the `pl_node` field with payload `ForCond`:
+        /// `{ operands_len, cleanup_index, cleanup_len }` followed by
         /// `{ index, len, state... }`, where each state is a non-range input's
         /// `for_state` result. `len` is a dummy `usize` when an iterator drives the loop.
         for_cond,
@@ -2770,7 +2772,21 @@ pub const Inst = struct {
             pub const operand_is_mutable_local: u32 = 1 << 1;
             /// The operand expression is a dereference `expr.*`.
             pub const operand_is_deref: u32 = 1 << 2;
+            /// The loop is `zfor`, so `next` must be a zfn and the condition emits a `zcall`.
+            pub const is_zfor: u32 = 1 << 3;
         };
+    };
+
+    /// This data is stored inside extra, with trailing refs according to `operands_len`.
+    pub const ForCond = struct {
+        /// Number of refs that follow this struct in extra: the `index` and `len` refs come
+        /// first, then one `for_state` ref per non-range input.
+        operands_len: u32,
+        /// `extra` range of the cancel cleanup body cloned at the site, or `(0, 0)` when the loop
+        /// has no live plain defer. Only `zfor` ever clones one: the condition of a suspendable
+        /// loop is a `zcall` site, so it owns the same cancel cleanup an explicit `zcall` does.
+        cleanup_index: u32,
+        cleanup_len: u32,
     };
 
     /// This data is stored inside extra.

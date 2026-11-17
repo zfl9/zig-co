@@ -172,6 +172,23 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 `tests-probe/iterator-reject/`，入口是 `work/suites/run-iterator.sh` 与
 `run-iterator-reject.sh`；它们不并入 z 语料（用户裁定，2026-11-16）。
 
+`zfor`（`next` 是 zfn 的可挂起迭代，见 `docs/discussions/2026-11-17-zfn-iterator-next.md`）是 z
+方言循环，与普通 `for` 共用同一批 tag：`ForState.Flags.is_zfor` 选路，`for_cond` 的载荷从
+`MultiOp` 换成 `ForCond{operands_len, cleanup_index, cleanup_len}`（仍在既有 `pl_node` 上，不新增
+`Data`/`FieldEnum` 成员），条件处的调用就是既有 `.z_call` 站点。触碰面：
+
+| 文件 | 改动面 |
+|---|---|
+| `lib/std/zig/tokenizer.zig` | 新保留字 `zfor` |
+| `lib/std/zig/Parse.zig` | 接受 `keyword_zfor` 的入口与 `keyword_for` 同处（表达式、类型、标签、语句） |
+| `lib/std/zig/Zir.zig` | `ForState.Flags.is_zfor`；`ForCond` 载荷 |
+| `lib/std/zig/AstGen.zig` | `forExpr` 的 `zfor` 分支（分类、位置限制、纯 range 拒绝）、`noteZFor`、`cloneZDefers` |
+| `src/Sema.zig` | `zirForState` 的循环形式/callee 配对、zfn `next` 的签名读取、`zirForCond` 的 zcall 路径、`attachZCallCleanup` |
+| `src/print_zir.zig` | `for_cond` 的打印 |
+| `lib/std/zig/parser_test.zig` | `zig fmt` 往返 |
+
+语料：`tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与 `tests-reject/rej-for-zfn-next.zig`。
+
 ## 3. 六处需要人脑逐行审的改写点
 
 删除的 196 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。

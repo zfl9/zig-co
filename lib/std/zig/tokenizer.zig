@@ -58,6 +58,7 @@ pub const Token = struct {
         .{ "while", .keyword_while },
         .{ "zcall", .keyword_zcall },
         .{ "zfn", .keyword_zfn },
+        .{ "zfor", .keyword_zfor },
     });
 
     pub fn getKeyword(bytes: []const u8) ?Tag {
@@ -186,6 +187,7 @@ pub const Token = struct {
         keyword_while,
         keyword_zcall,
         keyword_zfn,
+        keyword_zfor,
 
         pub fn lexeme(tag: Tag) ?[]const u8 {
             return switch (tag) {
@@ -312,6 +314,7 @@ pub const Token = struct {
                 .keyword_while => "while",
                 .keyword_zcall => "zcall",
                 .keyword_zfn => "zfn",
+                .keyword_zfor => "zfor",
             };
         }
 

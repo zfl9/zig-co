@@ -54,9 +54,9 @@ zfn name(params) T { body }
   Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `Sema` 的 inferred UserRet shadow
   注册路径与 `Zcu.zfn_user_ret_types` 的注释。
 - 分类约束（z 元素间）：
-  - **compositor**：含 `zcall`（无 `@yield`）
-  - **leaf**：含 `@yield`（无 `zcall`）
-  - **混用 zcall 与 @yield → 编译错**
+  - **compositor**：含 `zcall` 或 `zfor`（无 `@yield`）
+  - **leaf**：含 `@yield`（无 `zcall`/`zfor`）
+  - **混用 zcall/zfor 与 @yield → 编译错**
   - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
@@ -76,6 +76,7 @@ zfn name(params) T { body }
 |---|---|---|---|
 | @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
 | zcall | `zcall callee(args) -> T` | compositor 内 | 子帧内联的调用（callee 的帧进 caller 的 `child` 槽）；callee 返回任意 T |
+| zfor | `zfor (it) \|x\| { ... }` | compositor 内 | 可挂起迭代：每次条件求值发一条 `zcall` 驱动 `next`（`next` 必须是 zfn 且返回 optional）；不新增 ZIR tag，复用 `for_state`/`for_cond`/`for_capture` 与既有 `.z_call` 站点 |
 | @spawn | `@spawn(alloc, f, args[, init_args]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |

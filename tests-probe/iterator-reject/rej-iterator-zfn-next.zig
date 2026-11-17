@@ -1,5 +1,6 @@
-// Expected: error: iterator 'next' cannot be a zfn
-// `for` emits an ordinary call, and a zfn ABI does not accept one.
+// Expected: error: iterator 'next' is a zfn; use 'zfor'
+// `for` emits an ordinary call, and a zfn ABI does not accept one; the suspendable loop form is
+// `zfor` (see docs/discussions/2026-11-17-zfn-iterator-next.md).
 const It = struct {
     zfn next(self: *@This()) ?u32 {
         _ = self;

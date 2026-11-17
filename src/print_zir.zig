@@ -414,7 +414,7 @@ const Writer = struct {
             => try self.writePlNodeBin(stream, inst),
 
             .for_len => try self.writePlNodeMultiOp(stream, inst),
-            .for_cond => try self.writePlNodeMultiOp(stream, inst),
+            .for_cond => try self.writePlNodeForCond(stream, inst),
             .for_state => try self.writePlNodeForState(stream, inst),
             .for_capture => try self.writePlNodeForCapture(stream, inst),
 
@@ -975,6 +975,25 @@ const Writer = struct {
         try stream.writeAll(", ");
         try self.writeInstRef(stream, extra.rhs);
         try stream.writeAll(") ");
+        try self.writeSrcNode(stream, inst_data.src_node);
+    }
+
+    fn writePlNodeForCond(self: *Writer, stream: *std.io.Writer, inst: Zir.Inst.Index) !void {
+        const inst_data = self.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+        const extra = self.code.extraData(Zir.Inst.ForCond, inst_data.payload_index);
+        const args = self.code.refSlice(extra.end, extra.data.operands_len);
+        try stream.writeAll("{");
+        for (args, 0..) |arg, i| {
+            if (i != 0) try stream.writeAll(", ");
+            try self.writeInstRef(stream, arg);
+        }
+        try stream.writeByte(')');
+        if (extra.data.cleanup_len != 0) {
+            const body = self.code.bodySlice(extra.data.cleanup_index, extra.data.cleanup_len);
+            try stream.writeAll(" cleanup=");
+            try self.writeBracedBody(stream, body);
+        }
+        try stream.writeAll(" ");
         try self.writeSrcNode(stream, inst_data.src_node);
     }
 

@@ -7,7 +7,7 @@
 // site; the pass meets the same shape through its expansion re-entry guard, where it can
 // only refuse silently and leave the generic z instruction backstop at codegen).
 // The bodies deliberately use zcall without @yield: with both, the mix guard
-// ("zfn cannot mix zcall and @yield") would fire first and hide the recursion path.
+// ("zfn cannot mix zcall/zfor and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 
 pub const ZTaskContext = struct {
