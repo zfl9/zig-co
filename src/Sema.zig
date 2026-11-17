@@ -4566,7 +4566,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     const operand = try sema.resolveInst(extra.operand);
     const operand_ty = sema.typeOf(operand);
     // z-dialect: the loop form must agree with the callee form. A `zfor` drives a suspendable
-    // `next`; an ordinary `for` emits a plain call, which a zfn ABI does not accept.
+    // `next`; a `for` loop emits an ordinary call, which a zfn ABI does not accept.
     const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
 
     // Indexable operands keep their existing value semantics. Materializing them
@@ -7815,7 +7815,7 @@ pub fn recordZUserRetType(
 }
 
 /// z-dialect: look up a zfn UserRet from an analyzed inner call. The call's
-/// callee operand is the instance for generic instantiations (plain calls: the decl),
+/// callee operand is the instance for generic instantiations (ordinary calls: the decl),
 /// so per-instance UserRet registered at instantiation is visible here; the template ref
 /// alone would miss for poisoned-UserRet shapes (and cross-talk for multi-instance ones).
 /// Falls back to resolving `func_ref` when `inner` is not a `.call` instruction.
@@ -8185,7 +8185,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
         if (try sema.namespaceLookup(block, src, ctx_ns, str_on_finish)) |hook_nav| {
             // Route the declaration through the standard function-reference path: besides
             // resolving its type, this queues the hook body for codegen, which the pass relies
-            // on when it emits the terminal call. A plain fn is never runtime-known, so this
+            // on when it emits the terminal call. An ordinary fn is never runtime-known, so this
             // emits no instruction; repeats after the first resolution are no-ops.
             _ = try sema.analyzeNavRef(block, src, hook_nav);
             const hook_ty = Type.fromInterned(ip.getNav(hook_nav).typeOf(ip));

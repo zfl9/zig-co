@@ -1,5 +1,5 @@
 // Address-taken locals must not leave a stack address alive across a suspension. The four shapes
-// publish the address through a bare pointer, a global holder, a plain-call argument, or an integer
+// publish the address through a bare pointer, a global holder, an ordinary-call argument, or an integer
 // round trip. The bare pointer is caught by the later-segment read; the global, the ordinary call
 // and the integer round trip are cross-segment uses of the address. Every read here runs after a
 // suspension, so every local has to be in the frame; a stack local would dangle when the lowered

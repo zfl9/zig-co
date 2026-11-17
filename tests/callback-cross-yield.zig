@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// plain callback across a suspend
+// ordinary callback across a suspend
 // Inside a zfn, const cb = S.f is bound, then @yield, then a call; verifies function pointers and
 // container methods across segments through a frame slot.
 const S = struct {

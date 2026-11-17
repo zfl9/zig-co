@@ -4,9 +4,9 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 // plain boundaries inside a zfn plus an anytype generic.
-// Inside a zfn, call a plain helper in the same segment, then @yield and use the anytype generic
+// Inside a zfn, call an ordinary helper in the same segment, then @yield and use the anytype generic
 // result; verifies that the plain boundary and dedup do not interfere.
-fn plainHelper(x: u32) u32 {
+fn ordinaryHelper(x: u32) u32 {
     return x * 2;
 }
 zfn leafAdd(a: u32, b: u32) u32 {
@@ -21,7 +21,7 @@ zfn yield_leaf() void {
     _ = @yield();
 }
 zfn worker() u32 {
-    const p = plainHelper(3); // 6, same-segment plain call
+    const p = ordinaryHelper(3); // 6, same-segment ordinary call
     const v = zcall leafAdd(p, 1); // 7, cross-segment non-generic zcall
     _ = zcall yield_leaf();
     return v; // use the anytype result across segments

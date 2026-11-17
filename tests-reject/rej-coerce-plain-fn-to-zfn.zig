@@ -1,5 +1,5 @@
 // error: cannot convert 'fn (u32) u32' to zfn
-// The zfn bit is not a coercion source or target: a plain function cannot be assigned to a
+// The zfn bit is not a coercion source or target: an ordinary function cannot be assigned to a
 // value whose type is a zfn's fn type, and the reverse (zfn to a fn pointer) is pinned by
 // rej-zfn-as-fnptr.zig. Both branches live in the same coercion site (Sema.zig:29267-29273).
 const std = @import("std");

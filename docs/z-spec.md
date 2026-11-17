@@ -820,7 +820,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 - **写入**：仅 `@spawn` 展开（pass 合成）。spawn 点 callee 静态已知 → 取 lowered zfn 的符号地址 →
   bitcast 擦除 → store。用户写入 → Sema clean error（store-field 门，实现时加）。
 - **读取**：仅 pass 侧 `@resume/@cancel` drive 合成（load → AIR `.call` 运行时 callee 间接调；
-  AIR call 天然支持运行时 callee，plain fnptr 同款）。用户读取放行，用于观察（例如比较函数指针），
+  AIR call 天然支持运行时 callee，普通 fnptr 同款）。用户读取放行，用于观察（例如比较函数指针），
   但读取不等于可以调用：经 `t.entry(...)` 调用绕过了 drive 状态机、resume 协议与取消门卫，属 UB。
 - **用户禁碰**：写禁（Sema 门）＋命名 `entry` 即保留信号；读放行。spawn 前 Task 内存不存在，
   不存在"未初始化 entry 被读到"的窗口。

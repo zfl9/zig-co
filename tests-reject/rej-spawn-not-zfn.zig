@@ -1,5 +1,5 @@
 // error: @spawn target must be a zfn, found 'fn () void'
-// A plain function has no frame type to synthesize a Task frame from.
+// An ordinary function has no frame type to synthesize a Task frame from.
 const std = @import("std");
 fn plain() void {}
 pub fn main() !void {

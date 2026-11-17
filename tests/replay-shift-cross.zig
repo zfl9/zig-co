@@ -1,7 +1,7 @@
 // `const v=x<<2; x=5;` -> got 20
 // want 4 (shift recomputation). Summary: arithmetic, elem+arithmetic, comparison and shift all take
 // the recompute path;
-// only a pure load and a plain call (except the chain-shape crash; the plain-call shape is fine) land in a value slot.
+// only a pure load and an ordinary call (except the chain-shape crash; the ordinary-call shape is fine) land in a value slot.
 // The boundary survey
 // is complete: elimination converges on "a bin_op result binding does not land in a value slot".
 const std = @import("std");

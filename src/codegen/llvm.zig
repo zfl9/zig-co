@@ -5321,7 +5321,7 @@ pub const FuncGen = struct {
                 // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
                 // their arms only reach a plain or a failed body). This tag is not rewritten: a
                 // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
-                // head, so a body that still carries one is either a plain function (where the
+                // head, so a body that still carries one is either an ordinary function (where the
                 // upstream silent stop is correct) or a failed one, whose compile has already
                 // failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
@@ -6309,7 +6309,7 @@ pub const FuncGen = struct {
     /// z-dialect terminator contract, enforced for zfn bodies alone. Upstream returns the moment a
     /// terminator is emitted; the pass lays its own work down behind `z_label` blocks, so a
     /// terminator in a zfn body may be followed by a same-body `z_label` and `genBody` must
-    /// continue past it. A plain function never receives that layout, so it keeps upstream's silent
+    /// continue past it. An ordinary function never receives that layout, so it keeps upstream's silent
     /// stop and is not inspected at all; inside a zfn, any other follower is a lowering bug and
     /// aborts the build rather than dropping the instructions behind it (a dropped label would
     /// otherwise surface only as an unterminated basic block).
@@ -6375,7 +6375,7 @@ pub const FuncGen = struct {
 
     /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
     /// (`brCond(cond, label[then], label[else])`) carrying the prong hints of the branch the pass
-    /// flattened. A cold prong gets no weight, exactly like a plain function's; its
+    /// flattened. A cold prong gets no weight, exactly like an ordinary function's; its
     /// `llvm.assume(cold)` is not emitted because that call belongs at the prong's entry block,
     /// which a label shares with every other jump that reaches it.
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {

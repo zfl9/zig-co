@@ -347,7 +347,7 @@ pub fn print(ty: Type, writer: *std.io.Writer, pt: Zcu.PerThread) std.io.Writer.
             if (fn_info.is_noinline) {
                 try writer.writeAll("noinline ");
             }
-            // z-dialect: the zfn bit is part of the type's identity (a plain fn never coerces with a
+            // z-dialect: the zfn bit is part of the type's identity (an ordinary fn never coerces with a
             // zfn), so the rendering has to say which one it is.
             if (fn_info.is_zfn) {
                 try writer.writeAll("zfn (");

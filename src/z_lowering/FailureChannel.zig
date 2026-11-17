@@ -88,7 +88,7 @@ const debugAssert = std.debug.assert;
 /// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
 /// because that token is the only stable name the refusal has. An unlowered z instruction in a
-/// plain function is reported from `unlowered_tag`, not part of the terminal first failure, so it
+/// ordinary function is reported from `unlowered_tag`, not part of the terminal first failure, so it
 /// cannot be mistaken for a failure the pass chose.
 pub const Failure = union(enum) {
     shape: Shape,
@@ -141,7 +141,7 @@ pub const Failure = union(enum) {
         /// callee a `zcall` names could not be found or did not have the shape the reader was
         /// promised.
         decode: Decode,
-        /// A plain function kept a z instruction after its expansion pass. Not a check and not a
+        /// An ordinary function kept a z instruction after its expansion pass. Not a check and not a
         /// decode: the unlowered instruction itself is the evidence, and `reportFailure`
         /// turns the tag into the diagnostic.
         unlowered_z_inst: Air.Inst.Tag,

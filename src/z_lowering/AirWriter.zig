@@ -275,7 +275,7 @@ fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void 
 
 // z-dialect only: append an upstream `switch_br` whose case bodies are one jump each. A user
 // `switch_br` reaches codegen with the source's items, ranges and hints, the same dispatch a
-// plain function has;
+// ordinary function has;
 // the entry dispatch hands in dense pc constants, a `z_br` per continuation and no hints. The
 // caller builds every body before this call: emitting one appends to `air_extra`, and a growing
 // append inside the stretch below would land in the middle of this switch's cases (reserve

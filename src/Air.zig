@@ -963,7 +963,7 @@ pub const Inst = struct {
         /// `z_cond_br(cond, then_label, else_label)`: static conditional jump terminator (built by
         /// z lowering). Same as `.cond_br` minus the body version:
         /// `brCond(cond, label[then], label[else])`, carrying the prong hints of the source branch
-        /// so a flattened body keeps the profile metadata a plain function gets. Uses the `pl_op`
+        /// so a flattened body keeps the profile metadata an ordinary function gets. Uses the `pl_op`
         /// field (operand = cond) with the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
 
@@ -1973,7 +1973,7 @@ pub const NullTerminatedString = enum(u32) {
 };
 
 /// z-dialect: whether the tag is a z instruction the front end emits. A lowered zfn body must not
-/// keep one; a plain function that keeps one reports it as an unlowered z instruction. The pass's
+/// keep one; an ordinary function that keeps one reports it as an unlowered z instruction. The pass's
 /// reporter counts these, its success-path assert rejects them, and codegen reports the unlowered
 /// instruction instead of emitting a call to a zfn ABI it cannot see. The inserted
 /// `z_label`/`z_br`/`z_cond_br` are not frontend tags: those are what the pass leaves *for* codegen.

@@ -20,7 +20,7 @@ resume stored would be dead.
 
 Blind spots, by construction:
   * it watches one case, so a lowered zfn shape only a different program reaches is not covered;
-  * lowered zfns are told apart from the case's plain functions by having a dispatch switch, so a lowered zfn
+  * lowered zfns are told apart from the case's ordinary functions by having a dispatch switch, so a lowered zfn
     that lost its switch entirely would be read as plain; the count of dispatching zfns is what
     turns that into a failure, at the price of a case that reaches fewer zfns needing the gate
     updated;
@@ -97,7 +97,7 @@ def main() -> int:
             faults.append(f"{short}: {indirect} indirect branch(es) in the lowered zfn body")
         if addresses:
             faults.append(f"{short}: {addresses} block address(es) in the lowered zfn body")
-    print(f"plain functions skipped: {skipped}")
+    print(f"ordinary functions skipped: {skipped}")
     if faults:
         sys.exit("dispatch shape broken, lowered zfns can no longer be inlined: " + "; ".join(faults))
     return 0

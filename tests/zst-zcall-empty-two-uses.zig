@@ -1,5 +1,5 @@
 // A zero-sized zcall result with two consumers. Expect: 2. A result with no runtime bits takes no
-// placement at all -- there is no frame slot for it -- so both plain-call uses must still see a
+// placement at all -- there is no frame slot for it -- so both ordinary-call uses must still see a
 // defined value.
 const std = @import("std");
 

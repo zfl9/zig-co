@@ -9556,7 +9556,7 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .Task => {
-            // z-dialect: the @Task() type instruction (usable anywhere; plain fns on the driver side often
+            // z-dialect: the @Task() type instruction (usable anywhere; ordinary fns on the driver side often
             // need it annotated).
             const result = try gz.addUnNode(.z_task_ty, .void_value, node);
             return rvalue(gz, ri, result, node);
@@ -10564,7 +10564,7 @@ fn noteZCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     top.has_call = true;
 }
 
-/// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; a plain fn has no
+/// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; an ordinary fn has no
 /// such parameter).
 fn checkInZFn(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     _ = try zFnScopeTopOrFail(astgen, node, "@task is not allowed outside a zfn");

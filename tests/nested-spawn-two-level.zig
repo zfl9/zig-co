@@ -4,7 +4,7 @@
 // file exercises both roles of one function: `leaf` is spawned by `mid` (root zfn,
 // R = !u32) and also called by `mid` through zcall (non-root callee).
 // Blockers (all red here): (1) no pass claims a zfn body containing z_spawn (leaf gate
-// bans spawn, compositor demands zcall, drive gate demands a plain fn); (2) `try` on a
+// bans spawn, compositor demands zcall, drive gate demands an ordinary fn); (2) `try` on a
 // zcall result needs post-call-site control flow; (3) the pass must then lower a spawn inside a
 // compositor. Minimal !u32 root spawn outside a zfn is green.
 // History: the symtab crash was closed by an earlier fix round; the runtime infinite loop (the

@@ -38,7 +38,7 @@ def emit_spawn_main(zfn_name: str) -> None:
 
 def emit_deep(argv: list[str]) -> None:
     """Emit N nested runtime `if`s with a suspend point inside the innermost body or after the nest,
-    plus a plain-function control of the same shape.
+    plus an ordinary-function control of the same shape.
 
     The shape is the deep axis of `docs/perf-baseline.md` §2.6 (100 and 400 levels, suspend point
     buried against suspend point at the top). Depth reaches the pass as one body per level, so the
@@ -75,7 +75,7 @@ def emit_deep(argv: list[str]) -> None:
           f"suspend point {'inside the innermost body' if suspend_inside else 'after the nest'}")
     print(f"// (variant `{variant}`). `top` and `buried` differ only in where the suspend point sits, so the")
     print("// wall-clock difference is the nesting's extra cost; `plain` is the same shape in a")
-    print("// plain function, which says whether the cost is the pass or the frontend. Levels above")
+    print("// ordinary function, which says whether the cost is the pass or the frontend. Levels above")
     print("// the nesting envelope need a build with `max_body_nesting` raised to compile.")
     if width:
         print(f"// Width variant: {width} extra `x +%= ...` statements in every nested body.")

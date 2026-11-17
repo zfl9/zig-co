@@ -1,4 +1,4 @@
-// Staged control: a zero-bit operand labeled switch in a plain function, with no z-dialect
+// Staged control: a zero-bit operand labeled switch in an ordinary function, with no z-dialect
 // involvement. The AIR keeps the operand at runtime -- a labeled switch cannot be resolved at
 // comptime -- and `airSwitchBr` plans its jump table on two premises the shape violates: that the
 // operand has runtime bits (`void` fails its tag test, a zero-bit enum or int reaches

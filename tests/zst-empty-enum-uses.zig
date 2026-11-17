@@ -1,4 +1,4 @@
-// Empty enum (`enum {}`) reaching the lowering pass from every consumer shape: a plain-call
+// Empty enum (`enum {}`) reaching the lowering pass from every consumer shape: an ordinary-call
 // argument, a `==` comparison, a `switch` operand, a spawn parameter, a `ResumeArg`, a `Result`,
 // and a discarded `zcall`. The type has one possible value, its `u0` tag, which no consumer lowers
 // (a call argument is reported `.no_bits` by the callee's parameter iteration, Sema folds the
@@ -26,7 +26,7 @@ fn takeEmpty(e: Empty) void {
     taken += 1;
 }
 
-// A call argument: the constant is handed to the plain call and skipped there.
+// A call argument: the constant is handed to the ordinary call and skipped there.
 zfn passesCall() Empty {
     takeEmpty(zcall yieldsEmpty());
     if (taken != 1) @panic("empty enum argument did not reach the call");

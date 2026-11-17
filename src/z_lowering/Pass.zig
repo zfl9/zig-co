@@ -27,7 +27,7 @@ const FnLoweringRecord = struct {
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
     /// The zfn body was laid down and proved clean: frame registered, no live z instruction
-    /// left. Plain functions leave this false because they have no zfn frame to commit; their
+    /// left. Ordinary functions leave this false because they have no zfn frame to commit; their
     /// success is carried by the absence of a recorded failure and surviving frontend tags.
     is_zfn_lowered: bool = false,
 };
@@ -136,7 +136,7 @@ pub fn lowerFnBody(
     // refuse before this boundary runs, and a recorded failure alone is enough to reject the body.
     var failures: FailureChannel.FailureSink = .{};
 
-    // The z instructions are expanded before the body is laid down. A plain function expands both
+    // The z instructions are expanded before the body is laid down. An ordinary function expands both
     // families here, in place: drive and spawn share no z instruction, the rewrites are append-only
     // (value and index references stay stable), and each inner loop consumes one z instruction per
     // round, so the order is not a dependency and they converge with no cap. A z instruction that

@@ -1358,7 +1358,7 @@ test "the first parameter type is a span and anytype is a flag" {
 test "a zfn fact is read off the source keyword" {
     // Upstream parses `zfn` and `fn` into the same `fn_proto` node and keeps the keyword on
     // `main_token`, so the fact has to read the tag. Inferring it from the name or from what the
-    // body contains would call a plain function a zfn as soon as it yields.
+    // body contains would call an ordinary function a zfn as soon as it yields.
     const source =
         "fn plain() void {\n" ++
         "    _ = @yield();\n" ++

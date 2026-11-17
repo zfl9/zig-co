@@ -19,7 +19,7 @@ Lowered zfns are recognized by the shape the pass emits, not by name: a dispatch
 dense case list whose default block is `unreachable`, plus the ABI triple (3-4 erased `ptr`
 parameters). Plain functions have neither. On a module the optimizer has already rewritten the
 dispatch is gone (small switches fold into compares), so there the ABI triple alone identifies the
-candidates, which over-counts a plain function that happens to take three pointer parameters. The
+candidates, which over-counts an ordinary function that happens to take three pointer parameters. The
 name comes from the module, so imported modules' zfns are counted too.
 
 Every `lost` row also carries the cycle's size and how much of it is loop-invariant pure work:

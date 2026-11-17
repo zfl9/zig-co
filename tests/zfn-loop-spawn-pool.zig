@@ -2,7 +2,7 @@
 // drives each one with @resume and aggregates the results. Assertion: (1+2+3+4)*10 = 100.
 //
 // Shape note (2026-09-17 correction, spec docs/z-spec.md): @spawn/@resume/@cancel are ordinary
-// primitives that may appear in any function (a plain fn may spawn and drive; the file's own main
+// primitives that may appear in any function (an ordinary fn may spawn and drive; the file's own main
 // does), while a zfn is *defined* by containing @yield or zcall -- the table at the primitives
 // section lists them as "anywhere" but @yield as leaf-only and @task as zfn-only. A spawn target
 // must be a zfn, so a zfn cannot exist without a suspension primitive of its own: this one

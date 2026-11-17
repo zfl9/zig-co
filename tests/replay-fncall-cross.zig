@@ -1,5 +1,5 @@
 const std = @import("std");
-// A plain call: const v = g(x); x written to 5 afterwards (g is pure).
+// An ordinary call: const v = g(x); x written to 5 afterwards (g is pure).
 // Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
 // collection miss gives 10 or a REJECT.
 pub const ZTaskContext = struct {

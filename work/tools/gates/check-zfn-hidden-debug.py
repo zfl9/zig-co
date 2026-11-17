@@ -13,7 +13,7 @@ None of that shows up in a program's behaviour, so the pre-optimization IR is th
 This gate requires, per pinned case:
 
   * the lowered zfn body holds no debug intrinsic and no debug record at all;
-  * a plain function in the same module that takes a named runtime parameter still has one, in Debug
+  * an ordinary function in the same module that takes a named runtime parameter still has one, in Debug
     and in ReleaseSafe -- the control that says the skip is targeted rather than a global
     debug-info regression.
 

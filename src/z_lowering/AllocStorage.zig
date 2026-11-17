@@ -30,7 +30,7 @@ const PromotionReason = enum {
     /// control-flow graph, which sees both shapes: a suspension in emission order between the
     /// two, and one the loop brings around to execute between two executions of the same access.
     crosses_suspend,
-    /// The address reaches a holder the closure cannot follow: a plain call or `zcall` argument,
+    /// The address reaches a holder the closure cannot follow: an ordinary call or `zcall` argument,
     /// a return, a store into memory the analysis does not model, an opaque assembly block, an
     /// atomic operation, or an integer operation that loses provenance. The storage has to be
     /// where the holder looks, wherever the address went. A drive argument is not in this set: it

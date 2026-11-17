@@ -2,7 +2,7 @@
 
 The index emits, for every file, the member reads (`receiver.name`), the bracket reads
 (`base[operand + operand]`, flagged when the bracket is a range) and the parenthesized
-groups with a plain callee (`callee(arg)`) that the lexer found there. Each fact is a set of
+groups with an ordinary callee (`callee(arg)`) that the lexer found there. Each fact is a set of
 spans into the source, so the text a gate reasons about comes from the file the gate already
 read, and a comment or a string literal can never appear in one: the lexer saw a comment
 token, not a dot.

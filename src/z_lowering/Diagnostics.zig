@@ -128,7 +128,7 @@ fn reportInternalFailure(
         .decode => |decode| try reportDecodeNote(sema, fn_src, msg, decode),
         // A z instruction nothing expanded: the pass's own bookkeeping is the only thing missing, so
         // the tag names what survived. A note, not the opening line, because the same opening must
-        // read correctly for a plain function and for a zfn -- the side exit runs for both.
+        // read correctly for an ordinary function and for a zfn -- the side exit runs for both.
         .unlowered_z_inst => |unlowered_tag| try sema.errNote(
             fn_src,
             msg,

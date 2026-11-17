@@ -2,7 +2,7 @@
 // @ptrCast). The chain descent must tell a first-order load (slot read) apart from a second-order
 // load (deref of a value): the const-binding path descends one childType level
 // instead of taking the root slot type as the value's type (the old symptom was "expected '*u8',
-// found 'u8'", plain-fn semantics were already correct). The direct-deref spelling is covered by
+// found 'u8'", ordinary-fn semantics were already correct). The direct-deref spelling is covered by
 // tests/ptrcast-cross.zig. The z-instruction-free spelling fell under the must-contain rule, which
 // masked the deref-binding capability this case pins.
 // The result is asserted: the pilot original only printed it.

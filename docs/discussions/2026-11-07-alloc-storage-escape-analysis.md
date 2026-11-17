@@ -315,7 +315,7 @@ UB，编译器不写断言，也不延长任何被指向对象的寿命。
 fn identity(p: *T) *T { return p; }
 
 var obj: T = .{};
-const p = identity(&obj);   // &obj entered a plain call -> obj goes to the frame
+const p = identity(&obj);   // &obj entered an ordinary call -> obj goes to the frame
 _ = @yield();
 return p.*;                 // p itself is a value crossing a suspend -> value placement/spill
 ```

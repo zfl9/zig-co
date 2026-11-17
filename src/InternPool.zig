@@ -2218,7 +2218,7 @@ pub const Key = union(enum) {
         is_generic: bool,
         is_noinline: bool,
         /// z-dialect: a coroutine function (the zfn ABI is handled by the z lowering pass; it must not
-        /// be interchanged with a plain fn type).
+        /// be interchanged with an ordinary fn type).
         is_zfn: bool,
 
         pub fn paramIsComptime(self: @This(), i: u5) bool {

@@ -55,7 +55,7 @@ IR_PATH = LOG_ROOT / "gate-zfn-abi-attrs" / "ir.ll"
 VOID_ZFN = "yield_leaf"
 # A lowered zfn carries the hidden triple, and error tracing prepends one trace pointer to an
 # `auto`-cc signature, so a definition measured here is one whose parameter list is three or four
-# erased pointers. Plain functions of the same module have other shapes (the case's `main` takes the
+# erased pointers. Ordinary functions of the same module have other shapes (the case's `main` takes the
 # trace pointer alone).
 DEFINE = re.compile(r"^define [^\n]*@([A-Za-z_0-9.$-]+)\(([^\n]*)\)[^\n]*\{$", re.M)
 ALIGN = re.compile(r"\balign (\d+)\b")

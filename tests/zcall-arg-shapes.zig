@@ -1,5 +1,5 @@
 // A zcall argument is an ordinary expression: the comment in net-timeout-cancel claimed it had to
-// be a simple one, which the pass does not bear out. A binary expression, a nested plain call and a
+// be a simple one, which the pass does not bear out. A binary expression, a nested ordinary call and a
 // pre-bound local all go through, and the result is the sum of what each leaf returned.
 const std = @import("std");
 

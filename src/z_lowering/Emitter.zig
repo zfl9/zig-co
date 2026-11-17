@@ -654,7 +654,7 @@ const SwitchPlan = struct {
 ///
 /// A regular `switch_br` and a `loop_switch_br` are both emitted as one `switch_br` over the
 /// source's items, ranges and prong hints, with a `z_br` to each case label as that case's
-/// body; codegen then sees the same dispatch (and the same weights) a plain function's switch
+/// body; codegen then sees the same dispatch (and the same weights) an ordinary function's switch
 /// gives it, instead of an O(N) compare chain whose recovery into a switch or range check is
 /// LLVM's decision.
 ///
