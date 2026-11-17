@@ -1,6 +1,6 @@
 // error: iterator 'next' must return an optional type, found 'anyerror!?u32'
 // note: zfor cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'
-// Optional outside error union: the loop would have to `try` implicitly, which it does not do.
+// Error union on the outside: the loop would have to `try` implicitly, which it does not do.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

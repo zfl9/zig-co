@@ -1,6 +1,5 @@
-// Boundary survey bnd-for-yield: zcall inside a for iteration plus an accumulator across segments.
-// Expect (flatten status quo): REJECT (for/loop lands in the deny-list, whole-function TODO).
-// Target (keep-body): PASS, RUN=0 (done payload == 10, hand-computed, pending run verification).
+// A for loop inside a zfn with a zcall per element: the loop control, accumulator,
+// and suspension state survive across segments. Expect PASS, done payload 10.
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;

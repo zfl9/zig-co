@@ -1,4 +1,4 @@
-// Imported by rej-iterator-not-pub.zig: `next` exists but is not `pub`.
+// Imported by rej-not-pub.zig: `next` exists but is not `pub`.
 // The engine only runs top-level `*.zig` in the corpus directory, so helper
 // modules live in a subdirectory.
 pub const It = struct {

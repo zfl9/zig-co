@@ -351,6 +351,13 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `zcall`/`zfn`/`zfor`/`spawn` = 对应 z 原语面；`variant` 写清触发形状。改名时
   同步更新两处 README、账本引用与讨论档（见 §8.7），并跑一遍 `run-reject.sh` ＋ `gates.sh`（注解对账 mismatch=0）。
   活账本必须同步。
+- **循环用例的域**：`zfor` = z 方言循环；`iterator` = 普通 `for` 的 `next` 协议；
+  `for`/`control`/`inline` = 普通循环形式与控制流（按既有 `control-*`、`inline*` 家族）。
+  `tests-probe/iterator/` 正例不重复目录名；`tests-probe/iterator-reject/` 是单域目录，
+  反例直接写 `rej-<subject>-<variant>.zig`；`tests-reject/` 跨域，反例保留 `zfor`/`for` 的
+  area。签名变体统一 `next-*`；接收者变体统一 `-receiver-value`/`-receiver-mut-pointer`/
+  `-receiver-const-pointer`；值表达式的 place 写 `place-<shape>-of-rvalue`。`place-*` 与
+  `stored-operand-*` 是不同层次，不要互换。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
 - **批量根是派生文件，不是用例**：`work/run-tests.sh` 先调用 `work/tools/gen-case-batches.py`，
