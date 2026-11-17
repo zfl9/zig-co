@@ -6,6 +6,12 @@
 > 机器码形态来自 `zig build-obj -femit-llvm-ir=...` 的 `-ODebug` / `-OReleaseSafe` / `-OReleaseFast` /
 > `-OReleaseSmall` 对比；语义用例在 Debug 下运行。本文的“整块拷贝”指完整聚合值的构造/写入，不把
 > 字段级的标量 coercion 算作一次整块拷贝。
+> **补充测量口径**（2026-11-17，stage3 `0.15.2+ztask.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
+> 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
+> `-ODebug` / `-OReleaseFast` LLVM IR；探针与列见文末“最小复现”。
+> **术语**：本文的 RL 指 frontend 的 `AstGen.ResultInfo.Loc`，由 AstGen 决定、Sema 消费；
+> `docs/glossary.md` 的“结果位置（result location）”指 lowering pass 的 call result site
+> （`CallResultTarget`），两者同名不同物，勿混用。
 
 ## 结论
 
@@ -24,6 +30,15 @@
   的 alloc + 字段 store）。`T{}` 自己仍然可以有一个 RL（例如 `&T{...}` 拿到的指针 RL），但字段表达式
   不会以字段指针为 RL 求值。语言规范表格给 `T{...}` 的 Result Location 列写的是 `ptr`，而 Sub-expression
   Result Locations 列写的是 “typed initializers do not propagate result locations”。
+- 控制流表达式（labeled block、`if`、`switch`、`while`、`for`、`orelse`/`catch`）也有 RL，转发给
+  “产生值的那条路径”：块里每条 `break :label expr`、`if` 的 then/else、`switch` 的每个 prong、
+  循环的每条 `break` 与 `else` 体、`return` 的 `ret_ptr`。`.ptr` 形态下这些路径各自把结果写进目标，
+  块/分支里不出现聚合临时值。
+- 转发有门控：`AstRlAnnotate` 预扫描出 `nodes_need_rl`，只有某条路径真的消费结果指针时才把 `.ptr`
+  下传；否则降级为 `.ty`（只传类型），整条表达式按 rvalue 求值、在消费端写一次。因此“先求值再
+  拷贝”只发生在没有可用 RL 的形态，且永远只有一次拷贝。
+- 代价在代码体积：RL 转发把存储序列复制到每条 provider（`switch` 有 N 个 prong 就有 N 段 store），
+  换掉的是那次整块临时值。
 - 这不是纯优化问题。字段初始化器读取目标、错误/panic 的部分写入、volatile/MMIO、packed struct
   的读-改-写，都会让两种写法产生可观察差异。机器码里的临时值只有在不可观察时才能被优化掉。
 - `.{}` 也不是无条件更快。它避免整块临时值，但可能把一次宽 store 拆成 N 次字段 store；
@@ -170,6 +185,70 @@ typed init 走 `.coerced_ty`，由 Sema 把值写到返回槽。
 指针，因此 `const x: T = T{...}` 走 `.ty` 的值绑定。全 comptime 时后者可能直接折叠；runtime 值在
 取地址时再物化到 const 的存储。
 
+### AstGen：控制流表达式把 RL 转发给产生值的路径
+
+块、`if`、`switch`、`while`、`for`、`orelse`/`catch` 不“先求值再写入”：AstGen 把 RL 交给产生值的
+那条路径，`.ptr` 形态下这些路径各自写目标。六个函数共用同一段门控（`labeledBlockExpr`、`ifExpr`、
+`switchExpr`、`whileExpr`、`forExpr`、`orelseCatchExpr`）：
+
+```zig
+const need_rl = astgen.nodes_need_rl.contains(node);
+const block_ri: ResultInfo = if (need_rl) ri else .{
+    .rl = switch (ri.rl) {
+        .ptr => .{ .ty = (try ri.rl.resultType(parent_gz, node)).? },
+        .inferred_ptr => .none,
+        else => ri.rl,
+    },
+    .ctx = ri.ctx,
+};
+// We need to call `rvalue` to write through to the pointer only if we had a
+// result pointer and aren't forwarding it.
+const need_result_rvalue = @as(LocTag, block_ri.rl) != @as(LocTag, ri.rl);
+```
+
+`need_rl` 由 `AstRlAnnotate` 给出：if-else 任一分支、labeled block 任一 break、switch 任 prong、
+`orelse`/`catch` 的 RHS、`while`/`for` 任一 break、`@as` 第二操作数、`const` 初始化、`return`
+表达式消费结果指针时置位。置位则 `ri` 原样下传（含 `.ptr`），各路径直接写目标；未置位则降级
+`.ty`，路径产出值，块/分支结束时由 `rvalue` 写一次。门控存在的理由是 `.ptr` 形态要求每个 provider
+各自生成一段写目标的 store（代码体积随路径数增长）；没人消费指针时按值走只留一段。
+
+下传在 `setBreakResultInfo` 里定形——它按 RL 的标签决定 break 携带什么：
+
+```zig
+fn setBreakResultInfo(gz: *GenZir, parent_ri: AstGen.ResultInfo) void {
+    // Depending on whether the result location is a pointer or value, different
+    // ZIR needs to be generated. In the former case we rely on storing to the
+    // pointer to communicate the result, and use breakvoid; in the latter case
+    // the block break instructions will have the result values.
+    switch (parent_ri.rl) {
+        .coerced_ty => |ty_inst| {
+            // Type coercion needs to happen before breaks.
+            gz.break_result_info = .{ .rl = .{ .ty = ty_inst }, .ctx = parent_ri.ctx };
+        },
+        .discard => {
+            // We don't forward the result context here. This prevents
+            // "unnecessary discard" errors from being caused by expressions
+            // far from the actual discard, such as a `break` from a
+            // discarded block.
+            gz.break_result_info = .{ .rl = .discard };
+        },
+        else => {
+            gz.break_result_info = parent_ri;
+        },
+    }
+}
+```
+
+于是：
+
+- `break :label expr` 的操作数以 `block_gz.break_result_info` 求值；`.ptr` 时它写目标，break 携带
+  `void`（`rvalue` 对 `.ptr` 的返回值），目标里已经是结果。
+- `if` 的 then/else、`switch` 的 prong、`while`/`for` 的 `else` 体都以
+  `block_scope.break_result_info` 求值，同一个 `.ptr` 因此被复制到每条路径。
+- 循环体里的普通语句不产生循环的值；`while`/`for` 的值只有 `break :loop expr` 与 `else` 体两条
+  来源，两者拿到同一个 `block_ri`。
+- `orelse`/`catch` 同构：RHS 以 `block_ri` 求值，`else` 臂共享它。
+
 ### Sema：三条终局
 
 `src/Sema.zig` 的 `finishStructInit`（struct 与 tuple 共用）把字段初始化收敛到三条路：
@@ -213,6 +292,15 @@ coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（ta
 | `&.{...}`（有期望指针类型） | `.ref_coerced_ty` | `struct_init_ref`/`array_init_ref`：Sema 分配对象 + 逐字段/元素 store（alloc 就是取址对象，不是临时值） | 无 |
 | `&T{...}`（指针类型已知） | `.ref_coerced_ty` | typed init 只认精确 `.ref`，先造值再 `coerce_ptr_elem_ty` + `ref` 物化 | 一个完整聚合值 |
 | `&T{...}`（`const p = &T{...}`，无指针类型标注） | 精确 `.ref` | `struct_init_ref` 的 alloc + 逐字段 store | 无 |
+| `p.* = blk: { break :blk .{...}; }` | 块把 `.ptr` 转发给每条 break 操作数 | 逐字段/元素直写目标，与 `p.* = .{...}` 同形 | 无 |
+| `p.* = blk: { break :blk T{...}; }` | 块转发 `.ptr`，typed init 忽略 | 值 + store | 一个完整聚合值 |
+| `p.* = blk: { break :blk v; }`（`v` 是变量/参数） | 无 provider 消费指针，降级 `.ty` | 块产出值 + 一次 store（源对象独立，拷贝必需） | 无额外对象 |
+| `p.* = blk: { if (c) break :blk a; break :blk b; }` | 同上，多条 break 合并 | 块合并值 + 一次 store | 一次合并 |
+| `p.* = if (c) .{...} else .{...}` | 两臂各自 `.ptr` | 每臂逐字段/元素直写 | 无 |
+| `p.* = if (c) T{...} else T{...}` | 两臂产出值 | 值 + 合并 + store | 一个 |
+| `p.* = switch (k) { ... => .{...} }` | 每 prong 各自 `.ptr` | 每 prong 逐字段/元素直写 | 无 |
+| `p.* = switch (k) { ... => T{...} }` | 每 prong 产出值 | 值 + `br` 合并 + 一次 store | 一个合并值（Debug 下每 prong 的临时值落栈） |
+| `p.* = for (...) ... else .{...}` / `while` | break 操作数与 `else` 体共享 `.ptr` | 每条产生值的路径各自直写 | 无 |
 
 补充说明：
 
@@ -227,6 +315,11 @@ coerce；精确 `.ref` 时是 alloc + `unionFieldPtr` store + `setUnionTag`（ta
   `p.* = .{ .inner = U{...} }` 的外层直写，但内层 `U{}` 仍是值 + store。反过来，
   `p.* = T{ .inner = .{...} }` 的内层 `.{}` 拿到的是 `.coerced_ty`，同样构造值；RL 只沿匿名 init
   链传播。
+- 控制流的转发是有门控的：块/分支里没有任何 provider 消费结果指针时，`.ptr` 降级为 `.ty`，整条
+  表达式按 rvalue 求值并在消费端写一次。此时拷贝的源通常是独立对象（变量、参数、调用结果），
+  拷贝不可省。
+- `switch` 的 prong、`if` 的两臂、循环的 break/else 各自是独立 provider：`.ptr` 形态下每条都写
+  一遍目标，代码里也就有 N 段 store 序列。
 
 ## 语义差异
 
@@ -255,6 +348,25 @@ p.b = p.a;
 
 `T{}` 先把 `p.b`、`p.a` 两个旧值都求出来，再整体写入。数组/元组/向量同规则；langref 的 array swap
 例子就是前者的失败案例。需要“快照后更新”时，用 `T{}`；需要“就地逐字段更新”时，用 `.{}`。
+
+### 控制流里的逐字段写入
+
+`.ptr` 被转发到每条产生值的路径，所以前一节的差异在控制流里逐路径成立：
+
+```zig
+const T = struct { a: u32, b: u32 };
+
+fn viaAnonIf(p: *T, cond: bool) void {
+    p.* = if (cond) .{ .a = p.b, .b = p.a } else .{ .a = 0, .b = 0 };
+}
+fn viaTypedIf(p: *T, cond: bool) void {
+    p.* = if (cond) T{ .a = p.b, .b = p.a } else T{ .a = 0, .b = 0 };
+}
+```
+
+`cond` 为真时，`viaAnonIf` 的 then 臂按字段次序就地更新（`a=2 b=2`），`viaTypedIf` 先取快照再整体写
+（`a=2 b=1`）。错误/panic 同理：失败的那条 prong 里已经执行过的字段 store 留在目标上，`T{...}` 的
+prong 一个字段都不写。循环的 `break` 与 `else` 是两条独立路径，各自遵守同一条规则。
 
 ### 错误 / panic 时的部分写入
 
@@ -367,6 +479,30 @@ Debug 下 LLVM 基本不优化，typed init 的临时值会真实落栈。实测
 
 这种情况下 `T{}` 反而可能更好。零字段/零大小类型则两条路都退化为常量/空操作，没有差别。
 
+### 控制流：N 个 provider ⇒ N 段 store
+
+RL 转发不引入中间对象，代价是按 provider 复制存储序列。32 字节 `extern struct`、字段全为运行期值
+（探针见文末，`-ODebug` / `-OReleaseFast` 实测）：
+
+| 写法 | Debug | ReleaseFast |
+|---|---|---|
+| `p.* = .{...}` | 4 条字段 store，无 `alloca %T` | 4 条字段 store |
+| `p.* = T{...}` | `alloca %T` + 4 store + `memcpy` | 4 条字段 store（SROA 掉临时值） |
+| `p.* = blk: { break :blk .{...}; }` | 与第 1 行相同 | 与第 1 行相同 |
+| `p.* = blk: { break :blk T{...}; }` | `alloca %T` + 4 store + `memcpy` | 4 条字段 store |
+| `p.* = if (c) .{...} else .{...}` | 每臂 4 条字段 store，无 `alloca %T` | 每臂 4 条字段 store |
+| `p.* = switch (k) { ... => .{...} }` | 每 prong 4 条字段 store，无 `alloca %T` | 每 prong 4 条字段 store |
+| `p.* = switch (k) { ... => T{...} }` | 每 prong `alloca %T` + `memcpy`（共 2 个临时值） | 仍保留 2 个 `alloca %T` + 一次 `memcpy` |
+| `p.* = for/while ... else .{...}` | break 臂与 else 臂各自 4 条字段 store | 同左 |
+| `p.* = blk: { break :blk v; }`（`v` 是参数） | 一次 32 字节 `memcpy` | 一次 `memcpy` |
+
+最后一行是“值来自独立对象”的形态：块里没有消费指针的 provider，Sema 按值传递，LLVM 落成一次
+`memcpy`；这一次拷贝是语义必需的（源对象还要存活，源与目标不重叠），RL 不承诺消除它。
+
+`switch` + typed prong 在 ReleaseFast 下仍留着两个 `alloca %T` 和一次 `memcpy`（本轮口径的读数，
+属于后端未触发的合并机会，不应当作保证），比 `.{...}` 形态多一次整块拷贝：typed literal 放进
+prong 时，那份临时值会被复制到每条路径。
+
 AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和 `memcpy` 在 Release* 下可能被 LLVM
 消掉（简单无别名用例实测）。alias、volatile、packed 等情况下不会被消掉，语义差异始终在。
 
@@ -375,6 +511,9 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 - 目标位置明确时，默认用 `.{...}`，并给目标显式类型：`p.* = .{...}`、`obj = .{...}`、
   `var x: T = .{...}`、`return .{...}`。
 - 需要逐层零中间值时，嵌套也用 `.{}`：`p.* = .{ .inner = .{...} }`。
+- 控制流按同一规则写：`p.* = if (c) .{...} else .{...}`、`p.* = switch (k) { ... => .{...} }`、
+  `p.* = for (...) ... else .{...}` 的每条路径都直接写目标；在 prong 或 `else` 里写 `T{...}` 会让
+  整条表达式退化成“每路径造值 + 合并 + 一次整体写入”。
 - 需要独立值、comptime 值、跨类型 coercion 时，用 `T{...}`。
 - volatile / MMIO 目标：先构造完整值，再整体写；用 `T{...}` 或先把 `.{}` 赋给普通局部值，
   再写 volatile 目标。
@@ -390,6 +529,13 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 - **`var x: T = .{...}` 不走 `.inferred_ptr`。** 当前 `AstGen.varDecl` 在显式类型时创建 typed
   `alloc`/`alloc_mut` 并给 `.ptr`，匿名 init 直接逐字段写 `x`，零中间值。`.inferred_ptr` 的注释
   适用于 `var x = .{...}`（无类型标注），那种写法才需要“匿名初始化 + rvalue store”。
+- **“块/分支表达式先把值算完整，再整体写成目标”**：`.ptr` 转发到位时不成立——`break` 操作数、
+  各 prong、`else` 体各自写目标，块在 AIR 里没有聚合临时值。只有 `nodes_need_rl` 未置位（没有
+  provider 消费指针）时才按值求值、在消费端写一次。
+- **“`if`/`switch` 一定会合并出一个值”**：合并只发生在 provider 产出值时（typed literal、无 RL、
+  指针不可用）；RLS 形态下每条路径直接写目标，没有合并。
+- **“有 RL 就零拷贝”**：源是变量/参数/调用结果这类独立对象时，一次整体写入不可避免；RL 能省的是
+  “为字面量先造一个对象”那一份。
 - **`&T{...}` 不是无条件 in-place。** 当前 `address_of` 在指针结果类型已知时给操作数
   `.ref_coerced_ty`，而 typed init 只对精确 `.ref` 走 `struct_init_ref`；所以
   `return &T{...}` / `const p: *const T = &T{...}` 在 32 字节用例的 Debug IR 中是两个 `alloca` +
@@ -414,6 +560,12 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 ```sh
 grep -n 'Typed inits do not use RLS' lib/std/zig/AstGen.zig
 grep -n 'fn structInitExprPtr' lib/std/zig/AstGen.zig
+grep -n 'fn setBreakResultInfo' lib/std/zig/AstGen.zig
+grep -n 'fn labeledBlockExpr' lib/std/zig/AstGen.zig
+grep -n 'fn ifExpr' lib/std/zig/AstGen.zig
+grep -n 'fn forExpr' lib/std/zig/AstGen.zig
+grep -n 'fn whileExpr' lib/std/zig/AstGen.zig
+grep -n 'nodes_need_rl.contains(node)' lib/std/zig/AstGen.zig
 grep -n 'address_of =>' lib/std/zig/AstGen.zig
 grep -n 'Explicitly typed init does not participate in RLS' lib/std/zig/AstRlAnnotate.zig
 grep -n 'fn finishStructInit' src/Sema.zig
@@ -436,6 +588,47 @@ export fn viaAnon(p: *T, x: u64) void {
 export fn viaTyped(p: *T, x: u64) void {
     p.* = T{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
 }
+
+// 控制流转发：两条一组，匿名 init 直写，typed init 造值再写。
+export fn viaBlockAnon(p: *T, x: u64) void {
+    p.* = blk: {
+        break :blk .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
+    };
+}
+export fn viaBlockTyped(p: *T, x: u64) void {
+    p.* = blk: {
+        break :blk T{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
+    };
+}
+export fn viaIfAnon(p: *T, x: u64, cond: bool) void {
+    p.* = if (cond)
+        .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 }
+    else
+        .{ .a = x + 3, .b = x + 2, .c = x + 1, .d = x };
+}
+export fn viaSwitchAnon(p: *T, x: u64, k: u8) void {
+    p.* = switch (k) {
+        0 => .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 },
+        else => .{ .a = x + 3, .b = x + 2, .c = x + 1, .d = x },
+    };
+}
+export fn viaSwitchTyped(p: *T, x: u64, k: u8) void {
+    p.* = switch (k) {
+        0 => T{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 },
+        else => T{ .a = x + 3, .b = x + 2, .c = x + 1, .d = x },
+    };
+}
+export fn viaForAnon(p: *T, x: u64, items: [*]const u64, len: usize) void {
+    p.* = for (items[0..len]) |it| {
+        if (it != 0) break .{ .a = it, .b = x + 1, .c = x + 2, .d = x + 3 };
+    } else .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
+}
+export fn viaWhileAnon(p: *T, x: u64, start: u32) void {
+    var n = start;
+    p.* = while (n > 0) : (n -= 1) {
+        if (n > 1) break .{ .a = n, .b = x + 1, .c = x + 2, .d = x + 3 };
+    } else .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
+}
 ```
 
 把上面的最小复现保存到 `work/tmp/scratch/rl-probe/rl.zig`（目录不存在时先 `mkdir -p`），然后执行：
@@ -449,5 +642,8 @@ build/stage3/bin/zig build-obj -ODebug \
 ```
 
 在 `rl.debug.ll` 中对比 `viaAnon`/`viaTyped`：前者直接字段 store；后者出现 `alloca %T` +
-`llvm.memcpy`。改用 `-OReleaseSafe` 或 `-OReleaseFast` 再跑一次，简单无别名用例两者会合并；
-加入字段读取目标的 alias 用例、volatile 目标或 packed struct 后，差异会保留。
+`llvm.memcpy`。`viaBlockAnon`/`viaBlockTyped`、`viaIfAnon`、`viaSwitchAnon`/`viaSwitchTyped`、
+`viaForAnon`、`viaWhileAnon` 是控制流转发的对照臂：匿名 init 一路直写，typed init 一路造值再写；
+逐臂读数见“控制流：N 个 provider ⇒ N 段 store”。改用 `-OReleaseSafe` 或 `-OReleaseFast` 再跑一次，
+简单无别名用例（含单臂块、`if`、`for`/`while`）两者会合并，`switch` + typed prong 在本轮口径下
+仍保留临时值与 `memcpy`；加入字段读取目标的 alias 用例、volatile 目标或 packed struct 后，差异会保留。
