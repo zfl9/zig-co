@@ -237,6 +237,23 @@ for (container.iterator()) |item| { ... } // 新的迭代器值
 
 这也是 `next(*Self)` 能作用于函数返回值的原因：编译器提供了可变左值，绕开了 §2.4 的 const 限制。
 
+**成本（2026-11-17，本树 stage3 实测）**：一个“值经 store 进入循环槽”该花的代价就是它花的全部，
+没有第二次构造。AIR 形状与手写局部完全相同——`call`（操作数）+ `alloc`（槽）+ `store`：
+
+```
+%8  = call(<fn () It, makeIt>)
+%9  = alloc(*It)
+%10!= store_safe(%9, %8!)
+```
+
+Debug 的未优化 LLVM IR 里两种写法都多一次 `sret` 临时 + `sizeof(It)` 的 `memcpy`
+（12 B 与 68 B 的迭代器各测一次；`var it = makeIt(); for (&it)` 逐字同形），这是“聚合返回值先落
+调用者给的 sret 槽、再按 AIR 的 store 写进目的地”这一通用形状，不是循环加的；`-OReleaseFast`
+下 callee 直接写进循环槽（`call makeIt(ptr %slot, ...)`），临时与 `memcpy` 都消失。开销在**循环
+入口一次**，与迭代次数无关；每次迭代 `by_pointer` 只把槽地址交给 `next`，不产生复制
+（`by_value` 的 `Self` 每次调用复制一份，那是接收者语义，`for` 与 `zfor` 相同）。操作数是
+indexable 时根本不建槽（§3.2），没有这条成本。
+
 #### 3.3.2 可变局部与解引用上的状态机必须显式借用
 
 ```zig
