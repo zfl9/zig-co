@@ -899,8 +899,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `src/Sema.zig` | 三个 handler；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
 | `src/print_zir.zig` | 三个 tag 的打印 |
 | `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/for-iterator/`、`tests-probe/for-iterator-reject/` | 正例 17 例、反例 20 例 |
-| `work/suites/run-for-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
+| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 正例 17 例、反例 20 例 |
+| `work/suites/run-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
 | `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
 
@@ -999,8 +999,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 ## 6. 测试计划
 
-> 落地语料索引：§6.1 对应 `tests-probe/for-iterator/`（17 例），§6.2 对应
-> `tests-probe/for-iterator-reject/`（20 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
+> 落地语料索引：§6.1 对应 `tests-probe/iterator/`（17 例），§6.2 对应
+> `tests-probe/iterator-reject/`（20 例）；入口与门禁见 §6.3。每个文件的头部写明覆盖点。
 
 ### 6.1 正例
 
@@ -1059,15 +1059,15 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 ### 6.3 模式与门禁
 
 - Debug、ReleaseSafe、ReleaseFast 三档跑新增用例；ReleaseFast 下确认没有依赖 safety check
-  的终止行为。正例的值断言统一走 `tests-probe/for-iterator/lib/assert.zig` 的
+  的终止行为。正例的值断言统一走 `tests-probe/iterator/lib/assert.zig` 的
   `std.debug.panic`（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，
   会被优化掉，不能用来证明三档读数一致。
 - 语料与入口（用户裁定 2026-11-16：本特性与 z 方言无关，不并入 z 语料）：
 
   ```sh
   ./work/build.sh
-  ./work/suites/run-for-iterator.sh        # 正例：tests-probe/for-iterator/
-  ./work/suites/run-for-iterator-reject.sh # 反例：tests-probe/for-iterator-reject/
+  ./work/suites/run-iterator.sh        # 正例：tests-probe/iterator/
+  ./work/suites/run-iterator-reject.sh # 反例：tests-probe/iterator-reject/
   ```
 
 - 两个套件复用 `work/run.sh` 引擎，语料是 `tests-probe/` 的子目录（引擎只扫 `*.zig` 顶层，
@@ -1112,7 +1112,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - `docs/fork-divergence.md` §2A：记为非 z 的语言面差异，列出触碰文件与 AIR 契约（不新增 AIR tag）。
 - `docs/port-checklist.md`：登记上游 for fixture 的 note 差异与合并口径，以及两个 side suite 的入口。
 - 不登记到 `docs/z-guide.md`/`docs/z-spec.md`：本特性与 z 方言无关（用户裁定 2026-11-16）。
-- 清理一次性探针，转正 `tests-probe/for-iterator/` 与 `tests-probe/for-iterator-reject/`。
+- 清理一次性探针，转正 `tests-probe/iterator/` 与 `tests-probe/iterator-reject/`。
 
 ## 8. 决策与待确认
 
@@ -1128,7 +1128,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | comptime 普通 `for` | 支持；`next(*Self)` 的命名可变局部用 `for (&it)`，`next(Self)`/`next(*const Self)` 可直接 `for (it)`；实现时用探针验收 |
 | `inline for (iterator)` | 拒绝；与 comptime 普通循环区分 |
 | 资源拥有迭代器 | 用命名借用 + 作用域 `defer` 清理；临时形态不负责清理 |
-| 语料落点 | `tests-probe/for-iterator{,-reject}/` + `work/suites/run-for-iterator{,-reject}.sh`；不并入 z 语料（用户裁定 2026-11-16） |
+| 语料落点 | `tests-probe/iterator{,-reject}/` + `work/suites/run-iterator{,-reject}.sh`；不并入 z 语料（用户裁定 2026-11-16） |
 | comptime-only 迭代器/payload | runtime block 拒绝，要求把整个循环放进 comptime 上下文；具体签名在该上下文中可调用 |
 
 ### 8.2 v1 默认（已随 v1 落地；重开需新证据）
@@ -1154,10 +1154,10 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 项 | 读数（2026-11-16，最终 stage3） |
 |---|---|
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
-| 正例语料 | `tests-probe/for-iterator/` 17 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
-| 侧套件断言 | `tests-probe/for-iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
-| 反例语料 | `tests-probe/for-iterator-reject/` 18 例；三档 REJECT |
-| z 语料定向 | 名字含 `for` 的 10 例（含 `for-iterator-zfn-suspend`）+ `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
+| 正例语料 | `tests-probe/iterator/` 17 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
+| 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
+| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT |
+| z 语料定向 | for 语义定向 10 例（含 `iterator-zfn-suspend`）+ `control-`/`splititerator`/`tokenize` 14 例 PASS（Debug） |
 | z 反例 | 100/100 REJECT（Debug） |
 | 全量 z 正例 | 701/701 PASS（Debug） |
 | 编译器单测 | 91/91 |
@@ -1167,7 +1167,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 - `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
   求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
-  `tests-probe/for-iterator/recursive-comptime.zig` 钉住同函数递归分析。
+  `tests-probe/iterator/recursive-comptime.zig` 钉住同函数递归分析。
 - 状态表值只存 `object_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver`；
   `receiver_is_const` 只在 `for_state` 分类时使用，不进表。
 - comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
@@ -1175,11 +1175,11 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
   之前，否则 `?type` 会被误报成“泛型”。在 comptime block 中，泛型检查只把 `generic_poison`
   的参数/返回类型视为未解析；具体 comptime-only 签名可调用，由 `comptime-only.zig` 覆盖。
-- 语料放在 `tests-probe/for-iterator{,-reject}/`，入口
-  `work/suites/run-for-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
+- 语料放在 `tests-probe/iterator{,-reject}/`，入口
+  `work/suites/run-iterator{,-reject}.sh`；不登记 `docs/z-guide.md`/`docs/z-spec.md`
   （用户裁定 2026-11-16：本特性与 z 方言无关）。
 - zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已在 Debug / ReleaseSafe / ReleaseFast
-  验证：`tests/for-iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
+  验证：`tests/iterator-zfn-suspend.zig`。`next` 本身是 zfn 仍按 §6.2 拒绝；支持它属于
   zcall 路径，未在 v1 实现。
 
 ### 9.3 遗留事项
@@ -1194,12 +1194,12 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
   仍是 `*Self` 的存放状态机要求显式写 `&`。同一边界覆盖包装表达式（`it.?`、`@as` 等）：它们按
   owned copy 处理且不诊断。
 - **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
-  `tests-probe/for-iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
+  `tests-probe/iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
   它们纳入机器对账，需要让注解门读取第二个 transcript。
 - **zfn `next`**：不在 v1。`for_cond` 目前发普通调用，且普通函数不能调用 zfn；若要支持，需要
   为隐式 `next` 生成 zcall（调用站点锚点、子帧、结果位置、cancel cleanup），并补上 AstGen 在
   显式 zcall 后生成的 live plain defer 克隆。zfn 内的普通 `next` 已通过
-  `tests/for-iterator-zfn-suspend.zig` 验证，不涉及这条路径。
+  `tests/iterator-zfn-suspend.zig` 验证，不涉及这条路径。
 - **open-issues 水线**：本合并改 Sema，`docs/open-issues.md` §2 的指纹与 700/700 读数早于
   合并；合并后的全量读数为 701/701、100/100、91/91、44/44，但 z-lowering 专用放置/帧读数
   尚未在新指纹上重取。更新前不要把旧水线当现行基准。

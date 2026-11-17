@@ -155,7 +155,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 ## 2A. 非 z 的语言面差异：`for` 迭代器协议
 
 `for` 在 fork 里接受“类型（或一级指针目标）有可访问 `next` 方法”的迭代器；语义、所有权与诊断见
-`docs/discussions/2026-11-16-for-iterator-protocol.md`。这不是 z 方言的一部分，但同样是对上游
+`docs/discussions/2026-11-16-iterator-protocol.md`。这不是 z 方言的一部分，但同样是对上游
 0.15.2 的语言行为差异，pull 时按本表核对：
 
 | 文件 | 改动面 |
@@ -168,9 +168,9 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 契约：indexable/range 操作数与所有权语义完全不变；迭代器的 AIR 只用既有
 `.call`/`.load`/`.store`/`.alloc`/`.is_non_null`/`.optional_payload`/`.cmp_lt`/`elemVal`/`elemPtr`，
-不新增 AIR tag，`z_lowering.zig` 不感知。验收语料在 `tests-probe/for-iterator/` 与
-`tests-probe/for-iterator-reject/`，入口是 `work/suites/run-for-iterator.sh` 与
-`run-for-iterator-reject.sh`；它们不并入 z 语料（用户裁定，2026-11-16）。
+不新增 AIR tag，`z_lowering.zig` 不感知。验收语料在 `tests-probe/iterator/` 与
+`tests-probe/iterator-reject/`，入口是 `work/suites/run-iterator.sh` 与
+`run-iterator-reject.sh`；它们不并入 z 语料（用户裁定，2026-11-16）。
 
 ## 3. 六处需要人脑逐行审的改写点
 

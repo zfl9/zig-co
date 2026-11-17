@@ -1,5 +1,5 @@
 #!/bin/bash
-# run-for-iterator.sh -- tests-probe/for-iterator/ iterator protocol matrix.
+# run-iterator.sh -- tests-probe/iterator/ iterator protocol matrix.
 #
 # The `for` iterator protocol is a language feature independent of the z dialect, so its
 # corpus is not part of tests/: that directory is the z acceptance corpus, its batch roots
@@ -9,7 +9,7 @@
 #
 # Thin suite wrapper over work/run.sh ([-jN] [keyword...]); see that file for the verdict
 # vocabulary and scheduling. The nested corpus directory makes the engine name the suite
-# after its last component, so logs land in work/log/run-for-iterator-<stamp>/.
+# after its last component, so logs land in work/log/run-iterator-<stamp>/.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -18,6 +18,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../tools/lib/dir.sh
 source "$SCRIPT_DIR/../tools/lib/dir.sh"
 
-export ZIG_CO_SUITE_DIR="tests-probe/for-iterator"
+export ZIG_CO_SUITE_DIR="tests-probe/iterator"
 export ZIG_CO_SUITE_MODE="forward"
 exec "$SCRIPT_DIR/../run.sh" "$@"

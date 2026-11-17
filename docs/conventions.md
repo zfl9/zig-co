@@ -19,7 +19,7 @@
 | `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放批量根的共享 import 模块（`batch.zig`），不是用例 | ✅ git |
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃） | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
-| `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`、`for-iterator{,-reject}/`），入口在 `work/suites/` | ✅ git |
+| `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`、`iterator{,-reject}/`），入口在 `work/suites/` | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器是 `work/tools/shape-matrix.py`，由 `run-shape.sh` 驱动） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
 | `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`instruments/`（只读仪器），根上是手跑工具（基线抓取、改名器、两个语料生成器）；清单见 `work/tools/README.md` | ✅ git |
