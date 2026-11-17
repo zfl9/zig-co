@@ -169,6 +169,10 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   `@field`）裸写 `for/zfor (it)` **对所有接收者**都拒绝，要求 `&place`/指针。`Self` 只 load copy，
   `*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 没有复制例外。实现与 `for`/`zfor` 同批，
   代码正名见 v1 §4.4。
+- **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
+  匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
+  不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
+  call result location 与 typed 操作数，再另行评估。源码依据见 v1 §3.3.1。
 - **存储值判定边界**：按语法 place vs value expression 判定，不递归、不追踪来源；
   `makeS().it`/`getArray()[i]` 保守按 place；`@as`/`if`/`switch`/block 是值表达式。
   值表达式物化进 `iterator_slot`；该槽只在 rvalue 分支存在。

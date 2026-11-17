@@ -531,6 +531,7 @@ fn attachZCallCleanup(
 | `zcall for (...)` | zcall 的对象是每轮的 `next`，不是循环头或操作数表达式；`zcall for (&it)` 读起来像对 `&it` 发 zcall |
 | 自动借用 `var` 局部 | 只省 `&`，不省名字；与 `for (arr)` 的值语义冲突；v1 §3.3.4 已拒绝 |
 | 隐式 `deinit` / 按名字探测 | 所有权矩阵无唯一答案；隐藏析构；`std_options` 是只读配置，不是生命周期 |
+| 操作数 inferred RL（0 拷贝） | 操作数没有声明类型，只能给 `.inferred_ptr`；匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，只移动 store；`Self` 仍每次 copy。入口零拷贝用 typed local + `zfor (&it)`；详见 v1 §3.3.1 |
 
 ### 8.5 实现前的默认（建议，用户可改）
 

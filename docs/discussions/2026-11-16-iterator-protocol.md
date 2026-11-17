@@ -263,6 +263,19 @@ range 的起止用 `.ty = usize`，不是指针 RL。`for (expr)` 没有类似 `
 一个自身类型完整的表达式；`zfor` 走同一个 `forExpr`，同样没有 RL。上面的 Debug sret/memcpy
 与 ReleaseFast 消除，正是“先作为值产生、再 store 进槽”这条路径的读数。
 
+**不改成推断 RL（`inferred_ptr`）**：`for`/`zfor` 的操作数没有声明类型，AstGen 无法构造
+有类型的 `.ptr`，只能用 `.inferred_ptr`；它仍走 `store_to_inferred_ptr`
+（`lib/std/zig/AstGen.zig:11721`、`src/Sema.zig:5962`），不是直写。常见 rvalue 也不消费它：
+匿名 struct/array 初始化在 `.inferred_ptr` 下回退为“整体构造 + store”
+（`lib/std/zig/AstGen.zig:1577`、`:1879`）；显式 `T{...}` 初始化不走 RLS
+（`:1517`、`:1841`）；call 还没有 result location（`:10515` 的 TODO；
+`lib/std/zig/AstRlAnnotate.zig:348` 返回 false）；`@as` 也不转发（`:9176`）。`if`/`switch`
+只把 RL 转给分支，分支落到这些形式仍然复制。因此新增 inferred slot 只移动 store，不消除它；
+`Self` 每次 `next` 仍按协议 load copy。需要入口零拷贝时，用有类型的局部
+（`const it: It = if ... .{...} else .{...}; for (&it)`），或先实现 call 的 result location
+与 typed 操作数；ReleaseFast 已能把 call 直接写进 `iterator_slot`，Debug 的一次 store 是
+通用聚合返回值形状。
+
 #### 3.3.2 有存储的迭代器必须显式借用
 
 值类型 place 不是迭代器操作数，无论接收者是 `Self` 还是指针：
@@ -1226,6 +1239,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | 显式 marker | 不加 | 保持“有 `next` 即可”的结构化协议 |
 | `Self` 大对象复制 | 文档建议，不报错 | 大对象只读视图建议 `*const Self`；编译器不按大小拒绝 |
 | 有状态但 `Self` 接收者 | 不诊断 | 类型作者的语义错误；签名即契约，文档说明用 `*Self` 才能推进对象字段 |
+| 操作数 inferred RL（0 拷贝） | 不采用 | 操作数没有声明类型，只能给 `.inferred_ptr`；匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，只移动 store。入口零拷贝用 typed local + `for (&it)`，或先实现 call result location。详见 §3.3.1 |
 
 ## 9. 实施状态与遗留事项
 
