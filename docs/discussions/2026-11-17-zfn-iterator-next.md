@@ -21,6 +21,24 @@
 5. `deinit` 不在协议内：资源拥有迭代器用显式块作用域 + `defer`；
    `zfor` 站点的 cancel cleanup 会执行这条 `defer`，取消路径不额外发明析构。
 
+## 阅读入口（交接）
+
+本文是 v1 的**增量方案**，不重复 v1 的语义与实现细节。新会话的最小阅读集：
+
+1. `AGENTS.md` 与 `docs/conventions.md`（强制纪律）。
+2. 本文。
+3. v1 提案 `docs/discussions/2026-11-16-iterator-protocol.md` 的 §3.1–§3.5、§4.4–§4.5、§5.2、§6、
+   §9.2–§9.3：`next` 协议、所有权/接收者、`for_state`/`for_cond`/`for_capture` 流程、
+   `for_loop_states` 与 `sema.code` 换栈、语料与现状。其余章节是 v1 的调研/决策记录，
+   不必通读。
+4. 代码：`src/Sema.zig` 的 `zirForState`/`analyzeForIteratorNext`/`zirForCond`/
+   `zirForCapture`/`zirForLen`、`expandZCall`/`zirZDeferCleanup`；`AstGen.zig` 的 `forExpr`/
+   `zCallExpr`/`emitZDeferCleanup`；`Zir.zig` 的 `ForState`/`ForCapture`；`Parse.zig`/
+   `tokenizer.zig`/`Ast/Render.zig`；`z_lowering.zig` 的 `emitChildCall`/`emitZCall`（只读，
+   确认零改动）。
+5. `docs/open-issues.md` 的 `for`/`zfor` 条目；基础探针
+   `tests-probe/zcall-loop-reuse.zig`、`zcall-while-condition.zig`。
+
 ## 1. 动因：控制反转
 
 回调式 I/O 把控制权交给 I/O 层：`on_readable` 收到一段字节后，解析器必须保存“TLV 帧解析到
@@ -249,7 +267,8 @@ pub const ForCond = struct {
 - `ret_ty = sema.zUserRetTypeOfCallee(block, decl_src, decl.value)`；optional / payload /
   `!?T` note 与普通 fn 相同。
 - `ForIterator` 保存 `next_fn`、`next_fn_ty`（含隐藏参数的声明类型）、payload 槽、接收者与
-  `is_zfor`。
+  `is_zfor`。状态表沿用 v1 的 `for_loop_states`（key = `for_state` 的 ZIR index）与
+  `sema.code` 换栈规则；`zfor` 不新建表。
 
 `zirForState` 的配对检查（在分类前完成；AstGen 拒绝词法 comptime 块，这里再拒绝
 comptime 求值的泛型实例）：
