@@ -12340,6 +12340,283 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     try std.testing.expect(!(enter[1] <= enter[2] and exit[2] <= exit[1]));
 }
 
+/// One emitted body and the material every check below reads: the body slice, the frame base and
+/// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
+/// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
+const EmittedBody = struct {
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    frame_base: Air.Inst.Index,
+    result_ptr: ?Air.Inst.Index,
+    done_label: u32,
+    yield_label: u32,
+    missed_refs: []const bool,
+    gpa: std.mem.Allocator,
+
+    /// Labels split the flat body into blocks: a label opens a block, and everything up to the next
+    /// label belongs to it. `block_of_pos` maps each position to its block; `label_block` keeps the
+    /// id-to-block map the branch walk reads.
+    const Blocks = struct {
+        starts: std.ArrayListUnmanaged(u32) = .empty,
+        block_of_pos: []u32 = &.{},
+        label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty,
+
+        fn deinit(self: *Blocks, gpa: std.mem.Allocator) void {
+            self.starts.deinit(gpa);
+            gpa.free(self.block_of_pos);
+            self.label_block.deinit(gpa);
+            self.* = .{};
+        }
+    };
+
+    fn check(self: *const EmittedBody) !FailureOr(void) {
+        if (self.body.len == 0) return .{ .ok = {} };
+        var blocks = switch (try self.buildBlocks()) {
+            .ok => |blocks| blocks,
+            .failure => |failure| return .{ .failure = failure },
+        };
+        defer blocks.deinit(self.gpa);
+        if ((try self.checkExitPair()).failureOrNull()) |failure| return .{ .failure = failure };
+        var pos_of = switch (try self.buildDefinitions()) {
+            .ok => |pos_of| pos_of,
+            .failure => |failure| return .{ .failure = failure },
+        };
+        defer pos_of.deinit(self.gpa);
+        if ((try self.checkAlignment()).failureOrNull()) |failure| return .{ .failure = failure };
+        return self.checkVisibility(&blocks, &pos_of);
+    }
+
+    fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
+        var blocks = Blocks{};
+        errdefer blocks.deinit(self.gpa);
+        blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
+        const view = airViewOf(self.sema);
+        // A label opens a block; everything up to the next label belongs to it.
+        try blocks.starts.append(self.gpa, 0);
+        for (self.body, 0..) |inst, pos| {
+            const tag = tagOf(self.sema, inst);
+            if (tag == .z_label and pos != 0) try blocks.starts.append(self.gpa, @intCast(pos));
+            const block: u32 = @intCast(blocks.starts.items.len - 1);
+            blocks.block_of_pos[pos] = block;
+            if (tag == .z_label) {
+                const id = view.extraData(Air.ZLabel, dataOf(self.sema, inst).ty_pl.payload).data.id;
+                // Two labels sharing one id would have the second silently replace the first, and every
+                // branch naming that id would reach the wrong block, with the dominance answers that
+                // block produces following it. Ids come from a single counter, so a repeat says the
+                // pass's counter disagrees with the body it emitted: the commit gate refuses it as an
+                // internal check, the same channel as the duplicate instruction it looks for.
+                const entry = try blocks.label_block.getOrPut(self.gpa, id);
+                if (entry.found_existing) {
+                    blocks.deinit(self.gpa);
+                    return .{ .failure = emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
+                }
+                entry.value_ptr.* = block;
+            }
+        }
+        return .{ .ok = blocks };
+    }
+
+    fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
+        const view = airViewOf(self.sema);
+        // The shared-exit premise every rule below relies on: a lowered body has exactly two native
+        // returns, one immediately after the done label and one immediately after the yield label.
+        // Every source return is rewritten to `z_br done` and every suspension to `z_br yield`, so a
+        // third native return (or a return under another label) means the emitter grew a path that
+        // leaves the shared pair -- exactly the shape the cancel-guard elision assumes does not exist.
+        var native_ret_positions: [2]usize = undefined;
+        var native_ret_count: usize = 0;
+        var done_pos: ?usize = null;
+        var yield_pos: ?usize = null;
+        for (self.body, 0..) |inst, pos| {
+            switch (tagOf(self.sema, inst)) {
+                .ret, .ret_safe, .ret_load => {
+                    if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
+                    native_ret_count += 1;
+                },
+                .z_label => {
+                    const id = view.extraData(Air.ZLabel, dataOf(self.sema, inst).ty_pl.payload).data.id;
+                    if (id == self.done_label) done_pos = pos;
+                    if (id == self.yield_label) yield_pos = pos;
+                },
+                else => {},
+            }
+        }
+        if (native_ret_count != 2) {
+            return .{ .failure = emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
+        }
+        const done_at = done_pos orelse
+            return .{ .failure = emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}) };
+        const yield_at = yield_pos orelse
+            return .{ .failure = emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}) };
+        // The equality tests below index the instruction after each terminal label. State the bounds
+        // first so the index is proved safe before the structural comparison reads it; a label at the
+        // end of the body is a malformed emitted body, not a reason to trust the following test.
+        if (done_at + 1 >= self.body.len or yield_at + 1 >= self.body.len) {
+            return .{ .failure = emittedBodyFailure(
+                .exit_pair,
+                "done_label={d} yield_label={d} body_len={d}",
+                .{ done_at, yield_at, self.body.len },
+            ) };
+        }
+        if (native_ret_positions[0] != done_at + 1 or
+            tagOf(self.sema, self.body[done_at + 1]) != .ret or
+            native_ret_positions[1] != yield_at + 1 or
+            tagOf(self.sema, self.body[yield_at + 1]) != .ret)
+        {
+            return .{ .failure = emittedBodyFailure(
+                .exit_pair,
+                "done_label={d} yield_label={d} ret_pos={d},{d}",
+                .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
+            ) };
+        }
+        return .{ .ok = {} };
+    }
+
+    fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
+        // Every instruction is laid down once: a second copy would hand the backend two definitions
+        // of one value, and its uses would follow whichever copy came first. Positions come along
+        // because the visibility test below needs a definition's block and its order.
+        var pos_of: InstTable = .{};
+        errdefer pos_of.deinit(self.gpa);
+        try pos_of.reset(self.gpa, @intCast(self.sema.air_instructions.len));
+        for (self.body, 0..) |inst, pos| {
+            if (pos_of.contains(inst)) {
+                pos_of.deinit(self.gpa);
+                return .{ .failure = emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(self.sema, inst))}) };
+            }
+            pos_of.set(inst, @intCast(pos));
+        }
+        return .{ .ok = pos_of };
+    }
+
+    fn checkAlignment(self: *const EmittedBody) !FailureOr(void) {
+        // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim
+        // is a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as
+        // soon as the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
+        return checkSlotAlign(self.sema, self.body, self.frame_base, self.result_ptr);
+    }
+
+    fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) !FailureOr(void) {
+        const block_count: u32 = @intCast(blocks.starts.items.len);
+        // Roads between blocks, built once. The visibility test below asks about a use's block and a
+        // definition's block for every operand it walks, and rescanning a block per question is what
+        // made this check quadratic in the instruction count.
+        var edges: std.ArrayListUnmanaged(u32) = .empty;
+        defer edges.deinit(self.gpa);
+        var dispatched: std.ArrayListUnmanaged(u32) = .empty;
+        defer dispatched.deinit(self.gpa);
+        const edge_start = try self.gpa.alloc(u32, @as(usize, block_count) + 1);
+        defer self.gpa.free(edge_start);
+        for (0..block_count) |block| {
+            edge_start[block] = @intCast(edges.items.len);
+            try collectBlockTargets(self.sema, self.body, blocks.starts.items, &blocks.label_block, @intCast(block), self.gpa, &edges);
+        }
+        edge_start[block_count] = @intCast(edges.items.len);
+        const enter = try self.gpa.alloc(u32, block_count);
+        defer self.gpa.free(enter);
+        const exit = try self.gpa.alloc(u32, block_count);
+        defer self.gpa.free(exit);
+        var reachable = try dominatorIntervals(self.gpa, block_count, edges.items, edge_start, enter, exit);
+        defer reachable.deinit(self.gpa);
+        // Walk every block with the definitions visible at each instruction: the ones in blocks that
+        // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
+        // its own range, so a use is answered from dominance plus block-local order, not from a
+        // materialized set of definitions.
+        var walker = RefReader{ .sema = self.sema };
+        for (0..block_count) |block| {
+            const lo: usize = blocks.starts.items[block];
+            const hi: usize = if (block + 1 < block_count) blocks.starts.items[block + 1] else self.body.len;
+            var visibility = DefinitionVisibility{
+                .sema = self.sema,
+                .pos_of = pos_of,
+                .block_of_pos = blocks.block_of_pos,
+                .enter = enter,
+                .exit = exit,
+                .reachable = &reachable,
+                .at_block = @intCast(block),
+                .at_pos = @intCast(lo),
+            };
+            var pos = lo;
+            while (pos < hi) : (pos += 1) {
+                const inst = self.body[pos];
+                const inst_idx = @intFromEnum(inst);
+                // A flagged instruction names an operand the walk does not report, so the check below
+                // would read a short operand list and pass on a shape it cannot see.
+                if (inst_idx < self.missed_refs.len and self.missed_refs[inst_idx]) {
+                    return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
+                        @tagName(tagOf(self.sema, inst)), inst_idx, pos,
+                    }) };
+                }
+                visibility.at_pos = @intCast(pos);
+                const result = try walker.visit(inst, .{ .check = .{ .visibility = &visibility } });
+                if (!result.ok) {
+                    return .{ .failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst) };
+                }
+            }
+        }
+        return .{ .ok = {} };
+    }
+
+    /// Explain a failed visibility walk. The walk answered "no" for one of two different reasons,
+    /// and the message says which. An operand the emitter laid down before its definition means the
+    /// pass wrote a body it cannot justify; a tag the walk cannot decode at all is a shape it refuses
+    /// rather than a body it produced. The scan runs first because finding the operand is what tells
+    /// the two apart, and the message that names the wrong one sends the reader looking for a missing
+    /// feature instead of a misordered body.
+    fn explainInvisibleOperand(
+        self: *const EmittedBody,
+        walker: *RefReader,
+        visibility: *const DefinitionVisibility,
+        pos_of: *const InstTable,
+        blocks: *const Blocks,
+        block: usize,
+        pos: usize,
+        inst: Air.Inst.Index,
+    ) !Failure {
+        var invisible = false;
+        for (0..self.sema.air_instructions.len) |candidate_usize| {
+            const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
+            if (visibility.contains(candidate)) continue;
+            const hit = try walker.visit(inst, .{ .find = candidate });
+            if (!hit.found) continue;
+            invisible = true;
+            log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
+                candidate_usize, @tagName(tagOf(self.sema, candidate)), @tagName(tagOf(self.sema, inst)), pos,
+            });
+            // A store names two operands and the walker may read only one of them, so the shape it was
+            // handed has to be on the record: a low AIR index is a source instruction, one past the end
+            // of the body at plan time is material the pass built that captured an operand before the
+            // redirect ran.
+            switch (tagOf(self.sema, inst)) {
+                .store, .store_safe => {
+                    const bin = dataOf(self.sema, inst).bin_op;
+                    log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
+                        @intFromEnum(inst),
+                        self.sema.air_instructions.len,
+                        if (bin.lhs.toIndex()) |idx| @tagName(tagOf(self.sema, idx)) else "const",
+                        if (bin.rhs.toIndex()) |idx| @tagName(tagOf(self.sema, idx)) else "const",
+                    });
+                },
+                else => {},
+            }
+            const def = pos_of.get(candidate);
+            const def_pos: u32 = def orelse @intCast(self.body.len);
+            const def_block: u32 = if (def) |at| blocks.block_of_pos[at] else std.math.maxInt(u32);
+            log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
+                def_pos, pos, def_block, block,
+            });
+            break;
+        }
+        if (invisible) {
+            return emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
+                @tagName(tagOf(self.sema, inst)), block,
+            });
+        }
+        // No operand explains it, so the tag itself is what the walk cannot decode.
+        return instructionFailure("operand-walk", tagOf(self.sema, inst));
+    }
+};
+
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
 /// every instruction an operand names is already defined on every path that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
@@ -12359,211 +12636,17 @@ fn checkEmittedBody(
     missed_refs: []const bool,
     gpa: std.mem.Allocator,
 ) !FailureOr(void) {
-    if (body.len == 0) return .{ .ok = {} };
-    var starts: std.ArrayListUnmanaged(u32) = .empty;
-    defer starts.deinit(gpa);
-    var block_of_pos = try gpa.alloc(u32, body.len);
-    defer gpa.free(block_of_pos);
-    var label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-    defer label_block.deinit(gpa);
-    const view = airViewOf(sema);
-    // A label opens a block; everything up to the next label belongs to it.
-    try starts.append(gpa, 0);
-    for (body, 0..) |inst, pos| {
-        const tag = tagOf(sema, inst);
-        if (tag == .z_label and pos != 0) try starts.append(gpa, @intCast(pos));
-        const block: u32 = @intCast(starts.items.len - 1);
-        block_of_pos[pos] = block;
-        if (tag == .z_label) {
-            const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
-            // Two labels sharing one id would have the second silently replace the first, and every
-            // branch naming that id would reach the wrong block, with the dominance answers that
-            // block produces following it. Ids come from a single counter, so a repeat says the
-            // pass's counter disagrees with the body it emitted: the commit gate refuses it as an
-            // internal check, the same channel as the duplicate instruction it looks for.
-            const entry = try label_block.getOrPut(gpa, id);
-            if (entry.found_existing) {
-                return .{ .failure = emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
-            }
-            entry.value_ptr.* = block;
-        }
-    }
-    // The shared-exit premise every rule below relies on: a lowered body has exactly two native
-    // returns, one immediately after the done label and one immediately after the yield label.
-    // Every source return is rewritten to `z_br done` and every suspension to `z_br yield`, so a
-    // third native return (or a return under another label) means the emitter grew a path that
-    // leaves the shared pair -- exactly the shape the cancel-guard elision assumes does not exist.
-    {
-        var native_ret_positions: [2]usize = undefined;
-        var native_ret_count: usize = 0;
-        var done_pos: ?usize = null;
-        var yield_pos: ?usize = null;
-        for (body, 0..) |inst, pos| {
-            switch (tagOf(sema, inst)) {
-                .ret, .ret_safe, .ret_load => {
-                    if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
-                    native_ret_count += 1;
-                },
-                .z_label => {
-                    const id = view.extraData(Air.ZLabel, dataOf(sema, inst).ty_pl.payload).data.id;
-                    if (id == done_label) done_pos = pos;
-                    if (id == yield_label) yield_pos = pos;
-                },
-                else => {},
-            }
-        }
-        if (native_ret_count != 2) {
-            return .{ .failure = emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
-        }
-        const done_at = done_pos orelse
-            return .{ .failure = emittedBodyFailure(.exit_pair, "done_label={d} absent", .{done_label}) };
-        const yield_at = yield_pos orelse
-            return .{ .failure = emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{yield_label}) };
-        // The equality tests below index the instruction after each terminal label. State the bounds
-        // first so the index is proved safe before the structural comparison reads it; a label at the
-        // end of the body is a malformed emitted body, not a reason to trust the following test.
-        if (done_at + 1 >= body.len or yield_at + 1 >= body.len) {
-            return .{ .failure = emittedBodyFailure(
-                .exit_pair,
-                "done_label={d} yield_label={d} body_len={d}",
-                .{ done_at, yield_at, body.len },
-            ) };
-        }
-        if (native_ret_positions[0] != done_at + 1 or
-            tagOf(sema, body[done_at + 1]) != .ret or
-            native_ret_positions[1] != yield_at + 1 or
-            tagOf(sema, body[yield_at + 1]) != .ret)
-        {
-            return .{ .failure = emittedBodyFailure(
-                .exit_pair,
-                "done_label={d} yield_label={d} ret_pos={d},{d}",
-                .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
-            ) };
-        }
-    }
-    const block_count: u32 = @intCast(starts.items.len);
-    // Every instruction is laid down once: a second copy would hand the backend two definitions
-    // of one value, and its uses would follow whichever copy came first. Positions come along
-    // because the visibility test below needs a definition's block and its order.
-    var pos_of: InstTable = .{};
-    defer pos_of.deinit(gpa);
-    try pos_of.reset(gpa, @intCast(sema.air_instructions.len));
-    for (body, 0..) |inst, pos| {
-        if (pos_of.contains(inst)) {
-            return .{ .failure = emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
-        }
-        pos_of.set(inst, @intCast(pos));
-    }
-    // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim is
-    // a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as soon as
-    // the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
-    if ((try checkSlotAlign(sema, body, frame_base, result_ptr_inst)).failureOrNull()) |failure|
-        return .{ .failure = failure };
-
-    // Roads between blocks, built once. The visibility test below asks about a use's block and a
-    // definition's block for every operand it walks, and rescanning a block per question is what
-    // made this check quadratic in the instruction count.
-    var edges: std.ArrayListUnmanaged(u32) = .empty;
-    defer edges.deinit(gpa);
-    var dispatched: std.ArrayListUnmanaged(u32) = .empty;
-    defer dispatched.deinit(gpa);
-    const edge_start = try gpa.alloc(u32, @as(usize, block_count) + 1);
-    defer gpa.free(edge_start);
-    for (0..block_count) |block| {
-        edge_start[block] = @intCast(edges.items.len);
-        try collectBlockTargets(sema, body, starts.items, &label_block, @intCast(block), gpa, &edges);
-    }
-    edge_start[block_count] = @intCast(edges.items.len);
-    const enter = try gpa.alloc(u32, block_count);
-    defer gpa.free(enter);
-    const exit = try gpa.alloc(u32, block_count);
-    defer gpa.free(exit);
-    var reachable = try dominatorIntervals(gpa, block_count, edges.items, edge_start, enter, exit);
-    defer reachable.deinit(gpa);
-    // Walk every block with the definitions visible at each instruction: the ones in blocks that
-    // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
-    // its own range, so a use is answered from dominance plus block-local order, not from a
-    // materialized set of definitions.
-    var walker = RefReader{ .sema = sema };
-    for (0..block_count) |block| {
-        const lo: usize = starts.items[block];
-        const hi: usize = if (block + 1 < block_count) starts.items[block + 1] else body.len;
-        var visibility = DefinitionVisibility{
-            .sema = sema,
-            .pos_of = &pos_of,
-            .block_of_pos = block_of_pos,
-            .enter = enter,
-            .exit = exit,
-            .reachable = &reachable,
-            .at_block = @intCast(block),
-            .at_pos = @intCast(lo),
-        };
-        var pos = lo;
-        while (pos < hi) : (pos += 1) {
-            const inst = body[pos];
-            const inst_idx = @intFromEnum(inst);
-            // A flagged instruction names an operand the walk does not report, so the check below
-            // would read a short operand list and pass on a shape it cannot see.
-            if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-                return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
-                    @tagName(tagOf(sema, inst)), inst_idx, pos,
-                }) };
-            }
-            visibility.at_pos = @intCast(pos);
-            const result = try walker.visit(inst, .{ .check = .{ .visibility = &visibility } });
-            if (!result.ok) {
-                // The walk answered "no" for one of two different reasons, and the message says
-                // which. An operand the emitter laid down before its definition means the pass
-                // wrote a body it cannot justify; a tag the walk cannot decode at all is a shape it
-                // refuses rather than a body it produced. The scan runs first because finding the
-                // operand is what tells the two apart, and the message that names the wrong one
-                // sends the reader looking for a missing feature instead of a misordered body.
-                var invisible = false;
-                for (0..sema.air_instructions.len) |candidate_usize| {
-                    const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
-                    if (visibility.contains(candidate)) continue;
-                    const hit = try walker.visit(inst, .{ .find = candidate });
-                    if (!hit.found) continue;
-                    invisible = true;
-                    log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
-                        candidate_usize, @tagName(tagOf(sema, candidate)), @tagName(tagOf(sema, inst)), pos,
-                    });
-                    // A store names two operands and the walker may read only one of them, so the
-                    // shape it was handed has to be on the record: a low AIR index is a source
-                    // instruction, one past the end of the body at plan time is material the pass
-                    // built that captured an operand before the redirect ran.
-                    switch (tagOf(sema, inst)) {
-                        .store, .store_safe => {
-                            const bin = dataOf(sema, inst).bin_op;
-                            log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
-                                @intFromEnum(inst),
-                                sema.air_instructions.len,
-                                if (bin.lhs.toIndex()) |idx| @tagName(tagOf(sema, idx)) else "const",
-                                if (bin.rhs.toIndex()) |idx| @tagName(tagOf(sema, idx)) else "const",
-                            });
-                        },
-                        else => {},
-                    }
-                    const def = pos_of.get(candidate);
-                    const def_pos: u32 = def orelse @intCast(body.len);
-                    const def_block: u32 = if (def) |at| block_of_pos[at] else std.math.maxInt(u32);
-                    log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
-                        def_pos, pos, def_block, block,
-                    });
-                    break;
-                }
-                if (invisible) {
-                    return .{ .failure = emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
-                        @tagName(tagOf(sema, inst)), block,
-                    }) };
-                } else {
-                    // No operand explains it, so the tag itself is what the walk cannot decode.
-                    return .{ .failure = instructionFailure("operand-walk", tagOf(sema, inst)) };
-                }
-            }
-        }
-    }
-    return .{ .ok = {} };
+    const emitted = EmittedBody{
+        .sema = sema,
+        .body = body,
+        .frame_base = frame_base,
+        .result_ptr = result_ptr_inst,
+        .done_label = done_label,
+        .yield_label = yield_label,
+        .missed_refs = missed_refs,
+        .gpa = gpa,
+    };
+    return emitted.check();
 }
 
 /// Assert the stack-local placement on the body the backend will see.
