@@ -5741,8 +5741,14 @@ const SpawnSite = struct {
         try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_refs.len));
         // The declared parameter slice is fetched here, after the last intern-pool growth above: it
         // points into the pool's extra array, so it must not be held across the calls in between.
-        const declared_params = (zcu.typeToFunc(callee_func_ty) orelse
-            abortCompilation("spawn callee lost its function type between decode steps", .{})).param_types.get(ip);
+        // The same read succeeded before the copies above; a miss now is still a failed read of the
+        // callee, so it leaves through the failure channel like the earlier one. `.failure` returns
+        // do not run `errdefer`, so the site has to be released here before the refusal is built.
+        const callee_func = zcu.typeToFunc(callee_func_ty) orelse {
+            site.deinit(zcu.gpa);
+            return spawnRefusal(SpawnSite, "callee-func-type-unavailable", null);
+        };
+        const declared_params = callee_func.param_types.get(ip);
         for (user_arg_refs, declared_params[0..user_arg_refs.len]) |user_arg, param_ty| {
             site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .param_ty = Type.fromInterned(param_ty) });
         }
