@@ -49,30 +49,34 @@
   `section-map` 等），`section-map` 还钉住 banner 与顺序；拆文件的代价远大于收益，要减负就在文件内
   收敛。
 
-**待排期：五条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；位置按当前树重定位）：
-不拆清单覆盖七条有明确形状理由的长函数；`source-metrics.py` 仍报告五条 long-body 两边都没有归属：
+**待排期：六条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；位置按当前树重定位）：
+不拆清单覆盖七条有明确形状理由的长函数；`source-metrics.py` 仍报告六条 long-body 两边都没有归属：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
+| `buildSuspensionGraph` | `src/z_lowering.zig:8264` | 171 / 131 | 12 | 5 |
 | `expandSpawnOne` | `src/z_lowering.zig:5812` | 148 / 100 | 2 | 3 |
 | `Emitter.emitSwitch` | `:11455` | 132 / 99 | 0 | 4 |
 | `dominatorIntervals` | `:12129` | 125 / 117 | 0 | 4 |
 | `Emitter.emitChildCall` | `:11316` | 119 / 92 | 0 | 2 |
 | `BodyTree.walkBody` | `:4126` | 101 / 95 | 8 | 3 |
 
-这五条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
+这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
 无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
-与 `emitChildCall` 是 spawn/zcall 的发射相位。
+与 `emitChildCall` 是 spawn/zcall 的发射相位；`buildSuspensionGraph` 的 12 个 arm 是控制流边目录
+（另有 5 层控制嵌套），与 `Emitter.emitBody` 同形，`suspension-graph-arms` 按 arm 对表。
 
 **处置（排期评估，不在本条的拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
 arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验收（纯重构、四条水线命令、
 `perf-baseline.md` 读数不变），no-split 把理由写进上方“不拆清单”。优先级：
 `dominatorIntervals`（120+ code、无标签，最像可拆的纯算法）与 `BodyTree.walkBody`（先确认它是否
-只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`Emitter.emitSwitch`
-最后（发射序敏感）。五条都有判词后，本条目的 long-body 账才闭合。
+只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`buildSuspensionGraph`
+先确认按 arm 拆是否只是把 switch 摊成 12 个一臂函数，判词随 suspension graph 主题；
+`Emitter.emitSwitch` 最后（发射序敏感）。六条都有判词后，本条目的 long-body 账才闭合。
 
 **回归钉（候选，按最终判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
 `BodyTree.walkBody` 的 `body-containers`；`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；
+`buildSuspensionGraph` 的 `suspension-graph-arms` 与 `SuspendCrossingFixture` 单测；
 `expandSpawnOne` 的 `run-tests.sh spawn`；`Emitter.emitChildCall` 的 `run-tests.sh zcall` 与
 `zcall-frame-transfer`/`zcall-pc-store`/`zcall-tail-cancel`。
 
