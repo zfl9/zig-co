@@ -62,8 +62,7 @@
 
 这五条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
 无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
-与 `emitChildCall` 是 spawn/zcall 的发射相位。`emitChildCall` 在条目 3 的失败运输修复里被触及，
-但那次只改通道，不改体量。
+与 `emitChildCall` 是 spawn/zcall 的发射相位。
 
 **处置（排期评估，不在本条的拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
 arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验收（纯重构、四条水线命令、
