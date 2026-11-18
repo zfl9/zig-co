@@ -1,7 +1,8 @@
-// Expected: error: cannot combine an iterator with an indexable or
-// bounded-range for operand; notes: iterator here; indexable operand here; the
-// iterator has no length, so the equal-length rule cannot be checked; use an
-// unbounded index range '0..' if an index is needed.
+// error: cannot combine an iterator with an indexable or bounded-range for operand
+// note: iterator here
+// note: indexable operand here
+// note: the iterator has no length, so the equal-length rule cannot be checked
+// note: use an unbounded index range '0..' if an index is needed
 // The input notes name the two operands that conflict.
 const It = struct {
     at: u32 = 0,

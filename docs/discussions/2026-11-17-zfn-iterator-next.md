@@ -575,7 +575,7 @@ value operand（复制进 `iterator_slot`）/ pointer operand（借用 pointee�
   跨体内 zcall、嵌套与顺序两个站点、泛型消费者的两个实例、`Self`/`*const Self` 接收者、取消清理、
   资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。值操作数复制与
   `zfor (&it)` 借用跨挂起由 `zfor-operand-forms.zig` 钉住（Debug/ReleaseSafe/ReleaseFast）。
-- 反例 `tests-reject/rej-zfor-*.zig` 17 例与 `rej-for-zfn-next.zig`（普通 `for` 配 zfn `next`）。
+- 反例 `tests-reject/rej-zfor-*.zig` 17 例与 `rej-for-next-zfn.zig`（普通 `for` 配 zfn `next`）。
   旧规则下的值类型 place `zfor (it)` 三例已转为 `zfor-operand-forms.zig` 的正例（`*Self`、
   `*const` 来源与 `Self` 三个接收者）。跨文件非 `pub` 的 zfn `next` 由
   `tests-reject/rej-zfor-not-pub.zig` 钉住：共享

@@ -184,7 +184,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   `docs/discussions/2026-11-17-zfn-iterator-next.md`。`deinit` 不进协议：资源拥有型迭代器写
   显式块作用域 + `defer`，取消由站点 cleanup 执行。zfn 内的普通 `next` 仍由
   `tests/iterator-zfn-suspend.zig` 覆盖。
-- **反例注解门禁**：`annot`/`dup` 尚未读取 `tests-probe/iterator-reject/` 的第二个 transcript。
+- **反例注解门禁**：`annot`/`dup` 同读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；
+  侧套件反例用同一套 `// error:` / `// note:` 注解钉住报文。
 - **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的

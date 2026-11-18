@@ -1,4 +1,6 @@
-// Expected: error: type '*const *It' is not indexable and not a range
+// error: is not indexable and not a range
+// note: for loop operand must be an indexable value, a range, or an iterator
+// note: an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'
 // `p` is already `*It`; `&p` is a pointer to the pointer, not an iterator.
 const It = struct {
     at: u32 = 0,

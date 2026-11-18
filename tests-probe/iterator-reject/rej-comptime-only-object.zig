@@ -1,4 +1,5 @@
-// Expected: error: value with comptime-only type '<iterator type>' depends on runtime control flow
+// error: value with comptime-only type
+// note: struct declared here
 // The iterator value has no runtime representation; a runtime `for` needs its
 // state in a runtime slot, so the loop must live in a comptime context.
 var cursor: u32 = 0;

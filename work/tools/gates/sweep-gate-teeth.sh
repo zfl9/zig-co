@@ -1127,6 +1127,60 @@ PY
 expect_red dup 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$T/dup"
 fi
 
+# 21a. the annotation gate reads the second transcript too: removing an error from an
+# iterator-reject log must fail even with the main transcript intact. The case file must still
+# exist, or NOFILE would fire for the rename instead of for the missing diagnostic.
+prepare annot_side
+side_log=""
+main_log_dir="$PROJ_ROOT/work/log/run-reject"
+for candidate in "$PROJ_ROOT"/work/log/run-iterator-reject/t_*.c.log; do
+    [ -f "$candidate" ] || continue
+    case_name="$(basename "$candidate" .c.log)"
+    [ -f "$PROJ_ROOT/tests-probe/iterator-reject/${case_name#t_}.zig" ] || continue
+    side_log="$candidate"
+    break
+done
+if [ ! -d "$main_log_dir" ] || [ -z "$side_log" ]; then
+    echo "SWEEP SKIP annot_side: need both reject transcripts with a live iterator case"
+    skip=$((skip + 1))
+else
+cp "$side_log" "$T/annot_side/$(basename "$side_log")"
+python3 - "$T/annot_side/$(basename "$side_log")" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(errors="replace").splitlines(True)
+kept = [l for l in lines if "error:" not in l]
+assert len(kept) != len(lines), "no error line in the chosen side log"
+p.write_text("".join(kept))
+PY
+expect_red annot_side 'FAIL' python3 "$TOOLS/check-reject-annotations.py" "$main_log_dir" "$T/annot_side"
+fi
+
+# 21b. the duplicate gate reads the same second transcript: a repeated error there must fail.
+prepare dup_side
+side_log=""
+for candidate in "$PROJ_ROOT"/work/log/run-iterator-reject/t_*.c.log; do
+    [ -f "$candidate" ] || continue
+    case_name="$(basename "$candidate" .c.log)"
+    [ -f "$PROJ_ROOT/tests-probe/iterator-reject/${case_name#t_}.zig" ] || continue
+    side_log="$candidate"
+    break
+done
+if [ ! -d "$main_log_dir" ] || [ -z "$side_log" ]; then
+    echo "SWEEP SKIP dup_side: need both reject transcripts with a live iterator case"
+    skip=$((skip + 1))
+else
+cp "$side_log" "$T/dup_side/$(basename "$side_log")"
+python3 - "$T/dup_side/$(basename "$side_log")" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(errors="replace").splitlines(True)
+first = next(l for l in lines if "error:" in l)
+p.write_text("".join(lines + [first]))
+PY
+expect_red dup_side 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$main_log_dir" "$T/dup_side"
+fi
+
 # 22. a run pointer that names another suite's newest run. The pointer is created next to the run it
 # names, so this shape only appears when something retargets a shared name by hand or by a second
 # writer -- and it reads as a green number for the wrong evidence.

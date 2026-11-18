@@ -1116,8 +1116,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - 两个套件复用 `work/run.sh` 引擎，语料是 `tests-probe/` 的子目录（引擎只扫 `*.zig` 顶层，
   批量子目录天然不混入）；反例套件是 reverse 模式，绿集是 `REJECT`。
 - `./work/gates.sh --only zir-lockstep`：新增 tag 全部映射到既有 `pl_node`，不新增 `Data` 字段。
-  `annot`/`dup` 只读 `work/log/run-reject`，归 z 语料所有；for 迭代器反例的诊断写在文件头，
-  由套件 transcript 留证，不作为门输入。
+  `annot`/`dup` 同读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；for 迭代器反例的
+  `// error:` / `// note:` 注解由第二个 transcript 对账，报文漂移是红门。
 - 上游 `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 的 note fixture 已同批更新。
 
 ## 7. 实施顺序
@@ -1199,12 +1199,12 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 | 项 | 读数（2026-11-18，最终 stage3） |
 |---|---|
-| 源指纹 | `c69743238c83f151a029c80c884863dcf83d6eebcc361e433ba36ed530cdf52b` |
-| 构建 | `./work/build.sh` **BUILD OK**（增量 4m23s） |
+| 源指纹 | `dfc90e6359bda797c17f20fe29cf9e3095d75403708033116dd7f6ffc38a310d` |
+| 构建 | `./work/build.sh` **BUILD OK**（增量 4m33s） |
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
 | 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
-| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT |
+| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT；注解对账 mismatch=0、重复诊断 0 |
 | z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug / ReleaseSafe / ReleaseFast）；`tests-reject/rej-zfor-*.zig` 17 例 REJECT（Debug） |
 | z 反例 | 118/118 REJECT（Debug）；注解对账 mismatch=0、重复诊断 0 |
 | 全量 z 正例 | 714/714 PASS（Debug） |
@@ -1244,9 +1244,6 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 - **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
   `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
   这是独立的自举步骤，不在本次改动内。
-- **反例注解门禁**：`annot`/`dup` 只读 `work/log/run-reject`，不覆盖
-  `tests-probe/iterator-reject/`。当前诊断写在每个文件头部，由套件 transcript 留证；要把
-  它们纳入机器对账，需要让注解门读取第二个 transcript。
 - **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`（提示 `zfor`）。用户裁定 2026-11-17
   采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
   落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。

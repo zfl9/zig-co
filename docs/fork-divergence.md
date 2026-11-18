@@ -189,7 +189,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/print_zir.zig` | `for_cond` 的打印 |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 往返 |
 
-语料：`tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与 `tests-reject/rej-for-zfn-next.zig`。
+语料：`tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与 `tests-reject/rej-for-next-zfn.zig`。
 
 ## 3. 六处需要人脑逐行审的改写点
 

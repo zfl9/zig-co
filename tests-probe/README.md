@@ -99,8 +99,9 @@ the wrong target.
 their expected compile-time rejections. The protocol is language behavior independent of the z
 dialect, so the corpora stay out of `tests/` and `tests-reject/`; they run through
 `./work/suites/run-iterator.sh` and `./work/suites/run-iterator-reject.sh`. The reject
-corpus states each pinned diagnostic in its header comment; the annot gate keeps owning the main
-`tests-reject/` transcript, so these headers are documentation, not gate input.
+corpus states each pinned diagnostic with the same `// error:` / `// note:` annotations the
+annot gate reads in `tests-reject/`; both transcripts are gate input, so a wording change here
+is a red gate rather than stale prose.
 
 `multi-module-context/` is not run-probe runnable: the engine compiles one file per case, so the
 two-module control is run directly from the repository root:

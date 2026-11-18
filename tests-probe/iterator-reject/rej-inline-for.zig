@@ -1,4 +1,5 @@
-// Expected: error: inline for cannot iterate an iterator
+// error: inline for cannot iterate an iterator
+// note: use a normal for; a comptime block executes it at comptime without unrolling
 // `inline for` unrolls by index; an iterator terminates through `next` and has
 // no length. A normal `for` in a comptime block runs it at comptime.
 const It = struct {

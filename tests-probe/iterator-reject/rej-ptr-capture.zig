@@ -1,4 +1,5 @@
-// Expected: error: cannot capture a reference to an iterator element
+// error: cannot capture a reference to an iterator element
+// note: capture the value; if 'next' returns '?*T', the value is already a pointer
 // An iterator yields values, not stable element storage. If `next` returns
 // `?*T`, a plain `|x|` capture already provides the pointer.
 const It = struct {

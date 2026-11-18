@@ -3,13 +3,14 @@
 #
 # Sibling of run-iterator.sh: the iterator protocol's compile-time guards are
 # language behavior independent of the z dialect, so they stay out of tests-reject/
-# (the z acceptance corpus). The engine only checks that each case is refused
-# gracefully; the diagnostics each file pins are stated in its header comment, and
-# the corpus is not read by the annot gate, which owns tests-reject/.
+# (the z acceptance corpus). The engine checks that each case is refused gracefully;
+# the diagnostics each file pins are `// error:` / `// note:` annotations that the annot
+# gate checks against this suite's transcript.
 #
 # Thin suite wrapper over work/run.sh ([-jN] [keyword...]); the nested corpus
 # directory makes the engine name the suite after its last component, so logs land
-# in work/log/run-iterator-reject-<stamp>/.
+# in work/log/run-iterator-reject-<stamp>/. The `annot` and `dup` gates read that transcript
+# beside the main reject one, so each case's `// error:` / `// note:` annotations are checked.
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

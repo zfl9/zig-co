@@ -167,7 +167,7 @@ zfn session(ctx: *Ctx) u32 {
 
 钉子：`tests/zfor-*.zig`（13 例：leaf/compositor `next`、值操作数快照/借用、`&place`/指针
 借用、`0..`、`else`、空体、payload 跨 zcall、嵌套、泛型实例、`Self`/`*const Self`、取消、
-资源 `defer`、`?E!T`）与 `tests-reject/rej-zfor-*.zig`（17 例）、`rej-for-zfn-next.zig`。
+资源 `defer`、`?E!T`）与 `tests-reject/rej-zfor-*.zig`（17 例）、`rej-for-next-zfn.zig`。
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`

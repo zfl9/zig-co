@@ -1,4 +1,6 @@
-// Expected: error: a for loop supports at most one iterator operand
+// error: a for loop supports at most one iterator operand
+// note: iterator here
+// note: iterator here
 const It = struct {
     at: u32 = 0,
 
