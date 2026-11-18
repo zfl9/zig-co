@@ -7,22 +7,23 @@ defer-depth gate shipped covering only `@yield` while `zcall` -- the other suspe
 went untested. This gate diffs the guard inventory against the annotations and prints the uncovered
 guards, so coverage holes are found by tooling instead of by memory.
 
-Guard inventory. A guard is a message passed to a helper that fails the node: the AstGen syntax
-gates (`failNode`/`failTok`/`failOff` and their `Notes` variants), Sema's `fail()` and `errMsg`
-(the message builder most note-carrying Sema guards use before `failWithOwnedErrorMsg`), and the
-lowering pass's own `errMsg`/`errNote`. The message is read from the AST bridge's call facts, so a
-helper that spans several lines is read whole and a `"` inside the message cannot end it early.
+Guard inventory. A guard is a message passed to a helper that carries it to the user: the AstGen
+syntax gates (`failNode`/`failTok`/`failOff` and their `Notes` variants), Sema's `fail()` and
+`errMsg` (the message builder most note-carrying Sema guards use before `failWithOwnedErrorMsg`),
+and the lowering pass's own `errMsg`/`errNote`. The message is read from the AST bridge's call
+facts, so a helper that spans several lines is read whole and a `"` inside the message cannot end
+it early.
 
 Messages reach those helpers through two shapes, and both are inventory:
 
   * the helper called directly with a literal (`astgen.failNode(node, "zfn cannot be inline", .{})`);
-  * a thin wrapper that forwards a caller's message to a failing helper
+  * a thin wrapper that forwards a caller's message onward
     (`zFnScopeTopOrFail(astgen, node, "@yield is not allowed outside a zfn")`). The bridge reports the
     wrapper's call, whose message argument is the guard, not the `failNode` the message reaches, so
     the inventory has to follow the wrapper too.
 
 The wrappers are derived, not listed. `forwarding_helpers` reads the shape -- a function that passes
-one of its own `[]const u8` parameters into a failing helper's message slot -- which is exactly what
+one of its own `[]const u8` parameters into a helper's message slot -- which is exactly what
 forwarding is, and iterates until a pass adds no wrapper, because one hop can lead to another
 (`@resume`/`@cancel` reach `failIfComptime` through `zirZResumeOrCancel`). A hand list was the earlier
 mechanism and it failed silently: a new wrapper nobody listed took its messages out of the inventory,
@@ -89,9 +90,8 @@ DEFAULT_ALLOWLIST = Path(__file__).resolve().parent / "guard-coverage-allowlist.
 # The helpers that carry a guard's message: the `fail*` family fails a node with it, and `errMsg`
 # builds the message a later `failWithOwnedErrorMsg` raises. Most Sema guards that attach notes are
 # written the `errMsg` way (build the message, add notes, fail with it), so an inventory that only
-# knew `fail*` could not see them. The lowering pass spells its two differently and is the only
-# file that uses `errNote`.
-FAIL_HELPERS = frozenset({
+# knew `fail*` could not see them.
+MESSAGE_HELPERS = frozenset({
     "failNode",
     "failTok",
     "failOff",
@@ -100,24 +100,26 @@ FAIL_HELPERS = frozenset({
     "fail",
     "errMsg",
 })
-LOWERING_HELPERS = frozenset({"errMsg", "errNote"})
+# The lowering file adds `errNote`; a Sema note stays out because its guards reach the inventory
+# through `errMsg`/`fail`, and the note annotates a message one of those already carries.
+LOWERING_ONLY_HELPERS = frozenset({"errNote"})
 LOWERING_FILE = "z_lowering.zig"
 
-# Helpers that forward a caller's message to a failing helper. Each one is a hop the fact layer
-# cannot see: the bridge reports the wrapper's call, whose message argument is the guard, rather
-# than the `failNode` the wrapper ends up calling.
+# Helpers that forward a caller's message onward. Each one is a hop the fact layer cannot see: the
+# bridge reports the wrapper's call, whose message argument is the guard, rather than the helper the
+# wrapper ends up calling.
 #
 # The set is derived from the source, not listed by hand, because a hand list fails the way it
 # failed once already: a new wrapper nobody listed takes its messages out of the inventory, and the
 # guard count merely drops with nothing to report it. `forwarding_helpers` reads the shape --
-# a function that passes one of its own `[]const u8` parameters into a failing helper's message
-# slot -- which is the definition of forwarding and nothing else. The frozen set below is the
+# a function that passes one of its own `[]const u8` parameters into a helper's message slot --
+# which is the definition of forwarding and nothing else. The frozen set below is the
 # expected answer, so a derived difference is a failure rather than a silent widening.
-def failing_helpers(path):
-    """Return the helpers that fail with a message, in the file whose call sites this gate reads."""
-    helpers = set(FAIL_HELPERS)
+def message_helpers(path):
+    """Return the helpers that carry a guard's message, in the file whose call sites this gate reads."""
+    helpers = set(MESSAGE_HELPERS)
     if Path(path).name == LOWERING_FILE:
-        helpers |= LOWERING_HELPERS
+        helpers |= LOWERING_ONLY_HELPERS
     return helpers
 
 
@@ -128,14 +130,19 @@ def failing_helpers(path):
 # caller's sentence, so the resume/cancel literals live one hop above the helper.
 EXPECTED_FORWARDING_HELPERS = frozenset({"zFnScopeTopOrFail", "failIfComptime", "zirZResumeOrCancel"})
 
-# The message argument's position in each failing helper's parameter list. `Sema.fail` and the
-# full-sentence forwarders it feeds take `(block, src, msg, ...)`, the node helpers take
-# `(node|token|offset, msg, ...)`, and the lowering pass's two take `(src, msg, ...)`.
+# The message argument's position in each message helper's call. `Sema.fail` and the full-sentence
+# forwarders it feeds take `(block, src, msg, ...)`; `Sema.errMsg`, the lowering pass's helpers and
+# the node helpers take the message at position 1.
 MESSAGE_ARGUMENT = {"fail": 2, "failIfComptime": 2}
 
 
 def message_argument(helper):
-    """Return the index of the message parameter in a failing helper's call."""
+    """Return the index of the message parameter in a message helper's call.
+
+    The map holds the helpers whose message is not at the node-helper position (1). A discovered
+    wrapper is looked up the same way when something forwards into it, so a wrapper with a
+    different shape must be added here before it can serve as a hop.
+    """
     return MESSAGE_ARGUMENT.get(helper, 1)
 
 
@@ -233,16 +240,16 @@ def forwarding_helpers(path, record, source):
     (`failWithNumberError` renders with `{s}` and `{f}` itself) does not qualify, because its
     literals are in its own body where the inventory already reads them.
 
-    A failing helper is never returned even when it forwards to a sibling: `failNode` calling
+    A message helper is never returned even when it forwards to a sibling: `failNode` calling
     `failNodeNotes` passes its own `format` through, but the message is still a literal at
     `failNode`'s own call sites, which the inventory reads directly.
 
     The derivation is transitive because a hop can lead to another hop: `@resume`/`@cancel` reach
     `failIfComptime` through `zirZResumeOrCancel`, which passes its own message parameter on. Each
-    pass starts from the failing helpers plus the wrappers already found, so both hops are read and
-    their call sites' literals enter the inventory; iteration stops when a pass adds nothing.
+    pass starts from the message helpers plus the wrappers already found, so both hops are read
+    and their call sites' literals enter the inventory; iteration stops when a pass adds nothing.
     """
-    helpers = set(failing_helpers(path))
+    helpers = set(message_helpers(path))
     functions = record["functions"]
     found = set()
     while True:
@@ -312,9 +319,9 @@ def guard_inventory(records, sources):
             callee = source.collapsed(fact["name"])
             tail = callee.rsplit(".", 1)[-1]
             known = (
-                tail in FAIL_HELPERS
+                tail in MESSAGE_HELPERS
                 or tail in forwarders
-                or (name == LOWERING_FILE and tail in LOWERING_HELPERS)
+                or (name == LOWERING_FILE and tail in LOWERING_ONLY_HELPERS)
             )
             if not known:
                 continue
@@ -475,7 +482,7 @@ def main(argv):
     actual = frozenset(name for names in derived.values() for name in names)
     for name in sorted(actual - expected):
         print(
-            f"forwarding helper: FAIL -- `{name}` forwards a message to a failing helper and is not"
+            f"forwarding helper: FAIL -- `{name}` forwards a message onward and is not"
             f" in EXPECTED_FORWARDING_HELPERS; add it so the change is recorded",
             file=sys.stderr,
         )

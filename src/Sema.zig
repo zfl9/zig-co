@@ -4569,6 +4569,13 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     // `next`; a `for` loop emits an ordinary call, which a zfn ABI does not accept.
     const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
 
+    // z-dialect: AstGen already refuses a lexical comptime block; keep the frame check every other
+    // z primitive carries, through the one `failIfComptime` helper. The loop form is user-fixable,
+    // so a path that ever analyzes a zfn body from a comptime frame must report it rather than
+    // drive a `zcall` there. The check runs before the operand and pairing diagnostics so the
+    // frame question is answered first, the way the other z primitives answer it.
+    if (is_zfor) try sema.failIfComptime(block, src, "zfor is not allowed in a comptime block");
+
     // Indexable operands keep their existing value semantics. Materializing them
     // would copy the aggregate and break `|*x|` aliasing.
     if (operand_ty.isIndexable(zcu)) {
@@ -4648,12 +4655,6 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             break :msg msg;
         });
     }
-    // z-dialect: AstGen already refuses a lexical comptime block; keep the frame check every other
-    // z primitive carries, through the one `failIfComptime` helper. The loop form is user-fixable,
-    // so a path that ever analyzes a zfn body from a comptime frame must report it rather than
-    // drive a `zcall` there.
-    if (is_zfor) try sema.failIfComptime(block, src, "zfor is not allowed in a comptime block");
-
     // A runtime loop cannot hold a value with no runtime representation. The
     // normal comptime-alloc path would let such a loop run, but then the
     // iterator's state would live only at comptime while the loop runs at

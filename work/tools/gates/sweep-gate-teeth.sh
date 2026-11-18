@@ -1252,7 +1252,7 @@ else
 fi
 
 # 26b2. guard coverage forwarder discovery: a wrapper that passes its own message parameter to a
-# failing helper, with no call site yet. The inventory follows the shape rather than a hand list, so
+# message helper, with no call site yet. The inventory follows the shape rather than a hand list, so
 # the wrapper is found the moment it exists -- before it has any messages to lose. A hand list would
 # only notice once someone wrote a guard through it, and then by the guard count dropping.
 prepare guard_forwarder
@@ -1289,6 +1289,87 @@ then
     pass=$((pass + 1))
 else
     echo "SWEEP FAIL guard_forwarder: a message-forwarding wrapper went undiscovered"
+    fail=$((fail + 1))
+fi
+
+# 26b3. guard coverage forwarder discovery, transitively: the outer wrapper hands its message to
+# `failIfComptime`, which is itself a discovered wrapper. The outer wrapper is inserted before
+# `failIfComptime`'s body, so a one-pass derivation reads its call before the middle hop is known
+# and drops it; the iteration is what keeps the outer call sites in the inventory.
+prepare guard_forwarder_chain
+cp "$PROJ_ROOT/src/Sema.zig" "$T/guard_forwarder_chain/Sema.zig"
+python3 - "$T/guard_forwarder_chain/Sema.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+anchor = 'pub fn errMsg('
+assert t.count(anchor) == 1, "the Sema errMsg helper moved"
+wrapper = (
+    'fn sweepHopOne(sema: *Sema, block: *Block, src: LazySrcLoc, comptime msg: []const u8) CompileError!void {\n'
+    '    return sema.failIfComptime(block, src, msg);\n'
+    '}\n\n'
+)
+p.write_text(t.replace(anchor, wrapper + anchor, 1))
+PY
+if python3 - "$T/guard_forwarder_chain/Sema.zig" <<'PY'
+import sys
+# Both the middle hop and the wrapper above it must be discovered. `failIfComptime` is found from
+# its own body, which sits after this wrapper in the file, so one pass stops at the middle hop.
+sys.path.insert(0, "work/tools/gates")
+import importlib.util
+spec = importlib.util.spec_from_file_location("gc", "work/tools/gates/check-guard-coverage.py")
+gc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gc)
+record = gc.load_files([sys.argv[1]])[sys.argv[1]]
+source = gc.SourceText(sys.argv[1], record)
+found = gc.forwarding_helpers(sys.argv[1], record, source)
+sys.exit(0 if {"failIfComptime", "sweepHopOne"} <= found else 1)
+PY
+then
+    echo "SWEEP PASS guard_forwarder_chain: a wrapper above a discovered hop is derived"
+    pass=$((pass + 1))
+else
+    echo "SWEEP FAIL guard_forwarder_chain: a transitive message hop went undiscovered"
+    fail=$((fail + 1))
+fi
+
+# 26b4. guard coverage inventory of `errMsg`: the builder a note-carrying guard uses before
+# `failWithOwnedErrorMsg`. A literal there is a guard even though no `fail*` call names it, so an
+# inventory that read only the `fail*` family would drop it.
+prepare guard_errmsg
+cp "$PROJ_ROOT/src/Sema.zig" "$T/guard_errmsg/Sema.zig"
+python3 - "$T/guard_errmsg/Sema.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+anchor = 'pub fn errMsg('
+assert t.count(anchor) == 1, "the Sema errMsg helper moved"
+guard = (
+    'fn sweepErrMsgGuard(sema: *Sema, src: LazySrcLoc) Allocator.Error!*Zcu.ErrorMsg {\n'
+    '    return sema.errMsg(src, "zfn sweep guard", .{});\n'
+    '}\n\n'
+)
+p.write_text(t.replace(anchor, guard + anchor, 1))
+PY
+if python3 - "$T/guard_errmsg/Sema.zig" <<'PY'
+import sys
+# The guard is built by `errMsg` and never passed to a `fail*` call in this copy: the inventory has
+# to read the builder, not only the `fail*` family.
+sys.path.insert(0, "work/tools/gates")
+import importlib.util
+spec = importlib.util.spec_from_file_location("gc", "work/tools/gates/check-guard-coverage.py")
+gc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gc)
+record = gc.load_files([sys.argv[1]])[sys.argv[1]]
+source = gc.SourceText(sys.argv[1], record)
+inventory, _ = gc.guard_inventory({sys.argv[1]: record}, {sys.argv[1]: source})
+sys.exit(0 if any(message == "zfn sweep guard" for _, message in inventory) else 1)
+PY
+then
+    echo "SWEEP PASS guard_errmsg: a message built by errMsg enters the inventory"
+    pass=$((pass + 1))
+else
+    echo "SWEEP FAIL guard_errmsg: an errMsg-built guard went undiscovered"
     fail=$((fail + 1))
 fi
 
