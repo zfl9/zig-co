@@ -50,14 +50,19 @@ from air_facts import air_tag_docs  # noqa: E402 (sibling helper, located by its
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
     SourceText,
+    innermost_container,
     load_file,
 )
 
 DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "role-coverage-allowlist.txt"
 
-# The walker whose tags define the reference set, and the two tables that classify them.
-REFERENCE = "visit"
-TABLES = ("useRole", "classify")
+# The walker whose tags define the reference set, and the two tables that classify them. The
+# container is part of the identity, not decoration: the file also declares
+# `BodyPrologue.ParamReaders.classify`, so matching the bare name would read that helper as the
+# site-dependent table. `None` means the declaration sits outside every container, which is how
+# the generic walker's methods are indexed.
+REFERENCE = ("visit", None)
+TABLES = (("useRole", "LocalAddress"), ("classify", "Flow"))
 CONDITION = "tag"
 
 # The reason vocabulary the allowlist may use; each code is defined in the file's header and in this
@@ -75,22 +80,30 @@ def normalized(tag: str) -> str:
     return tag
 
 
-def one_function(record, name):
-    """Return the record of the one function with this name, or fail naming the count."""
-    functions = [function for function in record["functions"] if function["name"] == name]
+def one_function(record, name, container):
+    """Return the one function with this name and container, or fail naming the count."""
+    functions = []
+    for function in record["functions"]:
+        if function["name"] != name:
+            continue
+        owner = innermost_container(record, function["span"])
+        if (owner["name"] if owner else None) != container:
+            continue
+        functions.append(function)
     if len(functions) != 1:
-        raise SourceAstError(f"{name}: expected one declaration, found {len(functions)}")
+        where = "file scope" if container is None else container
+        raise SourceAstError(f"{name} ({where}): expected one declaration, found {len(functions)}")
     return functions[0]
 
 
-def tag_set(record, source, name, all_tags):
+def tag_set(record, source, name, container, all_tags):
     """Return the tags the function's `switch (tag)` arms name.
 
     A nested switch on the same identifier answers another question (a tracked state), and the
     outermost one is the table. Every label must be an `Air.Inst.Tag`, so a typo cannot read as a
     tag the walker covers.
     """
-    function = one_function(record, name)
+    function = one_function(record, name, container)
     switches = [
         switch
         for switch in record["switches"]
@@ -146,10 +159,10 @@ def main() -> int:
         record = load_file(args.file)
         source = SourceText(args.file, record)
         all_tags = set(air_tag_docs(load_file(args.air)))
-        reference = tag_set(record, source, REFERENCE, all_tags)
+        reference = tag_set(record, source, *REFERENCE, all_tags)
         classified = set()
         for table in TABLES:
-            classified |= tag_set(record, source, table, all_tags)
+            classified |= tag_set(record, source, *table, all_tags)
         allowlist = allowlist_entries(args.allowlist)
     except SourceAstError as error:
         print(f"FAIL: {error}")
