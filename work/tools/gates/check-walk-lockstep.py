@@ -107,6 +107,10 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
 # The walker methods a covering arm calls. A skip arm calls none of them.
 WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitRefRun", "visitCallArgs", "writableRef", "writableExtra")
+# The one helper that turns a pinned `(start, count)` pair into reads. Its body is what actually
+# indexes the extra table for every run, so the gate pins it as well: a row would otherwise keep
+# its pin while the visits read the wrong words.
+REF_RUN_HELPER = "visitRefRun"
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -484,13 +488,16 @@ def names_word(source, span, word):
 
     A count word reaches the read either as the operand of its own bracket (`payload`), as a
     `visitRefRun` argument, or inside the length a slice is taken with
-    (`[0..extra.data.args_len]`), so a word counts as named when an operand, a call argument,
-    or a member name carries it whole or ends with it.
+    (`[0..extra.data.args_len]`), so a word counts as named when an operand, a run argument, or a
+    member name carries it whole or ends with it. A word inside an unrelated call says nothing
+    about the run, so only `visitRefRun` arguments are read as positions.
     """
     for fact in source.expr.within(span):
         if fact["kind"] == "index":
             texts = source.expr.parts(fact)
         elif fact["kind"] == "call":
+            if source.expr.text(fact["name"]) != REF_RUN_HELPER:
+                continue
             texts = source.expr.parts(fact)
         elif fact["kind"] == "member":
             texts = [source.expr.text(fact["name"])]
@@ -887,6 +894,16 @@ def main(argv: list[str]) -> int:
         problems.append(f"{name}: trailing row without an arithmetic pin")
     for name in sorted(pinned_rows - trailing_rows):
         problems.append(f"{name}: arithmetic pin without a trailing row")
+
+    # The rows below pin where each run starts and how long it is; this pins what the shared helper
+    # then reads. Without it, a changed traversal inside the helper (a dropped `+ k`, another
+    # table) would leave every row's pin matching while the walk visited the wrong words.
+    run_source, run_span = scoped_span([lower_file], REF_RUN_HELPER, None)
+    run_reads = trailing_chains(run_source, run_span)
+    if run_reads != ["start+k"]:
+        problems.append(f"{REF_RUN_HELPER}: reads {run_reads}, pin says ['start+k']")
+    if not run_source.expr.calls_named(run_span, "visitOperand"):
+        problems.append(f"{REF_RUN_HELPER}: never calls visitOperand")
 
     for name, pin in sorted(TRAILING_TABLE.items()):
         scopes = [("ours", pin["ours"])] + [("theirs", scope) for scope in pin["theirs"]]
