@@ -2803,6 +2803,28 @@ fn OperandWalker(comptime SemaPtr: type) type {
             }
         }
 
+        /// Visit `count` consecutive `air_extra` words beginning at `start` as a run of `Ref`s.
+        /// The five arms that read such a run differ only in how they find it; routing them through
+        /// one entry keeps the writable-pointer convention in one place, where `writableExtra`
+        /// decides whether the visit may replace in the read-only walker.
+        fn visitRefRun(
+            walker: *Self,
+            start: usize,
+            count: usize,
+            ctx: VisitContext,
+        ) Zcu.SemaError!VisitResult {
+            var outcome = VisitResult.clean;
+            for (0..count) |k| {
+                const ref_ptr = &walker.sema.air_extra.items[start + k];
+                outcome = outcome.merge(try walker.visitOperand(
+                    @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
+                    walker.writableExtra(ref_ptr),
+                    ctx,
+                ));
+            }
+            return outcome;
+        }
+
         /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
         /// slots and nothing else. `Index` fields name containers, plain integers are payloads
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
@@ -2896,17 +2918,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                    const operand_count: usize = @intCast(items[payload]);
-                    var outcome = VisitResult.clean;
-                    for (0..operand_count) |k| {
-                        const extra_ptr = &items[payload + 1 + k];
-                        outcome = outcome.merge(try walker.visitOperand(
-                            @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
-                            walker.writableExtra(extra_ptr),
-                            ctx,
-                        ));
-                    }
-                    return outcome;
+                    return walker.visitRefRun(payload + 1, @intCast(items[payload]), ctx);
                 },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the struct. The offsets are literals because this
@@ -2922,28 +2934,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // spill analyses, or a value read across a suspension would be left in stack
                 // storage that does not survive it.
                 .z_spawn => {
-                    const extra_ref_ptrs = [5]*u32{
-                        &items[payload],     &items[payload + 1],
-                        &items[payload + 2], &items[payload + 3],
-                        &items[payload + 4],
-                    };
-                    var outcome = VisitResult.clean;
-                    for (extra_ref_ptrs) |ptr| {
-                        outcome = outcome.merge(try walker.visitOperand(
-                            @as(Air.Inst.Ref, @enumFromInt(ptr.*)),
-                            walker.writableExtra(ptr),
-                            ctx,
-                        ));
-                    }
-                    const init_args_len: usize = @intCast(items[payload + 5]);
-                    for (0..init_args_len) |k| {
-                        const extra_ptr = &items[payload + 6 + k];
-                        outcome = outcome.merge(try walker.visitOperand(
-                            @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
-                            walker.writableExtra(extra_ptr),
-                            ctx,
-                        ));
-                    }
+                    var outcome = try walker.visitRefRun(payload, 5, ctx);
+                    outcome = outcome.merge(try walker.visitRefRun(
+                        payload + 6,
+                        @intCast(items[payload + 5]),
+                        ctx,
+                    ));
                     return outcome;
                 },
                 // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
@@ -3104,18 +3100,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const agg_ty = ty_pl.ty.toType();
                     const elem_count: usize = @intCast(agg_ty.arrayLen(sema.pt.zcu));
-                    const items = sema.air_extra.items;
-                    var outcome = VisitResult.clean;
-                    var elem_idx: usize = 0;
-                    while (elem_idx < elem_count) : (elem_idx += 1) {
-                        const elem_ptr = &items[ty_pl.payload + elem_idx];
-                        outcome = outcome.merge(try walker.visitOperand(
-                            @as(Air.Inst.Ref, @enumFromInt(elem_ptr.*)),
-                            walker.writableExtra(elem_ptr),
-                            ctx,
-                        ));
-                    }
-                    return outcome;
+                    return walker.visitRefRun(ty_pl.payload, elem_count, ctx);
                 },
                 // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
                 // crosstalk on ty handled by the toIndex guard).
@@ -3235,16 +3220,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const asm_extra = airViewOf(sema).extraData(Air.Asm, ty_pl.payload);
                     const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
                         asm_extra.data.inputs_len;
-                    var outcome = VisitResult.clean;
-                    for (0..ref_count) |k| {
-                        const ref_ptr = &sema.air_extra.items[asm_extra.end + k];
-                        outcome = outcome.merge(try walker.visitOperand(
-                            @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
-                            walker.writableExtra(ref_ptr),
-                            ctx,
-                        ));
-                    }
-                    return outcome;
+                    return walker.visitRefRun(asm_extra.end, ref_count, ctx);
                 },
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
@@ -7252,6 +7228,45 @@ const SuspensionGraph = struct {
     /// read: re-executing a read does not produce a fresh value, so no path is cut.
     scratch_cut_node: u32 = no_node,
 
+    /// Allocate and zero every node- and suspend-indexed field. The production builder and the
+    /// cross-suspension fixture both start here, so adding a field cannot leave one of them with an
+    /// uninitialized slice: `deinit` frees exactly the fields this function allocates, and the two
+    /// callers only fill `offsets`/`succ` afterwards.
+    fn initFields(
+        gpa: std.mem.Allocator,
+        node_count: u32,
+        suspension_count: usize,
+    ) !SuspensionGraph {
+        const row_words = (suspension_count + 63) / 64;
+        const row_count = @as(usize, node_count) * row_words;
+        var graph = SuspensionGraph{ .gpa = gpa };
+        errdefer graph.deinit();
+        graph.row_words = row_words;
+        graph.can_reach_suspend = try gpa.alloc(u64, row_count);
+        @memset(graph.can_reach_suspend, 0);
+        graph.resume_of = try gpa.alloc(u32, node_count);
+        @memset(graph.resume_of, no_node);
+        graph.suspend_bit = try gpa.alloc(u32, node_count);
+        @memset(graph.suspend_bit, no_node);
+        graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
+        @memset(graph.suspend_nodes, no_node);
+        graph.is_yield = try gpa.alloc(bool, node_count);
+        @memset(graph.is_yield, false);
+        graph.is_continuation = try gpa.alloc(bool, node_count);
+        @memset(graph.is_continuation, false);
+        graph.query_seen = try gpa.alloc(u32, node_count);
+        @memset(graph.query_seen, 0);
+        graph.query_stack = try gpa.alloc(u32, node_count);
+        @memset(graph.query_stack, 0);
+        graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
+        @memset(graph.reach, 0);
+        graph.cut_rows = try gpa.alloc(u64, row_count);
+        @memset(graph.cut_rows, 0);
+        graph.cut_queued = try gpa.alloc(bool, node_count);
+        @memset(graph.cut_queued, false);
+        return graph;
+    }
+
     fn deinit(self: *SuspensionGraph) void {
         const gpa = self.gpa;
         gpa.free(self.offsets);
@@ -7588,35 +7603,10 @@ const SuspendCrossingFixture = struct {
         suspends: []const Suspend,
     ) !SuspendCrossingFixture {
         const node_count: u32 = @intCast(offsets.len - 1);
-        const row_words = (suspends.len + 63) / 64;
-        const row_count = @as(usize, node_count) * row_words;
-        var graph = SuspensionGraph{ .gpa = gpa };
+        var graph = try SuspensionGraph.initFields(gpa, node_count, suspends.len);
         errdefer graph.deinit();
-        graph.row_words = row_words;
         graph.offsets = try gpa.dupe(u32, offsets);
         graph.succ = try gpa.dupe(u32, edges);
-        graph.can_reach_suspend = try gpa.alloc(u64, row_count);
-        @memset(graph.can_reach_suspend, 0);
-        graph.resume_of = try gpa.alloc(u32, node_count);
-        @memset(graph.resume_of, no_node);
-        graph.suspend_bit = try gpa.alloc(u32, node_count);
-        @memset(graph.suspend_bit, no_node);
-        graph.suspend_nodes = try gpa.alloc(u32, suspends.len);
-        @memset(graph.suspend_nodes, no_node);
-        graph.is_yield = try gpa.alloc(bool, node_count);
-        @memset(graph.is_yield, false);
-        graph.is_continuation = try gpa.alloc(bool, node_count);
-        @memset(graph.is_continuation, false);
-        graph.query_seen = try gpa.alloc(u32, node_count);
-        @memset(graph.query_seen, 0);
-        graph.query_stack = try gpa.alloc(u32, node_count);
-        @memset(graph.query_stack, 0);
-        graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
-        @memset(graph.reach, 0);
-        graph.cut_rows = try gpa.alloc(u64, row_count);
-        @memset(graph.cut_rows, 0);
-        graph.cut_queued = try gpa.alloc(bool, node_count);
-        @memset(graph.cut_queued, false);
         const reverse = try buildReverseEdges(gpa, graph.offsets, graph.succ);
         graph.pred_offsets = reverse.pred_offsets;
         graph.pred = reverse.pred;
@@ -7627,7 +7617,7 @@ const SuspendCrossingFixture = struct {
             graph.suspend_nodes[suspend_bit] = suspend_point.node;
             graph.is_yield[suspend_point.node] = suspend_point.is_yield;
             if (suspend_point.continuation != no_node) graph.is_continuation[suspend_point.continuation] = true;
-            setSuspendBit(rowOf(graph.can_reach_suspend, row_words, suspend_point.node), @intCast(suspend_bit));
+            setSuspendBit(rowOf(graph.can_reach_suspend, graph.row_words, suspend_point.node), @intCast(suspend_bit));
         }
         // The builder closes the same relation with the same function, so the fixture cannot hand
         // `classifySuspendCrossing` a reach relation production would not produce.
@@ -8274,34 +8264,9 @@ fn buildSuspensionGraph(
 ) Zcu.SemaError!SuspensionGraph {
     const node_count: u32 = @intCast(emission_order.order.items.len);
     const suspension_count: usize = emission_order.suspend_points.items.len;
-    const row_words = (suspension_count + 63) / 64;
-    var graph = SuspensionGraph{ .gpa = gpa };
+    var graph = try SuspensionGraph.initFields(gpa, node_count, suspension_count);
     errdefer graph.deinit();
-    graph.row_words = row_words;
     graph.offsets = try gpa.alloc(u32, @as(usize, node_count) + 1);
-    graph.resume_of = try gpa.alloc(u32, node_count);
-    @memset(graph.resume_of, no_node);
-    graph.suspend_bit = try gpa.alloc(u32, node_count);
-    @memset(graph.suspend_bit, no_node);
-    graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
-    @memset(graph.suspend_nodes, no_node);
-    graph.is_yield = try gpa.alloc(bool, node_count);
-    @memset(graph.is_yield, false);
-    graph.is_continuation = try gpa.alloc(bool, node_count);
-    @memset(graph.is_continuation, false);
-    graph.query_seen = try gpa.alloc(u32, node_count);
-    @memset(graph.query_seen, 0);
-    graph.query_stack = try gpa.alloc(u32, node_count);
-    @memset(graph.query_stack, 0);
-    const row_count = @as(usize, node_count) * row_words;
-    graph.can_reach_suspend = try gpa.alloc(u64, row_count);
-    @memset(graph.can_reach_suspend, 0);
-    graph.reach = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
-    @memset(graph.reach, 0);
-    graph.cut_rows = try gpa.alloc(u64, row_count);
-    @memset(graph.cut_rows, 0);
-    graph.cut_queued = try gpa.alloc(bool, node_count);
-    @memset(graph.cut_queued, false);
 
     // A lowered try is laid down as two stand-ins plus the branch that reads the flag, so the pair -- not
     // the try instruction -- carries the branch: the flag runs into the payload, and the payload chooses
@@ -8435,7 +8400,7 @@ fn buildSuspensionGraph(
         graph.suspend_bit[node] = @intCast(suspend_bit);
         graph.suspend_nodes[suspend_bit] = node;
         if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
-        setSuspendBit(rowOf(graph.can_reach_suspend, row_words, node), @intCast(suspend_bit));
+        setSuspendBit(rowOf(graph.can_reach_suspend, graph.row_words, node), @intCast(suspend_bit));
     }
     // A back edge can carry a suspend point into a node the forward pass has already left behind, so
     // the seeds are closed under the edges.

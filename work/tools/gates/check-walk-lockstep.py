@@ -106,7 +106,7 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitCallArgs", "writableRef", "writableExtra")
+WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitRefRun", "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -186,32 +186,37 @@ TRAILING_TABLE = {
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
         "ours": ("visitExtra", "z_spawn",
-                 ["payload", "payload+1", "payload+2", "payload+3", "payload+4", "payload+5",
-                  "payload+6+k"],
+                 ["visitRefRun(payload,5)",
+                  "visitRefRun(payload+6,@intCast(items[payload+5]))", "payload+5"],
                  (), ()),
         "theirs": [],
     },
     "Call": {
-        "citation": "Air.Call declares one args_len word; the walk reads it at payload and the "
-                    "Ref table at payload + 1 + k, and both liveness readers slice extra.end "
-                    "for args_len words",
-        "ours": ("visitExtra", "call", ["payload", "payload+1+k"], (), ()),
+        "citation": "Air.Call declares one args_len word; the walk reads that word at payload "
+                    "and hands the run at payload + 1 to visitRefRun, and both liveness readers "
+                    "slice extra.end for args_len words",
+        "ours": ("visitExtra", "call",
+                 ["visitRefRun(payload+1,@intCast(items[payload]))", "payload"], (), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
         "record": "Call",
     },
     "aggregate": {
-        "citation": "liveness reads items[payload..][0..len] and the walk items[payload + i], "
-                    "both with len from the aggregate type's array length",
-        "ours": ("visit", "aggregate_init", ["ty_pl.payload+elem_idx"], (), ("arrayLen",)),
+        "citation": "liveness reads items[payload..][0..len] and the walk hands the run at "
+                    "ty_pl.payload to visitRefRun, both with len from the aggregate type's array "
+                    "length",
+        "ours": ("visit", "aggregate_init", ["visitRefRun(ty_pl.payload,elem_count)"],
+                 (), ("arrayLen",)),
         "theirs": [("categorizeOperand", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",)),
                    ("analyzeInst", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",))],
         "shared": ("ty_pl.payload",),
     },
     "assembly": {
-        "citation": "the walk walks one run of outputs_len + inputs_len refs from extra.end; "
-                    "liveness reads outputs_len refs from extra.end, then inputs_len more",
-        "ours": ("visit", "assembly", ["asm_extra.end+k"], ("outputs_len", "inputs_len"), ()),
+        "citation": "the walk hands one run of outputs_len + inputs_len refs from extra.end "
+                    "to visitRefRun; liveness reads outputs_len refs from extra.end, then "
+                    "inputs_len more",
+        "ours": ("visit", "assembly", ["visitRefRun(asm_extra.end,ref_count)"],
+                 ("outputs_len", "inputs_len"), ()),
         "theirs": [("categorizeOperand", "assembly", [], (), ()),
                    ("analyzeInst", "assembly", ["extra_i..", "extra_i.."],
                     ("outputs_len", "inputs_len"), ())],
@@ -454,24 +459,38 @@ def arm_span(source, function, tag):
 
 
 def trailing_chains(source, span):
-    """Return the extra-table reads of a span, in source order, as joined operand chains."""
-    chains = []
+    """Return the extra-table reads of a span, in source order, as joined operand chains.
+
+    A run handed to `visitRefRun` is one read as well: its first two arguments name where the
+    run starts and where its length comes from, so the pin keeps checking both even though the
+    loop itself now lives in the helper.
+    """
+    reads = []
     for fact in source.expr.of_kind(span, "index"):
         if source.expr.text(fact["base"]).split(".")[-1] != "items":
             continue
-        chains.append("+".join(source.expr.parts(fact)))
-    return chains
+        reads.append((fact["span"]["start"], "+".join(source.expr.parts(fact))))
+    for fact in source.expr.calls_named(span, "visitRefRun"):
+        arguments = source.expr.parts(fact)
+        if len(arguments) < 3:
+            sys.exit(f"FAIL: visitRefRun call carries {len(arguments)} argument(s), expected 3")
+        reads.append((fact["span"]["start"], f"visitRefRun({arguments[0]},{arguments[1]})"))
+    reads.sort(key=lambda read: read[0])
+    return [chain for _, chain in reads]
 
 
 def names_word(source, span, word):
     """Return whether a span names this word as a read operand or as a member read.
 
-    A count word reaches the read either as the operand of its own bracket (`payload`) or
-    inside the length a slice is taken with (`[0..extra.data.args_len]`), so a word counts
-    as named when an operand, or a member name, carries it whole or ends with it.
+    A count word reaches the read either as the operand of its own bracket (`payload`), as a
+    `visitRefRun` argument, or inside the length a slice is taken with
+    (`[0..extra.data.args_len]`), so a word counts as named when an operand, a call argument,
+    or a member name carries it whole or ends with it.
     """
     for fact in source.expr.within(span):
         if fact["kind"] == "index":
+            texts = source.expr.parts(fact)
+        elif fact["kind"] == "call":
             texts = source.expr.parts(fact)
         elif fact["kind"] == "member":
             texts = [source.expr.text(fact["name"])]
@@ -787,7 +806,11 @@ def main(argv: list[str]) -> int:
             continue
         if where == "visit":
             cov = visit.get(tag)
-            if cov is None or not lower_file.expr.calls_named(cov["span"], "visitOperand"):
+            reads_operands = cov is not None and (
+                lower_file.expr.calls_named(cov["span"], "visitOperand")
+                or lower_file.expr.calls_named(cov["span"], "visitRefRun")
+            )
+            if not reads_operands:
                 problems.append(f"{tag}: {struct} row without a decoding visit arm")
             continue
         arm = extra_arms.get(tag)
