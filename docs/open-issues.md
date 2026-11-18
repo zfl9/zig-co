@@ -13,38 +13,19 @@
 
 ### `z_lowering.zig` 长尾过程体的拆分点
 
-**症状**：体量分布本身不坏（`python3 work/tools/instruments/source-metrics.py`；读数 2026-11-15，树 `567b7e7f`：
-399 个函数，own 中位 9 行、p90 61、p99 251、max 358），但默认阈值下 18 条 long-body（>80 code
-行）与 7 条 deep-nesting（≥5 层）集中在几个过程体上，且它们的长度不是注释或标签堆出来的：
+**症状**：本条目剩余的长尾过程体（读数 2026-11-18，`source-metrics.py`；位置按函数名重定位）：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `BodyPrologue.rewriteStorage` | `src/z_lowering.zig:14242` | 251 / 208 | 9 | 5 |
-| `checkEmittedBody` | `:11983` | 205 / 164 | 5 | 6 |
-| `PlacementCounts.report` | `:13802` | 296 / 226 | 0 | 2 |
-| `emitPlan` | `:15114` | 338 / 230 | 4 | 3 |
-| `SlotLayout.init` | `:13314` | 198 / 123 | 11 | 2 |
+| `emitPlan` | `src/z_lowering.zig:15709` | 337 / 229 | 4 | 3 |
+| `SlotLayout.init` | `:13783` | 206 / 125 | 11 | 2 |
 
-**机理**：这几处是过程体量的长尾，不是目录型长尾——同一份读数里 `OperandWalker.visit` 的 358
-行有 226 行是 switch 标签（见下方不拆清单），而上面五个的标签行都不到 12 行。具体到各自的成因：
-`rewriteStorage` 把一个参数的四类读者（prologue、cleanup group、container preheader、plain）连同
-分组、发射与重定向写在一个循环体里（`:14249–14454`，206 行）；`checkEmittedBody` 把五段互不共享
-状态的步骤串成一条流水线（建表、双出口、重复定义、对齐、可见性），最内层还在失败路径上线性扫描
-候选指令（`for (0..sema.air_instructions.len)`）；
-`PlacementCounts.report` 把七个放置组的统计与断言顺序摊开，各组的 tally 互不共享、只在末尾汇总；
-`emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个相位都带一段
-说明，长度来自「相位多」而不是「单步绕」。
+**机理**：`emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
+相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
+（pc/param 槽、loop-switch alloca、value container、局部提升），可以按决策拆。
 
 **修法**（每项一个提交，均为纯重构）：
 
-- `rewriteStorage`：把参数循环体抽成 `rewriteParamReaders(arg_inst, slot_pos)`，`rewriteStorage`
-  退化成 param / local / ret_ptr 三个循环。循环里的 7 个临时 list（含两个 group 表）收进一个
-  `ParamReaders`（带 `deinit`）；每个参数的收尾是 7 条 `defer`。五项里单块最大（206 行），收益最大。
-- `checkEmittedBody`：拆成建 block 表、双出口前提、重复定义、slot 对齐、逐指令可见性五个函数；
-  形参收进一个 `EmittedBody`（`sema`、`body`、`frame_base`、`result_ptr`、`done_label`、
-  `yield_label`、`missed_refs`、`gpa`）。失败消息字面量原样搬——`guard` 门按消息文本钉钉子。
-- `PlacementCounts.report`：按放置组拆成返回 tally 的函数，末尾求和；11 个 `alwaysAssert` 跟着
-  各自的组走，跨组一致性断言留在调用点。它只写日志、不动 AIR，是五项里风险最低的。
 - `emitPlan`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
   函数里，比这 338 行更糟。
@@ -68,30 +49,28 @@
   `section-map` 等），`section-map` 还钉住 banner 与顺序；拆文件的代价远大于收益，要减负就在文件内
   收敛。
 
-**待排期：五条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；上表保持 2026-11-15 的水线）：
-拆分表只覆盖五条“相位多/分支多”的过程体，不拆清单只覆盖七条有明确形状理由的长函数，另有
-`buildSuspensionGraph` 由条目 2 的 `initFields` 收敛；`source-metrics.py` 仍报告五条 long-body
-两边都没有归属：
+**待排期：五条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；位置按当前树重定位）：
+不拆清单覆盖七条有明确形状理由的长函数；`source-metrics.py` 仍报告五条 long-body 两边都没有归属：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `expandSpawnOne` | `src/z_lowering.zig:5830` | 148 / 100 | 2 | 3 |
-| `Emitter.emitSwitch` | `:11436` | 132 / 99 | 0 | 4 |
-| `dominatorIntervals` | `:12110` | 125 / 117 | 0 | 4 |
-| `Emitter.emitChildCall` | `:11297` | 119 / 92 | 0 | 2 |
-| `BodyTree.walkBody` | `:4150` | 101 / 95 | 8 | 3 |
+| `expandSpawnOne` | `src/z_lowering.zig:5812` | 148 / 100 | 2 | 3 |
+| `Emitter.emitSwitch` | `:11455` | 132 / 99 | 0 | 4 |
+| `dominatorIntervals` | `:12129` | 125 / 117 | 0 | 4 |
+| `Emitter.emitChildCall` | `:11316` | 119 / 92 | 0 | 2 |
+| `BodyTree.walkBody` | `:4126` | 101 / 95 | 8 | 3 |
 
 这五条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
 无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
 与 `emitChildCall` 是 spawn/zcall 的发射相位。`emitChildCall` 在条目 3 的失败运输修复里被触及，
 但那次只改通道，不改体量。
 
-**处置（排期评估，不在本条的五项拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
+**处置（排期评估，不在本条的拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
 arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验收（纯重构、四条水线命令、
 `perf-baseline.md` 读数不变），no-split 把理由写进上方“不拆清单”。优先级：
 `dominatorIntervals`（120+ code、无标签，最像可拆的纯算法）与 `BodyTree.walkBody`（先确认它是否
 只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`Emitter.emitSwitch`
-最后（发射序敏感）。五条都有判词后，18 条 long-body 的账才闭合。
+最后（发射序敏感）。五条都有判词后，本条目的 long-body 账才闭合。
 
 **回归钉（候选，按最终判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
 `BodyTree.walkBody` 的 `body-containers`；`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；
@@ -102,11 +81,8 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`、`./work/gates.sh`
 四条全绿。拆分若改变发射序或放置计数，那是行为改动，不是重构。
 
-**回归钉**：`rewriteStorage` 动 `zfn-param-load`、`local-address-reach`、`placement-reach`、
-`borrows`、`view-liveness`；`checkEmittedBody` 动 `failure-origins`、`guard`、`placement-reach`；
-`PlacementCounts.report` 动 `log-schema`、`placement-reach`；`emitPlan` 动 `air-data`、
-`body-containers`、`suspension-graph-arms`、`dispatch-shape` 与 `zcall-frame-transfer`、
-`zcall-pc-store`、`zcall-tail-cancel`。
+**回归钉**：`emitPlan` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
+`dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`。
 
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 

@@ -14780,6 +14780,259 @@ const BodyPrologue = struct {
     loads_by_user: *LoadsByUser,
     store_by_def: *StoreByDef,
 
+    /// One parameter's rewrite state: the seven temporary lists the collection and classification
+    /// fill, plus the fallback flag that decides whether the cycle groups can carry a preheader
+    /// load. The lists live together because every one of them is per-parameter scratch and the
+    /// three stages below hand the same set forward; keeping them in one owner is what lets
+    /// `deinit` release the two group tables' nested readers in the same place that creates them.
+    const ParamReaders = struct {
+        readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+        cleanup_groups: std.ArrayListUnmanaged(ParamCleanupGroup) = .empty,
+        cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+        plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+        prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+        groups: std.ArrayListUnmanaged(ParamCycleGroup) = .empty,
+        root_decisions: std.ArrayListUnmanaged(ParamRootDecision) = .empty,
+        fallback_to_prologue: bool = false,
+
+        fn deinit(self: *ParamReaders, gpa: std.mem.Allocator) void {
+            self.readers.deinit(gpa);
+            for (self.cleanup_groups.items) |*group| group.readers.deinit(gpa);
+            self.cleanup_groups.deinit(gpa);
+            self.cycle_readers.deinit(gpa);
+            self.plain_readers.deinit(gpa);
+            self.prologue_readers.deinit(gpa);
+            for (self.groups.items) |*group| group.readers.deinit(gpa);
+            self.groups.deinit(gpa);
+            self.root_decisions.deinit(gpa);
+        }
+
+        /// Sort one parameter's emitted readers by where their load has to run: a cleanup entry, a
+        /// cycle container's preheader, or the function prologue. The cycle/plain split is the only
+        /// decision made here; `classify` still has to check that every cycle reader of one container
+        /// shares a drive entry.
+        fn collect(self: *ParamReaders, prologue: *BodyPrologue, arg_inst: Air.Inst.Index) !FailureOr(void) {
+            var user_cursor = prologue.emission_order.users.usersCursor(arg_inst);
+            while (user_cursor.next()) |user| {
+                if (user == arg_inst) continue;
+                if (!prologue.readerIsEmitted(user)) continue;
+                try self.readers.append(prologue.gpa, user);
+                const owner = prologue.cleanupOwner(prologue.readerBodyId(user));
+                switch (owner) {
+                    .body => |cleanup_body_id| {
+                        const first_inst = prologue.firstBodyMember(cleanup_body_id) orelse
+                            return .{ .failure = decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{cleanup_body_id}) };
+                        var group_index: ?usize = null;
+                        for (self.cleanup_groups.items, 0..) |group, index| {
+                            if (group.body_id == cleanup_body_id) {
+                                group_index = index;
+                                break;
+                            }
+                        }
+                        if (group_index == null) {
+                            try self.cleanup_groups.append(prologue.gpa, .{
+                                .body_id = cleanup_body_id,
+                                .first_inst = first_inst,
+                            });
+                            group_index = self.cleanup_groups.items.len - 1;
+                        }
+                        try self.cleanup_groups.items[group_index.?].readers.append(prologue.gpa, user);
+                    },
+                    .not_cleanup => {
+                        if (prologue.readerRepeatsWithinDrive(user)) {
+                            try self.cycle_readers.append(prologue.gpa, user);
+                        } else {
+                            try self.plain_readers.append(prologue.gpa, user);
+                        }
+                    },
+                }
+            }
+            return .{ .ok = {} };
+        }
+
+        /// Turn the cycle readers into one group per container and decide whether their preheader
+        /// loads are admissible. A reader a container cannot cover, or a drive with several possible
+        /// entries, falls back to the single prologue load that dominates every ordinary reader.
+        /// Cleanup groups are placed separately: their body entry is the only path the cancel arm
+        /// takes, and a prologue load there would be paid by every normal drive.
+        fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) !FailureOr(void) {
+            for (self.cycle_readers.items) |user| {
+                const user_node = prologue.emission_order.pos_of.get(user) orelse
+                    abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
+                        @intFromEnum(user),
+                    });
+                // Cleanup readers never reach this query: `rewriteStorage` places them at their own
+                // body entry, not by the cycle question. A repeating reader always has an enclosing
+                // loop (or is the loop switch head), so a miss here is a body-tree/graph
+                // disagreement rather than a reader without a container.
+                const container = prologue.cycleContainer(user);
+                const container_node = prologue.emission_order.pos_of.get(container) orelse
+                    abortCompilation("a cycle container is not in the emission order: inst={d}", .{
+                        @intFromEnum(container),
+                    });
+                const roots = prologue.graph.driveRootSet(entry_root, user_node);
+                const root_count: u8 = switch (roots) {
+                    .single => 1,
+                    .multiple => 2,
+                    .none => 0,
+                };
+                const enters_at_entry = switch (roots) {
+                    .single => |root| root == entry_root,
+                    else => false,
+                };
+                try self.root_decisions.append(prologue.gpa, .{
+                    .reader = user,
+                    .container = container,
+                    .roots_count = root_count,
+                    .is_entry = enters_at_entry,
+                    .accepted = false,
+                });
+                const root_node = switch (roots) {
+                    .single => |root| root,
+                    .multiple, .none => {
+                        self.fallback_to_prologue = true;
+                        break;
+                    },
+                };
+                // A root inside the container means a drive can resume there without running the
+                // container's own instruction; a load hung on the container would not have run.
+                if (container_node < root_node) {
+                    self.fallback_to_prologue = true;
+                    break;
+                }
+                var group_index: ?usize = null;
+                for (self.groups.items, 0..) |*group, index| {
+                    if (group.container == container) {
+                        group_index = index;
+                        break;
+                    }
+                }
+                if (group_index) |index| {
+                    // One container, one load: every reader share of it must come from the same drive
+                    // entry, or the first reader's load is not guaranteed to have run on the other
+                    // reader's path.
+                    if (self.groups.items[index].root_node != root_node) {
+                        self.fallback_to_prologue = true;
+                        break;
+                    }
+                } else {
+                    try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
+                    group_index = self.groups.items.len - 1;
+                }
+                try self.groups.items[group_index.?].readers.append(prologue.gpa, user);
+                self.root_decisions.items[self.root_decisions.items.len - 1].accepted = true;
+            }
+            for (self.root_decisions.items) |decision| {
+                log.debug("param-root-set: container={d} reader={d} roots={d} entry={} placement={s}", .{
+                    @intFromEnum(decision.container),
+                    @intFromEnum(decision.reader),
+                    decision.roots_count,
+                    decision.is_entry,
+                    if (decision.accepted and !self.fallback_to_prologue) "preheader" else "prologue",
+                });
+            }
+            if (self.fallback_to_prologue) {
+                try self.prologue_readers.appendSlice(prologue.gpa, self.cycle_readers.items);
+                try self.prologue_readers.appendSlice(prologue.gpa, self.plain_readers.items);
+            }
+            return .{ .ok = {} };
+        }
+
+        /// Lay down the one field pointer the parameter's loads share, then one load per placement
+        /// its readers were sorted into. The all-uses sweep closes the parameter: it is the audit for
+        /// a reference the users index did not report, and it has to run after every placement.
+        /// Between them it would re-point the readers whose own redirect has not been written yet --
+        /// cleanup groups and container preheaders both sit after the prologue -- and their
+        /// `redirectRead` would then find nothing, silently leaving its load dead and reporting a
+        /// placement that did not happen. A remaining reference reaches this dominating prologue load
+        /// instead.
+        fn emit(
+            self: *ParamReaders,
+            prologue: *BodyPrologue,
+            arg_inst: Air.Inst.Index,
+            slot_pos: usize,
+            inst_count: u32,
+        ) !FailureOr(void) {
+            const field = paramSlotFieldAt(slot_pos);
+            const arg_ty = dataOf(prologue.sema, arg_inst).arg.ty.toType();
+            // All placements share the one field pointer; the loads differ only in where they run.
+            const field_ptr = try emitParamFieldPtr(prologue.pt, prologue.writer, prologue.frame_ptr_inst, arg_inst, field);
+            try prologue.emitted_body.append(prologue.gpa, field_ptr);
+            var walker = RefRewriter{ .sema = prologue.sema };
+
+            // The prologue load is laid down first because it has to dominate every reader it
+            // serves; its readers are redirected with the others below, and the all-uses sweep that
+            // ends this parameter runs after them (see the note there).
+            const prologue_load: ?Air.Inst.Index = if (self.prologue_readers.items.len != 0) blk: {
+                const load = try appendParamLoad(prologue.writer, field_ptr, arg_inst);
+                try prologue.emitted_body.append(prologue.gpa, load);
+                break :blk load;
+            } else null;
+            if (prologue_load) |load| {
+                for (self.prologue_readers.items) |user| {
+                    if ((try prologue.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
+            }
+
+            for (self.cleanup_groups.items) |group| {
+                const load = try appendParamLoad(prologue.writer, field_ptr, arg_inst);
+                try prologue.registerLoad(group.first_inst, load);
+                log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
+                    group.body_id,
+                    @intFromEnum(arg_inst),
+                    @intFromEnum(group.first_inst),
+                    group.readers.items.len,
+                });
+                for (group.readers.items) |user| {
+                    if ((try prologue.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
+            }
+
+            if (!self.fallback_to_prologue) {
+                for (self.groups.items) |group| {
+                    const load = try appendParamLoad(prologue.writer, field_ptr, arg_inst);
+                    try prologue.registerLoad(group.container, load);
+                    for (group.readers.items) |user| {
+                        if ((try prologue.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
+                            return .{ .failure = failure };
+                    }
+                }
+                for (self.plain_readers.items) |user| {
+                    if ((try prologue.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
+                        return .{ .failure = failure };
+                }
+            }
+
+            if (prologue_load) |load| {
+                if ((try prologue.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            }
+            return .{ .ok = {} };
+        }
+    };
+
+    /// Rewrite one parameter's readers and lay down the loads they share. The collection,
+    /// classification and emission pass one `ParamReaders` between them, so the seven temporary
+    /// lists are released once, at the end of the parameter, instead of at each stage's exit.
+    fn rewriteParamReaders(
+        self: *BodyPrologue,
+        arg_inst: Air.Inst.Index,
+        slot_pos: usize,
+        entry_root: u32,
+        inst_count: u32,
+    ) Zcu.SemaError!FailureOr(void) {
+        var readers = ParamReaders{};
+        defer readers.deinit(self.gpa);
+        if ((try readers.collect(self, arg_inst)).failureOrNull()) |failure| return .{ .failure = failure };
+        // A parameter with no emitted reader keeps its frame slot but costs no material: the caller
+        // still writes it, and no instruction in this body will load it.
+        if (readers.readers.items.len == 0) return .{ .ok = {} };
+        if ((try readers.classify(self, entry_root)).failureOrNull()) |failure| return .{ .failure = failure };
+        return readers.emit(self, arg_inst, slot_pos, inst_count);
+    }
+
     /// Point the body's uses at the material that replaces a function-level value: a frame load for a
     /// parameter, a slot pointer for a local that left the stack, or the caller's result location for
     /// the return pointer. Runs before any label or dispatch lands, because the operand walker
@@ -14794,212 +15047,8 @@ const BodyPrologue = struct {
         const entry_root = bodyEntry(self.emission_order, 0) orelse
             return .{ .failure = decodeAirFailure("prologue-body-entry") };
         for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
-            const field = paramSlotFieldAt(slot_pos);
-            const arg_ty = dataOf(self.sema, arg_inst).arg.ty.toType();
-            var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer readers.deinit(self.gpa);
-            var cleanup_groups: std.ArrayListUnmanaged(ParamCleanupGroup) = .empty;
-            defer {
-                for (cleanup_groups.items) |*group| group.readers.deinit(self.gpa);
-                cleanup_groups.deinit(self.gpa);
-            }
-            var cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer cycle_readers.deinit(self.gpa);
-            var plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer plain_readers.deinit(self.gpa);
-            var prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer prologue_readers.deinit(self.gpa);
-            var user_cursor = self.emission_order.users.usersCursor(arg_inst);
-            while (user_cursor.next()) |user| {
-                if (user == arg_inst) continue;
-                if (!self.readerIsEmitted(user)) continue;
-                try readers.append(self.gpa, user);
-                const owner = self.cleanupOwner(self.readerBodyId(user));
-                switch (owner) {
-                    .body => |cleanup_body_id| {
-                        const first_inst = self.firstBodyMember(cleanup_body_id) orelse
-                            return .{ .failure = decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{cleanup_body_id}) };
-                        var group_index: ?usize = null;
-                        for (cleanup_groups.items, 0..) |group, index| {
-                            if (group.body_id == cleanup_body_id) {
-                                group_index = index;
-                                break;
-                            }
-                        }
-                        if (group_index == null) {
-                            try cleanup_groups.append(self.gpa, .{
-                                .body_id = cleanup_body_id,
-                                .first_inst = first_inst,
-                            });
-                            group_index = cleanup_groups.items.len - 1;
-                        }
-                        try cleanup_groups.items[group_index.?].readers.append(self.gpa, user);
-                    },
-                    .not_cleanup => {
-                        if (self.readerRepeatsWithinDrive(user)) {
-                            try cycle_readers.append(self.gpa, user);
-                        } else {
-                            try plain_readers.append(self.gpa, user);
-                        }
-                    },
-                }
-            }
-            // A parameter with no emitted reader keeps its frame slot but costs no material: the
-            // caller still writes it, and no instruction in this body will load it.
-            if (readers.items.len == 0) continue;
-
-            var groups: std.ArrayListUnmanaged(ParamCycleGroup) = .empty;
-            defer {
-                for (groups.items) |*group| group.readers.deinit(self.gpa);
-                groups.deinit(self.gpa);
-            }
-            var root_decisions: std.ArrayListUnmanaged(ParamRootDecision) = .empty;
-            defer root_decisions.deinit(self.gpa);
-            var fallback_to_prologue = false;
-            for (cycle_readers.items) |user| {
-                const user_node = self.emission_order.pos_of.get(user) orelse
-                    abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
-                        @intFromEnum(user),
-                    });
-                // Cleanup readers never reach this query: `rewriteStorage` places them at their own
-                // body entry, not by the cycle question. A repeating reader always has an enclosing
-                // loop (or is the loop switch head), so a miss here is a body-tree/graph
-                // disagreement rather than a reader without a container.
-                const container = self.cycleContainer(user);
-                const container_node = self.emission_order.pos_of.get(container) orelse
-                    abortCompilation("a cycle container is not in the emission order: inst={d}", .{
-                        @intFromEnum(container),
-                    });
-                const roots = self.graph.driveRootSet(entry_root, user_node);
-                const root_count: u8 = switch (roots) {
-                    .single => 1,
-                    .multiple => 2,
-                    .none => 0,
-                };
-                const enters_at_entry = switch (roots) {
-                    .single => |root| root == entry_root,
-                    else => false,
-                };
-                try root_decisions.append(self.gpa, .{
-                    .reader = user,
-                    .container = container,
-                    .roots_count = root_count,
-                    .is_entry = enters_at_entry,
-                    .accepted = false,
-                });
-                const root_node = switch (roots) {
-                    .single => |root| root,
-                    .multiple, .none => {
-                        fallback_to_prologue = true;
-                        break;
-                    },
-                };
-                // A root inside the container means a drive can resume there without running the
-                // container's own instruction; a load hung on the container would not have run.
-                if (container_node < root_node) {
-                    fallback_to_prologue = true;
-                    break;
-                }
-                var group_index: ?usize = null;
-                for (groups.items, 0..) |*group, index| {
-                    if (group.container == container) {
-                        group_index = index;
-                        break;
-                    }
-                }
-                if (group_index) |index| {
-                    // One container, one load: every reader share of it must come from the same drive
-                    // entry, or the first reader's load is not guaranteed to have run on the other
-                    // reader's path.
-                    if (groups.items[index].root_node != root_node) {
-                        fallback_to_prologue = true;
-                        break;
-                    }
-                } else {
-                    try groups.append(self.gpa, .{ .container = container, .root_node = root_node });
-                    group_index = groups.items.len - 1;
-                }
-                try groups.items[group_index.?].readers.append(self.gpa, user);
-                root_decisions.items[root_decisions.items.len - 1].accepted = true;
-            }
-            for (root_decisions.items) |decision| {
-                log.debug("param-root-set: container={d} reader={d} roots={d} entry={} placement={s}", .{
-                    @intFromEnum(decision.container),
-                    @intFromEnum(decision.reader),
-                    decision.roots_count,
-                    decision.is_entry,
-                    if (decision.accepted and !fallback_to_prologue) "preheader" else "prologue",
-                });
-            }
-            // A reader a container cannot cover (or a drive with several possible entries) keeps
-            // the single prologue load: it dominates every ordinary reader. Cleanup groups are
-            // placed separately: their body entry is the only path the cancel arm takes, and a
-            // prologue load there would be paid by every normal drive.
-            if (fallback_to_prologue) {
-                try prologue_readers.appendSlice(self.gpa, cycle_readers.items);
-                try prologue_readers.appendSlice(self.gpa, plain_readers.items);
-            }
-
-            // All placements share the one field pointer; the loads differ only in where they run.
-            const field_ptr = try emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
-            try self.emitted_body.append(self.gpa, field_ptr);
-            var walker = RefRewriter{ .sema = self.sema };
-
-            // The prologue load is laid down first because it has to dominate every reader it
-            // serves; its readers are redirected with the others below, and the all-uses sweep that
-            // ends this parameter runs after them (see the note there).
-            const prologue_load: ?Air.Inst.Index = if (prologue_readers.items.len != 0) blk: {
-                const load = try appendParamLoad(self.writer, field_ptr, arg_inst);
-                try self.emitted_body.append(self.gpa, load);
-                break :blk load;
-            } else null;
-            if (prologue_load) |load| {
-                for (prologue_readers.items) |user| {
-                    if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
-                        return .{ .failure = failure };
-                }
-            }
-
-            for (cleanup_groups.items) |group| {
-                const load = try appendParamLoad(self.writer, field_ptr, arg_inst);
-                try self.registerLoad(group.first_inst, load);
-                log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
-                    group.body_id,
-                    @intFromEnum(arg_inst),
-                    @intFromEnum(group.first_inst),
-                    group.readers.items.len,
-                });
-                for (group.readers.items) |user| {
-                    if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
-                        return .{ .failure = failure };
-                }
-            }
-
-            if (!fallback_to_prologue) {
-                for (groups.items) |group| {
-                    const load = try appendParamLoad(self.writer, field_ptr, arg_inst);
-                    try self.registerLoad(group.container, load);
-                    for (group.readers.items) |user| {
-                        if ((try self.redirectRead(&walker, user, arg_inst, load.toRef())).failureOrNull()) |failure|
-                            return .{ .failure = failure };
-                    }
-                }
-                for (plain_readers.items) |user| {
-                    if ((try self.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr)).failureOrNull()) |failure|
-                        return .{ .failure = failure };
-                }
-            }
-
-            // The all-uses sweep closes this parameter: it is the audit for a reference the users
-            // index did not report, and it has to run after every placement. Between them it would
-            // re-point the readers whose own redirect has not been written yet -- cleanup groups and
-            // container preheaders both sit after the prologue -- and their `redirectRead` would then
-            // find nothing, silently leaving its load dead and reporting a placement that did not
-            // happen. A remaining reference reaches this dominating prologue load instead.
-            if (prologue_load) |load| {
-                if ((try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite)).failureOrNull()) |failure|
-                    return .{ .failure = failure };
-            }
+            if ((try self.rewriteParamReaders(arg_inst, slot_pos, entry_root, inst_count)).failureOrNull()) |failure|
+                return .{ .failure = failure };
         }
         for (self.tables.local_insts.items) |local_inst| {
             // A local that stays on the stack keeps its own storage: there is no slot pointer to
