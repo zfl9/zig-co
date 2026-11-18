@@ -2804,9 +2804,9 @@ fn OperandWalker(comptime SemaPtr: type) type {
         }
 
         /// Visit `count` consecutive `air_extra` words beginning at `start` as a run of `Ref`s.
-        /// The five arms that read such a run differ only in how they find it; routing them through
-        /// one entry keeps the writable-pointer convention in one place, where `writableExtra`
-        /// decides whether the visit may replace in the read-only walker.
+        /// The five call sites that read such a run differ only in how they find it; routing them
+        /// through one entry keeps the writable-pointer convention in one place, where
+        /// `writableExtra` decides whether the visit may replace in the read-only walker.
         fn visitRefRun(
             walker: *Self,
             start: usize,
@@ -15015,7 +15015,7 @@ const BodyPrologue = struct {
 
     /// Rewrite one parameter's readers and lay down the loads they share. The collection,
     /// classification and emission pass one `ParamReaders` between them, so the seven temporary
-    /// lists are released once, at the end of the parameter, instead of at each stage's exit.
+    /// lists have a single owner and are released at the end of the parameter.
     fn rewriteParamReaders(
         self: *BodyPrologue,
         arg_inst: Air.Inst.Index,
