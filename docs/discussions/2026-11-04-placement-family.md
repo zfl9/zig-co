@@ -429,5 +429,5 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `valueContainerReadsStayInSegment` / `zInstResultReadsStayInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
-- `reportPlacementCounts` / `reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
+- `PlacementCounts.report` / `reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。

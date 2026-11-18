@@ -23,7 +23,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 * **不该动**：分类器 `SuspensionGraph.classifySuspendCrossing`。它已经是单一来源，四条值路径与
   `alloc` 都直接调它，重复的只有前置的 reader 过滤与日志行。
 * **值得整理**：把“一个值被放到哪里”从“两张表谁 `contains` 谁”提升成一个有所有者的答案
-  （`direct` / `stack` / `frame`），让五类放置的表成为该答案的实例，让 `reportPlacementCounts`
+  （`direct` / `stack` / `frame`），让五类放置的表成为该答案的实例，让 `PlacementCounts.report`
   按它分类累加，而不是手写五遍字节和。
 
 收益主要在可读性与可扩展性，**不在正确性**：今天的实现没有因为这份不统一而错值或漏提升。
@@ -48,7 +48,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 `analyzeSpills` `:8160`、`LocalAddress` `:8253`、`zInstResultReadsStayInSegment` `:9084`、
 `valueContainerReadsStayInSegment` `:9177`、`CallResultTarget` `:9574`、
 `targetAcceptsCalleeResult` `:9612`、`callResultLocation` `:9960`、`PlanTables` `:12000`、
-`SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`reportPlacementCounts` `:12628`、
+`SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`PlacementCounts.report` `:12628`、
 `ReadShape` `:12831`（此后由 `ReadSource` 取代）、`emitSpills` `:13412`、`placeReads` `:13483`、
 `placeContainerReads` `:13531`、`placeCallResultReads` `:13556`、`placeYieldReads` `:13588`。
 
@@ -74,7 +74,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 
 1. **“最小存储”这个判据在五处各写一遍，只有一处有名字。** `alloc` 得到
    `LocalAddress.Placement`；其余四条得到的是“两张表谁 `contains` 谁”。`locals-placement`
-   的聚合（`reportPlacementCounts`）因此成了这五类放置的唯一权威表达——它用约两百行
+   的聚合（`PlacementCounts.report`）因此成了这五类放置的唯一权威表达——它用约两百行
    `if/else` 累加字节，改一条规则必须同时改那里的分支。
 2. **决策散在 `SlotLayout.init` 的三段匿名块里。** loop-switch、容器、alloc、投递、yield 依次
    写 `layout.*_stack.put` 与 `frame.appendLocalSlot`。只有 alloc 那段是
@@ -183,7 +183,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
   `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.callResultLocation`、`Emitter.valueContainerPtr`、
   `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
-  `collectStorage` / `collectCallResults`、`SlotLayout.init`、`reportPlacementCounts`、`ReadSource`、
+  `collectStorage` / `collectCallResults`、`SlotLayout.init`、`PlacementCounts.report`、`ReadSource`、
   `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
   `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
   `FrameSignature.assertMatches`、`assertLocalPlacements`。

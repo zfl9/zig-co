@@ -21,7 +21,7 @@
 |---|---|---|---|---|
 | `BodyPrologue.rewriteStorage` | `src/z_lowering.zig:14242` | 251 / 208 | 9 | 5 |
 | `checkEmittedBody` | `:11983` | 205 / 164 | 5 | 6 |
-| `reportPlacementCounts` | `:13802` | 296 / 226 | 0 | 2 |
+| `PlacementCounts.report` | `:13802` | 296 / 226 | 0 | 2 |
 | `emitPlan` | `:15114` | 338 / 230 | 4 | 3 |
 | `SlotLayout.init` | `:13314` | 198 / 123 | 11 | 2 |
 
@@ -31,7 +31,7 @@
 分组、发射与重定向写在一个循环体里（`:14249–14454`，206 行）；`checkEmittedBody` 把五段互不共享
 状态的步骤串成一条流水线（建表、双出口、重复定义、对齐、可见性），最内层还在失败路径上线性扫描
 候选指令（`for (0..sema.air_instructions.len)`）；
-`reportPlacementCounts` 把七个放置组的统计与断言顺序摊开，各组的 tally 互不共享、只在末尾汇总；
+`PlacementCounts.report` 把七个放置组的统计与断言顺序摊开，各组的 tally 互不共享、只在末尾汇总；
 `emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个相位都带一段
 说明，长度来自「相位多」而不是「单步绕」。
 
@@ -43,7 +43,7 @@
 - `checkEmittedBody`：拆成建 block 表、双出口前提、重复定义、slot 对齐、逐指令可见性五个函数；
   形参收进一个 `EmittedBody`（`sema`、`body`、`frame_base`、`result_ptr`、`done_label`、
   `yield_label`、`missed_refs`、`gpa`）。失败消息字面量原样搬——`guard` 门按消息文本钉钉子。
-- `reportPlacementCounts`：按放置组拆成返回 tally 的函数，末尾求和；11 个 `alwaysAssert` 跟着
+- `PlacementCounts.report`：按放置组拆成返回 tally 的函数，末尾求和；11 个 `alwaysAssert` 跟着
   各自的组走，跨组一致性断言留在调用点。它只写日志、不动 AIR，是五项里风险最低的。
 - `emitPlan`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
@@ -104,7 +104,7 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 
 **回归钉**：`rewriteStorage` 动 `zfn-param-load`、`local-address-reach`、`placement-reach`、
 `borrows`、`view-liveness`；`checkEmittedBody` 动 `failure-origins`、`guard`、`placement-reach`；
-`reportPlacementCounts` 动 `log-schema`、`placement-reach`；`emitPlan` 动 `air-data`、
+`PlacementCounts.report` 动 `log-schema`、`placement-reach`；`emitPlan` 动 `air-data`、
 `body-containers`、`suspension-graph-arms`、`dispatch-shape` 与 `zcall-frame-transfer`、
 `zcall-pc-store`、`zcall-tail-cancel`。
 
