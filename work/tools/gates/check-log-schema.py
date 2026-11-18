@@ -111,6 +111,7 @@ FIELD_KEYS = {
     "use_tag",
     "candidate_inst",
     "candidate_tag",
+    "case_idx",
     "target_inst",
     "payload_offset",
     "anchor",

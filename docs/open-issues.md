@@ -108,58 +108,6 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 `body-containers`、`suspension-graph-arms`、`dispatch-shape` 与 `zcall-frame-transfer`、
 `zcall-pc-store`、`zcall-tail-cancel`。
 
-### `z_lowering.zig` 的失败运输错位：能返回 `Failure` 的步骤在 panic
-
-**症状**：同一个事实在两处走了不同通道：一处返回已分类的 `Failure`，另一处 `abortCompilation`。
-行号取自 `f7e162e9`，改动后按函数名重定位。
-
-| 事实 | 返回 `Failure` 的一侧 | panic 的一侧 |
-|---|---|---|
-| `zcu.typeToFunc(callee_func_ty)` 读不到 | `SpawnSite.decode` → `spawnRefusal("callee-func-type-unavailable")`（`.decode.spawn`） | `SpawnSite.decode` → `abortCompilation("spawn callee lost its function type between decode steps")` |
-| body tree 少一个容器子体 | `Emitter.emitSwitch` → `.decode.air("body-walk-switch-*")` | `buildSuspensionGraph` 的 `a laid-down … owns no … body` 一族 |
-
-**机理**：`Failure.Internal` 与 `abortCompilation`/`alwaysAssert` 不是严重性两级，而是同一个判断
-（编译器自己的错）的两种运输方式：能带回 body 边界、能回滚、能定位报错的走 `Failure`；带不回去的
-（没有 `Failure` 成员或措辞、调用点没有函数级定位、返回会泄漏或留下半套状态）才 panic。上面两处都在能带回
-`Failure` 的调用链上（`buildSuspensionGraph` 需要先抬 helper 签名），所以是运输选错，不是分类选错。
-
-各自的成因不同：
-
-- `SpawnSite.decode` 是清理约束：`site` 已经 `errdefer site.deinit(...)`，而 `.failure` 返回
-  不触发 `errdefer`，直接返回会泄漏两个 list。它需要的是显式 `deinit`，不是 panic。
-- `buildSuspensionGraph` 的四个 helper（`bodyEntry`、`fallThrough`、`containerEntry`、`fallOffBody`）
-  返回裸 `u32`，没有失败可以带；图构造又跑在 `buildPlan` 里，先于发射器，所以 `emitSwitch` 同事实的
-  `.decode.air` 实际上够不到。
-
-文档现在写了两条轴（`docs/failure-handling.md` 的“进程内失败”与“判定流程”），代码里这两处仍
-按各自的承载能力各判一次，于是同一事实漂移成了两种通道。本条的修法是让代码跟上那条规范。
-
-**修法**（每项独立提交；`SpawnSite.decode` 不改变分类，只改运输）：
-
-- `SpawnSite.decode`：`site.deinit(zcu.gpa)` 后返回与 `:5643` 相同的
-  `spawnRefusal(SpawnSite, "callee-func-type-unavailable", null)`。`errdefer` 不随 `.failure` 返回
-  执行，这一步不能省。
-- `buildSuspensionGraph`：先做决定再动。A）抬签名：返回 `FailureOr(SuspensionGraph)`，四个 helper
-  改成 `?u32` 或 `Zcu.SemaError!u32`，把同一类 panic 全部消掉；B）写边界：声明“派生图构造 panic，
-  发射阶段的读取才报告”，并在两处注释里说清 `emitSwitch` 那两条是防御还是死分支。不动之前不要先用
-  “统一”的名义改发射器——图先跑，改它不会改变实际行为。
-
-**验收**：`./work/run-unit.sh z_lowering` 全绿；`./work/gates.sh --only failure-origins,guard,log-schema`
-全绿（新增的 `failure:` 行必须出自助手；`internal` note 不在 `guard` 的钉子清单里）；panic 改
-failure 后，用户看到的是定位的 `internal compiler error`（note 随成员措辞），不再是崩溃；
-`SpawnSite.decode` 的显式 `deinit` 必须让 `spawn` 家族无泄漏地跑完；这些路径没有外部可触发的用例，
-验收靠单测与门。
-
-**回归钉**：`./work/run-tests.sh spawn`；`buildSuspensionGraph` 若抬签名，
-`suspension-graph-arms` 与 `SuspendCrossingFixture` 的单测必须同步。
-
-**不动清单**（不是错位）：`decodeCallSite` 的阶段级 `decode` origin（文档允许）；其余
-`spawnRefusal` 的 `.decode.spawn`（Sema 已产出的部件）；`internal.unlowered_z_inst`（终端 fallback）；
-`emitPlan:15576`、`:15821` 的两个 panic（顺序/记账矛盾，没有成员能装）；`lowerFnBody` 的前置 panic
-（ctx 类型未验证、zcall 与 `@yield` 混用、缺 snapshot、unlowered 无 tag、报告无 first cause）；frame layout 与 task head 的 `alwaysAssert`（没有失败成员、没有函数级定位）；
-`shape.instruction` 只对四个 builtin 有措辞（`walkUnsupportedNote:2044` 的 `else` 由 `walk` 门挡着），
-不要为它加第二个 panic 面。
-
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 
 **定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修
