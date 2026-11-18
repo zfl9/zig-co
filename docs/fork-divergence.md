@@ -62,6 +62,10 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | `z_lowering.zig` 占比 | **74.4%** |
 | 改写强度 | 196 / (4,486 + 196) = **4.2%** |
 
+上表是 2026-11-16 的单文件读数。当前 lowering pass 已是门面加内部目录：
+`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在 `src/z_lowering/*.zig`，
+源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
+
 有删除的文件只有 **21** 个，删除总计 196 行；其余 20 个文件是**纯加法**。
 
 读数时点：2026-11-10，上游 pin `e4cbd752`，树指纹 `ad6e3b6c`，命令（`work/tools/fetch-upstream-baseline.sh`

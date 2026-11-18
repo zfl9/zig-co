@@ -35,8 +35,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
-from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa: E402
+from zig_source_ast_client import SourceAstError  # noqa: E402
 
 CAPTURE = re.compile(r"^\s*(?:const|var)\s+(\w+)\s*=\s*airViewOf\([^()]*\)\s*;\s*$")
 APPEND = re.compile(r"\b(?:writer|sema)\s*\.\s*(append|add|intern|write)\w*\s*\(|\bappendInst\w*\s*\(")
@@ -48,11 +49,12 @@ def main(argv: list[str]) -> int:
         print("usage: check-air-view-liveness.py [path-to-z_lowering.zig]", file=sys.stderr)
         return 2
     try:
-        record = load_file(path)
+        source_set = lowering_sources.load(path)
     except SourceAstError as error:
         print(f"cannot index {path}: {error}", file=sys.stderr)
         return 2
-    source = SourceText(path, record)
+    record = source_set.record
+    source = source_set.source
     if not record["functions"]:
         print(f"no functions found in {path}", file=sys.stderr)
         return 2
@@ -64,7 +66,7 @@ def main(argv: list[str]) -> int:
         if match is None:
             continue
         bind = match.group(1)
-        offset = sum(len(line) + 1 for line in lines[: index + 1])
+        offset = sum(len(line.encode("utf-8")) + 1 for line in lines[: index + 1])
         enclosing = innermost_function(record, offset)
         if enclosing is None:
             continue
@@ -85,10 +87,13 @@ def main(argv: list[str]) -> int:
         if not appends:
             continue
         reported += 1
-        print(f"{path}:{index + 1}: view `{bind}` in {name}() is read at line {last_read + 1} "
+        origin_path, origin_line = source_set.origin(offset)
+        print(f"{origin_path}:{origin_line}: view `{bind}` in {name}() is read at line {last_read + 1} "
               f"after {len(appends)} append-shaped call(s)")
         for site in appends[:8]:
-            print(f"    {path}:{site + 1}: {lines[site].strip()[:96]}")
+            site_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[: site + 1])
+            site_path, site_line = source_set.origin(site_offset)
+            print(f"    {site_path}:{site_line}: {lines[site].strip()[:96]}")
         if len(appends) > 8:
             print(f"    ... and {len(appends) - 8} more")
 

@@ -1,6 +1,6 @@
 # placement 家族的所有权现状：谁已经有 `Placement`，谁还只有两张 map
 
-> 记录日期 2026-11-13；对照 stage3 指纹 `fed6f1acb5…` 那一版 `src/z_lowering.zig`。
+> 记录日期 2026-11-13；对照 stage3 指纹 `fed6f1acb5…` 那一版 `src/z_lowering/`。
 > **哪几节按当前树维护**：§1 的对照表与 §3 各条目后的状态词跟着代码走；§0 的结论与 §3 第 1–3 条
 > 的问题陈述保留记录当日的形状，它们落地后的样子写在 §4。
 > 本文是**只读调研记录**，只作参考、**不作判据**；语义权威是 `docs/z-spec.md` §3.1，
@@ -178,7 +178,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
 ## 5. 源码锚点
 
-* `src/z_lowering.zig`：`SpillPlan`、`analyzeSpills`、`LocalAddress`（`Placement` /
+* `src/z_lowering/`：`SpillPlan`、`analyzeSpills`、`LocalAddress`（`Placement` /
   `PromotionReason` / `Flow.decide` / `decidePlacement`）、`zInstResultReadsStayInSegment`、
   `valueContainerReadsStayInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.callResultLocation`、`Emitter.valueContainerPtr`、

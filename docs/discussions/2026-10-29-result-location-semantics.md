@@ -418,7 +418,7 @@ grep -n 'address_of =>' lib/std/zig/AstGen.zig
 grep -n 'Explicitly typed init does not participate in RLS' lib/std/zig/AstRlAnnotate.zig
 grep -n 'fn finishStructInit' src/Sema.zig
 grep -n 'fn structInitEmpty' src/Sema.zig
-grep -n 'fn emitSpawnCtx' src/z_lowering.zig
+grep -rn 'fn emitSpawnCtx' src/z_lowering
 grep -n 'typed initializers do not propagate result locations' doc/langref.html.in
 ```
 

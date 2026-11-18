@@ -45,6 +45,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from air_facts import air_tag_docs  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import (  # noqa: E402
@@ -62,7 +63,7 @@ DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "role-coverage-all
 # site-dependent table. `None` means the declaration sits outside every container, which is how
 # the generic walker's methods are indexed.
 REFERENCE = ("visit", None)
-TABLES = (("useRole", "LocalAddress"), ("classify", "Flow"))
+TABLES = (("useRole", None), ("classify", "Flow"))
 CONDITION = "tag"
 
 # The reason vocabulary the allowlist may use; each code is defined in the file's header and in this
@@ -156,8 +157,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        record = load_file(args.file)
-        source = SourceText(args.file, record)
+        source_set = lowering_sources.load(args.file)
+        record = source_set.record
+        source = source_set.source
         all_tags = set(air_tag_docs(load_file(args.air)))
         reference = tag_set(record, source, *REFERENCE, all_tags)
         classified = set()

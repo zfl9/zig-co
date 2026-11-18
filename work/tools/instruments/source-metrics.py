@@ -52,7 +52,8 @@ Usage:
     python3 work/tools/instruments/source-metrics.py [FILE...] [--top N] [--max-code-lines N]
         [--max-nesting N] [--min-repeats N]
 
-FILE defaults to `src/z_lowering.zig`, the fork's own pass. Several files are measured in one
+FILE defaults to the lowering pass source set (`src/z_lowering.zig` plus `src/z_lowering/*.zig`).
+Several files are measured in one
 invocation, which is also one bridge run. `--top 0` prints the distributions and the findings with
 no function table.
 """
@@ -72,11 +73,14 @@ TOOL_ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOL_ROOT.parent / "lib"))
 sys.path.insert(0, str(TOOL_ROOT.parent / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT, anchor  # noqa: E402 (sibling helper, located by its own marker)
 import zig_source_ast_client as source_ast  # noqa: E402
 from strip_comments import strip_comments  # noqa: E402
 
-DEFAULT_FILES = ("src/z_lowering.zig",)
+DEFAULT_FILES = tuple(
+    str(path.relative_to(REPO_ROOT)) for path in lowering_sources.pass_paths()
+)
 # Five levels of control nesting is where a body stops reading as a sequence and starts reading as
 # a state machine that has to be held in the head. Three would flag a table pass (a loop over
 # instructions, a switch over tags, an `if` per operand), which is ordinary code.

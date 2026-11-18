@@ -95,7 +95,7 @@ zfn name(params) T { body }
 // root.zig（无声明则全缺省）
 // 声明钩子：**只声明类型/常量，不含行为**；
 // 结构体本体作为运行时载荷内联进 @Task()。
-// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`）。
+// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`，现位于 `src/z_lowering/common.zig`）。
 pub const ZTaskContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
@@ -309,7 +309,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 按每帧自身对齐算 padding **地板 = 2.7 B/帧** ⇒ **自由重排最多再省 0.6 B/帧（≈ 均帧 4%）**，
 且 `pc` 必留 field 0 ⇒ 真实更少 ⇒ **帧版式重设计不予采纳**（实测见 `docs/perf-baseline.md` §2.5）。
 
-### 4. Lowering 模型（z_lowering.zig pass 核心）
+### 4. Lowering 模型（lowering pass 核心）
 
 **zfn → lowered zfn**：`fn lowered(task: *@Task(), frame: *Frame(f), result: ?*T) enum{yielded, done}`
 - **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
@@ -706,11 +706,11 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 > 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
 
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 `src/z_lowering.zig` 单 `pass` 闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/`z_task` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusType`/`recordZUserRetType`/`zUserRetTypeOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，`z_lowering.zig` 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，lowering pass 只增不扩 `Sema`。
 
 ---
 
@@ -724,7 +724,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 - computed-goto（dispatch-v3）设计的本意即 Duff's-device 式：body 原样保留＋labels＋入口跳入
  （`~/ztask/src/z_task.hpp` 核心语义优势）。
-- deny-list（`z_lowering.zig:219` "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
+- deny-list（`src/z_lowering/common.zig:195` "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
   不是设计使然。flatten 与 dispatch-v3 自相矛盾。
 
 ### 2. 等价性（不另造跳转原语）
@@ -842,7 +842,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 5. 状态
 
-**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + `z_lowering.zig` spawn 写入 + drive 改为 `entry` load 后间接调用
+**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + lowering pass spawn 写入（`src/z_lowering/task_spawn.zig`） + drive 改为 `entry` load 后间接调用
 （驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 zfn ABI 彻底抹除本就在
 codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
 同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、

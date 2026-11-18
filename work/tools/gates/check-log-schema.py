@@ -39,8 +39,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
-from zig_source_ast_client import SourceText, load_files  # noqa: E402
 
 # Events a reader or a tool may grep for. Failure records are ordinary events here: the
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
@@ -88,16 +88,11 @@ SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape", "delivery_cell"}
-# The enum is a member of the `LocalAddress` namespace, so the pattern starts at that declaration and
-# requires the enum inside it. Anchoring at the bare `const PromotionReason = enum {` would match
-# whichever declaration of that name comes first in the file, so a namespace added earlier -- or a
-# decoy someone writes while debugging -- would silence the vocabulary check while the real enum
-# drifted. The closing brace is matched by indentation because the namespace's own `};` follows it.
-PROMOTION_ENUM = re.compile(
-    r"const LocalAddress = struct \{.*?\n    const PromotionReason = enum \{(.*?)\n    \};",
-    re.S,
-)
-PROMOTION_MEMBER = re.compile(r"^\s{8}([a-z_][a-z0-9_]*),$", re.M)
+# The enum now owns `LocalAddress.zig`: the file is that type, so the declaration is file-root.
+# Anchoring on `PromotionReason` would match a decoy added earlier, so the pattern still requires the
+# `enum` body and its `};`; the member scan stays inside that body.
+PROMOTION_ENUM = re.compile(r"const PromotionReason = enum \{(.*?)\n\};", re.S)
+PROMOTION_MEMBER = re.compile(r"^\s+([a-z_][a-z0-9_]*),$", re.M)
 PROMOTION_PRODUCER = re.compile(r"\.note\(\.([a-z_][a-z0-9_]*)\b")
 # Every key that may appear in a log format string or a failure helper's `fmt`. Grouped by the
 # question the reader asks, not by the line that prints it.
@@ -393,8 +388,9 @@ def main() -> int:
     args = parser.parse_args()
 
     path = Path(args.file)
-    record = load_files([path])[str(path)]
-    source = SourceText(path, record)
+    source_set = lowering_sources.load(path)
+    record = source_set.record
+    source = source_set.source
     text = source.text
     problems: list[str] = []
 

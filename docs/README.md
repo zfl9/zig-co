@@ -31,13 +31,13 @@
 | `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子）、运行期行为、不承诺项 |
 | `perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：两个仪器的口径与复现命令、当前读数索引、历史快照、诚实边界；**凡动帧版式/投递必追一行** |
 | `port-checklist.md` | **上游拉取/rebase 必走**：本仓触碰的上游文件与每处钉子（顶层布局 pin + 人肉项） |
-| `maintenance.md` | **fork 维护事项**：跨轮仍需遵守的维护面与同步清单；当前条目是 `z_lowering.zig` 扩展契约（新增 tag／挂起点／容器／z 操作数时同步哪些表、注释、门与测试），新维护面按同一格式追加 |
+| `maintenance.md` | **fork 维护事项**：跨轮仍需遵守的维护面与同步清单；当前条目是 lowering pass 扩展契约（新增 tag／挂起点／容器／z 操作数时同步哪些表、注释、门与测试），新维护面按同一格式追加 |
 | `build-guide.md` | 构建与环境：`./work/build.sh` 单入口（全量/增量自动判定） |
 | `fork-divergence.md` ★ | **fork 差异账本**：相对上游 0.15.2 的基线 recipe 与 pin、逐文件差异的现状读数、六处改写上游行为的位置、两处 fork 个性化默认值；六轮精读与处置已归档 |
 
 > ★ = 长期档（跨会话引用）；其余为工具性/流程性档。
 >
-> **已删除**：早期 review 报告与 `z_lowering.zig` 逐行精读账本已退役；原始记录在 git 历史，
+> **已删除**：早期 review 报告与 lowering pass 逐行精读账本已退役；原始记录在 git 历史，
 > 现行规则在 `z-spec.md` 与源码注释。按需进帧（locals 的 promotion 与值级 spill）的旧讨论档
 > 同样已删：现行判据在 `z-spec.md` §3.1 与 `maintenance.md` §1.2，放置家族与计数在
 > `discussions/2026-11-04-placement-family.md`，读数在 `perf-baseline.md`；槽位复用“当前不做”

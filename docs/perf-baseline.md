@@ -811,7 +811,7 @@ value 一侧，钉在 `tests/zcall-threadlocal-frozen-arg.zig` 与 `tests/spawn-
 
 **口径**：指纹 `d43a1a45`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（694 例，批量；
 `run-tests-1115-224231`）、`./work/run-reject.sh`（100）、`./work/run-unit.sh z_lowering`（41）、
-`./work/gates.sh`（43）。本项**不改发射**：`src/z_lowering.zig` 的改动只有注释（“child”只留作子帧与
+`./work/gates.sh`（43）。本项**不改发射**：lowering pass 的改动只有注释（“child”只留作子帧与
 `frame.child` 槽，指被调函数一律写 callee），`lib/std/ztask.zig` 的头注释加了 drive/线程契约段。
 语料 +3 例（两个 `*-threadlocal-frozen-arg.zig` 与 `zcall-threadlocal-folded-const.zig`），逐例帧字节未在本指纹重跑。
 
@@ -890,7 +890,7 @@ const …”）。
 `./work/run-unit.sh z_lowering`（41；`run-unit-1116-132358`）、`./work/gates.sh`（43；
 `run-gates-1116-132454`）。逐例帧读数用 `ZIG_CO_NO_BATCH=1` 单独重跑三个形状
 （`run-tests-1116-132702`；改后再跑一次，`run-tests-1116-180826`，逐字段相同）；语料级
-`call-result-placement` 由同一批量日志求和。改前的帧读数用同一工作树把 `src/z_lowering.zig` 换回
+`call-result-placement` 由同一批量日志求和。改前的帧读数用同一工作树把当时的 lowering pass 换回
 `7953ffe7` 的版本重建（指纹回到 `ef756ea4`，`build-1116-180255`）后跑同三条用例取（`run-tests-1116-180723`），
 所以下表是两次测量之差，不是机制推算。
 

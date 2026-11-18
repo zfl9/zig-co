@@ -38,9 +38,10 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa: E402
+from zig_source_ast_client import SourceAstError, load_file  # noqa: E402
 
 from air_facts import air_tag_docs  # noqa: E402
 from expression_facts import Expressions  # noqa: E402
@@ -173,16 +174,16 @@ def main(argv: list[str]) -> int:
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
 
     try:
-        records = load_files([lower_path, air_path])
-        source_record = records[str(lower_path)]
-        air_record = records[str(air_path)]
+        source_set = lowering_sources.load(lower_path)
+        source_record = source_set.record
+        air_record = load_file(air_path)
         docs = air_tag_docs(air_record)
     except SourceAstError as error:
         print(f"FAIL: {error}", file=sys.stderr)
         return 1
-    # One bridge invocation for both files: the record is the source of truth for the spans, so
-    # `SourceText` is built from it rather than re-indexing the same path.
-    lower_text = SourceText(lower_path, source_record)
+    # The bridge indexes the pass source set as one record, with every span rebased into the
+    # concatenation; the expressions reader consumes that record and its matching source text.
+    lower_text = source_set.source
     expressions = Expressions(source_record, lower_text)
     doc_span, cited_span = split_tables(lower_text)
     overrides = parse_overrides(expressions, doc_span)

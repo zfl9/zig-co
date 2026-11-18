@@ -1,0 +1,299 @@
+//! Self-verification asserts in the lowering pass.
+
+// Navigation map (file order; every section banner repeats the name below).
+//   Self-verification asserts
+// ==== Self-verification asserts ====
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+
+const BodyRef = @import("./air_view.zig").BodyRef;
+const Failure = @import("./common.zig").Failure;
+const RefReader = @import("./operand_walk.zig").RefReader;
+const airViewOf = @import("./air_view.zig").airViewOf;
+const borrowBody = @import("./air_view.zig").borrowBody;
+const logLoweredAirViolation = @import("./common.zig").logLoweredAirViolation;
+const max_body_nesting = @import("./common.zig").max_body_nesting;
+const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
+/// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
+/// but success, so a failed attempt leaves its z instructions in place, where the pass names
+/// them and fails the compilation -- an unlowered instruction names its tag, a rolled-back body names the
+/// refusal; orphaned mutations never leak - the institutional backstop of the
+/// mutate-then-read-only principle).
+/// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
+/// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
+/// is the only length shrink in the pass, and any handle that ever did cross it trips
+/// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
+/// globals are dropped explicitly by the caller (dropFrameKeys).
+/// extra fully copied (including hidden-operand backfills and other in-place overwrite
+/// entries; the main_block entry listed, restored together). That copy is also what a rewritten
+/// cancel cleanup rides on: its range lives in the owning `z_call`'s payload, below this length,
+/// so restoring the prefix puts the old range back without a second ledger.
+pub const AirSnapshot = struct {
+    tags: []Air.Inst.Tag = &.{},
+    datas: []Air.Inst.Data = &.{},
+    extra: []u32 = &.{},
+
+    pub fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
+        const gpa = sema.gpa;
+        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
+        errdefer gpa.free(tags);
+        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
+        errdefer gpa.free(datas);
+        const extra = try gpa.dupe(u32, sema.air_extra.items);
+        errdefer gpa.free(extra);
+        return .{ .tags = tags, .datas = datas, .extra = extra };
+    }
+    pub fn restore(self: *const AirSnapshot, sema: *Sema) void {
+        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
+        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
+        sema.air_instructions.len = self.tags.len;
+        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
+        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
+    }
+    pub fn release(self: *AirSnapshot, sema: *Sema) void {
+        const gpa = sema.gpa;
+        gpa.free(self.tags);
+        gpa.free(self.datas);
+        gpa.free(self.extra);
+        self.* = .{};
+    }
+};
+/// Success-path check of the whole lowered AIR: (1) reference integrity (every operand ref of
+/// reachable bodies lands on constants/args/body definitions - orphan references caught on the
+/// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
+/// to the LLVM verifier. A non-null answer names the invariant that broke, and the caller rolls the
+/// body back and rejects it: this is a judgement about the body, not an assertion about the pass,
+/// which is why the name says `check`.
+pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+    const gpa = sema.gpa;
+    const tags = sema.air_instructions.items(.tag);
+    const extra_items = sema.air_extra.items;
+    const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
+    if (main_idx + 1 >= extra_items.len) {
+        return logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
+    }
+    const main_len: u32 = extra_items[main_idx];
+    if (main_idx + 1 + main_len > extra_items.len) {
+        return logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
+            main_idx, main_len, extra_items.len,
+        });
+    }
+    const main_body: []const Air.Inst.Index = @ptrCast(extra_items[main_idx + 1 ..][0..main_len]);
+    var bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    defer bodies.deinit(gpa);
+    try bodies.append(gpa, main_body);
+    var body_idx: usize = 0;
+    // BFS worklist: bodies grows inside the loop, so the length is re-read every round (a
+    // for-range would snapshot the initial length). Nothing bounds how many bodies it collects:
+    // bodies nest, so each one is appended once and the walk stays linear in the AIR it scans.
+    // A width bound here would be a shape check in disguise -- an emitted entry dispatch carries
+    // one arm per suspend point, so a body with thousands of suspend points, all legal, would be refused.
+    while (body_idx < bodies.items.len) : (body_idx += 1) {
+        for (bodies.items[body_idx]) |inst| {
+            if (@intFromEnum(inst) >= tags.len) {
+                return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+            }
+            // Expand switch arms (the switch's extra data holds each arm as a separate body;
+            // `childrenOf`'s fixed slots cannot hold multiple arms).
+            const inst_tag = tags[@intFromEnum(inst)];
+            if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+                const switch_view = airViewOf(sema);
+                const unwrapped_switch = switch_view.unwrapSwitch(inst);
+                var case_iter = unwrapped_switch.iterateCases();
+                while (case_iter.next()) |switch_case| {
+                    try bodies.append(gpa, switch_case.body);
+                }
+                try bodies.append(gpa, case_iter.elseBody());
+                continue;
+            }
+            const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
+                .nested_body_unreadable,
+                "tag={s} inst={d}",
+                .{ @tagName(inst_tag), @intFromEnum(inst) },
+            );
+            for (children.bodies) |maybe_child| {
+                const child = maybe_child orelse continue;
+                try bodies.append(gpa, child.get());
+            }
+        }
+    }
+    var defined: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer defined.deinit(gpa);
+    for (bodies.items) |body| {
+        for (body) |inst| try defined.put(gpa, inst, {});
+    }
+    // Emission-order DFS (order check: use-before-def in flat zones never reaches the
+    // verifier, dying straight in codegen; legal AIR always defines first, violations
+    // mean orphan/misordered emission. Structural references (br/repeat) check membership
+    // only.
+    var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer seen.deinit(gpa);
+    var walker = RefReader{ .sema = sema };
+    const missed_refs = try scanMissedRefs(sema, gpa);
+    defer gpa.free(missed_refs);
+    return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
+}
+/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
+/// container tags listed below have children here: a switch's case and else bodies are expanded by
+/// the callers, which walk each prong body and ask this function about the instructions inside it.
+///
+/// Each slot holds the pass's offset handle (`BodyRef`) instead of a count beside a fixed slice
+/// array: a block owns one body and a `cond_br` two, and an absent arm is `null` rather than a slot
+/// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
+/// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
+/// records only the offset and length; the ranges were bounds-checked above.
+pub const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
+pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    const extra_items = sema.air_extra.items;
+    const extra_len = extra_items.len;
+    const inst_idx = @intFromEnum(inst);
+    var children: ChildBodies = .{};
+    switch (tags[inst_idx]) {
+        .block, .loop => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload >= extra_len) return null;
+            const body_len: u32 = extra_items[payload];
+            if (payload + 1 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+        },
+        .dbg_inline_block => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload + 1 >= extra_len) return null;
+            const body_len: u32 = extra_items[payload + 1]; // {func, body_len}
+            if (payload + 2 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+        },
+        .cond_br => {
+            const payload = datas[inst_idx].pl_op.payload;
+            const view = airViewOf(sema);
+            const cond_extra = view.extraData(Air.CondBr, payload);
+            if (cond_extra.end + cond_extra.data.then_body_len + cond_extra.data.else_body_len > extra_len)
+                return null;
+            children.bodies[0] = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            children.bodies[1] = borrowBody(
+                sema,
+                cond_extra.end + cond_extra.data.then_body_len,
+                cond_extra.data.else_body_len,
+            );
+        },
+        .@"try", .try_cold => {
+            const payload = datas[inst_idx].pl_op.payload;
+            if (payload >= extra_len) return null;
+            const body_len: u32 = extra_items[payload]; // Try{body_len}
+            if (payload + 1 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+        },
+        .try_ptr, .try_ptr_cold => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload + 1 >= extra_len) return null;
+            const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
+            if (payload + 2 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+        },
+        else => {},
+    }
+    return children;
+}
+/// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
+/// container control leaves for, `repeat` names the loop it re-enters. The operand walk cannot see
+/// them -- the field holds an index, not a ref -- so the order check compares the target against
+/// the body set itself. Keeping the list here is what stops the check from covering two of the
+/// three while its comment claims all of them.
+pub fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
+    return tag == .br or tag == .repeat or tag == .switch_dispatch;
+}
+/// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
+pub fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
+    return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
+}
+/// True emission-order DFS (codegen translates in order straight through, defs must
+/// come first; always holds for legal AIR).
+/// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
+/// computed values to not crash; true dominance violations go to the verifier).
+/// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
+/// risk). A non-null answer tells the caller to refuse the body, which is why the name says
+/// `check` rather than `assert` (see `alwaysAssert`).
+pub fn checkEmitOrder(
+    sema: *Sema,
+    body: []const Air.Inst.Index,
+    full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    walker: *RefReader,
+    missed_refs: []const bool,
+    depth: u32,
+) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+    // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
+    // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
+    // shape check this is meant to be.
+    if (depth > max_body_nesting) {
+        return logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
+    }
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    for (body) |inst| {
+        const inst_idx = @intFromEnum(inst);
+        if (inst_idx >= tags.len) {
+            return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
+        }
+        const tag = tags[inst_idx];
+        if (Air.isZFrontendTag(tag)) {
+            return logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+        }
+        if (isStructuralRefTag(tag)) {
+            const target = structuralRefTarget(datas[inst_idx], tag);
+            if (!full.contains(target)) {
+                return logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
+                    @tagName(tag), inst_idx, @intFromEnum(target),
+                });
+            }
+        }
+        // A flagged instruction names an operand the walk does not report, so this order check runs
+        // on a short operand list and can pass a shape it cannot see.
+        if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
+            return logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+        }
+        const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
+        if (!outcome.ok) {
+            return logLoweredAirViolation(
+                .dangling_or_out_of_order_use,
+                "tag={s} inst={d}",
+                .{ @tagName(tag), inst_idx },
+            );
+        }
+        try seen.put(sema.gpa, inst, {});
+        // Expand switch arms (the switch's extra data holds each arm as a separate body;
+        // `childrenOf`'s fixed slots cannot hold multiple arms).
+        if (tag == .switch_br or tag == .loop_switch_br) {
+            const switch_view = airViewOf(sema);
+            const unwrapped_switch = switch_view.unwrapSwitch(inst);
+            var case_iter = unwrapped_switch.iterateCases();
+            while (case_iter.next()) |switch_case| {
+                if (try checkEmitOrder(sema, switch_case.body, full, seen, walker, missed_refs, depth + 1)) |violation| {
+                    return violation;
+                }
+            }
+            if (try checkEmitOrder(sema, case_iter.elseBody(), full, seen, walker, missed_refs, depth + 1)) |violation| {
+                return violation;
+            }
+            continue;
+        }
+        const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
+            .nested_body_unreadable,
+            "tag={s} inst={d}",
+            .{ @tagName(tag), inst_idx },
+        );
+        for (children.bodies) |maybe_child| {
+            const child = maybe_child orelse continue;
+            if (try checkEmitOrder(sema, child.get(), full, seen, walker, missed_refs, depth + 1)) |violation| {
+                return violation;
+            }
+        }
+    }
+    return null;
+}

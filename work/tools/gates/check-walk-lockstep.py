@@ -72,6 +72,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 from zig_source_ast_client import SourceAstError, SourceText, fields_for_container, load_files  # noqa: E402
@@ -278,9 +279,9 @@ def indexed_prongs(source, function_name):
 class SourceFile:
     """One parsed source file: its text, its declaration record and its expression facts."""
 
-    def __init__(self, path, record):
+    def __init__(self, path, record, source=None):
         self.path = path
-        self.text = SourceText(path, record)
+        self.text = source if source is not None else SourceText(path, record)
         self.record = record
         self.expr = Expressions(record, self.text)
         self.case_targets = [
@@ -673,11 +674,12 @@ def main(argv: list[str]) -> int:
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
     live_path = Path(parser_paths[2]) if len(parser_paths) > 2 else LIVENESS_ZIG
     try:
-        records = load_files([lower_path, air_path, live_path])
+        source_set = lowering_sources.load(lower_path)
+        records = load_files([air_path, live_path])
         docs = air_tag_docs(records[str(air_path)])
     except SourceAstError as error:
         sys.exit(f"FAIL: {error}")
-    lower_file = SourceFile(lower_path, records[str(lower_path)])
+    lower_file = SourceFile(lower_path, source_set.record, source_set.source)
     air_file = SourceFile(air_path, records[str(air_path)])
     live_file = SourceFile(live_path, records[str(live_path)])
 

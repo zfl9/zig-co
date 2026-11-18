@@ -32,8 +32,9 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
-from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa: E402
+from zig_source_ast_client import SourceAstError  # noqa: E402
 
 # Helpers that write the origin log and return a `Failure`. A new entry is a failure-channel
 # decision, so it lands here with its family rather than by accident. The family text is the one
@@ -108,12 +109,17 @@ def main():
 
     path = Path(args.file)
     try:
-        record = load_file(path)
+        source_set = lowering_sources.load(path)
     except SourceAstError as error:
         print(f"failure origins: FAIL  {error}")
         return 1
-    source = SourceText(path, record)
+    record = source_set.record
+    source = source_set.source
     lines = source.text.splitlines()
+
+    def where(index: int) -> str:
+        origin_path, origin_line = source_set.origin(source_offset(lines, index))
+        return f"{origin_path.name}:{origin_line}"
 
     problems = []
     failure_logs = 0
@@ -127,10 +133,10 @@ def main():
             enclosing = innermost_function(record, source_offset(lines, i))
             name = enclosing["name"] if enclosing else None
             if name is None:
-                problems.append(f"{path.name}:{i + 1}: failure record outside any function")
+                problems.append(f"{where(i)}: failure record outside any function")
             elif name not in FAILURE_HELPERS:
                 problems.append(
-                    f"{path.name}:{i + 1}: `{name}` writes a failure record but is not a failure helper; "
+                    f"{where(i)}: `{name}` writes a failure record but is not a failure helper; "
                     f"route the site through one of {sorted(FAILURE_HELPERS)} or add the helper here with its family"
                 )
 
@@ -139,10 +145,10 @@ def main():
             enclosing = innermost_function(record, source_offset(lines, i))
             name = enclosing["name"] if enclosing else None
             if name is None:
-                problems.append(f"{path.name}:{i + 1}: spawn refusal record outside any function")
+                problems.append(f"{where(i)}: spawn refusal record outside any function")
             elif name not in SPAWN_REFUSAL_HELPERS:
                 problems.append(
-                    f"{path.name}:{i + 1}: `{name}` writes a spawn refusal record but is not a registered helper"
+                    f"{where(i)}: `{name}` writes a spawn refusal record but is not a registered helper"
                 )
 
         if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
@@ -151,7 +157,7 @@ def main():
             name = enclosing["name"] if enclosing else None
             if name not in FIRST_CAUSE_FNS:
                 problems.append(
-                    f"{path.name}:{i + 1}: first cause recorded outside {sorted(FIRST_CAUSE_FNS)}; "
+                    f"{where(i)}: first cause recorded outside {sorted(FIRST_CAUSE_FNS)}; "
                     "return the Failure from the nested step and record it at the body boundary or expansion loop"
                 )
             else:
@@ -181,7 +187,7 @@ def main():
     for i, line in enumerate(lines):
         if "decline.record(" in line or "decline step=" in line:
             problems.append(
-                f"{path.name}:{i + 1}: retired failure channel; return `Failure` or use the local first-cause form"
+                f"{where(i)}: retired failure channel; return `Failure` or use the local first-cause form"
             )
 
     if first_causes != EXPECTED_FIRST_CAUSES:

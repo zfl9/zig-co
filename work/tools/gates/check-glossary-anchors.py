@@ -55,11 +55,11 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import SourceAstError, declarations, load_files  # noqa: E402
 
 DEFAULT_SOURCES = (
-    REPO_ROOT / "src/z_lowering.zig",
     REPO_ROOT / "src/Zcu.zig",
     REPO_ROOT / "src/Air.zig",
     REPO_ROOT / "src/Sema.zig",
@@ -94,9 +94,10 @@ def declared_paths(sources):
     """
     try:
         records = load_files(sources)
+        lower_set = lowering_sources.load()
     except SourceAstError as error:
         raise SystemExit(f"the source index could not be read: {error}") from error
-    paths: set[str] = set()
+    paths: set[str] = set(declarations(lower_set.record))
     for record in records.values():
         paths |= declarations(record)
     return paths
@@ -108,6 +109,7 @@ def main(argv: list[str]) -> int:
     text = pathlib.Path(args.glossary).read_text(encoding="utf-8")
     anchor_text, _, _ = text.partition(RECORD_HEADING)
     haystack = "\n".join(pathlib.Path(p).read_text(encoding="utf-8") for p in sources)
+    haystack += "\n" + lowering_sources.load().source.text
     declared = declared_paths(sources)
     # The root names a container declares at the top level. A token whose first segment is one of
     # them is a path into this tree and is resolved as a path; anything else names a declaration in

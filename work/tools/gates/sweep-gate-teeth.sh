@@ -41,6 +41,17 @@ skip=0
 
 prepare() { rm -rf "$T/$1"; mkdir -p "$T/$1"; }
 
+# The source-reading gates now index the whole pass source set. A tooth copies the facade and its
+# internal directory together, so a mutation lands in the same file the gate will actually index.
+clone_lowering() {
+    local name="$1"
+    prepare "$name"
+    cp "$PROJ_ROOT/src/z_lowering.zig" "$T/$name/z_lowering.zig"
+    if [ -d "$PROJ_ROOT/src/z_lowering" ]; then
+        cp -R "$PROJ_ROOT/src/z_lowering" "$T/$name/"
+    fi
+}
+
 # expect_red <case> <regex> <command...>
 expect_red() {
     local name="$1" want="$2"
@@ -83,15 +94,13 @@ expect_green() {
 }
 
 # 1. check-borrow-lifetimes: a bound .get() result.
-prepare borrow
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow/z_lowering.zig"
+clone_lowering borrow
 printf '\nconst stolen_handle = body_handle.get();\n' >>"$T/borrow/z_lowering.zig"
 expect_red borrow 'bound_get CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" "$T/borrow/z_lowering.zig"
 
 # 1a. check-borrow-lifetimes: a sub-slice of the extra table used after a growth. The gate used to
 # see only binds of the whole table, so `const s = sema.air_extra.items[..]` was invisible.
-prepare borrow_slice
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slice/z_lowering.zig"
+clone_lowering borrow_slice
 cat >>"$T/borrow_slice/z_lowering.zig" <<'EOF'
 
 fn borrow_slice_probe(sema: *Sema) void {
@@ -106,8 +115,7 @@ expect_red borrow_slice 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-li
 # 1b. check-borrow-lifetimes: a stored Air view read after a growth. `airViewOf` snapshots both
 # arrays, so `.extraData` is a snapshot read, not a live one; only the `.typeOf`/`.instructions`
 # shape used to count.
-prepare borrow_view
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_view/z_lowering.zig"
+clone_lowering borrow_view
 cat >>"$T/borrow_view/z_lowering.zig" <<'EOF'
 
 fn borrow_view_probe(sema: *Sema) void {
@@ -121,8 +129,7 @@ expect_red borrow_view 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lif
 
 # 1c. check-borrow-lifetimes: a map iterator used after the map is mutated. The loop condition is
 # the textual last use, but it runs again after the body, so a rehash in the body is the hazard.
-prepare borrow_map
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_map/z_lowering.zig"
+clone_lowering borrow_map
 cat >>"$T/borrow_map/z_lowering.zig" <<'EOF'
 
 fn borrow_map_probe(map: *std.AutoHashMapUnmanaged(u32, u32)) void {
@@ -137,8 +144,7 @@ expect_red borrow_map 'map_mutation CHECK' python3 "$TOOLS/check-borrow-lifetime
     "$T/borrow_map/z_lowering.zig"
 
 # 1d. check-borrow-lifetimes: a named slab slice used after the owning list grew.
-prepare borrow_slab
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slab/z_lowering.zig"
+clone_lowering borrow_slab
 cat >>"$T/borrow_slab/z_lowering.zig" <<'EOF'
 
 fn borrow_slab_probe(list: *std.ArrayListUnmanaged(u32)) void {
@@ -152,8 +158,7 @@ expect_red borrow_slab 'slab_mutation CHECK' python3 "$TOOLS/check-borrow-lifeti
 
 # 1e. check-borrow-lifetimes: a `for (list.items)` range input grown in its own body. The index's
 # loop span is what makes the body boundary exact; the named-bind case above does not cover it.
-prepare borrow_slab_range
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slab_range/z_lowering.zig"
+clone_lowering borrow_slab_range
 cat >>"$T/borrow_slab_range/z_lowering.zig" <<'EOF'
 
 fn borrow_slab_range_probe(list: *std.ArrayListUnmanaged(u32)) void {
@@ -168,8 +173,7 @@ expect_red borrow_slab_range 'slab_range_mutation CHECK' python3 "$TOOLS/check-b
 # 1f. check-borrow-lifetimes: the green boundary of the same rule. A mutation in the loop's `else`
 # runs after the last condition failed, so the iterator is no longer live. Reading the whole node
 # instead of `body_span` would flag this and make the gate over-approximate every `while ... else`.
-prepare borrow_map_else
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_map_else/z_lowering.zig"
+clone_lowering borrow_map_else
 cat >>"$T/borrow_map_else/z_lowering.zig" <<'EOF'
 
 fn borrow_map_else_probe(map: *std.AutoHashMapUnmanaged(u32, u32)) void {
@@ -188,9 +192,8 @@ expect_green borrow_map_else python3 "$TOOLS/check-borrow-lifetimes.py" \
 # decides whether a scope is audited at all, so a growth this scan cannot see turns a dangerous scope
 # into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
 # looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.
-prepare borrow_slash
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/borrow_slash/z_lowering.zig"
-python3 - "$T/borrow_slash/z_lowering.zig" <<'PY'
+clone_lowering borrow_slash
+python3 - "$T/borrow_slash/z_lowering/LocalAddress.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 anchor = 'fn escapesByTag(tag: Air.Inst.Tag) bool {'
@@ -220,18 +223,17 @@ fi
 # "the map lists 11 section(s) but the file has 17 banner(s)" -- which reads as a missing entry rather
 # than as a scan that stopped early. This case pushes every entry past that old bound and requires the
 # gate to still match all of them.
-prepare section_map_tall
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/section_map_tall/z_lowering.zig"
-python3 - "$T/section_map_tall/z_lowering.zig" <<'PY'
+clone_lowering section_map_tall
+python3 - "$T/section_map_tall/z_lowering/AirWriter.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); lines = p.read_text().split("\n")
 first = next(i for i, line in enumerate(lines) if line.startswith("//   "))
 padding = ["/// header prose, pushing the section list further down"] * 35
 p.write_text("\n".join(lines[:first] + padding + lines[first:]))
 PY
-if out=$(bash "$TOOLS/check-section-map.sh" --file "$T/section_map_tall/z_lowering.zig" 2>&1); then
-    if printf '%s' "$out" | grep -q 'sections=17'; then
-        echo "SWEEP PASS section_map_tall: all 17 entries matched with the list pushed past line 60"
+if out=$(python3 "$TOOLS/check-section-map.py" --file "$T/section_map_tall/z_lowering.zig" 2>&1); then
+    if printf '%s' "$out" | grep -q 'sections=26'; then
+        echo "SWEEP PASS section_map_tall: all 26 entries matched with the list pushed past line 60"
         pass=$((pass + 1))
     else
         echo "SWEEP FAIL section_map_tall: green but the wrong reading -- $out"
@@ -243,9 +245,8 @@ else
 fi
 
 # 2. air-data lockstep: one override row names a member the write does not use.
-prepare airdata
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/airdata/z_lowering.zig"
-python3 - "$T/airdata/z_lowering.zig" <<'PY'
+clone_lowering airdata
+python3 - "$T/airdata/z_lowering/placement_checks.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '.{ .tag = .alloc, .member = "ty" },'
@@ -256,9 +257,8 @@ expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
 # 3. walk lockstep: the walk reads a member liveness does not.
-prepare walk
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/walk/z_lowering.zig"
-python3 - "$T/walk/z_lowering.zig" <<'PY'
+clone_lowering walk
+python3 - "$T/walk/z_lowering/operand_walk.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
@@ -270,9 +270,8 @@ expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py
     "$T/walk/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig"
 
 # 4. body containers: a container dropped from the fallback refusal list.
-prepare body
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/body/z_lowering.zig"
-python3 - "$T/body/z_lowering.zig" <<'PY'
+clone_lowering body
+python3 - "$T/body/z_lowering/plans.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "        .switch_br, .loop_switch_br, .dbg_inline_block,\n    };"
@@ -283,12 +282,11 @@ expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-contai
     --file "$T/body/z_lowering.zig"
 
 # 5. tag placement: a tag declared non-register with no arm of its own.
-prepare tagplace
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/tagplace/z_lowering.zig"
-python3 - "$T/tagplace/z_lowering.zig" <<'PY'
+clone_lowering tagplace
+python3 - "$T/tagplace/z_lowering/plans.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    const non_register = [_]Air.Inst.Tag{\n"
+old = "    pub const non_register = [_]Air.Inst.Tag{\n"
 assert t.count(old) == 1
 p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
 PY
@@ -546,9 +544,8 @@ expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hy
 # 24. failure origins: a failure helper with its origin record removed. The returned cause still
 # names the family, but the debug transcript no longer has the stable key a reader follows, which is
 # the drift this gate exists for.
-prepare failure_origins
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/failure_origins/z_lowering.zig"
-python3 - "$T/failure_origins/z_lowering.zig" <<'PY'
+clone_lowering failure_origins
+python3 - "$T/failure_origins/z_lowering/common.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 # The whole helper body, not just its log line: several helpers write `failure: {s}`, so an anchor
@@ -562,9 +559,8 @@ expect_red failure_origins 'does not write a failure record' python3 "$TOOLS/che
 # 25. log schema: an event the vocabulary does not know. The line still has `key=value` fields, so
 # only the event allowlist separates it from a valid record; a reader following `grep '^event:'`
 # would find nothing. The copy also proves the gate reads the file it is handed.
-prepare log_schema
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema/z_lowering.zig"
-python3 - "$T/log_schema/z_lowering.zig" <<'PY'
+clone_lowering log_schema
+python3 - "$T/log_schema/z_lowering/task_drive.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = 'log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});'
@@ -575,9 +571,8 @@ expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" -
 
 # 25b. log schema helper format: a call-site key the helper's own body does not spell. The `fmt`
 # argument lives at the call site, so a gate that only reads `log.debug` literals never sees it.
-prepare log_schema_fmt
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema_fmt/z_lowering.zig"
-python3 - "$T/log_schema_fmt/z_lowering.zig" <<'PY'
+clone_lowering log_schema_fmt
+python3 - "$T/log_schema_fmt/z_lowering/air_checks.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '"payload_offset={d} body_len={d} air_len={d}"'
@@ -599,27 +594,19 @@ p.write_text(t.replace(old, '`z-inst-countz: func=', 1))
 PY
 expect_red log_schema_doc 'in EVENTS but not documented' python3 "$TOOLS/check-log-schema.py" --doc "$T/log_schema_doc/failure-handling.md"
 
-# 25d. log schema promotion vocabulary: an enum the namespace anchor no longer reaches. A bare
-# `const PromotionReason = enum {` pattern matches whichever declaration of that name comes first, so
-# a second namespace written above `LocalAddress` would silence the vocabulary check while the real
-# enum drifted. The doctored copy puts a complete decoy ahead of the real namespace and adds a member
-# to the real enum: only the anchored pattern reports it.
-prepare log_schema_promotion
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/log_schema_promotion/z_lowering.zig"
-python3 - "$T/log_schema_promotion/z_lowering.zig" <<'PY'
+# 25d. log schema promotion vocabulary: a reason the file-owned enum does not know. A member the
+# counts never print is a dead rule in the schema, so adding one to `LocalAddress.zig` must make the
+# gate report the drift instead of trusting the closed vocabulary.
+clone_lowering log_schema_promotion
+python3 - "$T/log_schema_promotion/z_lowering/LocalAddress.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-decoy = 'const Decoy = struct {\n    const PromotionReason = enum {\n        crosses_suspend,\n        address_escape,\n    };\n};\n\n'
-anchor = '/// The layout analysis of one `.alloc` local'
-assert t.count(anchor) == 1
-t = t.replace(anchor, decoy + anchor, 1)
-old = '        address_escape,\n'
-assert t.count(old) >= 1
-# Insert after a member that is not necessarily the last one: the mutation only has to add a reason
-# the gate's vocabulary does not know, and anchoring on the enum's closing brace would silently stop
-# mutating once another member is appended after `address_escape`.
-at = t.rindex(old)
-t = t[:at] + old + '        sweep_extra,\n' + t[at + len(old):]
+start = t.index('pub const PromotionReason = enum {')
+end = t.index('\n};', start)
+old = '    address_escape,\n'
+assert t.count(old, start, end) == 1
+at = t.rindex(old, start, end)
+t = t[:at] + old + '    sweep_extra,\n' + t[at + len(old):]
 p.write_text(t)
 PY
 expect_red log_schema_promotion 'promotion reason .sweep_extra. is declared' python3 "$TOOLS/check-log-schema.py" \
@@ -743,9 +730,8 @@ fi
 # ordinary value instruction upstream answers with `analyzeOperands`, so an arm for it means the
 # graph decided a tag branches without saying which edge rule it follows. The sentence has to name
 # the tag: the failure is one arm among sixteen, not "the table is wrong".
-prepare graph_arm_extra
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_extra/z_lowering.zig"
-python3 - "$T/graph_arm_extra/z_lowering.zig" <<'PY'
+clone_lowering graph_arm_extra
+python3 - "$T/graph_arm_extra/z_lowering/SuspensionGraph.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "            .ret, .ret_safe, .ret_load, .trap, .unreach => {},"
@@ -758,9 +744,8 @@ expect_red graph_arm_extra 'edge arms for tags no derived set classifies: slice'
 # 34b. suspension-graph arms: a control-flow tag the graph does not answer. Dropping the terminator
 # pair keeps the switch total -- `else` still falls through -- so nothing but the derived set can tell
 # that a terminator now claims a successor.
-prepare graph_arm_missing
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_missing/z_lowering.zig"
-python3 - "$T/graph_arm_missing/z_lowering.zig" <<'PY'
+clone_lowering graph_arm_missing
+python3 - "$T/graph_arm_missing/z_lowering/SuspensionGraph.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "            .ret, .ret_safe, .ret_load, .trap, .unreach => {},"
@@ -805,9 +790,8 @@ expect_red graph_arm_helper 'cannot classify: analyzeInstFence' \
 # 34e. suspension-graph arms: `TagSets.container` drifting from upstream's container arms. The table
 # is the emitter's own list; a container only it knows drops a body from the graph, and a container
 # only Liveness knows is laid down as if it had no body.
-prepare graph_arm_table
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/graph_arm_table/z_lowering.zig"
-python3 - "$T/graph_arm_table/z_lowering.zig" <<'PY'
+clone_lowering graph_arm_table
+python3 - "$T/graph_arm_table/z_lowering/plans.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "        .switch_br, .loop_switch_br, .dbg_inline_block,"
@@ -820,14 +804,13 @@ expect_red graph_arm_table 'TagSets.container and upstream' \
 # 35. role coverage: a classified tag removed from `useRole`. The walker still covers it, and the
 # fallthrough answers `.escape` -- a silent promotion of every local whose address reaches the tag,
 # which no case's verdict can see. The report has to name the tag and the allowlist it belongs in.
-prepare role_missing
-cp "$PROJ_ROOT/src/z_lowering.zig" "$T/role_missing/z_lowering.zig"
-python3 - "$T/role_missing/z_lowering.zig" <<'PY'
+clone_lowering role_missing
+python3 - "$T/role_missing/z_lowering/LocalAddress.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "            .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,"
+old = "        .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "            .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,", 1))
+p.write_text(t.replace(old, "        .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,", 1))
 PY
 expect_red role_missing 'no role and no allowlist line: is_null_ptr' \
     python3 "$TOOLS/check-role-coverage.py" --file "$T/role_missing/z_lowering.zig"
@@ -847,6 +830,39 @@ cp "$TOOLS/role-coverage-allowlist.txt" "$T/role_reason/allowlist.txt"
 printf 'add # shrug\n' >>"$T/role_reason/allowlist.txt"
 expect_red role_reason "not one of" \
     python3 "$TOOLS/check-role-coverage.py" --allowlist "$T/role_reason/allowlist.txt"
+
+# Import boundaries: a fork-owned facade's internal file imported from outside. The boundary is
+# derived from the baseline, so a new `foo.zig + foo/` pair is enough; the red must name the import.
+prepare import_boundaries
+mkdir -p "$T/import_boundaries/src/foo"
+cat >"$T/import_boundaries/src/foo.zig" <<'EOF'
+pub const internal = @import("foo/internal.zig");
+EOF
+cat >"$T/import_boundaries/src/foo/internal.zig" <<'EOF'
+pub const value = 1;
+EOF
+cat >"$T/import_boundaries/src/external.zig" <<'EOF'
+const internal = @import("foo/internal.zig");
+EOF
+expect_red import_boundaries 'external import of internal module' \
+    python3 "$TOOLS/check-import-boundaries.py" --root "$T/import_boundaries" \
+    --baseline "$PROJ_ROOT/.git-upstream"
+
+# Import boundaries green side: the outside file imports the facade and the facade reaches its
+# internal file. Without this, a gate that simply refuses every `@import` would pass the red case.
+prepare import_boundaries_ok
+mkdir -p "$T/import_boundaries_ok/src/foo"
+cat >"$T/import_boundaries_ok/src/foo.zig" <<'EOF'
+pub const internal = @import("foo/internal.zig");
+EOF
+cat >"$T/import_boundaries_ok/src/foo/internal.zig" <<'EOF'
+pub const value = 1;
+EOF
+cat >"$T/import_boundaries_ok/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+EOF
+expect_green import_boundaries_ok python3 "$TOOLS/check-import-boundaries.py" \
+    --root "$T/import_boundaries_ok" --baseline "$PROJ_ROOT/.git-upstream"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

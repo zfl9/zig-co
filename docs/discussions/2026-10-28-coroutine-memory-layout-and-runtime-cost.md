@@ -442,7 +442,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 `different_segment`／`loop_carried` 合并为 `crosses_suspend`。旧读数保留作水线，现行判据见
 `z-spec.md` §3.1。
 
-当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering.zig` 的
+当时判据只承认 `load` / `dbg_var_ptr` / `dbg_var_val` / “目标为本地的 `store`”（`src/z_lowering/` 的
 `localUseIsPlainAccess`，已删除）；`elem_ptr` / `struct_field_ptr` / 取址一律算发布 ⇒ 整个聚合进帧。实测
 （都只在首个挂起前使用）：
 

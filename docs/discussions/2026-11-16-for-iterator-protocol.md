@@ -902,7 +902,7 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 | `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
 
 不需要改：`lib/std/zig/Parse.zig`、`Ast.zig`、`src/Air.zig`、`src/codegen/**`、
-`src/z_lowering.zig`。
+`src/z_lowering/`。
 
 ## 5. 失败模式与边界
 

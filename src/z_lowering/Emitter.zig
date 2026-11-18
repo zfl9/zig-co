@@ -1,0 +1,1128 @@
+//! Emitter in the lowering pass.
+
+// Navigation map (file order; every section banner repeats the name below).
+//   Emitter
+// ==== Emitter ====
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+
+const AirWriter = @import("./AirWriter.zig").AirWriter;
+const BaseRefs = @import("./FrameLayout.zig").BaseRefs;
+const BodyKind = @import("./common.zig").BodyKind;
+const BodyRef = @import("./air_view.zig").BodyRef;
+const BodyTree = @import("./BodyTree.zig").BodyTree;
+const DeliveryPlace = @import("./plan_build.zig").DeliveryPlace;
+const DeliveryRoot = @import("./plan_build.zig").DeliveryRoot;
+const FailureOr = @import("./common.zig").FailureOr;
+const FlatPlan = @import("./plans.zig").FlatPlan;
+const FrameAccess = @import("./FrameLayout.zig").FrameAccess;
+const FrameLayout = @import("./FrameLayout.zig").FrameLayout;
+const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
+const PlanTables = @import("./PlanTables.zig").PlanTables;
+const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
+const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
+const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
+const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
+const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
+const TaskStateIndex = @import("./common.zig").TaskStateIndex;
+const abortCompilation = @import("./common.zig").abortCompilation;
+const airViewOf = @import("./air_view.zig").airViewOf;
+const appendParamLoad = @import("./FrameLayout.zig").appendParamLoad;
+const appendUserParamStores = @import("./air_view.zig").appendUserParamStores;
+const assertFramePrologueSlotsWritten = @import("./air_view.zig").assertFramePrologueSlotsWritten;
+const bodyRefById = @import("./plan_build.zig").bodyRefById;
+const dataOf = @import("./air_view.zig").dataOf;
+const decodeAirFailure = @import("./common.zig").decodeAirFailure;
+const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
+const emitParamFieldPtr = @import("./FrameLayout.zig").emitParamFieldPtr;
+const isContainerTag = @import("./plans.zig").isContainerTag;
+const logAllocStore = @import("./LocalAddress.zig").logAllocStore;
+const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
+const singleValueRef = @import("./air_view.zig").singleValueRef;
+const tagOf = @import("./air_view.zig").tagOf;
+/// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
+/// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
+/// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
+/// frame slot would put the store back on the done path). Collecting the edges and laying them down
+/// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
+/// native returns.
+pub const PendingYieldEdge = struct {
+    label: u32,
+    pc_value: Air.Inst.Ref,
+};
+/// One case of a source switch as `emitSwitch` collected it. `item_start`/`range_start` index the
+/// two flat buffers beside the case list, so the per-case record is the only place a span lives: a
+/// case's members and the slices the switch plan hands to `AirWriter` are read from the same
+/// numbers instead of from a five-way zip over parallel lists.
+pub const SwitchCaseSource = struct {
+    body_id: u32,
+    hint: std.builtin.BranchHint,
+    item_start: u32,
+    item_count: u32,
+    range_start: u32,
+    range_count: u32,
+};
+/// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
+/// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
+/// handing the value to the shared result location. A shape that would need a second value
+/// slot, rematerialization, a loop back-edge or an error-union container is refused; the caller
+/// rolls the body back untouched and fails the compilation with the refusal named. `emitBody`
+/// reports whether the body terminated on every path.
+pub const Emitter = @This();
+pt: Zcu.PerThread,
+sema: *Sema,
+gpa: std.mem.Allocator,
+writer: AirWriter,
+body_tree: *const BodyTree,
+plan: *const FlatPlan,
+base_refs: BaseRefs,
+frame_access: FrameAccess,
+/// Null for a void body: there is no result location to hand a child.
+result_ptr: ?ResultPointer,
+/// Null for a leaf body: no `zcall` site exists, so the frame carries no child union.
+child_slot_ty: ?Type,
+task_arg_ref: Air.Inst.Ref,
+child_slot: u32,
+/// Terminal label for a completed lowered body (`DriveStatus.done`).
+done_label: u32,
+/// Terminal label for a suspended lowered body (`DriveStatus.yielded`). Named after the variant
+/// rather than an exit, because the same word has to fit both terminal labels.
+yield_label: u32,
+/// Label cursor for the continuation that follows a suspend point inside its own body; these
+/// are local to the flat body and never enter the dispatch table.
+next_label: u32,
+/// The emitted body under construction: instructions in the order this emission lays them down.
+/// The walk appends, and nothing reads it until the finished body is handed back.
+emitted_body: std.ArrayListUnmanaged(Air.Inst.Index),
+/// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
+/// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
+/// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
+/// A count rather than a set: each site splices at most once and the comparison is a total, so
+/// the identity of a spliced site adds nothing a total does not already answer.
+cleanup_bodies_spliced: u32 = 0,
+/// Head label of each loop switch, opened where the switch stands and jumped back to by its
+/// `switch_dispatch` instructions. Built during this emission, by the walk that opens it.
+loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Call-site yielded edges, flushed after the body walk and behind the exit pair. Their labels
+/// are reserved while a site emits, so a forward branch can target them.
+pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
+/// The tables built before the frame: the call-site map, the values that deliver through a slot,
+/// and the function-level storage the prologue rewired. Read-only from here on; the owner is
+/// `PlanTables`, and the emitter only asks it questions.
+tables: *const PlanTables,
+/// The finished frame layout: which slots exist, and the two placements that keep a delivered
+/// value out of a frame slot (its consumer's own location, an entry-zone alloca).
+layout: *const SlotLayout,
+/// Store that parks a cross-suspend definition into its slot, laid down right after the
+/// definition itself.
+store_by_def: *const StoreByDef,
+/// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
+/// on paths that no suspend point continuation dominates, so it reads the slot where it stands.
+loads_by_user: *const LoadsByUser,
+
+pub fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
+    return bodyRefById(self.sema, self.body_tree, body_id);
+}
+
+/// Append an instruction together with the reads the cross-suspend analysis placed for it.
+/// The member hook in `emitBody` does this while walking a body; a stand-in the lowering
+/// created is not a member, so its reads have to travel with it.
+pub fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+    if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+    try self.emitted_body.append(self.gpa, inst);
+}
+
+pub fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
+    try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
+}
+
+/// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
+/// yield exit. Flushing after the exit pair, rather than beside each site, keeps the done path
+/// contiguous and makes the function body's documented fall-through land on the done label. The
+/// edge blocks are reachable only from their call-site branches, so their position behind the
+/// two native returns changes no reachability.
+pub fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
+    for (self.pending_yield_edges.items) |edge| {
+        try self.emitLabel(edge.label);
+        try self.emitted_body.append(self.gpa, try self.writer.appendStore(
+            self.frame_access.pc_ptr_inst.toRef(),
+            edge.pc_value,
+        ));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+    }
+}
+
+/// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
+/// nothing, and a type with no runtime bits has one possible value that every reader names
+/// without any storage at all.
+pub fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
+    return dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
+}
+
+/// A slot access: where its pointer instruction stands and whether the caller must lay it down.
+/// The distinction is not cosmetic: a frame `field_ptr` is built per use, so it has to be
+/// appended where it is used, while a stack alloca is issued and appended once by the planner,
+/// and appending it again from a body that already holds it (the entry body is `emitted_body`) would
+/// put one instruction in the
+/// list twice, which the emitter verifier rejects.
+pub const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
+
+/// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
+/// and reads share one segment, otherwise the frame slot. The slot list is built with the frame,
+/// and every non-void container reachable from the walk is in one list or the other, so a miss in
+/// both is an invariant break.
+pub fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
+    if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
+    const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
+    const container_ty = dataOf(self.sema, container_inst).ty_pl.ty.toType();
+    const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern());
+    const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
+    return .{ .ptr_inst = field_ptr, .needs_append = true };
+}
+
+/// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
+/// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
+/// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
+pub fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
+    const switch_inst = dataOf(self.sema, dispatch_inst).br.block_inst;
+    return self.layout.loop_switch_stack.get(switch_inst) orelse
+        abortCompilation("dispatch delivery without a loop-switch slot", .{});
+}
+
+/// Pointer a call site hands the callee for its result: the caller-side slot when no single
+/// delivery shape can carry it, the shape's own location otherwise, and the function result
+/// location by default. A result with no runtime bits has no location at all -- the callee writes
+/// nothing and every reader names the type's one value -- so the callee is handed a typed null
+/// there, exactly as a `void` result is.
+pub fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+    const site = self.tables.call_site_of.get(z_inst) orelse
+        abortCompilation("call delivery pointer without a call-site record", .{});
+    if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
+    if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
+    if (self.tables.call_result_slot.get(z_inst)) |slot| {
+        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
+        const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
+        try self.emitted_body.append(self.gpa, slot_ptr);
+        return slot_ptr.toRef();
+    }
+    // A dispatch-fed result lands in the switch's own slot: the callee's write is the store the
+    // re-dispatch would have made, so the head reads exactly what the callee wrote. The alloca
+    // stands in the entry zone, so the pointer is this drive's even when the callee finishes in
+    // a later one.
+    if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| return self.loopSwitchSlot(dispatch_inst).toRef();
+    if (self.result_ptr == null) return null;
+    const target = self.tables.call_result_target.get(z_inst) orelse return self.result_ptr.?.ref;
+    return switch (target) {
+        .result => self.result_ptr.?.ref,
+        .container => |container_inst| blk: {
+            const slot = try self.valueContainerPtr(container_inst);
+            if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
+            break :blk slot.ptr_inst.toRef();
+        },
+        // The destination is obtained here, at the point the callee receives it: whatever the
+        // source wrote before the suspension no longer names this drive's storage.
+        .store => |delivery| switch (delivery.destination_origin) {
+            // The target outlived the admission that settles its destination, so the phase this
+            // record depends on did not run. Acting on the operand here would hand the callee
+            // whatever the source wrote before the suspension -- the shape the whole decision
+            // exists to refuse -- so this is an internal break, not a destination.
+            .undecided => abortCompilation("store delivery read before the frame settled it", .{}),
+            // The prologue redirected the operand at a slot pointer it emits above every
+            // continuation. The read is this drive's, and the material is already in the body,
+            // so no step has to be replayed.
+            .operand => dataOf(self.sema, delivery.store_inst).bin_op.lhs,
+            // The destination is derived again from the steps the admission compiled before the
+            // prologue rewrote the source's operands, so the callee receives this drive's address
+            // instead of the one the first drive parked (see `DeliveryPlace`).
+            .rederived => |place| try self.replayDeliveryPlace(place),
+        },
+        // Never recorded here: a dispatch-fed result is tabled in `dispatch_delivery`, which
+        // resolves the switch's slot above and drops the dispatch's store.
+        .dispatch => abortCompilation("dispatch target outside the dispatch delivery table", .{}),
+    };
+}
+
+/// Replay a compiled destination place where the callee receives it: the root first, then every
+/// derivation in list order. Each step appends at the delivery point, so the address belongs to
+/// this drive -- and, for a `runtime_nav_ptr`, to the thread running it. Nothing here decodes the
+/// source's AIR again: the admission compiled the place before `rewriteStorage` re-pointed the
+/// source's operands, so the only spellings this walk can meet are the ones it admitted (see
+/// `DeliveryPlace`).
+pub fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.Inst.Ref {
+    var value = try self.emitDeliveryRoot(place.root);
+    var step_idx: u32 = 0;
+    while (step_idx < place.step_count) : (step_idx += 1) {
+        // One step per iteration, read by position: the appends below move the AIR tables this
+        // file never borrows across (see the borrow gate), and the step list lives in the plan's
+        // own table, which nothing here grows.
+        const step = self.tables.delivery_steps.items[place.step_pos + step_idx];
+        value = switch (step) {
+            .field_ptr => |projection| blk: {
+                const projection_inst = try self.writer.appendFieldPtr(
+                    projection.ptr_ty,
+                    value,
+                    projection.field,
+                );
+                try self.emitted_body.append(self.gpa, projection_inst);
+                break :blk projection_inst.toRef();
+            },
+            .bitcast => |ty| blk: {
+                const cast_inst = try self.writer.appendBitcast(ty, value);
+                try self.emitted_body.append(self.gpa, cast_inst);
+                break :blk cast_inst.toRef();
+            },
+            // The cell is frame storage with a single write the main body ran before the first
+            // suspension, so reading it here names the value the source's own read saw.
+            .load => |ty| blk: {
+                const load_inst = try self.writer.appendLoad(ty, value);
+                try self.emitted_body.append(self.gpa, load_inst);
+                break :blk load_inst.toRef();
+            },
+            // The comptime index is the same on every drive, so the same offset lands in this
+            // drive's element.
+            .slice_elem_ptr => |projection| blk: {
+                const elem_inst = try self.writer.appendSliceElemPtr(
+                    projection.ptr_ty,
+                    value,
+                    projection.index,
+                );
+                try self.emitted_body.append(self.gpa, elem_inst);
+                break :blk elem_inst.toRef();
+            },
+        };
+    }
+    return value;
+}
+
+/// The value a compiled destination starts from, emitted where the delivery stands. Every arm
+/// names storage this drive already holds, which is what makes the whole place safe to derive
+/// after the continuation label.
+pub fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
+    return switch (root) {
+        // No instruction: an interned constant address, or a hidden `.arg` this drive receives.
+        .held => |ref| ref,
+        // A promoted local: the same field pointer the prologue derives for the local's slot, so
+        // the address is this drive's frame field and not the first drive's stack slot.
+        .local => |local_inst| blk: {
+            const slot = self.tables.local_slot.get(local_inst) orelse
+                abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
+            const local_ty = dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
+            const slot_ptr = try self.writer.appendFieldPtr(
+                Air.internedToRef((try naturalPtrType(self.pt, local_ty)).toIntern()),
+                self.frame_access.frame_ptr_inst.toRef(),
+                slot,
+            );
+            try self.emitted_body.append(self.gpa, slot_ptr);
+            break :blk slot_ptr.toRef();
+        },
+        // A user parameter's value: the call setup wrote this slot before the first drive and
+        // nothing rewrites it, so the load names the caller's value on every drive.
+        .param => |param| blk: {
+            const param_ptr = try emitParamFieldPtr(
+                self.pt,
+                &self.writer,
+                self.frame_access.frame_ptr_inst,
+                param.arg_inst,
+                param.field,
+            );
+            try self.emitted_body.append(self.gpa, param_ptr);
+            const param_load = try appendParamLoad(&self.writer, param_ptr, param.arg_inst);
+            try self.emitted_body.append(self.gpa, param_load);
+            break :blk param_load.toRef();
+        },
+        // A `threadlocal` nav: ask again here, so the address belongs to the drive -- and the
+        // thread -- that performs the store. The payload is comptime only, so the copy is the
+        // same question the source's instruction asked.
+        .nav => |nav_inst| blk: {
+            const copy = try self.writer.appendInst(.{
+                .tag = .runtime_nav_ptr,
+                .data = dataOf(self.sema, nav_inst),
+            });
+            try self.emitted_body.append(self.gpa, copy);
+            break :blk copy.toRef();
+        },
+    };
+}
+
+/// The done path of a call site checks the task's cancel flag before any of the caller's own
+/// code runs. A pending cancel cuts the rest of this body: without the cut a
+/// cancel-driven resume would run the effectful tail (counter bumps, global stores) that the
+/// request is meant to stop. The cut still owes
+/// the defers that were live at this site: their bodies are spliced onto the cancel arm
+/// ahead of the `.done` return, so a cancel unwinds the scopes the caller body had entered
+/// instead of skipping them (an unentered defer is not in the recorded set, so it does not run).
+///
+/// Cutting rather than continuing is also what keeps a function-end cleanup unnecessary, and the
+/// reason is the drive tail rather than this guard alone: the tail records a body that returned
+/// `.done` while `canceling` is set as `.canceled`, so a body reaching its end with the flag
+/// still set retires canceled rather than silently running to a normal completion. Two shapes
+/// reach that end. A body whose only suspension point is `zcall` cannot: mixing it with
+/// `@yield` is a compile error, so its suspension path comes back through a guard. A body that
+/// yields can: a yield parks at the static exit and is re-entered at its own continuation,
+/// which deliberately has no guard because a yield is where cancellation is cooperative -- the
+/// body reads `canceling` (or the argument the driver stored) and returns, and the defers a body
+/// skips on that path are the agreed cost of not checking.
+///
+/// A site whose done path is a pure return does not need the guard: `PlanTables.cancel_guard_elided`
+/// admits only a site with no live plain defer whose continuation runs no caller code and reads
+/// no result (see `collectCallTails`). Both arms then reach the shared done exit, and the drive
+/// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
+/// observable. Every other site keeps the guard.
+///
+/// The cancel prong is marked `.unlikely`, not `.cold`: `airZCondBr` drops `.cold` to no
+/// weights for a flattened branch (a cold marker would have to sit on a shared target block,
+/// which is not cold), while `.unlikely` reaches the backend as branch weights.
+pub fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!FailureOr(void) {
+    const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
+    const bool_ty_ref = Air.internedToRef(.bool_type);
+    const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
+    const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
+    const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
+    const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), TaskHeadLayout.canceling);
+    const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
+    try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
+    const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
+    const cancel_label = if (cleanup_body) |body_id|
+        self.plan.body_label.items[body_id]
+    else
+        self.done_label;
+    const cancel_hints: Air.ZCondBr.BranchHints = .{ .then_prong = .unlikely, .else_prong = .likely };
+    try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
+        cancel_load.toRef(),
+        cancel_label,
+        cont_label,
+        cancel_hints,
+    ));
+    if (cleanup_body) |body_id| {
+        // The cleanup is a body like any other: its label, its members and the branch back to
+        // the retirement path all come from the ordinary walk.
+        if ((try self.emitBody(body_id, self.done_label)).failureOrNull()) |failure|
+            return .{ .failure = failure };
+        self.cleanup_bodies_spliced += 1;
+    }
+    return .{ .ok = {} };
+}
+
+/// Save a yield's resume value out of the `.resuming` payload into the frame slot the plan reserved.
+/// The driver sets the state to `.resuming` and stores the argument into the payload before it
+/// dispatches, so the payload is current on every resume. Only a slot whose readers cross a further
+/// suspension needs the save: the next resume overwrites the payload, and reading it there would
+/// silently hand the reader the next argument instead. A value read before that point is not saved
+/// at all, because the payload is where it already stands.
+pub fn emitYieldResumeSave(
+    self: *Emitter,
+    inst: Air.Inst.Index,
+    slot: u32,
+) Zcu.SemaError!FailureOr(void) {
+    const task_ty = self.tables.task_ty orelse
+        return .{ .failure = decodeAirFailure("body-walk-yield-task") };
+    const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
+    const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
+    const task_ptr = try self.writer.appendBitcast(
+        Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
+        self.task_arg_ref,
+    );
+    const state_ptr_inst = try self.writer.appendFieldPtr(
+        Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
+        task_ptr.toRef(),
+        TaskHeadLayout.state,
+    );
+    const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
+    // The resuming payload is the state union's resuming variant; the head check that every
+    // lowered body runs proves the constant still names it.
+    const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
+    const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
+    const slot_ptr = try self.writer.appendFieldPtr(
+        yield_ptr_ty_ref,
+        self.frame_access.frame_ptr_inst.toRef(),
+        slot,
+    );
+    const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
+    try self.emitted_body.appendSlice(self.gpa, &.{
+        task_ptr, state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
+    });
+    return .{ .ok = {} };
+}
+
+/// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
+/// continuation label is the dynamic resume target, and the call either suspends the task
+/// (yielded) or falls into the done tail. The callee writes the shared result location, so
+/// the z instruction needs no load on this side.
+/// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
+/// index the entry dispatch switches on.
+pub fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
+    return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, suspend_ordinal + 1)).toIntern());
+}
+
+pub fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.SemaError!FailureOr(void) {
+    const site = self.tables.call_site_of.get(z_inst) orelse
+        return .{ .failure = decodeAirFailure("call-site") };
+    const continuation_label = self.plan.cont_label.get(z_inst) orelse
+        return .{ .failure = decodeAirFailure("call-cont") };
+    const child_slot_ty = self.child_slot_ty orelse
+        return .{ .failure = decodeAirFailure("call-child") };
+    const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_slot_ty)).toIntern());
+    const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.frame_ty)).toIntern());
+    const setup_begin = self.emitted_body.items.len;
+    const setup_child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+    const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
+    // The callee's frame, so the pc slot width comes from the callee's own layout.
+    const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
+    const setup_child_pc_ptr = try self.writer.appendFieldPtr(
+        Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
+        setup_child_typed.toRef(),
+        FrameLayout.pc,
+    );
+    const setup_child_pc_store = try self.writer.appendStore(
+        setup_child_pc_ptr.toRef(),
+        Air.internedToRef((try self.pt.intValue(child_pc_ty, 0)).toIntern()),
+    );
+    try self.emitted_body.appendSlice(self.gpa, &.{ setup_child_ptr, setup_child_typed, setup_child_pc_ptr, setup_child_pc_store });
+    {
+        // Prologue coverage for the child frame: the program counter and every parameter slot are
+        // written here, before the call. A resume re-enters past this setup at the continuation
+        // label, so the slots it reads back hold the values written on the first drive.
+        const param_slot_count = try appendUserParamStores(
+            &self.writer,
+            self.pt,
+            setup_child_typed.toRef(),
+            site.user_args.items,
+            &self.emitted_body,
+            .call_param,
+        );
+        assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
+    }
+    // The dynamic edge enters at the continuation, so the child frame pointer is derived
+    // again on this side of the label instead of borrowing the setup's value.
+    try self.emitLabel(continuation_label);
+    const child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+    const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
+    const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
+    const result_location = try self.callResultLocation(z_inst);
+    // A result with no runtime bits reaches the callee as a null pointer (see
+    // `callResultLocation`), so it stores nothing; the rest of the delivery material only exists
+    // when there is a location to fill.
+    const result_erased: ?Air.Inst.Index = if (result_location) |ptr|
+        try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, ptr)
+    else
+        null;
+    const result_opt: ?Air.Inst.Index = if (result_erased) |any|
+        try self.writer.appendWrapOptional(self.base_refs.opt_anyopaque_ty_ref, any.toRef())
+    else
+        null;
+    const result_arg: Air.Inst.Ref = if (result_opt) |opt| opt.toRef() else self.base_refs.null_opt_anyopaque_ref;
+    // The call carries the ABI's three pointers, not the callee's user parameters: the setup
+    // above wrote those into the child frame and the callee's prologue reads them back. Naming
+    // the task head's `entry` type states that in the AIR -- it is the same erased function
+    // pointer `@spawn` stores and the drive calls through, and the type the backend already
+    // lowers a zfn prototype to. The cast has to sit after the label: the resume edge enters
+    // there, so a value defined on the first-drive path does not dominate it, while the callee
+    // reference is an interned constant. With opaque pointers the cast folds away, so the LLVM
+    // call is unchanged.
+    // `collectSites` already refused a call site without a task type; this is the emitter's
+    // re-read of the same plan entry, so it reports the same failed read instead of panicking
+    // on a state the plan called unreadable.
+    const task_ty = self.tables.task_ty orelse
+        return .{ .failure = decodeAirFailure("task-ty") };
+    const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
+    const erased_callee = try self.writer.appendBitcast(
+        Air.internedToRef(entry_ty.toIntern()),
+        site.callee_ref,
+    );
+    const call = try self.writer.appendCall(erased_callee.toRef(), &.{
+        self.task_arg_ref,
+        child_arg.toRef(),
+        result_arg,
+    });
+    const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
+    const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse
+        return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
+    // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
+    // has no phi, and a frame slot would leave the store on the done path. The edge block is
+    // laid down after the body walk (`flushYieldEdges`), behind the exit pair, where it keeps
+    // the done path's fallthrough and leaves the exit pair as the body's only native returns.
+    const yield_edge_label = self.next_label;
+    self.next_label += 1;
+    try self.pending_yield_edges.append(self.gpa, .{
+        .label = yield_edge_label,
+        .pc_value = try self.resumePcRef(suspend_ordinal),
+    });
+    try self.emitted_body.appendSlice(self.gpa, &.{ child_ptr, child_typed, child_arg, erased_callee });
+    if (result_erased) |any| try self.emitted_body.append(self.gpa, any);
+    if (result_opt) |opt| try self.emitted_body.append(self.gpa, opt);
+    try self.emitted_body.appendSlice(self.gpa, &.{ call, cmp });
+    // The call either suspended the task or fell through with the callee done. The done path
+    // enters the continuation; a pure-return site skips its cancel guard, since both arms then
+    // reach the shared done exit (see `collectCallTails`).
+    const elide_guard = self.tables.cancel_guard_elided.contains(z_inst);
+    const guard_label = if (elide_guard) after_label else blk: {
+        const label = self.next_label;
+        self.next_label += 1;
+        break :blk label;
+    };
+    try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
+        cmp.toRef(),
+        yield_edge_label,
+        guard_label,
+        .{},
+    ));
+    if (!elide_guard) {
+        try self.emitLabel(guard_label);
+        if ((try self.emitCancelGuard(z_inst, after_label)).failureOrNull()) |failure|
+            return .{ .failure = failure };
+    }
+    return .{ .ok = {} };
+}
+
+/// Lay down a source switch, in the shape its re-entry needs.
+///
+/// A regular `switch_br` and a `loop_switch_br` are both emitted as one `switch_br` over the
+/// source's items, ranges and prong hints, with a `z_br` to each case label as that case's
+/// body; codegen then sees the same dispatch (and the same weights) a plain function's switch
+/// gives it, instead of an O(N) compare chain whose recovery into a switch or range check is
+/// LLVM's decision.
+///
+/// A `loop_switch_br` cannot read its operand once where the switch stands: a
+/// `continue :label <operand>` re-enters the same dispatch. The head stores the initial operand
+/// into the entry-zone slot the plan gave the switch and opens the label every
+/// `switch_dispatch` jumps back to; the switch reads a fresh load of that slot, so a
+/// re-dispatch only has to store the next operand and branch back. The switch carries the
+/// source's per-case hints and its else hint like any other master switch.
+///
+/// An operand with no runtime bits has nothing to compare, so a type with one possible value
+/// folds the whole case list into one branch (see the fold before the head). A failure names a
+/// case body or the else body that is missing, or a zero-width operand with no value for its
+/// items to have been coerced to.
+pub fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
+    // Collect the case plan first: emitting appends to `air_extra`, which would
+    // move the switch's borrowed item slices.
+    var cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty;
+    defer cases.deinit(self.gpa);
+    var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
+    defer case_items.deinit(self.gpa);
+    var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
+    defer case_ranges.deinit(self.gpa);
+    var else_body_id: u32 = undefined;
+    var else_hint: std.builtin.BranchHint = undefined;
+    {
+        // Named for the window's sake: the case slices are borrowed from this view,
+        // and the collection below appends nothing (the emitting walk follows the
+        // reservation rule instead).
+        const view = airViewOf(self.sema);
+        const unwrapped = view.unwrapSwitch(inst);
+        var case_iter = unwrapped.iterateCases();
+        while (case_iter.next()) |switch_case| {
+            const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
+                return .{ .failure = decodeAirFailure("body-walk-switch-case") };
+            try cases.append(self.gpa, .{
+                .body_id = case_body,
+                .hint = unwrapped.getHint(switch_case.idx),
+                .item_start = @intCast(case_items.items.len),
+                .item_count = @intCast(switch_case.items.len),
+                .range_start = @intCast(case_ranges.items.len),
+                .range_count = @intCast(switch_case.ranges.len),
+            });
+            try case_items.appendSlice(self.gpa, switch_case.items);
+            try case_ranges.appendSlice(self.gpa, switch_case.ranges);
+        }
+        else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
+            return .{ .failure = decodeAirFailure("body-walk-switch-else") };
+        else_hint = unwrapped.getElseHint();
+    }
+    var switch_operand = dataOf(self.sema, inst).pl_op.operand;
+    if (switch_operand.toIndexAllowNone()) |operand_inst| {
+        // A call result has no register to compare against: it would need a
+        // delivery location of its own first. Everything else arrives as a real
+        // value, a read the operand rewrite placed included.
+        if (self.tables.call_site_of.contains(operand_inst)) {
+            return .{ .failure = decodeAirFailure("body-walk-switch-operand") };
+        }
+    }
+    // A zero-width operand leaves the dispatch nothing to compare, and a type with one possible
+    // value needs no comparison anyway: every item and range endpoint is a value of that type,
+    // so all of them equal the operand, and the first case that carries one is the case the
+    // switch takes. Folding that case list into a single branch is the dispatch itself, not a
+    // shortcut past it; the loop switch is where this shape survives, since Sema resolves a
+    // plain switch on a one-valued operand itself. A valueless type (`noreturn`, an empty enum)
+    // can carry no item at all -- Sema rejects an item it cannot coerce to the operand's type --
+    // so that shape is refused by name rather than folded onto a value that does not exist.
+    const operand_ty = airViewOf(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
+    const has_items = case_items.items.len != 0 or case_ranges.items.len != 0;
+    var folded_case_body: ?u32 = null;
+    if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
+        if ((try singleValueRef(self.sema, operand_ty)) != null) {
+            // First match wins, and every case that carries an item or a range matches.
+            for (cases.items) |case| {
+                if (case.item_count == 0 and case.range_count == 0) continue;
+                folded_case_body = case.body_id;
+                break;
+            }
+        } else if (has_items) {
+            return .{ .failure = decodeAirFailure("body-walk-switch-zero-width") };
+        }
+    }
+    // A loop switch re-enters its own dispatch, so its operand cannot be read once
+    // where the switch stands: the head stores the initial operand into the entry-zone
+    // slot the plan gave this switch, opens the label its `switch_dispatch`
+    // instructions jump back to, and reads a fresh load of that slot there. The switch the
+    // head emits is the same `switch_br` a regular switch uses.
+    if (tagOf(self.sema, inst) == .loop_switch_br) {
+        const head_label = self.next_label;
+        self.next_label += 1;
+        try self.loop_switch_head.put(self.gpa, inst, head_label);
+        if (self.layout.loop_switch_stack.get(inst)) |slot_ptr| {
+            const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
+            try self.emitted_body.append(self.gpa, head);
+            try self.emitLabel(head_label);
+            const slot_ty = airViewOf(self.sema).typeOf(
+                switch_operand,
+                &self.pt.zcu.intern_pool,
+            );
+            const loaded = try self.writer.appendLoad(
+                Air.internedToRef(slot_ty.toIntern()),
+                slot_ptr.toRef(),
+            );
+            try self.emitted_body.append(self.gpa, loaded);
+            switch_operand = loaded.toRef();
+        } else {
+            // A zero-width operand took no slot, so the head holds no store and no load; the
+            // fold above decides the case its branch goes to.
+            try self.emitLabel(head_label);
+        }
+    }
+    if (folded_case_body) |case_body| {
+        // Straight to the case the operand's one value selects: a dispatch here would compare a
+        // value with no bits, and every comparison it made would have come out true.
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
+    } else if (cases.items.len == 0) {
+        // Nothing tests the operand, so the switch is the else path itself. A plain switch with
+        // only an else body and a loop switch whose case list is empty both land here.
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+    } else {
+        // Both tags use one `switch_br`: a regular switch reads its operand where it stands,
+        // and a loop switch reads the load the head laid down. The head's back edge makes the
+        // switch re-execute, so a `continue` needs no second copy of the case plan.
+        const plan_cases = try self.gpa.alloc(SwitchCasePlan, cases.items.len);
+        defer self.gpa.free(plan_cases);
+        for (plan_cases, cases.items) |*plan_case, case| {
+            plan_case.* = .{
+                .items = case_items.items[case.item_start..][0..case.item_count],
+                .ranges = case_ranges.items[case.range_start..][0..case.range_count],
+                // The jump is built here, before the switch payload: that payload is
+                // written in one reserved stretch.
+                .body = try self.writer.appendZBr(self.plan.body_label.items[case.body_id]),
+                .hint = case.hint,
+            };
+        }
+        const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
+        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
+    }
+    for (cases.items) |case| {
+        if ((try self.emitBody(case.body_id, join)).failureOrNull()) |failure|
+            return .{ .failure = failure };
+    }
+    if ((try self.emitBody(else_body_id, join)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    return .{ .ok = {} };
+}
+
+/// Lay down a container's child body, then the label its remaining members resume at.
+///
+/// Where a child hands control when it runs off its own end differs by container, and the body
+/// kind names which: a block's members fall through to the join after it, while a loop body's
+/// tail is a `repeat`, so a fall-through there is the next iteration and targets the loop head.
+/// Sema only builds the loop shape with that tail (a body that never returns is merged into the
+/// outer loop) and the plan audit rejects any other, so nothing else falls out of a loop body.
+///
+/// `body_kind` also names the container in the debug log; only the three container kinds are
+/// accepted, and the origin is derived rather than passed beside it.
+pub fn emitChild(
+    self: *Emitter,
+    inst: Air.Inst.Index,
+    comptime body_kind: BodyKind,
+) Zcu.SemaError!FailureOr(void) {
+    const origin = comptime body_kind.containerToken();
+    const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
+        return .{ .failure = decodeAirFailure("body-walk-" ++ origin ++ "-body") };
+    const join = self.plan.after_label.get(inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-" ++ origin ++ "-join") };
+    const falls_to = if (body_kind == .loop_body) self.plan.body_label.items[child_id] else join;
+    if ((try self.emitBody(child_id, falls_to)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    try self.emitLabel(join);
+    return .{ .ok = {} };
+}
+
+pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureOr(void) {
+    if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
+    const members = self.bodyRef(body_id) orelse
+        return .{ .failure = decodeAirFailure("body-walk") };
+    // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
+    // loop never holds a borrowed slice across an append.
+    var members_cursor = members.cursor();
+    while (members_cursor.next()) |inst| {
+        // A cross-suspend value is read back right where it is used: the load stands in the
+        // same body as the use, which no arm or join can route around.
+        if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+        const inst_tag = tagOf(self.sema, inst);
+        switch (inst_tag) {
+            .arg => {},
+            // A debug record that names a value has no code and would dangle once the
+            // container that produced the value is flattened away. An inlined call's
+            // parameter record belongs to the inline scope the backend opens around the
+            // body, which the flat walk never enters, so laying it down here would claim an
+            // argument number in the enclosing scope. The membership that makes this arm safe
+            // is asserted with the tag sets, where it fails the build instead of vanishing from
+            // a ReleaseFast one.
+            .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {},
+            .dbg_stmt, .dbg_empty_stmt => try self.emitted_body.append(self.gpa, inst),
+            // Frame framing: the prologue redirected every use at a slot pointer (or the
+            // caller's result location), so the originals carry no code of their own. A local
+            // the promotion decision left on the stack is the exception: nothing else defines
+            // its storage, so its `alloc` is laid down here, where its uses run.
+            .alloc => {
+                if (self.layout.local_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
+            },
+            .ret_ptr => {},
+            .block => {
+                if ((try self.emitChild(inst, .block_body)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            .dbg_inline_block => {
+                if ((try self.emitChild(inst, .inline_body)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            .cond_br => {
+                return try self.emitCondBrArm(inst, join);
+            },
+            .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
+                if ((try self.emitTryArm(inst)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            .z_call => {
+                if ((try self.emitZCall(inst)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            // A yield suspends the task at the static exit tail after recording the
+            // continuation; the driver re-enters it through the pc dispatch.
+            .z_yield => {
+                if ((try self.emitYield(inst)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            // A loop body is entered by falling into it and re-entered from the `repeat` at
+            // its own tail; a resume edge jumps to the continuation inside it. The join a
+            // `br` breaks out to is the container's own after label, where the members that
+            // follow the loop resume.
+            .loop => {
+                if ((try self.emitChild(inst, .loop_body)).failureOrNull()) |failure|
+                    return .{ .failure = failure };
+            },
+            .repeat => {
+                return try self.emitRepeat(inst);
+            },
+            .br => {
+                return try self.emitBr(inst);
+            },
+            .ret, .ret_safe, .ret_load => {
+                return try self.emitRet(inst);
+            },
+            .switch_br, .loop_switch_br => {
+                return try self.emitSwitch(inst, join);
+            },
+            .switch_dispatch => {
+                return try self.emitSwitchDispatch(inst);
+            },
+            // A store whose value a call site already delivered into that destination: the
+            // child wrote it, so the store itself carries no code.
+            .store, .store_safe => {
+                if (!self.tables.store_filled.contains(inst)) try self.emitted_body.append(self.gpa, inst);
+            },
+            else => {
+                // The fallback that keeps "every input instruction is answered for" true even
+                // for a tag the named arms above have never heard of. A container this slice
+                // does not lay down (loop/try and friends) would leave its child body
+                // unattached, so it is refused by name instead of being carried on; the
+                // alloc-likes and z instructions need their own framing. What remains is a value
+                // instruction whose source position the operand rewriter already points at
+                // its storage, so carrying it verbatim is the answer, and the backend's own
+                // switch takes the question from there.
+                //
+                // A tag the pass has already declared it will not keep must not take this path.
+                // Reaching the fallback would mean the pass believes someone else will handle
+                // it, and nobody was told -- the instruction travels to the backend as if it
+                // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
+                // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
+                // refusal list, and the check names the ones it finds missing.
+                if (isContainerTag(tagOf(self.sema, inst))) {
+                    return .{ .failure = decodeAirFailureFmt(
+                        "body-walk-container",
+                        "tag={s}",
+                        .{@tagName(tagOf(self.sema, inst))},
+                    ) };
+                }
+                switch (tagOf(self.sema, inst)) {
+                    .trap, .unreach => {
+                        // A terminator with no successor: lay the instruction itself down
+                        // where it stands and stop, the way `ret` and `repeat` do. The plan's
+                        // own control flow graph already treats both as terminators, so
+                        // there is no fall-through edge to honour and the members that follow
+                        // are dead. Lowering verbatim keeps the distinction the backend draws:
+                        // a trap aborts, and an unreachable path is UB rather than a quiet
+                        // return into the driver.
+                        try self.emitted_body.append(self.gpa, inst);
+                        return .{ .ok = {} };
+                    },
+                    .inferred_alloc,
+                    .inferred_alloc_comptime,
+                    .z_spawn,
+                    .z_resume,
+                    .z_cancel,
+                    .z_task,
+                    => {
+                        return .{ .failure = decodeAirFailureFmt(
+                            "body-walk-tag",
+                            "tag={s}",
+                            .{@tagName(tagOf(self.sema, inst))},
+                        ) };
+                    },
+                    else => {
+                        try self.emitted_body.append(self.gpa, inst);
+                        // A cross-suspend definition parks itself right here, while its value
+                        // is in hand and no path has left the definition behind yet.
+                        if (self.store_by_def.get(inst)) |store| try self.emitted_body.append(self.gpa, store);
+                    },
+                }
+            },
+        }
+    }
+    // A child body hands control back to its join, which the caller names. The function body
+    // has none: a fall-through there simply continues into the tail the caller appends right
+    // after the body, so nothing needs to be branched to.
+    const target = join orelse return .{ .ok = {} };
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
+    return .{ .ok = {} };
+}
+
+/// Lay down a conditional branch and the two arms it leads to.
+///
+/// The instruction is a terminator, and its arms continue after it, which is this body's own
+/// continuation -- the same one the member loop would have reached, so both arms are emitted
+/// with the caller's `join` rather than a join of their own. The source branch's prong hints
+/// move onto the jump: they are what the flattened form has instead of the arms' bodies.
+pub fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
+    const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
+        return .{ .failure = decodeAirFailure("body-walk-then-body") };
+    const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
+        return .{ .failure = decodeAirFailure("body-walk-else-body") };
+    const source = dataOf(self.sema, inst).pl_op;
+    const cond = source.operand;
+    if (cond.toIndexAllowNone()) |cond_inst| {
+        // A cross-suspend value would need a load this walk cannot place.
+        if (self.tables.call_site_of.contains(cond_inst)) {
+            return .{ .failure = decodeAirFailure("body-walk-cond-call-site") };
+        }
+    }
+    // The prong hints travel as values: a view may not be held across the append below.
+    const source_hints = airViewOf(self.sema).extraData(Air.CondBr, source.payload).data.branch_hints;
+    const branch = try self.writer.appendZCondBr(
+        cond,
+        self.plan.body_label.items[then_id],
+        self.plan.body_label.items[else_id],
+        .{ .then_prong = source_hints.true, .else_prong = source_hints.false },
+    );
+    try self.emitted_body.append(self.gpa, branch);
+    if ((try self.emitBody(then_id, join)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    if ((try self.emitBody(else_id, join)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    return .{ .ok = {} };
+}
+
+/// Lay down the two halves a `try` was lowered into, then walk the error arm.
+///
+/// The payload read comes before the branch so it dominates the path that carries the value on,
+/// and a set flag means the operand holds no error, so the fall-through path is the one that
+/// stays. The error path is a body that returns, so its delivery is the walk's usual `ret`
+/// rewrite.
+pub fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const lowered = self.plan.lowered_try_of.get(inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-try-lowered") };
+    const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
+        return .{ .failure = decodeAirFailure("body-walk-try-body") };
+    const try_join = self.plan.after_label.get(inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-try-join") };
+    const cont = self.next_label;
+    self.next_label += 1;
+    // The stand-ins are not body members, so the reads the analysis placed for them arrive with
+    // them rather than through the member hook in the member loop.
+    try self.appendWithReads(lowered.flag);
+    try self.appendWithReads(lowered.payload);
+    if (self.store_by_def.get(lowered.payload)) |store| try self.emitted_body.append(self.gpa, store);
+    const branch = try self.writer.appendZCondBr(
+        lowered.flag.toRef(),
+        cont,
+        self.plan.body_label.items[try_body_id],
+        .{},
+    );
+    try self.emitted_body.append(self.gpa, branch);
+    if ((try self.emitBody(try_body_id, try_join)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    try self.emitLabel(try_join);
+    try self.emitLabel(cont);
+    return .{ .ok = {} };
+}
+
+/// Lay down one child call and the label its continuation starts at.
+///
+/// The continuation's number is taken here, before the child call emits, because the call site draws
+/// numbers of its own from the same counter while it works.
+pub fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const after_label = self.next_label;
+    self.next_label += 1;
+    if ((try self.emitChildCall(inst, after_label)).failureOrNull()) |failure|
+        return .{ .failure = failure };
+    try self.emitLabel(after_label);
+    return .{ .ok = {} };
+}
+
+/// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
+pub fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const continuation_label = self.plan.cont_label.get(inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-yield-cont") };
+    // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
+    // neither and needs no lowering at all.
+    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
+    if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
+        return .{ .failure = decodeAirFailure("body-walk-yield-value") };
+    }
+    const suspend_ordinal = self.plan.suspend_ordinal.get(inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-yield-suspend-ordinal") };
+    const pc_value = try self.resumePcRef(suspend_ordinal);
+    const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
+    // The constant needs no instruction of its own, exactly as the entry store does not: the
+    // store carries it as an operand ref.
+    try self.emitted_body.appendSlice(self.gpa, &.{pc_store});
+    // The park path leaves the body; the values a later segment reads are read where they are
+    // used, on either path.
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
+    try self.emitLabel(continuation_label);
+    // Only a frame slot is filled here: a directly placed value is read where the driver left
+    // it, so there is nothing to save.
+    if (self.tables.yield_slot.get(inst)) |slot| {
+        if ((try self.emitYieldResumeSave(inst, slot)).failureOrNull()) |failure|
+            return .{ .failure = failure };
+    }
+    return .{ .ok = {} };
+}
+
+/// Close a loop body by branching back to the body it repeats.
+pub fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
+    const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-repeat") };
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
+    return .{ .ok = {} };
+}
+
+/// Branch to a block, copying the carried value into the block's slot first when it has one.
+pub fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const br_data = dataOf(self.sema, inst).br;
+    const target_block = br_data.block_inst;
+    if (self.carriesValue(target_block)) {
+        // A call site writes the block's slot itself; every other source is a value in hand, so it
+        // is copied into the slot here. A `yield` is a suspend point that writes nothing, so it is
+        // left alone as well.
+        const from_suspend = if (br_data.operand.toIndexAllowNone()) |operand_inst|
+            self.tables.call_site_of.contains(operand_inst) or tagOf(self.sema, operand_inst) == .z_yield
+        else
+            false;
+        if (!from_suspend) {
+            const slot = try self.valueContainerPtr(target_block);
+            const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
+            logAllocStore(self.sema, br_data.operand, .block_value);
+            if (slot.needs_append) {
+                try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
+            } else {
+                try self.emitted_body.append(self.gpa, store);
+            }
+        }
+    }
+    const target = self.plan.after_label.get(target_block) orelse
+        return .{ .failure = decodeAirFailure("body-walk-br-join") };
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
+    return .{ .ok = {} };
+}
+
+/// Deliver a result and leave the body.
+///
+/// Most results are already where the driver reads them, so the handler only decides which of
+/// the three ways that happened and stores only when it did not. A result with no runtime bits is
+/// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
+/// every reader names the type's one value.
+pub fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const operand = dataOf(self.sema, inst).un_op;
+    // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
+    // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
+    // value is already in place. A `void` or zero-width result has no bytes: the driver reads
+    // none, and a store through the absent location would be the zero-width write the backend
+    // cannot lower. A call wrote the location directly, and a yield is a suspend point that
+    // writes nothing (one whose resume value had bits already failed in the body walk). What is
+    // left is a value in hand -- a definition from an earlier segment, or a container's own
+    // result, both reached as the read the rewrite placed here -- and that has to be stored.
+    const needs_store = blk: {
+        if (tagOf(self.sema, inst) == .ret_load) break :blk false;
+        if (!airViewOf(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
+        const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
+        break :blk !self.tables.call_site_of.contains(operand_inst) and
+            tagOf(self.sema, operand_inst) != .z_yield;
+    };
+    if (needs_store) {
+        const result_ptr = self.result_ptr orelse
+            return .{ .failure = decodeAirFailure("body-walk-ret-result") };
+        const store = try self.writer.appendStore(result_ptr.ref, operand);
+        logAllocStore(self.sema, operand, .ret_store);
+        try self.emitted_body.append(self.gpa, store);
+    }
+    try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
+    return .{ .ok = {} };
+}
+
+/// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
+/// the head that reads it. A call site that delivered the operand filled that slot itself, so the
+/// store is the write the callee already made (`PlanTables.store_filled`) and only the jump remains.
+///
+/// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
+/// instruction is a terminator, so what follows this case is dead.
+pub fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const br = dataOf(self.sema, inst).br;
+    const head_label = self.loop_switch_head.get(br.block_inst) orelse
+        return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };
+    if (self.tables.store_filled.contains(inst)) {
+        // The operand is the call result the callee wrote straight into the slot this dispatch
+        // would store into, so the value the head reads next already stands there.
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
+        return .{ .ok = {} };
+    }
+    if (self.layout.loop_switch_stack.get(br.block_inst)) |slot_ptr| {
+        if (br.operand.toIndexAllowNone()) |operand_inst| {
+            // Same rule as the switch head: a call result still standing here has no
+            // register to store, so the read shape would have failed first.
+            if (self.tables.call_site_of.contains(operand_inst)) {
+                return .{ .failure = decodeAirFailure("body-walk-dispatch-operand") };
+            }
+        }
+        try self.emitted_body.appendSlice(self.gpa, &.{
+            try self.writer.appendStore(slot_ptr.toRef(), br.operand),
+            try self.writer.appendZBr(head_label),
+        });
+    } else {
+        // A zero-width switch took no slot, so the re-dispatch carries nothing: the head it
+        // returns to holds no comparison, and the branch is the whole instruction.
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
+    }
+    return .{ .ok = {} };
+}

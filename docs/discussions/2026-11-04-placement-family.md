@@ -5,7 +5,7 @@
 > `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4，扩展步骤见
 > `docs/maintenance.md` §1。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
 >
-> 记录日期 2026-11-04；对照当前 `src/z_lowering.zig`。
+> 记录日期 2026-11-04；对照当前 `src/z_lowering/`。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
 > 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
 > `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4–§6；本文只描述放置家族与计数。

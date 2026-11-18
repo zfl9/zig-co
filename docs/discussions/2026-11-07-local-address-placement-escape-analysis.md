@@ -343,7 +343,7 @@ while (round < 4) : (round += 1) {
 
 ## 代码落点
 
-保持变体逻辑集中在 `src/z_lowering.zig`，不新增上游文件、不改 `FrameLayout`：
+保持变体逻辑集中在 `src/z_lowering/`，不新增上游文件、不改 `FrameLayout`：
 
 * `LocalAddress.Flow`：状态表、worklist、`fired` 与
   `first_reason`，以及 `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
@@ -414,7 +414,7 @@ while (round < 4) : (round += 1) {
 
 ## 源码锚点
 
-* `src/z_lowering.zig`：`LocalAddress.decidePlacement`、`LocalAddress.Placement`、`LocalAddress.Flow`
+* `src/z_lowering/`：`LocalAddress.decidePlacement`、`LocalAddress.Placement`、`LocalAddress.Flow`
   （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
   `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalAddress.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、

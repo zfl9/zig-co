@@ -1,6 +1,6 @@
 # z-dialect 术语表（Glossary）
 
-> 服务对象：`src/z_lowering.zig`（z-dialect lowering pass）。
+> 服务对象：lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）。
 > 用途：把散落在代码注释里的架构词汇集中定义——新人读代码遇到词先查此表，
 > 不靠 grep 反推。条目 = 术语 → 一句话定义 → 代码锚点（函数名 / 当前行号）。
 > 更新纪律：改代码时若动了表中概念，顺手更新本表（与 AGENTS.md §6 的自查项同列）。

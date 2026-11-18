@@ -20,9 +20,9 @@
 `abortCompilation`；它们不是基础原语，不单列计数。
 
 ```
-grep -c 'return false;' src/z_lowering.zig
-grep -cE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering.zig
-grep -c 'debugAssert(' src/z_lowering.zig
+grep -rc 'return false;' src/z_lowering
+grep -rcE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering
+grep -rc 'debugAssert(' src/z_lowering
 ```
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
@@ -218,7 +218,7 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
 - `work/tools/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
-  `src/z_lowering.zig`。`slice_return`／`wrapper_slice` 两种写法都拒：把借用当裸切片
+  lowering pass（`src/z_lowering/`）。`slice_return`／`wrapper_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 
 ## fail-fast 原语与编译器的构建模式

@@ -34,7 +34,7 @@
 #
 # How many gates there are: the number of `gate ` invocation lines, nothing else. The ledger once
 # quoted 22 and then 23 while the file held 20, because sub-checks inside one gate script
-# (check-section-map.sh runs three) had been counted as gates. Quote the row count:
+# (check-section-map.py runs three) had been counted as gates. Quote the row count:
 #     grep -cE '^[[:space:]]*gate ' work/gates.sh
 # Each gate's own comment above it says what it catches and what would notice otherwise.
 set -uo pipefail
@@ -279,8 +279,8 @@ gate c-opt "$G/check-c-opt-flags.sh"
 # used to name them went away with the debug environment switches, so this gate is retired.
 # The navigation map at the top of z_lowering.zig is prose, and it outlived its sections once: it listed
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
-# section banners are checked against each other in order (work/tools/gates/check-section-map.sh).
-gate section-map "$G/check-section-map.sh"
+# section banners are checked against each other in order (work/tools/gates/check-section-map.py).
+gate section-map python3 "$G/check-section-map.py"
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
@@ -310,6 +310,11 @@ gate spec-refs python3 "$G/check-spec-refs.py"
 # on the upstream comments that cite upstream's own documentation
 # (work/tools/gates/check-source-doc-refs.py).
 gate source-doc-refs python3 "$G/check-source-doc-refs.py"
+# Module boundary: a fork-owned `foo.zig` is the only public entry to its `foo/` directory. The
+# facade pairs come from the upstream baseline rather than a file list, and each import path is read
+# from the source index's call facts, so an external import of `foo/*.zig` or an internal file no
+# facade can reach is red without hand-maintained names (check-import-boundaries.py).
+gate import-boundaries python3 "$G/check-import-boundaries.py"
 # Placement reachability check: it runs the three cases whose programs reach every placement of each
 # delivery -- all three of a call result, both of a container's slot, both of a yield's resume value
 # (work/tools/gates/check-placement-reach.py) -- and fails when a placement reports no slot. The

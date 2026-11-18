@@ -66,7 +66,7 @@
 
 | 落点 | 是什么 |
 |---|---|
-| `src/`、`lib/`、`build.zig`、`CMakeLists.txt` | **上游 0.15.2 源码树**，就地修改；z 方言本体在 `src/z_lowering.zig` 与 `lib/std/ztask.zig` |
+| `src/`、`lib/`、`build.zig`、`CMakeLists.txt` | **上游 0.15.2 源码树**，就地修改；z 方言本体在 `src/z_lowering.zig` + `src/z_lowering/` 与 `lib/std/ztask.zig` |
 | `build/` | 构建产物（stage3 编译器在 `build/stage3/bin/zig`；派生目录，不入 git） |
 | `test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/` | 上游自带（`test/` 是上游测试套件，与下面的 `tests*/` 无关；`tools/` 是上游构建工具） |
 | `.github-upstream/`、`README-upstream.md` | 上游原件，已让位给本仓的 `.github/` 与 `README.md`；此处内容不改，GitHub 不加载 |

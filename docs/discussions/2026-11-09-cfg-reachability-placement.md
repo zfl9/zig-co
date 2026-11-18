@@ -1,12 +1,12 @@
 # 放置判据：CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
-> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
+> 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
 > `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`LocalAddress.Flow`，以及
 > 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`（现行规则都在这里与源码注释），已评估、不做的方向在
 > `docs/closed-issues.md`，纪律与命名在 `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
 >
-> 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering.zig` 的注释，规则进 `z-spec.md`，
+> 本文的落地结论要回写到拥有它的地方：机制进 `src/z_lowering/` 的注释，规则进 `z-spec.md`，
 > 读数进 `perf-baseline.md`。讨论档不承载规则正文。
 >
 > **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
@@ -334,7 +334,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 按「收益上限 ÷ 风险」排序，两步互相独立，各自可回退。拆成可按会话推进的节点。
 
 **四个节点全部落地**（判据侧、五条路径统一、B 类 escape、spawn 展开审计），节点 4 之后
-`src/z_lowering.zig` 里不再有“一条指令之前有几个挂起点”这个概念。收益的分布与预期不同，值得记一笔：
+`src/z_lowering/` 里不再有“一条指令之前有几个挂起点”这个概念。收益的分布与预期不同，值得记一笔：
 节点 2 拿到全部帧字节收益（−127 B；`alloc-placement` 只动一个局部，其余来自 spill 与投递面），
 节点 3 只值 4 B，节点 4 是 0 B 但删掉了一整张表——三个节点里有两个的预估在实现时被证伪，这也是“先量再改”在这个仓库里必须成立的原因。
 

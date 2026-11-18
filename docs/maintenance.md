@@ -9,13 +9,27 @@
 > “触发条件 → 必须同步的表／注释／门／测试 → 验证方式”组织；一次性的修复、已关闭的判词、
 > 读数、旧水线与待办不进来。
 >
-> **当前条目**：§1 `z_lowering.zig` 扩展契约。其它维护面按同一格式追加同级章节。上游拉取见
+> **当前条目**：§1 lowering pass 扩展契约。其它维护面按同一格式追加同级章节。上游拉取见
 > `port-checklist.md`，相对上游的差异见 `fork-divergence.md`；本档不复制它们。
 
-## 1. `z_lowering.zig` 扩展契约
+## 1. lowering pass 扩展契约
 
 > 本契约回答“新增或修改 lowering 时必须同步哪些表、注释、门和测试”，不改语言语义，
 > 也不复制判词。
+
+### 1.0 源码布局
+
+`src/z_lowering.zig` 是唯一门面，只重导 `lowerFnBody`；实现全部位于 `src/z_lowering/`。
+门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
+`import-boundaries` 禁止外部直接 import 内部文件。
+
+内部文件按职责落位：`common.zig`、`air_view.zig`、`FrameLayout.zig`、`pass.zig`、
+`diagnostics.zig`、`CallSite.zig`、`operand_walk.zig`、`air_checks.zig`、`BodyTree.zig`、
+`task_drive.zig`、`InstLoc.zig`、`task_spawn.zig`、`AirWriter.zig`、`plans.zig`、
+`SuspensionGraph.zig`、`LocalAddress.zig`、`placement_checks.zig`、`plan_build.zig`、
+`Emitter.zig`、`EmittedBody.zig`、`PlanSession.zig`、`PlanTables.zig`、`SlotLayout.zig`、
+`PlacementCounts.zig`、`BodyPrologue.zig`、`emit_plan.zig`。
+新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -328,7 +342,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 按改动面选最小充分集，不把“跑过全量”当进度条：
 
 - **只改文档或注释**：`section-map`、`glossary`、`spec-refs`、`source-doc-refs` 全绿。
-- **改 `src/z_lowering.zig`**：`./work/run-unit.sh`，再按关键词跑受影响的 `run-tests` 子集；
+- **改 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）**：`./work/run-unit.sh`，再按关键词跑受影响的 `run-tests` 子集；
   主题收口时跑一次全量 `run-tests`、`run-reject`、`gates`。
 - **改放置判据或帧版式**：全量 `run-tests` + `run-reject` + `run-unit` + `gates`；收口前补
   ReleaseSafe / ReleaseFast，并逐项对照 `alloc-placement`、`register-value-placement`、

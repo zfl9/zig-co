@@ -1,17 +1,17 @@
 # z-dialect port checklist（上游拉取静默假设防线）
 
 > 地位：每次 pull/rebase 上游 tag 必走（见 `conventions.md` §6 版本策略）。
-> 背景：`z_lowering.zig` 约 60 `@ptrCast`＋35 `else` 的隐式假设全列于此；machine
+> 背景：lowering pass 约 60 `@ptrCast`＋35 `else` 的隐式假设全列于此；machine
 > 能钉的已钉 comptime（顶层 Index/Ref 布局 pin），钉不了的靠本表人肉。
 > 定案 2026-09-09（全量普查零 A 级结论的落地）。
 
 1. **新增 Air tag**：`git diff <old> <new> -- src/Air.zig` 看 Tag 枚举增量→逐一对
-   `grep -n "else =>" src/z_lowering.zig` 定级：fail-closed（reject/false/null/ok=false）
+   `grep -rn "else =>" src/z_lowering` 定级：fail-closed（reject/false/null/ok=false）
    通过；fail-open（空体跳过且下游无门兜底）必须改显式 reject。
 2. **Data/extra 布局**：diff `Air.Inst.Data` 联合＋各 `extraData` 结构→复核 walker
    `visit/extra` 分支、`bodyOf`、`pay+N` 偏移。Index/Ref 改 tag 类型时顶层
    comptime pin 先爆，仍需人肉确认新布局语义。
-3. **emit 侧的 else-drop**：`grep -n "else => {}," src/z_lowering.zig` 的每处命中逐一定级 ——
+3. **emit 侧的 else-drop**：`grep -rn "else => {}," src/z_lowering` 的每处命中逐一定级 ——
    fail-closed（reject／false／null／ok=false）通过；fail-open（空体跳过且下游无门兜底）
    必须改显式 reject。发射主开关对未列出的标签由 `TagSets.non_register` ＋
    `check-tag-placement.py` 兜底：集合内每个标签要么有专属臂、要么在拒降名列表里，缺一即 FAIL。
@@ -20,7 +20,7 @@
    const-shadow 例外。
 5. **命名与 z 元素**：只在三处带 z（都是为了跨版本 diff 可检索）——上游文件内的 z 新增
    （关键字/原语/`is_zfn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
-   API，`Type.zAbiHiddenStart` 这类），以及 **`z_lowering.zig` 自己的 pub API**：只有
+   API，`Type.zAbiHiddenStart` 这类），以及 **lowering pass 门面的 pub API**：只有
    `lowerFnBody` 一个，其内部类型与工具（`FnLoweringRecord`/`abortCompilation`/`alwaysAssert`/`debugAssert`/
    `checkLoweredAir` 等）**不带** z 前缀。用户可见的 fork 选项值（`dev.Env.llvm_only`，出现在
    `-Ddev=llvm_only` 上）保持自然拼写，fork 身份由文档注释标明而不是改名。
@@ -44,7 +44,7 @@
    `Builder.intType(0)`、`switchCaseItemRange` 的 `min.?`）。上游自 0.16.0 起在 Sema 按
    `onePossibleValue` 把这种操作数折叠成 `loop`/`block`（`continue` 发射 `repeat`），
    `switchCaseItemRange` 同时改返回 `?[2]Value`。拉到该形状之后：`tests-probe/void-switch-plain.zig`
-   转正为 `tests/`，并复核 `z_lowering.zig` 的零位 loop switch 折叠是否已冗余（先看 `singleValueRef`
+   转正为 `tests/`，并复核 lowering pass 的零位 loop switch 折叠是否已冗余（先看 `singleValueRef`
    的调用点：它同时覆盖 zfn 体内非 comptime 的零位 ref）。
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
@@ -54,7 +54,7 @@
 > 本节只回答“**先看哪个文件、每处靠什么钉子**” ✓；上方 1–7 条流程不变 ✓。
 
 **推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→
-`Air.zig`/`Air/*`（AIR 表 ✓）→ `z_lowering.zig`（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
+`Air.zig`/`Air/*`（AIR 表 ✓）→ lowering pass（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
 （类型与后端 ✓）→ 其余容纳点 ✓。理由 ✓：上游改了左边、右边就会**静默失配** ✗；越靠左越先爆 ✓。
 
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
@@ -74,10 +74,10 @@
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/gates/check-c-opt-flags.sh` ✓ |
 | `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/gates/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字的往返回归 ✓ | `./work/run-unit.sh` ✓ |
-| `src/z_lowering.zig`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（单文件隔离 ✓） | `./work/run-tests.sh` 全量 ✓ |
+| `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
 **新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
-`print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + `z_lowering.zig` ✓
+`print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + lowering pass ✓
 
 **上游 for fixture 是有意差异**：`test/cases/compile_errors/for.zig` 与
 `for_loop_error_union.zig` 的 not-indexable note 已改成含 iterator 的措辞并附 receiver 形状说明。
@@ -91,7 +91,7 @@
 `run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，门 `check-c-opt-flags.sh` ✓）。
 三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
 
-**新增依赖边**：`z_lowering.zig` 不再直接 `@import` 上游打印器或 `build_options`。操作数差分审计曾引入的
+**新增依赖边**：lowering pass 不再直接 `@import` 上游打印器或 `build_options`。操作数差分审计曾引入的
 `Air/print.zig`、`std.io.Writer.Allocating` 与 `build_options.enable_debug_extensions` 已随
 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起移除；上游改这些点不再经由本 pass 产生编译期红。
 “在 pass 内渲染 AIR”的后续代码仍须先查个案：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗

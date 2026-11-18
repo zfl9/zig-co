@@ -200,6 +200,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问“这次调用的某个实参是什么”（格式串、消息字面量、参数表边界） | `token_facts` 里的 `call` 事实：`parts` 是实参 span，`arg_literals` 与之一一对应并给出该实参的字符串字面量 run（`complete` 区分"整段就是字面量"与"`++` 前的头部"）。**禁止**用"从这里往后 N 行"的窗口定调用边界 |
 | 问“这段文本去掉注释后说什么” | `work/tools/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/tools/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
+| 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/tools/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
@@ -216,10 +217,10 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 **源码结构必须走索引桥，不是品味问题。** 行窗口与手写词法在 Zig 上有三类必然出错的形状，都与“这行看起来像代码”有关：
 
-1. **注释与字符串里的 `{` `}`**。`src/z_lowering.zig` 有 157 行的字符串字面量含花括号（`log.debug("failure: {s}", ...)` 这类格式串），
+1. **注释与字符串里的 `{` `}`**。拆分前的单文件 pass（2026-11-18 读数）有 157 行的字符串字面量含花括号（`log.debug("failure: {s}", ...)` 这类格式串），
    写出 `depth += line.count("{") - line.count("}")` 的函数作用域计算会在这里静默偏移，而偏移后的窗口仍然“看起来合理”。
    `lib/std/zig/Zir.zig` 的 `Data` union 文档里就有带 `}` 的说明，手写 `braced_block` 读到它就把 union 截成 0 个字段。
-2. **缩进不表示作用域**。本树的 `z_lowering.zig` 有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
+2. **缩进不表示作用域**。拆分前的单文件 pass（2026-11-18 读数）有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
    任何“列 0 才是函数”的正则都看不见这 198 个；任何“同缩进就是下一个声明”的规则都会把方法体的边界划到下一个 `fn` 的行号上。
    实测：一条列 0 规则把 52 个 `airViewOf` 捕获中的 18 个归到了外层自由函数而非真正持有它的方法；不同缩进的相邻声明使 `genBody` 的窗口多算了 10 行。
 3. **关键字与子句**。`fn f() !u32` 的 `!` 被解析器在解析返回类型前吃掉，`fn_body_end` 式的行扫描无法把它补回，
@@ -227,13 +228,13 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    按名字或按体内容推断都会把普通函数误当 zfn。
 
 窗口还有一个伪装：它读起来像"扫描范围"，写下来是"扫描上限"，而失效时**报的是内容错误**。
-`check-section-map.sh` 用 `NR > 60` 圈出文件头部的导航表；表目止于第 31 行，余量 28 行。
+`check-section-map.py` 用 `NR > 60` 圈出文件头部的导航表；表目止于第 31 行，余量 28 行。
 有人在表上方补 30 行说明，表目就被截断，门报的是 `the map lists 11 section(s) but the file has 17 banner(s)`
 ——读起来像少了 6 条目录，实际是扫描没走到。边界应是**文件的属性**（"头部结束于第一行代码"），
 不是某个当时够用的数字。`check-source-parsing.py` 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
-`z_lowering.zig` 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})` 以 `});` 收尾而不是 `);`，
+lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/common.zig`）以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
 看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 
@@ -246,7 +247,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - 扫全体源文件的文档引用／spec 编号——只需要行文本，不需要结构，允许直接读行。
 
 桥的 span 是**字节偏移**（`std.zig.Ast` 的 tokenStart 就是字节），不是字符串下标。含非 ASCII 的文件里两者不同，
-且错位后的切片仍然能切出“看起来像代码”的文本（实测：`z_lowering.zig` 有 27 个非 ASCII 字节，首个在文档注释的 em dash 上，
+且错位后的切片仍然能切出“看起来像代码”的文本（实测：拆分前的单文件 pass 有 27 个非 ASCII 字节，首个在文档注释的 em dash 上，
 之后的 475 个 token fact 用 `str` 切片全部偏位）。所以：**永远用 `SourceText.slice`／`SourceText.collapsed` 取 span 文本，
 不要拿 `read_text()` 的结果去切 span**；要按字面量定位偏移用 `SourceText.index`。桥公布 `span_unit: "byte"`，
 客户端拿不到它就拒跑，所以单位不会靠猜。
@@ -579,18 +580,34 @@ release：0.15.2+ztask
 
 ## 7. 代码纪律（高内聚·低耦合·最小侵入）
 
-**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛 `src/z_lowering.zig` 单 `pass`，各层仅留最小必要改动与门禁，
+**目标**：`z` 语义对上游 `zig 0.15.2` 最小侵入；变体逻辑收敛在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`），各层仅留最小必要改动与门禁，
 方便 `git diff --stat` 一键重放 `port` 到新版上游。
 
+**模块门面与内部目录**：Zig 的 `pub` 只控制一个文件模块的导出面，没有包级私有。本仓新增模块沿用社区惯例：`foo.zig`
+是唯一公共入口，`foo/*.zig` 是它的内部实现；外部只 import `foo.zig`，内部文件之间可以互相 `pub`，但门面本身只导出
+真正对外的符号。该边界由 `import-boundaries` 门守护：它从上游基线推导哪些门面是本仓新增的，再从 AST 桥的 `call`
+事实读 `@import` 实参，检查外部是否直接 import 内部文件、以及每个内部文件是否从门面可达；上游已有的嵌套门面例外
+不追改，新增模块不得再制造例外。
+
+**内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，
+不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、
+`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。
+纯过程集合用 `snake_case`，像 `Sema/arith.zig`、`Air/print.zig` 那样，例如 `task_drive.zig`、`emit_plan.zig`。
+union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct，这种文件保留 `pub const Foo = ...;` 包装，
+或把它收进某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件里成为 `Owner.Child`；
+被多个文件独立引用的类型才单独成文件。import 方可以继续用 alias（`const appendInst = AirWriter.appendInst;`）
+保持调用点不变，所以这类搬移是结构改动，不是标识符重命名。
+
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
-的 friendly 程度（逻辑收敛到 `z_lowering.zig` 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
+的 friendly 程度（逻辑收敛到 lowering pass 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
 最小必要改动）。
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
 
 **注释**：
 - 每处新增首行 `// z-dialect：` 或 `/// z-dialect：` 段注，写清职责、时序与守卫原因；无注释的新分支视为未完成。
-- `AIR` 新 `tag` 就是 `z_lowering.zig` 的输入契约，其余层只做防御透传；控制流展开不离开 `z_lowering.zig`
+- `AIR` 新 `tag` 就是 `z_lowering.zig` 的输入契约，其余层只做防御透传；控制流展开不离开 lowering pass
   （Sema 只做发射层合成，`port` 边界见 `z-spec.md` 的“最小侵入”节）。
 
 **瘦身铁律（编译期剔除，禁止删上游文件）**：删上游文件制造 git diff 噪音，上游更新 rebase 冲突爆炸。
@@ -612,7 +629,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 **在增长之前取下的切片，增长之后即指向已释放内存**——Release 下不填充也不检查，body 里会静默
 留下任意残值（miscompile 且难查）。
 
-**写法**：`z_lowering.zig`（以及任何新增的 `air_extra` 写入方）一律
+**写法**：lowering pass（以及任何新增的 `air_extra` 写入方）一律
 **先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`**；此后不得再出现可增长的
 `addExtra`/`append`。body 一律经 `BodyRef`（偏移句柄，每次 `get()` 从 live 表重算基址）或
 `BodyCursor`（循环形，每次 `next()` 重算基址）持有，禁止把切片绑在可能增长的语句两边。
@@ -877,7 +894,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 ### 8.11 z 方言专名
 
 - **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZTaskInfo`、`recordZUserRetType`、
-  `recordZCallEdge`、`noteZYield`、`expandZCall`、`taskTypeOfZFn`、`is_zfn`、`z_lowering.zig`。
+  `recordZCallEdge`、`noteZYield`、`expandZCall`、`taskTypeOfZFn`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记

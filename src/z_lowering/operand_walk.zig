@@ -1,0 +1,803 @@
+//! Operand walk and replacement in the lowering pass.
+
+// Navigation map (file order; every section banner repeats the name below).
+//   Operand walk and replacement
+// ==== Operand walk and replacement ====
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+
+const DefinitionVisibility = @import("./EmittedBody.zig").DefinitionVisibility;
+const PayloadWindow = @import("./placement_checks.zig").PayloadWindow;
+const TagSets = @import("./plans.zig").TagSets;
+const airViewOf = @import("./air_view.zig").airViewOf;
+const log = @import("./common.zig").log;
+/// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
+/// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
+/// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
+/// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
+/// the function, preserving the baseline). `ok=false` is a verdict about the program's shape and
+/// nothing else: the one failure here that is not a shape -- an allocation while collecting
+/// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
+/// is unmodeled" never reports a memory failure as a construct it cannot read.
+/// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
+/// always passes the toIndex guard (interned refs of types/consts auto-excluded,
+/// preventing crosstalk).
+/// The declared member is the one hand-maintained link: its `Ref` fields are the operand
+/// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
+/// integers are payloads (extra-array offsets, lengths, widths).
+/// Operand walker generic over Sema constness (single traversal, zero drift).
+/// RefReader (*const Sema) is structurally write-incapable: replace writes need a
+/// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
+/// analysis (comptime branch), so const-side operand visits always carry null (a replace
+/// ctx arriving with null fails loudly in visitOperand, never silently).
+pub fn OperandWalker(comptime SemaPtr: type) type {
+    const read_only = SemaPtr == *const Sema;
+    return struct {
+        sema: SemaPtr,
+        const Self = @This();
+
+        pub const VisitContext = union(enum) {
+            find: Air.Inst.Index,
+            replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+            // Self-check assertion: verify operand reference integrity (visibility miss =
+            // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
+            check: CheckScope,
+            // Enumeration: append every operand field to the list instead of answering about one
+            // target, so one walk yields the instruction's whole operand list. `found` has no target to
+            // answer about here and stays false.
+            collect: *std.ArrayListUnmanaged(Air.Inst.Index),
+        };
+        /// One walk's answer. `ok` is the mode's verdict: in `.check`, every operand reference is
+        /// inside the visible set; in `.replace`, the requested write landed; `.find` and `.collect`
+        /// answer true because they have no integrity question. `found` says the target was seen.
+        pub const VisitResult = struct {
+            ok: bool,
+            found: bool,
+
+            /// The identity of `merge`: a walk that has refused nothing and seen nothing yet.
+            const clean: VisitResult = .{ .ok = true, .found = false };
+
+            /// The verdict of two walks of the same instruction. Both halves have to hold, and
+            /// either walk may have seen the target, so the combination is spelled once here: a
+            /// new arm cannot invert half of it while the other arms keep the old conjunction.
+            pub fn merge(lhs: VisitResult, rhs: VisitResult) VisitResult {
+                return .{ .ok = lhs.ok and rhs.ok, .found = lhs.found or rhs.found };
+            }
+        };
+
+        /// Operand-integrity scope of a `.check` walk. The emit-order audit walks containers in the
+        /// order they are laid down, so it fills a set as it goes; the emitted body answers the same
+        /// question from its own structure, because a set holding every definition visible in a block
+        /// costs one entry per block and per instruction.
+        pub const CheckScope = union(enum) {
+            set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+            visibility: *const DefinitionVisibility,
+
+            pub fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
+                return switch (scope) {
+                    .set => |set| set.contains(idx),
+                    .visibility => |visibility| visibility.contains(idx),
+                };
+            }
+        };
+
+        /// Mutable-address supplier for replace writes (const side prunes to null).
+        pub fn writableRef(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+            if (read_only) return null;
+            return ptr;
+        }
+        pub fn writableExtra(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+            if (read_only) return null;
+            return @ptrCast(ptr);
+        }
+        pub fn visitOperand(
+            walker: *Self,
+            value_ref: Air.Inst.Ref,
+            ptr: ?*Air.Inst.Ref,
+            ctx: VisitContext,
+        ) Zcu.SemaError!VisitResult {
+            // `.none` is a legal operand value (see the `.z_spawn` arm): it names no instruction, so
+            // every visit mode treats it as nothing to read. `toIndex` asserts instead.
+            const operand_inst = value_ref.toIndexAllowNone() orelse return .{ .ok = true, .found = false };
+            switch (ctx) {
+                .find => |target| return .{ .ok = true, .found = operand_inst == target },
+                .check => |scope| {
+                    if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
+                    // Index only: the tag is what a reader would want next, and reading the AIR array
+                    // at an index this check believes is outside the scope is exactly the read the
+                    // check cannot take. The three self-check lines that do name a tag read an index
+                    // they have already walked to.
+                    log.debug("self-check: dangling-operand inst=%{d}", .{operand_inst});
+                    return .{ .ok = false, .found = false };
+                },
+                .collect => |list| {
+                    // A failed allocation is the environment's, not the program's: it goes up the error
+                    // channel so the caller reports out-of-memory. Folding it into `ok = false` would
+                    // hand it to wording that says this construct cannot be read, and the two callers
+                    // that answer an unreadable instruction by aborting would turn a malloc failure
+                    // into an ICE. A fixed operand buffer is not the alternative: it would bound the
+                    // walk's reach and start dropping operands silently.
+                    try list.append(walker.sema.gpa, operand_inst);
+                    return .{ .ok = true, .found = false };
+                },
+                .replace => |replacement| {
+                    if (operand_inst != replacement.old) return .{ .ok = true, .found = false };
+                    const dest_ptr = ptr orelse {
+                        log.debug("self-check: replace-on-read-only-walker inst=%{d}", .{operand_inst});
+                        return .{ .ok = false, .found = false };
+                    };
+                    dest_ptr.* = replacement.new;
+                    return .{ .ok = true, .found = true };
+                },
+            }
+        }
+
+        /// Visit `count` consecutive `air_extra` words beginning at `start` as a run of `Ref`s.
+        /// The five call sites that read such a run differ only in how they find it; routing them
+        /// through one entry keeps the writable-pointer convention in one place, where
+        /// `writableExtra` decides whether the visit may replace in the read-only walker.
+        pub fn visitRefRun(
+            walker: *Self,
+            start: usize,
+            count: usize,
+            ctx: VisitContext,
+        ) Zcu.SemaError!VisitResult {
+            var outcome = VisitResult.clean;
+            for (0..count) |k| {
+                const ref_ptr = &walker.sema.air_extra.items[start + k];
+                outcome = outcome.merge(try walker.visitOperand(
+                    @as(Air.Inst.Ref, @enumFromInt(ref_ptr.*)),
+                    walker.writableExtra(ref_ptr),
+                    ctx,
+                ));
+            }
+            return outcome;
+        }
+
+        /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
+        /// slots and nothing else. `Index` fields name containers, plain integers are payloads
+        /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
+        /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
+        /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
+        pub fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
+            const Member = @TypeOf(member_ptr.*);
+            if (Member == Air.Inst.Ref) {
+                return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
+            }
+            var outcome = VisitResult.clean;
+            switch (@typeInfo(Member)) {
+                .@"struct" => |struct_info| {
+                    inline for (struct_info.fields) |field| {
+                        if (field.type != Air.Inst.Ref) continue;
+                        const field_ptr = &@field(member_ptr.*, field.name);
+                        outcome = outcome.merge(try walker.visitOperand(field_ptr.*, walker.writableRef(field_ptr), ctx));
+                    }
+                },
+                else => {},
+            }
+            return outcome;
+        }
+
+        pub fn visitExtra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
+            const items = walker.sema.air_extra.items;
+            const bin_pair = struct {
+                pub fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
+                    const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
+                    const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
+                    const first_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
+                    const second_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
+                    return first_result.merge(second_result);
+                }
+            }.applyPair;
+            switch (tag) {
+                // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
+                // select/mul_add).
+                .slice,
+                .slice_elem_ptr,
+                .ptr_elem_ptr,
+                .ptr_add,
+                .ptr_sub,
+                .add_with_overflow,
+                .sub_with_overflow,
+                .mul_with_overflow,
+                .shl_with_overflow,
+                .select,
+                .mul_add,
+                .cmp_vector,
+                .cmp_vector_optimized,
+                .z_resume,
+                .z_cancel,
+                => return bin_pair(walker, payload, ctx),
+                // vector_store_elem payload same as Bin (vector_ptr handled at the variant
+                // layer).
+                .vector_store_elem => return bin_pair(walker, payload, ctx),
+                .struct_field_ptr, .struct_field_val => {
+                    const extra_ptr = &items[payload];
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                },
+                .union_init => {
+                    const extra_ptr = &items[payload + 1];
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                },
+                // TryPtr extra (try_ptr): the operand is the leading ptr field; the trailing
+                // body is an index table, skipped.
+                .try_ptr, .try_ptr_cold => {
+                    const extra_ptr = &items[payload];
+                    return walker.visitOperand(
+                        @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
+                        walker.writableExtra(extra_ptr),
+                        ctx,
+                    );
+                },
+                .field_parent_ptr => {
+                    const extra_ptr = &items[payload];
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                },
+                .cmpxchg_weak, .cmpxchg_strong => {
+                    const first_ptr = &items[payload];
+                    const second_ptr = &items[payload + 1];
+                    const third_ptr = &items[payload + 2];
+                    const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
+                    const second_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
+                    const third_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
+                    return first_result.merge(second_result).merge(third_result);
+                },
+                .atomic_rmw => {
+                    const extra_ptr = &items[payload];
+                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
+                },
+                .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                    return walker.visitRefRun(payload + 1, @intCast(items[payload]), ctx);
+                },
+                // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
+                // plus the init arguments trailing the struct. The offsets are literals because this
+                // arm hands `visitOperand` writable pointers, which a decoded struct copy cannot
+                // provide; `walk-lockstep` pins them against the Ref fields Air.zig declares, and
+                // pins the count word and trailing table against the writer's citation, so the
+                // mirror is checked rather than trusted. `init_fn` is a function value, which
+                // `visitOperand` reads as nothing to read, and `ctx_value` is `.none` whenever the
+                // context declares `init` (the pass builds the field by calling `init_fn`, not from
+                // a value), so `.none` must stay a legal input here. The trailing init arguments are
+                // references as well, and the layout walk runs before the spawn expansion: a local or
+                // a call result handed to a child that way has to be visible to the promotion and
+                // spill analyses, or a value read across a suspension would be left in stack
+                // storage that does not survive it.
+                .z_spawn => {
+                    var outcome = try walker.visitRefRun(payload, 5, ctx);
+                    outcome = outcome.merge(try walker.visitRefRun(
+                        payload + 6,
+                        @intCast(items[payload + 5]),
+                        ctx,
+                    ));
+                    return outcome;
+                },
+                // No Ref extra (bodies are index lists/u32/strings/types, safely ignored).
+                .block,
+                .dbg_inline_block,
+                .loop,
+                .cond_br,
+                .@"try",
+                .try_cold,
+                .dbg_var_ptr,
+                .dbg_var_val,
+                .dbg_arg_inline,
+                => return .{ .ok = true, .found = false },
+                // Uncovered (with Ref extra or unknown): conservatively skip the function.
+                else => return .{ .ok = false, .found = false },
+            }
+        }
+
+        /// Visit the argument table of the call a `zcall` z instruction owns. The inner call is cut
+        /// out of the block flow, so it is not a body member and has no node of its own: no body scan
+        /// reaches its arguments, and the z instruction stands in for it without duplicating a ref
+        /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
+        /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
+        /// see the call site's arguments asks for them here (`walkInstruction`).
+        pub fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+            const tags = walker.sema.air_instructions.items(.tag);
+            if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
+            const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
+            const inner_call_inst = airViewOf(walker.sema).extraData(Air.ZCall, payload).data.inner_call;
+            const inner_tag = tags[@intFromEnum(inner_call_inst)];
+            switch (inner_tag) {
+                .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
+                else => return .{ .ok = true, .found = false },
+            }
+            const inner_payload = walker.sema.air_instructions.items(.data)[@intFromEnum(inner_call_inst)].pl_op.payload;
+            return walker.visitExtra(inner_tag, inner_payload, ctx);
+        }
+
+        pub fn visit(walker: *Self, idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+            const sema = walker.sema;
+            const tags = sema.air_instructions.items(.tag);
+            const datas = sema.air_instructions.items(.data);
+            const tag = tags[@intFromEnum(idx)];
+            // tag switch: variant membership follows print.zig grouping (miscategorization =
+            // bad decoding; better to leak into else and skip).
+            switch (tag) {
+                // un_op (print writeUnOp group): single value operand.
+                .is_null,
+                .is_non_null,
+                .is_null_ptr,
+                .is_non_null_ptr,
+                .is_err,
+                .is_non_err,
+                .is_err_ptr,
+                .is_non_err_ptr,
+                .ret,
+                .ret_safe,
+                .ret_load,
+                .is_named_enum_value,
+                .tag_name,
+                .error_name,
+                .sqrt,
+                .sin,
+                .cos,
+                .tan,
+                .exp,
+                .exp2,
+                .log,
+                .log2,
+                .log10,
+                .floor,
+                .ceil,
+                .round,
+                .trunc_float,
+                .neg,
+                .neg_optimized,
+                .cmp_lt_errors_len,
+                .set_err_return_trace,
+                .c_va_end,
+                => return walker.memberOperands(&datas[@intFromEnum(idx)].un_op, ctx),
+                // bin_op (print writeBinOp group): dual value operands.
+                .add,
+                .add_optimized,
+                .add_safe,
+                .add_wrap,
+                .add_sat,
+                .sub,
+                .sub_optimized,
+                .sub_safe,
+                .sub_wrap,
+                .sub_sat,
+                .mul,
+                .mul_optimized,
+                .mul_safe,
+                .mul_wrap,
+                .mul_sat,
+                .div_float,
+                .div_trunc,
+                .div_floor,
+                .div_exact,
+                .rem,
+                .mod,
+                .bit_and,
+                .bit_or,
+                .xor,
+                .cmp_lt,
+                .cmp_lte,
+                .cmp_eq,
+                .cmp_gte,
+                .cmp_gt,
+                .cmp_neq,
+                .bool_and,
+                .bool_or,
+                .store,
+                .store_safe,
+                .array_elem_val,
+                // Atomic stores share the bin shape (Sema's storePtr2 calls addBinOp for every
+                // store tag: lhs = pointer, rhs = value). Missing them left the operands unmodeled
+                // (ok = false), and the leaf's crossing scan treats that as a refusal, so a zfn
+                // holding one atomic store kept its z instruction and only the codegen backstop fired
+                // (as in the yield-family case `atomic-store-cross`).
+                .atomic_store_unordered,
+                .atomic_store_monotonic,
+                .atomic_store_release,
+                .atomic_store_seq_cst,
+                .slice_elem_val,
+                .ptr_elem_val,
+                .shl,
+                .shl_exact,
+                .shl_sat,
+                .shr,
+                .shr_exact,
+                .set_union_tag,
+                .min,
+                .max,
+                .div_float_optimized,
+                .div_trunc_optimized,
+                .div_floor_optimized,
+                .div_exact_optimized,
+                .rem_optimized,
+                .mod_optimized,
+                .cmp_lt_optimized,
+                .cmp_lte_optimized,
+                .cmp_eq_optimized,
+                .cmp_gte_optimized,
+                .cmp_gt_optimized,
+                .cmp_neq_optimized,
+                .memcpy,
+                .memmove,
+                .memset,
+                .memset_safe,
+                => return walker.memberOperands(&datas[@intFromEnum(idx)].bin_op, ctx),
+                // ty_pl + Ref array (aggregate_init): the elements are the extra table, one Ref
+                // each, counted by the aggregate type (struct fields / array / vector len; see
+                // InternPool.aggregateTypeLen). Struct literals land here, so leaving it to the
+                // unknown-tag fall-through would reject every function that builds an aggregate.
+                .aggregate_init => {
+                    const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                    const agg_ty = ty_pl.ty.toType();
+                    const elem_count: usize = @intCast(agg_ty.arrayLen(sema.pt.zcu));
+                    return walker.visitRefRun(ty_pl.payload, elem_count, ctx);
+                },
+                // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
+                // crosstalk on ty handled by the toIndex guard).
+                .not,
+                .bitcast,
+                .load,
+                .fptrunc,
+                .fpext,
+                .intcast,
+                .intcast_safe,
+                .trunc,
+                .optional_payload,
+                .optional_payload_ptr,
+                .optional_payload_ptr_set,
+                .errunion_payload_ptr_set,
+                .wrap_optional,
+                .unwrap_errunion_payload,
+                .unwrap_errunion_err,
+                .unwrap_errunion_payload_ptr,
+                .unwrap_errunion_err_ptr,
+                .wrap_errunion_payload,
+                .wrap_errunion_err,
+                .slice_ptr,
+                .slice_len,
+                .ptr_slice_len_ptr,
+                .ptr_slice_ptr_ptr,
+                .struct_field_ptr_index_0,
+                .struct_field_ptr_index_1,
+                .struct_field_ptr_index_2,
+                .struct_field_ptr_index_3,
+                .array_to_slice,
+                .float_from_int,
+                .splat,
+                .int_from_float,
+                .int_from_float_optimized,
+                .int_from_float_safe,
+                .int_from_float_optimized_safe,
+                .get_union_tag,
+                .clz,
+                .ctz,
+                .popcount,
+                .byte_swap,
+                .bit_reverse,
+                .abs,
+                .error_set_has_value,
+                .addrspace_cast,
+                .c_va_arg,
+                .c_va_copy,
+                .z_yield,
+                .z_task,
+                => return walker.memberOperands(&datas[@intFromEnum(idx)].ty_op, ctx),
+                // Members with no value operand (no_op, ty, arg, dbg_stmt, repeat, ty_nav,
+                // inferred_alloc*): the type slots decode to null and the rest are indexes or
+                // payloads (arg.zir_param_index, repeat.loop_inst, dbg_stmt.line/column).
+                .trap,
+                .breakpoint,
+                .dbg_empty_stmt,
+                .unreach,
+                .ret_addr,
+                .frame_addr,
+                .save_err_return_trace_index,
+                .alloc,
+                .ret_ptr,
+                .err_return_trace,
+                .c_va_start,
+                .arg,
+                .dbg_stmt,
+                .repeat,
+                .inferred_alloc,
+                .inferred_alloc_comptime,
+                .runtime_nav_ptr,
+                .z_label,
+                // z_br payload is a pure id (ZLabel alias), no value references.
+                .z_br,
+                => return .{ .ok = true, .found = false },
+                // br and switch_dispatch: swap only the operand. `block_inst` names a container by
+                // index (a branch target, or the switch a dispatch returns to), so the walk reads
+                // exactly the operand member; `memberOperands` skips that field because only
+                // `Air.Inst.Ref` members are visited and `block_inst` is an `Air.Inst.Index`.
+                .br, .switch_dispatch => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
+                // pl_op + no Ref extra: the operand member holds only the value reference.
+                .cond_br,
+                .@"try",
+                .try_cold,
+                .dbg_var_ptr,
+                .dbg_var_val,
+                .dbg_arg_inline,
+                .wasm_memory_grow,
+                // z_cond_br's ZCondBr payload holds two label numbers and the prong hints of
+                // the branch it replaces, so the operand is still its only reference.
+                .z_cond_br,
+                => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
+                // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
+                // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
+                // index table, skipped - see extra().
+                .try_ptr, .try_ptr_cold => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                // pl_op + switch extra: swap only the operand (the tested value is the true
+                // reference); skip all of extra - hints are u32 bags, items/ranges are
+                // comptime constants (toIndex always null, swapping harmless but pointless),
+                // bodies are index tables (flat scan covers each). Swapping the match table by
+                // mistake = silent miscompile, so explicitly skipped.
+                .switch_br, .loop_switch_br => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
+                // pl_op+Bin extra:operand+lhs/rhs.
+                .select, .mul_add => {
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    return member_result.merge(extra_result);
+                },
+                // asm: the Ref operands live in the extra record (output pointers first, then input
+                // values), so the generic "no Ref extra" arm would leave the operands unmodeled and
+                // the callers read that as a refusal (the same class of gap as the atomic store
+                // above). Walk the Ref table by hand: the clobber value is an interned constant and
+                // the source strings follow the Refs, so only the leading outputs_len + inputs_len
+                // entries are references.
+                .assembly => {
+                    const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                    const asm_extra = airViewOf(sema).extraData(Air.Asm, ty_pl.payload);
+                    const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
+                        asm_extra.data.inputs_len;
+                    return walker.visitRefRun(asm_extra.end, ref_count, ctx);
+                },
+                // pl_op+AtomicRmw extra: member operand + extra.operand.
+                .atomic_rmw => {
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    return member_result.merge(extra_result);
+                },
+                // pl_op + Call extra: func (member operand) + args table.
+                .call, .call_always_tail, .call_never_tail, .call_never_inline => {
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    return member_result.merge(extra_result);
+                },
+                // ty_pl + no Ref extra (index bodies/u32): safely ignored.
+                .block,
+                .dbg_inline_block,
+                .loop,
+                => return .{ .ok = true, .found = false },
+                // ty_pl + z z instruction:
+                // zcall = ZCall{args_len, inner_call, cleanup_off, cleanup_len}, where `inner_call`
+                // is the inner `.call`'s instruction index (an `Index`, not a `Ref`): Sema cuts that
+                // call out of the block flow, so no body owns it and callee + args stay in its own
+                // argument table, walked by `visitCallArgs` right after this arm returns. The z
+                // instruction owns no operand of its own here; the cleanup words name an
+                // `air_extra` body that the site's cancel arm enters.
+                .z_call => return .{ .ok = true, .found = false },
+                // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len} plus
+                // the init arguments trailing that struct: the decode lives in `extra()`, where the
+                // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
+                // only hands the payload over. A field reorder or an argument-count change now fails that gate
+                // instead of silently dropping an operand.
+                .z_spawn => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
+                .slice,
+                .slice_elem_ptr,
+                .ptr_elem_ptr,
+                .ptr_add,
+                .ptr_sub,
+                .add_with_overflow,
+                .sub_with_overflow,
+                .mul_with_overflow,
+                .shl_with_overflow,
+                .z_resume,
+                .z_cancel,
+                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                // ty_pl + misc Ref extra (1-3 slots each, see extra()): handle per tag.
+                .struct_field_ptr,
+                .struct_field_val,
+                .union_init,
+                .field_parent_ptr,
+                .cmpxchg_weak,
+                .cmpxchg_strong,
+                .cmp_vector,
+                .cmp_vector_optimized,
+                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
+                .atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
+                .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
+                .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
+                .vector_store_elem => {
+                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
+                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
+                    return member_result.merge(extra_result);
+                },
+                // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
+                // ShuffleTwoMask), never Refs, and the runtime operands follow it right after; the mask
+                // length is the result vector's element count. Skipping these two tags made every body
+                // that shuffles a runtime vector is refused at alloc-rewrite, because `visit` answers for
+                // every instruction it is handed, not only for the ones holding the searched ref.
+                .shuffle_one => {
+                    const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                    const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                    const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
+                    return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
+                },
+                .shuffle_two => {
+                    const ty_pl = datas[@intFromEnum(idx)].ty_pl;
+                    const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                    const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
+                    const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
+                    const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
+                    const b_result = try walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
+                    return a_result.merge(b_result);
+                },
+                // The fault happens at the shuffle itself on its first execution, not after a
+                // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
+                // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
+                // references. The rewrite walks read that as "cannot rewrite" and refuse the
+                // function, recording the tag as a shape failure whose wording `walkUnsupportedNote`
+                // owns; the walk lockstep gate keeps this set equal to the acknowledged unsupported
+                // set, so a tag that arrives here without a wording fails loudly there.
+                // Skipping the function is the baseline-safe direction; coverage grows with probes.
+                else => return .{ .ok = false, .found = false },
+            }
+        }
+    };
+}
+pub const RefRewriter = OperandWalker(*Sema);
+/// The find/collect instance: those call sites answer about an operand field and never rewrite one,
+/// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
+/// A replace added to one of them would need a mutable pointer the type cannot hand out.
+pub const RefReader = OperandWalker(*const Sema);
+/// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
+/// "member.field". The list exists to be reported by the build-time check below.
+pub const UnenumeratedFieldReport = struct {
+    items: [16][]const u8 = undefined,
+    len: usize = 0,
+
+    pub fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
+        // `add` only runs at comptime (the caller is a `comptime` block), so overflow can fail the
+        // build. Returning instead would turn the capacity into a silent cap: a field past it would
+        // simply stop being reported, and a check that covers less would read as complete.
+        if (self.len >= self.items.len) {
+            @compileError("UnenumeratedFieldReport is full: raise the capacity");
+        }
+        self.items[self.len] = path;
+        self.len += 1;
+    }
+};
+/// `Air.Inst.Index` fields name containers instead of operands, so `memberOperands` skips them on
+/// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
+/// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
+/// read.
+pub const ContainerFields = struct {
+    pub const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
+        .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
+        .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
+    };
+
+    pub fn isNamed(comptime member: []const u8, comptime field: []const u8) bool {
+        inline for (entries) |named| {
+            if (comptime std.mem.eql(u8, named.member, member) and std.mem.eql(u8, named.field, field)) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
+/// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
+/// this version does not know stops the build, where the decision belongs, instead of being walked
+/// past as "holds nothing".
+pub fn typeMentions(comptime T: type, comptime Needle: type) bool {
+    if (T == Needle) return true;
+    return switch (@typeInfo(T)) {
+        .@"struct" => |info| blk: {
+            inline for (info.fields) |field| {
+                if (typeMentions(field.type, Needle)) break :blk true;
+            }
+            break :blk false;
+        },
+        .@"union" => |info| blk: {
+            inline for (info.fields) |field| {
+                if (typeMentions(field.type, Needle)) break :blk true;
+            }
+            break :blk false;
+        },
+        .array => |info| typeMentions(info.child, Needle),
+        .vector => |info| typeMentions(info.child, Needle),
+        .optional => |info| typeMentions(info.child, Needle),
+        .pointer => |info| typeMentions(info.child, Needle),
+        .error_union => |info| typeMentions(info.error_set, Needle) or typeMentions(info.payload, Needle),
+        .int, .float, .bool, .void, .noreturn, .null, .undefined, .comptime_int, .comptime_float, .@"enum", .@"fn", .enum_literal, .error_set, .type, .@"opaque", .frame, .@"anyframe" => false,
+    };
+}
+/// Collect the fields of one `Air.Inst.Data` member that the operand walk cannot reach. The walk
+/// reaches a member that is a `Ref` itself and, for a member that is a struct, the fields whose
+/// type is exactly `Air.Inst.Ref`; everything else holding a reference is invisible to it, and the
+/// walk's answer is what the promotion and liveness rules decide on. A reference nested below a
+/// struct field is the case that would otherwise slip through silently: no rule would see the
+/// operand and the local would keep its stack placement across a suspension.
+pub fn collectUnenumerated(
+    comptime member: []const u8,
+    comptime Member: type,
+    report: *UnenumeratedFieldReport,
+) void {
+    if (Member == Air.Inst.Ref) return;
+    switch (@typeInfo(Member)) {
+        .@"struct" => |info| {
+            inline for (info.fields) |field| {
+                if (field.type == Air.Inst.Ref) continue;
+                const path = comptime std.fmt.comptimePrint("{s}.{s}", .{ member, field.name });
+                if (typeMentions(field.type, Air.Inst.Ref)) {
+                    report.add(path);
+                    continue;
+                }
+                if (field.type == Air.Inst.Index) {
+                    if (!ContainerFields.isNamed(member, field.name)) report.add(path);
+                    continue;
+                }
+                if (typeMentions(field.type, Air.Inst.Index)) report.add(path);
+            }
+        },
+        else => {
+            if (typeMentions(Member, Air.Inst.Ref) or typeMentions(Member, Air.Inst.Index)) {
+                report.add(comptime std.fmt.comptimePrint("{s}", .{member}));
+            }
+        },
+    }
+}
+comptime {
+    var report: UnenumeratedFieldReport = .{};
+    for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
+        collectUnenumerated(member.name, member.type, &report);
+    }
+    if (report.len != 0) {
+        @compileError("Air.Inst.Data field the operand walk cannot reach: " ++ report.items[0]);
+    }
+}
+test "the operand walk reaches every Air.Inst.Data field that holds a reference" {
+    const violations = comptime count: {
+        var report: UnenumeratedFieldReport = .{};
+        for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
+            collectUnenumerated(member.name, member.type, &report);
+        }
+        break :count report.len;
+    };
+    try std.testing.expectEqual(@as(usize, 0), violations);
+}
+test "the operand walk reports a reference nested below a struct field" {
+    const Nested = struct { inner: struct { operand: Air.Inst.Ref } };
+    const violations = comptime count: {
+        var report: UnenumeratedFieldReport = .{};
+        collectUnenumerated("nested", Nested, &report);
+        break :count report.len;
+    };
+    try std.testing.expectEqual(@as(usize, 1), violations);
+}
+test "the reference scan window follows the tag's own payload member" {
+    // `repeat` writes four bytes (`loop_inst`), so a scan reading the whole payload reads four bytes
+    // this instruction never wrote, and a leftover there can decode as a live reference. The window
+    // has to come from the tag; the lockstep gate in `work/tools/gates/check-air-data-lockstep.py`
+    // re-derives the narrow list from `Air.zig` and fails when it drifts.
+    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.repeat, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 0), PayloadWindow.of(.ret_addr, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.sqrt, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.br, PayloadWindow.bytes));
+    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.add, PayloadWindow.bytes));
+}
+test "the narrow window table names each tag once and stays inside the payload" {
+    var seen: [TagSets.count]bool = @splat(false);
+    for (PayloadWindow.narrow) |narrow| {
+        try std.testing.expect(!seen[@intFromEnum(narrow.tag)]);
+        seen[@intFromEnum(narrow.tag)] = true;
+        const window = PayloadWindow.of(narrow.tag, PayloadWindow.bytes);
+        try std.testing.expect(window < PayloadWindow.bytes);
+    }
+}

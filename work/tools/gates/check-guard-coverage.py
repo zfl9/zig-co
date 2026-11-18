@@ -71,13 +71,13 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import SourceText, load_files  # noqa: E402
 
 GUARD_SOURCES = (
     "lib/std/zig/AstGen.zig",
     "src/Sema.zig",
-    "src/z_lowering.zig",
 )
 CASE_DIR = REPO_ROOT / "tests-reject"
 POSITIVE_DIR = REPO_ROOT / "tests"
@@ -429,6 +429,10 @@ def main(argv):
 
     records = load_files(paths)
     sources = {path: SourceText(path, record) for path, record in records.items()}
+    lower_set = lowering_sources.load()
+    lower_path = lower_set.record["path"]
+    records[lower_path] = lower_set.record
+    sources[lower_path] = lower_set.source
     inventory, derived = guard_inventory(records, sources)
 
     # The derived forwarders are the inventory's own answer to "which wrappers exist", so a

@@ -58,6 +58,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from air_facts import air_tag_docs  # noqa: E402 (sibling helper, located by its own marker)
 from expression_facts import Expressions  # noqa: E402
@@ -270,8 +271,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        record = load_file(args.file)
-        source = SourceText(args.file, record)
+        source_set = lowering_sources.load(args.file)
+        record = source_set.record
+        source = source_set.source
         all_tags = set(air_tag_docs(load_file(args.air)))
         count = tag_count(record, source)
         containers = tag_list(record, source, CONTAINER_LIST)

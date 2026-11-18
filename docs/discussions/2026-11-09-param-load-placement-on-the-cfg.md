@@ -1,6 +1,6 @@
 # 形参 load 放置：CFG 判环与单入口 cycle 的边界
 
-> 记录日期 2026-11-09；对象是 `src/z_lowering.zig` 的 `BodyPrologue.rewriteStorage`、
+> 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `BodyPrologue.rewriteStorage`、
 > `SuspensionGraph.hasCycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
 > `cleanupOwner`/`firstBodyMember`，以及形参 load 的容器 preheader 与 cleanup entry。**已落地**；
 > 本文是设计记录，只作参考、**不作判据**：机制进源码注释，现行规则见

@@ -1,6 +1,6 @@
 # 跨挂起 CFG 基础设施复核：判据、隐藏 use 与成熟编译器对照
 
-> 记录日期 2026-11-11；对象是 `src/z_lowering.zig` 的 `EmissionOrder`、`SuspensionGraph`、
+> 记录日期 2026-11-11；对象是 `src/z_lowering/` 的 `EmissionOrder`、`SuspensionGraph`、
 > `classifySuspendCrossing`、`driveRootSet`、`LocalAddress.Flow`，以及五个消费“跨挂起”判据的放置站点。
 > 本文是复核记录与设计参考，**不作判据**；语义权威是 `docs/z-spec.md`，现行机制在源码注释，
 > 纪律与命名在 `docs/conventions.md`，当前待办在 `docs/open-issues.md`。
@@ -90,7 +90,7 @@ continuation label 之后（pos 44）就读取了它。
 
 相关代码路径（函数名是现名；行号是本次复核时的位置）：
 
-- `buildPlanTables`（`src/z_lowering.zig:11924`）在“就绪”判定里选择 `.store` 直投：
+- `buildPlanTables`（`src/z_lowering/PlanTables.zig:371`）在“就绪”判定里选择 `.store` 直投：
   `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和
   `volatile`，**不检查目标指针在 resume 之后是否可用**。
 - `Emitter.callResultLocation`（`:9671`）对 `.store` 直接返回：
@@ -626,7 +626,7 @@ build/stage3/.source-stamp = 976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e
 
 用 `source work/tools/lib/source-stamp.sh; zig_co_source_fingerprint "$PWD"` 复核，指纹相同。
 本次只跑定向探针，没有跑全量矩阵；不把探针结果当水线，也不声称 `run-tests`／`gates` 已通过。
-复核结束后工作树若继续改动 `src/z_lowering.zig`，本文的行号与“当前代码”判断都需要按新树重读；
+复核结束后工作树若继续改动 `src/z_lowering/`，本文的行号与“当前代码”判断都需要按新树重读；
 探针只能证明 `976ec878…` 那一版 stage3 的行为。
 
 ### 9.2 探针源码

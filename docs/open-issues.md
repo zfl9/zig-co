@@ -11,13 +11,13 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### `z_lowering.zig` 长尾过程体的拆分点
+### lowering pass 长尾过程体的拆分点
 
 **症状**：本条目剩余的长尾过程体（读数 2026-11-18，`source-metrics.py`；位置按函数名重定位）：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `emitPlan` | `src/z_lowering.zig:15709` | 337 / 229 | 4 | 3 |
+| `emitPlan` | `src/z_lowering/emit_plan.zig:188` | 337 / 229 | 4 | 3 |
 | `SlotLayout.init` | `:13783` | 206 / 125 | 11 | 2 |
 
 **机理**：`emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
@@ -44,18 +44,18 @@
   `tag-placement` 与 `walk` 钉住。
 - `SpawnSite.decode`（`:5572`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`:2050`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
-- **整文件拆成多个 `.zig`**：15 个门脚本（含 `teeth` 的取证脚本）硬编码 `src/z_lowering.zig` 这个
-  路径（`walk`、`borrows`、`view-liveness`、`tag-placement`、`air-data`、`body-containers`、
-  `section-map` 等），`section-map` 还钉住 banner 与顺序；拆文件的代价远大于收益，要减负就在文件内
-  收敛。
+
+**整文件拆分的前提已具备**：源码读取门统一走 pass 源码集合，`section-map` 逐文件校验 banner，
+`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界；按 `docs/conventions.md` §7 的文件名规则拆分即可。
+上面各条长函数的拆与不拆判词仍然逐条适用。
 
 **待排期：六条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；位置按当前树重定位）：
 不拆清单覆盖七条有明确形状理由的长函数；`source-metrics.py` 仍报告六条 long-body 两边都没有归属：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `buildSuspensionGraph` | `src/z_lowering.zig:8264` | 171 / 131 | 12 | 5 |
-| `expandSpawnOne` | `src/z_lowering.zig:5812` | 148 / 100 | 2 | 3 |
+| `buildSuspensionGraph` | `src/z_lowering/SuspensionGraph.zig:1167` | 171 / 131 | 12 | 5 |
+| `expandSpawnOne` | `src/z_lowering/task_spawn.zig:494` | 148 / 100 | 2 | 3 |
 | `Emitter.emitSwitch` | `:11455` | 132 / 99 | 0 | 4 |
 | `dominatorIntervals` | `:12129` | 125 / 117 | 0 | 4 |
 | `Emitter.emitChildCall` | `:11316` | 119 / 92 | 0 | 2 |

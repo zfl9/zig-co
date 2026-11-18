@@ -1,0 +1,368 @@
+//! AirWriter and emission helpers in the lowering pass.
+
+// Navigation map (file order; every section banner repeats the name below).
+//   AirWriter and emission helpers
+// ==== AirWriter and emission helpers ====
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+
+const abortCompilation = @import("./common.zig").abortCompilation;
+const airViewOf = @import("./air_view.zig").airViewOf;
+const alwaysAssert = @import("./common.zig").alwaysAssert;
+const appendBodyWords = @import("./air_view.zig").appendBodyWords;
+/// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
+/// body that hands control to the case's label (the caller builds the jump first), and the source
+/// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
+/// the case's real instructions live under the label the jump names.
+pub const SwitchCasePlan = struct {
+    items: []const Air.Inst.Ref,
+    ranges: []const [2]Air.Inst.Ref,
+    body: Air.Inst.Index,
+    hint: std.builtin.BranchHint,
+};
+/// AIR append writer (hook points have no Block context; operate on sema arrays
+/// directly).
+pub const AirWriter = @This();
+sema: *Sema,
+
+pub fn appendInst(writer: *AirWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
+    const sema = writer.sema;
+    try sema.air_instructions.ensureUnusedCapacity(sema.gpa, 1);
+    const idx: Air.Inst.Index = @enumFromInt(sema.air_instructions.len);
+    sema.air_instructions.appendAssumeCapacity(inst);
+    return idx;
+}
+
+pub fn appendFieldPtr(
+    writer: *AirWriter,
+    ty: Air.Inst.Ref,
+    base: Air.Inst.Ref,
+    field: usize,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = ty,
+        .payload = try writer.sema.addExtra(Air.StructField{
+            .struct_operand = base,
+            .field_index = @intCast(field),
+        }),
+    } } });
+}
+
+/// `ptr_add`: `ty` is the result pointer, `base` the pointer operand and `index` the element
+/// count. `Air.Bin` is the payload's pair. Byte arithmetic goes through a `.many` pointer:
+/// `.one` makes the backend emit the dual-index GEP it reserves for arrays, so the caller
+/// passes the type it computed rather than this helper widening one.
+pub fn appendPtrAdd(
+    writer: *AirWriter,
+    ty: Air.Inst.Ref,
+    base: Air.Inst.Ref,
+    index: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .ptr_add, .data = .{ .ty_pl = .{
+        .ty = ty,
+        .payload = try writer.sema.addExtra(Air.Bin{ .lhs = base, .rhs = index }),
+    } } });
+}
+
+/// `slice_elem_ptr`: `ty` is the element pointer, `base` the slice operand itself (the tag
+/// reads its `.ptr`) and `index` the element index. `Air.Bin` is the payload's pair.
+pub fn appendSliceElemPtr(
+    writer: *AirWriter,
+    ty: Air.Inst.Ref,
+    base: Air.Inst.Ref,
+    index: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .slice_elem_ptr, .data = .{ .ty_pl = .{
+        .ty = ty,
+        .payload = try writer.sema.addExtra(Air.Bin{ .lhs = base, .rhs = index }),
+    } } });
+}
+
+/// Write a value through a pointer the pass built. A store always writes bytes: the frontend
+/// never emits one whose pointee has a single possible value (`Sema.storePtr2` drops those), so
+/// a zero-width pointee here means the pass skipped one of its own guards. Its LLVM lowering is
+/// `intType(0)` for the integer-shaped zero-width types, and even where a store would be legal
+/// (an empty struct) the matching read is not, so this fails where the offending site is on the
+/// stack instead of inside the backend.
+pub fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    const zcu = writer.sema.pt.zcu;
+    const pointee = airViewOf(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
+    if (!pointee.hasRuntimeBits(zcu)) {
+        abortCompilation("z lowering pass built a store through a zero-width pointee", .{});
+    }
+    return writer.appendInst(.{ .tag = .store, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+/// A call to an already-typed function value. The pass only assembles here: Sema resolved
+/// the callee and coerced every argument before the payload reached the emitter, so this
+/// deliberately re-derives nothing (an `init` hook on the task's ctx is the first
+/// caller). `Air.Call` keeps the count in extra with the arguments trailing it, matching
+/// what `Air` decodes.
+pub fn appendCall(
+    writer: *AirWriter,
+    callee: Air.Inst.Ref,
+    args: []const Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    const sema = writer.sema;
+    const call_payload = try sema.addExtra(Air.Call{ .args_len = @intCast(args.len) });
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, args.len);
+    for (args) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
+    return writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
+        .operand = callee,
+        .payload = call_payload,
+    } } });
+}
+
+pub fn appendBitcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .bitcast, .data = .{ .ty_op = .{
+        .ty = ty,
+        .operand = operand,
+    } } });
+}
+
+pub fn appendLoad(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .load, .data = .{ .ty_op = .{
+        .ty = ty,
+        .operand = operand,
+    } } });
+}
+
+/// A stack slot. `.alloc` carries the pointer type in the bare `ty` field (`Air.zig`), and the
+/// backend takes the alignment from that type, so this matches what Sema emits for an allocation.
+pub fn appendAlloc(writer: *AirWriter, ptr_ty: Type) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .alloc, .data = .{ .ty = ptr_ty } });
+}
+
+pub fn appendRet(writer: *AirWriter, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .ret, .data = .{ .un_op = operand } });
+}
+
+pub fn appendBr(writer: *AirWriter, block: Air.Inst.Index, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .br, .data = .{ .br = .{
+        .block_inst = block,
+        .operand = operand,
+    } } });
+}
+
+pub fn appendCmpEq(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .cmp_eq, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendBoolOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .bool_or, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendSub(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .sub, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .bit_or, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendAdd(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .add, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendSetUnionTag(
+    writer: *AirWriter,
+    lhs: Air.Inst.Ref,
+    rhs: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .set_union_tag, .data = .{ .bin_op = .{
+        .lhs = lhs,
+        .rhs = rhs,
+    } } });
+}
+
+pub fn appendWrapOptional(
+    writer: *AirWriter,
+    ty: Air.Inst.Ref,
+    operand: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .wrap_optional, .data = .{ .ty_op = .{
+        .ty = ty,
+        .operand = operand,
+    } } });
+}
+
+pub fn appendIntcast(writer: *AirWriter, ty: Air.Inst.Ref, operand: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .intcast, .data = .{ .ty_op = .{
+        .ty = ty,
+        .operand = operand,
+    } } });
+}
+
+pub fn appendOptionalPayload(
+    writer: *AirWriter,
+    ty: Air.Inst.Ref,
+    operand: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendInst(.{ .tag = .optional_payload, .data = .{ .ty_op = .{
+        .ty = ty,
+        .operand = operand,
+    } } });
+}
+
+// z-dialect: z_label pure labeling (void result; id carried by the ZLabel payload).
+pub fn appendZLabel(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.sema.addExtra(Air.ZLabel{ .id = id });
+    return writer.appendInst(.{ .tag = .z_label, .data = .{ .ty_pl = .{
+        .ty = .void_type,
+        .payload = payload,
+    } } });
+}
+
+/// The extra items of a switch case header, in field order. The struct has no guaranteed
+/// in-memory layout, so the fields are widened one at a time instead of reinterpreted.
+pub fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"struct".fields.len]u32 {
+    const fields = @typeInfo(Air.SwitchBr.Case).@"struct".fields;
+    var items: [fields.len]u32 = undefined;
+    inline for (fields, 0..) |field, index| items[index] = @field(case, field.name);
+    return items;
+}
+
+/// Pack one prong hint into the ten-per-word bags `Air.SwitchBr.getHint` reads: three bits per
+/// prong, first prong in the low bits.
+pub fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
+    const shift: u5 = @intCast(Air.SwitchBr.hint_bits * (index % Air.SwitchBr.hints_per_bag));
+    words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
+}
+
+// z-dialect only: append an upstream `switch_br` whose case bodies are one jump each. A user
+// `switch_br` reaches codegen with the source's items, ranges and hints, the same dispatch a
+// plain function has;
+// the entry dispatch hands in dense pc constants, a `z_br` per continuation and no hints. The
+// caller builds every body before this call: emitting one appends to `air_extra`, and a growing
+// append inside the stretch below would land in the middle of this switch's cases (reserve
+// once, then write with `Assume` calls only). Nothing here takes a block address or an indirect
+// branch, which is what keeps a lowered zfn inlinable: LLVM counts both as never-inline
+// patterns. Invariant: every statically-known target takes z_br / z_cond_br; the switch is the
+// only dynamic form.
+pub fn appendSwitchBr(
+    writer: *AirWriter,
+    operand: Air.Inst.Ref,
+    cases: []const SwitchCasePlan,
+    else_body: Air.Inst.Index,
+    else_hint: std.builtin.BranchHint,
+) Zcu.SemaError!Air.Inst.Index {
+    const sema = writer.sema;
+    const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
+    const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
+    var payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
+    for (cases) |case| {
+        payload_words += case_header_len + case.items.len + case.ranges.len * 2 + 1;
+    }
+    const first_word = sema.air_extra.items.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
+        .cases_len = @intCast(cases.len),
+        .else_body_len = 1,
+    });
+    sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
+    const hint_words = sema.air_extra.items[sema.air_extra.items.len - hint_bags ..];
+    for (cases, 0..) |case, index| setSwitchHint(hint_words, index, case.hint);
+    setSwitchHint(hint_words, cases.len, else_hint);
+    for (cases) |case| {
+        sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(.{
+            .items_len = @intCast(case.items.len),
+            .ranges_len = @intCast(case.ranges.len),
+            .body_len = 1,
+        }));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.items));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.ranges));
+        sema.air_extra.appendAssumeCapacity(@intFromEnum(case.body));
+    }
+    sema.air_extra.appendAssumeCapacity(@intFromEnum(else_body));
+    // A payload is read back as consecutive words, so a gap in the middle of one is worse than
+    // a wrong value: it silently hands the reader whatever the other writer parked there. The
+    // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
+    // stretch is measured here instead.
+    alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap", .{});
+    return writer.appendInst(.{ .tag = .switch_br, .data = .{ .pl_op = .{
+        .operand = operand,
+        .payload = payload,
+    } } });
+}
+
+// z-dialect: append z_br (static direct jump; void result; id carried by the ZBr
+// payload).
+pub fn appendZBr(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.sema.addExtra(Air.ZBr{ .id = id });
+    return writer.appendInst(.{ .tag = .z_br, .data = .{ .ty_pl = .{
+        .ty = .void_type,
+        .payload = payload,
+    } } });
+}
+
+// z-dialect: append z_cond_br (static conditional direct jump; operand = cond;
+// targets and prong hints carried by the ZCondBr payload). A jump that rewrites a source
+// branch passes that branch's hints; a synthesized edit states its own.
+pub fn appendZCondBr(
+    writer: *AirWriter,
+    cond: Air.Inst.Ref,
+    then_label: u32,
+    else_label: u32,
+    hints: Air.ZCondBr.BranchHints,
+) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.sema.addExtra(Air.ZCondBr{
+        .then_label = then_label,
+        .else_label = else_label,
+        .branch_hints = hints,
+    });
+    return writer.appendInst(.{ .tag = .z_cond_br, .data = .{ .pl_op = .{
+        .operand = cond,
+        .payload = payload,
+    } } });
+}
+
+/// Append cond_br (branch bodies need exclusive extra; re-entry arms always end
+/// with br to converge, a structural requirement).
+pub fn appendCondBr(
+    writer: *AirWriter,
+    cond: Air.Inst.Ref,
+    then_body: []const Air.Inst.Index,
+    else_body: []const Air.Inst.Index,
+) Zcu.SemaError!Air.Inst.Index {
+    const sema = writer.sema;
+    const payload = try sema.addExtra(Air.CondBr{
+        .then_body_len = @intCast(then_body.len),
+        .else_body_len = @intCast(else_body.len),
+        .branch_hints = .{},
+    });
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, then_body.len + else_body.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_body));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
+    return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = cond,
+        .payload = payload,
+    } } });
+}
+
+pub fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
+    const sema = writer.sema;
+    const payload = try appendBodyWords(sema, body);
+    sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = payload;
+}

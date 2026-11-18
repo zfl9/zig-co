@@ -31,13 +31,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from expression_facts import Expressions  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
-    SourceText,
     find_container,
-    load_file,
     members_for_container,
 )
 
@@ -127,8 +126,9 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
-        record = load_file(args.file)
-        source = SourceText(args.file, record)
+        source_set = lowering_sources.load(args.file)
+        record = source_set.record
+        source = source_set.source
         declared = tag_list(record, source, "non_register")
         containers = tag_list(record, source, "container")
         answered = arm_tags(record, source, "emitBody")

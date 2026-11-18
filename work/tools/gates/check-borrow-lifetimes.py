@@ -68,13 +68,12 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 
+import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from strip_comments import strip_comments  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
-    SourceText,
     fields_for_container,
-    load_file,
 )
 
 SRC = sys.argv[1] if len(sys.argv) > 1 else str(REPO_ROOT / "src/z_lowering.zig")
@@ -150,8 +149,15 @@ def main() -> int:
     # cutting, so a line index in `code` is the line index in `raw`. Its predecessor here was a
     # hand-rolled `line.split("//")[0]`, which truncated a line whose string literal contained `//`
     # and could not see a multiline string at all.
-    raw = Path(SRC).read_text(encoding="utf-8").split("\n")
-    code = strip_comments("\n".join(raw)).split("\n")
+    try:
+        source_set = lowering_sources.load(SRC)
+    except SourceAstError as error:
+        print(f"borrow lifetimes: {error}")
+        return 1
+    record = source_set.record
+    source = source_set.source
+    raw = source.text.split("\n")
+    code = strip_comments(source.text).split("\n")
     if len(code) != len(raw):
         print(f"borrow lifetimes: blanking changed the line count ({len(code)} != {len(raw)})")
         return 1
@@ -160,13 +166,6 @@ def main() -> int:
     # function. A brace counter cannot answer this -- it reads the `{` in a format string
     # (`log.debug("failure: {d}", ...)`) as a body brace, and the shifted window still looks like a
     # function, so the purity model then attributes growth to the wrong scope.
-    try:
-        record = load_file(SRC)
-    except SourceAstError as error:
-        print(f"borrow lifetimes: {error}")
-        return 1
-    source = SourceText(SRC, record)
-
     def line_of(offset):
         """Return the 0-based line holding this byte offset."""
         return source.line_of(offset) - 1
