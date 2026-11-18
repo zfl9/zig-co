@@ -21,6 +21,13 @@ There is no central disposition table: the per-file headers name the symptom and
 `work/tools/gates/check-guard-coverage.py` checks that every guard message is pinned by a case or listed
 in its allowlist. `ls` is the listing.
 
+## Helper modules
+
+`lib/` holds modules imported by cases (today: `nonpub-zfn.zig`, the cross-file private `next`).
+The engine scans only top-level `*.zig`, and the annotation gate reads the same set, so a helper is
+not a case: it carries no `// error:` annotation and is never run. Keep such modules here so the
+directory listing stays the case list; a helper placed among the cases would be compiled as one.
+
 ## Upstream-owned async remains (0 files)
 
 The retired `rej-async-*` group pinned **upstream** behavior, not a z-extension guard, and four of

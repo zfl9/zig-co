@@ -2769,7 +2769,7 @@ pub const Inst = struct {
             /// The loop is `inline for`.
             pub const is_inline: u32 = 1 << 0;
             /// The loop is `zfor`, so `next` must be a zfn and the condition emits a `zcall`.
-            pub const is_zfor: u32 = 1 << 3;
+            pub const is_zfor: u32 = 1 << 1;
         };
     };
 

@@ -54,7 +54,7 @@ fn makeCounter(end: u32) Counter {
 }
 
 pub fn main() void {
-    // A call result has no storage of its own: the loop materializes it into the
+    // A call result has no storage of its own: the loop copies it into the
     // iterator slot, which gives `next(*Self)` a mutable receiver.
     var call_sum: u32 = 0;
     for (makeCounter(3)) |value| call_sum += value;
@@ -84,7 +84,7 @@ pub fn main() void {
     }
     assert(as_calls == 2, @src());
 
-    // An `if` value expression is materialized once, before the first `next`.
+    // An `if` value operand is copied once, before the first `next`.
     const take_short = true;
     var if_sum: u32 = 0;
     for (if (take_short) makeCounter(2) else makeCounter(9)) |value| if_sum += value;

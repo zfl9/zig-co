@@ -8,9 +8,10 @@ went untested. This gate diffs the guard inventory against the annotations and p
 guards, so coverage holes are found by tooling instead of by memory.
 
 Guard inventory. A guard is a message passed to a helper that fails the node: the AstGen syntax
-gates (`failNode`/`failTok`/`failOff` and their `Notes` variants), Sema's `fail()`, and the lowering
-pass's own `errMsg`/`errNote`. The message is read from the AST bridge's call facts, so a helper that
-spans several lines is read whole and a `"` inside the message cannot end it early.
+gates (`failNode`/`failTok`/`failOff` and their `Notes` variants), Sema's `fail()` and `errMsg`
+(the message builder most note-carrying Sema guards use before `failWithOwnedErrorMsg`), and the
+lowering pass's own `errMsg`/`errNote`. The message is read from the AST bridge's call facts, so a
+helper that spans several lines is read whole and a `"` inside the message cannot end it early.
 
 Messages reach those helpers through two shapes, and both are inventory:
 
@@ -22,10 +23,12 @@ Messages reach those helpers through two shapes, and both are inventory:
 
 The wrappers are derived, not listed. `forwarding_helpers` reads the shape -- a function that passes
 one of its own `[]const u8` parameters into a failing helper's message slot -- which is exactly what
-forwarding is. A hand list was the earlier mechanism and it failed silently: a new wrapper nobody
-listed took its messages out of the inventory, and the only symptom was the guard count being
-smaller. `EXPECTED_FORWARDING_HELPERS` records what the derivation finds today, so a wrapper
-appearing or disappearing is a named failure rather than a quieter inventory.
+forwarding is, and iterates until a pass adds no wrapper, because one hop can lead to another
+(`@resume`/`@cancel` reach `failIfComptime` through `zirZResumeOrCancel`). A hand list was the earlier
+mechanism and it failed silently: a new wrapper nobody listed took its messages out of the inventory,
+and the only symptom was the guard count being smaller. `EXPECTED_FORWARDING_HELPERS` records what
+the derivation finds today, so a wrapper appearing or disappearing is a named failure rather than a
+quieter inventory.
 
 A message is kept when it names a z surface and contains a space, so bare tag spellings like
 `"zcall"` are not mistaken for messages. A z surface is either a primitive (`zfn`, `zcall`, `zfor`,
@@ -83,9 +86,20 @@ CASE_DIR = REPO_ROOT / "tests-reject"
 POSITIVE_DIR = REPO_ROOT / "tests"
 DEFAULT_ALLOWLIST = Path(__file__).resolve().parent / "guard-coverage-allowlist.txt"
 
-# The helpers that fail a node with their message argument. The lowering pass spells its two
-# differently and is the only file that uses them.
-FAIL_HELPERS = frozenset({"failNode", "failTok", "failOff", "failNodeNotes", "failTokNotes", "fail"})
+# The helpers that carry a guard's message: the `fail*` family fails a node with it, and `errMsg`
+# builds the message a later `failWithOwnedErrorMsg` raises. Most Sema guards that attach notes are
+# written the `errMsg` way (build the message, add notes, fail with it), so an inventory that only
+# knew `fail*` could not see them. The lowering pass spells its two differently and is the only
+# file that uses `errNote`.
+FAIL_HELPERS = frozenset({
+    "failNode",
+    "failTok",
+    "failOff",
+    "failNodeNotes",
+    "failTokNotes",
+    "fail",
+    "errMsg",
+})
 LOWERING_HELPERS = frozenset({"errMsg", "errNote"})
 LOWERING_FILE = "z_lowering.zig"
 
@@ -110,12 +124,14 @@ def failing_helpers(path):
 # What `forwarding_helpers` must derive today. The derivation is the authority -- this constant is
 # the record of what it currently finds, so a reader reviewing a change sees the hop list in the
 # diff, and a wrapper appearing or disappearing reddens the gate instead of moving the guard count.
-EXPECTED_FORWARDING_HELPERS = frozenset({"zFnScopeTopOrFail"})
+# `failIfComptime` is the shared comptime frame check; `zirZResumeOrCancel` reaches it with the
+# caller's sentence, so the resume/cancel literals live one hop above the helper.
+EXPECTED_FORWARDING_HELPERS = frozenset({"zFnScopeTopOrFail", "failIfComptime", "zirZResumeOrCancel"})
 
-# The message argument's position in each failing helper's parameter list. `Sema.fail` takes
-# `(block, src, msg, ...)`, the node helpers take `(node|token|offset, msg, ...)`, and the lowering
-# pass's two take `(src, msg, ...)`.
-MESSAGE_ARGUMENT = {"fail": 2}
+# The message argument's position in each failing helper's parameter list. `Sema.fail` and the
+# full-sentence forwarders it feeds take `(block, src, msg, ...)`, the node helpers take
+# `(node|token|offset, msg, ...)`, and the lowering pass's two take `(src, msg, ...)`.
+MESSAGE_ARGUMENT = {"fail": 2, "failIfComptime": 2}
 
 
 def message_argument(helper):
@@ -123,7 +139,11 @@ def message_argument(helper):
     return MESSAGE_ARGUMENT.get(helper, 1)
 
 
-STRING_PARAMETER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:comptime\s+)?\[\]const u8")
+# A parameter that carries a message. `comptime` may precede the name: a format string has to be
+# comptime-known, so a helper that forwards one declares `comptime msg: []const u8`.
+STRING_PARAMETER = re.compile(
+    r"(?:comptime\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:comptime\s+)?\[\]const u8"
+)
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 # `walkUnsupportedWording` is the decision record for which AIR tags the pass acknowledges as
@@ -206,7 +226,7 @@ def innermost_function(functions, offset):
 
 
 def forwarding_helpers(path, record, source):
-    """Return the functions that pass one of their own string parameters to a failing helper.
+    """Return the functions that pass one of their own string parameters to a message helper.
 
     That shape is what makes a message reachable only through a call site: the wrapper's body holds
     the identifier, and the literal is one frame up. A function that builds its own message
@@ -216,31 +236,41 @@ def forwarding_helpers(path, record, source):
     A failing helper is never returned even when it forwards to a sibling: `failNode` calling
     `failNodeNotes` passes its own `format` through, but the message is still a literal at
     `failNode`'s own call sites, which the inventory reads directly.
+
+    The derivation is transitive because a hop can lead to another hop: `@resume`/`@cancel` reach
+    `failIfComptime` through `zirZResumeOrCancel`, which passes its own message parameter on. Each
+    pass starts from the failing helpers plus the wrappers already found, so both hops are read and
+    their call sites' literals enter the inventory; iteration stops when a pass adds nothing.
     """
-    helpers = failing_helpers(path)
+    helpers = set(failing_helpers(path))
     functions = record["functions"]
     found = set()
-    for fact in record["token_facts"]:
-        if fact["kind"] != "call" or fact["name"]["end"] <= fact["name"]["start"]:
-            continue
-        tail = source.collapsed(fact["name"]).rsplit(".", 1)[-1]
-        if tail not in helpers:
-            continue
-        index = message_argument(tail)
-        if index >= len(fact["arg_literals"]):
-            continue
-        run = fact["arg_literals"][index]
-        if run["span"]["end"] > run["span"]["start"]:
-            continue
-        argument = source.collapsed(fact["parts"][index]) if index < len(fact["parts"]) else ""
-        if not IDENTIFIER.fullmatch(argument):
-            continue
-        holder = innermost_function(functions, fact["span"]["start"])
-        if holder is None or holder["name"] == tail or holder["name"] in helpers:
-            continue
-        if argument in string_parameters(source, holder):
-            found.add(holder["name"])
-    return found
+    while True:
+        discovered = False
+        for fact in record["token_facts"]:
+            if fact["kind"] != "call" or fact["name"]["end"] <= fact["name"]["start"]:
+                continue
+            tail = source.collapsed(fact["name"]).rsplit(".", 1)[-1]
+            if tail not in helpers:
+                continue
+            index = message_argument(tail)
+            if index >= len(fact["arg_literals"]):
+                continue
+            run = fact["arg_literals"][index]
+            if run["span"]["end"] > run["span"]["start"]:
+                continue
+            argument = source.collapsed(fact["parts"][index]) if index < len(fact["parts"]) else ""
+            if not IDENTIFIER.fullmatch(argument):
+                continue
+            holder = innermost_function(functions, fact["span"]["start"])
+            if holder is None or holder["name"] == tail or holder["name"] in helpers:
+                continue
+            if argument in string_parameters(source, holder):
+                found.add(holder["name"])
+                helpers.add(holder["name"])
+                discovered = True
+        if not discovered:
+            return found
 
 
 def unsupported_wording(record, source):

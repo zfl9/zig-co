@@ -1012,7 +1012,7 @@ const ForLoopState = union(enum) {
 
 const ForIterator = struct {
     /// The storage `next` is called on: the borrowed pointer operand, or the
-    /// iterator slot the loop materialized a value expression into.
+    /// iterator slot the loop copied a value operand into.
     iterator_ptr: Air.Inst.Ref,
     next_fn: Air.Inst.Ref,
     /// The callee's declared function type: for a zfn this includes the hidden task/frame/result
@@ -1354,8 +1354,8 @@ fn analyzeBodyInner(
             .z_yield                      => try sema.zirZYield(block, inst),
             .z_call                       => try sema.zirZCall(block, inst),
             .z_spawn                      => try sema.zirZSpawn(block, inst),
-            .z_resume                     => try sema.zirZResumeOrCancel(block, inst, .z_resume, "@resume"),
-            .z_cancel                     => try sema.zirZResumeOrCancel(block, inst, .z_cancel, "@cancel"),
+            .z_resume                     => try sema.zirZResumeOrCancel(block, inst, .z_resume, "@resume is not allowed in a comptime block"),
+            .z_cancel                     => try sema.zirZResumeOrCancel(block, inst, .z_cancel, "@cancel is not allowed in a comptime block"),
             .z_task                       => try sema.zirZTask(block, inst),
             .z_task_ty                    => try sema.zirZTaskTy(block, inst),
             .z_resume_arg_ty              => try sema.zirZResumeArgTy(block, inst),
@@ -4648,8 +4648,11 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
             break :msg msg;
         });
     }
-    // `zfor` reaches this point only from a runtime zfn body: AstGen rejects a lexical comptime
-    // block, and every entry into a zfn body refuses comptime before analysis.
+    // z-dialect: AstGen already refuses a lexical comptime block; keep the frame check every other
+    // z primitive carries, through the one `failIfComptime` helper. The loop form is user-fixable,
+    // so a path that ever analyzes a zfn body from a comptime frame must report it rather than
+    // drive a `zcall` there.
+    if (is_zfor) try sema.failIfComptime(block, src, "zfor is not allowed in a comptime block");
 
     // A runtime loop cannot hold a value with no runtime representation. The
     // normal comptime-alloc path would let such a loop run, but then the
@@ -8347,11 +8350,12 @@ fn checkZTaskHeadStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Ins
 }
 
 /// z-dialect shared: refuse a z primitive in a comptime scope. A suspend or a task has no comptime
-/// semantics to fold to, so reaching here means the program asked for something that cannot exist --
-/// the diagnostic names which primitive.
-fn failIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, name: []const u8) CompileError!void {
+/// semantics to fold to, so reaching here means the program asked for something that cannot exist.
+/// The call site supplies the whole sentence, like `zFnScopeTopOrFail`: the helper owns the frame
+/// check, and the guard inventory reads the guard where it is written.
+fn failIfComptime(sema: *Sema, block: *Block, src: LazySrcLoc, comptime msg: []const u8) CompileError!void {
     if (block.isComptime()) {
-        return sema.fail(block, src, "{s} is not allowed in a comptime block", .{name});
+        return sema.fail(block, src, msg, .{});
     }
 }
 
@@ -8367,7 +8371,7 @@ fn failZFnOrdinaryCall(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError
 fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.failIfComptime(block, src, "@yield");
+    try sema.failIfComptime(block, src, "@yield is not allowed in a comptime block");
     const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_yield,
@@ -8463,7 +8467,7 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
 fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.failIfComptime(block, src, "@task");
+    try sema.failIfComptime(block, src, "@task is not allowed in a comptime block");
     const info = try sema.getZTaskInfo(block, src);
     return block.addInst(.{
         .tag = .z_task,
@@ -8541,12 +8545,12 @@ fn zirZResumeOrCancel(
     block: *Block,
     inst: Zir.Inst.Index,
     comptime air_tag: Air.Inst.Tag,
-    name: []const u8,
+    comptime msg: []const u8,
 ) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.failIfComptime(block, src, name);
+    try sema.failIfComptime(block, src, msg);
     const info = try sema.getZTaskInfo(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
@@ -8789,9 +8793,9 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
-    if (block.isComptime()) {
-        return sema.fail(block, call_src, "zcall is not allowed in a comptime block", .{});
-    }
+    // z-dialect: a zcall has no comptime form; the frame check is shared with `@spawn`,
+    // `@resume`/`@cancel` and `zfor` so every z primitive answers the same question one way.
+    try sema.failIfComptime(block, call_src, "zcall is not allowed in a comptime block");
 
     const object_ptr = try sema.resolveInst(extra.data.obj_ptr);
     const field_name = try zcu.intern_pool.getOrPutString(
@@ -8871,9 +8875,8 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const args_len = extra.data.flags.args_len;
     const ensure_result_used = extra.data.flags.ensure_result_used;
 
-    if (block.isComptime()) {
-        return sema.fail(block, call_src, "zcall is not allowed in a comptime block", .{});
-    }
+    // z-dialect: same frame check as the field path and the other z primitives.
+    try sema.failIfComptime(block, call_src, "zcall is not allowed in a comptime block");
 
     const func = try sema.resolveInst(extra.data.callee);
     const callee_ty = sema.typeOf(func);
@@ -8928,7 +8931,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const extra = sema.code.extraData(Zir.Inst.ZSpawn, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
-    try sema.failIfComptime(block, src, "@spawn");
+    try sema.failIfComptime(block, src, "@spawn is not allowed in a comptime block");
     const func_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const args_src = block.builtinCallArgSrc(inst_data.src_node, 2);
 

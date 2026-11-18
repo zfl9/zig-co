@@ -171,7 +171,8 @@ label: zfor (operand) |capture| { ... }
 - 接收者仍是 `Self`、`*Self`、`*const Self`；接收者分类用**用户形参**，隐藏的 task/frame/result
   三个参数不算。操作数规则与 v1 §3.2 相同（2026-11-17 修订）：值操作数复制进
   `iterator_slot`；指针操作数借用 pointee。没有值类型 place 拒绝。`Self` 只从 `iterator_ptr`
-  load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 不享受复制例外。
+  load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const` 指针操作数配 `*Self` 报 mutable
+  receiver（不复制 pointee），值操作数复制进 mutable 槽，源 const 性不进入接收者。
 - `next` 必须非泛型、返回 optional；`!?T` 仍拒绝；`pub` 规则不变。
 - `next` 的 UserRet（`?T`）不是机器返回类型：`FuncType.return_type` 是 `DriveStatus`，
   `zfor` 侧经 `zUserRetTypeOfCallee` 取用户返回类型，payload 槽从它取 `optionalChild`。
@@ -187,7 +188,8 @@ label: zfor (operand) |capture| { ... }
 - `zfor` 只能与无界 range 组合（`0..`）；与有界 range/其他 indexable 混用按 v1 的多操作数规则拒绝。
 - `zfor` 在普通 `fn` 内：拒绝（同 `zcall`，`zfor is not allowed outside a zfn`）。
 - `zfor` 在 `defer`/`errdefer` 体内：拒绝（同 `zcall`）。
-- `zfor` 在 `comptime` 上下文：AstGen 拒绝（`zfor is not allowed in a comptime block`）。
+- `zfor` 在 `comptime` 上下文：AstGen 拒绝（`zfor is not allowed in a comptime block`），
+  Sema 对 comptime 帧再检一次（同 `zcall`），诊断相同。
 - `inline zfor`：拒绝；`zfor` 是挂起循环，不按索引展开。
 - `zfor` 与 `@yield` 同体：`zfor` 置 `has_call`，AstGen 的既有混用检查拒绝 leaf 里的 `zfor`；
   若 `@yield` 在 `zfor` 之前，`noteZFor` 在 `zfor` 处直接报错，诊断更近。
@@ -290,7 +292,8 @@ zfor (makeIterator()) |msg| { ... }
   - `is_zfor = tree.tokenTag(for_full.ast.for_token) == .keyword_zfor`。
   - `noteZFor`：要求 `zFnScopeTop().is_zfn`；拒绝 `z_defer_depth > 0`；若 `top.has_yield`
     立即在该节点报错；置 `top.has_call = true`。
-  - `inline zfor`、纯 range 输入、`zfor` 的 comptime 块在 AstGen 拒绝。
+  - `inline zfor`、纯 range 输入、`zfor` 的 comptime 块在 AstGen 拒绝；Sema 对 comptime 帧
+    再检一次（同其他 z 原语）。
   - `ForState.Flags` 增加 `is_zfor`；只有 `zfor` 在构造 `for_cond` 前调用
     `cloneZDefers`，把 live plain defers 的范围放进 `ForCond.cleanup`。普通 `for` 的范围为 0。
 - `cloneZDefers`：从 `emitZDeferCleanup` 拆出的纯体生成函数，返回 `{index, len}`；
@@ -307,7 +310,8 @@ pub const ForCond = struct {
 ```
 
 - `Zir.Inst.Tag.for_cond` 仍映射到 `pl_node`，不新增 `Data`/`FieldEnum` 成员（锁步表不变）。
-- `ForState.Flags.is_zfor` 用 `u32` 位域（bit 3）；`ForState`/`ForCond` 都是 extra 结构。
+- `ForState.Flags.is_zfor` 用 `u32` 位域（bit 1，紧接 `is_inline` 的 bit 0；值/指针分类不占位）；
+  `ForState`/`ForCond` 都是 extra 结构。
 - refs 紧跟在 `ForCond` 之后，`sema.code.refSlice(extra.end, operands_len)`。
 - `print_zir.zig` 的 `writePlNodeForState` 打印 `zfor` flag，`writePlNodeForCond` 打印 refs 与 cleanup 体。
 
@@ -324,11 +328,12 @@ pub const ForCond = struct {
   `is_zfor`。状态表沿用 v1 的 `for_loop_states`（key = `for_state` 的 ZIR index）与
   `sema.code` 换栈规则；`zfor` 不新建表。
 
-`zirForState` 的配对检查（在分类前完成；comptime 块已由 AstGen 拒绝，zfn 体不会在
-comptime 帧里分析，所以这里不重复检查）：
+`zirForState` 的帧与配对检查（配对在分类前完成；AstGen 拒绝词法 comptime 块，Sema 仍对帧再检
+一次，与 `zcall`/`@spawn`/`@resume`/`@cancel` 同形——该守卫用户可改，所以是诊断而不是断言）：
 
 ```zig
 const is_zfor = extra.flags & Zir.Inst.ForState.Flags.is_zfor != 0;
+if (is_zfor) try sema.failIfComptime(block, src, "zfor is not allowed in a comptime block");
 // indexable: zfor 拒绝；for 走既有值语义。
 // next 存在时：
 if (is_zfor and !next_decl.fn_ty.isZFn(zcu)) fail "'zfor' requires next to be declared 'zfn'; use 'for'";
@@ -417,7 +422,7 @@ fn attachZCallCleanup(
 | `zfor` 的操作数没有 `next` | `'zfor' operand has no 'next' method` | `zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'` |
 | 普通 fn 里的 `zfor` | `zfor is not allowed outside a zfn` | — |
 | `defer`/`errdefer` 里的 `zfor` | `zfor is not allowed in a defer or errdefer` | — |
-| comptime 里的 `zfor` | `zfor is not allowed in a comptime block`（AstGen） | — |
+| comptime 里的 `zfor` | `zfor is not allowed in a comptime block`（AstGen；Sema 帧检查，同 `zcall`） | — |
 | `inline zfor` | `inline zfor is not supported` | `zfor is a suspendable loop; it is not unrolled` |
 | leaf + `zfor` | `zfn cannot mix zcall/zfor and @yield` | 指向另一处构造 |
 | 泛型 zfn next | `iterator 'next' must have a concrete signature` | 既有 note |
@@ -491,7 +496,7 @@ fn attachZCallCleanup(
 | 分类规则 | 不放宽；`zfor` 与 `zcall` 共同置 `has_call` |
 | `deinit` | 不进入协议；显式块作用域 + `defer`；取消由站点 cleanup 执行 |
 | `zfor` 与 `@yield` | 同一 zfn 内互斥（既有混用规则） |
-| 操作数分类（2026-11-17 修订） | 只分 value operand / pointer operand：值操作数复制进 `iterator_slot`；指针操作数借用 pointee。旧的语法 place/rvalue 分类与值类型 place 拒绝作废。`Self` load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const Self` 无复制例外 |
+| 操作数分类（2026-11-17 修订） | 只分 value operand / pointer operand：值操作数复制进 `iterator_slot`；指针操作数借用 pointee。旧的语法 place/rvalue 分类与值类型 place 拒绝作废。`Self` load copy；`*Self`/`*const Self` 传 `iterator_ptr`；`*const` 指针操作数配 `*Self` 报 mutable receiver，值操作数复制进 mutable 槽 |
 | 操作数形态判定 | 只看 `typeOf(operand)`：非指针 -> value；指向迭代器的指针 -> pointer。不做 AST place 判定、不追踪来源。 |
 
 `z*` 关键字是显式的成本标记：读者看到 `zfor` 就知道这里有 zcall/可能挂起，AstGen 也能在

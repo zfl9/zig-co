@@ -1199,8 +1199,8 @@ source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` 
 
 | 项 | 读数（2026-11-18，最终 stage3） |
 |---|---|
-| 源指纹 | `4657700d10773e0484f99fdab791ecaec54de78bfbabf397588ebf474d8a18cb` |
-| 构建 | `./work/build.sh` **BUILD OK**（增量 4m20s） |
+| 源指纹 | `c69743238c83f151a029c80c884863dcf83d6eebcc361e433ba36ed530cdf52b` |
+| 构建 | `./work/build.sh` **BUILD OK**（增量 4m23s） |
 | ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
 | 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
 | 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |

@@ -170,7 +170,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   复制进 `iterator_slot`；指针操作数（`*It`/`*const It`，含 `&place`、`p`、返回指针的 call）
   借用 pointee。`for (it)` 是快照，`for (&it)` 是借用；没有值类型 place 拒绝，也不再依赖
   `ForOperandForm`/`operand_is_place`。`Self` 只 load copy，`*Self`/`*const Self` 传
-  `iterator_ptr`；`*const Self` 没有复制例外。indexable 操作数先按既有值语义处理。
+  `iterator_ptr`；`*const` 指针操作数配 `*Self` 报 mutable receiver（不复制 pointee），值操作数
+  复制进 mutable 槽，源 const 性不进入接收者。indexable 操作数先按既有值语义处理。
 - **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
   匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
   不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
