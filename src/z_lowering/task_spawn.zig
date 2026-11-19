@@ -10,13 +10,13 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const CallArg = @import("./CallSite.zig").CallArg;
 const DriveStatusIndex = @import("./common.zig").DriveStatusIndex;
 const Failure = @import("./common.zig").Failure;
 const FailureOr = @import("./common.zig").FailureOr;
-const FrameLayout = @import("./FrameLayout.zig").FrameLayout;
-const InstLoc = @import("./InstLoc.zig").InstLoc;
+const FrameLayout = @import("./FrameLayout.zig");
+const InstLoc = @import("./InstLoc.zig");
 const TaskHead = @import("./common.zig").TaskHead;
 const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
 const TaskStateIndex = @import("./common.zig").TaskStateIndex;

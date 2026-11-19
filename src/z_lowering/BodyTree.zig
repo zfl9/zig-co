@@ -160,7 +160,7 @@ const UsersCursor = struct {
 /// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
 /// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
 /// guarding against walker blind spots).
-pub const BodyTree = @This();
+const BodyTree = @This();
 /// One walked body.
 const BodyInfo = struct {
     owner: ?Air.Inst.Index,

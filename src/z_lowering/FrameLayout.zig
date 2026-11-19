@@ -10,7 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const DriveStatusIndex = @import("./common.zig").DriveStatusIndex;
 const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
 const abortCompilation = @import("./common.zig").abortCompilation;
@@ -202,7 +202,7 @@ pub const FrameSlotSource = enum {
 /// two are pinned; every group after them is reached through a recorded field index, so their
 /// order is free. What is left reads as identity, inputs, the storage the pass keeps in the frame,
 /// and the child frame a callee writes into.
-pub const FrameLayout = @This();
+const FrameLayout = @This();
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 pub const pc: usize = 0;
 /// First frame field after the program counter: the parameter slots follow it in declaration

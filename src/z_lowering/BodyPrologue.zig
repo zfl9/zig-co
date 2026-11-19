@@ -10,17 +10,17 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const FailureOr = @import("./common.zig").FailureOr;
 const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
-const PlanTables = @import("./PlanTables.zig").PlanTables;
+const PlanTables = @import("./PlanTables.zig");
 const RefRewriter = @import("./operand_walk.zig").RefRewriter;
 const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
-const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
+const SlotLayout = @import("./SlotLayout.zig");
 const SpillPlan = @import("./plans.zig").SpillPlan;
 const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
-const SuspensionGraph = @import("./SuspensionGraph.zig").SuspensionGraph;
+const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
 const TaskStateIndex = @import("./common.zig").TaskStateIndex;
 const abortCompilation = @import("./common.zig").abortCompilation;
@@ -146,7 +146,7 @@ const ParamRootDecision = struct {
 /// argument list per shape. Everything here mutates the AIR being built, so the struct is built once
 /// the frame is final (the frame decides which slot a value gets) and lives until the emitter reads
 /// the two maps back.
-pub const BodyPrologue = @This();
+const BodyPrologue = @This();
 pt: Zcu.PerThread,
 sema: *Sema,
 gpa: std.mem.Allocator,

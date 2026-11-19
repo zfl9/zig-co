@@ -11,16 +11,16 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const Failure = @import("./common.zig").Failure;
 const FailureOr = @import("./common.zig").FailureOr;
 const FlatPlan = @import("./plans.zig").FlatPlan;
 const LoweredTry = @import("./plans.zig").LoweredTry;
 const RefReader = @import("./operand_walk.zig").RefReader;
-const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
+const SlotLayout = @import("./SlotLayout.zig");
 const SpillPlan = @import("./plans.zig").SpillPlan;
-const SuspensionGraph = @import("./SuspensionGraph.zig").SuspensionGraph;
+const SuspensionGraph = @import("./SuspensionGraph.zig");
 const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const analyzeSpills = @import("./LocalAddress.zig").analyzeSpills;
@@ -76,7 +76,7 @@ pub fn lowerZFnBody(
 ///
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
 /// suspend crossing against it), while one session plans one function and contains every segment of it.
-pub const PlanSession = @This();
+const PlanSession = @This();
 pt: Zcu.PerThread,
 sema: *Sema,
 func_index: InternPool.Index,

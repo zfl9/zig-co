@@ -11,7 +11,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyKind = @import("./common.zig").BodyKind;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const FailureOr = @import("./common.zig").FailureOr;
 const InstTable = @import("./BodyTree.zig").InstTable;
@@ -118,7 +118,7 @@ const DriveRootSet = union(enum) { single: u32, none, multiple };
 /// control-flow tag is taught to this graph. A missing suspend point owns no bit and cuts no
 /// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
 /// with its edge and a corpus case that flips a placement verdict.
-pub const SuspensionGraph = @This();
+const SuspensionGraph = @This();
 gpa: std.mem.Allocator,
 /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
 /// an instruction control does not leave.

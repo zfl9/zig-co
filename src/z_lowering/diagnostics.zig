@@ -11,7 +11,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyRef = @import("./air_view.zig").BodyRef;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const Failure = @import("./common.zig").Failure;
 const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;

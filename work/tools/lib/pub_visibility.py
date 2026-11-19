@@ -46,6 +46,10 @@ DEFAULT_REFS = REPO_ROOT / "src"
 
 DECLARATION_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 PUB_TOKEN = re.compile(rb"(?<![\w@])pub(?=\s)")
+# The file-root alias is the one declaration the index cannot see: a container is recorded by its
+# literal body, and `@This()` has none. The shape is fixed and file-scope, so a line anchor is the
+# whole check rather than a window: only a column-0 `pub const` is a file-level declaration.
+ROOT_ALIAS = re.compile(r"^pub const ([A-Za-z_][A-Za-z0-9_]*) = @This\(\);", re.M)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -57,6 +61,16 @@ class Declaration:
     kind: str
     pub_start: int
     line: int
+
+
+@dataclasses.dataclass(frozen=True)
+class RootAlias:
+    """A file-root `@This()` alias that kept the export keyword."""
+
+    path: pathlib.Path
+    name: str
+    line: int
+    pub_start: int
 
 
 @dataclasses.dataclass(frozen=True)
@@ -149,6 +163,27 @@ def named_by_file(record: dict, source: SourceText) -> set[str]:
             if not callee.startswith("@"):
                 names.add(callee)
     return names
+
+
+def public_root_aliases(facade: pathlib.Path = DEFAULT_FACADE) -> list[RootAlias]:
+    """Return `pub const Foo = @This();` declarations in the pass source set.
+
+    A file's root type is what an importer already gets from `@import("Foo.zig")`, so publishing the
+    alias adds a second, identical name to the surface. The text pattern is the only way to see it:
+    the source index records containers by their literal body, and the alias has none.
+    """
+    found: list[RootAlias] = []
+    for path in lowering_sources.pass_paths(facade):
+        path = pathlib.Path(path)
+        text = path.read_text(encoding="utf-8")
+        for match in ROOT_ALIAS.finditer(text):
+            found.append(RootAlias(
+                path=path,
+                name=match.group(1),
+                line=text.count("\n", 0, match.start()) + 1,
+                pub_start=len(text[: match.start()].encode("utf-8")),
+            ))
+    return found
 
 
 def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_REFS) -> Audit:

@@ -201,7 +201,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问“这段文本去掉注释后说什么” | `work/tools/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/tools/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/tools/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
-| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/tools/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/tools/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的表达式事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守（同名成员保留 `pub`），所以红行是真实余量 |
+| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/tools/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/tools/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的表达式事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守（同名成员保留 `pub`），所以红行是真实余量；文件根 `pub const Foo = @This();` 索引里没有容器记录，门按文本形状单独拦 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
@@ -591,9 +591,7 @@ release：0.15.2+ztask
 不追改，新增模块不得再制造例外。
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
-与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，
-不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、
-`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出；AST 桥按字面体登记容器，`@This()` 没有体，所以这条由 `pub-visibility` 门按文本形状单独拦。
 纯过程集合用 `snake_case`，像 `Sema/arith.zig`、`Air/print.zig` 那样，例如 `task_drive.zig`、`emit_plan.zig`。
 union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct，这种文件保留 `pub const Foo = ...;` 包装，
 或把它收进某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件里成为 `Owner.Child`；

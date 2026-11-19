@@ -14,10 +14,10 @@ const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const Failure = @import("./common.zig").Failure;
 const FailureOr = @import("./common.zig").FailureOr;
 const InstTable = @import("./BodyTree.zig").InstTable;
-const LocalAddress = @import("./LocalAddress.zig").LocalAddress;
+const LocalAddress = @import("./LocalAddress.zig");
 const RefReader = @import("./operand_walk.zig").RefReader;
-const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
-const SuspensionGraph = @import("./SuspensionGraph.zig").SuspensionGraph;
+const SlotLayout = @import("./SlotLayout.zig");
+const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
 const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
@@ -376,7 +376,7 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
 /// One emitted body and the material every check below reads: the body slice, the frame base and
 /// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
 /// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
-pub const EmittedBody = @This();
+const EmittedBody = @This();
 sema: *Sema,
 body: []const Air.Inst.Index,
 frame_base: Air.Inst.Index,

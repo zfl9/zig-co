@@ -49,6 +49,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
         audit = pub_visibility.analyze(args.facade, args.refs)
+        aliases = pub_visibility.public_root_aliases(args.facade)
     except SourceAstError as error:
         print(f"pub visibility: cannot run -- {error}", file=sys.stderr)
         return 2
@@ -56,29 +57,36 @@ def main(argv: list[str]) -> int:
     for decl in audit.candidates:
         print(f"unnecessary pub  {decl.path.relative_to(REPO_ROOT)}:{decl.line}  "
               f"{decl.kind} {decl.name}")
+    for alias in aliases:
+        print(f"unnecessary pub  {alias.path.relative_to(REPO_ROOT)}:{alias.line}  "
+              f"file-root alias {alias.name}")
     if args.verbose:
         for (path, name), other in sorted(audit.evidence.items()):
             print(f"kept             {path.relative_to(REPO_ROOT)}  {name}  <- "
                   f"{other.relative_to(REPO_ROOT)}")
 
+    total = len(audit.candidates) + len(aliases)
     if not args.apply:
-        print(f"pub visibility: {len(audit.candidates)} declaration(s) named only inside their "
-              f"own file")
-        return 1 if audit.candidates else 0
+        print(f"pub visibility: {total} declaration(s) named only inside their own file")
+        return 1 if total else 0
 
-    removed = pub_visibility.apply(audit.candidates)
+    removed = pub_visibility.apply([*audit.candidates, *aliases])
 
     # Reload through the source index: the same verdict on the rewritten tree is the proof that the
     # rewrite changed exactly the reported tokens, not merely that the bytes went somewhere.
     remaining = pub_visibility.analyze(args.facade, args.refs)
-    if remaining.candidates:
+    remaining_aliases = pub_visibility.public_root_aliases(args.facade)
+    if remaining.candidates or remaining_aliases:
         for decl in remaining.candidates:
             print(f"STILL PUBLIC     {decl.path.relative_to(REPO_ROOT)}:{decl.line} {decl.name}")
-        print(f"pub visibility: {len(remaining.candidates)} declaration(s) still need a rewrite",
-              file=sys.stderr)
+        for alias in remaining_aliases:
+            print(f"STILL PUBLIC     {alias.path.relative_to(REPO_ROOT)}:{alias.line} {alias.name}")
+        print(f"pub visibility: {len(remaining.candidates) + len(remaining_aliases)} "
+              f"declaration(s) still need a rewrite", file=sys.stderr)
         return 2
-    print(f"pub visibility: removed {len(audit.candidates)} pub token(s) ({removed} byte(s)) "
-          f"from {len({decl.path for decl in audit.candidates})} file(s)")
+    paths = {decl.path for decl in (*audit.candidates, *aliases)}
+    print(f"pub visibility: removed {total} pub token(s) ({removed} byte(s)) "
+          f"from {len(paths)} file(s)")
     return 0
 
 

@@ -11,9 +11,9 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const FrameSlotSource = @import("./FrameLayout.zig").FrameSlotSource;
-const PlanSession = @import("./PlanSession.zig").PlanSession;
-const PlanTables = @import("./PlanTables.zig").PlanTables;
-const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
+const PlanSession = @import("./PlanSession.zig");
+const PlanTables = @import("./PlanTables.zig");
+const SlotLayout = @import("./SlotLayout.zig");
 const SpillPlan = @import("./plans.zig").SpillPlan;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const alwaysAssert = @import("./common.zig").alwaysAssert;
@@ -221,7 +221,7 @@ const FrameSourceTallies = struct {
 /// when it covers a value, plus `report`, which runs them in order, sums the tallies, and checks the
 /// aggregate against the per-kind readings. The namespace keeps the event names (`alloc`,
 /// `callResult`, …) from reading as general-purpose helpers at file scope.
-pub const PlacementCounts = @This();
+const PlacementCounts = @This();
 /// The frame's locals group decomposed by source, plus the widest slot's byte size. Every
 /// placement event reads its frame half from this one walk of `local_sources`; the separate
 /// byte totals it yields are the second reading the per-event assertions compare against.

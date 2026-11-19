@@ -10,9 +10,9 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const CallArg = @import("./CallSite.zig").CallArg;
-const FrameLayout = @import("./FrameLayout.zig").FrameLayout;
+const FrameLayout = @import("./FrameLayout.zig");
 const StoreContext = @import("./LocalAddress.zig").StoreContext;
 const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
 const TaskStateIndex = @import("./common.zig").TaskStateIndex;

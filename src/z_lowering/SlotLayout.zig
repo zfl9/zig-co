@@ -10,13 +10,13 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
-const CallSite = @import("./CallSite.zig").CallSite;
-const FrameLayout = @import("./FrameLayout.zig").FrameLayout;
-const LocalAddress = @import("./LocalAddress.zig").LocalAddress;
-const PlacementCounts = @import("./PlacementCounts.zig").PlacementCounts;
-const PlanSession = @import("./PlanSession.zig").PlanSession;
-const PlanTables = @import("./PlanTables.zig").PlanTables;
+const AirWriter = @import("./AirWriter.zig");
+const CallSite = @import("./CallSite.zig");
+const FrameLayout = @import("./FrameLayout.zig");
+const LocalAddress = @import("./LocalAddress.zig");
+const PlacementCounts = @import("./PlacementCounts.zig");
+const PlanSession = @import("./PlanSession.zig");
+const PlanTables = @import("./PlanTables.zig");
 const RefReader = @import("./operand_walk.zig").RefReader;
 const ValuePlacementDecision = @import("./PlacementCounts.zig").ValuePlacementDecision;
 const abortCompilation = @import("./common.zig").abortCompilation;
@@ -181,7 +181,7 @@ const SlotLayoutInputs = struct {
 /// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
 ///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
 ///    dispatch the placement later drops is simply one the guard was never elided for.
-pub const SlotLayout = @This();
+const SlotLayout = @This();
 frame: FrameLayout = .{},
 frame_ty: Type = undefined,
 local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,

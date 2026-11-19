@@ -10,15 +10,15 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const AirWriter = @import("./AirWriter.zig");
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const FailureOr = @import("./common.zig").FailureOr;
-const PlanSession = @import("./PlanSession.zig").PlanSession;
+const PlanSession = @import("./PlanSession.zig");
 const RefReader = @import("./operand_walk.zig").RefReader;
 const RefRewriter = @import("./operand_walk.zig").RefRewriter;
 const SpillPlan = @import("./plans.zig").SpillPlan;
-const SuspensionGraph = @import("./SuspensionGraph.zig").SuspensionGraph;
+const SuspensionGraph = @import("./SuspensionGraph.zig");
 const UsersIndex = @import("./BodyTree.zig").UsersIndex;
 const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
@@ -339,7 +339,7 @@ pub fn analyzeSpills(
 /// address in one of a few `State`s, one use does one thing to it (`UseRole`), and the `Flow` walks
 /// the derivation closure merging states and recording the first reason a promotion is needed.
 /// `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
-pub const LocalAddress = @This();
+const LocalAddress = @This();
 /// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that
 /// blocks most locals is the one whose necessity is worth proving.

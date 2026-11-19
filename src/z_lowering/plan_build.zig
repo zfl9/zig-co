@@ -11,11 +11,11 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyRef = @import("./air_view.zig").BodyRef;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
-const CallSite = @import("./CallSite.zig").CallSite;
+const BodyTree = @import("./BodyTree.zig");
+const CallSite = @import("./CallSite.zig");
 const FlatPlan = @import("./plans.zig").FlatPlan;
-const PlanSession = @import("./PlanSession.zig").PlanSession;
-const PlanTables = @import("./PlanTables.zig").PlanTables;
+const PlanSession = @import("./PlanSession.zig");
+const PlanTables = @import("./PlanTables.zig");
 const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const alwaysAssert = @import("./common.zig").alwaysAssert;

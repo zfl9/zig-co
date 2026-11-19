@@ -10,21 +10,21 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const BaseRefs = @import("./FrameLayout.zig").BaseRefs;
 const BodyKind = @import("./common.zig").BodyKind;
 const BodyRef = @import("./air_view.zig").BodyRef;
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const DeliveryPlace = @import("./plan_build.zig").DeliveryPlace;
 const DeliveryRoot = @import("./plan_build.zig").DeliveryRoot;
 const FailureOr = @import("./common.zig").FailureOr;
 const FlatPlan = @import("./plans.zig").FlatPlan;
 const FrameAccess = @import("./FrameLayout.zig").FrameAccess;
-const FrameLayout = @import("./FrameLayout.zig").FrameLayout;
+const FrameLayout = @import("./FrameLayout.zig");
 const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
-const PlanTables = @import("./PlanTables.zig").PlanTables;
+const PlanTables = @import("./PlanTables.zig");
 const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
-const SlotLayout = @import("./SlotLayout.zig").SlotLayout;
+const SlotLayout = @import("./SlotLayout.zig");
 const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
 const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
 const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
@@ -72,7 +72,7 @@ const SwitchCaseSource = struct {
 /// slot, rematerialization, a loop back-edge or an error-union container is refused; the caller
 /// rolls the body back untouched and fails the compilation with the refusal named. `emitBody`
 /// reports whether the body terminated on every path.
-pub const Emitter = @This();
+const Emitter = @This();
 pt: Zcu.PerThread,
 sema: *Sema,
 gpa: std.mem.Allocator,

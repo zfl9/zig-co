@@ -10,7 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const InstTable = @import("./BodyTree.zig").InstTable;
 const UsersIndex = @import("./BodyTree.zig").UsersIndex;
 const airViewOf = @import("./air_view.zig").airViewOf;

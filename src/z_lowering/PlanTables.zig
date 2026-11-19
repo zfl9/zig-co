@@ -10,13 +10,13 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const CallResultTarget = @import("./plan_build.zig").CallResultTarget;
-const CallSite = @import("./CallSite.zig").CallSite;
+const CallSite = @import("./CallSite.zig");
 const DeliveryStep = @import("./plan_build.zig").DeliveryStep;
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const FailureOr = @import("./common.zig").FailureOr;
-const PlanSession = @import("./PlanSession.zig").PlanSession;
+const PlanSession = @import("./PlanSession.zig");
 const TaskHead = @import("./common.zig").TaskHead;
 const bodyRefById = @import("./plan_build.zig").bodyRefById;
 const callContinuationIsPureReturn = @import("./plan_build.zig").callContinuationIsPureReturn;
@@ -38,7 +38,7 @@ const taskTypeOfZFn = @import("./EmittedBody.zig").taskTypeOfZFn;
 /// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
 /// frame because the emitter reads it again when it places the reads.
-pub const PlanTables = @This();
+const PlanTables = @This();
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
 /// Value containers whose slot went to the entry zone: every read of one stays in the segment
 /// that produces it, so the slot need not survive a suspension.

@@ -10,7 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig").AirWriter;
+const AirWriter = @import("./AirWriter.zig");
 const BodyKind = @import("./common.zig").BodyKind;
 const BodyRef = @import("./air_view.zig").BodyRef;
 const abortCompilation = @import("./common.zig").abortCompilation;
@@ -27,7 +27,7 @@ const tagOf = @import("./air_view.zig").tagOf;
 /// instruction that holds the body -- a container, or the `z_call` a cancel cleanup belongs to --
 /// and null only for the main body; `body_kind` says which of that owner's bodies it is, and
 /// `case_idx` which case of a switch arm.
-pub const InstLoc = @This();
+const InstLoc = @This();
 owner: ?Air.Inst.Index,
 body_kind: BodyKind,
 pos: usize,

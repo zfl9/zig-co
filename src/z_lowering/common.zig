@@ -10,7 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyTree = @import("./BodyTree.zig").BodyTree;
+const BodyTree = @import("./BodyTree.zig");
 const publishedDriveStatusType = @import("./FrameLayout.zig").publishedDriveStatusType;
 pub const log = std.log.scoped(.z_lowering);
 // Memory layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra

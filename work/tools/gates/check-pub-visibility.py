@@ -14,6 +14,11 @@ definition is not a use). The audit is one-sided by construction -- a same-named
 type keeps the declaration public -- so a red row is a real surplus rather than a judgement call.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
+The file-root alias is the one shape the index cannot see: a container is recorded by its literal
+body, and `@This()` has none. An importer already gets that type from `@import("Foo.zig")`, so
+publishing `const Foo = @This();` only adds a second name to the surface. That half is a text
+pattern with a fixed shape (column-0 `pub const Foo = @This();`), checked here rather than left out.
+
 Usage: python3 work/tools/gates/check-pub-visibility.py [--facade PATH] [--refs DIR]
 Exit status is 0 when the surface is minimal, 1 when a surplus is reported, 2 on an index error.
 """
@@ -48,19 +53,23 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
         audit = pub_visibility.analyze(args.facade, args.refs)
+        root_aliases = pub_visibility.public_root_aliases(args.facade)
     except SourceAstError as error:
         print(f"pub visibility: FAIL -- {error}", file=sys.stderr)
         return 2
 
-    if not audit.candidates:
+    if not audit.candidates and not root_aliases:
         print(f"pub visibility: OK  files={audit.files} declarations={audit.declarations}")
         return 0
     for decl in audit.candidates:
         print(f"{decl.path.relative_to(REPO_ROOT)}:{decl.line}: pub {decl.kind} `{decl.name}` "
               f"is named by no other file")
-    print(f"pub visibility: FAIL -- {len(audit.candidates)} declaration(s) wear the module's "
-          f"export surface without a caller; "
-          f"`work/tools/audit-pub-visibility.py --apply` removes them")
+    for alias in root_aliases:
+        print(f"{alias.path.relative_to(REPO_ROOT)}:{alias.line}: file-root alias `{alias.name}` "
+              f"is pub; importers already get this type from `@import(\"{alias.path.name}\")`")
+    print(f"pub visibility: FAIL -- {len(audit.candidates)} declaration(s) and "
+          f"{len(root_aliases)} file-root alias(es) wear the module's export surface without a "
+          f"caller; `work/tools/audit-pub-visibility.py --apply` removes the tokens")
     return 1
 
 

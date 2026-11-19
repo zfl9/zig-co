@@ -885,10 +885,29 @@ cat >"$T/pub_visibility_ok/src/foo.zig" <<'EOF'
 pub const named = @import("foo/internal.zig").named;
 EOF
 cat >"$T/pub_visibility_ok/src/foo/internal.zig" <<'EOF'
-pub fn named() void {}
+const internal = @This();
+
+pub fn named(self: internal) void {}
 EOF
 expect_green pub_visibility_ok python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_ok/src/foo.zig" --refs "$T/pub_visibility_ok/src"
+
+# The file-root alias: the source index has no record for `@This()`, so the gate reads the shape as
+# text. A published alias adds a second name for the type an importer already imports; the private
+# form is the green side above.
+prepare pub_visibility_alias
+mkdir -p "$T/pub_visibility_alias/src/foo"
+cat >"$T/pub_visibility_alias/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_alias/src/foo/internal.zig" <<'EOF'
+pub const internal = @This();
+
+pub fn named(self: internal) void {}
+EOF
+expect_red pub_visibility_alias 'file-root alias .internal. is pub' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_alias/src/foo.zig" \
+    --refs "$T/pub_visibility_alias/src"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))
