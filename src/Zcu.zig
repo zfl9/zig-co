@@ -39,19 +39,7 @@ const AnalUnit = InternPool.AnalUnit;
 const BuiltinFn = std.zig.BuiltinFn;
 const LlvmObject = @import("codegen/llvm.zig").Object;
 const dev = @import("dev.zig");
-// Used only by the test anchor below (production z_lowering_fns map removed).
-const z_lowering = @import("z_lowering.zig");
 const Zoir = std.zig.Zoir;
-
-test "z_lowering unit tests are reachable from the test graph" {
-    // Anchor: Zcu is the bridge pulling z_lowering into test-unit (its production importer,
-    // PerThread, is not in the test graph). Naming any declaration of the file forces its
-    // namespace scan, which is what registers the inline unit tests. A plain (non-`&`) function
-    // reference is enough: `&` would emit the body, and a type reference would need a public type
-    // the module does not otherwise have. If this anchor is removed, those tests silently drop
-    // from the suite with no failure.
-    _ = z_lowering.lowerFnBody;
-}
 const ZonGen = std.zig.ZonGen;
 
 comptime {

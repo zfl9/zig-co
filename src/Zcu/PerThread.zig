@@ -19,7 +19,6 @@ const introspect = @import("../introspect.zig");
 const log = std.log.scoped(.zcu);
 const Module = @import("../Package.zig").Module;
 const Sema = @import("../Sema.zig");
-const z_lowering = @import("../z_lowering.zig");
 const std = @import("std");
 const mem = std.mem;
 const target_util = @import("../target.zig");
@@ -32,6 +31,14 @@ const codegen = @import("../codegen.zig");
 const Zir = std.zig.Zir;
 const Zoir = std.zig.Zoir;
 const ZonGen = std.zig.ZonGen;
+const z_lowering = @import("../z_lowering.zig");
+
+// The facade carries the anchor for the pass's internal unit tests. Naming the module here creates
+// the facade's namespace, which registers that anchor, and `lowerFnBody` below is the pass's only
+// production caller, so the registration travels with the reference instead of with another file.
+test {
+    _ = z_lowering;
+}
 
 zcu: *Zcu,
 
