@@ -330,7 +330,7 @@ def main() -> int:
         (".get()", 1),
         ("air_extra.items", 1),
         ("air_extra.items[", 1),
-        ("airViewOf(", 1),
+        ("AirView.of(", 1),
         (".unwrapSwitch(", 1),
         (".iterateCases(", 1),
         (".valueIterator(", 1),
@@ -410,7 +410,7 @@ def main() -> int:
             )
 
     # use_after_growth: no use of a bound table slice or view after a growth that touches its own
-    # table. Bind shapes: whole-table slices, sub-slices taken from them, Air views (airViewOf
+    # table. Bind shapes: whole-table slices, sub-slices taken from them, Air views (AirView.of
     # snapshots BOTH arrays; every read of the name is a snapshot read), and switch views/case
     # iterators (their Air holds the extra snapshot).
     slicepat = re.compile(
@@ -423,7 +423,7 @@ def main() -> int:
         r"(?:self\.|walker\.sema\.|nested_walker\.sema\.|sema\.)"
         r"air_(instructions\.items\(\.(?:tag|data)\)|extra\.items)\s*\["
     )
-    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*airViewOf\([^()]*\)\s*;")
+    viewpat = re.compile(r"(?:const|var) (\w+)\s*=\s*AirView\.of\([^()]*\)\s*;")
     viewslicepat = re.compile(
         r"(?:const|var) (\w+)\s*(?::[^=]+)?=\s*(\w+)\.(instructions|extra\.items)\s*\["
     )

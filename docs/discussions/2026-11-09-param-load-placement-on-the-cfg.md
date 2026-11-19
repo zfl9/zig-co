@@ -59,7 +59,7 @@
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
   `hasCycleWithinDrive` 与 `driveRootSet`。
 
-图在 `buildPlan` 的 `buildEmissionOrder` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
+图在 `PlanSession.build` 的 `buildEmissionOrder` 之后、`analyzeSpills` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
 
 关键术语要分开：
@@ -131,7 +131,7 @@ zfn worker(k: u32) u32 {
 
 ### 4.2 cleanup 是图的独立入口域
 
-`buildSuspensionGraph` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
+`SuspensionGraph.build` 不建“cancel arm → cleanup body”的边（`BodyTree` 把 cleanup 体作为
 独立 body；图的注释和 CFG 讨论档都说明它是独立入口域）。`classifySuspendCrossing` 的第一半依赖这一点：
 cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留下的存储，所以必须进帧。
 
@@ -188,7 +188,7 @@ hasCycleWithinDrive(node):
 
 实现要点：
 
-- 在 `buildSuspensionGraph` 里顺手存一个 `is_yield: []bool`（或 bitset），比查询时反复
+- 在 `SuspensionGraph.build` 里顺手存一个 `is_yield: []bool`（或 bitset），比查询时反复
   `tagOf` 干净；
 - visited scratch 用 `cycle_visit`/`cycle_gen` 新字段，**不要复用** `reach`/`cut_rows`
   （它们属于 `classifySuspendCrossing` 的 per-definition 状态）；
@@ -359,7 +359,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 ## 7. 指针与验算
 
-- 源码：`SuspensionGraph`/`buildSuspensionGraph`（图的节点、边、挂起集，以及
+- 源码：`SuspensionGraph`/`SuspensionGraph.build`（图的节点、边、挂起集，以及
   `hasCycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
   `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`/`firstBodyMember`、`emitChildCall`
   （`zcall` 的条件续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head

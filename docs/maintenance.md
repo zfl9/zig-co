@@ -23,19 +23,21 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`failure.zig`（失败通道、日志与断言基础层）、`air_view.zig`（AIR 视图与 body 读取）、
-`operand_walk.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、
+`Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillPlan.zig`、`EmissionOrder.zig`、`SuspensionGraph.zig`、
-`FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
-`LocalAddress.zig`、`placement_checks.zig`、`PlacementCounts.zig`、`BodyPrologue.zig`、`Emitter.zig`、
-`EmittedBody.zig`、`air_checks.zig`、`TaskHead.zig`、`emit_plan.zig`、`pass.zig`、`diagnostics.zig`、
-`task_drive.zig`、`task_spawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
-新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。
+`FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
+`LocalAddress.zig`、`PlacementChecks.zig`、`PlacementCounts.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
+`TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
+新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
+（`FailureChannel.zig`、`AirView.zig`、`TagSets.zig`、`Operands.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
+不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
-依赖方向是契约：`failure.zig` 是叶（只依赖上游），`air_view.zig` 只依赖 `failure.zig`；`TagSets.zig`、
-`SpillPlan.zig` 也是叶；`operand_walk.zig` 只向 `air_view.zig`／`BodyTree.zig`／`TagSets.zig`／`failure.zig` 取依赖，
-`BodyTree.zig` 只向 `air_view.zig`／`failure.zig` 取依赖。
-新增模块不得让 `failure.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
+依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 只依赖 `FailureChannel.zig`；`TagSets.zig`、
+`SpillPlan.zig` 也是叶；`Operands.zig` 只向 `AirView.zig`／`BodyTree.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
+`BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig` 取依赖。
+新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -43,7 +45,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 1. **走查看见了吗？** `EmissionOrder` 的成员链（`first_of` / `next_in_body` / `body_of_node`）与
    `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
-2. **图看见了吗？** `buildSuspensionGraph` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
+2. **图看见了吗？** `build` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
 3. **放置分类看见了吗？** `LocalAddress.Flow.classify` 给一个地址 use 一个 `LocalAddress.UseRole`：
    access、borrow、observe、carrier_field、silent、derive 或 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
@@ -66,7 +68,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `buildPlan`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`；
+- `PlanSession.build`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`；
   `checkPlan` 会核对三张表的计数与每个续点标签。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
@@ -90,7 +92,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 要记录 stand-in 所属的 body；`recordBody` 必须
   下降到 emitter 会下降的每一个子体。
-- `buildSuspensionGraph`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
+- `build`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。`check-suspension-graph-arms.py` 从上游
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
   未知 helper 直接红，派生 container 集必须等于 `TagSets.container`，图的臂必须恰好是
@@ -111,7 +113,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
 （`cleanup_sites`）；`buildEmissionOrder` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
-补上同样的臂，而 `childrenOf`／`isContainerTag` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
+补上同样的臂，而 `childrenOf`／`isContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 #### 1.2.3 新增 z 原语或隐藏操作数
 
@@ -121,9 +123,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
-  用 `locateInstBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
+  用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
-- 放置消费者优先读索引：`zInstResultReadsStayInSegment` 与 `valueContainerReadsStayInSegment` 的读侧用
+- 放置消费者优先读索引：`PlacementChecks.zInstResultStaysInSegment` 与 `PlacementChecks.valueContainerStaysInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
@@ -216,7 +218,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
   `local-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
-- 如果 tag 的载荷字段超出 `walkInstruction` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
+- 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
 
 #### 1.2.5 改 carrier / cell
@@ -274,7 +276,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行位置放置。
 改这条规则时同步：
 
-- `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `buildSuspensionGraph` 按 tag 填；新增
+- `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `build` 按 tag 填；新增
   caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
 - `SuspensionGraph.driveRootSet`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。

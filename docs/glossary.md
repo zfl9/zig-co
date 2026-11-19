@@ -10,13 +10,13 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | leaf / compositor | zfn 体的两种**语义**形（leaf 只含 `@yield`，compositor 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
-| drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `emitDriveSequence` / `expandDrive` |
+| drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `TaskDrive.emitSequence` / `TaskDrive.expand` |
 | drive primitive（驱动原语） | `z_spawn` 创建并启动新 task；`z_resume`/`z_cancel` 驱动目标 task 到终态。三者在 caller 的**同一次 segment** 内完成这次创建/驱动，**不产生挂起点**（不切 segment）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、callee 的帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
 | driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_z_insts` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_z_insts` / `lowerFnBody` |
 | 执行上下文（execution context） | 承载一次求值的线程上下文：`threadlocal` 的实例、线程标识、栈地址都由它决定。它只在**求值**时取样；写进任务存储的值不再随 drive 换线程而改变，而 place 的派生属于**施加操作的那次 drive**（spec §6.9）。一个 task 的不同 drive 可以在不同线程上执行，并发 drive 同一 task 是 UB | `runtime_nav_ptr` / `compileDeliveryPlace` |
 | 求值点（evaluation point） | 源码表达式被求值的那一点，线程上下文随它固定：`zcall` 实参 = 首次到达该调用点的那次 drive，`@spawn` 实参 = spawn 点（spawner 的线程），`@resume`／`@cancel` 实参 = 发起那次 drive 的线程。值是求值点的结果；place 不是值，它在操作点派生（spec §6.9） | `appendUserParamStores` / `emitSpawnFrame` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
-| decode | 把 z instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decodeCallSite` / `decodeDriveInputs` / `SpawnSite.decode` |
+| decode | 把 z instruction 的 packed payload（`air_extra`）按 tag 解包成 typed record；当前 body 只读，但可能触发 callee 分析。不是字节码解码器 | `decode` / `TaskDrive.decodeInputs` / `SpawnSite.decode` |
 
 ## 结构概念
 
@@ -45,14 +45,14 @@
 | 结果位置（result location） | 一个 callee 的终态投递所写的地方：`.result`（结果指针 = 发起者给的位置）／`.store`（那条 store 的目的地）／`.container`（值容器槽）／`.dispatch`（loop-switch 槽），由 `CallResultTarget` 记下、`callResultLocation` 解析成地址。`.store` 那一档的目的地在投放点怎么取到由 `StoreDestinationOrigin` 回答：`.operand` 读改写后的操作数（序言派生的帧槽指针），`.rederived` 在续点上按准入编好的步骤重发 place（`DeliveryPlace` 的根 -- `held`／`local`／`param`／`nav` -- 加 `field_ptr`／`bitcast`／`load`／`slice_elem_ptr` 步骤；准入走 `compileDeliveryPlace`，发射走 `replayDeliveryPlace`；`load` 只对该单元单写（`singleWrittenCell`）并因此进帧的单元成立）。不要与 `.result` 变体混称“result 指针”：四个变体里只有第一个是 caller 传的那个指针。cancellation 下“结果位置里是什么”取决于**投递有没有执行**（leaf 与直通转发的 compositor 会写，计算型 compositor 的取消臂不写，位置保留上一次写入；`direct` 下 callee 的 `ret` 就是那次写，cancel 收不回） | `CallResultTarget` / `StoreDestinationOrigin` / `callResultLocation` |
 | call site（调用点） | 识别期 `zcall` 记录（`CallSite`）：callee/child frame；`user_args` 为 `[]CallArg`（实参与其 `param_ty` 配对）；运行期每个 call site 有一个恢复点与一处结果投递 | `CallSite` / `call_site_of` |
 | callee / child frame | `zcall` 的目标 zfn 叫 **callee**；它的帧叫 **child frame**，内联在 caller 帧的 `child` 槽。两者都不创建新 task：整条 zcall 链仍在同一个 task 里。`@spawn` 的目标也是被调函数（root zfn），其结果类型同记在 `callee_result_ty`；但它创建**新 task**、帧是 root frame，不叫 child frame（task 之间没有父子关系） | `CallSite` / `FrameLayout` |
-| 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 segment 边界（挂起），取能覆盖该范围的最小存储。四个词不互换：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`callResultLocation` 返回的就是它）、`place`／`value` = 那个地址是当场派生的还是求值点取样的（下两行）。每类值只拥有其放置子集 | `PlacementCounts.report` / `zInstResultReadsStayInSegment` |
+| 投递放置（placement） | 一个值在生产者与消费者之间**放在哪**：判据是它的 live range 与 segment 边界（挂起），取能覆盖该范围的最小存储。四个词不互换：`delivery` = 怎么到、`placement` = 放在哪、`location` = 放置解析出的地址（`callResultLocation` 返回的就是它）、`place`／`value` = 那个地址是当场派生的还是求值点取样的（下两行）。每类值只拥有其放置子集 | `PlacementCounts.report` / `PlacementChecks.zInstResultStaysInSegment` |
 | place（地点表达式） | 一个**地址表达式**，不是地址的值：zcall 结果位置、store 目的地、参数指针都可以是 place。它在**施加操作的那次 drive** 里派生，所以能感知该 drive 的线程上下文（`threadlocal` 的目的地因此写得对实例）。lowering 只允许在操作点重发一条纯计算（投影、`bitcast`、`runtime_nav_ptr`），根必须是本 drive 已经叫得出的存储：帧槽指针、形参槽、链接期常量或隐藏 `.arg`。与 `placement` 不是一件事（那是存储分类），与 `location` 也不是（那是解析出的地址） | `compileDeliveryPlace` / `Emitter.replayDeliveryPlace` / `StoreDestinationOrigin.rederived` |
 | value（值） | 一次**求值**的结果：求值点是源码写的那一点（`zcall` 实参 = 首次到达调用点的那次 drive，`@spawn` 实参 = spawn 点，`@resume`／`@cancel` 实参 = 发起 drive 的线程），取样后写进任务存储就只是值——后续 drive 读它不重新求值、也不重新取样线程上下文。指向 `threadlocal` 的指针值是 value：它指求值点那条线程的实例，与“以 TLS 为 place 的目的地”在迁移下写出不同实例，两条都正确。被**折进使用点**的 `const` 绑定不是 value（AIR 里没有槽也没有 load），它的取样点是使用点（spec §6.9 末段） | `appendUserParamStores` / `emitSpawnFrame` |
-| call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一个 segment 内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `callResultLocation` / `zInstResultReadsStayInSegment` |
-| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 segment；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `valueContainerReadsStayInSegment` / `branches_of` |
-| yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一个 segment 内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`zInstResultReadsStayInSegment`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `zInstResultReadsStayInSegment` |
+| call result 放置（三个） | 调用结果到消费者的三条路：**direct**（消费者自己的位置；唯一消费者且形状可直写 ⇒ 0 槽）/ **stack**（`call_result_stack`，入口区 `alloc`；判据 = 读全在同一个 segment 内 ⇒ 不必跨挂起）/ **frame**（`call_result_slot`，跨挂起必须）。日志 `call-result-placement:` | `callResultLocation` / `PlacementChecks.zInstResultStaysInSegment` |
+| 值容器槽放置（两个） | 有值容器（`block`/`loop`/`inline_block`）的槽走同一放置：**stack**（`value_container_stack`，判据 = 每对投递与读都在同一个 segment；写者 = 投递的 `br` + 投递进该容器的调用结果，两者都不被 use walk 上报 ⇒ 必须显式找）/ **frame**（`value_container_slot`，跨挂起）。没有 direct 放置：投递进容器的 `br` 写的就是槽本身 | `PlacementChecks.valueContainerStaysInSegment` / `branches_of` |
+| yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一个 segment 内 ⇒ 就地读载荷）/ **frame**（`yield_slot`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`PlacementChecks.zInstResultStaysInSegment`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `PlacementChecks.zInstResultStaysInSegment` |
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
-| yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `checkEmittedBody` |
+| yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `EmittedBody.check` |
 | ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `TaskHeadLayout.*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/ztask.zig` `Task` |
@@ -75,7 +75,7 @@
 | resume block（续点块） | 恢复点的前半段（**代码段视角**）：resume block head（续点 label）+ 把跨挂起态还原为帧内可读态（child frame 指针/值重派生；yield 的 resume 值由 resume value save 从 `.resuming` payload 装入帧槽）。与 **materialize（物化）** 是**同一张 `yield_slot` 表的两个视角**——**materialize（物化）** 是**规划视角**（哪些值需要进槽），**resume block** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitChildCall` / `emitYieldResumeSave` |
 | dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 lowered zfn 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 与用户 `switch`（master `switch_br`）外**全静态** `z_br`/`z_cond_br` | `appendSwitchBr` 调用点 |
 | pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目）。`zcall` 只在 yielded 边的 site-local 块写，done 路不写 | `FrameLayout.pc` / `suspend_ordinal` / `resumePcRef` / `appendSwitchBr` / `flushYieldEdges` |
-| dispatch 表 | 派发 switch 的目标 label 表 = [0, resume 1..N, yield, done] | `emitPlan` 表装配 |
+| dispatch 表 | 派发 switch 的目标 label 表 = [0, resume 1..N, yield, done] | `lowerBody` 表装配 |
 | setup 段 | 每个调用点首次进入段 | `emitChildCall` |
 | materialize（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 resume block 的“装入帧槽”反向）的映射 | `PlanTables.yield_slot` |
 
@@ -113,7 +113,7 @@
 | 快照回滚 | 非成功即 restore + drop frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
-| InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateInstBody` / `spliceAtLoc` |
+| InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateBody` / `spliceAtLoc` |
 | RefRewriter | def→use 引用遍历器（spill 边收集 / 纯读检查） | `RefRewriter` |
 | hidden args | zcall 前的隐藏实参区（`z_hidden_param_count`） | `AirWriter.appendCall` |
 | shape zoo（形状动物园） | 形状识别器 + 逐形状豁免的累积形态 ⇒ **统一扁平发射器已消解** ✓ | `BodyTree`；旧形状识别器与逐形状豁免随统一发射器删除 |

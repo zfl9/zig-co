@@ -59,7 +59,7 @@ FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
 # The body boundary and the two expansion loops keep a local first cause while they skip failed
 # sites; only those call sites own the accumulator.
-FIRST_CAUSE_FNS = {"lowerFnBody", "expandDrive", "expandSpawn"}
+FIRST_CAUSE_FNS = {"lowerFnBody", "expand"}
 FIRST_CAUSE = "if (first_failure == null) first_failure = failure;"
 EXPECTED_FIRST_CAUSES = 5
 

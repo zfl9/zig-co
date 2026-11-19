@@ -5,17 +5,15 @@
 // ==== AirWriter and emission helpers ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const log = @import("./failure.zig").log;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const appendBodyWords = @import("./air_view.zig").appendBodyWords;
-const tagOf = @import("./air_view.zig").tagOf;
+const AirView = @import("./AirView.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
 /// body that hands control to the case's label (the caller builds the jump first), and the source
@@ -94,7 +92,7 @@ pub fn appendSliceElemPtr(
 /// stack instead of inside the backend.
 pub fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     const zcu = writer.sema.pt.zcu;
-    const pointee = airViewOf(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
+    const pointee = AirView.of(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
     if (!pointee.hasRuntimeBits(zcu)) {
         abortCompilation("z lowering pass built a store through a zero-width pointee", .{});
     }
@@ -367,7 +365,7 @@ pub fn appendCondBr(
 
 pub fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
     const sema = writer.sema;
-    const payload = try appendBodyWords(sema, body);
+    const payload = try AirView.appendBodyWords(sema, body);
     sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = payload;
 }
 
@@ -394,7 +392,7 @@ pub const StoreContext = enum {
 /// storing that address again would keep an operand the body never lays down.
 pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
     const idx = rhs.toIndex() orelse return;
-    if (tagOf(sema, idx) != .alloc) return;
+    if (AirView.tagOf(sema, idx) != .alloc) return;
     log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
         context.token(), @intFromEnum(idx), sema.air_instructions.len,
     });

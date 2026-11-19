@@ -8,16 +8,13 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyRef = @import("./air_view.zig").BodyRef;
-const Failure = @import("./failure.zig").Failure;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const RefReader = @import("./operand_walk.zig").RefReader;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const borrowBody = @import("./air_view.zig").borrowBody;
-const childrenOf = @import("./air_view.zig").childrenOf;
-const logLoweredAirViolation = @import("./failure.zig").logLoweredAirViolation;
-const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
-const scanMissedRefs = @import("./operand_walk.zig").scanMissedRefs;
+const AirView = @import("./AirView.zig");
+const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const Operands = @import("./Operands.zig");
+const Failure = FailureChannel.Failure;
+const RefReader = Operands.RefReader;
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, so a failed attempt leaves its z instructions in place, where the pass names
@@ -71,18 +68,18 @@ pub const AirSnapshot = struct {
 /// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
 /// to the LLVM verifier. A non-null answer names the invariant that broke, and the caller rolls the
 /// body back and rejects it: this is a judgement about the body, not an assertion about the pass,
-/// which is why the name says `check`.
-pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+/// which is why the name says `checkLowered`.
+pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
     const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
     if (main_idx + 1 >= extra_items.len) {
-        return logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
+        return FailureChannel.logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
     }
     const main_len: u32 = extra_items[main_idx];
     if (main_idx + 1 + main_len > extra_items.len) {
-        return logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
+        return FailureChannel.logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
             main_idx, main_len, extra_items.len,
         });
     }
@@ -99,13 +96,13 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
     while (body_idx < bodies.items.len) : (body_idx += 1) {
         for (bodies.items[body_idx]) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
-                return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
+                return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
             // `childrenOf`'s fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
-                const switch_view = airViewOf(sema);
+                const switch_view = AirView.of(sema);
                 const unwrapped_switch = switch_view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
                 while (case_iter.next()) |switch_case| {
@@ -114,7 +111,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
                 try bodies.append(gpa, case_iter.elseBody());
                 continue;
             }
-            const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
+            const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
                 .nested_body_unreadable,
                 "tag={s} inst={d}",
                 .{ @tagName(inst_tag), @intFromEnum(inst) },
@@ -137,7 +134,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker = RefReader{ .sema = sema };
-    const missed_refs = try scanMissedRefs(sema, gpa);
+    const missed_refs = try Operands.scanMissedRefs(sema, gpa);
     defer gpa.free(missed_refs);
     return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
 }
@@ -175,24 +172,24 @@ fn checkEmitOrder(
     // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
     // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
     // shape check this is meant to be.
-    if (depth > max_body_nesting) {
-        return logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, max_body_nesting });
+    if (depth > BodyTree.max_body_nesting) {
+        return FailureChannel.logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, BodyTree.max_body_nesting });
     }
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
-            return logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
+            return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ inst_idx, tags.len });
         }
         const tag = tags[inst_idx];
         if (Air.isZFrontendTag(tag)) {
-            return logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+            return FailureChannel.logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
             if (!full.contains(target)) {
-                return logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
+                return FailureChannel.logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
             }
@@ -200,11 +197,11 @@ fn checkEmitOrder(
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
+            return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
-            return logLoweredAirViolation(
+            return FailureChannel.logLoweredAirViolation(
                 .dangling_or_out_of_order_use,
                 "tag={s} inst={d}",
                 .{ @tagName(tag), inst_idx },
@@ -214,7 +211,7 @@ fn checkEmitOrder(
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
         // `childrenOf`'s fixed slots cannot hold multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
-            const switch_view = airViewOf(sema);
+            const switch_view = AirView.of(sema);
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
@@ -227,7 +224,7 @@ fn checkEmitOrder(
             }
             continue;
         }
-        const children = childrenOf(sema, inst) orelse return logLoweredAirViolation(
+        const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
             .nested_body_unreadable,
             "tag={s} inst={d}",
             .{ @tagName(tag), inst_idx },
@@ -258,11 +255,11 @@ fn checkEmitOrder(
 ///
 /// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
 /// its own invariant, never a shape a program can have.
-pub fn assertLoweredAir(sema: *const Sema) void {
+pub fn assertLowered(sema: *const Sema) void {
     // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
     // instruction inside a `defer` expands, so the self-description check reaches them through
     // the sites that own them -- the same `.z_call` arm the search and the locator use.
-    assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
+    assertBodyShape(sema, AirView.of(sema).getMainBody(), 0);
 }
 
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
@@ -279,7 +276,7 @@ fn assertBodyShape(
 ) void {
     // The nesting limit is the body tree's (`max_body_nesting` refuses past it); this is the
     // runaway-recursion backstop for a body that never went through the body-tree walk.
-    if (depth > max_body_nesting) return;
+    if (depth > BodyTree.max_body_nesting) return;
     const tags = sema.air_instructions.items(.tag);
     const inst_count = tags.len;
     for (body) |inst| {
@@ -294,7 +291,7 @@ fn assertBodyShape(
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
         // that helper expand it.
         if (tag == .switch_br or tag == .loop_switch_br) {
-            const view = airViewOf(sema);
+            const view = AirView.of(sema);
             const unwrapped_switch = view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
@@ -307,17 +304,17 @@ fn assertBodyShape(
         // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
         // rather than by the emitter reading past the table.
         if (tag == .z_call) {
-            const z_call_payload = airViewOf(sema).extraData(
+            const z_call_payload = AirView.of(sema).extraData(
                 Air.ZCall,
                 sema.air_instructions.items(.data)[idx].ty_pl.payload,
             ).data;
             if (z_call_payload.cleanup_len != 0) {
-                const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+                const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
                 assertBodyShape(sema, cleanup_body.get(), depth + 1);
             }
             continue;
         }
-        const children = childrenOf(sema, inst) orelse
+        const children = AirView.childrenOf(sema, inst) orelse
             abortCompilation("container {s} {d} does not decode", .{ @tagName(tag), idx });
         for (children.bodies) |maybe_child| {
             const child = maybe_child orelse continue;

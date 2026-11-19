@@ -5,20 +5,18 @@
 // ==== Placement segment checks ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const CallResultTarget = @import("./delivery.zig").CallResultTarget;
+const AirView = @import("./AirView.zig");
+const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const emitsNothing = @import("./TagSets.zig").emitsNothing;
-const liveAcrossSuspend = @import("./SuspensionGraph.zig").liveAcrossSuspend;
-const tagOf = @import("./air_view.zig").tagOf;
+const TagSets = @import("./TagSets.zig");
+const CallResultTarget = Delivery.CallResultTarget;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Whether every read of a z instruction's result stays in the segment that produces it, so that no
 /// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
@@ -32,7 +30,7 @@ const tagOf = @import("./air_view.zig").tagOf;
 /// alone cannot show. Only a read the users index recorded counts: the index holds the laid-down
 /// instructions and their operand edges, so a superseded Sema index and a reader the walk cannot
 /// enumerate have no edge and cannot move the value into the frame.
-pub fn zInstResultReadsStayInSegment(
+pub fn zInstResultStaysInSegment(
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     z_inst: Air.Inst.Index,
@@ -54,12 +52,12 @@ pub fn zInstResultReadsStayInSegment(
         // value out of the segment that delivers it. Asking the same set here that `analyzeSpills`
         // and `placeReads` ask keeps the five placement sites agreeing on what a reader is: a value
         // held in the frame for a dropped record would take a slot no emitted instruction reads.
-        if (emitsNothing(tagOf(emission_order.sema, user))) continue;
+        if (TagSets.emitsNothing(AirView.tagOf(emission_order.sema, user))) continue;
         // The result is delivered by the segment that resumes past the z instruction, and the reads
         // that share that segment never see a suspension between the two. A read a loop carries back
         // does, even though it is written down in this same segment: the z instruction's own earlier
         // execution is what wrote the slot the read finds.
-        if (liveAcrossSuspend(graph, &emission_order.pos_of, .z_inst, z_inst, user)) return false;
+        if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .z_inst, z_inst, user)) return false;
     }
     return true;
 }
@@ -88,7 +86,7 @@ fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst
 /// read is after; a *read* that runs again establishes nothing, so anchoring on one would hide the
 /// crossing a loop creates. The container instruction is not an anchor either: it is the header
 /// standing before the body that breaks out of it, and it never writes the slot.
-pub fn valueContainerReadsStayInSegment(
+pub fn valueContainerStaysInSegment(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
@@ -105,9 +103,9 @@ pub fn valueContainerReadsStayInSegment(
     var users = emission_order.users.usersCursor(container_inst);
     while (users.next()) |user| {
         if (user == container_inst) continue;
-        // Same filter, same reason as `zInstResultReadsStayInSegment`: a dropped record is not a
+        // Same filter, same reason as `zInstResultStaysInSegment`: a dropped record is not a
         // reader the slot exists for.
-        if (emitsNothing(tagOf(sema, user))) continue;
+        if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
         try reads.append(gpa, user);
     }
     // The target index is the delivery side: writing the container's slot by branching to it is not
@@ -116,11 +114,11 @@ pub fn valueContainerReadsStayInSegment(
         for (brs.items) |br| {
             // A branch that also carries the container's value is a read the index above already
             // holds; only the target-only shape is a delivery.
-            if (dataOf(sema, br).br.operand.toIndexAllowNone()) |operand_inst| {
+            if (AirView.dataOf(sema, br).br.operand.toIndexAllowNone()) |operand_inst| {
                 if (operand_inst == container_inst) continue;
             }
             alwaysAssert(
-                brNamesContainer(.br, dataOf(sema, br), container_inst),
+                brNamesContainer(.br, AirView.dataOf(sema, br), container_inst),
                 "container target index entry does not name the container",
                 .{},
             );
@@ -138,7 +136,7 @@ pub fn valueContainerReadsStayInSegment(
     }
     for (deliveries.items) |delivery| {
         for (reads.items) |read| {
-            if (liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, read)) return false;
+            if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, read)) return false;
         }
     }
     // A container no delivery writes has no segment this pass can anchor on, so its reads are compared

@@ -5,45 +5,37 @@
 // ==== Emitter ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const BaseRefs = @import("./TaskHead.zig").BaseRefs;
-const BodyKind = @import("./BodyTree.zig").BodyKind;
-const BodyRef = @import("./air_view.zig").BodyRef;
 const BodyTree = @import("./BodyTree.zig");
-const DeliveryPlace = @import("./delivery.zig").DeliveryPlace;
-const DeliveryRoot = @import("./delivery.zig").DeliveryRoot;
-const FailureOr = @import("./failure.zig").FailureOr;
+const CallSite = @import("./CallSite.zig");
+const Delivery = @import("./Delivery.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
-const FrameAccess = @import("./FrameLayout.zig").FrameAccess;
 const FrameLayout = @import("./FrameLayout.zig");
-const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
+const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanTables = @import("./PlanTables.zig");
-const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
 const SlotLayout = @import("./SlotLayout.zig");
-const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
-const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
-const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
-const TaskStateIndex = @import("./TaskHead.zig").TaskStateIndex;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const appendParamLoad = @import("./FrameLayout.zig").appendParamLoad;
-const appendUserParamStores = @import("./CallSite.zig").appendUserParamStores;
-const assertFramePrologueSlotsWritten = @import("./FrameLayout.zig").assertFramePrologueSlotsWritten;
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
-const emitParamFieldPtr = @import("./FrameLayout.zig").emitParamFieldPtr;
-const isContainerTag = @import("./TagSets.zig").isContainerTag;
-const logAllocStore = @import("./AirWriter.zig").logAllocStore;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const singleValueRef = @import("./air_view.zig").singleValueRef;
-const tagOf = @import("./air_view.zig").tagOf;
+const TagSets = @import("./TagSets.zig");
+const TaskHead = @import("./TaskHead.zig");
+const BaseRefs = TaskHead.BaseRefs;
+const BodyKind = BodyTree.BodyKind;
+const BodyRef = AirView.BodyRef;
+const DeliveryPlace = Delivery.DeliveryPlace;
+const DeliveryRoot = Delivery.DeliveryRoot;
+const FailureOr = FailureChannel.FailureOr;
+const FrameAccess = FrameLayout.FrameAccess;
+const LoadsByUser = PlacementCounts.LoadsByUser;
+const ResultPointer = FrameLayout.ResultPointer;
+const StoreByDef = PlacementCounts.StoreByDef;
+const SwitchCasePlan = AirWriter.SwitchCasePlan;
+const TaskHeadLayout = TaskHead.TaskHeadLayout;
+const TaskStateIndex = TaskHead.TaskStateIndex;
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
 /// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
@@ -128,7 +120,7 @@ store_by_def: *const StoreByDef,
 loads_by_user: *const LoadsByUser,
 
 fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
-    return bodyRefById(self.sema, self.body_tree, body_id);
+    return BodyTree.bodyRefById(self.sema, self.body_tree, body_id);
 }
 
 /// Append an instruction together with the reads the cross-suspend analysis placed for it.
@@ -163,7 +155,7 @@ pub fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 /// nothing, and a type with no runtime bits has one possible value that every reader names
 /// without any storage at all.
 fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
-    return dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
+    return AirView.dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
 }
 
 /// A slot access: where its pointer instruction stands and whether the caller must lay it down.
@@ -181,8 +173,8 @@ const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
 fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
     if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
     const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
-    const container_ty = dataOf(self.sema, container_inst).ty_pl.ty.toType();
-    const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, container_ty)).toIntern());
+    const container_ty = AirView.dataOf(self.sema, container_inst).ty_pl.ty.toType();
+    const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, container_ty)).toIntern());
     const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
     return .{ .ptr_inst = field_ptr, .needs_append = true };
 }
@@ -191,7 +183,7 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
 /// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
 /// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
 fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
-    const switch_inst = dataOf(self.sema, dispatch_inst).br.block_inst;
+    const switch_inst = AirView.dataOf(self.sema, dispatch_inst).br.block_inst;
     return self.layout.loop_switch_stack.get(switch_inst) orelse
         abortCompilation("dispatch delivery without a loop-switch slot", .{});
 }
@@ -207,7 +199,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
     if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
     if (self.tables.call_result_slot.get(z_inst)) |slot| {
-        const ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
+        const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
         return slot_ptr.toRef();
@@ -237,7 +229,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             // The prologue redirected the operand at a slot pointer it emits above every
             // continuation. The read is this drive's, and the material is already in the body,
             // so no step has to be replayed.
-            .operand => dataOf(self.sema, delivery.store_inst).bin_op.lhs,
+            .operand => AirView.dataOf(self.sema, delivery.store_inst).bin_op.lhs,
             // The destination is derived again from the steps the admission compiled before the
             // prologue rewrote the source's operands, so the callee receives this drive's address
             // instead of the one the first drive parked (see `DeliveryPlace`).
@@ -313,9 +305,9 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         .local => |local_inst| blk: {
             const slot = self.tables.local_slot.get(local_inst) orelse
                 abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
-            const local_ty = dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
+            const local_ty = AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
             const slot_ptr = try self.writer.appendFieldPtr(
-                Air.internedToRef((try naturalPtrType(self.pt, local_ty)).toIntern()),
+                Air.internedToRef((try AirView.naturalPtrType(self.pt, local_ty)).toIntern()),
                 self.frame_access.frame_ptr_inst.toRef(),
                 slot,
             );
@@ -325,7 +317,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         // A user parameter's value: the call setup wrote this slot before the first drive and
         // nothing rewrites it, so the load names the caller's value on every drive.
         .param => |param| blk: {
-            const param_ptr = try emitParamFieldPtr(
+            const param_ptr = try FrameLayout.emitParamFieldPtr(
                 self.pt,
                 &self.writer,
                 self.frame_access.frame_ptr_inst,
@@ -333,7 +325,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
                 param.field,
             );
             try self.emitted_body.append(self.gpa, param_ptr);
-            const param_load = try appendParamLoad(&self.writer, param_ptr, param.arg_inst);
+            const param_load = try FrameLayout.appendParamLoad(&self.writer, param_ptr, param.arg_inst);
             try self.emitted_body.append(self.gpa, param_load);
             break :blk param_load.toRef();
         },
@@ -343,7 +335,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         .nav => |nav_inst| blk: {
             const copy = try self.writer.appendInst(.{
                 .tag = .runtime_nav_ptr,
-                .data = dataOf(self.sema, nav_inst),
+                .data = AirView.dataOf(self.sema, nav_inst),
             });
             try self.emitted_body.append(self.gpa, copy);
             break :blk copy.toRef();
@@ -422,8 +414,8 @@ fn emitYieldResumeSave(
     slot: u32,
 ) Zcu.SemaError!FailureOr(void) {
     const task_ty = self.tables.task_ty orelse
-        return .{ .failure = decodeAirFailure("body-walk-yield-task") };
-    const yield_ty = dataOf(self.sema, inst).ty_op.ty.toType();
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-yield-task") };
+    const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
     const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
     const task_ptr = try self.writer.appendBitcast(
         Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
@@ -434,7 +426,7 @@ fn emitYieldResumeSave(
         task_ptr.toRef(),
         TaskHeadLayout.state,
     );
-    const yield_ptr_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, yield_ty)).toIntern());
+    const yield_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, yield_ty)).toIntern());
     // The resuming payload is the state union's resuming variant; the head check that every
     // lowered body runs proves the constant still names it.
     const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
@@ -463,20 +455,20 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.SemaError!FailureOr(void) {
     const site = self.tables.call_site_of.get(z_inst) orelse
-        return .{ .failure = decodeAirFailure("call-site") };
+        return .{ .failure = FailureChannel.decodeAirFailure("call-site") };
     const continuation_label = self.plan.cont_label.get(z_inst) orelse
-        return .{ .failure = decodeAirFailure("call-cont") };
+        return .{ .failure = FailureChannel.decodeAirFailure("call-cont") };
     const child_slot_ty = self.child_slot_ty orelse
-        return .{ .failure = decodeAirFailure("call-child") };
-    const child_mut_ty_ref = Air.internedToRef((try naturalPtrType(self.pt, child_slot_ty)).toIntern());
-    const child_mut_site_ref = Air.internedToRef((try naturalPtrType(self.pt, site.frame_ty)).toIntern());
+        return .{ .failure = FailureChannel.decodeAirFailure("call-child") };
+    const child_mut_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, child_slot_ty)).toIntern());
+    const child_mut_site_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.frame_ty)).toIntern());
     const setup_begin = self.emitted_body.items.len;
     const setup_child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
     // The callee's frame, so the pc slot width comes from the callee's own layout.
     const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
     const setup_child_pc_ptr = try self.writer.appendFieldPtr(
-        Air.internedToRef((try naturalPtrType(self.pt, child_pc_ty)).toIntern()),
+        Air.internedToRef((try AirView.naturalPtrType(self.pt, child_pc_ty)).toIntern()),
         setup_child_typed.toRef(),
         FrameLayout.pc,
     );
@@ -489,7 +481,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.S
         // Prologue coverage for the child frame: the program counter and every parameter slot are
         // written here, before the call. A resume re-enters past this setup at the continuation
         // label, so the slots it reads back hold the values written on the first drive.
-        const param_slot_count = try appendUserParamStores(
+        const param_slot_count = try CallSite.appendUserParamStores(
             &self.writer,
             self.pt,
             setup_child_typed.toRef(),
@@ -497,7 +489,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.S
             &self.emitted_body,
             .call_param,
         );
-        assertFramePrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
+        FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");
     }
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
     // again on this side of the label instead of borrowing the setup's value.
@@ -530,7 +522,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.S
     // re-read of the same plan entry, so it reports the same failed read instead of panicking
     // on a state the plan called unreadable.
     const task_ty = self.tables.task_ty orelse
-        return .{ .failure = decodeAirFailure("task-ty") };
+        return .{ .failure = FailureChannel.decodeAirFailure("task-ty") };
     const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
     const erased_callee = try self.writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
@@ -543,7 +535,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.S
     });
     const cmp = try self.writer.appendCmpEq(call.toRef(), self.base_refs.yielded_ref);
     const suspend_ordinal = self.plan.suspend_ordinal.get(z_inst) orelse
-        return .{ .failure = decodeAirFailure("call-suspend-ordinal") };
+        return .{ .failure = FailureChannel.decodeAirFailure("call-suspend-ordinal") };
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
     // laid down after the body walk (`flushYieldEdges`), behind the exit pair, where it keeps
@@ -615,12 +607,12 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
         // Named for the window's sake: the case slices are borrowed from this view,
         // and the collection below appends nothing (the emitting walk follows the
         // reservation rule instead).
-        const view = airViewOf(self.sema);
+        const view = AirView.of(self.sema);
         const unwrapped = view.unwrapSwitch(inst);
         var case_iter = unwrapped.iterateCases();
         while (case_iter.next()) |switch_case| {
             const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
-                return .{ .failure = decodeAirFailure("body-walk-switch-case") };
+                return .{ .failure = FailureChannel.decodeAirFailure("body-walk-switch-case") };
             try cases.append(self.gpa, .{
                 .body_id = case_body,
                 .hint = unwrapped.getHint(switch_case.idx),
@@ -633,16 +625,16 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
             try case_ranges.appendSlice(self.gpa, switch_case.ranges);
         }
         else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-            return .{ .failure = decodeAirFailure("body-walk-switch-else") };
+            return .{ .failure = FailureChannel.decodeAirFailure("body-walk-switch-else") };
         else_hint = unwrapped.getElseHint();
     }
-    var switch_operand = dataOf(self.sema, inst).pl_op.operand;
+    var switch_operand = AirView.dataOf(self.sema, inst).pl_op.operand;
     if (switch_operand.toIndexAllowNone()) |operand_inst| {
         // A call result has no register to compare against: it would need a
         // delivery location of its own first. Everything else arrives as a real
         // value, a read the operand rewrite placed included.
         if (self.tables.call_site_of.contains(operand_inst)) {
-            return .{ .failure = decodeAirFailure("body-walk-switch-operand") };
+            return .{ .failure = FailureChannel.decodeAirFailure("body-walk-switch-operand") };
         }
     }
     // A zero-width operand leaves the dispatch nothing to compare, and a type with one possible
@@ -653,11 +645,11 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
     // plain switch on a one-valued operand itself. A valueless type (`noreturn`, an empty enum)
     // can carry no item at all -- Sema rejects an item it cannot coerce to the operand's type --
     // so that shape is refused by name rather than folded onto a value that does not exist.
-    const operand_ty = airViewOf(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
+    const operand_ty = AirView.of(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
     const has_items = case_items.items.len != 0 or case_ranges.items.len != 0;
     var folded_case_body: ?u32 = null;
     if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
-        if ((try singleValueRef(self.sema, operand_ty)) != null) {
+        if ((try AirView.singleValueRef(self.sema, operand_ty)) != null) {
             // First match wins, and every case that carries an item or a range matches.
             for (cases.items) |case| {
                 if (case.item_count == 0 and case.range_count == 0) continue;
@@ -665,7 +657,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
                 break;
             }
         } else if (has_items) {
-            return .{ .failure = decodeAirFailure("body-walk-switch-zero-width") };
+            return .{ .failure = FailureChannel.decodeAirFailure("body-walk-switch-zero-width") };
         }
     }
     // A loop switch re-enters its own dispatch, so its operand cannot be read once
@@ -673,7 +665,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
     // slot the plan gave this switch, opens the label its `switch_dispatch`
     // instructions jump back to, and reads a fresh load of that slot there. The switch the
     // head emits is the same `switch_br` a regular switch uses.
-    if (tagOf(self.sema, inst) == .loop_switch_br) {
+    if (AirView.tagOf(self.sema, inst) == .loop_switch_br) {
         const head_label = self.next_label;
         self.next_label += 1;
         try self.loop_switch_head.put(self.gpa, inst, head_label);
@@ -681,7 +673,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!Fa
             const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
             try self.emitted_body.append(self.gpa, head);
             try self.emitLabel(head_label);
-            const slot_ty = airViewOf(self.sema).typeOf(
+            const slot_ty = AirView.of(self.sema).typeOf(
                 switch_operand,
                 &self.pt.zcu.intern_pool,
             );
@@ -750,9 +742,9 @@ fn emitChild(
 ) Zcu.SemaError!FailureOr(void) {
     const origin = comptime body_kind.containerToken();
     const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
-        return .{ .failure = decodeAirFailure("body-walk-" ++ origin ++ "-body") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-" ++ origin ++ "-body") };
     const join = self.plan.after_label.get(inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-" ++ origin ++ "-join") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-" ++ origin ++ "-join") };
     const falls_to = if (body_kind == .loop_body) self.plan.body_label.items[child_id] else join;
     if ((try self.emitBody(child_id, falls_to)).failureOrNull()) |failure|
         return .{ .failure = failure };
@@ -763,7 +755,7 @@ fn emitChild(
 pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureOr(void) {
     if (body_id != 0) try self.emitLabel(self.plan.body_label.items[body_id]);
     const members = self.bodyRef(body_id) orelse
-        return .{ .failure = decodeAirFailure("body-walk") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk") };
     // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
     // loop never holds a borrowed slice across an append.
     var members_cursor = members.cursor();
@@ -771,7 +763,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureO
         // A cross-suspend value is read back right where it is used: the load stands in the
         // same body as the use, which no arm or join can route around.
         if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
-        const inst_tag = tagOf(self.sema, inst);
+        const inst_tag = AirView.tagOf(self.sema, inst);
         switch (inst_tag) {
             .arg => {},
             // A debug record that names a value has no code and would dangle once the
@@ -860,14 +852,14 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureO
                 // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
                 // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                 // refusal list, and the check names the ones it finds missing.
-                if (isContainerTag(tagOf(self.sema, inst))) {
-                    return .{ .failure = decodeAirFailureFmt(
+                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) {
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt(
                         "body-walk-container",
                         "tag={s}",
-                        .{@tagName(tagOf(self.sema, inst))},
+                        .{@tagName(AirView.tagOf(self.sema, inst))},
                     ) };
                 }
-                switch (tagOf(self.sema, inst)) {
+                switch (AirView.tagOf(self.sema, inst)) {
                     .trap, .unreach => {
                         // A terminator with no successor: lay the instruction itself down
                         // where it stands and stop, the way `ret` and `repeat` do. The plan's
@@ -886,10 +878,10 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureO
                     .z_cancel,
                     .z_task,
                     => {
-                        return .{ .failure = decodeAirFailureFmt(
+                        return .{ .failure = FailureChannel.decodeAirFailureFmt(
                             "body-walk-tag",
                             "tag={s}",
-                            .{@tagName(tagOf(self.sema, inst))},
+                            .{@tagName(AirView.tagOf(self.sema, inst))},
                         ) };
                     },
                     else => {
@@ -918,19 +910,19 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureO
 /// move onto the jump: they are what the flattened form has instead of the arms' bodies.
 fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
-        return .{ .failure = decodeAirFailure("body-walk-then-body") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-then-body") };
     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
-        return .{ .failure = decodeAirFailure("body-walk-else-body") };
-    const source = dataOf(self.sema, inst).pl_op;
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-else-body") };
+    const source = AirView.dataOf(self.sema, inst).pl_op;
     const cond = source.operand;
     if (cond.toIndexAllowNone()) |cond_inst| {
         // A cross-suspend value would need a load this walk cannot place.
         if (self.tables.call_site_of.contains(cond_inst)) {
-            return .{ .failure = decodeAirFailure("body-walk-cond-call-site") };
+            return .{ .failure = FailureChannel.decodeAirFailure("body-walk-cond-call-site") };
         }
     }
     // The prong hints travel as values: a view may not be held across the append below.
-    const source_hints = airViewOf(self.sema).extraData(Air.CondBr, source.payload).data.branch_hints;
+    const source_hints = AirView.of(self.sema).extraData(Air.CondBr, source.payload).data.branch_hints;
     const branch = try self.writer.appendZCondBr(
         cond,
         self.plan.body_label.items[then_id],
@@ -953,11 +945,11 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError
 /// rewrite.
 fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-try-lowered") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-try-lowered") };
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
-        return .{ .failure = decodeAirFailure("body-walk-try-body") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-try-body") };
     const try_join = self.plan.after_label.get(inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-try-join") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-try-join") };
     const cont = self.next_label;
     self.next_label += 1;
     // The stand-ins are not body members, so the reads the analysis placed for them arrive with
@@ -995,15 +987,15 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void)
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
 fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const continuation_label = self.plan.cont_label.get(inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-yield-cont") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-yield-cont") };
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
     const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
-        return .{ .failure = decodeAirFailure("body-walk-yield-value") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-yield-value") };
     }
     const suspend_ordinal = self.plan.suspend_ordinal.get(inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-yield-suspend-ordinal") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-yield-suspend-ordinal") };
     const pc_value = try self.resumePcRef(suspend_ordinal);
     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
     // The constant needs no instruction of its own, exactly as the entry store does not: the
@@ -1024,29 +1016,29 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void)
 
 /// Close a loop body by branching back to the body it repeats.
 fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
-    const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
+    const loop_inst = AirView.dataOf(self.sema, inst).repeat.loop_inst;
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-repeat") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-repeat") };
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[loop_body_id]));
     return .{ .ok = {} };
 }
 
 /// Branch to a block, copying the carried value into the block's slot first when it has one.
 fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
-    const br_data = dataOf(self.sema, inst).br;
+    const br_data = AirView.dataOf(self.sema, inst).br;
     const target_block = br_data.block_inst;
     if (self.carriesValue(target_block)) {
         // A call site writes the block's slot itself; every other source is a value in hand, so it
         // is copied into the slot here. A `yield` is a suspend point that writes nothing, so it is
         // left alone as well.
         const from_suspend = if (br_data.operand.toIndexAllowNone()) |operand_inst|
-            self.tables.call_site_of.contains(operand_inst) or tagOf(self.sema, operand_inst) == .z_yield
+            self.tables.call_site_of.contains(operand_inst) or AirView.tagOf(self.sema, operand_inst) == .z_yield
         else
             false;
         if (!from_suspend) {
             const slot = try self.valueContainerPtr(target_block);
             const store = try self.writer.appendStore(slot.ptr_inst.toRef(), br_data.operand);
-            logAllocStore(self.sema, br_data.operand, .block_value);
+            AirWriter.logAllocStore(self.sema, br_data.operand, .block_value);
             if (slot.needs_append) {
                 try self.emitted_body.appendSlice(self.gpa, &.{ slot.ptr_inst, store });
             } else {
@@ -1055,7 +1047,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
         }
     }
     const target = self.plan.after_label.get(target_block) orelse
-        return .{ .failure = decodeAirFailure("body-walk-br-join") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-br-join") };
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
     return .{ .ok = {} };
 }
@@ -1067,7 +1059,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
 /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
 /// every reader names the type's one value.
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
-    const operand = dataOf(self.sema, inst).un_op;
+    const operand = AirView.dataOf(self.sema, inst).un_op;
     // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
     // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
     // value is already in place. A `void` or zero-width result has no bytes: the driver reads
@@ -1077,17 +1069,17 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     // left is a value in hand -- a definition from an earlier segment, or a container's own
     // result, both reached as the read the rewrite placed here -- and that has to be stored.
     const needs_store = blk: {
-        if (tagOf(self.sema, inst) == .ret_load) break :blk false;
-        if (!airViewOf(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
+        if (AirView.tagOf(self.sema, inst) == .ret_load) break :blk false;
+        if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
         const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
         break :blk !self.tables.call_site_of.contains(operand_inst) and
-            tagOf(self.sema, operand_inst) != .z_yield;
+            AirView.tagOf(self.sema, operand_inst) != .z_yield;
     };
     if (needs_store) {
         const result_ptr = self.result_ptr orelse
-            return .{ .failure = decodeAirFailure("body-walk-ret-result") };
+            return .{ .failure = FailureChannel.decodeAirFailure("body-walk-ret-result") };
         const store = try self.writer.appendStore(result_ptr.ref, operand);
-        logAllocStore(self.sema, operand, .ret_store);
+        AirWriter.logAllocStore(self.sema, operand, .ret_store);
         try self.emitted_body.append(self.gpa, store);
     }
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
@@ -1101,9 +1093,9 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
 /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
 /// instruction is a terminator, so what follows this case is dead.
 fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
-    const br = dataOf(self.sema, inst).br;
+    const br = AirView.dataOf(self.sema, inst).br;
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
-        return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };
+        return .{ .failure = FailureChannel.decodeAirFailure("body-walk-dispatch-head") };
     if (self.tables.store_filled.contains(inst)) {
         // The operand is the call result the callee wrote straight into the slot this dispatch
         // would store into, so the value the head reads next already stands there.
@@ -1115,7 +1107,7 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!Failur
             // Same rule as the switch head: a call result still standing here has no
             // register to store, so the read shape would have failed first.
             if (self.tables.call_site_of.contains(operand_inst)) {
-                return .{ .failure = decodeAirFailure("body-walk-dispatch-operand") };
+                return .{ .failure = FailureChannel.decodeAirFailure("body-walk-dispatch-operand") };
             }
         }
         try self.emitted_body.appendSlice(self.gpa, &.{

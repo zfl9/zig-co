@@ -8,17 +8,15 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
-const LoweredTry = @import("./FlatPlan.zig").LoweredTry;
-const InstTable = @import("./BodyTree.zig").InstTable;
-const UsersIndex = @import("./BodyTree.zig").UsersIndex;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const dataOf = @import("./air_view.zig").dataOf;
-const isContainerTag = @import("./TagSets.zig").isContainerTag;
-const tagOf = @import("./air_view.zig").tagOf;
+const TagSets = @import("./TagSets.zig");
+const InstTable = BodyTree.InstTable;
+const LoweredTry = FlatPlan.LoweredTry;
+const UsersIndex = BodyTree.UsersIndex;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
@@ -69,7 +67,7 @@ pos_of: InstTable = .{},
 users: UsersIndex = .{},
 /// Reverse of `br.block_inst` over the recorded order: which branches target each container. The
 /// operand index stops at `Ref` fields, so a branch that writes a container's slot by naming it
-/// as its target has no edge there; `valueContainerReadsStayInSegment` needs those deliveries.
+/// as its target has no edge there; `valueContainerStaysInSegment` needs those deliveries.
 branches_of: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 /// First member of each body as a node id (an index into `order`), and the link from an
 /// instruction to the next member of its own body. The control-flow graph reads these instead of
@@ -103,9 +101,9 @@ pub fn deinit(self: *EmissionOrder) void {
 fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
     self.pos_of.set(inst, @intCast(self.order.items.len));
     try self.order.append(self.gpa, inst);
-    if (tagOf(self.sema, inst) == .br) {
-        const target = dataOf(self.sema, inst).br.block_inst;
-        if (isContainerTag(tagOf(self.sema, target))) {
+    if (AirView.tagOf(self.sema, inst) == .br) {
+        const target = AirView.dataOf(self.sema, inst).br.block_inst;
+        if (TagSets.isContainer(AirView.tagOf(self.sema, target))) {
             const entry = try self.branches_of.getOrPut(self.gpa, target);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             try entry.value_ptr.append(self.gpa, inst);
@@ -139,13 +137,13 @@ fn recordMember(
 pub fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
     if (self.recorded_bodies.items[body_id]) return true;
     self.recorded_bodies.items[body_id] = true;
-    const members = bodyRefById(self.sema, self.body_tree, body_id) orelse return false;
+    const members = BodyTree.bodyRefById(self.sema, self.body_tree, body_id) orelse return false;
     // The member chain of this body, carried across the recursion so a container's successor is
     // the member that follows it rather than the first instruction of the body it owns.
     var previous: ?Air.Inst.Index = null;
     var cursor = members.cursor();
     while (cursor.next()) |inst| {
-        switch (tagOf(self.sema, inst)) {
+        switch (AirView.tagOf(self.sema, inst)) {
             .z_yield => {
                 try self.recordMember(body_id, inst, &previous);
                 try self.suspend_points.append(self.gpa, inst);
@@ -184,7 +182,7 @@ pub fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
                 // is good for ends at the next append (the trap `writeSwitchBody` documents).
                 // Recording appends nothing: it writes into this order's own lists, so the case
                 // slices stay borrowed from a store that does not move.
-                const view = airViewOf(self.sema);
+                const view = AirView.of(self.sema);
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
@@ -205,7 +203,7 @@ pub fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
                 if (!try self.recordBody(child)) return false;
             },
             else => {
-                if (isContainerTag(tagOf(self.sema, inst))) return false;
+                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) return false;
                 try self.recordMember(body_id, inst, &previous);
             },
         }

@@ -5,30 +5,27 @@
 // ==== Emitted-body verification ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
-const Failure = @import("./failure.zig").Failure;
-const FailureOr = @import("./failure.zig").FailureOr;
-const InstTable = @import("./BodyTree.zig").InstTable;
+const FailureChannel = @import("./FailureChannel.zig");
 const LocalAddress = @import("./LocalAddress.zig");
-const DefinitionVisibility = @import("./operand_walk.zig").DefinitionVisibility;
-const RefReader = @import("./operand_walk.zig").RefReader;
+const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const dataOf = @import("./air_view.zig").dataOf;
-const emittedBodyFailure = @import("./failure.zig").emittedBodyFailure;
-const instructionFailure = @import("./failure.zig").instructionFailure;
-const log = @import("./failure.zig").log;
-const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./operand_walk.zig").walkInstruction;
+const TaskHead = @import("./TaskHead.zig");
+const DefinitionVisibility = Operands.DefinitionVisibility;
+const Failure = FailureChannel.Failure;
+const FailureOr = FailureChannel.FailureOr;
+const InstTable = BodyTree.InstTable;
+const RefReader = Operands.RefReader;
+const TaskHeadLayout = TaskHead.TaskHeadLayout;
+const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
@@ -53,7 +50,7 @@ fn collectBlockTargets(
     // No terminator: control runs into the block that follows. The last block runs off the end of
     // the function body, so it has no successor of its own.
     const fallthrough_block: ?u32 = if (block + 1 < starts.len) block + 1 else null;
-    return collectBodyTargets(sema, body[lo..hi], airViewOf(sema), label_block, gpa, out, fallthrough_block);
+    return collectBodyTargets(sema, body[lo..hi], AirView.of(sema), label_block, gpa, out, fallthrough_block);
 }
 
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
@@ -75,8 +72,8 @@ fn collectBodyTargets(
     fallthrough_block: ?u32,
 ) !void {
     for (members) |inst| {
-        const data = dataOf(sema, inst);
-        switch (tagOf(sema, inst)) {
+        const data = AirView.dataOf(sema, inst);
+        switch (AirView.tagOf(sema, inst)) {
             .z_br => {
                 const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
                 return appendBranchTarget(label_block, id, gpa, out);
@@ -105,7 +102,7 @@ fn collectBodyTargets(
             // the fallthrough would answer for it with an edge the body does not have.
             .br, .cond_br, .repeat, .switch_dispatch => abortCompilation(
                 "an emitted body still carries the source control instruction {s}",
-                .{@tagName(tagOf(sema, inst))},
+                .{@tagName(AirView.tagOf(sema, inst))},
             ),
             else => {},
         }
@@ -312,7 +309,7 @@ const Blocks = struct {
     }
 };
 
-pub fn check(self: *const EmittedBody) !FailureOr(void) {
+fn verify(self: *const EmittedBody) !FailureOr(void) {
     if (self.body.len == 0) return .{ .ok = {} };
     var blocks = switch (try self.buildBlocks()) {
         .ok => |blocks| blocks,
@@ -333,16 +330,16 @@ fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
     var blocks = Blocks{};
     errdefer blocks.deinit(self.gpa);
     blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
-    const view = airViewOf(self.sema);
+    const view = AirView.of(self.sema);
     // A label opens a block; everything up to the next label belongs to it.
     try blocks.starts.append(self.gpa, 0);
     for (self.body, 0..) |inst, pos| {
-        const tag = tagOf(self.sema, inst);
+        const tag = AirView.tagOf(self.sema, inst);
         if (tag == .z_label and pos != 0) try blocks.starts.append(self.gpa, @intCast(pos));
         const block: u32 = @intCast(blocks.starts.items.len - 1);
         blocks.block_of_pos[pos] = block;
         if (tag == .z_label) {
-            const id = view.extraData(Air.ZLabel, dataOf(self.sema, inst).ty_pl.payload).data.id;
+            const id = view.extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
             // Two labels sharing one id would have the second silently replace the first, and every
             // branch naming that id would reach the wrong block, with the dominance answers that
             // block produces following it. Ids come from a single counter, so a repeat says the
@@ -351,7 +348,7 @@ fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
             const entry = try blocks.label_block.getOrPut(self.gpa, id);
             if (entry.found_existing) {
                 blocks.deinit(self.gpa);
-                return .{ .failure = emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
+                return .{ .failure = FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
             }
             entry.value_ptr.* = block;
         }
@@ -360,7 +357,7 @@ fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
 }
 
 fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
-    const view = airViewOf(self.sema);
+    const view = AirView.of(self.sema);
     // The shared-exit premise every rule below relies on: a lowered body has exactly two native
     // returns, one immediately after the done label and one immediately after the yield label.
     // Every source return is rewritten to `z_br done` and every suspension to `z_br yield`, so a
@@ -371,13 +368,13 @@ fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
     var done_pos: ?usize = null;
     var yield_pos: ?usize = null;
     for (self.body, 0..) |inst, pos| {
-        switch (tagOf(self.sema, inst)) {
+        switch (AirView.tagOf(self.sema, inst)) {
             .ret, .ret_safe, .ret_load => {
                 if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
                 native_ret_count += 1;
             },
             .z_label => {
-                const id = view.extraData(Air.ZLabel, dataOf(self.sema, inst).ty_pl.payload).data.id;
+                const id = view.extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
                 if (id == self.done_label) done_pos = pos;
                 if (id == self.yield_label) yield_pos = pos;
             },
@@ -385,28 +382,28 @@ fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
         }
     }
     if (native_ret_count != 2) {
-        return .{ .failure = emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
+        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
     }
     const done_at = done_pos orelse
-        return .{ .failure = emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}) };
+        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}) };
     const yield_at = yield_pos orelse
-        return .{ .failure = emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}) };
+        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}) };
     // The equality tests below index the instruction after each terminal label. State the bounds
     // first so the index is proved safe before the structural comparison reads it; a label at the
     // end of the body is a malformed emitted body, not a reason to trust the following test.
     if (done_at + 1 >= self.body.len or yield_at + 1 >= self.body.len) {
-        return .{ .failure = emittedBodyFailure(
+        return .{ .failure = FailureChannel.emittedBodyFailure(
             .exit_pair,
             "done_label={d} yield_label={d} body_len={d}",
             .{ done_at, yield_at, self.body.len },
         ) };
     }
     if (native_ret_positions[0] != done_at + 1 or
-        tagOf(self.sema, self.body[done_at + 1]) != .ret or
+        AirView.tagOf(self.sema, self.body[done_at + 1]) != .ret or
         native_ret_positions[1] != yield_at + 1 or
-        tagOf(self.sema, self.body[yield_at + 1]) != .ret)
+        AirView.tagOf(self.sema, self.body[yield_at + 1]) != .ret)
     {
-        return .{ .failure = emittedBodyFailure(
+        return .{ .failure = FailureChannel.emittedBodyFailure(
             .exit_pair,
             "done_label={d} yield_label={d} ret_pos={d},{d}",
             .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
@@ -425,7 +422,7 @@ fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
     for (self.body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
             pos_of.deinit(self.gpa);
-            return .{ .failure = emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(tagOf(self.sema, inst))}) };
+            return .{ .failure = FailureChannel.emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}) };
         }
         pos_of.set(inst, @intCast(pos));
     }
@@ -486,8 +483,8 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             // A flagged instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < self.missed_refs.len and self.missed_refs[inst_idx]) {
-                return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
-                    @tagName(tagOf(self.sema, inst)), inst_idx, pos,
+                return .{ .failure = FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
+                    @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos,
                 }) };
             }
             visibility.at_pos = @intCast(pos);
@@ -524,20 +521,20 @@ fn explainInvisibleOperand(
         if (!hit.found) continue;
         invisible = true;
         log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
-            candidate_usize, @tagName(tagOf(self.sema, candidate)), @tagName(tagOf(self.sema, inst)), pos,
+            candidate_usize, @tagName(AirView.tagOf(self.sema, candidate)), @tagName(AirView.tagOf(self.sema, inst)), pos,
         });
         // A store names two operands and the walker may read only one of them, so the shape it was
         // handed has to be on the record: a low AIR index is a source instruction, one past the end
         // of the body at plan time is material the pass built that captured an operand before the
         // redirect ran.
-        switch (tagOf(self.sema, inst)) {
+        switch (AirView.tagOf(self.sema, inst)) {
             .store, .store_safe => {
-                const bin = dataOf(self.sema, inst).bin_op;
+                const bin = AirView.dataOf(self.sema, inst).bin_op;
                 log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
                     @intFromEnum(inst),
                     self.sema.air_instructions.len,
-                    if (bin.lhs.toIndex()) |idx| @tagName(tagOf(self.sema, idx)) else "const",
-                    if (bin.rhs.toIndex()) |idx| @tagName(tagOf(self.sema, idx)) else "const",
+                    if (bin.lhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
+                    if (bin.rhs.toIndex()) |idx| @tagName(AirView.tagOf(self.sema, idx)) else "const",
                 });
             },
             else => {},
@@ -551,12 +548,12 @@ fn explainInvisibleOperand(
         break;
     }
     if (invisible) {
-        return emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
-            @tagName(tagOf(self.sema, inst)), block,
+        return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
+            @tagName(AirView.tagOf(self.sema, inst)), block,
         });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
-    return instructionFailure("operand-walk", tagOf(self.sema, inst));
+    return FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, inst));
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
@@ -568,7 +565,7 @@ fn explainInvisibleOperand(
 /// instead of the stage that noticed it.
 ///
 /// A program shape never panics here.
-pub fn checkEmittedBody(
+pub fn check(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
@@ -588,12 +585,12 @@ pub fn checkEmittedBody(
         .missed_refs = missed_refs,
         .gpa = gpa,
     };
-    return emitted.check();
+    return emitted.verify();
 }
 
 /// Assert the stack-local placement on the body the backend will see.
 ///
-/// The decision runs on the plan that exists before `expandSpawn` splices the spawn prologue and
+/// The decision runs on the plan that exists before `expand` splices the spawn prologue and
 /// before the emitter appends its own stores and loads; both can name a stack local's `alloc`
 /// through an instruction `classify` never saw. The pass produced both sides, so a violation is an
 /// internal invariant, not a program shape: it aborts through `abortCompilation` instead of
@@ -607,7 +604,7 @@ pub fn checkEmittedBody(
 /// prologue's copy into the child frame, which sits before the first call), so anything else is the
 /// access this assertion exists to catch.
 ///
-/// `checkEmittedBody`'s dominance test catches the same later-segment uses today: a continuation is
+/// `check`'s dominance test catches the same later-segment uses today: a continuation is
 /// entered by the drive dispatch, not by the suspended block, so the `alloc`'s block cannot dominate
 /// it. This assertion does not rely on that property -- it asks the placement's own criterion -- so a
 /// change to how the emitter exposes a continuation cannot silently drop the guard.
@@ -625,10 +622,10 @@ pub fn assertLocalPlacements(
     defer collected.deinit(gpa);
     for (body) |inst| {
         collected.clearRetainingCapacity();
-        const outcome = try walkInstruction(&walker, inst, .{ .collect = &collected });
+        const outcome = try Operands.walk(&walker, inst, .{ .collect = &collected });
         if (!outcome.ok) abortCompilation(
             "the emitted body holds a tag the operand walk cannot read: tag={s}",
-            .{@tagName(tagOf(sema, inst))},
+            .{@tagName(AirView.tagOf(sema, inst))},
         );
         for (collected.items) |operand| {
             if (!layout.local_stack.contains(operand)) continue;
@@ -637,10 +634,10 @@ pub fn assertLocalPlacements(
                 // after this drive, whatever segment the use itself runs in. The question is asked
                 // of the tag alone, which is what makes the guard independent of the site: a plain
                 // call is `escape` in the table, and the one call that is not an escape -- a spawn's
-                // first drive -- has already been replaced by `expandSpawn` with the erased entry
+                // first drive -- has already been replaced by `expand` with the erased entry
                 // call, whose operands are the task, the frame and the result location. So a call
                 // left in this body is an ordinary one, and the table's answer covers it.
-                const tag = tagOf(sema, inst);
+                const tag = AirView.tagOf(sema, inst);
                 if (LocalAddress.escapesByTag(tag)) abortCompilation(
                     "a stack local is used by an escaping tag: local_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
@@ -651,9 +648,9 @@ pub fn assertLocalPlacements(
                 );
                 continue;
             }
-            switch (tagOf(sema, inst)) {
+            switch (AirView.tagOf(sema, inst)) {
                 .store, .store_safe => {
-                    const bin = dataOf(sema, inst).bin_op;
+                    const bin = AirView.dataOf(sema, inst).bin_op;
                     // The appended stores the pass builds write the address *value* into a slot; a
                     // store whose destination is the stack local itself would be an access this
                     // check cannot classify (it has no graph node), so it is refused here too.
@@ -671,7 +668,7 @@ pub fn assertLocalPlacements(
                 },
                 else => abortCompilation(
                     "a stack local is used by a pass-appended tag: local_inst={d} use={d} tag={s}",
-                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tagOf(sema, inst)) },
+                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)) },
                 ),
             }
         }
@@ -701,7 +698,7 @@ pub fn assertLocalPlacements(
 /// type, which a byte-aligned placeholder no longer satisfies; a site that builds the placeholder
 /// fails here rather than at the first misaligned access (`tests/vector-value-cross.zig`).
 ///
-/// Returns a failure like `checkEmittedBody` when a frame-derived pointer carries the wrong
+/// Returns a failure like `check` when a frame-derived pointer carries the wrong
 /// alignment.
 fn checkSlotAlign(
     sema: *Sema,
@@ -710,11 +707,11 @@ fn checkSlotAlign(
     result_ptr_inst: ?Air.Inst.Index,
 ) Zcu.SemaError!FailureOr(void) {
     const zcu = sema.pt.zcu;
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     for (body) |inst| {
-        const from_frame = switch (tagOf(sema, inst)) {
+        const from_frame = switch (AirView.tagOf(sema, inst)) {
             .struct_field_ptr => blk: {
-                const field = view.extraData(Air.StructField, dataOf(sema, inst).ty_pl.payload).data;
+                const field = view.extraData(Air.StructField, AirView.dataOf(sema, inst).ty_pl.payload).data;
                 const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
                 break :blk base == frame_base;
             },
@@ -723,9 +720,9 @@ fn checkSlotAlign(
         const is_result_ptr = if (result_ptr_inst) |idx| inst == idx else false;
         if (!from_frame and !is_result_ptr) continue;
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
-        const want = try naturalPtrType(sema.pt, ty.childType(zcu));
+        const want = try AirView.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return .{ .failure = emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(tagOf(sema, inst))}) };
+            return .{ .failure = FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}) };
         }
     }
     return .{ .ok = {} };
@@ -760,12 +757,12 @@ pub fn assertHiddenRegionsStayTyped(
 ) Zcu.SemaError!void {
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     const state_ty: ?Type = if (task_ty) |head| head.fieldType(TaskHeadLayout.state, zcu) else null;
     for (body) |inst| {
-        const tag = tagOf(sema, inst);
+        const tag = AirView.tagOf(sema, inst);
         const dest: Air.Inst.Ref = switch (tag) {
-            .store, .store_safe => dataOf(sema, inst).bin_op.lhs,
+            .store, .store_safe => AirView.dataOf(sema, inst).bin_op.lhs,
             else => continue,
         };
         const dest_ty = view.typeOf(dest, ip);
@@ -780,8 +777,8 @@ pub fn assertHiddenRegionsStayTyped(
             abortCompilation("z lowering wrote the task state union as a whole (use_tag={s} inst={d} lhs_tag={s} value_tag={s})", .{
                 @tagName(tag),
                 @intFromEnum(inst),
-                if (dataOf(sema, inst).bin_op.lhs.toIndexAllowNone()) |lhs| @tagName(tagOf(sema, lhs)) else "const",
-                if (dataOf(sema, inst).bin_op.rhs.toIndexAllowNone()) |rhs| @tagName(tagOf(sema, rhs)) else "const",
+                if (AirView.dataOf(sema, inst).bin_op.lhs.toIndexAllowNone()) |lhs| @tagName(AirView.tagOf(sema, lhs)) else "const",
+                if (AirView.dataOf(sema, inst).bin_op.rhs.toIndexAllowNone()) |rhs| @tagName(AirView.tagOf(sema, rhs)) else "const",
             });
         }
         if (hits_task) {

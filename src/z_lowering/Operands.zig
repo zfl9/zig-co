@@ -1,20 +1,19 @@
-//! Operand walk and replacement in the lowering pass.
+//! Operand traversal and replacement in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Operand walk and replacement
-// ==== Operand walk and replacement ====
+//   Operand traversal and replacement
+// ==== Operand traversal and replacement ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const InstTable = @import("./BodyTree.zig").InstTable;
-const TagSets = @import("./TagSets.zig").TagSets;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const log = @import("./failure.zig").log;
-const tagOf = @import("./air_view.zig").tagOf;
+const AirView = @import("./AirView.zig");
+const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const InstTable = BodyTree.InstTable;
+const TagSets = @import("./TagSets.zig");
+const log = FailureChannel.log;
 
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
@@ -297,12 +296,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// reaches its arguments, and the z instruction stands in for it without duplicating a ref
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
-        /// see the call site's arguments asks for them here (`walkInstruction`).
+        /// see the call site's arguments asks for them here (`walk`).
         fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
-            const inner_call_inst = airViewOf(walker.sema).extraData(Air.ZCall, payload).data.inner_call;
+            const inner_call_inst = AirView.of(walker.sema).extraData(Air.ZCall, payload).data.inner_call;
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
@@ -551,7 +550,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // entries are references.
                 .assembly => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
-                    const asm_extra = airViewOf(sema).extraData(Air.Asm, ty_pl.payload);
+                    const asm_extra = AirView.of(sema).extraData(Air.Asm, ty_pl.payload);
                     const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
                         asm_extra.data.inputs_len;
                     return walker.visitRefRun(asm_extra.end, ref_count, ctx);
@@ -905,7 +904,7 @@ comptime {
 pub fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes = std.mem.asBytes(data);
-    const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
+    const payload_len = PayloadWindow.of(AirView.tagOf(sema, user), bytes.len);
     const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
     if (payload_len < needle.len) return null;
     var offset: usize = 0;
@@ -932,7 +931,7 @@ pub fn reportMissedRef(
     payload_offset: u8,
 ) void {
     log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_offset={d}", .{
-        @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), payload_offset,
+        @intFromEnum(user), @tagName(AirView.tagOf(sema, user)), @intFromEnum(target), payload_offset,
     });
 }
 
@@ -953,13 +952,13 @@ pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         const bytes = std.mem.asBytes(&datas[inst_idx]);
-        const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
+        const payload_len = PayloadWindow.of(AirView.tagOf(sema, user), bytes.len);
         var offset: usize = 0;
         while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
             const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
             const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
             if (@intFromEnum(target) >= live_count) continue;
-            const found = try walkInstruction(&walker, user, .{ .find = target });
+            const found = try walk(&walker, user, .{ .find = target });
             if (!found.ok or found.found) continue;
             missed_ref_flags[inst_idx] = true;
             reportMissedRef(sema, user, target, @intCast(offset));
@@ -974,7 +973,7 @@ pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
 /// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
 /// operand field per instruction and never rewrites one.
-pub fn walkInstruction(
+pub fn walk(
     walker: anytype,
     user: Air.Inst.Index,
     ctx: @TypeOf(walker.*).VisitContext,
@@ -1009,7 +1008,7 @@ pub const DefinitionVisibility = struct {
         const def_block = visibility.block_of_pos[pos];
         if (def_block == visibility.at_block) {
             if (pos >= visibility.at_pos) return false;
-            return tagOf(visibility.sema, inst) != .z_label;
+            return AirView.tagOf(visibility.sema, inst) != .z_label;
         }
         if (!visibility.reachable.isSet(visibility.at_block)) return true;
         if (!visibility.reachable.isSet(def_block)) return false;

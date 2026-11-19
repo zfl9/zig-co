@@ -5,19 +5,19 @@
 // ==== Placement counts ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const FrameSlotSource = @import("./FrameLayout.zig").FrameSlotSource;
+const AirView = @import("./AirView.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const FrameLayout = @import("./FrameLayout.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SpillPlan = @import("./SpillPlan.zig");
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const log = @import("./failure.zig").log;
+const FrameSlotSource = FrameLayout.FrameSlotSource;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
 /// placement events, and naming them once is what keeps six events readable as one family: every
@@ -177,7 +177,7 @@ pub fn alloc(
     var alloc_counts = Placed{ .frame = frame.alloc };
     var alloc_frame_bytes: u64 = 0;
     for (tables.local_insts.items) |inst| {
-        const slot_bytes = try dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
+        const slot_bytes = try AirView.dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
         if (layout.local_stack.contains(inst)) {
             const tally = alloc_counts.of(.stack);
             tally.count += 1;
@@ -278,7 +278,7 @@ pub fn resumeValue(
         if (!layout.yield_direct.contains(inst)) continue;
         const tally = resume_value.of(.direct);
         tally.count += 1;
-        tally.bytes += try dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+        tally.bytes += try AirView.dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
     }
     const resume_total = tables.yield_slot_requests.items.len;
     alwaysAssert(
@@ -313,7 +313,7 @@ pub fn valueContainer(
         if (!layout.value_container_stack.contains(inst)) continue;
         const tally = container.of(.stack);
         tally.count += 1;
-        tally.bytes += try dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+        tally.bytes += try AirView.dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
     }
     const container_total = container.total().count;
     if (container_total > 0) {
@@ -344,7 +344,7 @@ fn loopSwitch(
     var loop_switch = Placed{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
-        const operand_ty = airViewOf(sema).typeOf(dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
+        const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
         const tally = loop_switch.of(.stack);
         tally.count += 1;
         tally.bytes += try operand_ty.abiSizeSema(pt);

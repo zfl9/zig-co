@@ -416,7 +416,7 @@ def main(argv: list[str]) -> int:
     facade_lines.extend(
         [
             "",
-            "pub const lowerFnBody = @import(\"z_lowering/pass.zig\").lowerFnBody;",
+            "pub const lowerFnBody = @import(\"z_lowering/Pass.zig\").lowerFnBody;",
         ]
     )
     (args.out / "facade.zig").write_text("\n".join(facade_lines), encoding="utf-8")

@@ -1,8 +1,8 @@
-//! Emit plan in the lowering pass.
+//! Body pipeline in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Emit plan
-// ==== Emit plan ====
+//   Body pipeline
+// ==== Body pipeline ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
@@ -10,56 +10,34 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
+const AirChecks = @import("./AirChecks.zig");
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const BaseRefs = @import("./TaskHead.zig").BaseRefs;
-const BodyParams = @import("./BodyPrologue.zig").BodyParams;
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
+const CallSite = @import("./CallSite.zig");
+const EmittedBody = @import("./EmittedBody.zig");
 const Emitter = @import("./Emitter.zig");
-const FailureOr = @import("./failure.zig").FailureOr;
-const RefRewriter = @import("./operand_walk.zig").RefRewriter;
-const FrameSignature = @import("./SlotLayout.zig").FrameSignature;
-const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
+const FailureChannel = @import("./FailureChannel.zig");
+const FrameLayout = @import("./FrameLayout.zig");
+const Operands = @import("./Operands.zig");
 const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanSession = @import("./PlanSession.zig");
-const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
+const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
-const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const assertHiddenRegionsStayTyped = @import("./EmittedBody.zig").assertHiddenRegionsStayTyped;
-const assertLocalPlacements = @import("./EmittedBody.zig").assertLocalPlacements;
-const buildEmissionOrder = @import("./PlanSession.zig").buildEmissionOrder;
-const buildPlan = @import("./PlanSession.zig").buildPlan;
-const buildPlanTables = @import("./PlanTables.zig").buildPlanTables;
-const checkEmittedBody = @import("./EmittedBody.zig").checkEmittedBody;
-const checkLoweredAir = @import("./air_checks.zig").checkLoweredAir;
-const childSlotSummary = @import("./SlotLayout.zig").childSlotSummary;
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const collectTaggedMembers = @import("./BodyTree.zig").collectTaggedMembers;
-const dataHoldsRef = @import("./operand_walk.zig").dataHoldsRef;
-const dataOf = @import("./air_view.zig").dataOf;
-const dataPtrOf = @import("./air_view.zig").dataPtrOf;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
-const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
-const emitEntryDispatch = @import("./FrameLayout.zig").emitEntryDispatch;
-const emitFrameAccess = @import("./FrameLayout.zig").emitFrameAccess;
-const emitResultPointer = @import("./FrameLayout.zig").emitResultPointer;
-const expandSpawn = @import("./task_spawn.zig").expandSpawn;
-const instructionFailure = @import("./failure.zig").instructionFailure;
-const log = @import("./failure.zig").log;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const paramNeedsSlot = @import("./air_view.zig").paramNeedsSlot;
-const publishedDriveStatusType = @import("./TaskHead.zig").publishedDriveStatusType;
-const reportFrameBytes = @import("./SlotLayout.zig").reportFrameBytes;
-const reportMissedRef = @import("./operand_walk.zig").reportMissedRef;
-const resolveIesUnion = @import("./CallSite.zig").resolveIesUnion;
-const setTag = @import("./air_view.zig").setTag;
-const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./operand_walk.zig").walkInstruction;
-const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
+const TaskHead = @import("./TaskHead.zig");
+const TaskSpawn = @import("./TaskSpawn.zig");
+const AirSnapshot = AirChecks.AirSnapshot;
+const BaseRefs = TaskHead.BaseRefs;
+const BodyParams = BodyPrologue.BodyParams;
+const FailureOr = FailureChannel.FailureOr;
+const FrameSignature = SlotLayout.FrameSignature;
+const LoadsByUser = PlacementCounts.LoadsByUser;
+const RefRewriter = Operands.RefRewriter;
+const ResultPointer = FrameLayout.ResultPointer;
+const StoreByDef = PlacementCounts.StoreByDef;
+const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
@@ -72,17 +50,17 @@ fn splitBodyParams(
 ) Zcu.SemaError!FailureOr(BodyParams) {
     var arg_count: u32 = 0;
     for (main) |inst| {
-        if (tagOf(sema, inst) == .arg) arg_count += 1;
+        if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
     }
-    if (arg_count < z_hidden_param_count) {
-        return .{ .failure = decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}) };
+    if (arg_count < TaskHead.z_hidden_param_count) {
+        return .{ .failure = FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}) };
     }
-    const user_count = arg_count - z_hidden_param_count;
+    const user_count = arg_count - TaskHead.z_hidden_param_count;
     var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
     errdefer params.deinit(gpa);
     var seen: u32 = 0;
     for (main) |inst| {
-        if (tagOf(sema, inst) != .arg) continue;
+        if (AirView.tagOf(sema, inst) != .arg) continue;
         seen += 1;
         if (seen <= user_count) {
             try params.user_param_insts.append(gpa, inst);
@@ -120,21 +98,21 @@ fn assertParamSlotSequence(
     const fn_ty = Type.fromInterned(zcu.funcInfo(func_index).ty);
     const fn_info = zcu.typeToFunc(fn_ty) orelse
         abortCompilation("zfn body {d} has no function type", .{@intFromEnum(func_index)});
-    if (fn_info.param_types.len < z_hidden_param_count) {
+    if (fn_info.param_types.len < TaskHead.z_hidden_param_count) {
         abortCompilation("zfn body {d} declares fewer parameters than the hidden ABI triple", .{
             @intFromEnum(func_index),
         });
     }
-    const declared_user_params = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - z_hidden_param_count];
+    const declared_user_params = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - TaskHead.z_hidden_param_count];
     var slot_pos: usize = 0;
     for (declared_user_params) |param_ty| {
-        if (!try paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
+        if (!try AirView.paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
         if (slot_pos >= arg_insts.len) {
             abortCompilation("zfn body {d} has no slot for declared parameter {d}", .{
                 @intFromEnum(func_index), slot_pos,
             });
         }
-        const arg_ty = dataOf(sema, arg_insts[slot_pos]).arg.ty.toType();
+        const arg_ty = AirView.dataOf(sema, arg_insts[slot_pos]).arg.ty.toType();
         if (arg_ty.toIntern() != param_ty) {
             abortCompilation("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
                 @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
@@ -160,11 +138,11 @@ fn lowerZTaskInst(
 ) Zcu.SemaError!void {
     var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_defs.deinit(gpa);
-    try collectTaggedMembers(sema, body_tree, .z_task, &task_defs, gpa);
+    try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_defs, gpa);
     for (task_defs.items) |inst| {
-        const ty = dataOf(sema, inst).ty_op.ty;
-        setTag(sema, inst, .bitcast);
-        dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
+        const ty = AirView.dataOf(sema, inst).ty_op.ty;
+        AirView.setTag(sema, inst, .bitcast);
+        AirView.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
     }
 }
 
@@ -180,16 +158,16 @@ pub fn lowerZFnBody(
 ) Zcu.SemaError!FailureOr(void) {
     var snapshot = try AirSnapshot.capture(sema);
     defer snapshot.release(sema);
-    const outcome = try emitPlan(pt, func_index, sema);
+    const outcome = try lowerBody(pt, func_index, sema);
     if (outcome.failureOrNull()) |failure| {
         snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
+        BodyTree.dropFrameKeys(pt, func_index);
         return .{ .failure = failure };
     }
-    if (try checkLoweredAir(sema)) |violation| {
+    if (try AirChecks.checkLowered(sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
+        BodyTree.dropFrameKeys(pt, func_index);
         return .{ .failure = .{ .internal = .{ .check = .{ .lowered_air = violation } } } };
     }
     return .{ .ok = {} };
@@ -225,7 +203,7 @@ pub fn lowerZFnBody(
 ///                      runs off its end falls through into the tail that follows it.
 ///   . verification   — the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-fn emitPlan(
+fn lowerBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
@@ -234,8 +212,8 @@ fn emitPlan(
     const gpa = zcu.gpa;
     // Snapshots the instruction slice, so the first instruction append invalidates it. Growth starts
     // at `lowerTries`; from there on this binding is only good for reads that go through the live
-    // `extra` pointer (`getMainBody`), and every instruction read takes a fresh `airViewOf(sema)`.
-    const view = airViewOf(sema);
+    // `extra` pointer (`getMainBody`), and every instruction read takes a fresh `of(sema)`.
+    const view = AirView.of(sema);
     // The body length before this pass appends anything: an AIR index at or past it names
     // material this pass built, which is what tells a missed redirect from a late one.
     const entry_air_len = sema.air_instructions.len;
@@ -248,20 +226,20 @@ fn emitPlan(
     var session: PlanSession = undefined;
     try PlanSession.init(&session, pt, sema, func_index);
     defer session.deinit();
-    if ((try buildPlan(&session, null)).failureOrNull()) |failure| return .{ .failure = failure };
+    if ((try PlanSession.build(&session, null)).failureOrNull()) |failure| return .{ .failure = failure };
 
     // ---- Scope gate (no appends before this point) ----
-    const drive_status_ty = publishedDriveStatusType(zcu) orelse
-        return .{ .failure = decodeAirFailure("plan-drive-status-missing") };
+    const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
+        return .{ .failure = FailureChannel.decodeAirFailure("plan-drive-status-missing") };
     const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
-        return .{ .failure = decodeAirFailure("no-ret-ty") });
+        return .{ .failure = FailureChannel.decodeAirFailure("no-ret-ty") });
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and fail loudly while it is still open.
-    if (try resolveIesUnion(pt, result_ty)) |resolved| {
+    if (try CallSite.resolveIesUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
-        return .{ .failure = decodeAirFailure("plan-ies-unresolved") };
+        return .{ .failure = FailureChannel.decodeAirFailure("plan-ies-unresolved") };
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
@@ -275,7 +253,7 @@ fn emitPlan(
     try main_owned.appendSlice(gpa, view.getMainBody());
     const main = main_owned.items;
     if (main.len == 0) {
-        return .{ .failure = decodeAirFailure("empty-main") };
+        return .{ .failure = FailureChannel.decodeAirFailure("empty-main") };
     }
     var params = switch (try splitBodyParams(sema, main, gpa)) {
         .ok => |params| params,
@@ -294,7 +272,7 @@ fn emitPlan(
     try lowerZTaskInst(sema, &session.body_tree, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
-    var tables = switch (try buildPlanTables(&session)) {
+    var tables = switch (try PlanTables.build(&session)) {
         .ok => |tables| tables,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -320,7 +298,7 @@ fn emitPlan(
         });
     }
     if ((try lowerTries(&session)).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+    if ((try PlanSession.buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     if ((try tables.collectCallResults(pt, sema, &session.emission_order, result_ty)).failureOrNull()) |failure| return .{ .failure = failure };
@@ -330,7 +308,7 @@ fn emitPlan(
     // body the body tree tabled -- a cleanup holds one too -- collected before any append below.
     var loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loop_switch_insts.deinit(gpa);
-    try collectTaggedMembers(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
+    try BodyTree.collectTaggedMembers(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
     const base_refs = try BaseRefs.derive(pt, drive_status_ty, session.plan.pc_ty);
@@ -342,7 +320,7 @@ fn emitPlan(
     var writer = AirWriter{ .sema = sema };
     var emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer emitted_body.deinit(gpa);
-    const child = childSlotSummary(pt, &tables.call_site_of);
+    const child = SlotLayout.childSlotSummary(pt, &tables.call_site_of);
     var layout = try SlotLayout.init(pt, sema, .{
         .session = &session,
         .tables = &tables,
@@ -362,7 +340,7 @@ fn emitPlan(
     // access is derived from them, so the boundaries are checked against the list before either
     // reads them.
     frame.assertLayout();
-    try reportFrameBytes(pt, frame, frame_ty);
+    try SlotLayout.reportFrameBytes(pt, frame, frame_ty);
     // The frame is final here. Publishing it before the rest of the body is emitted is what makes a
     // spawn cycle lowerable: a site sizes the spawned task's allocation from the target frame and types
     // its prologue from it, so a worker spawning its own type reads the frame of the body it is
@@ -398,27 +376,27 @@ fn emitPlan(
             &session.spill,
         );
         defer signature.deinit(gpa);
-        if ((try expandSpawn(pt, sema)).failureOrNull()) |failure| return .{ .failure = failure };
+        if ((try TaskSpawn.expand(pt, sema)).failureOrNull()) |failure| return .{ .failure = failure };
         if (sema.air_instructions.len != signature.inst_count) {
             var carried_tries = session.plan.lowered_try_of;
             defer carried_tries.deinit(gpa);
             session.plan.lowered_try_of = .empty;
             session.reset();
-            if ((try buildPlan(&session, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
-            if ((try buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+            if ((try PlanSession.build(&session, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
+            if ((try PlanSession.buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
             try signature.assertMatches(pt, &session.plan, &session.spill, &session.emission_order, &session.graph, &layout);
         }
     }
-    const frame_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, frame_ty)).toIntern());
+    const frame_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, frame_ty)).toIntern());
     const child_slot = if (frame.has_child) frame.childSlot() else 0;
     // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
     // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
     // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto
     // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
     for (main) |inst| {
-        if (tagOf(sema, inst) == .arg) try emitted_body.append(gpa, inst);
+        if (AirView.tagOf(sema, inst) == .arg) try emitted_body.append(gpa, inst);
     }
-    const frame_access = try emitFrameAccess(
+    const frame_access = try FrameLayout.emitFrameAccess(
         &writer,
         frame_ptr_ty_ref,
         params.frame.toRef(),
@@ -428,7 +406,7 @@ fn emitPlan(
     try emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
     // The result pointer is the shared delivery location; a body whose result has no runtime bits
     // has none, so it emits no material and its call sites hand the callee a null.
-    const result_ptr: ?ResultPointer = if (!result_has_bits) null else try emitResultPointer(
+    const result_ptr: ?ResultPointer = if (!result_has_bits) null else try FrameLayout.emitResultPointer(
         pt,
         &writer,
         base_refs.anyopaque_ptr_ty_ref,
@@ -474,7 +452,7 @@ fn emitPlan(
     defer dispatch_labels.deinit(gpa);
     try dispatch_labels.append(gpa, 0);
     for (session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, session.plan.cont_label.get(suspend_point).?);
-    const entry = try emitEntryDispatch(
+    const entry = try FrameLayout.emitEntryDispatch(
         &writer,
         frame_access.pc_ptr_inst.toRef(),
         base_refs.pc_ty,
@@ -524,7 +502,7 @@ fn emitPlan(
     emitted_body = emitter.emitted_body;
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
-    if ((try checkEmittedBody(
+    if ((try EmittedBody.check(
         sema,
         emitted_body.items,
         frame_access.frame_ptr_inst,
@@ -537,7 +515,7 @@ fn emitPlan(
     // The placement was decided before the spawn prologue and the emitter's appends existed; this
     // is the same invariant asserted again on the body the backend will see. `try` belongs to the
     // operand walk's allocation failure, not to the assertion.
-    try assertLocalPlacements(
+    try EmittedBody.assertLocalPlacements(
         sema,
         emitted_body.items,
         &layout,
@@ -548,7 +526,7 @@ fn emitPlan(
     // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
     // hold only while no access spans two regions; the rule and its two supporting facts are on the
     // check itself.
-    try assertHiddenRegionsStayTyped(sema, emitted_body.items, tables.task_ty, frame_ty);
+    try EmittedBody.assertHiddenRegionsStayTyped(sema, emitted_body.items, tables.task_ty, frame_ty);
     try writer.setMainBody(emitted_body.items);
     log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
         @intFromEnum(func_index), session.plan.body_label.items.len, session.plan.suspend_points.items.len,
@@ -589,11 +567,11 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer tries.deinit(gpa);
     for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return .{ .failure = decodeAirFailure("try-lower") };
+        const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
+            return .{ .failure = FailureChannel.decodeAirFailure("try-lower") };
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
-            switch (tagOf(sema, inst)) {
+            switch (AirView.tagOf(sema, inst)) {
                 .@"try", .try_cold, .try_ptr, .try_ptr_cold => try tries.append(gpa, inst),
                 else => {},
             }
@@ -602,19 +580,19 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     if (tries.items.len == 0) return .{ .ok = {} };
     var writer = AirWriter{ .sema = sema };
     for (tries.items) |inst| {
-        const pointer_operand = switch (tagOf(sema, inst)) {
+        const pointer_operand = switch (AirView.tagOf(sema, inst)) {
             .try_ptr, .try_ptr_cold => true,
             else => false,
         };
         // The appends below move the AIR arrays, so the instruction and its type are read
         // through a view taken for this try. A view captured before the loop would still point
         // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
-        const data = dataOf(sema, inst);
+        const data = AirView.dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
-            airViewOf(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
+            AirView.of(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
         else
             data.pl_op.operand;
-        const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
+        const result_ty = AirView.of(sema).typeOfIndex(inst, ip);
         const flag = try writer.appendInst(.{
             // Pointer operands read through is_non_err_ptr (same boolean contract as
             // is_non_err; the plain tag would hand codegen a pointer type it rejects).
@@ -639,16 +617,16 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
             // One walk answers both questions: the replacement reports whether it found the
             // instruction, so a hit rewrites the operand and a miss leaves it alone. The
             // membership pre-walk this replaced only repeated the traversal.
-            const outcome = try walkInstruction(&walker, user, .{
+            const outcome = try Operands.walk(&walker, user, .{
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
             if (!outcome.ok) {
-                return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
+                return .{ .failure = FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)) };
             }
             if (!outcome.found) {
-                if (dataHoldsRef(sema, user, inst)) |word| {
-                    reportMissedRef(sema, user, inst, word);
-                    return .{ .failure = decodeAirFailure("try-lower") };
+                if (Operands.dataHoldsRef(sema, user, inst)) |word| {
+                    Operands.reportMissedRef(sema, user, inst, word);
+                    return .{ .failure = FailureChannel.decodeAirFailure("try-lower") };
                 }
             }
         }

@@ -22,7 +22,7 @@
    （关键字/原语/`is_zfn` 位/`z_hidden_param_count` 等）、跨模块的 z 符号（各自的 pub
    API，`Type.zAbiHiddenStart` 这类），以及 **lowering pass 门面的 pub API**：只有
    `lowerFnBody` 一个，其内部类型与工具（`FnLoweringRecord`/`abortCompilation`/`alwaysAssert`/`debugAssert`/
-   `checkLoweredAir` 等）**不带** z 前缀。用户可见的 fork 选项值（`dev.Env.llvm_only`，出现在
+   `AirChecks.checkLowered` 等）**不带** z 前缀。用户可见的 fork 选项值（`dev.Env.llvm_only`，出现在
    `-Ddev=llvm_only` 上）保持自然拼写，fork 身份由文档注释标明而不是改名。
    机械重命名走 `work/tools/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
    改完用 `--verify-sweep old` 断言旧名已从全仓（工具与测试头部的锚点也在内）消失；

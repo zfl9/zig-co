@@ -9,19 +9,18 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
-const Failure = @import("./failure.zig").Failure;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const assertLoweredAir = @import("./air_checks.zig").assertLoweredAir;
-const countUnloweredZInsts = @import("./diagnostics.zig").countUnloweredZInsts;
-const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
-const expandDrive = @import("./task_drive.zig").expandDrive;
-const expandSpawn = @import("./task_spawn.zig").expandSpawn;
-const firstUnloweredTag = @import("./diagnostics.zig").firstUnloweredTag;
-const log = @import("./failure.zig").log;
-const lowerZFnBody = @import("./emit_plan.zig").lowerZFnBody;
-const reportFailureAtSource = @import("./diagnostics.zig").reportFailureAtSource;
+const AirChecks = @import("./AirChecks.zig");
+const BodyTree = @import("./BodyTree.zig");
+const Diagnostics = @import("./Diagnostics.zig");
+const BodyPipeline = @import("./BodyPipeline.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const TaskDrive = @import("./TaskDrive.zig");
+const TaskSpawn = @import("./TaskSpawn.zig");
+const AirSnapshot = AirChecks.AirSnapshot;
+const Failure = FailureChannel.Failure;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Lower one function body, plain or zfn. An unlowered z instruction at exit is reported here, at
 /// the function source: a fresh Sema error when the compilation has no recorded error yet, a log
@@ -131,7 +130,7 @@ pub fn lowerFnBody(
 
     const driver_z_insts = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
     if (driver_z_insts > 0) {
-        if ((try expandDrive(pt, sema)).failureOrNull()) |failure| {
+        if ((try TaskDrive.expand(pt, sema)).failureOrNull()) |failure| {
             if (first_failure == null) first_failure = failure;
         }
         // A zfn body's spawn sites wait for its own layout: a site sizes the spawned task's
@@ -141,19 +140,19 @@ pub fn lowerFnBody(
         // expands anything). The emitter expands them, right after publishing; a plain body has no
         // frame of its own, so it keeps this order.
         if (!is_zfn) {
-            if ((try expandSpawn(pt, sema)).failureOrNull()) |failure| {
+            if ((try TaskSpawn.expand(pt, sema)).failureOrNull()) |failure| {
                 if (first_failure == null) first_failure = failure;
             }
         }
     }
 
     if (is_zfn) {
-        switch (try lowerZFnBody(pt, func_index, sema)) {
+        switch (try BodyPipeline.lowerZFnBody(pt, func_index, sema)) {
             .ok => record.is_lowered = true,
             .failure => |failure| {
                 if (first_failure == null) first_failure = failure;
                 if (snapshot) |*held| held.restore(sema) else abortCompilation("zfn lowering without a snapshot", .{});
-                dropFrameKeys(pt, func_index);
+                BodyTree.dropFrameKeys(pt, func_index);
             },
         }
     }
@@ -162,7 +161,7 @@ pub fn lowerFnBody(
     // shrank `air_extra` and re-pointed the cleanup ranges at it, so a member index or a cleanup range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
     // only to count z instruction tags, which cannot see a dangling index.
-    assertLoweredAir(sema);
+    AirChecks.assertLowered(sema);
 
     // Unlowered z instructions have nowhere else to go: the backend arms exist only to stop a
     // miscompile, so the pass reports them here, at the function source. A clean compilation gets a
@@ -171,11 +170,11 @@ pub fn lowerFnBody(
     // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
     // second error would only double-report).
     // A lowering path that succeeded may orphan the z instructions it replaced (dead code the backend
-    // never visits; checkLoweredAir already proved the reachable bodies clean), so only a body that was
+    // never visits; check already proved the reachable bodies clean), so only a body that was
     // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a failure restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
-    const unlowered_count = countUnloweredZInsts(sema.air_instructions.items(.tag));
+    const unlowered_count = Diagnostics.countUnlowered(sema.air_instructions.items(.tag));
     // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
     // path that ran failed and rolled the body back to one that never carried any (every z
     // construct sat in a branch Sema pruned). The first report names the unlowered instruction;
@@ -203,11 +202,11 @@ pub fn lowerFnBody(
             // An unlowered instruction names itself; a body the failure rolled back has none, so the
             // declaration is the subject instead.
             const unlowered_tag: ?Air.Inst.Tag = if (not_lowered_with_z_inst)
-                firstUnloweredTag(sema.air_instructions.items(.tag)) orelse
+                Diagnostics.firstUnlowered(sema.air_instructions.items(.tag)) orelse
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;
-            return reportFailureAtSource(sema, fn_src, first_failure, unlowered_tag);
+            return Diagnostics.reportFailure(sema, fn_src, first_failure, unlowered_tag);
         }
     }
 }

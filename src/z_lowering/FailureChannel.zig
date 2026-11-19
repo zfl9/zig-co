@@ -53,7 +53,7 @@ pub const debugAssert = std.debug.assert;
 /// for its own work. The stages (`decode`, `check`) stay inside the payloads: they are observation
 /// points, not additional result classes.
 ///
-/// `reportFailureAtSource` owns the wording, and both reports switch exhaustively over their union,
+/// `reportFailure` owns the wording, and both reports switch exhaustively over their union,
 /// so a member that cannot be worded cannot be added. A shape names the construct the user wrote
 /// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
@@ -112,7 +112,7 @@ pub const Failure = union(enum) {
         /// promised.
         decode: Decode,
         /// A plain function kept a z instruction after its expansion pass. Not a check and not a
-        /// decode: the unlowered instruction itself is the evidence, and `reportFailureAtSource`
+        /// decode: the unlowered instruction itself is the evidence, and `reportFailure`
         /// turns the tag into the diagnostic.
         unlowered_z_inst: Air.Inst.Tag,
 
@@ -122,10 +122,10 @@ pub const Failure = union(enum) {
         pub const Check = union(enum) {
             /// A check of the body while the emitter builds it: the operand walk's users index and the
             /// prologue's use rewrite can refuse there, and so can the commit gate
-            /// (`checkEmittedBody`/`checkSlotAlign`), which runs once on the flat body the emitter
+            /// (`check`/`checkSlotAlign`), which runs once on the flat body the emitter
             /// produced, immediately before that body becomes the AIR main block.
             emitted_body: EmittedBodyViolation,
-            /// One invariant of the whole lowered AIR (`checkLoweredAir`/`checkEmitOrder`): the tables
+            /// One invariant of the whole lowered AIR (`check`/`checkEmitOrder`): the tables
             /// the pass left behind, after the emitted body was installed as the main block.
             lowered_air: LoweredAirViolation,
             /// The plan audit could not account for the body. Its verdict is already an actionable
@@ -162,7 +162,7 @@ pub const Failure = union(enum) {
             };
 
             /// The invariants of the whole lowered AIR, one member per refusal in
-            /// `checkLoweredAir`/`checkEmitOrder`: the body the front end laid out and the tables the
+            /// `check`/`checkEmitOrder`: the body the front end laid out and the tables the
             /// pass derived from it must be readable, every body member must hold a live
             /// instruction, structural references must land inside the body set, the nesting must
             /// stay inside the walk cap, no z instruction may survive, the operand walk must have

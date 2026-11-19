@@ -10,32 +10,27 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
+const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const FrameSlotSource = @import("./FrameLayout.zig").FrameSlotSource;
 const LocalAddress = @import("./LocalAddress.zig");
+const Operands = @import("./Operands.zig");
+const PlacementChecks = @import("./PlacementChecks.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const RefReader = @import("./operand_walk.zig").RefReader;
-const valueContainerReadsStayInSegment = @import("./placement_checks.zig").valueContainerReadsStayInSegment;
-const zInstResultReadsStayInSegment = @import("./placement_checks.zig").zInstResultReadsStayInSegment;
-const walkInstruction = @import("./operand_walk.zig").walkInstruction;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const log = @import("./failure.zig").log;
-const markDeliveryCells = @import("./delivery.zig").markDeliveryCells;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const storeDestinationOrigin = @import("./delivery.zig").storeDestinationOrigin;
-const tagOf = @import("./air_view.zig").tagOf;
-const isSpawnExpansionInst = @import("./task_spawn.zig").isSpawnExpansionInst;
-const widerChildFrameType = @import("./CallSite.zig").widerChildFrameType;
+const TaskSpawn = @import("./TaskSpawn.zig");
+const FrameSlotSource = FrameLayout.FrameSlotSource;
+const RefReader = Operands.RefReader;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
@@ -50,7 +45,7 @@ pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapU
     var child = ChildSlot{};
     var site_it = call_site_of.valueIterator();
     while (site_it.next()) |site| {
-        child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
+        child.ty = CallSite.widerChildFrameType(child.ty, site.frame_ty, zcu);
         child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
     }
     return child;
@@ -113,7 +108,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const origin = try storeDestinationOrigin(
+            const origin = try Delivery.storeDestinationOrigin(
                 self.sema,
                 tables,
                 self.user_params,
@@ -232,7 +227,7 @@ pub fn init(
     const frame = &layout.frame;
     try frame.appendPcSlot(gpa, session.plan.pc_ty);
     for (inputs.user_params) |arg_inst| {
-        try frame.appendParamSlot(gpa, dataOf(sema, arg_inst).arg.ty.toType().toIntern());
+        try frame.appendParamSlot(gpa, AirView.dataOf(sema, arg_inst).arg.ty.toType().toIntern());
     }
     // A loop switch's operand is the switch's re-dispatch state: the head stores the initial
     // operand and every `switch_dispatch` stores the next one before jumping back to the head.
@@ -246,11 +241,11 @@ pub fn init(
     // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
     // one whose dispatch has no value to compare.
     for (inputs.loop_switches.items) |inst| {
-        const operand_ty = airViewOf(sema).typeOf(dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
+        const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, inst).pl_op.operand, &zcu.intern_pool);
         if (!operand_ty.hasRuntimeBits(zcu)) continue;
         layout.loop_switch_operand_count += 1;
         layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
-        const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, operand_ty));
+        const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, operand_ty));
         try emitted_body.append(gpa, alloc_inst);
         try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
     }
@@ -259,7 +254,7 @@ pub fn init(
     // The alloca is issued here and appended once, and the reader below takes it as it is.
     {
         for (tables.value_containers.items) |inst| {
-            const container_ty = dataOf(sema, inst).ty_pl.ty.toType();
+            const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType();
             // A container whose value has no runtime bits stores and delivers nothing: its
             // readers name the type's one value (see `placeContainerReads`), so it owns no slot
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
@@ -267,7 +262,7 @@ pub fn init(
             if (!container_ty.hasRuntimeBits(zcu)) continue;
             switch (try ValuePlacementDecision.valueContainer(sema, session, tables, inst)) {
                 .stack => {
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, container_ty));
+                    const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, container_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.value_container_stack.put(gpa, inst, alloc_inst);
                 },
@@ -291,7 +286,7 @@ pub fn init(
     // has a crossing even though every source read fits one segment. A mark the admission then
     // refuses costs one frame slot; the walk follows exactly the steps the compiler accepts so
     // that cost stays a shape the compiler can reach.
-    try markDeliveryCells(sema, session, tables);
+    try Delivery.markCells(sema, session, tables);
     {
         var spawn_first_calls = LocalAddress.SpawnFirstCalls{};
         defer spawn_first_calls.deinit(gpa);
@@ -310,7 +305,7 @@ pub fn init(
                 .stack => try layout.local_stack.put(gpa, inst, {}),
                 .frame => |reason| {
                     log.debug("local-promotion: reason={s}", .{@tagName(reason)});
-                    const alloc_ty = dataOf(sema, inst).ty;
+                    const alloc_ty = AirView.dataOf(sema, inst).ty;
                     const local_ty = alloc_ty.childType(zcu);
                     // A zero-width local keeps its slot even though no value is ever written through it: the
                     // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
@@ -367,7 +362,7 @@ pub fn init(
                 },
                 .stack => {
                     const site = tables.call_site_of.get(z_inst).?;
-                    const alloc_inst = try writer.appendAlloc(try naturalPtrType(pt, site.callee_result_ty));
+                    const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, site.callee_result_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
                 },
@@ -392,7 +387,7 @@ pub fn init(
     // in the frame that the resume value save fills, because only a save outlives the payload.
     {
         for (tables.yield_slot_requests.items) |inst| {
-            const yield_ty = dataOf(sema, inst).ty_op.ty.toType();
+            const yield_ty = AirView.dataOf(sema, inst).ty_op.ty.toType();
             switch (ValuePlacementDecision.resumeValue(session, inst)) {
                 .direct => try layout.yield_direct.put(gpa, inst, {}),
                 .frame => |source| {
@@ -497,7 +492,7 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
 /// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- locals, call
 /// results, value containers, resume values, loop-switch operands -- are collected once and never
 /// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
-/// `isSpawnExpansionInst`). A difference means the body would disagree with the allocation a caller
+/// `isExpansionInst`). A difference means the body would disagree with the allocation a caller
 /// already sized from that frame, so the check aborts rather than emitting it.
 ///
 /// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
@@ -586,19 +581,19 @@ pub const FrameSignature = struct {
             // re-collected, so this is what proves they cannot have changed: nothing able to feed one
             // was appended. A value-carrying container or an `alloc` here would take a slot the
             // published frame does not have.
-            if (!isSpawnExpansionInst(sema, inst)) {
+            if (!TaskSpawn.isExpansionInst(sema, inst)) {
                 abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
-                    @tagName(tagOf(sema, inst)),
+                    @tagName(AirView.tagOf(sema, inst)),
                 });
             }
             operands.clearRetainingCapacity();
-            const outcome = try walkInstruction(&walker, inst, .{ .collect = &operands });
+            const outcome = try Operands.walk(&walker, inst, .{ .collect = &operands });
             // Every tag above is one this walk reads, so an abstention means the walk regressed --
             // and an instruction it skips is a read of a value placed outside the frame, which the
             // scan below never sees.
             if (!outcome.ok) {
                 abortCompilation("spawn expansion built a {s} instruction the operand walk does not read", .{
-                    @tagName(tagOf(sema, inst)),
+                    @tagName(AirView.tagOf(sema, inst)),
                 });
             }
             // An instruction the walk records is one the body lays down; the graph answers
@@ -676,14 +671,14 @@ const ValuePlacementDecision = struct {
         z_inst: Air.Inst.Index,
     ) Zcu.SemaError!ValuePlacement {
         if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-            if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+            if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
                 return .{ .direct = dispatch_inst };
             }
             // The switch slot is reissued by the entry zone on every drive, so a read crossing a
             // further suspension cannot use it: the value takes a frame slot instead.
             return .{ .frame = .call_result };
         }
-        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+        if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
             return .stack;
         }
         return .{ .frame = .call_result };
@@ -699,7 +694,7 @@ const ValuePlacementDecision = struct {
         tables: *const PlanTables,
         container_inst: Air.Inst.Index,
     ) Zcu.SemaError!ValuePlacement {
-        if (try valueContainerReadsStayInSegment(
+        if (try PlacementChecks.valueContainerStaysInSegment(
             sema,
             &session.emission_order,
             &session.graph,
@@ -714,7 +709,7 @@ const ValuePlacementDecision = struct {
     /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
     /// fills, because the next resume overwrites the payload.
     pub fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
-        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
+        if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
         return .{ .frame = .resume_value };
     }
 };

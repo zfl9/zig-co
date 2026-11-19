@@ -41,7 +41,7 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
    caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。——**已落地**，
    判据是 `storeDestinationOrigin`（§2.4）；三类形状转正为
    `tests/zcall-store-delivery-{param-target,derived-index,derived-field}.zig`。
-2. 给 `buildSuspensionGraph` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
+2. 给 `SuspensionGraph.build` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
    `fallThrough`；条件允许时加发射后边集同构断言。——**门已落地**（`suspension-graph-arms`，§4.1）；
    同构断言没有做，理由见 §4.2。
 3. 把挂起点从“一个节点”拆成 pre-suspend／post-resume 两个点，或至少把 use 侧按 post 侧算的
@@ -90,7 +90,7 @@ continuation label 之后（pos 44）就读取了它。
 
 相关代码路径（函数名是现名；行号是本次复核时的位置）：
 
-- `buildPlanTables`（`src/z_lowering/PlanTables.zig:373`）在“就绪”判定里选择 `.store` 直投：
+- `PlanTables.build`（`src/z_lowering/PlanTables.zig:373`）在“就绪”判定里选择 `.store` 直投：
   `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和
   `volatile`，**不检查目标指针在 resume 之后是否可用**。
 - `Emitter.callResultLocation`（`:9671`）对 `.store` 直接返回：
@@ -114,12 +114,12 @@ continuation label 之后（pos 44）就读取了它。
 
 ### 2.3 为什么 verifier 没有拦住参数版本
 
-`checkEmittedBody`（`:10897`）的 `DefinitionVisibility` 检查 emitted body 里可见的 operand def。
+`EmittedBody.check`（`:10897`）的 `DefinitionVisibility` 检查 emitted body 里可见的 operand def。
 参数目标的 `undef` 不是可见 def，而是 hidden result pointer 的常量/`null` 形态，所以 dominance
 检查看不到它；数组/字段版本的目标是真实 def，才会以 `emit-verify-dominance` 报出来。
 
 这里还暴露出“可见”与“有值”的区别：用户参数的 `.arg` 指令仍然被发射进 emitted body（为了
-backend 的参数序号），它在支配意义上“可见”，但它的值对 backend 来说是 `undef`。`checkEmittedBody`
+backend 的参数序号），它在支配意义上“可见”，但它的值对 backend 来说是 `undef`。`EmittedBody.check`
 检查的是“def 是否可见”，不是“def 是否携带值”。因此 `.arg` 直投能通过可见性检查，却在运行期
 拿到 `undef`。
 
@@ -234,7 +234,7 @@ reader 的路径会经过循环头，因此放在 container 的 load 其实会�
 `container_node < root_node` 直接 fallback。这是精度损失，不是错值。
 
 值得注意的是，代码里其实已经有一棵**发射后的真正支配树**：`dominatorIntervals`（`:10674`）和
-`checkEmittedBody`（`:10897`）。问题在于它只在扁平体发射之后可用，而放置分析必须在发射之前完成。
+`EmittedBody.check`（`:10897`）。问题在于它只在扁平体发射之后可用，而放置分析必须在发射之前完成。
 这是一个真实的前后依赖约束，不是实现偷懒。建议把 `dominatorIntervals` 抽成共享设施，在“从
 body tree + plan 标签构造的 block CFG”上复用；至少不要让两套“支配”判断长期分家。
 
@@ -291,9 +291,9 @@ return self.classifyReadToRead(pos_of, a, b) == .none or
 
 ## 4. 图的保真度与机械校验
 
-### 4.1 `buildSuspensionGraph` 的默认 `fallThrough`
+### 4.1 `SuspensionGraph.build` 的默认 `fallThrough`
 
-`buildSuspensionGraph`（`:7737`）的 switch 是手写的：
+`SuspensionGraph.build`（`:7737`）的 switch 是手写的：
 
 - 容器、`cond_br`、`switch_br`、`br`、`repeat`、`switch_dispatch`、`try`、terminator 各有臂；
 - 其余全部走 `else => fallThrough`。
@@ -301,11 +301,11 @@ return self.classifyReadToRead(pos_of, a, b) == .none or
 风险在于：**新增一个控制流 tag，或上游新增一个 tag，默认会变成单后继 fallthrough**。
 `check-body-container-lockstep.py` 只覆盖 container 集合；`check-tag-placement.py` 只覆盖
 emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有门检查
-“`buildSuspensionGraph` 的边规则是否覆盖了所有控制流 tag”。
+“`SuspensionGraph.build` 的边规则是否覆盖了所有控制流 tag”。
 
 这会直接导致**漏判**：少一条边，`can_reach_suspend` 和 `cut_rows` 都会少走一条路径，
 `classifySuspendCrossing` 可能回答 `.none`，值留在寄存器/栈上，resume 后读到旧存储。
-`checkEmittedBody` 的 dominance 检查也救不了：如果根本没生成 load，它没有东西可检查。
+`EmittedBody.check` 的 dominance 检查也救不了：如果根本没生成 load，它没有东西可检查。
 
 **已落地**：`work/tools/gates/check-suspension-graph-arms.py`（门名 `suspension-graph-arms`）。
 它不逐个枚举 `Air.Inst.Tag`：普通值指令本来就该 fallthrough，一一列出只会把“新 tag 要人看一眼”变成
@@ -333,10 +333,10 @@ emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有�
 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 的 §3.5 写：
 
 > 发射完成后把派生边集与实际发射出的 label/branch 序列做一次**同构断言**（Debug 期，
-> `checkEmittedBody` 已经在走 emitted body）……
+> `EmittedBody.check` 已经在走 emitted body）……
 
-当前代码里的 `checkEmittedBody` 做的是 operand 可见性/dominance，不是边集同构；它没有把
-`buildSuspensionGraph` 的 successor 集与 emitted body 的 block successor 集做比较。两者的图粒度
+当前代码里的 `EmittedBody.check` 做的是 operand 可见性/dominance，不是边集同构；它没有把
+`SuspensionGraph.build` 的 successor 集与 emitted body 的 block successor 集做比较。两者的图粒度
 也不同：前者是指令节点，后者是 `z_label` 分出的基本块。因此当前没有“派生图 = 发射图”的机械
 证明，只有“如果 load 放错位置，dominance 会报”的间接保险。
 
@@ -347,7 +347,7 @@ emitter 的 tag 放置；`check-terminator-arms.py` 管 no-return 臂。没有�
 
 `checkEmitOrder`（`:3611`）的注释说“true dominance violations go to the verifier”，它自己用的是
 单调 `seen` 集合，是 **use-before-def 的线性检查**，不是支配。真正的支配检查是发射后的
-`checkEmittedBody`（`:10897`）与 `dominatorIntervals`（`:10674`）。
+`EmittedBody.check`（`:10897`）与 `dominatorIntervals`（`:10674`）。
 
 `EmissionOrder` 的注释“the order in which the emitter lays its members down is the only order in
 which a definition dominates its uses”（`:6791`）也把“发射序”说成了“支配”。对合法 SSA AIR 这个
@@ -355,7 +355,7 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 不变量；发射序只用于定位和线性检查”，否则后来的人可能在非 SSA 的过渡形态上误用。
 
 `docs/discussions/2026-11-09-cfg-reachability-placement.md` 的 §4.3 把“支配自检”归给
-`checkEmitOrder`，同样需要改成 `checkEmittedBody`／`dominatorIntervals`。
+`checkEmitOrder`，同样需要改成 `EmittedBody.check`／`dominatorIntervals`。
 
 ### 4.4 隐藏 use 清单：不止 store 直投
 
@@ -383,7 +383,7 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 
 优先级从高到低：
 
-1. **tag → 边规则表**：新增 `buildSuspensionGraph` 的显式分类门，禁止默认 fallthrough 吞掉新
+1. **tag → 边规则表**：新增 `SuspensionGraph.build` 的显式分类门，禁止默认 fallthrough 吞掉新
    tag。
 2. **delivery use 断言**：对每个 `.store` 直投，检查目标 ref 的定义点支配 zcall 的 continuation
    标签，或在交付点重新 load；把“prologue-stable”写成可判定的谓词。
@@ -409,7 +409,7 @@ than the predecessor table a worklist would need”并不准确：`pred` 表已�
 “worklist 要额外表”。
 
 **已落地（`can_reach_suspend` 这一处）**：`ensureScratch` 的 `reach` 与 `cut_rows` 本来就是
-worklist；`buildSuspensionGraph` 末尾的反向固定点现在也走 worklist —— 复用 `buildReverseEdges`
+worklist；`SuspensionGraph.build` 末尾的反向固定点现在也走 worklist —— 复用 `buildReverseEdges`
 已经建好的 `pred`，从各挂起点反向传播，`queued` 去重，队列容量就是一个节点的条数。那条“worklist
 需要 predecessor 表”的注释随全数组 sweep 一起删除，因为 `pred` 就在同一个函数里、`driveRootSet`
 一直在用。闭包抽成 `closeCanReachSuspend`，夹具与 builder 共用（§5.3）。
@@ -478,7 +478,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 - `placeReads`（`:13125`）两者都跳过；
 - `readerIsEmitted`（`:12813`）两者都跳过。
 
-`buildPlanTables` 在 `buildEmissionOrder` 之前就已经填好了 `store_filled`（`:13507` 对
+`PlanTables.build` 在 `buildEmissionOrder` 之前就已经填好了 `store_filled`（`:13507` 对
 `:13533`），所以 `analyzeSpills` 运行时表是存在的；它只是没有拿到 `PlanTables`。旧讨论档说
 “`analyzeSpills` 在计划表建好之前跑，看不到那张表”，这个说法对当前调用顺序不准确，需要同批
 修正。
@@ -496,7 +496,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 
 ### 6.3 `emitsNothing` 过滤不一致
 
-`zInstResultReadsStayInSegment`（`:8794`）和 `valueContainerReadsStayInSegment`（`:8887`）没有
+`PlacementChecks.zInstResultStaysInSegment`（`:8794`）和 `PlacementChecks.valueContainerStaysInSegment`（`:8887`）没有
 跳过 `emitsNothing` 的 user；`analyzeSpills`／`placeReads` 跳过了。一个被 emitter 丢掉的
 `dbg_var_*` 记录，如果在挂起之后读了一个 zcall 结果/容器结果，会把它判成跨挂起并多要一个 frame
 slot（然后 `placeReads` 又跳过它，load 也不会发）。这是浪费，不是错值；但它违反了“五个站点共用
@@ -512,7 +512,7 @@ reader，因为……”。
 
 这句话描述的是一个**前置条件**，但代码没有检查它。普通 `var a` 成立；参数、派生字段、数组元素
 不成立。注释应该改成“要求目标在 continuation 之后仍然可用；否则必须在 plan 阶段退回 slot”，
-并把检查放到 `targetAcceptsCalleeResult` 或 `buildPlanTables`。
+并把检查放到 `targetAcceptsCalleeResult` 或 `PlanTables.build`。
 
 ### 6.5 `readerIsEmitted` 的“not a reader”说法
 
@@ -596,7 +596,7 @@ which a definition dominates its uses”应改成“SSA 不变量 + 发射序定
 1. **先修阻断级问题**：给 `.store` direct delivery 加“目标在 continuation 后可用”的前置条件；
    不可用就退回 caller-side frame slot 并保留 store。补 `p.*`／`arr[i]`／`s.x` 三个值断言用例；
    同步检查 `callTailShape.store_then_ret_load` 的 cancel guard 省略是否仍然成立。
-2. **给 `buildSuspensionGraph` 加边集门**：每个控制流 tag 必须被显式分类为 fallthrough /
+2. **给 `SuspensionGraph.build` 加边集门**：每个控制流 tag 必须被显式分类为 fallthrough /
    terminator / 显式边；新增 tag 不能在默认臂里静默通过。若成本允许，加发射后边集同构断言。
    ——**门已落地**（`suspension-graph-arms`）；同构断言没有做（§4.2）。
 3. **把挂起点拆成 pre/post 节点**（或至少把 use 侧的保守规则写成明文契约）：这能同时解决
@@ -798,10 +798,10 @@ failure: emit-verify-dominance use_tag=bitcast block=6
 以下三处与既有记录的关系：第 3 条已随修复回写（`maintenance.md` §1.2.3 与 §1.3）。
 
 1. `docs/discussions/2026-11-09-cfg-reachability-placement.md` §3.5 的“发射后边集同构断言”
-   目前没有落地；`checkEmittedBody` 做的是 dominance/可见性，不是边集同构。要么实现断言，要么
+   目前没有落地；`EmittedBody.check` 做的是 dominance/可见性，不是边集同构。要么实现断言，要么
    把记录改成“计划中”。
 2. 同一档 §4.3 把“支配自检”归给 `checkEmitOrder`；真正的支配检查是
-   `checkEmittedBody`／`dominatorIntervals`，`checkEmitOrder` 只是线性 use-before-def 检查。
+   `EmittedBody.check`／`dominatorIntervals`，`checkEmitOrder` 只是线性 use-before-def 检查。
 3. ~~`docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
    需要按 operand 拆分~~——已回写：`docs/maintenance.md` §1.3 现在写着 `store_filled` 只说明那条
    store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，

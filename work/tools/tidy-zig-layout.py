@@ -22,11 +22,17 @@ The tool is a dry run unless `--apply` is passed. Before writing it re-indexes t
 and proves that a second planning pass finds nothing to do, so a write that would not be idempotent
 fails instead of landing.
 
+`--unused-imports` switches the tool to detection: it reports every top-level import or type
+alias that no reachable code references, and exits 1 when it finds one. An import used only by
+another unused import is itself unused, so the check follows the import graph rather than counting
+occurrences naively. Detection does not rewrite; `--apply` is ignored in this mode.
+
 Usage:
     python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--tests-to-end]
-        [--blank-lines] [--verbose]
+        [--blank-lines] [--verbose] [--unused-imports]
 
-Exit status is 0 on a successful dry run or apply, 2 on an index or layout error.
+Exit status is 0 on a successful dry run or apply, 1 when --unused-imports finds a dead import,
+2 on an index or layout error.
 """
 
 from __future__ import annotations
@@ -35,6 +41,7 @@ import argparse
 import bisect
 import os
 import pathlib
+import re
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -86,6 +93,15 @@ class Edit:
     line: int
 
 
+@dataclass(frozen=True)
+class ImportUse:
+    """One top-level import or type alias and the names its right-hand side references."""
+
+    declaration: Declaration
+    name: str
+    dependencies: tuple[str, ...]
+
+
 @dataclass
 class FilePlan:
     path: pathlib.Path
@@ -128,7 +144,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "-v",
         "--verbose",
         action="store_true",
-        help="list every moved test block and whitespace edit",
+        help="list every moved test block, whitespace edit, or unused import",
+    )
+    parser.add_argument(
+        "--unused-imports",
+        action="store_true",
+        help="report top-level imports and type aliases no reachable code references",
     )
     return parser.parse_args(argv)
 
@@ -298,18 +319,38 @@ def move_tests_to_end(
     return before + moved_bytes + after, moving
 
 
+ALIAS_DECL = re.compile(rb"^(?:pub\s+)?const\s+\w+\s*=\s*\w+\.\w+\s*;?$")
+
+
+def import_like(raw: bytes, declaration: Declaration) -> bool:
+    """Whether a declaration belongs to the import block.
+
+    A module import and a `const Type = Module.Member;` alias are one block: separating them with
+    blank lines turns six imports into twelve visual groups and hides which module owns which name.
+    """
+    return declaration.is_import or (
+        ALIAS_DECL.match(raw[declaration.start : declaration.end]) is not None
+    )
+
+
 def plan_root_blank_lines(
     raw: bytes, declarations_list: list[Declaration]
 ) -> tuple[list[Edit], list[str]]:
     edits: list[Edit] = []
     skipped: list[str] = []
     for previous, current in zip(declarations_list, declarations_list[1:]):
-        if previous.is_import and current.is_import:
-            # Import groups are part of the file's existing organization (upstream, internal,
-            # re-exports); a layout rule that collapsed them would be a sorting decision.
-            continue
-        gap = raw[previous.end : current.trivia_start]
-        replacement = gap_replacement(gap, 2)
+        if import_like(raw, previous) and import_like(raw, current):
+            # Two module imports may be separated by a blank line that marks a group (upstream,
+            # internal, re-exports); that grouping is the file's organization, not a layout
+            # decision. An alias belongs to the module it names, so it stays dense with the
+            # import block instead of opening a visual group of its own.
+            if previous.is_import and current.is_import:
+                continue
+            gap = raw[previous.end : current.trivia_start]
+            replacement = gap_replacement(gap, 1)
+        else:
+            gap = raw[previous.end : current.trivia_start]
+            replacement = gap_replacement(gap, 2)
         if replacement is None:
             skipped.append(
                 f"{current.name} at offset {current.start}: the gap holds a comment or banner"
@@ -510,6 +551,109 @@ def display_path(path: pathlib.Path) -> str:
         return str(path)
 
 
+def identifier_tokens(raw: bytes, start: int, end: int):
+    """Yield (name, offset) for code identifiers in `[start, end)`.
+
+    Comments, strings, character literals and `\\` multiline strings are skipped: a name quoted
+    in prose is not a reference, and treating it as one would keep a dead import alive forever.
+    A member name after `.` is skipped for the same reason: `AirView.tagOf` references `AirView`,
+    not a top-level `tagOf`.
+    """
+    index = start
+    while index < end:
+        byte = raw[index]
+        if byte == 0x2F and index + 1 < end and raw[index + 1] == 0x2F:  # //
+            newline = raw.find(b"\n", index, end)
+            index = end if newline < 0 else newline + 1
+            continue
+        if byte == 0x22:  # "
+            index += 1
+            while index < end:
+                if raw[index] == 0x5C:
+                    index += 2
+                    continue
+                if raw[index] == 0x22:
+                    index += 1
+                    break
+                index += 1
+            continue
+        if byte == 0x27:  # '
+            index += 1
+            while index < end:
+                if raw[index] == 0x5C:
+                    index += 2
+                    continue
+                if raw[index] == 0x27:
+                    index += 1
+                    break
+                index += 1
+            continue
+        if byte == 0x5C and index + 1 < end and raw[index + 1] == 0x5C:  # \\
+            newline = raw.find(b"\n", index, end)
+            index = end if newline < 0 else newline + 1
+            continue
+        if byte == 0x5F or 0x41 <= byte <= 0x5A or 0x61 <= byte <= 0x7A:
+            token_start = index
+            index += 1
+            while index < end:
+                byte = raw[index]
+                if byte == 0x5F or 0x41 <= byte <= 0x5A or 0x61 <= byte <= 0x7A or 0x30 <= byte <= 0x39:
+                    index += 1
+                else:
+                    break
+            if token_start == start or raw[token_start - 1] != 0x2E:
+                yield raw[token_start:index].decode("ascii"), token_start
+            continue
+        index += 1
+
+
+def import_uses(raw: bytes, record: dict[str, Any]) -> list[ImportUse]:
+    """Return the file's top-level imports and simple member aliases."""
+    uses = []
+    for declaration in declarations(record, raw):
+        text = raw[declaration.start : declaration.end]
+        if declaration.is_import:
+            if text.lstrip().startswith(b"pub "):
+                continue
+            uses.append(ImportUse(declaration, declaration.name, ()))
+            continue
+        if declaration.kind != "const":
+            continue
+        match = re.match(
+            rb"^(?:pub\s+)?const\s+(\w+)\s*=\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*;?$",
+            text,
+        )
+        if match is None or text.lstrip().startswith(b"pub "):
+            continue
+        name = match.group(1).decode("ascii")
+        uses.append(ImportUse(declaration, name, (match.group(2).decode("ascii"),)))
+    return uses
+
+
+def find_unused_imports(raw: bytes, record: dict[str, Any]) -> list[ImportUse]:
+    """Return imports no reachable code references, following the import graph."""
+    uses = import_uses(raw, record)
+    by_name = {use.name: use for use in uses}
+    spans = [(use.declaration.start, use.declaration.end) for use in uses]
+    roots: set[str] = set()
+    for name, offset in identifier_tokens(raw, 0, len(raw)):
+        if name in by_name and not any(start <= offset < end for start, end in spans):
+            roots.add(name)
+    used = set(roots)
+    # A name referenced only from another import is reachable only when that import is reachable.
+    changed = True
+    while changed:
+        changed = False
+        for use in uses:
+            if use.name not in used:
+                continue
+            for dependency in use.dependencies:
+                if dependency in by_name and dependency not in used:
+                    used.add(dependency)
+                    changed = True
+    return [use for use in uses if use.name not in used]
+
+
 def plan_files(
     paths: list[pathlib.Path],
     records: dict[str, dict[str, Any]],
@@ -604,6 +748,26 @@ def write_file(path: pathlib.Path, data: bytes) -> None:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    if args.unused_imports:
+        try:
+            paths = source_paths(args.root)
+            records = load_files([str(path) for path in paths])
+            findings = []
+            for path in paths:
+                raw = path.read_bytes()
+                for use in find_unused_imports(raw, records[str(path)]):
+                    findings.append((path, raw.count(b"\n", 0, use.declaration.start) + 1, use.name))
+        except SourceAstError as error:
+            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            return 2
+        for path, line, name in findings:
+            print(f"{display_path(path)}:{line}: unused import {name}")
+        if findings:
+            print(f"tidy-zig-layout: {len(findings)} unused import(s)")
+            return 1
+        print("tidy-zig-layout: no unused imports")
+        return 0
+
     if not args.tests_to_end and not args.blank_lines:
         args.tests_to_end = True
         args.blank_lines = True

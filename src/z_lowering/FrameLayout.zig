@@ -10,13 +10,12 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const fieldPtrOf = @import("./air_view.zig").fieldPtrOf;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
+const FailureChannel = @import("./FailureChannel.zig");
+const SwitchCasePlan = AirWriter.SwitchCasePlan;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and
@@ -309,8 +308,8 @@ pub fn emitParamFieldPtr(
     arg_inst: Air.Inst.Index,
     field: u32,
 ) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
-    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
+    const arg_ty = AirView.dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, arg_ty)).toIntern());
     return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
 }
 
@@ -319,7 +318,7 @@ pub fn emitParamFieldPtr(
 /// prologue, a cleanup entry, a container preheader, a reader, and the delivery that re-reads a
 /// parameter's destination after a continuation label.
 pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ty = AirView.dataOf(writer.sema, arg_inst).arg.ty.toType();
     return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
 }
 
@@ -339,7 +338,7 @@ pub fn emitResultPointer(
 ) Zcu.SemaError!ResultPointer {
     const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ty_ref, result_arg_ref);
     const result_ptr_cast = try writer.appendBitcast(
-        Air.internedToRef((try naturalPtrType(pt, result_ty)).toIntern()),
+        Air.internedToRef((try AirView.naturalPtrType(pt, result_ty)).toIntern()),
         optional_value.toRef(),
     );
     return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
@@ -394,7 +393,7 @@ pub fn emitEntryDispatch(
 /// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
 /// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
 /// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
-pub fn assertFramePrologueSlotsWritten(
+pub fn assertPrologueSlotsWritten(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
     frame_ptr: Air.Inst.Ref,
@@ -452,7 +451,7 @@ pub fn findPrologueStoreTarget(
             else => continue,
         };
         const store_target_inst = store_target.toIndex() orelse continue;
-        const field_ptr = fieldPtrOf(sema, store_target_inst) orelse continue;
+        const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse continue;
         if (field_ptr.base.toIndex() != base.toIndex()) continue;
         if (@as(usize, field_ptr.field) == field) return store_target;
     }
@@ -463,7 +462,7 @@ pub fn findPrologueStoreTarget(
 /// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
 /// field pointer cannot be checked that way and reports null.
 fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
-    const field_ptr = fieldPtrOf(sema, field_ptr_inst) orelse return null;
+    const field_ptr = AirView.fieldPtrOf(sema, field_ptr_inst) orelse return null;
     return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
 

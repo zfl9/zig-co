@@ -5,25 +5,16 @@
 // ==== Instruction location and write-back ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const BodyKind = @import("./BodyTree.zig").BodyKind;
-const BodyRef = @import("./air_view.zig").BodyRef;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
-const cleanupBodyOf = @import("./BodyTree.zig").cleanupBodyOf;
-const borrowBody = @import("./air_view.zig").borrowBody;
-const dataOf = @import("./air_view.zig").dataOf;
-const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
-const setBlockBody = @import("./air_view.zig").setBlockBody;
-const setPayload = @import("./air_view.zig").setPayload;
-const switchArmOf = @import("./BodyTree.zig").switchArmOf;
-const tagOf = @import("./air_view.zig").tagOf;
+const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const BodyKind = BodyTree.BodyKind;
+const BodyRef = AirView.BodyRef;
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
 /// instruction that holds the body -- a container, or the `z_call` a cancel cleanup belongs to --
@@ -60,12 +51,12 @@ fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool
 /// instructions carried in by an `inline fn` live), both cond arms, every switch arm (each case and
 /// the else body); depth capped at the walker's own nesting limit, conservatively stopping past the
 /// cap. Read-only, no appends, borrowing safe.
-pub fn findNextExpansionInst(
+pub fn findNextExpansion(
     sema: *Sema,
     expansion_kind: ExpansionKind,
     failed_expansions: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?Air.Inst.Index {
-    const main_body = bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
+    const main_body = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
     return findNextExpansionInstRec(sema, main_body.get(), expansion_kind, failed_expansions, 0);
 }
 
@@ -80,18 +71,18 @@ fn findNextExpansionInstRec(
     // least as deep: a z instruction the search never visits leaves the emitter a body it would have
     // carried, which reads as "no lowering path claimed this shape". Past the walker's own limit
     // an unlowered instruction still fails, so the cap stays as a guard rather than disappearing.
-    if (depth > max_body_nesting) return null;
+    if (depth > BodyTree.max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (needsExpansionTag(expansion_kind, inst_tag) and !failed_expansions.contains(inst)) return inst;
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
-            const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             if (findNextExpansionInstRec(sema, then_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| return found;
-            const else_body = borrowBody(
+            const else_body = AirView.borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
@@ -116,12 +107,12 @@ fn findNextExpansionInstRec(
             // unexpanded and be refused as unlowered.
             const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
             if (z_call_payload.cleanup_len == 0) continue;
-            const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
             if (findNextExpansionInstRec(sema, cleanup_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         } else if (singleBodyWindow(sema, inst)) |window| {
-            const child_body = borrowBody(sema, window.start, window.len);
+            const child_body = AirView.borrowBody(sema, window.start, window.len);
             if (findNextExpansionInstRec(sema, child_body.get(), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
@@ -131,14 +122,14 @@ fn findNextExpansionInstRec(
 }
 
 /// Locate any AIR instruction (not only a z instruction) by body and position.
-pub fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
-    var main_scan = bodyRefFromSlice(sema, airViewOf(sema).getMainBody()).cursor();
+pub fn locateBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
+    var main_scan = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }
-    // Same reach as `findNextExpansionInst`: the cancel cleanups are reached from the sites that
+    // Same reach as `findNextExpansion`: the cancel cleanups are reached from the sites that
     // own them, so a cleanup member is located by the same recursion rather than by a second walk.
-    return locateInstRec(sema, bodyRefFromSlice(sema, airViewOf(sema).getMainBody()).get(), target, 0);
+    return locateInstRec(sema, AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody()).get(), target, 0);
 }
 
 fn locateInstRec(
@@ -150,21 +141,21 @@ fn locateInstRec(
     // Reach has to match the search that handed over the target (findNextExpansionInstRec): a z
     // instruction admitted there but not locatable here refuses a suspend point the emitter would
     // have carried, which looks like a missing shape rather than a depth cap.
-    if (depth > max_body_nesting) return null;
+    if (depth > BodyTree.max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (inst_tag == .cond_br) {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(inst)].pl_op.payload);
-            const then_body = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             var then_scan = then_body.cursor();
             while (then_scan.next()) |member| {
                 if (member == target) return .{ .owner = inst, .body_kind = .then_body, .pos = then_scan.pos - 1 };
             }
             if (locateInstRec(sema, then_body.get(), target, depth + 1)) |found| return found;
-            const else_body = borrowBody(
+            const else_body = AirView.borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
@@ -204,7 +195,7 @@ fn locateInstRec(
             // recursion the site's own body uses.
             const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
             if (z_call_payload.cleanup_len == 0) continue;
-            const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
             var cleanup_scan = cleanup_body.cursor();
             while (cleanup_scan.next()) |member| {
                 if (member == target) return .{
@@ -217,7 +208,7 @@ fn locateInstRec(
             continue;
         }
         const window = singleBodyWindow(sema, inst) orelse continue;
-        const child_body = borrowBody(sema, window.start, window.len);
+        const child_body = AirView.borrowBody(sema, window.start, window.len);
         var child_scan = child_body.cursor();
         while (child_scan.next()) |member| {
             if (member == target) return .{
@@ -237,14 +228,14 @@ fn locateInstRec(
 /// Only `.then_body` and `.else_body` name an arm here. A single `BodyKind` also names bodies a
 /// `cond_br` cannot own, so the wrong kind fails loud instead of silently reading the else arm.
 fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
-    const payload = dataOf(sema, owner).pl_op.payload;
-    const view = airViewOf(sema);
+    const payload = AirView.dataOf(sema, owner).pl_op.payload;
+    const view = AirView.of(sema);
     const cond_extra = view.extraData(Air.CondBr, payload);
     const then_len: usize = cond_extra.data.then_body_len;
     const else_len: usize = cond_extra.data.else_body_len;
     return switch (body_kind) {
-        .then_body => borrowBody(sema, cond_extra.end, @intCast(then_len)),
-        .else_body => borrowBody(sema, cond_extra.end + then_len, @intCast(else_len)),
+        .then_body => AirView.borrowBody(sema, cond_extra.end, @intCast(then_len)),
+        .else_body => AirView.borrowBody(sema, cond_extra.end + then_len, @intCast(else_len)),
         else => abortCompilation("cond_br arm body kind expected", .{}),
     };
 }
@@ -258,10 +249,10 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
 
 fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
-    const inst_tag = tagOf(sema, inst);
+    const inst_tag = AirView.tagOf(sema, inst);
     switch (inst_tag) {
         .block, .loop => {
-            const extra = airViewOf(sema).extraData(Air.Block, dataOf(sema, inst).ty_pl.payload);
+            const extra = AirView.of(sema).extraData(Air.Block, AirView.dataOf(sema, inst).ty_pl.payload);
             return .{
                 .body_kind = if (inst_tag == .loop) .loop_body else .block_body,
                 .start = extra.end,
@@ -269,8 +260,8 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
             };
         },
         .dbg_inline_block => {
-            const payload = dataOf(sema, inst).ty_pl.payload;
-            const extra = airViewOf(sema).extraData(Air.DbgInlineBlock, payload);
+            const payload = AirView.dataOf(sema, inst).ty_pl.payload;
+            const extra = AirView.of(sema).extraData(Air.DbgInlineBlock, payload);
             return .{ .body_kind = .inline_body, .start = extra.end, .len = extra.data.body_len };
         },
         else => return null,
@@ -282,7 +273,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
 /// through its own arm (cond arms, switch arms, cleanup sites).
 fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
-    return borrowBody(sema, window.start, window.len);
+    return AirView.borrowBody(sema, window.start, window.len);
 }
 
 /// Write back the single body a container instruction owns (new payload re-pointed, old body
@@ -290,19 +281,19 @@ fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 /// came from for debug info, so dropping it would silently change what the AIR says.
 fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    if (tagOf(sema, owner) == .dbg_inline_block) {
-        const payload = dataOf(sema, owner).ty_pl.payload;
-        const func = airViewOf(sema).extraData(Air.DbgInlineBlock, payload).data.func;
+    if (AirView.tagOf(sema, owner) == .dbg_inline_block) {
+        const payload = AirView.dataOf(sema, owner).ty_pl.payload;
+        const func = AirView.of(sema).extraData(Air.DbgInlineBlock, payload).data.func;
         const new_extra = try sema.addExtra(Air.DbgInlineBlock{
             .func = func,
             .body_len = @intCast(replacement.len),
         });
         try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-        setPayload(sema, owner, new_extra);
+        AirView.setPayload(sema, owner, new_extra);
         return;
     }
-    try setBlockBody(sema, owner, replacement);
+    try AirView.setBlockBody(sema, owner, replacement);
 }
 
 /// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that
@@ -318,15 +309,15 @@ fn bodyOwner(inst_loc: InstLoc) Air.Inst.Index {
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
 pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
     switch (inst_loc.body_kind) {
-        .main => return bodyRefFromSlice(sema, airViewOf(sema).getMainBody()),
+        .main => return AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody()),
         .block_body, .loop_body, .inline_body => return containerBody(sema, bodyOwner(inst_loc)),
         .then_body => return condArmOf(sema, bodyOwner(inst_loc), .then_body),
         .else_body => return condArmOf(sema, bodyOwner(inst_loc), .else_body),
-        .case_body => return switchArmOf(sema, bodyOwner(inst_loc), inst_loc.case_idx) orelse
+        .case_body => return BodyTree.switchArmOf(sema, bodyOwner(inst_loc), inst_loc.case_idx) orelse
             abortCompilation("switch case body missing for a located arm", .{}),
-        .switch_else_body => return switchArmOf(sema, bodyOwner(inst_loc), null) orelse
+        .switch_else_body => return BodyTree.switchArmOf(sema, bodyOwner(inst_loc), null) orelse
             abortCompilation("switch else body missing for a located arm", .{}),
-        .cleanup_body => return cleanupBodyOf(sema, bodyOwner(inst_loc)),
+        .cleanup_body => return BodyTree.cleanupBodyOf(sema, bodyOwner(inst_loc)),
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
@@ -336,7 +327,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
 /// site's own payload is re-pointed at the new range. That write is an in-place word pair below any
 /// `AirSnapshot` extra length, so a rollback restores the previous range by restoring the prefix --
 /// which is why the pair belongs to the instruction instead of a table beside the AIR. The site
-/// itself is never turned into a no-op afterwards: `replaceZInstWithNoOp` only rewrites the drive z
+/// itself is never turned into a no-op afterwards: `replaceZWithNoOp` only rewrites the drive z
 /// instructions, and every expansion runs before the emitter reads the payload.
 fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
@@ -345,7 +336,7 @@ fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air
     try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
     // After the append: the setter takes the live list, never a slice taken before it.
-    const payload = dataOf(sema, owner).ty_pl.payload;
+    const payload = AirView.dataOf(sema, owner).ty_pl.payload;
     Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
 }
 
@@ -372,7 +363,7 @@ fn writeSwitchBody(
     // The view copies the extra table's pointer and length, so it is only good until something can
     // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     const unwrapped = view.unwrapSwitch(owner);
     // The bag count is `Air.SwitchBr`'s layout rule (ten prongs of three bits per word, the else
     // prong last), shared with `Air.UnwrappedSwitch`, `Air.Legalize` and the front end's writer: a
@@ -393,7 +384,7 @@ fn writeSwitchBody(
     try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
     // Every append below is AssumeCapacity against that reservation, so none of them can move the
     // store again; the view is still re-derived, because the reservation itself may have.
-    const rebuilt_view = airViewOf(sema);
+    const rebuilt_view = AirView.of(sema);
     const rebuilt = rebuilt_view.unwrapSwitch(owner);
     // The branch count does not change, so every packed weight still names the same edge.
     const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
@@ -422,7 +413,7 @@ fn writeSwitchBody(
     }
     const else_body = if (body_kind == .switch_else_body) replacement else write_iter.elseBody();
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
-    setPayload(sema, owner, new_payload);
+    AirView.setPayload(sema, owner, new_payload);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -457,8 +448,8 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
     const owner = bodyOwner(location);
-    const extra_idx = dataOf(sema, owner).pl_op.payload;
-    const view = airViewOf(sema);
+    const extra_idx = AirView.dataOf(sema, owner).pl_op.payload;
+    const view = AirView.of(sema);
     const cond_extra = view.extraData(Air.CondBr, extra_idx);
     // Reserve the header plus both arms before borrowing anything from air_extra. A slice
     // taken before this reservation would dangle once the array grows, and reading it back
@@ -476,9 +467,9 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
         @typeInfo(Air.CondBr).@"struct".fields.len + new_then_len + new_else_len,
     );
     const other_arm: BodyRef = if (in_then)
-        borrowBody(sema, cond_extra.end + old_then_len, @intCast(old_else_len))
+        AirView.borrowBody(sema, cond_extra.end + old_then_len, @intCast(old_else_len))
     else
-        borrowBody(sema, cond_extra.end, @intCast(old_then_len));
+        AirView.borrowBody(sema, cond_extra.end, @intCast(old_then_len));
     // Derived after the last growth below none follows: every append from here is
     // AssumeCapacity against the reservation above, which cannot move the store, so these
     // immediates stay exact (see BodyRef held_slice).
@@ -491,7 +482,7 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));
-    setPayload(sema, owner, new_cond_extra);
+    AirView.setPayload(sema, owner, new_cond_extra);
 }
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
@@ -519,7 +510,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 }
 
 /// Clean up an unlowered z instruction (unused void -> dbg no-op).
-pub fn replaceZInstWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
+pub fn replaceZWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);
     const live_datas = sema.air_instructions.items(.data);
     live_tags[@intFromEnum(z_inst)] = .dbg_empty_stmt;

@@ -5,14 +5,13 @@
 // ==== Failure reports and unlowered diagnostics ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const Failure = @import("./failure.zig").Failure;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
+const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const Failure = FailureChannel.Failure;
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// The two lines every internal failure opens with: the compiler-failed wording and the note that says
 /// the program is not at fault. Neither line names the case -- the caller adds one note naming the
@@ -37,7 +36,7 @@ fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.Er
 /// The shape and internal families never share wording: a shape names the construct the user wrote,
 /// while an internal check says the compiler failed and keeps its check name in a note where the
 /// teeth gate still finds it.
-pub fn reportFailureAtSource(
+pub fn reportFailure(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     first_failure: ?Failure,
@@ -67,7 +66,7 @@ fn reportShapeFailure(
         .nesting_limit => sema.errMsg(
             fn_src,
             "z lowering pass could not lower this zfn: control-flow nesting deeper than {d} levels is not supported",
-            .{max_body_nesting},
+            .{BodyTree.max_body_nesting},
         ),
         .instruction => |tag| sema.errMsg(
             fn_src,
@@ -163,10 +162,10 @@ fn reportDecodeNote(
 /// keeps one is as unlowered as a body that keeps any other frontend tag. Excluding it would hide
 /// exactly the instruction the assert is about to reject; naming it first would blame a prologue
 /// artifact instead of the z instruction that failed, which is why the count covers all six while
-/// `firstUnloweredTag` prefers an expandable tag.
+/// `firstUnlowered` prefers an expandable tag.
 /// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
-pub fn countUnloweredZInsts(tags: []const Air.Inst.Tag) usize {
+pub fn countUnlowered(tags: []const Air.Inst.Tag) usize {
     var count: usize = 0;
     for (tags) |tag| {
         if (Air.isZFrontendTag(tag)) count += 1;
@@ -174,12 +173,12 @@ pub fn countUnloweredZInsts(tags: []const Air.Inst.Tag) usize {
     return count;
 }
 
-/// First unlowered z instruction for the error report, over the same predicate as `countUnloweredZInsts`
+/// First unlowered z instruction for the error report, over the same predicate as `countUnlowered`
 /// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
 /// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
 /// prologue artifact the emitter rewrites, and `@task()` usually stands earlier in the body than the
 /// z instruction that failed, so naming it first would blame the wrong construct.
-pub fn firstUnloweredTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
+pub fn firstUnlowered(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     var task_only: ?Air.Inst.Tag = null;
     for (tags) |tag| {
         if (!Air.isZFrontendTag(tag)) continue;
@@ -219,11 +218,11 @@ fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
 // prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
 test "the unlowered report counts and names every z instruction, and leaves the inserted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
-    try std.testing.expectEqual(@as(usize, 2), countUnloweredZInsts(&tags));
-    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstUnloweredTag(&tags).?);
+    try std.testing.expectEqual(@as(usize, 2), countUnlowered(&tags));
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstUnlowered(&tags).?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstUnloweredTag(&prologue_only).?);
-    try std.testing.expectEqual(null, firstUnloweredTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstUnlowered(&prologue_only).?);
+    try std.testing.expectEqual(null, firstUnlowered(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
 }
 
 // The unlowered question has one answer, asked from three places (this file's reporter, its success-path

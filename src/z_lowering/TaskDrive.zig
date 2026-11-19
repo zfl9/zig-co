@@ -5,35 +5,22 @@
 // ==== Drive input decode and expansion ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirChecks = @import("./AirChecks.zig");
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const DriveStatusIndex = @import("./TaskHead.zig").DriveStatusIndex;
-const Failure = @import("./failure.zig").Failure;
-const FailureOr = @import("./failure.zig").FailureOr;
+const FailureChannel = @import("./FailureChannel.zig");
 const InstLoc = @import("./InstLoc.zig");
 const TaskHead = @import("./TaskHead.zig");
-const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
-const TaskStateIndex = @import("./TaskHead.zig").TaskStateIndex;
-const abiSizeOrFail = @import("./air_view.zig").abiSizeOrFail;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const assertLoweredAir = @import("./air_checks.zig").assertLoweredAir;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeDriveFailure = @import("./failure.zig").decodeDriveFailure;
-const emitTerminalSequence = @import("./TaskHead.zig").emitTerminalSequence;
-const enumFieldRef = @import("./air_view.zig").enumFieldRef;
-const findNextExpansionInst = @import("./InstLoc.zig").findNextExpansionInst;
-const locateInstBody = @import("./InstLoc.zig").locateInstBody;
-const log = @import("./failure.zig").log;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const publishedDriveStatusType = @import("./TaskHead.zig").publishedDriveStatusType;
-const replaceZInstWithNoOp = @import("./InstLoc.zig").replaceZInstWithNoOp;
-const setBlockBody = @import("./air_view.zig").setBlockBody;
-const spliceAtLoc = @import("./InstLoc.zig").spliceAtLoc;
-const tagOf = @import("./air_view.zig").tagOf;
+const DriveStatusIndex = TaskHead.DriveStatusIndex;
+const Failure = FailureChannel.Failure;
+const FailureOr = FailureChannel.FailureOr;
+const TaskHeadLayout = TaskHead.TaskHeadLayout;
+const TaskStateIndex = TaskHead.TaskStateIndex;
+const log = FailureChannel.log;
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
@@ -48,7 +35,7 @@ const tagOf = @import("./air_view.zig").tagOf;
 /// an unlowered z instruction is then named when the body fails -- the unlowered tag on a plain
 /// body, the returned failure on a zfn body. The backend's `failZUnlowered` arm is a backstop
 /// neither path reaches.
-pub fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
+pub fn expand(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -58,12 +45,12 @@ pub fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void)
         // Each round rewrites the AIR, and the next round's search reads it. Checking here,
         // rather than once at the end, means a rewrite that left a body pointing outside
         // itself is reported instead of being walked.
-        assertLoweredAir(sema);
+        AirChecks.assertLowered(sema);
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
-        const target = findNextExpansionInst(sema, .drive, &failed_expansions);
+        const target = InstLoc.findNextExpansion(sema, .drive, &failed_expansions);
         const z_inst = target orelse break;
-        const is_cancel = tagOf(sema, z_inst) == .z_cancel;
+        const is_cancel = AirView.tagOf(sema, z_inst) == .z_cancel;
         const outcome = if (is_cancel) try expandCancelOne(pt, sema, z_inst) else try expandResumeOne(pt, sema, z_inst);
         if (outcome.failureOrNull()) |failure| {
             if (first_failure == null) first_failure = failure;
@@ -93,20 +80,20 @@ const DriveInputs = struct {
 /// carries the refusing origin; the caller leaves the z instruction unexpanded and keeps the
 /// baseline.
 /// Convention: decode time read-only (appends may reallocate).
-pub fn decodeDriveInputs(
+fn decodeInputs(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,
 ) Zcu.SemaError!FailureOr(DriveInputs) {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     // Decode reads stay live per use (tagOf/dataOf re-derive the slice; no bound
     // slice spans statements here - use_after_growth).
 
     // -- decode time (read-only, no appends) --
     // z instruction: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const drive_inputs = airViewOf(sema).extraData(Air.Bin, dataOf(sema, z_inst).ty_pl.payload).data;
+    const drive_inputs = AirView.of(sema).extraData(Air.Bin, AirView.dataOf(sema, z_inst).ty_pl.payload).data;
     const task_ref = drive_inputs.lhs;
     const arg_ref = drive_inputs.rhs;
     // The operand's own type carries the whole driver input set (Sema types it
@@ -117,7 +104,7 @@ pub fn decodeDriveInputs(
     // every zfn of a given signature, hence the entry rather than a type lookup).
     const task_ptr_ty = view.typeOf(task_ref, ip);
     if (task_ptr_ty.zigTypeTag(zcu) != .pointer) {
-        return .{ .failure = decodeDriveFailure("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
+        return .{ .failure = FailureChannel.decodeDriveFailure("drive-task-not-ptr", "z_inst={d} type_tag={s}", .{
             @intFromEnum(z_inst), @tagName(task_ptr_ty.zigTypeTag(zcu)),
         }) };
     }
@@ -137,8 +124,8 @@ pub fn decodeDriveInputs(
     const entry_ty = head.entry_ty;
     // Locate z instruction membership (main top level + block/loop nesting; decode-time
     // read-only, positions authoritative).
-    const inst_loc = locateInstBody(sema, z_inst) orelse {
-        return .{ .failure = decodeDriveFailure("drive-inst-loc", "z_inst={d} task_ref={d}", .{
+    const inst_loc = InstLoc.locateBody(sema, z_inst) orelse {
+        return .{ .failure = FailureChannel.decodeDriveFailure("drive-inst-loc", "z_inst={d} task_ref={d}", .{
             @intFromEnum(z_inst), @intFromEnum(task_ref),
         }) };
     };
@@ -168,7 +155,7 @@ pub fn decodeDriveInputs(
 /// the cancel path hands the list over as an arm body, where a missing instruction simply does not
 /// execute. `emitTerminalSequence` is the one step whose instructions stay out of the list -- they
 /// live in the arms of the block it is handed -- and it documents that rule itself.
-pub fn emitDriveSequence(
+fn emitSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     drive_inputs: *const DriveInputs,
@@ -188,7 +175,7 @@ pub fn emitDriveSequence(
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_inputs, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -196,7 +183,7 @@ pub fn emitDriveSequence(
         .payload = 0,
     } } });
     try sequence.append(gpa, outer_block_inst);
-    try emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
+    try TaskHead.emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
         .outer_block_inst = outer_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = state_ptr_inst,
@@ -215,10 +202,10 @@ pub fn emitDriveSequence(
 /// is read once and carried: the slot is per compilation and another function's lowering may set
 /// it, so a second read late in the build could name a different zfn.
 fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
-    const ty = publishedDriveStatusType(zcu) orelse {
+    const ty = TaskHead.publishedDriveStatusType(zcu) orelse {
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite
         // sets the flow type first, so a miss would mean the front end changed that order.
-        return .{ .failure = decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}) };
+        return .{ .failure = FailureChannel.decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(task_ref)}) };
     };
     return .{ .ok = ty };
 }
@@ -275,7 +262,7 @@ fn emitDriveGuard(
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_inst);
-    const yielded_tag = try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
+    const yielded_tag = try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -305,7 +292,7 @@ fn emitDriveGuard(
         try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{ panic_call, guard_unreach_inst })
     else
         try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{guard_unreach_inst});
-    try setBlockBody(sema, guard_block, &.{guard_cond_br});
+    try AirView.setBlockBody(sema, guard_block, &.{guard_cond_br});
     try out.append(gpa, guard_block);
     return state_ptr_inst;
 }
@@ -324,14 +311,14 @@ fn emitDriveResumeStore(
 ) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const arg_ty = airViewOf(writer.sema).typeOf(drive_inputs.arg_ref, &zcu.intern_pool);
+    const arg_ty = AirView.of(writer.sema).typeOf(drive_inputs.arg_ref, &zcu.intern_pool);
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const need_arg_payload = (try abiSizeOrFail(pt, .drive_arg, arg_ty)) != 0;
+    const need_arg_payload = (try AirView.abiSizeOrFail(pt, .drive_arg, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
-        try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
+        try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
@@ -403,8 +390,8 @@ fn emitDriveCalleeOperands(
     // Fresh read: the appends above may have reallocated the instruction backing (never hold a read
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
-    const task_ty = airViewOf(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
-    const head_size = try abiSizeOrFail(pt, .drive_head, task_ty);
+    const task_ty = AirView.of(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
+    const head_size = try AirView.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -493,17 +480,17 @@ fn emitDriveCall(
 /// instruction unexpanded and preserves the baseline.
 fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = switch (try decodeDriveInputs(pt, sema, z_inst)) {
+    const drive_inputs = switch (try decodeInputs(pt, sema, z_inst)) {
         .ok => |inputs| inputs,
         .failure => |failure| return .{ .failure = failure },
     };
-    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs)) {
+    var sequence = switch (try emitSequence(pt, sema, &drive_inputs)) {
         .ok => |sequence| sequence,
         .failure => |failure| return .{ .failure = failure },
     };
     defer sequence.deinit(gpa);
-    try spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
-    replaceZInstWithNoOp(sema, z_inst);
+    try InstLoc.spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
+    InstLoc.replaceZWithNoOp(sema, z_inst);
     return .{ .ok = {} };
 }
 
@@ -515,7 +502,7 @@ fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
 /// only yielded/done to its caller).
 fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = switch (try decodeDriveInputs(pt, sema, z_inst)) {
+    const drive_inputs = switch (try decodeInputs(pt, sema, z_inst)) {
         .ok => |inputs| inputs,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -529,7 +516,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     );
     const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
-    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs)) {
+    var sequence = switch (try emitSequence(pt, sema, &drive_inputs)) {
         .ok => |sequence| sequence,
         .failure => |failure| return .{ .failure = failure },
     };
@@ -547,10 +534,10 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     // re-judged, so a cancel that arrives
     // after the task retired leaves the task exactly as it is -- no flag, no drive. A suspended
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
-    // states are unreachable from a driver (the drive is synchronous, see emitDriveSequence) and
+    // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
     const state_ptr_inst = try writer.appendFieldPtr(
-        Air.internedToRef((try naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
+        Air.internedToRef((try AirView.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.state,
     );
@@ -562,8 +549,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
@@ -579,7 +566,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
     try gate_arm.appendSlice(gpa, sequence.items);
     try gate_arm.append(gpa, try writer.appendBr(gate_block_inst, .void_value));
     const gate_cond_inst = try writer.appendCondBr(is_terminal_inst.toRef(), &.{gate_skip_br_inst}, gate_arm.items);
-    try setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
+    try AirView.setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
     try else_arm.appendSlice(gpa, &.{
@@ -587,12 +574,12 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.S
         is_canceled_inst, is_terminal_inst, gate_block_inst, outer_else_br_inst,
     });
     const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items);
-    try setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
+    try AirView.setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
     try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_inst, is_canceling_inst, outer_block_inst });
-    try spliceAtLoc(sema, drive_inputs.inst_loc, cancel_prefix.items);
-    replaceZInstWithNoOp(sema, z_inst);
+    try InstLoc.spliceAtLoc(sema, drive_inputs.inst_loc, cancel_prefix.items);
+    InstLoc.replaceZWithNoOp(sema, z_inst);
     return .{ .ok = {} };
 }
 

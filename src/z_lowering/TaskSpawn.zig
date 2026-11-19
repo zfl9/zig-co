@@ -10,38 +10,22 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirChecks = @import("./AirChecks.zig");
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const CallArg = @import("./CallSite.zig").CallArg;
-const DriveStatusIndex = @import("./TaskHead.zig").DriveStatusIndex;
-const Failure = @import("./failure.zig").Failure;
-const FailureOr = @import("./failure.zig").FailureOr;
+const CallSite = @import("./CallSite.zig");
+const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstLoc = @import("./InstLoc.zig");
 const TaskHead = @import("./TaskHead.zig");
-const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
-const TaskStateIndex = @import("./TaskHead.zig").TaskStateIndex;
-const abiSizeOrFail = @import("./air_view.zig").abiSizeOrFail;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const appendUserParamStores = @import("./CallSite.zig").appendUserParamStores;
-const assertFramePrologueSlotsWritten = @import("./FrameLayout.zig").assertFramePrologueSlotsWritten;
-const assertLoweredAir = @import("./air_checks.zig").assertLoweredAir;
-const bodyContaining = @import("./InstLoc.zig").bodyContaining;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeDriveInputs = @import("./task_drive.zig").decodeDriveInputs;
-const emitDriveSequence = @import("./task_drive.zig").emitDriveSequence;
-const emitTerminalSequence = @import("./TaskHead.zig").emitTerminalSequence;
-const enumFieldRef = @import("./air_view.zig").enumFieldRef;
-const findNextExpansionInst = @import("./InstLoc.zig").findNextExpansionInst;
-const findPrologueStoreTarget = @import("./FrameLayout.zig").findPrologueStoreTarget;
-const locateInstBody = @import("./InstLoc.zig").locateInstBody;
-const log = @import("./failure.zig").log;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const sameBody = @import("./InstLoc.zig").sameBody;
-const setBlockBody = @import("./air_view.zig").setBlockBody;
-const tagOf = @import("./air_view.zig").tagOf;
-const writeBodyAt = @import("./InstLoc.zig").writeBodyAt;
-const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
+const CallArg = CallSite.CallArg;
+const DriveStatusIndex = TaskHead.DriveStatusIndex;
+const Failure = FailureChannel.Failure;
+const FailureOr = FailureChannel.FailureOr;
+const TaskHeadLayout = TaskHead.TaskHeadLayout;
+const TaskStateIndex = TaskHead.TaskStateIndex;
+const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each z instruction is independent: a step that fails leaves that instruction
@@ -50,7 +34,7 @@ const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
 /// returned: a later refusal must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from.
-pub fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
+pub fn expand(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
@@ -60,9 +44,9 @@ pub fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void)
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
-        assertLoweredAir(sema);
+        AirChecks.assertLowered(sema);
         // Block-nested locating (recursive DFS; first expansion candidate wins).
-        const target = findNextExpansionInst(sema, .spawn, &failed_expansions);
+        const target = InstLoc.findNextExpansion(sema, .spawn, &failed_expansions);
         const z_inst = target orelse break;
         switch (try expandSpawnOne(pt, sema, z_inst)) {
             .ok => {},
@@ -162,11 +146,11 @@ const SpawnSite = struct {
     pub fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(SpawnSite) {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
-        const view = airViewOf(sema);
-        const z_inst_ty = dataOf(sema, z_inst).ty_pl.ty.toType();
+        const view = AirView.of(sema);
+        const z_inst_ty = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(SpawnSite, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
-        const spawn_extra = airViewOf(sema).extraData(Air.ZSpawn, dataOf(sema, z_inst).ty_pl.payload);
+        const spawn_extra = AirView.of(sema).extraData(Air.ZSpawn, AirView.dataOf(sema, z_inst).ty_pl.payload);
         const first_call = spawn_extra.data.first_call;
         const alloc_ref = spawn_extra.data.allocation;
         const ctx_ref = spawn_extra.data.ctx_value;
@@ -179,26 +163,26 @@ const SpawnSite = struct {
         const inner_call_inst = first_call.toIndexAllowNone() orelse
             return spawnRefusal(SpawnSite, "first-call-ref-not-an-index", null);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
-        if (tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "first-call-not-a-call", null);
-        const inner_call_op = dataOf(sema, inner_call_inst).pl_op;
+        if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal(SpawnSite, "first-call-not-a-call", null);
+        const inner_call_op = AirView.dataOf(sema, inner_call_inst).pl_op;
         const inner_call_payload = inner_call_op.payload;
         const arg_count: usize = @intCast(sema.air_extra.items[inner_call_payload]);
-        if (arg_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "hidden-args-missing", null);
+        if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(SpawnSite, "hidden-args-missing", null);
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
-        const user_arg_refs = inner_call_args[0 .. arg_count - z_hidden_param_count];
+        const user_arg_refs = inner_call_args[0 .. arg_count - TaskHead.z_hidden_param_count];
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch
             return spawnRefusal(SpawnSite, "callee-unresolved", null)) orelse return spawnRefusal(SpawnSite, "callee-not-a-value", null);
         // The declared runtime parameter list the arguments fill. The callee is a function instance,
         // whose type holds runtime parameters only, so this length is exactly how many arguments a
-        // call to it carries -- the same pairing `decodeCallSite` makes for `zcall`, and the same list
+        // call to it carries -- the same pairing `decode` makes for `zcall`, and the same list
         // the callee's own body turns into `.arg` instructions.
         const callee_key = ip.indexToKey(callee_value.toIntern());
         if (callee_key != .func) return spawnRefusal(SpawnSite, "callee-not-a-function", null);
         const callee_func_ty = Type.fromInterned(callee_key.func.ty);
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
             return spawnRefusal(SpawnSite, "callee-func-type-unavailable", null)).param_types.len;
-        if (declared_param_count < z_hidden_param_count) return spawnRefusal(SpawnSite, "callee-param-count", null);
-        if (declared_param_count - z_hidden_param_count != user_arg_refs.len) return spawnRefusal(SpawnSite, "user-arg-count", null);
+        if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(SpawnSite, "callee-param-count", null);
+        if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_refs.len) return spawnRefusal(SpawnSite, "user-arg-count", null);
         // A `.failure` here is a refusal the resolver already named in its log.
         const frame_ty = switch (try resolveChildFrameType(pt, callee_value.toIntern())) {
             .ok => |frame_ty| frame_ty,
@@ -216,8 +200,8 @@ const SpawnSite = struct {
         // Measure the task head (Task + state union; resolveFields failure propagates; a broken
         // head = a systemic error reported loudly).
         try task_ty.resolveFields(pt);
-        const head_size = try abiSizeOrFail(pt, .spawn_head, task_ty);
-        const frame_size = try abiSizeOrFail(pt, .spawn_frame, frame_ty);
+        const head_size = try AirView.abiSizeOrFail(pt, .spawn_head, task_ty);
+        const frame_size = try AirView.abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -257,21 +241,21 @@ const SpawnSite = struct {
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.
         const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-ref-not-an-index", null);
-        if (tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(SpawnSite, "alloc-not-unwrapped", null);
-        const alloc_call_ref = dataOf(sema, alloc_inst).ty_op.operand;
+        if (AirView.tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(SpawnSite, "alloc-not-unwrapped", null);
+        const alloc_call_ref = AirView.dataOf(sema, alloc_inst).ty_op.operand;
         const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(SpawnSite, "alloc-call-ref-not-an-index", null);
-        if (tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(SpawnSite, "alloc-call-not-a-call", null);
-        const alloc_call_payload = dataOf(sema, alloc_call_inst).pl_op.payload;
+        if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(SpawnSite, "alloc-call-not-a-call", null);
+        const alloc_call_payload = AirView.dataOf(sema, alloc_call_inst).pl_op.payload;
         if (sema.air_extra.items[alloc_call_payload] != 3) return spawnRefusal(SpawnSite, "alloc-call-arg-count", null);
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(SpawnSite, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent).
-        const alloc_loc = locateInstBody(sema, alloc_inst) orelse return spawnRefusal(SpawnSite, "alloc-not-located", null);
-        const inner_loc = locateInstBody(sema, inner_call_inst) orelse return spawnRefusal(SpawnSite, "inner-not-located", null);
-        const inst_loc = locateInstBody(sema, z_inst) orelse return spawnRefusal(SpawnSite, "z-inst-not-located", null);
-        if (!sameBody(alloc_loc, inner_loc) or !sameBody(inner_loc, inst_loc)) {
+        const alloc_loc = InstLoc.locateBody(sema, alloc_inst) orelse return spawnRefusal(SpawnSite, "alloc-not-located", null);
+        const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal(SpawnSite, "inner-not-located", null);
+        const inst_loc = InstLoc.locateBody(sema, z_inst) orelse return spawnRefusal(SpawnSite, "z-inst-not-located", null);
+        if (!InstLoc.sameBody(alloc_loc, inner_loc) or !InstLoc.sameBody(inner_loc, inst_loc)) {
             return spawnRefusal(SpawnSite, "parts-in-different-bodies", null);
         }
         const alloc_pos = alloc_loc.pos;
@@ -291,8 +275,8 @@ const SpawnSite = struct {
         var task_init_pos = alloc_pos;
         for (user_arg_refs) |user_arg| {
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
-            const user_arg_loc = locateInstBody(sema, user_arg_inst) orelse return spawnRefusal(SpawnSite, "user-arg-not-located", null);
-            if (!sameBody(user_arg_loc, inst_loc)) continue;
+            const user_arg_loc = InstLoc.locateBody(sema, user_arg_inst) orelse return spawnRefusal(SpawnSite, "user-arg-not-located", null);
+            if (!InstLoc.sameBody(user_arg_loc, inst_loc)) continue;
             if (user_arg_loc.pos > task_init_pos) task_init_pos = user_arg_loc.pos;
         }
         if (task_init_pos >= first_call_pos) return spawnRefusal(SpawnSite, "init-call-after-callee", null); // the prologue must stay ahead of the call
@@ -427,7 +411,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
             assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &.{TaskHeadLayout.ctx});
         }
         assertSpawnHeadFieldsWritten(sema, task_init_insts.items, head.task_inst.toRef(), &TaskHeadLayout.required_fields);
-        assertFramePrologueSlotsWritten(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
+        FrameLayout.assertPrologueSlotsWritten(sema, task_init_insts.items, frame.typed_ptr.toRef(), site.frame_ty, frame.param_slot_count, "spawn");
     }
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
@@ -467,7 +451,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         if (zcu.z_drive_status_ty == .none) return spawnRefusal(void, "drive-status-type-missing", null);
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
-    const drive_yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
@@ -476,7 +460,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
         .payload = 0,
     } } });
     try state_branch_insts.append(gpa, outer_block_inst);
-    try emitTerminalSequence(sema, pt, &writer, site.state_tag_ty, .{
+    try TaskHead.emitTerminalSequence(sema, pt, &writer, site.state_tag_ty, .{
         .outer_block_inst = outer_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = head.state_ptr_inst,
@@ -501,7 +485,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     // more, so it would go quiet. Both are checked here so neither path can.
     var inserted_init = false;
     var inserted_branch = false;
-    var owner_scan = bodyContaining(sema, site.spawn_inst_loc).cursor();
+    var owner_scan = InstLoc.bodyContaining(sema, site.spawn_inst_loc).cursor();
     while (owner_scan.next()) |inst| {
         const k = owner_scan.pos - 1;
         if (k == site.first_call_pos) {
@@ -524,7 +508,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     }
     if (!inserted_init) abortCompilation("spawn prologue position not in its body", .{});
     if (!inserted_branch) abortCompilation("spawn first-call branch position not in its body", .{});
-    try writeBodyAt(sema, site.spawn_inst_loc, new_body.items);
+    try InstLoc.writeBodyAt(sema, site.spawn_inst_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
         const live_datas = sema.air_instructions.items(.data);
@@ -575,7 +559,7 @@ fn emitSpawnHead(
     const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
+    const spawning_tag = try AirView.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_inst = try writer.appendSliceElemPtr(
@@ -605,7 +589,7 @@ fn emitSpawnHead(
     );
     const entry_val_inst = try writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
-        dataOf(sema, site.inner_call_inst).pl_op.operand,
+        AirView.dataOf(sema, site.inner_call_inst).pl_op.operand,
     );
     const entry_store_inst = try writer.appendStore(entry_ptr_inst.toRef(), entry_val_inst.toRef());
     try out.appendSlice(gpa, &.{ entry_ptr_inst, entry_val_inst, entry_store_inst });
@@ -660,9 +644,9 @@ fn emitSpawnCtx(
     if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = try abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
+    const ctx_size = try AirView.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
     const ctx_ptr_inst = try writer.appendFieldPtr(
-        Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
+        Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
         TaskHeadLayout.ctx,
     );
@@ -740,13 +724,13 @@ fn emitSpawnFrame(
     );
     try out.append(gpa, frame_typed_ptr_inst);
     const pc_ptr_inst = try writer.appendFieldPtr(
-        Air.internedToRef((try naturalPtrType(pt, child_pc_ty)).toIntern()),
+        Air.internedToRef((try AirView.naturalPtrType(pt, child_pc_ty)).toIntern()),
         frame_typed_ptr_inst.toRef(),
         FrameLayout.pc,
     );
     const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
-    const param_slot_count = try appendUserParamStores(
+    const param_slot_count = try CallSite.appendUserParamStores(
         writer,
         pt,
         frame_typed_ptr_inst.toRef(),
@@ -798,7 +782,7 @@ fn emitSpawnResultOperand(
 }
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
-/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitDriveSequence`
+/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitSequence`
 /// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
@@ -806,12 +790,12 @@ fn emitSpawnResultOperand(
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
 /// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
-pub fn isSpawnExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
-    return switch (tagOf(sema, inst)) {
+pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
+    return switch (AirView.tagOf(sema, inst)) {
         .struct_field_ptr, .store, .load, .bitcast, .intcast, .cmp_eq, .call, .wrap_optional, .set_union_tag, .get_union_tag, .ptr_add, .slice_elem_ptr, .add, .sub, .bit_or, .cond_br, .br, .unreach, .dbg_empty_stmt => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.
-        .block => dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type,
+        .block => AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type,
         else => false,
     };
 }
@@ -835,7 +819,7 @@ fn assertSpawnHeadFieldsWritten(
     fields: []const usize,
 ) void {
     for (fields) |field| {
-        if (findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
+        if (FrameLayout.findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
             abortCompilation("spawn prologue did not write @Task() head field {d}", .{field});
         }
     }

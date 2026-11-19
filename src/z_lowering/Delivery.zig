@@ -10,17 +10,13 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const FrameLayout = @import("./FrameLayout.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const fieldPtrOf = @import("./air_view.zig").fieldPtrOf;
-const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
-const tagOf = @import("./air_view.zig").tagOf;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
@@ -143,7 +139,7 @@ const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
     for (user_params, 0..) |candidate, slot_pos| {
         if (candidate != arg_inst) continue;
-        return paramSlotFieldAt(slot_pos);
+        return FrameLayout.paramSlotFieldAt(slot_pos);
     }
     return null;
 }
@@ -184,8 +180,8 @@ pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
 /// hold a value on the resumed side too. See `storeDestinationOrigin`.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
-    const air = airViewOf(sema);
-    const dest_ty = air.typeOf(dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
+    const air = AirView.of(sema);
+    const dest_ty = air.typeOf(AirView.dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
     if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
@@ -278,9 +274,9 @@ pub fn storeDestinationOrigin(
     user_params: []const Air.Inst.Index,
     store_inst: Air.Inst.Index,
 ) Zcu.SemaError!?StoreDestinationOrigin {
-    const dest_ref = dataOf(sema, store_inst).bin_op.lhs;
+    const dest_ref = AirView.dataOf(sema, store_inst).bin_op.lhs;
     if (dest_ref.toIndexAllowNone()) |dest_inst| {
-        switch (tagOf(sema, dest_inst)) {
+        switch (AirView.tagOf(sema, dest_inst)) {
             // The prologue's own derivation: the store's operand is the slot pointer the entry zone
             // emits, so the delivery needs no steps (see the doc's first answer).
             .alloc => {
@@ -337,7 +333,7 @@ fn compileDeliveryPlace(
         if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned)) return null;
         return DeliveryRoot{ .held = ref };
     };
-    if (fieldPtrOf(sema, dest_inst)) |field_ptr| {
+    if (AirView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
         const base = try compileDeliveryPlace(sema, tables, user_params, field_ptr.base) orelse return null;
         try tables.delivery_steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,
@@ -345,12 +341,12 @@ fn compileDeliveryPlace(
         } });
         return base;
     }
-    return switch (tagOf(sema, dest_inst)) {
+    return switch (AirView.tagOf(sema, dest_inst)) {
         // The payload is comptime, so the copy asks the same question on the drive, and on the
         // thread, that runs the step.
         .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
         .bitcast => blk: {
-            const bitcast = dataOf(sema, dest_inst).ty_op;
+            const bitcast = AirView.dataOf(sema, dest_inst).ty_op;
             const base = try compileDeliveryPlace(sema, tables, user_params, bitcast.operand) orelse
                 return null;
             try tables.delivery_steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
@@ -361,7 +357,7 @@ fn compileDeliveryPlace(
         // it after the label yields what the source's own read saw. The pointer chain compiles like
         // any other place, so a cast over the cell replays before the read.
         .load => blk: {
-            const load = dataOf(sema, dest_inst).ty_op;
+            const load = AirView.dataOf(sema, dest_inst).ty_op;
             _ = deliveryCellOf(sema, tables, load.operand) orelse return null;
             const base = try compileDeliveryPlace(sema, tables, user_params, load.operand) orelse
                 return null;
@@ -371,8 +367,8 @@ fn compileDeliveryPlace(
         // An element view over a slice value the steps derive. The index must be comptime: a runtime
         // index is a value the first drive computed, and replaying it would name that drive's.
         .slice_elem_ptr => blk: {
-            const elem = dataOf(sema, dest_inst).ty_pl;
-            const bin = airViewOf(sema).extraData(Air.Bin, elem.payload).data;
+            const elem = AirView.dataOf(sema, dest_inst).ty_pl;
+            const bin = AirView.of(sema).extraData(Air.Bin, elem.payload).data;
             if (bin.rhs.toInternedAllowNone() == null) return null;
             const base = try compileDeliveryPlace(sema, tables, user_params, bin.lhs) orelse return null;
             try tables.delivery_steps.append(sema.gpa, .{ .slice_elem_ptr = .{
@@ -397,7 +393,7 @@ fn compileDeliveryPlace(
 }
 
 /// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
-/// runs once, before the frame is laid out (`markDeliveryCells`), and answers two things at once:
+/// runs once, before the frame is laid out (`markCells`), and answers two things at once:
 /// the cell has one write the main body runs before any suspension, and no use hands its address to
 /// anything that could write it. The frame slot is the other half -- `storeDestinationOrigin`
 /// requires the cell in `local_slot`, because a stack cell's bytes belong to the drive that issued
@@ -408,9 +404,9 @@ fn deliveryCellOf(
     ref: Air.Inst.Ref,
 ) ?Air.Inst.Index {
     const inst = ref.toIndexAllowNone() orelse return null;
-    if (fieldPtrOf(sema, inst)) |field_ptr| return deliveryCellOf(sema, tables, field_ptr.base);
-    return switch (tagOf(sema, inst)) {
-        .bitcast => deliveryCellOf(sema, tables, dataOf(sema, inst).ty_op.operand),
+    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return deliveryCellOf(sema, tables, field_ptr.base);
+    return switch (AirView.tagOf(sema, inst)) {
+        .bitcast => deliveryCellOf(sema, tables, AirView.dataOf(sema, inst).ty_op.operand),
         .alloc => if (tables.local_slot.contains(inst) and tables.delivery_cells.contains(inst))
             inst
         else
@@ -425,9 +421,9 @@ fn deliveryCellOf(
 /// layout decide whether the cell qualifies.
 fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
     const inst = ref.toIndexAllowNone() orelse return null;
-    if (fieldPtrOf(sema, inst)) |field_ptr| return loadCellOf(sema, field_ptr.base);
-    return switch (tagOf(sema, inst)) {
-        .bitcast => loadCellOf(sema, dataOf(sema, inst).ty_op.operand),
+    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return loadCellOf(sema, field_ptr.base);
+    return switch (AirView.tagOf(sema, inst)) {
+        .bitcast => loadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand),
         .alloc => inst,
         else => null,
     };
@@ -468,10 +464,10 @@ fn singleWrittenCell(
     while (work.pop()) |value| {
         var user_cursor = emission_order.users.usersCursor(value);
         while (user_cursor.next()) |user| {
-            const user_tag = tagOf(sema, user);
+            const user_tag = AirView.tagOf(sema, user);
             switch (user_tag) {
                 .load => {
-                    if (dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
+                    if (AirView.dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
                     try reads.append(sema.gpa, user);
                 },
                 // A store through the cell is the one write; through a projection or a cast of it,
@@ -479,12 +475,12 @@ fn singleWrittenCell(
                 // comparison is against the cell itself, not the value being walked, so a partial
                 // write cannot pass as the full one.
                 .store, .store_safe => {
-                    if (dataOf(sema, user).bin_op.lhs.toIndexAllowNone() != cell) return false;
+                    if (AirView.dataOf(sema, user).bin_op.lhs.toIndexAllowNone() != cell) return false;
                     if (write != null) return false;
                     write = user;
                 },
                 .bitcast => {
-                    if (dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
+                    if (AirView.dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
                     try work.append(sema.gpa, user);
                 },
                 .struct_field_ptr,
@@ -493,7 +489,7 @@ fn singleWrittenCell(
                 .struct_field_ptr_index_2,
                 .struct_field_ptr_index_3,
                 => {
-                    const field_ptr = fieldPtrOf(sema, user) orelse return false;
+                    const field_ptr = AirView.fieldPtrOf(sema, user) orelse return false;
                     if (field_ptr.base.toIndexAllowNone() != value) return false;
                     try work.append(sema.gpa, user);
                 },
@@ -528,7 +524,7 @@ fn singleWrittenCell(
 /// only says "the admission can reach this cell", and the admission still proves the cell stable
 /// (`deliveryCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
 /// steps the compiler accepts rather than a looser shape.
-pub fn markDeliveryCells(
+pub fn markCells(
     sema: *const Sema,
     session: *const PlanSession,
     tables: *PlanTables,
@@ -539,7 +535,7 @@ pub fn markDeliveryCells(
             .store => |delivery| delivery.store_inst,
             else => continue,
         };
-        try markDeliveryCellsOf(sema, session, tables, dataOf(sema, store_inst).bin_op.lhs);
+        try markDeliveryCellsOf(sema, session, tables, AirView.dataOf(sema, store_inst).bin_op.lhs);
     }
 }
 
@@ -550,18 +546,18 @@ fn markDeliveryCellsOf(
     ref: Air.Inst.Ref,
 ) Zcu.SemaError!void {
     const inst = ref.toIndexAllowNone() orelse return;
-    if (fieldPtrOf(sema, inst)) |field_ptr|
+    if (AirView.fieldPtrOf(sema, inst)) |field_ptr|
         return markDeliveryCellsOf(sema, session, tables, field_ptr.base);
-    switch (tagOf(sema, inst)) {
-        .bitcast => try markDeliveryCellsOf(sema, session, tables, dataOf(sema, inst).ty_op.operand),
+    switch (AirView.tagOf(sema, inst)) {
+        .bitcast => try markDeliveryCellsOf(sema, session, tables, AirView.dataOf(sema, inst).ty_op.operand),
         .slice_elem_ptr => {
-            const elem = dataOf(sema, inst).ty_pl;
-            const bin = airViewOf(sema).extraData(Air.Bin, elem.payload).data;
+            const elem = AirView.dataOf(sema, inst).ty_pl;
+            const bin = AirView.of(sema).extraData(Air.Bin, elem.payload).data;
             if (bin.rhs.toInternedAllowNone() == null) return;
             try markDeliveryCellsOf(sema, session, tables, bin.lhs);
         },
         .load => {
-            const cell = loadCellOf(sema, dataOf(sema, inst).ty_op.operand) orelse return;
+            const cell = loadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand) orelse return;
             if (!try singleWrittenCell(sema, session, cell)) return;
             try tables.delivery_cells.put(sema.gpa, cell, {});
         },
@@ -639,12 +635,12 @@ pub fn targetAcceptsCalleeResult(
 ) bool {
     return switch (target) {
         .result => result_ty.toIntern() == callee_result_ty.toIntern(),
-        .container => |container_inst| dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
+        .container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             callee_result_ty.toIntern(),
         .store => |delivery| storeAcceptsCalleeResult(pt, sema, delivery.store_inst, callee_result_ty),
         .dispatch => |dispatch_inst| blk: {
-            const switch_inst = dataOf(sema, dispatch_inst).br.block_inst;
-            const operand_ty = airViewOf(sema).typeOf(dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
+            const switch_inst = AirView.dataOf(sema, dispatch_inst).br.block_inst;
+            const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
             break :blk operand_ty.toIntern() == callee_result_ty.toIntern();
         },
     };
@@ -691,7 +687,7 @@ pub fn callContinuationIsPureReturn(
     shape: CallTailShape,
 ) bool {
     const body_id = body_tree.body_of.get(site) orelse return false;
-    const body = bodyRefById(sema, body_tree, body_id) orelse return false;
+    const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
     var cursor = body.cursor();
     var found = false;
     while (cursor.next()) |member| {
@@ -704,7 +700,7 @@ pub fn callContinuationIsPureReturn(
     var rest = body.range(cursor.pos, body.len);
     var store_seen = false;
     while (rest.next()) |member| {
-        switch (tagOf(sema, member)) {
+        switch (AirView.tagOf(sema, member)) {
             // Records the emitter carries but lays no code down for, plus the storage markers it
             // never reads as values. They neither observe nor change anything on this path.
             .arg,
@@ -727,7 +723,7 @@ pub fn callContinuationIsPureReturn(
                     // The return must name the site itself, including a zero-width result: a return
                     // of some other value would deliver that value on the skipped path instead of
                     // running the site's pure exit, which is a tail the guard still has to cut.
-                    const operand = dataOf(sema, member).un_op;
+                    const operand = AirView.dataOf(sema, member).un_op;
                     const operand_inst = operand.toIndexAllowNone() orelse return false;
                     return operand_inst == site;
                 },

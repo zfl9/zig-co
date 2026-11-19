@@ -112,20 +112,27 @@ EOF
 expect_red borrow_slice 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
     "$T/borrow_slice/z_lowering.zig"
 
-# 1b. check-borrow-lifetimes: a stored Air view read after a growth. `airViewOf` snapshots both
+# 1b. check-borrow-lifetimes: a stored Air view read after a growth. `AirView.of` snapshots both
 # arrays, so `.extraData` is a snapshot read, not a live one; only the `.typeOf`/`.instructions`
 # shape used to count.
 clone_lowering borrow_view
 cat >>"$T/borrow_view/z_lowering.zig" <<'EOF'
 
 fn borrow_view_probe(sema: *Sema) void {
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     _ = sema.addExtra(Air.Block{ .body_len = 0 });
     _ = view.extraData(Air.Block, 0);
 }
 EOF
 expect_red borrow_view 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
     "$T/borrow_view/z_lowering.zig"
+
+# 1d. tidy --unused-imports: a namespace import nothing references. The checker must follow the
+# import graph rather than count declarations, or a dead type alias keeps its module alive.
+clone_lowering unused_import
+printf '\nconst unused_probe = @import("./AirWriter.zig");\n' >>"$T/unused_import/z_lowering/AirView.zig"
+expect_red unused_import 'unused import unused_probe' python3 "$TOOLS/../tidy-zig-layout.py" \
+    --unused-imports --root "$T/unused_import/z_lowering"
 
 # 1c. check-borrow-lifetimes: a map iterator used after the map is mutated. The loop condition is
 # the textual last use, but it runs again after the body, so a rehash in the body is the hazard.
@@ -247,7 +254,7 @@ fi
 
 # 2. air-data lockstep: one override row names a member the write does not use.
 clone_lowering airdata
-python3 - "$T/airdata/z_lowering/operand_walk.zig" <<'PY'
+python3 - "$T/airdata/z_lowering/Operands.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '.{ .tag = .alloc, .member = "ty" },'
@@ -259,7 +266,7 @@ expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
 
 # 3. walk lockstep: the walk reads a member liveness does not.
 clone_lowering walk
-python3 - "$T/walk/z_lowering/operand_walk.zig" <<'PY'
+python3 - "$T/walk/z_lowering/Operands.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
@@ -275,9 +282,9 @@ clone_lowering body
 python3 - "$T/body/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "        .switch_br, .loop_switch_br, .dbg_inline_block,\n    };"
+old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "        .switch_br, .loop_switch_br,\n    };", 1))
+p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
 PY
 expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
@@ -287,7 +294,7 @@ clone_lowering tagplace
 python3 - "$T/tagplace/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    pub const non_register = [_]Air.Inst.Tag{\n"
+old = "pub const non_register = [_]Air.Inst.Tag{\n"
 assert t.count(old) == 1
 p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
 PY
@@ -546,7 +553,7 @@ expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hy
 # names the family, but the debug transcript no longer has the stable key a reader follows, which is
 # the drift this gate exists for.
 clone_lowering failure_origins
-python3 - "$T/failure_origins/z_lowering/failure.zig" <<'PY'
+python3 - "$T/failure_origins/z_lowering/FailureChannel.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 # The whole helper body, not just its log line: several helpers write `failure: {s}`, so an anchor
@@ -561,7 +568,7 @@ expect_red failure_origins 'does not write a failure record' python3 "$TOOLS/che
 # only the event allowlist separates it from a valid record; a reader following `grep '^event:'`
 # would find nothing. The copy also proves the gate reads the file it is handed.
 clone_lowering log_schema
-python3 - "$T/log_schema/z_lowering/task_drive.zig" <<'PY'
+python3 - "$T/log_schema/z_lowering/TaskDrive.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = 'log.debug("drive-expansion-failures: failed_expansions={d}", .{failed_expansions.count()});'
@@ -573,7 +580,7 @@ expect_red log_schema 'unknown log event' python3 "$TOOLS/check-log-schema.py" -
 # 25b. log schema helper format: a call-site key the helper's own body does not spell. The `fmt`
 # argument lives at the call site, so a gate that only reads `log.debug` literals never sees it.
 clone_lowering log_schema_fmt
-python3 - "$T/log_schema_fmt/z_lowering/air_checks.zig" <<'PY'
+python3 - "$T/log_schema_fmt/z_lowering/AirChecks.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '"payload_offset={d} body_len={d} air_len={d}"'
@@ -795,9 +802,9 @@ clone_lowering graph_arm_table
 python3 - "$T/graph_arm_table/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "        .switch_br, .loop_switch_br, .dbg_inline_block,"
+old = "    .switch_br, .loop_switch_br, .dbg_inline_block,"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "        .switch_br, .loop_switch_br,", 1))
+p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,", 1))
 PY
 expect_red graph_arm_table 'TagSets.container and upstream' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_table/z_lowering.zig"

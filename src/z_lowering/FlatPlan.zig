@@ -9,10 +9,9 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
-const airViewOf = @import("./air_view.zig").airViewOf;
-const bodyRefFromOwner = @import("./BodyTree.zig").bodyRefFromOwner;
-const isContainerTag = @import("./TagSets.zig").isContainerTag;
+const TagSets = @import("./TagSets.zig");
 
 /// The two halves the flat path puts in a try's place: a flag that says whether the operand
 /// holds an error, and the payload read the value consumers follow. The try instruction itself
@@ -116,12 +115,12 @@ pub fn build(
         // `checkPlan` rejects any plan built this way rather than shipping an incomplete site
         // table.
         const members = if (body_id == 0)
-            airViewOf(sema).getMainBody()
+            AirView.of(sema).getMainBody()
         else
-            (bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse continue).get();
+            (BodyTree.bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse continue).get();
         for (members) |inst| {
             const tag = tags[@intFromEnum(inst)];
-            if (isContainerTag(tag)) {
+            if (TagSets.isContainer(tag)) {
                 try plan.after_label.put(gpa, inst, plan.label_count);
                 plan.label_count += 1;
             }

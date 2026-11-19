@@ -5,38 +5,23 @@
 // ==== Local address decisions ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
-const FailureOr = @import("./failure.zig").FailureOr;
-const RefReader = @import("./operand_walk.zig").RefReader;
-const RefRewriter = @import("./operand_walk.zig").RefRewriter;
+const FailureChannel = @import("./FailureChannel.zig");
+const Operands = @import("./Operands.zig");
 const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const UsersIndex = @import("./BodyTree.zig").UsersIndex;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const bodyEntry = @import("./SuspensionGraph.zig").bodyEntry;
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const dataHoldsRef = @import("./operand_walk.zig").dataHoldsRef;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
-const emitsNothing = @import("./TagSets.zig").emitsNothing;
-const emittedBodyFailure = @import("./failure.zig").emittedBodyFailure;
-const fallOffBody = @import("./SuspensionGraph.zig").fallOffBody;
-const instructionFailure = @import("./failure.zig").instructionFailure;
-const isRegisterValue = @import("./TagSets.zig").isRegisterValue;
-const liveAcrossSuspend = @import("./SuspensionGraph.zig").liveAcrossSuspend;
-const log = @import("./failure.zig").log;
-const no_node = @import("./EmissionOrder.zig").no_node;
-const reportMissedRef = @import("./operand_walk.zig").reportMissedRef;
-const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./operand_walk.zig").walkInstruction;
+const TagSets = @import("./TagSets.zig");
+const FailureOr = FailureChannel.FailureOr;
+const RefReader = Operands.RefReader;
+const UsersIndex = BodyTree.UsersIndex;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
 /// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
@@ -49,7 +34,7 @@ const walkInstruction = @import("./operand_walk.zig").walkInstruction;
 /// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
 /// and the walk does not report, so its edges are short for the same reason. That flag already
 /// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
-/// it that way. A failed allocation is neither: `walkInstruction` carries it out as
+/// it that way. A failed allocation is neither: `walk` carries it out as
 /// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
 fn buildUsersIndex(
     sema: *Sema,
@@ -68,15 +53,15 @@ fn buildUsersIndex(
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!emission_order.pos_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return .{ .failure = emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
-                @tagName(tagOf(sema, user)), inst_idx,
+            return .{ .failure = FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+                @tagName(AirView.tagOf(sema, user)), inst_idx,
             }) };
         }
         collected.clearRetainingCapacity();
-        const outcome = try walkInstruction(&walker, user, .{ .collect = &collected });
+        const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
             log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
+            return .{ .failure = FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)) };
         }
         // A user reads a definition once whatever its operand list says: the placement passes below
         // lay down one load per user, not per mention, so a repeated operand must not become a
@@ -102,7 +87,7 @@ pub fn analyzeSpills(
 ) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     const ip = &zcu.intern_pool;
     const suspend_point_count: u32 = @intCast(emission_order.suspend_points.items.len);
     // The placement passes run for containers and suspend points even when nothing spills, so the index is
@@ -120,7 +105,7 @@ pub fn analyzeSpills(
     var total_count: u32 = 0;
     var total_bytes: u64 = 0;
     for (emission_order.order.items) |def| {
-        if (!isRegisterValue(tagOf(sema, def))) continue;
+        if (!TagSets.isRegisterValue(AirView.tagOf(sema, def))) continue;
         // `def` comes straight out of the order list, and the node table is what the walk built while
         // filling that list, so a definition without a node is two of the walk's own tables
         // disagreeing -- never a program shape.
@@ -150,11 +135,11 @@ pub fn analyzeSpills(
             // the flattening erases it, so nothing would consume the load such a slot places.
             // `placeReads` skips the same set when it places loads, and skipping here keeps the slot
             // set derived from the reads the emitted body actually performs.
-            if (emitsNothing(tagOf(sema, user))) continue;
+            if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
-        if (def_ty.toIntern() == .noreturn_type) return .{ .failure = decodeAirFailure("spill-type") };
+        if (def_ty.toIntern() == .noreturn_type) return .{ .failure = FailureChannel.decodeAirFailure("spill-type") };
         // A definition with no runtime bits cannot need state across a suspension: `Sema.resolveValue`
         // answers the type's one possible value for any ref whose type has one, so every runtime
         // consumer of a zero-width operand is folded away while the body is built and the definition
@@ -164,10 +149,10 @@ pub fn analyzeSpills(
         // which is a failed read of the body Sema handed over. The check returns the same family as
         // the other spill refusals instead of panicking on the contradiction.
         if (!has_bits) {
-            return .{ .failure = decodeAirFailureFmt(
+            return .{ .failure = FailureChannel.decodeAirFailureFmt(
                 "spill-zero-width",
                 "inst={d} tag={s}",
-                .{ @intFromEnum(def), @tagName(tagOf(sema, def)) },
+                .{ @intFromEnum(def), @tagName(AirView.tagOf(sema, def)) },
             ) };
         }
         switch (def_ty.zigTypeTag(zcu)) {
@@ -191,7 +176,7 @@ pub fn analyzeSpills(
             // siblings (optional / union / struct / array / vector) take the same path.
             .error_union,
             => {},
-            else => return .{ .failure = decodeAirFailure("spill-type") },
+            else => return .{ .failure = FailureChannel.decodeAirFailure("spill-type") },
         }
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);
@@ -508,7 +493,7 @@ pub fn escapesByTag(tag: Air.Inst.Tag) bool {
 
 /// The first-drive call of every `z_spawn` in the emission order. A spawn site's user arguments
 /// are operands of the `.call` Sema emitted as the first drive, and that call is a body member
-/// until `expandSpawn` replaces it (which happens after the placement), so the users index already
+/// until `expand` replaces it (which happens after the placement), so the users index already
 /// reports them. This set is what lets `classify` tell a drive argument -- valid for the synchronous
 /// drive, so only the segment test applies -- from an ordinary call argument, which escapes.
 pub const SpawnFirstCalls = struct {
@@ -520,7 +505,7 @@ pub const SpawnFirstCalls = struct {
         const datas = sema.air_instructions.items(.data);
         for (emission_order.order.items) |inst| {
             if (tags[@intFromEnum(inst)] != .z_spawn) continue;
-            const spawn = airViewOf(sema).extraData(
+            const spawn = AirView.of(sema).extraData(
                 Air.ZSpawn,
                 datas[@intFromEnum(inst)].ty_pl.payload,
             ).data;
@@ -615,7 +600,7 @@ const Flow = struct {
                 @intFromEnum(use_inst),
             });
         }
-        if (liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.local_inst, use_inst))
+        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.local_inst, use_inst))
             self.note(.crosses_suspend, use_inst);
     }
 
@@ -646,14 +631,14 @@ const Flow = struct {
 
     fn trackedOperandState(self: *Flow, user: Air.Inst.Index) Zcu.SemaError!?State {
         self.collected.clearRetainingCapacity();
-        const outcome = try walkInstruction(self.walker, user, .{ .collect = &self.collected });
+        const outcome = try Operands.walk(self.walker, user, .{ .collect = &self.collected });
         // `buildUsersIndex` refuses the whole body when this walk cannot read an instruction, so a
         // reader the index reported cannot fail here. Degrading to a bare address would claim the
         // local's isolation is unproven in a direction the analysis cannot justify; the invariant
         // break is loud instead.
         if (!outcome.ok) {
             abortCompilation("operand walk refused a reader the users index reported: tag={s}", .{
-                @tagName(tagOf(self.sema, user)),
+                @tagName(AirView.tagOf(self.sema, user)),
             });
         }
         var found: ?State = null;
@@ -684,7 +669,7 @@ const Flow = struct {
     /// A new arm needs a same-segment pin and a cross-segment pin: an arm that reads the wrong
     /// operand can invert the direction while both the corpus and the counts stay green.
     pub fn classify(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!UseRole {
-        const tag = tagOf(self.sema, user);
+        const tag = AirView.tagOf(self.sema, user);
         // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
         // after its state was recorded, so a miss means this analysis lost its own table. The old
         // fallback answered "this use neither accesses nor escapes" -- and an unrecorded address read
@@ -704,7 +689,7 @@ const Flow = struct {
             // reads of that result are classified like any other. Writing the block's result slot is
             // not a memory access here -- the slot is how the value moves, not where the local lives.
             .br => {
-                const branch = dataOf(self.sema, user).br;
+                const branch = AirView.dataOf(self.sema, user).br;
                 if (!refIs(branch.operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = tracked_state, .target = branch.block_inst } };
             },
@@ -718,7 +703,7 @@ const Flow = struct {
                 };
             },
             .ptr_elem_val, .slice_elem_val => {
-                const bin = dataOf(self.sema, user).bin_op;
+                const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked)) {
                     return switch (tracked_state) {
                         .cell_address => .{ .derive = .{ .state = .address } },
@@ -730,17 +715,17 @@ const Flow = struct {
                 return .silent;
             },
             .store, .store_safe => {
-                const bin = dataOf(self.sema, user).bin_op;
+                const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (!refIs(bin.rhs, tracked)) return .silent;
                 const dest = bin.lhs.toIndexAllowNone() orelse return .escape;
                 if (dest == self.local_inst) return .escape;
-                if (tagOf(self.sema, dest) != .alloc) return .escape;
+                if (AirView.tagOf(self.sema, dest) != .alloc) return .escape;
                 const content = cellContent(tracked_state) orelse return .escape;
                 return .{ .derive = .{ .state = content, .target = dest } };
             },
             .memset, .memset_safe, .memcpy, .memmove => {
-                const bin = dataOf(self.sema, user).bin_op;
+                const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked) or refIs(bin.rhs, tracked)) {
                     // `classify` runs once per tracked instruction, so when both operands are tracked
                     // the lhs answer below does not hide the rhs: the source value's own flow
@@ -763,19 +748,19 @@ const Flow = struct {
                 return .silent;
             },
             .vector_store_elem => {
-                const vector_ptr = dataOf(self.sema, user).vector_store_elem.vector_ptr;
+                const vector_ptr = AirView.dataOf(self.sema, user).vector_store_elem.vector_ptr;
                 if (refIs(vector_ptr, tracked)) return .access;
                 return .escape;
             },
             .set_union_tag => {
-                const bin = dataOf(self.sema, user).bin_op;
+                const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (refIs(bin.rhs, tracked)) return .escape;
                 return .silent;
             },
 
             .ptr_add, .ptr_sub, .ptr_elem_ptr, .slice_elem_ptr, .slice => {
-                const bin = airViewOf(self.sema).extraData(Air.Bin, dataOf(self.sema, user).ty_pl.payload).data;
+                const bin = AirView.of(self.sema).extraData(Air.Bin, AirView.dataOf(self.sema, user).ty_pl.payload).data;
                 if (refIs(bin.lhs, tracked)) {
                     if (tag == .slice) {
                         if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
@@ -789,9 +774,9 @@ const Flow = struct {
                 return .silent;
             },
             .struct_field_ptr, .struct_field_val => {
-                const field = airViewOf(self.sema).extraData(
+                const field = AirView.of(self.sema).extraData(
                     Air.StructField,
-                    dataOf(self.sema, user).ty_pl.payload,
+                    AirView.dataOf(self.sema, user).ty_pl.payload,
                 ).data;
                 if (refIs(field.struct_operand, tracked)) {
                     return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
@@ -803,13 +788,13 @@ const Flow = struct {
             .struct_field_ptr_index_2,
             .struct_field_ptr_index_3,
             => {
-                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .field_parent_ptr => {
-                const field = airViewOf(self.sema).extraData(
+                const field = AirView.of(self.sema).extraData(
                     Air.FieldParentPtr,
-                    dataOf(self.sema, user).ty_pl.payload,
+                    AirView.dataOf(self.sema, user).ty_pl.payload,
                 ).data;
                 if (refIs(field.field_ptr, tracked)) {
                     return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
@@ -828,24 +813,24 @@ const Flow = struct {
             .ptr_slice_len_ptr,
             .slice_ptr,
             => {
-                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
                 // The two payload setters also write the tag, which is a storage access; the
                 // segment question is the one an access asks, and a derivation asks it too, so the
                 // single `derive` verdict covers both and the write needs no second answer.
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .wrap_optional, .wrap_errunion_payload, .wrap_errunion_err => {
-                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
                 if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_to_slice => {
-                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
                 if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .bitcast, .addrspace_cast => {
-                if (!refIs(dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = tracked_state } };
             },
             .aggregate_init, .union_init => {
@@ -854,7 +839,7 @@ const Flow = struct {
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_elem_val => {
-                const bin = dataOf(self.sema, user).bin_op;
+                const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked)) return .{ .derive = .{ .state = .address } };
                 if (refIs(bin.rhs, tracked)) return .escape;
                 return .silent;
@@ -967,16 +952,16 @@ test "a body entry or continuation the tables never recorded is a read failure" 
         .lowered_try_of = undefined,
     };
     defer order.deinit();
-    try order.first_of.appendSlice(gpa, &.{ 0, no_node });
+    try order.first_of.appendSlice(gpa, &.{ 0, EmissionOrder.no_node });
     try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
-    try std.testing.expectEqual(@as(?u32, 0), bodyEntry(&order, 0));
-    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 1));
-    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 2));
+    try std.testing.expectEqual(@as(?u32, 0), SuspensionGraph.bodyEntry(&order, 0));
+    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.bodyEntry(&order, 1));
+    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.bodyEntry(&order, 2));
     var body_tree: BodyTree = .{};
     defer body_tree.deinit(gpa);
     try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
-    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
-    try std.testing.expectEqual(@as(?u32, no_node), fallOffBody(undefined, &body_tree, &order, no_node));
+    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.fallOffBody(undefined, &body_tree, &order, 0));
+    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), SuspensionGraph.fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_node));
 }
 
 test "the local use role table separates pointer predicates from value predicates" {

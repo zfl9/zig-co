@@ -9,28 +9,20 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
-const bodyRefFromOwner = @import("./BodyTree.zig").bodyRefFromOwner;
 const EmissionOrder = @import("./EmissionOrder.zig");
-const Failure = @import("./failure.zig").Failure;
-const FailureOr = @import("./failure.zig").FailureOr;
+const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
-const LoweredTry = @import("./FlatPlan.zig").LoweredTry;
-const RefReader = @import("./operand_walk.zig").RefReader;
+const LocalAddress = @import("./LocalAddress.zig");
+const Operands = @import("./Operands.zig");
 const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const dataOf = @import("./air_view.zig").dataOf;
-const analyzeSpills = @import("./LocalAddress.zig").analyzeSpills;
-const buildSuspensionGraph = @import("./SuspensionGraph.zig").buildSuspensionGraph;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const isSpawnExpansionInst = @import("./task_spawn.zig").isSpawnExpansionInst;
-const log = @import("./failure.zig").log;
-const no_node = @import("./EmissionOrder.zig").no_node;
-const scanMissedRefs = @import("./operand_walk.zig").scanMissedRefs;
-const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./operand_walk.zig").walkInstruction;
+const Failure = FailureChannel.Failure;
+const FailureOr = FailureChannel.FailureOr;
+const LoweredTry = FlatPlan.LoweredTry;
+const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// One function's planning session: the body tree of its bodies, the flat plan built over it, the
 /// emission order recorded over that plan, and the spill plan and control-flow graph derived from
@@ -40,7 +32,7 @@ const walkInstruction = @import("./operand_walk.zig").walkInstruction;
 /// Each step that follows took five to eight positional parameters before it took the session, and
 /// the rebuild after a spawn expansion repeated every one of them; naming the state they share is
 /// what lets a step say `session` and nothing else. What a step *produces* stays out of the struct:
-/// `buildPlanTables` hands its tables back, and the frame, together with the spill slot numbers it
+/// `build` hands its tables back, and the frame, together with the spill slot numbers it
 /// reserves, belongs to `SlotLayout`.
 ///
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
@@ -137,7 +129,7 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 /// pure data over the current AIR, which is why the emitter can run this again after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
 /// already in the AIR), and the caller carries `session.plan.lowered_try_of` across the rebuild.
-pub fn buildPlan(
+pub fn build(
     session: *PlanSession,
     /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
     /// lowering already left its stand-ins in the body, so the table travels with the plan; the
@@ -147,7 +139,7 @@ pub fn buildPlan(
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const plan = &session.plan;
-    try body_tree.scanBodies(sema, session.func_index, airViewOf(sema).getMainBody());
+    try body_tree.scanBodies(sema, session.func_index, AirView.of(sema).getMainBody());
     if (!body_tree.complete) {
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
@@ -168,7 +160,7 @@ pub fn buildPlan(
         plan.lowered_try_of = carried.*;
         carried.* = .empty;
     }
-    plan.missed_refs = try scanMissedRefs(sema, session.allocator());
+    plan.missed_refs = try Operands.scanMissedRefs(sema, session.allocator());
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return .{ .failure = .{ .internal = .{ .check = .{ .plan_audit = audit_reason } } } };
@@ -193,11 +185,11 @@ pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     try emission_order.next_in_body.reset(gpa, order_inst_count);
     emission_order.body_of_node.clearRetainingCapacity();
     try emission_order.first_of.resize(gpa, body_tree.bodies.items.len);
-    @memset(emission_order.first_of.items, no_node);
+    @memset(emission_order.first_of.items, EmissionOrder.no_node);
     try emission_order.recorded_bodies.resize(gpa, body_tree.bodies.items.len);
     @memset(emission_order.recorded_bodies.items, false);
     if (!try emission_order.recordBody(0)) {
-        return .{ .failure = decodeAirFailure("emission-order") };
+        return .{ .failure = FailureChannel.decodeAirFailure("emission-order") };
     }
     // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
     // is what records its members at all -- the graph reads a cleanup body as an island entered from
@@ -210,18 +202,18 @@ pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     for (body_tree.bodies.items, 0..) |info, body_id| {
         if (info.body_kind != .cleanup_body) continue;
         if (!try emission_order.recordBody(@intCast(body_id))) {
-            return .{ .failure = decodeAirFailure("emission-order-cleanup") };
+            return .{ .failure = FailureChannel.decodeAirFailure("emission-order-cleanup") };
         }
     }
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
-    session.graph = switch (try buildSuspensionGraph(gpa, sema, body_tree, emission_order)) {
+    session.graph = switch (try SuspensionGraph.build(gpa, sema, body_tree, emission_order)) {
         .ok => |graph| graph,
         .failure => |failure| return .{ .failure = failure },
     };
-    if ((try analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
+    if ((try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
         return .{ .failure = failure };
     return .{ .ok = {} };
 }
@@ -273,9 +265,9 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
             },
         }
         const members = if (body_id == 0)
-            airViewOf(sema).getMainBody()
+            AirView.of(sema).getMainBody()
         else
-            (bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse
+            (BodyTree.bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse
                 return "tabled body without readable members").get();
         // A loop body is re-entered by falling off its tail: the emitter hands it its own label
         // as the join, so a member list that runs out of instructions branches back to its own
@@ -292,11 +284,11 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
         for (members) |inst| {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
-                    const target = dataOf(sema, inst).br.block_inst;
+                    const target = AirView.dataOf(sema, inst).br.block_inst;
                     if (!plan.after_label.contains(target)) return "break without a join label";
                 },
                 .repeat => {
-                    const loop_inst = dataOf(sema, inst).repeat.loop_inst;
+                    const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;
                     if (!plan.loop_body_of.contains(loop_inst)) return "continue without a loop body";
                 },
                 else => {},

@@ -5,23 +5,18 @@
 // ==== Suspension graph ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyKind = @import("./BodyTree.zig").BodyKind;
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
-const FailureOr = @import("./failure.zig").FailureOr;
-const InstTable = @import("./BodyTree.zig").InstTable;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
-const log = @import("./failure.zig").log;
-const no_node = @import("./EmissionOrder.zig").no_node;
-const tagOf = @import("./air_view.zig").tagOf;
+const FailureChannel = @import("./FailureChannel.zig");
+const BodyKind = BodyTree.BodyKind;
+const FailureOr = FailureChannel.FailureOr;
+const InstTable = BodyTree.InstTable;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Record one read the graph separates from its anchor by a back edge, and answer whether the read
 /// lies beyond a suspension at all. The four placement paths all ask the same question of the same
@@ -117,7 +112,7 @@ const DriveRootSet = union(enum) { single: u32, none, multiple };
 ///     `cut_rows`). Reachability alone would accept a read at the loop head that the back edge carries
 ///     past a suspension, and that read gets the storage the suspension destroyed.
 ///
-/// The graph constructor (`buildSuspensionGraph`) is the single place a new suspend point or
+/// The graph constructor (`build`) is the single place a new suspend point or
 /// control-flow tag is taught to this graph. A missing suspend point owns no bit and cuts no
 /// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
 /// with its edge and a corpus case that flips a placement verdict.
@@ -170,10 +165,10 @@ query_generation: u32 = 0,
 reach: []u64 = &.{},
 cut_rows: []u64 = &.{},
 cut_queued: []bool = &.{},
-scratch_start_node: u32 = no_node,
+scratch_start_node: u32 = EmissionOrder.no_node,
 /// The anchor definition whose re-execution begins a new value. `no_node` when the anchor is a
 /// read: re-executing a read does not produce a fresh value, so no path is cut.
-scratch_cut_node: u32 = no_node,
+scratch_cut_node: u32 = EmissionOrder.no_node,
 
 /// Allocate and zero every node- and suspend-indexed field. The production builder and the
 /// cross-suspension fixture both start here, so adding a field cannot leave one of them with an
@@ -192,11 +187,11 @@ fn initFields(
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
     @memset(graph.can_reach_suspend, 0);
     graph.resume_of = try gpa.alloc(u32, node_count);
-    @memset(graph.resume_of, no_node);
+    @memset(graph.resume_of, EmissionOrder.no_node);
     graph.suspend_bit = try gpa.alloc(u32, node_count);
-    @memset(graph.suspend_bit, no_node);
+    @memset(graph.suspend_bit, EmissionOrder.no_node);
     graph.suspend_nodes = try gpa.alloc(u32, suspension_count);
-    @memset(graph.suspend_nodes, no_node);
+    @memset(graph.suspend_nodes, EmissionOrder.no_node);
     graph.is_yield = try gpa.alloc(bool, node_count);
     @memset(graph.is_yield, false);
     graph.is_continuation = try gpa.alloc(bool, node_count);
@@ -353,7 +348,7 @@ fn classifyReadToRead(
 ) SuspendCrossing {
     const a_node = pos_of.get(a) orelse return .unknown;
     const b_node = pos_of.get(b) orelse return .unknown;
-    return self.classifyFromStart(a_node, no_node, no_node, b_node);
+    return self.classifyFromStart(a_node, EmissionOrder.no_node, EmissionOrder.no_node, b_node);
 }
 
 /// The shared classifier. `start` is the first node of the anchor's live range, `cut_node` the
@@ -389,14 +384,14 @@ fn classifyFromStart(
         // to survive the suspension that delivered it, so that bit never counts, however many
         // paths lead back to the point. A read anchor passes `no_node` here: its own suspension
         // is exactly what separates a later execution of the read.
-        if (own_suspend_bit != no_node and own_suspend_bit / 64 == word) {
+        if (own_suspend_bit != EmissionOrder.no_node and own_suspend_bit / 64 == word) {
             both &= ~(@as(u64, 1) << @intCast(own_suspend_bit % 64));
         }
         while (both != 0) {
             const bit: u32 = @intCast(@ctz(both));
             both &= both - 1;
             const witness = self.suspend_nodes[@as(u32, @intCast(word)) * 64 + bit];
-            if (witness != no_node and witness >= use_node) return .back_edge;
+            if (witness != EmissionOrder.no_node and witness >= use_node) return .back_edge;
             crossing = .forward;
         }
     }
@@ -454,9 +449,9 @@ pub fn isSameSegment(
 /// A read at the same suspend point is not shifted: it executes before the suspension, and the
 /// read-to-read query starts where the read stands.
 fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
-    if (self.suspend_bit[node] == no_node) return node;
+    if (self.suspend_bit[node] == EmissionOrder.no_node) return node;
     const continuation = self.resume_of[node];
-    return if (continuation == no_node) null else continuation;
+    return if (continuation == EmissionOrder.no_node) null else continuation;
 }
 
 /// Build the two per-query sets `classifyFromStart` asks for. `start_node` is the first node of
@@ -496,11 +491,11 @@ fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
     // row from being pushed once per predecessor.
     stack_len = 0;
     for (self.suspend_nodes) |node| {
-        if (node == no_node) continue;
+        if (node == EmissionOrder.no_node) continue;
         const suspend_bit = self.suspend_bit[node];
-        if (suspend_bit == no_node) continue;
+        if (suspend_bit == EmissionOrder.no_node) continue;
         const continuation = self.resume_of[node];
-        if (continuation == no_node) continue;
+        if (continuation == EmissionOrder.no_node) continue;
         // A definition that is itself the first instruction of the resumed segment is produced by
         // that resume, so it does not cross it; seeding there would hand its bit to every
         // successor.
@@ -562,7 +557,7 @@ const SuspendCrossingFixture = struct {
             graph.suspend_bit[suspend_point.node] = @intCast(suspend_bit);
             graph.suspend_nodes[suspend_bit] = suspend_point.node;
             graph.is_yield[suspend_point.node] = suspend_point.is_yield;
-            if (suspend_point.continuation != no_node) graph.is_continuation[suspend_point.continuation] = true;
+            if (suspend_point.continuation != EmissionOrder.no_node) graph.is_continuation[suspend_point.continuation] = true;
             setSuspendBit(rowOf(graph.can_reach_suspend, graph.row_words, suspend_point.node), @intCast(suspend_bit));
         }
         // The builder closes the same relation with the same function, so the fixture cannot hand
@@ -644,10 +639,10 @@ fn referenceCrossing(
     const own_bit = graph.suspend_bit[def_node];
     var crossing: SuspendCrossing = .none;
     for (graph.suspend_nodes) |suspend_node| {
-        if (suspend_node == no_node) continue;
-        if (own_bit != no_node and graph.suspend_bit[suspend_node] == own_bit) continue;
+        if (suspend_node == EmissionOrder.no_node) continue;
+        if (own_bit != EmissionOrder.no_node and graph.suspend_bit[suspend_node] == own_bit) continue;
         const continuation = graph.resume_of[suspend_node];
-        if (continuation == no_node or continuation == def_node) continue;
+        if (continuation == EmissionOrder.no_node or continuation == def_node) continue;
         if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
         if (!referenceReaches(graph, continuation, use_node, def_node, seen, stack)) continue;
         if (suspend_node >= use_node) return .back_edge;
@@ -674,9 +669,9 @@ fn referenceReadCrossing(
     }
     var crossing: SuspendCrossing = .none;
     for (graph.suspend_nodes) |suspend_node| {
-        if (suspend_node == no_node) continue;
+        if (suspend_node == EmissionOrder.no_node) continue;
         const continuation = graph.resume_of[suspend_node];
-        if (continuation == no_node) continue;
+        if (continuation == EmissionOrder.no_node) continue;
         if (!referenceReaches(graph, a_node, suspend_node, null, seen, stack)) continue;
         if (!referenceReaches(graph, continuation, b_node, null, seen, stack)) continue;
         if (suspend_node >= b_node) return .back_edge;
@@ -721,7 +716,7 @@ fn setBit(bits: []u64, node: u32) void {
 /// Record one successor, unless there is none: a body that runs off its end into nothing (the entry
 /// body's, a cleanup's, a terminator's) ends the path.
 fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node: u32) Zcu.SemaError!void {
-    if (node == no_node) return;
+    if (node == EmissionOrder.no_node) return;
     try edges.append(gpa, node);
 }
 
@@ -731,7 +726,7 @@ fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node:
 /// end" and silently shorten a path the graph is supposed to describe. `null` says the entry could
 /// not be read; the caller names the step that asked for it.
 pub fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) ?u32 {
-    if (body_id == no_node) return no_node;
+    if (body_id == EmissionOrder.no_node) return EmissionOrder.no_node;
     if (body_id >= emission_order.first_of.items.len or body_id >= emission_order.recorded_bodies.items.len) return null;
     // `first_of` and `recorded_bodies` are sized and filled by the same recording. A body in the table
     // the recording never visited leaves its `first_of` slot at `no_node`, which would read as an empty
@@ -748,7 +743,7 @@ fn fallThrough(
     emission_order: *const EmissionOrder,
     node: u32,
 ) ?u32 {
-    if (node == no_node) return no_node;
+    if (node == EmissionOrder.no_node) return EmissionOrder.no_node;
     if (node >= emission_order.order.items.len or node >= emission_order.body_of_node.items.len) return null;
     const inst = emission_order.order.items[node];
     if (emission_order.next_in_body.get(inst)) |next| return next;
@@ -766,12 +761,12 @@ pub fn fallOffBody(
     emission_order: *const EmissionOrder,
     body_id: u32,
 ) ?u32 {
-    if (body_id == no_node) return no_node;
+    if (body_id == EmissionOrder.no_node) return EmissionOrder.no_node;
     if (body_id >= body_tree.bodies.items.len) return null;
     const info = body_tree.bodies.items[body_id];
     switch (info.body_kind) {
         .loop_body => return bodyEntry(emission_order, body_id),
-        .main, .cleanup_body => return no_node,
+        .main, .cleanup_body => return EmissionOrder.no_node,
         else => {},
     }
     // Every other body kind belongs to a container, so the continuation is that container's join. A
@@ -807,7 +802,7 @@ fn containerEntry(
     body_id: u32,
 ) ?u32 {
     const entry = bodyEntry(emission_order, body_id) orelse return null;
-    return if (entry == no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
+    return if (entry == EmissionOrder.no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
 }
 
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
@@ -862,7 +857,7 @@ fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
     @memset(queued, false);
     var queue_len: usize = 0;
     for (graph.suspend_nodes) |node| {
-        if (node == no_node or queued[node]) continue;
+        if (node == EmissionOrder.no_node or queued[node]) continue;
         queued[node] = true;
         queue[queue_len] = node;
         queue_len += 1;
@@ -887,7 +882,7 @@ fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
 /// graph is derived from the pass's own tables, so the body boundary can report and roll back a miss
 /// instead of taking the process down. The graph's own freshly built tables stay on the panic side
 /// (`buildReverseEdges`'s target bound); they check the builder, not the input.
-pub fn buildSuspensionGraph(
+pub fn build(
     gpa: std.mem.Allocator,
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -918,12 +913,12 @@ pub fn buildSuspensionGraph(
         // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
         const flag_node = emission_order.pos_of.get(entry.value_ptr.flag) orelse
-            return .{ .failure = decodeAirFailureFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
+            return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
         const payload_node = emission_order.pos_of.get(entry.value_ptr.payload) orelse
-            return .{ .failure = decodeAirFailureFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
+            return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
         try try_flag_to_payload.put(gpa, flag_node, payload_node);
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
-            return .{ .failure = decodeAirFailureFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
+            return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}) };
         try try_payload_to_body.put(gpa, payload_node, try_body);
     }
 
@@ -933,23 +928,23 @@ pub fn buildSuspensionGraph(
     for (0..node_count) |node_usize| {
         const node: u32 = @intCast(node_usize);
         const inst = emission_order.order.items[node];
-        const tag = tagOf(sema, inst);
+        const tag = AirView.tagOf(sema, inst);
         graph.is_yield[node] = tag == .z_yield;
         if (try_flag_to_payload.get(node)) |payload_node| {
             try appendEdge(&edges, gpa, payload_node);
         } else if (try_payload_to_body.get(node)) |try_body| {
             const entry = containerEntry(sema, body_tree, emission_order, node, try_body) orelse
-                return .{ .failure = decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}) };
+                return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}) };
             try appendEdge(&edges, gpa, entry);
             const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
-                return .{ .failure = decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}) };
+                return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}) };
             try appendEdge(&edges, gpa, continuation);
         } else switch (tag) {
             // A suspend point resumes at its continuation. That edge is what the criterion is about: a
             // value defined before it and read after it has lost its storage to the suspension.
             .z_yield, .z_call => {
                 const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}) };
                 graph.resume_of[node] = continuation;
                 try appendEdge(&edges, gpa, continuation);
             },
@@ -963,60 +958,60 @@ pub fn buildSuspensionGraph(
                 // the body tree: no child body means the two disagree, and the arm would otherwise
                 // leave the container's whole body out of the graph.
                 const child = body_tree.childBodyId(inst, body_kind, .none) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }) };
                 const entry = containerEntry(sema, body_tree, emission_order, node, child) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-container", "tag={s} inst={d}", .{ @tagName(tag), @intFromEnum(inst) }) };
                 try appendEdge(&edges, gpa, entry);
             },
             .cond_br => {
                 const then_body = body_tree.childBodyId(inst, .then_body, .none) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}) };
                 const then_entry = containerEntry(sema, body_tree, emission_order, node, then_body) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-cond-br-then", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, then_entry);
                 const else_body = body_tree.childBodyId(inst, .else_body, .none) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}) };
                 const else_entry = containerEntry(sema, body_tree, emission_order, node, else_body) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-cond-br-else", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, else_entry);
             },
             .switch_br, .loop_switch_br => {
                 // The case slices are borrowed from the extra table and this walk appends nothing, so the
                 // view stays valid for the whole loop (the trap `writeSwitchBody` documents).
-                const unwrapped = airViewOf(sema).unwrapSwitch(inst);
+                const unwrapped = AirView.of(sema).unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
-                        return .{ .failure = decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }) };
+                        return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }) };
                     const entry = containerEntry(sema, body_tree, emission_order, node, child) orelse
-                        return .{ .failure = decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }) };
+                        return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }) };
                     try appendEdge(&edges, gpa, entry);
                 }
                 // The body tree tables a `switch_else_body` for every switch, empty or not, so a miss is the
                 // body tree and this graph disagreeing rather than a switch without an else arm.
                 const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}) };
                 const else_entry = containerEntry(sema, body_tree, emission_order, node, else_body) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, else_entry);
             },
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.
             .br => {
-                const join = containerContinuation(sema, body_tree, emission_order, dataOf(sema, inst).br.block_inst) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}) };
+                const join = containerContinuation(sema, body_tree, emission_order, AirView.dataOf(sema, inst).br.block_inst) orelse
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, join);
             },
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
             .repeat => {
-                const loop_inst = dataOf(sema, inst).repeat.loop_inst;
+                const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;
                 // The back edge is the whole point of this arm: a `repeat` whose loop body the body tree
                 // does not know would drop it, and a read the loop carries back past a suspension would
                 // then look like a same-segment read.
                 const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}) };
                 const entry = bodyEntry(emission_order, child) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}) };
                 try appendEdge(&edges, gpa, entry);
             },
             // A dispatch re-enters the loop-switch head. The head's operand is not re-read from where
@@ -1026,15 +1021,15 @@ pub fn buildSuspensionGraph(
             // The head's own read is a read of the slot, which every entry into the loop body has
             // already written.
             .switch_dispatch => {
-                const head = emission_order.pos_of.get(dataOf(sema, inst).br.block_inst) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}) };
+                const head = emission_order.pos_of.get(AirView.dataOf(sema, inst).br.block_inst) orelse
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, head);
             },
             // Terminators: control does not continue in this function.
             .ret, .ret_safe, .ret_load, .trap, .unreach => {},
             else => {
                 const next = fallThrough(sema, body_tree, emission_order, node) orelse
-                    return .{ .failure = decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}) };
+                    return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}) };
                 try appendEdge(&edges, gpa, next);
             },
         }
@@ -1053,10 +1048,10 @@ pub fn buildSuspensionGraph(
         // the record and the node table disagreeing. Skipping the seed would leave every query about
         // this point answering for a suspension the graph does not know exists.
         const node = emission_order.pos_of.get(suspend_point) orelse
-            return .{ .failure = decodeAirFailureFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}) };
+            return .{ .failure = FailureChannel.decodeAirFailureFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}) };
         graph.suspend_bit[node] = @intCast(suspend_bit);
         graph.suspend_nodes[suspend_bit] = node;
-        if (graph.resume_of[node] != no_node) graph.is_continuation[graph.resume_of[node]] = true;
+        if (graph.resume_of[node] != EmissionOrder.no_node) graph.is_continuation[graph.resume_of[node]] = true;
         setSuspendBit(rowOf(graph.can_reach_suspend, graph.row_words, node), @intCast(suspend_bit));
     }
     // A back edge can carry a suspend point into a node the forward pass has already left behind, so
@@ -1372,7 +1367,7 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
             // successors, as the builder derives it from `fallThrough`.
             const fan = offsets.items[node + 1] - offsets.items[node];
             const continuation: u32 = if (fan == 0)
-                no_node
+                EmissionOrder.no_node
             else
                 edges.items[offsets.items[node] + random.uintLessThan(u32, fan)];
             try suspends.append(gpa, .{ .node = node, .continuation = continuation, .is_yield = random.boolean() });

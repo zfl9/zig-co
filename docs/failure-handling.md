@@ -14,7 +14,7 @@
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-`return false` 的处数包含大量普通谓词（`valueContainerReadsStayInSegment`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`PlacementChecks.valueContainerStaysInSegment`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -76,7 +76,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
 | 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
-| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`checkLoweredAir`、`checkEmittedBody`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`checkLoweredAir` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`checkEmittedBody` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
+| 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`checkSlotAlign`、`checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
 ### 判定流程
@@ -93,7 +93,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`buildSuspensionGraph` 的 `bodyEntry`、`fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时先 `site.deinit`，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decodeCallSite` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`emitPlan` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`SuspensionGraph.build` 的 `bodyEntry`、`fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时先 `site.deinit`，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerBody` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -114,7 +114,7 @@ Task 头偏离发射器编码的版式常量（字段移位、
 `internal.decode` 的 ICE，不是“本 pass 不支持”的用户形状；origin `body-walk-switch-zero-width`
 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
 措辞（自检为 `internal.check`，报文说 `internal compiler error`、自检 token 进 note；
-`checkEmittedBody` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`checkLoweredAir` 的回滚写成 `rollback:`）。
+`EmittedBody.check` 的走查未建模（unmodeled）为 `shape.instruction`，报文点名指令；`AirChecks.checkLowered` 的回滚写成 `rollback:`）。
 
 两条推论。一，检查不为了报文好看就换档：混用形状那条守卫是 `abortCompilation`，不是 shape
 failure，因为前端已经只放行其中之一，走到这里说明两层不一致。二，`abortCompilation` 的报文要点名两个互相矛盾的事实，绝不只写
@@ -186,15 +186,15 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `decodeCalleeFailure` | `internal.decode.callee{origin}` | 读不动 `zcall` 点名的 callee：`callee-analysis`（ensure 它的体）、`callee-ies-unresolved`（它的推断错误集还开着） |
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
-| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`checkEmittedBody` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
+| `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸或对齐的那两档才进 shape |
 
-`decodeAirFailure` 的 origin 可以是阶段级：`decodeCallSite` 的多个守卫都记 `decode`，可观测性
+`decodeAirFailure` 的 origin 可以是阶段级：`decode` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
-`if (first_failure == null) first_failure = failure;` 只在 `lowerFnBody` 的 body 边界和 `expandDrive`/`expandSpawn` 的 expansion 循环调用；decoder、expansion、emitter、prologue 全部
+`if (first_failure == null) first_failure = failure;` 只在 `lowerFnBody` 的 body 边界和 `TaskDrive.expand`/`TaskSpawn.expand` 的 expansion 循环调用；decoder、expansion、emitter、prologue 全部
 把 `Failure` 放在返回值里，不再写共享累加器。`work/tools/gates/check-failure-origins.py`
 （门 `failure-origins`）同时检查 origin 日志的归属和 first-cause 位置的封闭性，所以新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
@@ -236,7 +236,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
 然后拿着垃圾继续执行。AIR 绊线
-（`assertLoweredAir`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
+（`AirChecks.assertLowered`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
 构建模式：`work/build.sh` 把 stage3 钉在 Debug（`-DZIG_STAGE3_OPTIMIZE=Debug`），因为 release
 编译器会把自己的 panic 变成无法归属的 SIGSEGV 并剥掉符号，崩了也不知道崩在哪。**被编译程序**的
@@ -281,7 +281,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`body-walk-<shape>`、`emit-verify-<kind>`、`call-<kind>`、`yield-<kind>`）。
   这一行只由 failure 助手写（上一节的封闭集合，门 `failure-origins` 守着），所以"日志里有 origin"与
   "报文拿得到原因"是同一件事；origin 本身只进日志，用户报文按族措辞。不是所有 `Failure` 都走助手：
-  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`buildPlan` 的
+  `lowerZFnBody` 的 `internal.check.lowered_air`（回滚行 `rollback: func=...`）、`PlanSession.build` 的
   `internal.check.body_tree_audit`／`shape.nesting_limit`／`internal.check.plan_audit`（`body-tree:`／`plan-audit-fail:` 旁注）
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
@@ -299,13 +299,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `lowered-structural-ref-absent`、`unlowered-z-inst`、`lowered-operand-walk-missed-ref`、
   `lowered-dangling-or-out-of-order-use`）再给 `tag=`，`dangling-operand` 则只给索引——索引正是被怀疑悬垂的
   东西，读它就是这条检查不能做的动作。
-- `rollback: func=...` —— `checkLoweredAir` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
-  于是快照被还原（体回到落笔前的形态）。只在 `checkLoweredAir` 的失败路径写一行；`checkEmittedBody`／
+- `rollback: func=...` —— `AirChecks.checkLowered` 失败时的回滚通知：zfn 的体收了输入但事后验证失败，
+  于是快照被还原（体回到落笔前的形态）。只在 `AirChecks.checkLowered` 的失败路径写一行；`EmittedBody.check`／
   `checkSlotAlign`／`checkPlan` 的失败把 `Failure` 沿返回值送到 body 边界，共用同一条 snapshot 回滚路径，
   不各写这一行。
 - `unlowered: func=... z_insts=... failure_class=... failure_detail=...` —— unlowered z 指令的条件行。它在
   **本来就失败**的分支上保持 `log.debug`：那条分支之所以跑，是因为用户的错误已经记下，常开通道会在旁边
-  添一条编译器形状的行。干净那条分支不写这一行（它走 `reportFailureAtSource` 的 ICE 诊断，用户必须看到），
+  添一条编译器形状的行。干净那条分支不写这一行（它走 `Diagnostics.reportFailure` 的 ICE 诊断，用户必须看到），
   所以这个事件只有一个站点，也就没有“是否已在失败”这个字段——一个恒为真的布尔只会让读者以为另有一个假的分支。
 - `plan-audit-fail: reason=...` —— `checkPlan` 自己没能把体对上账；原因只进日志，用户报文是
   `internal.check.plan_audit` 的泛化措辞。
@@ -317,7 +317,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 已退役：`operand audit: ...` 随 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起删除；`zverifier` 门随
 `ZIG_CO_ZVERIFY_MUTATE` 一起删除。操作数走查的静态覆盖仍由 `check-walk-lockstep.py` 与
-`check-air-data-lockstep.py` 承担；`checkEmittedBody` 的四个拒绝路径只剩源码与语料覆盖，不再有
+`check-air-data-lockstep.py` 承担；`EmittedBody.check` 的四个拒绝路径只剩源码与语料覆盖，不再有
 动态注入证据。`cfg split: TODO ...` 随 `todo` 缺口 helper 一起删除；只有出现活调用方才重新引入。
 
 ### 阶段与计数

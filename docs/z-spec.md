@@ -710,7 +710,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusType`/`recordZUserRetType`/`zUserRetTypeOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`taskTypeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，lowering pass 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`typeOfZFn`），关键字为 `zfn`/`zcall`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，lowering pass 只增不扩 `Sema`。
 
 ---
 
@@ -828,7 +828,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 1. Sema `getZTaskInfo`：Task 合成加 `entry` 字段（现行逻辑索引 1，见 §2 字段表）。
 2. pass spawn 展开：init 序列加 entry store（callee 符号→擦除→store）。
-3. pass drive 合成（`emitDriveSequence`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
+3. pass drive 合成（`TaskDrive.emitSequence`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
    同体链可退化为断言/优化（entry 恒对得上），跨函数即通。
 4. Sema：用户 store `.entry` 拦截（clean error，有定位）。
 5. 零改动：`TaskHeadLayout.*` 常量、frame 版式、spawn_alloc（`@sizeOf` 自动计入 +1 ptr）、
@@ -842,7 +842,7 @@ defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；
 
 ### 5. 状态
 
-**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + lowering pass spawn 写入（`src/z_lowering/task_spawn.zig`） + drive 改为 `entry` load 后间接调用
+**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + lowering pass spawn 写入（`src/z_lowering/TaskSpawn.zig`） + drive 改为 `entry` load 后间接调用
 （驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 zfn ABI 彻底抹除本就在
 codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
 同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、
@@ -901,7 +901,7 @@ spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"�
   高于“最大子帧”自身的对齐时，该槽携带**逐字段声明对齐**（`TupleTypeInit.field_aligns`，默认关：不带对齐的
   tuple 其 extra/key/hash 逐字节不变）⇒ 帧字段偏移与帧自身对齐同时抬升（版式内部取“声明值与类型自然对齐的
   **较大者**”⇒ “声明值 ≥ 自然对齐”不是隐含前提，而是自明的），而槽的**访问指针类型仍是自然指针**
-  （`checkEmittedBody` 只接受自然指针；地址由版式保证，用户级的对齐声明则由程序自己的 `@alignCast` 表达）。
+  （`EmittedBody.check` 只接受自然指针；地址由版式保证，用户级的对齐声明则由程序自己的 `@alignCast` 表达）。
 - 正交：defer/errdefer 窄拒绝（§2 §6）、Task.entry（各管各）、门卫、drive。
 
 ### 6. 实施清单（粗，前提：keep-body 落地后）

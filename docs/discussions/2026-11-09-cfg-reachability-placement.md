@@ -109,7 +109,7 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 
 ### 3.2 拓扑表已经是预计算产物
 
-关键事实：`plan.body_label`、`plan.after_label`、`plan.cont_label` 全部在 `buildPlan` 里分配，
+关键事实：`plan.body_label`、`plan.after_label`、`plan.cont_label` 全部在 `PlanSession.build` 里分配，
 **早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由 `checkPlan` 的两项断言守着
 （label cursor 与已发标签一致、每个 body 的 break/continue/fall-through 都解析到目标）。
 
@@ -187,7 +187,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 | **从拓扑表派生** | ✓ | 三张表已存在且已自检；无 emitter 模式、无重复下降、无回滚 |
 
 **真值校验**：扁平输出就是真值。发射完成后把派生边集与实际发射出的 label/branch 序列做一次
-**同构断言**（Debug 期，`checkEmittedBody` 已经在走 emitted body），比再写一个 python 门强：
+**同构断言**（Debug 期，`EmittedBody.check` 已经在走 emitted body），比再写一个 python 门强：
 它在每次 Debug 构建编译器时都跑，而不是只在关闸时跑。
 
 ## 4. 层 1 的裁决（落地后的形态）
@@ -239,8 +239,8 @@ classifySuspendCrossing(d, u) =
 | 站点 | 定义 | 读 | 备注 |
 |---|---|---|---|
 | 值级 spill（`analyzeSpills` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
-| z 指令槽（`zInstResultReadsStayInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
-| 容器槽（`valueContainerReadsStayInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
+| z 指令槽（`PlacementChecks.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
+| 容器槽（`PlacementChecks.valueContainerStaysInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
 | alloc 局部（`LocalAddress.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
@@ -281,7 +281,7 @@ cleanup 体的那次重复记录。
 | **B 建模缺口** | `.br` 的 operand、`.switch_dispatch`、`.loop_switch_br`、`.try_ptr` / `.try_ptr_cold` | 值只是经过一条 CFG 边，两侧都在同一个 walk 里 | 是，且不需要 CFG（见 §6） |
 
 「封闭世界」这条直觉真正成立的范围是 B 类，加上一条已经成立的事实：`alloc` 在栈籍路径上
-留在自己的发射位置（`emitPlan` 对 `local_stack` 成员 `continue`，body 照原样落下 `alloc`），
+留在自己的发射位置（`lowerBody` 对 `local_stack` 成员 `continue`，body 照原样落下 `alloc`），
 而 `buildAlloca` 把所有 alloca 放在入口块——**栈籍存储的寿命等于一次 drive，不会更长也不会更短**。
 于是层 2 可以改写成一句可判定的条件：
 
@@ -348,7 +348,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
    `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
-   `suspension-graph-arms` 门核对 `buildSuspensionGraph` 的臂
+   `suspension-graph-arms` 门核对 `SuspensionGraph.build` 的臂
    （集合由上游 `Liveness.analyzeInst` 派生，不是门里手写的清单），边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
    `z_label` 基本块），这件事记在 `2026-11-11-cfg-infrastructure-review.md` §4.2。
 
@@ -387,7 +387,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `LocalAddress.decidePlacement` / `zInstResultReadsStayInSegment` / `valueContainerReadsStayInSegment` / `analyzeSpills` /
+5. `LocalAddress.decidePlacement` / `PlacementChecks.zInstResultStaysInSegment` / `PlacementChecks.valueContainerStaysInSegment` / `analyzeSpills` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifySuspendCrossing` 对未知指令
@@ -453,7 +453,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 永远不会直接出现在展开新增指令的操作数里。
 
 结论：按会话裁定**保留**这一块（它是非 spill 放置面唯一的守卫，展开的发射形状一旦变化就会落到
-它上面，`isSpawnExpansionInst` 的 tag 白名单同时失守时它就是最后一道），但它今天是一个**不可达
+它上面，`TaskSpawn.isExpansionInst` 的 tag 白名单同时失守时它就是最后一道），但它今天是一个**不可达
 的后备**，任何“改判据会让语料变红/变绿”的期待都是错的 —— 这条改动在 663 例上逐字节中性
 （12,426 B / 1,146 帧 / `locals` frame 508 / `spills` 1,329，与节点 3 完全相同：这一块不发指令）。
 
@@ -566,11 +566,11 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
 扩展时按变更面查那份清单：
 
-- 新增 caller suspend point：`buildPlan` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
+- 新增 caller suspend point：`PlanSession.build` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifySuspendCrossing`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
-  `EmissionOrder` 的成员链，`buildSuspensionGraph` 的边规则，以及锁步门与终止符门。
+  `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
   users 索引，`SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`
   布局锁步、AIR 门与正反钉。

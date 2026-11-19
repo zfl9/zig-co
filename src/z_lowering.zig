@@ -8,7 +8,7 @@
 //! Ordering contract: the pass runs before Liveness/Legalize/all backends and must
 //! unconditionally expand every z instruction.
 
-pub const lowerFnBody = @import("z_lowering/pass.zig").lowerFnBody;
+pub const lowerFnBody = @import("z_lowering/Pass.zig").lowerFnBody;
 
 // Creating a file's root type scans its namespace, and that scan is what registers the file's
 // `test` declarations. An unused file-scope `const m = @import("m.zig")` is never analyzed, so
@@ -35,15 +35,15 @@ test {
     _ = @import("z_lowering/SuspensionGraph.zig");
     _ = @import("z_lowering/TagSets.zig");
     _ = @import("z_lowering/TaskHead.zig");
-    _ = @import("z_lowering/air_checks.zig");
-    _ = @import("z_lowering/air_view.zig");
-    _ = @import("z_lowering/delivery.zig");
-    _ = @import("z_lowering/diagnostics.zig");
-    _ = @import("z_lowering/emit_plan.zig");
-    _ = @import("z_lowering/failure.zig");
-    _ = @import("z_lowering/operand_walk.zig");
-    _ = @import("z_lowering/pass.zig");
-    _ = @import("z_lowering/placement_checks.zig");
-    _ = @import("z_lowering/task_drive.zig");
-    _ = @import("z_lowering/task_spawn.zig");
+    _ = @import("z_lowering/AirChecks.zig");
+    _ = @import("z_lowering/AirView.zig");
+    _ = @import("z_lowering/Delivery.zig");
+    _ = @import("z_lowering/Diagnostics.zig");
+    _ = @import("z_lowering/BodyPipeline.zig");
+    _ = @import("z_lowering/FailureChannel.zig");
+    _ = @import("z_lowering/Operands.zig");
+    _ = @import("z_lowering/Pass.zig");
+    _ = @import("z_lowering/PlacementChecks.zig");
+    _ = @import("z_lowering/TaskDrive.zig");
+    _ = @import("z_lowering/TaskSpawn.zig");
 }

@@ -5,13 +5,13 @@
 // ==== AIR view and body reader ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const log = @import("./failure.zig").log;
+const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
@@ -28,7 +28,7 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     const data = dataOf(sema, inst);
     return switch (tagOf(sema, inst)) {
         .struct_field_ptr => blk: {
-            const field = airViewOf(sema).extraData(Air.StructField, data.ty_pl.payload).data;
+            const field = of(sema).extraData(Air.StructField, data.ty_pl.payload).data;
             break :blk .{
                 .base = field.struct_operand,
                 .field = field.field_index,
@@ -89,7 +89,7 @@ pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
 
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
 /// reallocate, never hold one across appends.
-pub fn airViewOf(sema: *const Sema) Air {
+pub fn of(sema: *const Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
 
@@ -338,7 +338,7 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
         },
         .cond_br => {
             const payload = datas[inst_idx].pl_op.payload;
-            const view = airViewOf(sema);
+            const view = of(sema);
             const cond_extra = view.extraData(Air.CondBr, payload);
             if (cond_extra.end + cond_extra.data.then_body_len + cond_extra.data.else_body_len > extra_len)
                 return null;
@@ -373,7 +373,7 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
 /// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
 /// aligned address. Promising less than the
 /// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
-/// byte-aligned pointer as unaligned -- so `checkEmittedBody` rejects any frame-derived pointer that
+/// byte-aligned pointer as unaligned -- so `check` rejects any frame-derived pointer that
 /// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
 /// access.
 pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {

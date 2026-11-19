@@ -105,7 +105,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 丢了自己的表，`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `{}` 回退
 把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
 
-放置决策之后、发射体落成之后还有一次 `assertLocalPlacements` 复验：决策发生在 `expandSpawn` 与
+放置决策之后、发射体落成之后还有一次 `assertLocalPlacements` 复验：决策发生在 `TaskSpawn.expand` 与
 发射器自身 append 之前，而两者都可能用一条 `classify` 没见过的指令去命名栈籍 `alloc`；最终体上的
 图节点复用同一个 segment 查询，非节点（发射器 append）只允许是“把地址**值**写进别处”的 store。
 这与 Clang `CoroFrame` 在最终 IR 上做 spill 分析同向：属性在产物上验证，而不是在变换前的中间
@@ -129,7 +129,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 带过挂起点，origin 就可以留栈。
 
 `@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
-用 `locateInstBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `expandSpawn`
+用 `locateBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `TaskSpawn.expand`
 之前，所以它的实参就是索引边。`SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
 实参归为 borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
@@ -137,7 +137,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 这个 site 事实看似可以靠换形状消掉，两条路都不通。
 
-**先 `expandSpawn` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawnOne` 把每个实参
+**先 `TaskSpawn.expand` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawnOne` 把每个实参
 `store` 进子任务帧的参数槽（槽号来自目标帧布局），task head 的尺寸也从目标帧算；而自 spawn 与
 互相 spawn 必须读到一个已经定稿的帧，所以帧在 expansion **之前**就发布进 `zfn_frame_types`，
 expansion 只重建 plan 层的表（`session.reset()` 加 `FrameSignature` 对账），帧本身不重建。顺序

@@ -39,19 +39,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "source-ast"))
 import lowering_sources  # noqa: E402 (sibling helper, located by its own marker)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from expression_facts import Expressions  # noqa: E402
-from zig_source_ast_client import (  # noqa: E402
-    SourceAstError,
-    members_for_container,
-    find_container,
-)
+from zig_source_ast_client import SourceAstError  # noqa: E402
 
-TAG_SETS = "TagSets"
 CONTAINER_LIST = "container"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
 # because a switch holds one body per case and `childrenOf`'s two slots cannot.
-SWITCH_WALKS = ("checkLoweredAir", "checkEmitOrder")
+SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
 # A method call on the emitter: the one hop an arm's meaning can depend on.
 HELPER_CALL = re.compile(r"self\.(\w+)\(")
 
@@ -108,28 +103,24 @@ def arms_for(record, source, function_name, selector):
 
 
 def tag_list(record, source, name):
-    """Return the tags of `TagSets.<name>`'s array literal.
+    """Return the tags of the root `name` array literal.
 
-    The member declaration is a fact, and the literal inside it is an `array_literal` fact whose
-    parts are the element spans. A declaration the index does not publish is a shape change, not an
-    empty list.
+    The declaration is a fact, and the literal inside it is an `array_literal` fact whose parts are
+    the element spans. A declaration the index does not publish is a shape change, not an empty
+    list.
     """
-    container = find_container(record, TAG_SETS, kind="struct")
-    matches = [member for member in members_for_container(record, container) if member["name"] == name]
+    matches = [decl for decl in record["root_declarations"] if decl["name"] == name and not decl["is_import"]]
     if len(matches) != 1:
-        sys.exit(f"TagSets.{name}: expected one member declaration, found {len(matches)}")
+        sys.exit(f"{name}: expected one root declaration, found {len(matches)}")
     expressions = Expressions(record, source)
     literals = [
         fact
-        for fact in expressions.of_kind(matches[0]["type_span"], "array_literal")
+        for fact in expressions.of_kind(matches[0]["span"], "array_literal")
         if expressions.text(fact["base"]) == "Air.Inst.Tag"
     ]
     if len(literals) != 1:
-        sys.exit(
-            f"TagSets.{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}"
-        )
+        sys.exit(f"{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}")
     return {normalized(part) for part in expressions.parts(literals[0])}
-
 
 def expands(record, source, body):
     """Whether an arm lays a body down, directly or through the helper it delegates to.

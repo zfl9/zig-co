@@ -118,11 +118,11 @@ slot_pos += 1
 单值参数在中间时，`slot_pos` 不前进，所以它后面的参数不会整体错位。
 `CallArg` 把实参 ref 和 callee 的**声明参数类型**放在一起；`paramNeedsSlot` 问的是声明类型
 （与 callee body 的 `.arg` 同源），不是实参表达式自身的类型。
-返回的 `param_slot_count` 交给 `assertFramePrologueSlotsWritten` 逐槽检查：
+返回的 `param_slot_count` 交给 `assertPrologueSlotsWritten` 逐槽检查：
 `pc` 必须写过，每个参数槽必须写过，且写入值的类型必须等于帧字段声明的类型。
 
 `zcall` 的子帧在 `emitChildCall` 里做同一件事（写进父帧的 `child` 槽），
-并用同一个 `assertFramePrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
+并用同一个 `assertPrologueSlotsWritten` 检查；`pc` 只在首次进入子帧时写 0。
 参数 `store` 在 continuation label **之前**完成。
 
 label 之后重新从父帧派生 child 指针并 bitcast 到 callee 帧型，是因为 resume 边从 label
@@ -175,7 +175,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
    `.undef` 占位，用户实参在前缀。`zcall` 的 inner call 被 Sema 从 block flow 剪掉；
    `@spawn` 的 carrier call 留在 block flow，但 spawn 展开会用 `erased_call_inst` 顶替它的位置。
    两条路都不会把它原样发射。
-2. **pass 的站点记录**：`decodeCallSite` / `SpawnSite.decode` 只从 inner call 的前缀读用户实参，
+2. **pass 的站点记录**：`decode` / `SpawnSite.decode` 只从 inner call 的前缀读用户实参，
    配对 callee 的 `param_types[0 .. len - 3]`；末尾三个占位直接忽略。
 
 真正发射的 call 由 `AirWriter.appendCall` / `emitDriveCall` 生成，`args_len = 3`，
@@ -240,7 +240,7 @@ preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边
 | 站点写槽 | `emitSpawnFrame`、`emitChildCall`、`paramNeedsSlot` |
 | 发射的 call | `AirWriter.appendCall`、`emitDriveCall` |
 | callee 读槽与改写 | `BodyPrologue.rewriteStorage`、`emitParamFieldPtr`、`redirectUses` |
-| 版式 / 序列断言 | `splitBodyParams`、`assertParamSlotSequence`、`assertFramePrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
+| 版式 / 序列断言 | `splitBodyParams`、`assertParamSlotSequence`、`assertPrologueSlotsWritten`、`FrameLayout.appendParamSlot`、`FrameLayout.assertLayout` |
 | entry 类型 | `TaskHead.resolve` |
 | 隐藏参数属性 | `addZfnHiddenParamAttrs` |
 

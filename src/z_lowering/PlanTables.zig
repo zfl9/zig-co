@@ -10,27 +10,18 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
-const CallResultTarget = @import("./delivery.zig").CallResultTarget;
 const CallSite = @import("./CallSite.zig");
-const DeliveryStep = @import("./delivery.zig").DeliveryStep;
+const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
-const FailureOr = @import("./failure.zig").FailureOr;
+const FailureChannel = @import("./FailureChannel.zig");
 const PlanSession = @import("./PlanSession.zig");
+const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
-const bodyRefById = @import("./BodyTree.zig").bodyRefById;
-const callContinuationIsPureReturn = @import("./delivery.zig").callContinuationIsPureReturn;
-const callTailShape = @import("./delivery.zig").callTailShape;
-const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
-const decodeCallSite = @import("./CallSite.zig").decodeCallSite;
-const readsNothing = @import("./TagSets.zig").readsNothing;
-const resultConsumerOf = @import("./delivery.zig").resultConsumerOf;
-const tabledBodyRef = @import("./BodyTree.zig").tabledBodyRef;
-const tagOf = @import("./air_view.zig").tagOf;
-const targetAcceptsCalleeResult = @import("./delivery.zig").targetAcceptsCalleeResult;
-const taskTypeOfZFn = @import("./TaskHead.zig").taskTypeOfZFn;
+const CallResultTarget = Delivery.CallResultTarget;
+const DeliveryStep = Delivery.DeliveryStep;
+const FailureOr = FailureChannel.FailureOr;
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
@@ -139,13 +130,13 @@ fn collectSites(
     // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
     // value lands rather than assuming one location for every call site.
     for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = bodyRefById(sema, body_tree, @intCast(body_id)) orelse {
-            return .{ .failure = decodeAirFailureFmt("body-members", "body_id={d}", .{body_id}) };
+        const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse {
+            return .{ .failure = FailureChannel.decodeAirFailureFmt("body-members", "body_id={d}", .{body_id}) };
         };
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
-            if (tagOf(sema, inst) != .z_call) continue;
-            const site = switch (try decodeCallSite(pt, sema, inst)) {
+            if (AirView.tagOf(sema, inst) != .z_call) continue;
+            const site = switch (try CallSite.decode(pt, sema, inst)) {
                 .ok => |site| site,
                 .failure => |failure| return .{ .failure = failure },
             };
@@ -155,7 +146,7 @@ fn collectSites(
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
     // layout: without the registry entry there is no field to read, and an unguarded call site
     // would run the caller's effectful tail after a cancel request.
-    self.task_ty = taskTypeOfZFn(zcu, func_index);
+    self.task_ty = TaskHead.typeOfZFn(zcu, func_index);
     // The lowered bodies below read the task head directly (cancel flag, state union, frame
     // offset). A root zfn reaches no spawn site that would have proved the head against the
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
@@ -167,7 +158,7 @@ fn collectSites(
         _ = try TaskHead.resolve(pt, task_ty);
     }
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
-        return .{ .failure = decodeAirFailure("task-ty") };
+        return .{ .failure = FailureChannel.decodeAirFailure("task-ty") };
     }
     // A result with no runtime bits needs neither a location nor a slot: the callee never writes
     // one (its own `ret` names a value, not storage) and every reader names the type's one
@@ -182,10 +173,10 @@ fn collectSites(
             try self.zero_width_calls.put(gpa, z_inst.*, {});
         }
         for (body_tree.bodies.items, 0..) |_, body_id| {
-            const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
+            const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
             var member_cursor = members.cursor();
             while (member_cursor.next()) |inst| {
-                const tag = tagOf(sema, inst);
+                const tag = AirView.tagOf(sema, inst);
                 // A loop that produces a value delivers it through the `br` that breaks out,
                 // exactly as a `block` delivers its own, and an inlined call's body is a block
                 // in every way that matters here. A `noreturn` container never breaks
@@ -194,7 +185,7 @@ fn collectSites(
                     .block, .loop, .dbg_inline_block => {},
                     else => continue,
                 }
-                const container_ty = dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+                const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();
                 if (container_ty == .void_type or container_ty == .noreturn_type) continue;
                 try self.value_containers.append(gpa, inst);
             }
@@ -236,21 +227,21 @@ pub fn collectCallResults(
         while (user_cursor.next()) |user| {
             // A record the emitter drops is not a laid-down read (`readsNothing`); every other
             // user the index reports counts once, whatever its operand list repeats.
-            if (readsNothing(tagOf(sema, user))) continue;
+            if (TagSets.readsNothing(AirView.tagOf(sema, user))) continue;
             all_reads += 1;
-            const consumer = resultConsumerOf(tagOf(sema, user)) orelse continue;
+            const consumer = Delivery.resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
             const operand_ref: Air.Inst.Ref = switch (consumer) {
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.
-                .store => dataOf(sema, user).bin_op.rhs,
-                .container, .dispatch => dataOf(sema, user).br.operand,
-                .ret => dataOf(sema, user).un_op,
+                .store => AirView.dataOf(sema, user).bin_op.rhs,
+                .container, .dispatch => AirView.dataOf(sema, user).br.operand,
+                .ret => AirView.dataOf(sema, user).un_op,
             };
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             uses += 1;
             target = switch (consumer) {
-                .container => .{ .container = dataOf(sema, user).br.block_inst },
+                .container => .{ .container = AirView.dataOf(sema, user).br.block_inst },
                 .ret => .result,
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
@@ -268,14 +259,14 @@ pub fn collectCallResults(
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
             if (resolved == .dispatch and
-                targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
+                Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
             {
                 try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
                 try self.call_result_slot_requests.append(gpa, z_inst.*);
                 continue;
             }
             // A shape the direct write cannot serve drops to the slot below.
-            if (all_reads == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+            if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
                 try self.call_result_target.put(gpa, z_inst.*, resolved);
                 continue;
             }
@@ -317,8 +308,8 @@ pub fn collectCallTails(
         // A site with a cleanup child always keeps its guard: the cleanup is the thing the guard
         // exists to run.
         if (body_tree.childBodyId(site, .cleanup_body, .none) != null) continue;
-        const shape = callTailShape(self, site) orelse continue;
-        if (!callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
+        const shape = Delivery.callTailShape(self, site) orelse continue;
+        if (!Delivery.callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
         try self.cancel_guard_elided.put(gpa, site, {});
     }
 }
@@ -336,14 +327,14 @@ fn collectStorage(
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = tabledBodyRef(sema, body_tree, @intCast(body_id));
+        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
-            switch (tagOf(sema, inst)) {
+            switch (AirView.tagOf(sema, inst)) {
                 .alloc => try self.local_insts.append(gpa, inst),
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
-                    if (dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
+                    if (AirView.dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
                         try self.yield_slot_requests.append(gpa, inst);
                     } else {
                         try self.zero_width_yields.put(gpa, inst, {});
@@ -357,7 +348,7 @@ fn collectStorage(
     // same real Task layout the cancel guard reads; without the registry entry there is no field
     // to read.
     if (self.yield_slot_requests.items.len != 0 and self.task_ty == null) {
-        return .{ .failure = decodeAirFailure("yield-task-ty") };
+        return .{ .failure = FailureChannel.decodeAirFailure("yield-task-ty") };
     }
     return .{ .ok = {} };
 }
@@ -370,7 +361,7 @@ fn collectStorage(
 /// The cancel-guard decision is not one of these: it reads the delivery policy, which `SlotLayout`
 /// settles afterwards (see `collectCallTails`). Neither is the delivery policy itself: it asks who
 /// reads each result, and that answer is the emission order's users index (`collectCallResults`).
-pub fn buildPlanTables(session: *PlanSession) Zcu.SemaError!FailureOr(PlanTables) {
+pub fn build(session: *PlanSession) Zcu.SemaError!FailureOr(PlanTables) {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;

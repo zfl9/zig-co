@@ -139,7 +139,7 @@
 
 * **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`analyzeSpills` **70.4s / 总计 72.0s** ✓
   （body-tree 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、emission-order 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
-  （`checkEmittedBody` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
+  （`EmittedBody.check` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）。
 * **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-perf-probe.py deep`
@@ -177,7 +177,7 @@
   其余 ≈200ms（每对 `seg_of` 查找 + 循环/调用开销，含 ≈50–90ms 计时开销）。
 * **挂起点密集形状**：24 142ms 里 23 404ms 落在 `isValueRedefinedBefore`（`loop_ms` 24 027 − `suspend_point_ms` 621）
   ⇒ 主导项是屏障扫描（整 body 成员扫描），不是挂起点循环（早退）。
-* **同类扫描还有两处**：发射期 `placeReads`（每个溢出 def 一趟）、`emitPlan` 的 `7918–7923`。
+* **同类扫描还有两处**：发射期 `placeReads`（每个溢出 def 一趟）、`lowerBody` 的 `7918–7923`。
 * **外推（按实测常数；其后均落地并复测 ✓）**：② 稠密化 ≈**1.0s**（实测 5.03→4.11s ✓）；④ 反向边索引 ≈**1.15s**
   ⇒ 与 ⑥ 合测 4.11→3.97s ✓（外推偏低：它是按 ② 之前的常数算的，见 §2.9）；⑥ 屏障 O(1) 把挂起点密集的 23.4s 归零 ✓
   （实测 5.68→2.89s ✓）；③ 实测 **nil** ✗（调用点 ≤2.5ms ✓，非外推的 0.3s ✓）。
@@ -220,7 +220,7 @@
   等价性用临时 `ZIG_CO_AUDIT_LOOP_BARRIER` 差分（旧扫描 vs 新答案）证明：538 语料 + 64 单测 + 四个热点形状
   零分歧，对照实现删净。挂起点密集形状**减半**（5.68→2.89s），宽体几乎不动 —— 它们的 barrier 代价本来就是查找，
   已随 ② 走掉。
-* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`analyzeSpills`、`placeReads`、`emitPlan` 的落 store 循环）
+* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`analyzeSpills`、`placeReads`、`lowerBody` 的落 store 循环）
   合并为一趟反向边索引（`UsersIndex`，`OperandWalker` 新增 `collect` 模式）。索引按指令序建 ⇒ 每个定义的 user 列表
   顺序 = 旧循环顺序 ⇒ 落下的 load 及其顺序**逐位不变**。等价性用临时 `ZIG_CO_AUDIT_USERS_INDEX` 双向差分
   （枚举的边都在索引里、索引里的边都能被 `find` 走查证）证明：538 语料 + 三个热点形状零分歧，对照实现删净。
@@ -233,7 +233,7 @@
 口径同前（每个形状一个全新 cache ✓、`-fno-emit-bin` ✓）；方法、相位边界与完整读数见
 2026-10-18 的 pass 余量记录（git 历史）✓。
 
-* **相位分解**：arms-400 的 pass 总 **907ms**，其中 `checkEmittedBody` **884ms**（97% ✓）；其余八段合计
+* **相位分解**：arms-400 的 pass 总 **907ms**，其中 `EmittedBody.check` **884ms**（97% ✓）；其余八段合计
   ≈11ms ✓（plan 1.7 / prep 1.4 / tries 0.3 / order 2.5 / spill 0.7 / frame 1.0 / wire 1.1 / emit 2.6 ✓）。
   seq-400 同形（1042/1052ms ✓）；挂起点密集 15.1ms（verify 12.8 ✓）、deep-100 66.5ms（64.5 ✓）。
   同形 plain 对照的 hook 总时长 16.3ms ⇒ arms-400 的 pass 自身 ≈0.91s ✓（墙上差 1.44s 余下的 ≈0.5s 是前端 ✓）。
@@ -244,7 +244,7 @@
   pair loop 与 body-count 死网都不存在了 ✓）。冒烟：129/400 源级 rc=0（400 层跑通输出 `ok 7` ✓，与既有
   100 层探针逐字相同 ✓）、520 干净拒绝（`deeper than 1024 levels` ✓）。
 * **按实测关闭**：③ 挂起点子树最大位置（≤2.5ms ✓）、⑥ 的 `.local` 半边（≤1.0ms ✓）、提升扫描（≤1.0ms ✓）。
-* **新开项（已落地）**：`checkEmittedBody` 的支配检查 O(块数 × 指令数) 是 pass 里唯一的超线性项
+* **新开项（已落地）**：`EmittedBody.check` 的支配检查 O(块数 × 指令数) 是 pass 里唯一的超线性项
   （arms 884ms ✓、seq 1042ms ✓），已改为「边表一次 + 一次支配树（CHK）+ 前序区间 + 可见性谓词」✓，
   见 §2.11 ✓。
 
@@ -558,7 +558,7 @@ done 路消失；非纯 tail（`return zcall f() + 1`、读结果、live `defer`
 **钉子**：`tests/zcall-pc-store.zig`（tail + 非 tail 两个站点）；`tests/zcall-tail-cancel-pure.zig`
 （标量/聚合/零宽三种纯 tail，`root_pure` 作正控）；`tests/zcall-tail-cancel-cleanup.zig`（defer）；
 `tests/zcall-tail-effect.zig`（effectful tail）；门 `zcall-pc-store`、`zcall-tail-cancel`。纯 tail
-的终态断言在各用例的取消分支里，`checkEmittedBody` 另钉住 lowered body 恰有两条 native `ret`，且
+的终态断言在各用例的取消分支里，`EmittedBody.check` 另钉住 lowered body 恰有两条 native `ret`，且
 分别在 done/yield 标签之后。
 
 

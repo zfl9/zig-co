@@ -7,19 +7,15 @@ const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyRef = @import("./air_view.zig").BodyRef;
-const Failure = @import("./failure.zig").Failure;
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./failure.zig").alwaysAssert;
-const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
-const borrowBody = @import("./air_view.zig").borrowBody;
-const dataOf = @import("./air_view.zig").dataOf;
-const log = @import("./failure.zig").log;
-const tagOf = @import("./air_view.zig").tagOf;
+const AirView = @import("./AirView.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const BodyRef = AirView.BodyRef;
+const Failure = FailureChannel.Failure;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
 /// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
@@ -319,8 +315,8 @@ pub fn scanBodies(
     while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
         const site = self.cleanup_sites.items[site_pos];
         const payload = sema.air_instructions.items(.data)[@intFromEnum(site)].ty_pl.payload;
-        const z_call_payload = airViewOf(sema).extraData(Air.ZCall, payload).data;
-        const members = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+        const z_call_payload = AirView.of(sema).extraData(Air.ZCall, payload).data;
+        const members = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
         try self.addBody(sema, site, .cleanup_body, .none, members.get(), 0);
     }
     // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
@@ -395,7 +391,7 @@ fn walkBody(
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     const extra = sema.air_extra.items;
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     for (body, 0..) |inst, pos| {
         self.body_of.setOnce(inst, body_id);
         const tag = tags[@intFromEnum(inst)];
@@ -412,7 +408,7 @@ fn walkBody(
                     self.downgradeAudit(.air_table_block);
                     continue;
                 }
-                const child_body = borrowBody(sema, block_extra.end, block_extra.data.body_len);
+                const child_body = AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
                 const body_kind: BodyKind = if (tag == .loop) .loop_body else .block_body;
                 try self.addBody(sema, inst, body_kind, .none, child_body.get(), nest_depth);
             },
@@ -427,8 +423,8 @@ fn walkBody(
                 }
                 // trailing confirmed via emission as an Index table (not Ref); read
                 // directly through a validated handle.
-                const then_arm = borrowBody(sema, cond_extra.end, then_len);
-                const else_arm = borrowBody(sema, cond_extra.end + then_len, else_len);
+                const then_arm = AirView.borrowBody(sema, cond_extra.end, then_len);
+                const else_arm = AirView.borrowBody(sema, cond_extra.end + then_len, else_len);
                 try self.addBody(sema, inst, .then_body, .none, then_arm.get(), nest_depth);
                 try self.addBody(sema, inst, .else_body, .none, else_arm.get(), nest_depth);
             },
@@ -439,7 +435,7 @@ fn walkBody(
                     self.downgradeAudit(.air_table_try);
                     continue;
                 }
-                const child_body = borrowBody(sema, try_extra.end, try_extra.data.body_len);
+                const child_body = AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
                 try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
             },
             .try_ptr, .try_ptr_cold => {
@@ -449,16 +445,16 @@ fn walkBody(
                     self.downgradeAudit(.air_table_try_ptr);
                     continue;
                 }
-                const child_body = borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
+                const child_body = AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
                 try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
             },
             .switch_br, .loop_switch_br => {
                 const unwrapped_switch = view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
                 while (case_iter.next()) |switch_case| {
-                    try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, bodyRefFromSlice(sema, switch_case.body).get(), nest_depth);
+                    try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, AirView.bodyRefFromSlice(sema, switch_case.body).get(), nest_depth);
                 }
-                try self.addBody(sema, inst, .switch_else_body, .none, bodyRefFromSlice(sema, case_iter.elseBody()).get(), nest_depth);
+                try self.addBody(sema, inst, .switch_else_body, .none, AirView.bodyRefFromSlice(sema, case_iter.elseBody()).get(), nest_depth);
             },
             .dbg_inline_block => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
@@ -467,7 +463,7 @@ fn walkBody(
                     self.downgradeAudit(.air_table_inline);
                     continue;
                 }
-                const child_body = borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
+                const child_body = AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
                 try self.addBody(sema, inst, .inline_body, .none, child_body.get(), nest_depth);
             },
             // The site's payload names the cancel cleanup's members. A range past the table is
@@ -548,7 +544,7 @@ const BodyKey = union(enum) {
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
 /// appends cannot dangle the iteration.
 pub fn bodyRefById(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
-    if (body_id == 0) return bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
+    if (body_id == 0) return AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
     return bodyRefFromOwner(sema, body_tree, body_id);
 }
 
@@ -601,16 +597,16 @@ pub fn collectTaggedMembers(
 /// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
 /// offset handle is taken at the borrow point, before any append can move the backing store.
 pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     var case_iter = view.unwrapSwitch(owner).iterateCases();
     if (case_idx) |wanted| {
         while (case_iter.next()) |switch_case| {
-            if (switch_case.idx == wanted) return bodyRefFromSlice(sema, switch_case.body);
+            if (switch_case.idx == wanted) return AirView.bodyRefFromSlice(sema, switch_case.body);
         }
         return null;
     }
     while (case_iter.next()) |_| {}
-    return bodyRefFromSlice(sema, case_iter.elseBody());
+    return AirView.bodyRefFromSlice(sema, case_iter.elseBody());
 }
 
 /// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
@@ -622,7 +618,7 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
     const info = body_tree.bodies.items[body_id];
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);
-    const view = airViewOf(sema);
+    const view = AirView.of(sema);
     switch (info.body_kind) {
         // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
         // shape every other body has; the site's payload names the range, so the re-point every
@@ -630,13 +626,13 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
         .cleanup_body => return cleanupBodyOf(sema, owner),
         .block_body, .loop_body => {
             const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
-            return borrowBody(sema, block_extra.end, block_extra.data.body_len);
+            return AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
         },
         .then_body, .else_body => {
             const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(owner)].pl_op.payload);
             if (info.body_kind == .then_body)
-                return borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            return borrowBody(
+                return AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            return AirView.borrowBody(
                 sema,
                 cond_extra.end + cond_extra.data.then_body_len,
                 cond_extra.data.else_body_len,
@@ -645,21 +641,21 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
         .try_body => {
             // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
             // the owner tag (closed set - both register in walkBody above). Anything else
-            // is our own registration bug, fail loud (firstUnloweredTag precedent).
-            const owner_tag = tagOf(sema, owner);
+            // is our own registration bug, fail loud (firstUnlowered precedent).
+            const owner_tag = AirView.tagOf(sema, owner);
             if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
                 const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
-                return borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
+                return AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
             }
             if (owner_tag == .@"try" or owner_tag == .try_cold) {
                 const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
-                return borrowBody(sema, try_extra.end, try_extra.data.body_len);
+                return AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
             }
             return abortCompilation("try_body owned by a non-try instruction", .{});
         },
         .inline_body => {
             const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
-            return borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
+            return AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
         },
         .case_body => {
             const case_idx = switch (info.key) {
@@ -677,9 +673,9 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
 /// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
 /// across later appends, and every read re-checks it against the live table.
 pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
-    const z_call_payload = airViewOf(sema).extraData(Air.ZCall, dataOf(sema, owner).ty_pl.payload).data;
+    const z_call_payload = AirView.of(sema).extraData(Air.ZCall, AirView.dataOf(sema, owner).ty_pl.payload).data;
     if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
-    return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+    return AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
 
 // The failure model has two top-level classes; the payloads below them choose wording and debug
@@ -763,7 +759,7 @@ test "every lowered AIR invariant has its own family token" {
         tokens[count] = token;
         count += 1;
     }
-    // The eight refusals of `checkLoweredAir`/`checkEmitOrder`.
+    // The eight refusals of `check`/`checkEmitOrder`.
     try std.testing.expectEqual(@as(usize, 8), count);
 }
 

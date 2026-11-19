@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Require every control-flow tag to be classified by the suspension graph's edge rules.
 
-`buildSuspensionGraph` is the single place an edge rule is written: the body tree says where a
+`SuspensionGraph.build` is the single place an edge rule is written: the body tree says where a
 container's child starts, `repeat` says where the back edge goes, `switch_dispatch` where the head
 is, and a suspend point where its continuation is. Every other tag falls through to the next node.
 That default is right for an arithmetic instruction and wrong for anything control flow -- a
@@ -65,17 +65,14 @@ from expression_facts import Expressions  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
     SourceText,
-    find_container,
     load_file,
-    members_for_container,
 )
 
-TAG_SETS = "TagSets"
 CONTAINER_LIST = "container"
 
 # The function whose switches spell the edge rules, the upstream function they are derived from, and
 # the subject both tag switches read.
-FUNCTION = "buildSuspensionGraph"
+FUNCTION = "build"
 LIVENESS_FUNCTION = "analyzeInst"
 CONDITION = "tag"
 
@@ -119,15 +116,26 @@ def normalized(tag: str) -> str:
     return tag
 
 
-def one_function(record, name):
-    """Return the record of the one function with this name, or fail naming the count."""
+def one_function(record, name, source_set=None, origin_name=None):
+    """Return the record of the one function with this name, or fail naming the count.
+
+    A merged pass record can hold several functions with the same local name (`build` exists on
+    `PlanSession`, `PlanTables` and `SuspensionGraph`); the origin file is what distinguishes the
+    one the gate audits.
+    """
     functions = [function for function in record["functions"] if function["name"] == name]
+    if origin_name is not None:
+        functions = [
+            function
+            for function in functions
+            if source_set.origin(function["span"]["start"])[0].name == origin_name
+        ]
     if len(functions) != 1:
         raise SourceAstError(f"{name}: expected one declaration, found {len(functions)}")
     return functions[0]
 
 
-def tag_switches(record, source, function_name, require_condition):
+def tag_switches(record, source, function_name, require_condition, source_set=None, origin_name=None):
     """Return the function's outermost switches on `tag`, in source order.
 
     A nested switch on the same identifier answers a different question (a body kind, a tracked
@@ -135,7 +143,7 @@ def tag_switches(record, source, function_name, require_condition):
     dispatches on `inst_tags[@intFromEnum(inst)]`, not on a bare `tag`, so its caller asks for the
     outermost switch and requires it to be the only one.
     """
-    function = one_function(record, function_name)
+    function = one_function(record, function_name, source_set, origin_name)
     switches = [
         switch
         for switch in record["switches"]
@@ -153,36 +161,30 @@ def tag_switches(record, source, function_name, require_condition):
 
 
 def tag_list(record, source, name):
-    """Return the tags of `TagSets.<name>`'s array literal, read from the index."""
-    container = find_container(record, TAG_SETS, kind="struct")
-    matches = [member for member in members_for_container(record, container) if member["name"] == name]
+    """Return the tags of the root `name` array literal, read from the index."""
+    matches = [decl for decl in record["root_declarations"] if decl["name"] == name and not decl["is_import"]]
     if len(matches) != 1:
-        raise SourceAstError(f"TagSets.{name}: expected one member declaration, found {len(matches)}")
+        raise SourceAstError(f"{name}: expected one root declaration, found {len(matches)}")
     expressions = Expressions(record, source)
     literals = [
         fact
-        for fact in expressions.of_kind(matches[0]["type_span"], "array_literal")
+        for fact in expressions.of_kind(matches[0]["span"], "array_literal")
         if expressions.text(fact["base"]) == "Air.Inst.Tag"
     ]
     if len(literals) != 1:
-        raise SourceAstError(
-            f"TagSets.{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}"
-        )
+        raise SourceAstError(f"{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}")
     return {normalized(part) for part in expressions.parts(literals[0])}
 
-
 def tag_count(record, source):
-    """Return `TagSets.count`'s literal, the row count the pass asserts against upstream."""
-    container = find_container(record, TAG_SETS, kind="struct")
-    matches = [member for member in members_for_container(record, container) if member["name"] == "count"]
+    """Return the root `count` literal, the row count the pass asserts against upstream."""
+    matches = [decl for decl in record["root_declarations"] if decl["name"] == "count" and not decl["is_import"]]
     if len(matches) != 1:
-        raise SourceAstError(f"TagSets.count: expected one member declaration, found {len(matches)}")
+        raise SourceAstError(f"count: expected one root declaration, found {len(matches)}")
     text = source.collapsed(matches[0]["span"])
     found = re.search(r"=([0-9]+);?$", text)
     if found is None:
-        raise SourceAstError(f"TagSets.count is not an integer literal: {text!r}")
+        raise SourceAstError(f"count is not an integer literal: {text!r}")
     return int(found.group(1))
-
 
 def liveness_edges(record, source, all_tags):
     """Derive the control-flow families from `analyzeInst`'s arms.
@@ -248,7 +250,7 @@ def liveness_edges(record, source, all_tags):
     return groups["container"], groups["branch"], groups["terminator"], answered
 
 
-def graph_arms(record, source):
+def graph_arms(record, source, source_set):
     """Return the tags named by the constructor's outer `switch (tag)` arms.
 
     Only the outermost switch contributes: the function also switches on a body's tag, and those
@@ -256,7 +258,10 @@ def graph_arms(record, source):
     """
     return {
         normalized(label)
-        for switch in tag_switches(record, source, FUNCTION, require_condition=True)
+        for switch in tag_switches(
+            record, source, FUNCTION, require_condition=True, source_set=source_set,
+            origin_name="SuspensionGraph.zig",
+        )
         for case in switch["cases"]
         for label in case["labels"]
         if normalized(label) != "else"
@@ -277,7 +282,7 @@ def main() -> int:
         all_tags = set(air_tag_docs(load_file(args.air)))
         count = tag_count(record, source)
         containers = tag_list(record, source, CONTAINER_LIST)
-        answered = graph_arms(record, source)
+        answered = graph_arms(record, source, source_set)
         liveness = load_file(args.liveness)
         declared, branch, terminator, liveness_answered = liveness_edges(
             liveness, SourceText(args.liveness, liveness), all_tags

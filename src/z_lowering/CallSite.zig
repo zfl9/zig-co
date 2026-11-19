@@ -5,23 +5,17 @@
 // ==== Call site decoding and child frame setup ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const FailureOr = @import("./failure.zig").FailureOr;
+const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const StoreContext = @import("./AirWriter.zig").StoreContext;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
-const decodeCalleeFailure = @import("./failure.zig").decodeCalleeFailure;
-const logAllocStore = @import("./AirWriter.zig").logAllocStore;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const paramNeedsSlot = @import("./air_view.zig").paramNeedsSlot;
-const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
-const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
+const TaskHead = @import("./TaskHead.zig");
+const FailureOr = FailureChannel.FailureOr;
+const StoreContext = AirWriter.StoreContext;
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
@@ -38,7 +32,7 @@ pub fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Typ
 /// reached. Shared by the top-level scan and the catch-join admission so both admit exactly the
 /// same call sites. The callee-body query is the
 /// upstream read the scan already performs; miss paths append no AIR.
-pub fn decodeCallSite(
+pub fn decode(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
     z_inst: Air.Inst.Index,
@@ -50,48 +44,48 @@ pub fn decodeCallSite(
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(z_inst)] != .z_call) {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
     const callee_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
-    const z_call_payload = airViewOf(sema).extraData(
+    const z_call_payload = AirView.of(sema).extraData(
         Air.ZCall,
         datas[@intFromEnum(z_inst)].ty_pl.payload,
     ).data;
     const inner_call_inst = z_call_payload.inner_call;
     if (tags[@intFromEnum(inner_call_inst)] != .call) {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
     const call_op = datas[@intFromEnum(inner_call_inst)].pl_op;
     const call_payload = call_op.payload;
     const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
-    if (extra_idx < z_hidden_param_count) {
-        return .{ .failure = decodeAirFailure("decode") };
+    if (extra_idx < TaskHead.z_hidden_param_count) {
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
     const call_arg_refs: []const Air.Inst.Ref =
         @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
-    const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - z_hidden_param_count];
+    const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - TaskHead.z_hidden_param_count];
     const callee_ref = call_op.operand;
     const callee_value = (sema_mut.resolveValue(callee_ref) catch {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }) orelse {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     };
     const interned_index = callee_value.toIntern();
     if (ip.indexToKey(interned_index) != .func) {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
     const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
     const callee_info = zcu.typeToFunc(callee_ty) orelse {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     };
     if (callee_info.comptime_bits != 0) {
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
-    if (callee_info.param_types.len < z_hidden_param_count) {
-        return .{ .failure = decodeAirFailure("decode") };
+    if (callee_info.param_types.len < TaskHead.z_hidden_param_count) {
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
-    if (user_arg_refs.len != callee_info.param_types.len - z_hidden_param_count) {
-        return .{ .failure = decodeAirFailure("decode") };
+    if (user_arg_refs.len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     }
     var site = CallSite{
         .callee_ref = callee_ref,
@@ -114,7 +108,7 @@ pub fn decodeCallSite(
     // recorded as a transitive failure and kept out of codegen. So this refusal can only reach the
     // diagnostic when nothing else failed, which is the case no source change can reach.
     pt.ensureFuncBodyUpToDate(interned_index) catch {
-        return .{ .failure = decodeCalleeFailure("callee-analysis") };
+        return .{ .failure = FailureChannel.decodeCalleeFailure("callee-analysis") };
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
@@ -123,7 +117,7 @@ pub fn decodeCallSite(
     // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
     // slot).
     if (try resolveIesUnion(pt, callee_result_ty) == null) {
-        return .{ .failure = decodeCalleeFailure("callee-ies-unresolved") };
+        return .{ .failure = FailureChannel.decodeCalleeFailure("callee-ies-unresolved") };
     }
     site.frame_ty = blk: {
         zcu.comp.mutex.lock();
@@ -135,14 +129,14 @@ pub fn decodeCallSite(
         // one (whose key `dropFrameKeys` removed). Both leave the compilation failing before this
         // refusal can reach a user, and the instance key is the only one a frame is published
         // under, so no second lookup could answer for another body.
-        return .{ .failure = decodeAirFailure("decode") };
+        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
     };
     // The list is filled last: every failure above returns `.failure` rather than an error, so an
     // errdefer cannot cover it, and nothing before this point reads it. Only the user prefix is
     // kept: the hidden trailing parameters are named by position in the ABI, not by the call site,
     // so pairing each argument with its callee parameter type here makes the record exact.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
-    for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - z_hidden_param_count]) |arg_ref, param_ty| {
+    for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count]) |arg_ref, param_ty| {
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
     return .{ .ok = site };
@@ -173,7 +167,7 @@ callee_result_ty: Type,
 /// slot, in declaration order, and return how many slots were written. Both paths that build a child
 /// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
 /// count has to be the `.arg` sequence the callee's prologue reads back;
-/// `assertFramePrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
+/// `assertPrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
 /// parameter can be missing.
 ///
 /// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
@@ -193,14 +187,14 @@ pub fn appendUserParamStores(
     const gpa = pt.zcu.gpa;
     var slot_pos: usize = 0;
     for (user_args) |arg| {
-        if (!try paramNeedsSlot(writer.sema, arg.param_ty)) continue;
+        if (!try AirView.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
         const param_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, arg.param_ty)).toIntern()),
+            Air.internedToRef((try AirView.naturalPtrType(pt, arg.param_ty)).toIntern()),
             frame_typed,
-            paramSlotFieldAt(slot_pos),
+            FrameLayout.paramSlotFieldAt(slot_pos),
         );
         const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
-        if (log_context) |context| logAllocStore(writer.sema, arg.ref, context);
+        if (log_context) |context| AirWriter.logAllocStore(writer.sema, arg.ref, context);
         try out.appendSlice(gpa, &.{ param_ptr, param_store });
         slot_pos += 1;
     }

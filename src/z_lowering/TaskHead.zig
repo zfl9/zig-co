@@ -10,12 +10,10 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const abortCompilation = @import("./failure.zig").abortCompilation;
-const enumFieldRef = @import("./air_view.zig").enumFieldRef;
-const fieldPtrOf = @import("./air_view.zig").fieldPtrOf;
-const naturalPtrType = @import("./air_view.zig").naturalPtrType;
-const setBlockBody = @import("./air_view.zig").setBlockBody;
+const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
 /// AstGen so the compiler's copies cannot drift.
@@ -257,9 +255,9 @@ pub const BaseRefs = struct {
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
-            .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
-            .done_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
+            .pc_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, pc_ty)).toIntern()),
+            .yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
+            .done_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
             .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -283,7 +281,7 @@ pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
 /// (`Zcu.zTaskTypeOf` owns the key chain). The compilation's one context type stands behind every
 /// zfn's erased parameter; a miss means the registration never happened, and a caller that needs the
 /// layout has to refuse rather than guess.
-pub fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
+pub fn typeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
     return Type.fromInterned(task_ty);
 }
@@ -378,7 +376,7 @@ fn appendTerminalHook(
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
         const ctx_ptr_inst = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
+            Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
             TaskHeadLayout.ctx,
         );
@@ -396,7 +394,7 @@ fn appendTerminalHook(
 /// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
 /// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
 fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
-    const field_ptr = fieldPtrOf(sema, inst) orelse
+    const field_ptr = AirView.fieldPtrOf(sema, inst) orelse
         abortCompilation("field-pointer tag expected", .{});
     return field_ptr.base;
 }
@@ -406,7 +404,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
 /// definedness and dominance, but it sees instructions, not their position relative to the
 /// hook in the arm, so this property rested on the shape the emitter assembles -- panic
 /// rather than refuse, because a refusal would hide a stray post-hook access behind the
-/// fallback lowering (same reasoning as `assertFramePrologueSlotsWritten`).
+/// fallback lowering (same reasoning as `assertPrologueSlotsWritten`).
 ///
 /// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
 /// pointer laundered through another instruction would need the same scrutiny at review.
@@ -455,7 +453,7 @@ pub fn emitTerminalSequence(
 ) Zcu.SemaError!void {
     const yielded_state_inst = try writer.appendSetUnionTag(
         sequence.state_ptr_inst.toRef(),
-        try enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
+        try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
     );
     const yield_br_inst = try writer.appendBr(sequence.outer_block_inst, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -485,11 +483,11 @@ pub fn emitTerminalSequence(
         );
         const canceled_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
+            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
         );
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -504,12 +502,12 @@ pub fn emitTerminalSequence(
             &.{ canceled_state_inst, done_then_br_inst },
             &.{ done_state_inst, done_else_br_inst },
         );
-        try setBlockBody(sema, done_block_inst, &.{done_cond_inst});
+        try AirView.setBlockBody(sema, done_block_inst, &.{done_cond_inst});
         try outer_else.appendSlice(sema.gpa, &.{ cancel_ptr_inst, is_canceling_inst, done_block_inst });
     } else {
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         try outer_else.append(sema.gpa, done_state_inst);
     }
@@ -525,7 +523,7 @@ pub fn emitTerminalSequence(
         &.{ yielded_state_inst, yield_br_inst },
         outer_else.items,
     );
-    try setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
+    try AirView.setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
     assertNoTaskAccessAfterHook(
         sema,
         outer_else.items,

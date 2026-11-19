@@ -202,6 +202,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/tools/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/tools/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
 | 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/tools/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/tools/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的表达式事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守（同名成员保留 `pub`），所以红行是真实余量；文件根 `pub const Foo = @This();` 索引里没有容器记录，门按文本形状单独拦 |
+| 问某个顶层 import／type alias 是否已无代码引用 | `python3 work/tools/tidy-zig-layout.py --unused-imports`（门 `unused-imports`）：从 root declarations 读 import/alias，只在注释和声明头之外找引用，并沿 import 图判断“被另一个死 import 引用的 import 也是死的”；发现即退出 1 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
@@ -223,7 +224,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    `lib/std/zig/Zir.zig` 的 `Data` union 文档里就有带 `}` 的说明，手写 `braced_block` 读到它就把 union 截成 0 个字段。
 2. **缩进不表示作用域**。拆分前的单文件 pass（2026-11-18 读数）有 365 个 `fn`，其中 198 个是缩进的方法；`genBody` 在 `llvm.zig` 里也是方法。
    任何“列 0 才是函数”的正则都看不见这 198 个；任何“同缩进就是下一个声明”的规则都会把方法体的边界划到下一个 `fn` 的行号上。
-   实测：一条列 0 规则把 52 个 `airViewOf` 捕获中的 18 个归到了外层自由函数而非真正持有它的方法；不同缩进的相邻声明使 `genBody` 的窗口多算了 10 行。
+   实测：一条列 0 规则把 52 个 `AirView.of` 捕获中的 18 个归到了外层自由函数而非真正持有它的方法；不同缩进的相邻声明使 `genBody` 的窗口多算了 10 行。
 3. **关键字与子句**。`fn f() !u32` 的 `!` 被解析器在解析返回类型前吃掉，`fn_body_end` 式的行扫描无法把它补回，
    而错一个 `!` 就把每个“推断错误集”的 spawn 报成类型不匹配。`zfn` 与 `fn` 共用同一个 AST 节点（关键字在 `main_token` 上），
    按名字或按体内容推断都会把普通函数误当 zfn。
@@ -235,7 +236,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 不是某个当时够用的数字。`check-source-parsing.py` 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
-lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/failure.zig`）以 `});` 收尾而不是 `);`，
+lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
 看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 
@@ -592,11 +593,18 @@ release：0.15.2+ztask
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
 与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。
-纯过程集合用 `snake_case`，像 `Sema/arith.zig`、`Air/print.zig` 那样，例如 `task_drive.zig`、`emit_plan.zig`。
+纯过程集合同样用 PascalCase 命名，文件本身就是那个 namespace：`FailureChannel.zig`、`AirView.zig`、
+`TaskDrive.zig`、`BodyPipeline.zig` 都可直接写顶层函数，不再套 `pub const TaskDrive = struct { ... };`。文件顶层已经是
+一个 struct，`const TaskDrive = @This();` 只在该文件以 struct 为主角时使用；纯 namespace 不需要自引用。
 union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct，这种文件保留 `pub const Foo = ...;` 包装，
 或把它收进某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件里成为 `Owner.Child`；
-被多个文件独立引用的类型才单独成文件。import 方可以继续用 alias（`const appendInst = AirWriter.appendInst;`）
-保持调用点不变，所以这类搬移是结构改动，不是标识符重命名。
+被多个文件独立引用的类型才单独成文件。
+
+**import 风格**：模块一律作为 namespace 导入，写成 `const AirView = @import("./AirView.zig");`，调用点写
+`AirView.tagOf(...)`、`Operands.walk(...)`，让 owner 在阅读处可见。只有名字本身已经足够自明、namespace 只是
+噪音的原语可以保留直接 alias：`abortCompilation`、`alwaysAssert`、`log`、`debugAssert`。大写类型与类型构造器
+可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureOr = FailureChannel.FailureOr;`，因为类型名本身就是契约；
+其余 `const tagOf = ...`、`const airViewOf = ...` 这类函数 alias 不再使用。
 
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
 的 friendly 程度（逻辑收敛到 lowering pass 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
@@ -718,7 +726,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **动作**：`find*` 只查、`locate*` 返回 `InstLoc`（body + 位置）、`emit*` 追加 AIR、`expand*` 把 z 指令
   展开成普通 AIR、`rewrite*`/`redirect*` 原位改操作数；`arm` 只给 CFG 分支臂（`emitCondBrArm`／`emitTryArm`），
   控制流路径的注释用 **path**。定位族服务任意 AIR 指令（spawn 的 alloc、
-  inner `.call`、用户实参也走 `locateInstBody`），所以 `InstLoc`/`locateInstBody`/`spliceAtLoc` 不挂
+  inner `.call`、用户实参也走 `locateBody`），所以 `InstLoc`/`locateBody`/`spliceAtLoc` 不挂
   `z`/`pseudo`；只有确实只接收 z 指令的参数/局部量才叫 `z_inst`。动词与动作不符，读者就会在错的地方找代码。
 - **角色**：名字里的名词要与实际角色一致。判据是把它读回代码：只靠名字能不能选对字段、类型、分支。
 
@@ -795,7 +803,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 ### 8.5 谓词
 
-`is*` / `has*` / `needs*` / `wants*`，名字直接回答一个真假问题（`isSpawnExpansionInst`、`hasChild`、
+`is*` / `has*` / `needs*` / `wants*`，名字直接回答一个真假问题（`TaskSpawn.isExpansionInst`、`hasChild`、
 `paramNeedsSlot`、`needsExpansionTag`）。不写名词短语（`containerTag`），不把 `Is` 放中间
 （`fieldIsNamedContainer`）。
 
@@ -857,8 +865,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 同一概念多套拼法 | `suspend_sites` / `resume_rank` / `yields` 同指挂起点；`user_args` 同时指三类载荷 | 先列概念表，再决定一个词。只有角色真的不同时才分层（调用侧 `user_args` 对 callee 侧 `user_param_insts`），并在声明处写明。 |
 | 动词只叙述动作，不说明通道 | `markWalkStep` 只说明“标记”，没说标记是为了拒降、日志还是覆盖；`verify*` 一会儿 panic、一会儿返回 bool | 按失败通道选动词（§8.4）；`verify*` 不再开新名字。 |
 | 同一件事两种命名方式 | 失败助手大多按**类**命名（`decodeAirFailure` 写 `internal.decode.air`），而 `spawnRefusal` 按**它写的日志事件**命名 | 命名跟着读者能看见的那一面：助手的返回决定用户读到哪族措辞，所以按类命名；`spawnRefusal` 拥有自己的事件（`spawn-refusal: <origin>`，一个 writer 一条日志），按事件命名才能与那行日志对得上，而“refusal”对 shape 与 internal 两档都成立。不要把它“统一”成 `spawnFailure`；它现在携带两种 head-field 上限（`frame_too_large`／`alignment_too_large`），但仍是同一个 class switch（head 字段装不下 ⇒ shape，否则 decode），所以不按 payload 拆。若哪天出现不是 head-field 上限的第二种 shape 原因，才应改成按类拆。 |
-| 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`isSpawnExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
-| 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateInstBody`、`CallResultTarget`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
+| 后缀或角色不副实 | `pc_inst` 装的是 load 值；`isSpawnExpansionTag` 的参数是指令索引；`block_inst` 指向 loop/inline 容器 | 名字里的类型/角色必须能读回代码：`pc_load_inst`、`TaskSpawn.isExpansionInst`、`container_inst`。`_inst` / `_idx` / `_pos` / `_count` / `_len` 只在确实表达该量时使用。 |
+| 角色名借用实现阶段 | `PseudoLoc` 实际定位普通 alloc/call；`PseudoTarget` 实际是 call result 投递目标 | 按角色命名：`InstLoc`/`locateBody`、`CallResultTarget`；`pseudo`/`unlowered` 只描述未展开状态，不描述定位或投递。 |
 | 一个谓词覆盖三个 z tag 问题 | 用 `Air.hasZTag` 判断是否有未降 z 指令，连 inserted `z_label`/`z_br` 一起算进来 | 分开 `Air.hasZTag`（任意 z tag）、`Air.isZFrontendTag`（frontend 发出的）、`Air.isZInsertedTag`（留给后端）；搜索待展开族用 `needsExpansionTag`。 |
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
@@ -893,7 +901,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 ### 8.11 z 方言专名
 
 - **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZTaskInfo`、`recordZUserRetType`、
-  `recordZCallEdge`、`noteZYield`、`expandZCall`、`taskTypeOfZFn`、`is_zfn`、lowering pass。
+  `recordZCallEdge`、`noteZYield`、`expandZCall`、`typeOfZFn`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记

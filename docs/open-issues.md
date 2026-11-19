@@ -17,16 +17,16 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `emitPlan` | `src/z_lowering/emit_plan.zig:227` | 337 / 229 | 4 | 3 |
+| `lowerBody` | `src/z_lowering/BodyPipeline.zig:227` | 337 / 229 | 4 | 3 |
 | `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:211` | 206 / 125 | 11 | 2 |
 
-**机理**：`emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
+**机理**：`lowerBody` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
 相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
 （pc/param 槽、loop-switch alloca、value container、局部提升），可以按决策拆。
 
 **修法**（每项一个提交，均为纯重构）：
 
-- `emitPlan`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
+- `lowerBody`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
   函数里，比这 338 行更糟。
 - `SlotLayout.init`：四组决策彼此独立（pc/param 槽、loop-switch alloca、value container、局部
@@ -34,16 +34,16 @@
 
 **不拆清单**（这些长函数不是坏味道，理由随行）：
 
-- `OperandWalker.visit`（`src/z_lowering/operand_walk.zig:315`）：216/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
+- `OperandWalker.visit`（`src/z_lowering/Operands.zig:315`）：216/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
 - `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:482`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:804`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:763`）、`OperandWalker.visitExtra`（`src/z_lowering/operand_walk.zig:186`）：同一形状，分别由
+- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:763`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:186`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
-- `SpawnSite.decode`（`src/z_lowering/task_spawn.zig:271`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
-- `lowerFnBody`（`src/z_lowering/pass.zig:32`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
+- `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:271`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
+- `lowerFnBody`（`src/z_lowering/Pass.zig:32`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
 
 **整文件拆分的前提已具备**：源码读取门统一走 pass 源码集合，`section-map` 逐文件校验 banner，
 `import-boundaries` 守 `foo.zig` + `foo/` 的模块边界；按 `docs/conventions.md` §7 的文件名规则拆分即可。
@@ -54,8 +54,8 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `buildSuspensionGraph` | `src/z_lowering/SuspensionGraph.zig:891` | 171 / 131 | 12 | 5 |
-| `expandSpawnOne` | `src/z_lowering/task_spawn.zig:501` | 148 / 100 | 2 | 3 |
+| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:891` | 171 / 131 | 12 | 5 |
+| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:501` | 148 / 100 | 2 | 3 |
 | `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:603` | 132 / 99 | 0 | 4 |
 | `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:172` | 125 / 117 | 0 | 4 |
 | `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:464` | 119 / 92 | 0 | 2 |
@@ -63,20 +63,20 @@
 
 这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
 无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
-与 `emitChildCall` 是 spawn/zcall 的发射相位；`buildSuspensionGraph` 的 12 个 arm 是控制流边目录
+与 `emitChildCall` 是 spawn/zcall 的发射相位；`SuspensionGraph.build` 的 12 个 arm 是控制流边目录
 （另有 5 层控制嵌套），与 `Emitter.emitBody` 同形，`suspension-graph-arms` 按 arm 对表。
 
 **处置（排期评估，不在本条的拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
 arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验收（纯重构、四条水线命令、
 `perf-baseline.md` 读数不变），no-split 把理由写进上方“不拆清单”。优先级：
 `dominatorIntervals`（120+ code、无标签，最像可拆的纯算法）与 `BodyTree.walkBody`（先确认它是否
-只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`buildSuspensionGraph`
+只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`SuspensionGraph.build`
 先确认按 arm 拆是否只是把 switch 摊成 12 个一臂函数，判词随 suspension graph 主题；
 `Emitter.emitSwitch` 最后（发射序敏感）。六条都有判词后，本条目的 long-body 账才闭合。
 
 **回归钉（候选，按最终判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
 `BodyTree.walkBody` 的 `body-containers`；`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；
-`buildSuspensionGraph` 的 `suspension-graph-arms` 与 `SuspendCrossingFixture` 单测；
+`SuspensionGraph.build` 的 `suspension-graph-arms` 与 `SuspendCrossingFixture` 单测；
 `expandSpawnOne` 的 `run-tests.sh spawn`；`Emitter.emitChildCall` 的 `run-tests.sh zcall` 与
 `zcall-frame-transfer`/`zcall-pc-store`/`zcall-tail-cancel`。
 
@@ -84,8 +84,67 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`、`./work/gates.sh`
 四条全绿。拆分若改变发射序或放置计数，那是行为改动，不是重构。
 
-**回归钉**：`emitPlan` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
+**回归钉**：`lowerBody` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
 `dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`。
+
+### `FailureOr` 的拒绝路径不触发 `errdefer`：内部构造改原生 `E!T` + 旁路 payload
+
+**状态**：方向已确认，未排期实现；源码保持只读。落地时同步修改 `docs/failure-handling.md`
+的“判定流程”第 3 条与 `work/tools/gates/check-failure-origins.py` 的纪律说明，不改 `z-spec.md`
+的语义。
+
+**症状**：`decode`（`src/z_lowering/CallSite.zig`）在 `.user_args = .empty` 之后写
+`errdefer site.user_args.deinit(gpa)`，但 `.failure` 是成功值返回，`errdefer` 不执行。当前所有
+`.failure` 都在列表填充之前，故没有泄漏；该 `errdefer` 在任何路径上都不释放非空列表，是死代码。
+`SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig`）、`EmittedBody.buildDefinitions` 与
+`SuspensionGraph.build`（均在 `src/z_lowering/`）则是先分配再可能拒绝，分别用手写 `deinit` 与
+`graph_transferred` 标志补洞。
+
+**机理**：Zig 的 `errdefer` 只绑定 error union 的错误出口；`FailureOr(T)` 把“值或已分类拒绝”
+做成值返回，等于把拒绝从原生错误路径上挪走。`Failure` 自身不持有堆资源（审计原因字段是静态
+token），可以安全放在栈上旁路；缺的是让构造期重新走真错误路径的机制。
+
+**修法（当前方向）**：
+
+- 公共契约不变：跨步骤仍返回 `Zcu.SemaError!FailureOr(T)`；body boundary 与 expansion loop
+  继续保留 first cause、措辞与回滚。
+- 只在“分配之后仍可能拒绝”的内部 decoder / builder 里，用失败通道模块内的错误集
+  `pub const Error = Zcu.SemaError || error{ZLoweringFail}` 与边界局部 sink
+  `FailureSink { first: ?Failure }`。拒绝时调用 `sink.refuse(helperReturnedFailure)`：写入
+  first-cause sticky 字段，返回 `error.ZLoweringFail`；半构造对象的清理回到原生 `errdefer`。
+- 命名的两层作用域要分清：类型名 `Error` 是模块词法作用域，`FailureChannel.Error` 已经点明归属，
+  短名符合上游的 `Verify.Error` / `Scanner.Error` 习惯；error value 名是全局命名空间，所以 tag
+  必须带 `ZLowering` 前缀，`ZLoweringFail` 与 `AnalysisFail`／`MakeFailed` 同族。裸 `error.Fail`
+  或 `error.Refused` 会与其它模块的同名 error 合并。该 tag 不加入 `Zcu.SemaError`，只允许出现在
+  内部 `Error` 集合，必须在边界适配器内消费，不放行到 Sema／Compilation 层。
+- `FailureSink` / `sink` 描述它接住的是 `Failure` 值；方法叫 `refuse` 而非 `fail`／`record`：
+  文档里 `fail*` 专指“写诊断并返回错误”，这里只暂存未措辞的原因，措辞仍在边界。
+- 边界适配器把 `error.ZLoweringFail` 翻回 `.failure`（`sink.first orelse abortCompilation(...)`），
+  `OutOfMemory` 与 `AnalysisFail` 原样传播。
+- sink 归边界所有、沿调用链显式传入，不写 `zcu.failed_analysis`。现有 failure helper 继续
+  “写 origin 日志并返回分类原因”：多数直接返回 `Failure`，`spawnRefusal` 返回 `FailureOr(T)`；
+  sink 只接住其中的 `Failure`，必要时经 `failureOrNull()` 取回。
+  `check-failure-origins.py` 的日志与原因同源约束不变。
+- 先落 `SpawnSite.decode`、`EmittedBody.buildDefinitions`、`SuspensionGraph.build` 这三处已有人工
+  清理的形状；`decode` 当前无需清理，最小处理是删掉死 `errdefer`，与范式统一时再迁。
+
+**摩擦（落地前要认账）**：签名多一层 `catch`／适配与一个 sink 参数；`spawnRefusal` 现在返回
+`FailureOr(T)` 而非裸 `Failure`，sink 路径要么加一个裸 `Failure` 伴生 helper，要么在调用点取
+`failureOrNull()`，且不能破坏门对它的分类约定；first cause 的记录点从 body
+boundary 下移到 leaf sink，文档与门里“只有 body boundary 记 first cause”的措辞必须同步；
+`error.ZLoweringFail` 一旦漏出边界就会污染上层错误集；sink 漏写由 `refuse()` 单一入口与
+`sink.first orelse abortCompilation(...)` 兜底；迁移期间两种运输形态并存，选择依据只能是
+“拒绝是否发生在分配之后”，不能随意混用。OOM 仍走 `Zcu.SemaError`，不能因为 sink 存在就伪装成拒绝。
+
+**验收**：`./work/run-tests.sh zcall spawn`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`
+与 `./work/gates.sh --only failure-origins` 全绿；`docs/failure-handling.md` 的判定流程与门的纪律
+说明同批更新；不声明新水线，源码改动后按 `conventions.md` 的口径重建重测。
+
+**回归钉**：分配后拒绝的三处调用链与已有 origin：
+`src/z_lowering/TaskSpawn.zig` 的 `callee-func-type-unavailable`、
+`src/z_lowering/EmittedBody.zig` 的 `duplicate`、
+`src/z_lowering/SuspensionGraph.zig` 的 first cause 路径；边界适配处钉住
+`error.ZLoweringFail` 不外泄。
 
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 
@@ -114,7 +173,7 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 
 **若做，改动面**：`compileDeliveryPlace` 的 `.load` 分支先试“写者的右值 place + 受限根集合”（指针
 那例），再试“单元是形参槽”（切片那例，`deliveryCellOf` 增加形参槽分支），最后才走现在的
-`deliveryCellOf`；`markDeliveryCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
+`deliveryCellOf`；`markCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
 三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
 
 **若做的验收**：`derived-index` 与 `bump_plain` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数
@@ -170,7 +229,7 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 
 帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
 （用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的失败运输口径：`checkEmittedBody` 的重复 `z_label` id、`analyzeSpills` 的零宽定义与
+本指纹的失败运输口径：`EmittedBody.check` 的重复 `z_label` id、`analyzeSpills` 的零宽定义与
 `emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
 `.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的
 ICE；panic 只留给带不回去的站点，判据在 `failure-handling.md` 的“进程内失败”与“判定流程”。
