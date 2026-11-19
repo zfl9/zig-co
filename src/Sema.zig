@@ -8256,11 +8256,8 @@ fn zirZDeferCleanup(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
     const off: u32 = @intCast(sema.air_extra.items.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
     const owner_inst = owner.toIndexAllowNone() orelse
-        // Upstream Sema's own convention for an impossible AIR state is a raw panic: it has no
-        // `abortCompilation` (that exit belongs to `z_lowering.zig`), and this file's other
-        // invariants (`std.builtin is corrupt`) panic the same way. The anchor cannot fail here:
-        // `expandZCall` stored the index `block.addInst` returned, and `Air.Inst.Ref` marks an
-        // instruction with bit 31, so only an interned constant would answer null.
+        // `expandZCall` stored the index `block.addInst` returned, so only an interned constant
+        // could answer null here; Sema's impossible-AIR convention is a raw panic.
         @panic("zcall cleanup anchor is not an instruction");
     const owner_payload = sema.air_instructions.items(.data)[@intFromEnum(owner_inst)].ty_pl.payload;
     Air.setZCallCleanupRange(&sema.air_extra, owner_payload, .{ .off = off, .len = @intCast(members.len) });
