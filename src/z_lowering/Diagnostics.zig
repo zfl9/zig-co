@@ -27,9 +27,10 @@ fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.Er
     return msg;
 }
 
-/// Report a failure at the function's source. `first_failure` is the first cause the lowering
-/// recorded; `unlowered_tag` is the evidence a plain function left behind when no first cause was
-/// recorded. At least one must supply the report; a recorded first cause wins, because an unlowered
+/// Report a failure at the function's source. `first_failure` is the first failure the lowering
+/// recorded (the body boundary's `FailureSink.first`, read here under this name because no owner
+/// says which failure is meant); `unlowered_tag` is the evidence a plain function left behind when
+/// no failure was recorded. At least one must supply the report; a recorded failure wins, because an unlowered
 /// instruction is fallback evidence and cannot explain why the body failed. A report with neither is
 /// a contract break, not a user error.
 ///
@@ -44,7 +45,7 @@ pub fn reportFailure(
 ) Zcu.SemaError {
     const failure: Failure = if (first_failure) |known| known else .{
         .internal = .{ .unlowered_z_inst = unlowered_tag orelse
-            abortCompilation("failure report without a first cause or an unlowered instruction", .{}) },
+            abortCompilation("failure report without a recorded failure or an unlowered instruction", .{}) },
     };
     const err_msg = switch (failure) {
         .shape => |shape| try reportShapeFailure(sema, fn_src, shape),

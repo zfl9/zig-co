@@ -6,11 +6,11 @@
 
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
-| `FailureOr(T)` / `Failure` | — | 嵌套 decoder/expansion 返回“值或已分类的失败”；失败自带 `shape` 或 `internal` 原因，调用方直接传播；嵌套步骤不写共享累加器，只有 body 边界与 expansion 循环本地保留 first cause。 | 任意步骤 |
+| `Failure` + `error.ZLoweringFail` | — | 嵌套 decoder/expansion 拒绝时把原因交给 `sink.refuse`，并返回 `error.ZLoweringFail`；tag 只承担控制流，原因走侧通道（与 Sema 的 `error.AnalysisFail` + `zcu.failed_analysis` 同形）。这样拒绝走的是真错误路径，`errdefer` 在每条拒绝路径上都生效。 | 任意步骤 |
 | `return false` | 60 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `if (first_failure == null) first_failure = failure;` | 5 | body 边界与 drive/spawn 循环本地记下第一个 `Failure`；嵌套步骤已经返回原因，终端报告直接读 `first_failure`。 | body 边界与 expansion 循环 |
-| `alwaysAssert(ok, why, args)` | 46 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 94 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
+| `sink.refuse(failure)` / `sink.absorb(err)` | 108 / 4 | `refuse` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）持 `*FailureSink` 指向它。 | `FailureChannel.FailureSink` |
+| `alwaysAssert(ok, why, args)` | 44 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 76 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
@@ -27,10 +27,10 @@ grep -rc 'debugAssert(' src/z_lowering
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
 同名字样不计在内；`return false` 与 `debugAssert` 没有这个歧义，直接粗数。数字是当前调用点，
-不是契约；本表取自 2026-11-16 的行首 grep。）
+不是契约；本表取自 2026-11-19 的行首 grep。）
 
-决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → 返回 `FailureOr(T).failure`，原因随返回值走；
-body 边界与 expansion 循环 → `if (first_failure == null) first_failure = failure;` 记 first cause；自产出的不变量 → `check*`（回滚并返回
+决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → `return sink.refuse(failure)`，原因与 tag 同一行；
+body 边界 → 用 `sink.absorb(err)` 收下 tag，终端报告读 `sink.first`；自产出的不变量 → `check*`（回滚并返回
 `internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或 `abortCompilation`。某个检查该落哪一档，
 由下面那张分桶表与“判定流程”决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
 
@@ -56,9 +56,9 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
 `internal` 的 `check`／`decode` 两个成员、`Shape` 的成员都是措辞和日志的 payload，不是第三种类别。
-`first_failure` 是 `?Failure`；first cause sticky，未记录时为 `null`。
+`FailureSink.first` 是 `?Failure`，且只在空槽时写入：最早的那次拒绝就是终端报告读到的那个，未记录时为 `null`。
 `internal` 还有一个 `.unlowered_z_inst`：普通函数留下的 z instruction；它不是 check，也不进
-`first_failure`，只在没有 first cause 时作为终端报告的 fallback。
+`first`，只在没有已记录失败时作为终端报告的 fallback。
 
 两个类各自的成员都只能装“本类能措辞”的东西：
 
@@ -75,7 +75,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 
 | 档 | 判据：这个检查失败时，用户能改什么？ | 机制 |
 |---|---|---|
-| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | 返回 `FailureOr(T).failure`（append 前无改动），或让 body 边界/expansion 循环的 `first_failure` 收到该失败；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
+| 用户可写的形状 | 改他的程序。从源码够得着，即便答案是"还不支持"。 | `return sink.refuse(failure)`（append 前无改动），原因由 body 边界的 `first` 收到；终端报告按 `shape` 成文。定位诊断，绝不静默。 |
 | 编译器自检 | 什么都改不了：pass 在拿自己刚写出来的体对照自己的法规。 | `check*` 降级（`AirChecks.checkLowered`、`EmittedBody.check`、`EmittedBody.checkSlotAlign`、`PlanSession.checkPlan`）：zfn 体在 snapshot 内，失败 restore AIR、drop frame keys，由 body 边界按返回的 `Failure` 措辞；`AirChecks.checkLowered` 额外写 `rollback:`，其他 check 不各写一行。自检失败是 `internal.check`，`EmittedBody.check` 的走查未建模（unmodeled）是 `shape.instruction`；不 panic。 |
 | 内部不变量 | 什么都改不了，而且跟用户的程序无关：编译器的两层对编译器自己造的程序说法不一致，或某步登记和数据模型写的法规冲突。 | `alwaysAssert`（布尔不变量）或 `abortCompilation`（直接陈述矛盾事实）：带着被违反的事实 panic。判据是**带不回去**，不是“拒绝会误导”；三条约束见“判定流程”。 |
 
@@ -87,8 +87,9 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `walkUnsupportedNote`：四个 tag 是封闭集，门 `walk` 守着）。
 2. 这个调用点能返回 `Failure` 吗（error union、能到 body 边界）？不能（纯 `u32` helper、`orelse`
    值位置）→ 先判断 helper 签名能不能抬；抬不动才 `alwaysAssert`/`abortCompilation`。
-3. 能返回，但返回路径会泄漏或留下半套状态吗？注意 `errdefer` 不会在 `.failure` 返回时执行。会 →
-   先显式 `deinit`，或把检查前移；实在不行才 panic，并在报文里写清为什么不能返回。
+3. 能返回，但返回路径会泄漏或留下半套状态吗？拒绝走的是 `error.ZLoweringFail`，所以 `errdefer`
+   会在每条拒绝路径上执行；先确认清理挂在 `errdefer` 上（而不是手写 `deinit`＋`return`），再把检查前移。
+   清理确实装不进 `errdefer` 时才 panic，并在报文里写清为什么不能返回。
 4. 都能 → 读输入的体或表失败（Sema 的布局、容器体、自己派生的 plan、spill 候选、callee 体）→
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
@@ -165,19 +166,19 @@ walk 与自己刚读的体对不上”，没有任何程序能触发，报文说
 
 ### 回滚边界
 
-zfn 的体在 driver expansion 之前取 snapshot：drive／spawn／lower／verify 任一失败都 restore AIR、
-drop frame keys，再由 body 边界报告 first cause。普通函数不取 snapshot：展开是原位改写，失败就留下
-z instruction；终端报告优先用已记录的 `first_failure`，没有 `first_failure` 时才用 unlowered tag。这个不对称是有意的：
+zfn 的体在 driver expansion 之前取 snapshot：drive／spawn／lower／verify 任一拒绝都 restore AIR、
+drop frame keys，再由 body 边界报告 `sink.first`。普通函数不取 snapshot：展开是原位改写，失败就留下
+z instruction；终端报告优先用已记录的 `sink.first`，没有已记录失败时才用 unlowered tag。这个不对称是有意的：
 普通函数留下的未降指令就是证据，zfn 的 frame／plan 是一体的，半套不能留。
 
 ### 失败原点：日志与返回值出自同一个助手
 
-失败在两个地方留痕：`log.debug("failure: decode")` 给 debug transcript，`FailureOr.failure` 给调用方。
+失败在两个地方留痕：`log.debug("failure: decode")` 给 debug transcript，`Failure` 值给调用方（`refuse` 把它记进 sink）。
 两处分开写，日志就会点名一个报文永远拿不到的原点，而用户看到的是没有原因的 `internal compiler error`。
 原点不是装饰，它是“哪一步拒的”的唯一记录。
 
 所以规则是结构性的：**本文件里的每一行 `failure:` 都由失败助手写出，每个助手都返回一个已分类的
-`Failure`（spawn 家族返回 `FailureOr(T).failure`）**。助手是封闭集合：
+`Failure`（`spawnRefusal` 经 `sink.refuse` 记录同一个值并产出 tag）**。助手是封闭集合：
 
 | 助手 | 返回的失败 | 用途 |
 |---|---|---|
@@ -187,16 +188,20 @@ z instruction；终端报告优先用已记录的 `first_failure`，没有 `firs
 | `instructionFailure` | `shape.instruction{tag}` | 原点能点名指令时，报文用 tag；origin 只进日志 |
 | `decodeDriveFailure` | `internal.decode.drive{origin}` | `@resume`/`@cancel` 家族：前端拒过操作数形状，其余是 drive 步骤自己的查找 |
 | `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
-| `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`；带尺寸或对齐的那两档才进 shape |
+| `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.refuse` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
 `decodeAirFailure` 的 origin 可以是阶段级：`decode` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 
 操作数走查的调用点直接使用 `instructionFailure("operand-walk", tagOf(...))`，不保留固定 origin 的 wrapper；`operand-walk` 只进日志，tag 进 payload。
 
-`if (first_failure == null) first_failure = failure;` 只在 `lowerFnBody` 的 body 边界和 `TaskDrive.expand`/`TaskSpawn.expand` 的 expansion 循环调用；decoder、expansion、emitter、prologue 全部
-把 `Failure` 放在返回值里，不再写共享累加器。`work/tools/gates/check-failure-origins.py`
-（门 `failure-origins`）同时检查 origin 日志的归属和 first-cause 位置的封闭性，所以新增拒绝点必须选一个助手，
+第一个失败的记账只有一处：body 边界的 `FailureSink`。`sink.refuse(failure)` 是它唯一的写入者，并且
+只在槽空时写（sticky），所以最早那次拒绝胜出；`TaskDrive.expand`/`TaskSpawn.expand` 这两个 expansion
+循环把每个站点的拒绝交给 sink，扫完剩余站点后若本轮有站点被拒再 `return error.ZLoweringFail`——扫描
+不停是为了不让拒绝顺序改变未降 `z_spawn` 的集合，而 tag 必须回传，否则调用方会拿含未展开指令的体继续
+建表。`sink.absorb(err)` 是边界唯一的消费者：收下 tag 并断言原因已在。
+`work/tools/gates/check-failure-origins.py`（门 `failure-origins`）检查 origin 日志的归属、sink 写入者
+的唯一性与 sticky 守卫，以及 `.failure` 值返回与 `FailureOr` 不得复现；新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
 拒绝点的细节行（`verify-operand …`、`rewrite-unmodeled …`、`walk-unmodeled …`、`spill-rewrite …`）不带
@@ -480,18 +485,19 @@ zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 not
 
 ## 返回约定
 
-- `bool`：true = 收了/降了；false = 普通谓词的“不”或 append 前的无原因判定。嵌套步骤的失败不再
-  用布尔侧信道报告，调用方从 `FailureOr(T).failure` 拿原因；不变量破坏用 `abortCompilation`，
-  不要用 false。
+- `bool`：true = 收了/降了；false = 普通谓词的“不”或 append 前的无原因判定。嵌套步骤的拒绝不用
+  布尔侧信道报告，也不塞进返回值：调用点 `return sink.refuse(failure)` 同时交出原因与 tag；
+  不变量破坏用 `abortCompilation`，不要用 false。
 - `?T`：真正的可选查找；null = “没有这个对象”，**永远不携带失败**。当前的例子是
   `resolveTerminalHook`（没有 hook）与 `callResultLocation`（没有投递目标）；真正的 absence 不要为了
-  统一改写成 `FailureOr`。
-- `FailureOr(T)`：要么 `ok: T`，要么 `failure: Failure`。decoder、expansion、plan 步骤、emitter 与
-  prologue 都返回它；调用方传播 `.failure`，body 边界和 expansion 循环本地保留 `first_failure`。
-  `Failure` 已经区分 `shape`／`internal`；结果联合只有 `FailureOr(T)`，不设专用的 step/spawn
-  联合，也不保留兼容别名。
-- `Zcu.SemaError!T` / `!?T`：可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
-  `AnalysisFail`，绝不是形状不匹配（形状走 `FailureOr.failure`）。这里的 `?T` 仍按上一条解释。
+  统一改写成 `Failure` 承载的类型。
+- `FailureChannel.Error!T`（= `Zcu.SemaError || error{ZLoweringFail}`）：pass 内部可失败步骤的唯一形状。
+  拒绝返回 `error.ZLoweringFail`，原因由 `sink.refuse` 记在该 body 的 `FailureSink.first`；
+  `OutOfMemory`／`AnalysisFail` 原样传播，边界 `absorb` 收下 tag。`Failure` 已经区分 `shape`／`internal`，
+  tag 不再承载类别。
+- `Zcu.SemaError!T` / `!?T`：对外的可失败（＋可选）；错误是 `OutOfMemory` 或已经记录诊断的
+  `AnalysisFail`，绝不是形状不匹配（形状走 `error.ZLoweringFail`，且 `ZLoweringFail` 不在
+  `Zcu.SemaError` 里，所以漏出边界是编译错误）。这里的 `?T` 仍按上一条解释。
   操作数走查的 `ok = false` 只回答程序形状；四条 visit 返回 `SemaError!VisitResult`，caller 先 `try`
   后判 `ok`。没有能驱动走查的 Sema 级夹具来测 `failing_allocator` 路径，OOM 通道由类型系统与
   调用顺序保证。

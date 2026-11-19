@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep a failure's origin log and its returned cause in one helper.
+"""Keep a failure's origin log and its recorded cause in one helper.
 
 `Failure` is what a diagnostic can say about a refusal, and `log.debug("failure: ...")` is
 the breadcrumb a reader of the debug transcript follows. If a site writes one without the other,
@@ -10,14 +10,16 @@ The rule this gate enforces is structural:
 
   * every `failure:` line is written by a known failure helper;
   * every such helper returns a classified `Failure` (shape or internal);
-  * spawn refusal logs come from the spawn refusal helper, and that helper returns a spawn
-    failure;
-  * the first cause is a local `?Failure`; only the body boundary and the drive/spawn loops record
-    it with `if (first_failure == null)`, because nested steps return their cause instead of writing
-    through a shared accumulator.
+  * spawn refusal logs come from the spawn refusal helper, and that helper records a spawn
+    failure through the sink (its `limit` argument is the class switch, so it returns the tag);
+  * the pass has one first-failure ledger and one writer: `FailureSink.refuse` fills `first` only
+    while it is empty, which is what makes the earliest refusal win however many steps run after
+    it. `FailureSink.absorb` is the one consumer, and it asserts the reason exists;
+  * a refusal is never carried as a value: `.failure` returns and `FailureOr(T)` are retired, so a
+    true absence stays `?T` and `errdefer` keeps working on every refusal path.
 
-Nothing else catches a helper that logs and forgets to return the cause: both halves compile, and
-the missing half only shows up when a program is refused.
+Nothing else catches a helper that logs and forgets to record, or a sink writer that overwrites an
+earlier failure: both compile, and the drift only shows up when a program is refused.
 
 Usage:
     python3 work/tools/gates/check-failure-origins.py [--file src/z_lowering.zig]
@@ -49,25 +51,30 @@ FAILURE_HELPERS = {
 }
 
 # The spawn refusal is its own log spelling because one refusal carries the structured size the
-# user-facing diagnostic translates and every other one is a failed read of Sema's parts.
-# `spawnRefusal` writes that line and returns the failure; there is no separate log-only helper.
+# user-facing diagnostic translates and every other one is a failed read of Sema's parts. The
+# `limit` argument is the class switch, so the helper records the failure through the sink and
+# yields `error.ZLoweringFail`; there is no separate log-only helper.
 SPAWN_REFUSAL_HELPERS = {
     "spawnRefusal": "spawn refusal: shape.spawn with the frame size or alignment, or internal.decode.spawn",
 }
 
 FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
-# The body boundary and the two expansion loops keep a local first cause while they skip failed
-# sites; only those call sites own the accumulator. Both expansion loops are named `expand`, so the
-# registry keys on the owning file too: a bare `expand` would admit a first cause in either loop
-# (and any future function of that name) without proving the other one still records its own.
-FIRST_CAUSE_FNS = {
-    ("Pass.zig", "lowerFnBody"),
-    ("TaskDrive.zig", "expand"),
-    ("TaskSpawn.zig", "expand"),
-}
-FIRST_CAUSE = "if (first_failure == null) first_failure = failure;"
-EXPECTED_FIRST_CAUSES = 5
+# The single ledger and its single writer. `refuse` records and yields the tag; the guard is what
+# makes the record sticky, and dropping it would let a later step overwrite the reported failure.
+SINK_WRITER = "self.first = failure"
+SINK_WRITER_GUARD = "if (self.first == null)"
+SINK_WRITER_OWNER = ("FailureChannel.zig", "refuse")
+# The single consumer. The boundary ends the tag here, and the assertion is the always-on check
+# that a tag can never arrive without a reason -- `refuse` is the only producer, so a missing one
+# means the tag travelled through a path that did not record it.
+SINK_CONSUMER_OWNER = ("FailureChannel.zig", "absorb")
+SINK_CONSUMER_ASSERT = "alwaysAssert(self.first != null"
+SINK_CONSUMER_TRANSPORT = "error.OutOfMemory"
+# Retired channels. A refusal returned as a value is what disabled `errdefer`, so it is not a style
+# preference: nothing may reintroduce the union that carried it.
+RETIRED_VALUE_RETURN = ".{ .failure ="
+RETIRED_UNION = "FailureOr"
 
 
 def innermost_function(record, offset):
@@ -130,8 +137,9 @@ def main():
     problems = []
     failure_logs = 0
     spawn_logs = 0
-    first_causes = 0
-    first_cause_fns = set()
+    sink_writers = 0
+    sink_writer_fns = set()
+    sink_consumer_fns = set()
 
     for i, line in enumerate(lines):
         if FAILURE_LOG in line:
@@ -157,24 +165,34 @@ def main():
                     f"{where(i)}: `{name}` writes a spawn refusal record but is not a registered helper"
                 )
 
-        if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
-            first_causes += 1
+        if SINK_WRITER in line and not line.lstrip().startswith("//"):
+            sink_writers += 1
             enclosing = innermost_function(record, source_offset(lines, i))
             if enclosing is None:
-                problems.append(f"{where(i)}: first cause recorded outside any function")
+                problems.append(f"{where(i)}: first-failure record outside any function")
             else:
                 origin = source_set.origin(enclosing["span"]["start"])[0].name
                 owner = (origin, enclosing["name"])
-                if owner not in FIRST_CAUSE_FNS:
-                    allowed = ", ".join(f"{file}:{name}" for file, name in sorted(FIRST_CAUSE_FNS))
+                if owner != SINK_WRITER_OWNER:
                     problems.append(
-                        f"{where(i)}: first cause recorded outside {allowed}; "
-                        "return the Failure from the nested step and record it at the body boundary or expansion loop"
+                        f"{where(i)}: `{owner[0]}:{owner[1]}` writes the first-failure slot; "
+                        f"only {SINK_WRITER_OWNER[0]}:{SINK_WRITER_OWNER[1]} may, so the record stays sticky"
                     )
                 else:
-                    first_cause_fns.add(owner)
+                    sink_writer_fns.add(owner)
 
-    bodies = declared_bodies(record, source, set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS))
+        for retired in (RETIRED_VALUE_RETURN, RETIRED_UNION):
+            if retired in line and not line.lstrip().startswith("//"):
+                problems.append(
+                    f"{where(i)}: retired refusal channel `{retired}`; "
+                    "return the tag through `sink.refuse(failure)` and keep absence in `?T`"
+                )
+
+    bodies = declared_bodies(
+        record,
+        source,
+        set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS) | {"refuse", "absorb"},
+    )
     for name, family in FAILURE_HELPERS.items():
         if name not in bodies:
             problems.append(f"{path.name}: failure helper `{name}` is gone; update this gate")
@@ -192,8 +210,33 @@ def main():
         body = bodies[name]
         if SPAWN_LOG not in body:
             problems.append(f"{path.name}: `{name}` does not write the spawn refusal record")
-        if ".failure = .{ .shape = .{ .spawn" not in body and ".failure = .{ .internal = .{ .decode = .{ .spawn" not in body:
-            problems.append(f"{path.name}: `{name}` does not return a spawn Failure")
+        if (
+            "sink.refuse(.{ .shape = .{ .spawn" not in body
+            and "sink.refuse(.{ .internal = .{ .decode = .{ .spawn" not in body
+        ):
+            problems.append(f"{path.name}: `{name}` does not record a spawn Failure")
+
+    refuse_body = bodies.get("refuse")
+    if refuse_body is None:
+        problems.append(f"{path.name}: `FailureSink.refuse` is gone; update this gate")
+    else:
+        if SINK_WRITER not in refuse_body:
+            problems.append(f"{path.name}: `refuse` does not record the failure")
+        if SINK_WRITER_GUARD not in refuse_body:
+            problems.append(
+                f"{path.name}: `refuse` records without the `{SINK_WRITER_GUARD}` guard; "
+                "a later refusal would overwrite the one the boundary reports"
+            )
+    absorb_body = bodies.get("absorb")
+    if absorb_body is None:
+        problems.append(f"{path.name}: `FailureSink.absorb` is gone; update this gate")
+    else:
+        if SINK_CONSUMER_ASSERT not in absorb_body:
+            problems.append(
+                f"{path.name}: `absorb` swallows `error.ZLoweringFail` without asserting a recorded failure"
+            )
+        if SINK_CONSUMER_TRANSPORT not in absorb_body:
+            problems.append(f"{path.name}: `absorb` does not hand the transport errors back")
 
     for i, line in enumerate(lines):
         if "decline.record(" in line or "decline step=" in line:
@@ -201,18 +244,14 @@ def main():
                 f"{where(i)}: retired failure channel; return `Failure` or use the local first-cause form"
             )
 
-    if first_causes != EXPECTED_FIRST_CAUSES:
+    if sink_writers != 1:
         problems.append(
-            f"{path.name}: expected {EXPECTED_FIRST_CAUSES} first-cause records, found {first_causes}; "
-            "update this gate with the new body boundary or expansion loop"
+            f"{path.name}: expected exactly one first-failure writer, found {sink_writers}; "
+            "the body boundary's sink is the pass's only ledger"
         )
-    missing_first_cause_fns = FIRST_CAUSE_FNS - first_cause_fns
-    if missing_first_cause_fns:
-        missing = sorted(f"{file}:{name}" for file, name in missing_first_cause_fns)
-        problems.append(
-            f"{path.name}: first cause missing from {missing}; "
-            "each body boundary and expansion loop must keep its local first cause"
-        )
+    if sink_writer_fns != {SINK_WRITER_OWNER}:
+        missing = sorted(f"{file}:{name}" for file, name in {SINK_WRITER_OWNER} - sink_writer_fns)
+        problems.append(f"{path.name}: first-failure writer missing from {missing}")
 
     if problems:
         for problem in problems:
@@ -224,7 +263,7 @@ def main():
         return 1
     print(
         f"failure origins: OK  {failure_logs} failure record(s) in {len(FAILURE_HELPERS)} helpers, "
-        f"{spawn_logs} spawn refusal record(s), {first_causes} first-cause record(s)"
+        f"{spawn_logs} spawn refusal record(s), 1 first-failure writer"
     )
     return 0
 

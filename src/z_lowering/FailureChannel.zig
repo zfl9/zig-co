@@ -5,6 +5,7 @@
 // ==== Failure channel ====
 const std = @import("std");
 const Air = @import("../Air.zig");
+const Zcu = @import("../Zcu.zig");
 
 pub const log = std.log.scoped(.z_lowering);
 
@@ -58,8 +59,8 @@ const debugAssert = std.debug.assert;
 /// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
 /// because that token is the only stable name the refusal has. An unlowered z instruction in a
-/// plain function is reported from `unlowered_tag`, not part of the terminal first cause, so it
-/// cannot be mistaken for a cause the pass chose.
+/// plain function is reported from `unlowered_tag`, not part of the terminal first failure, so it
+/// cannot be mistaken for a failure the pass chose.
 pub const Failure = union(enum) {
     shape: Shape,
     internal: Internal,
@@ -279,25 +280,55 @@ pub const Failure = union(enum) {
     }
 };
 
-/// A step that either produced a value or refused with a classified failure. A decoder that can
-/// answer `.failure` carries the cause in the value, so the caller never has to guess whether a
-/// missing value means "no object" or "refused after explaining why". A true absence stays `?T`; it
-/// never records a failure.
-pub fn FailureOr(comptime T: type) type {
-    return union(enum) {
-        ok: T,
-        failure: Failure,
+/// The pass's internal error set: `Zcu.SemaError` plus the tag a refusal travels on.
+/// `OutOfMemory` and `AnalysisFail` keep their upstream meaning and carry no reason of their own;
+/// `ZLoweringFail` says a step refused and recorded which `Failure` in the `FailureSink`. The tag is
+/// absent from `Zcu.SemaError` on purpose: a refusal that escapes a public entry is a compile error
+/// rather than a diagnostic the front end cannot word, and `FailureSink.absorb` is the one place
+/// that converts it back.
+pub const Error = Zcu.SemaError || error{ZLoweringFail};
 
-        /// The failure, or null when the step produced its value. Callers that only propagate use
-        /// this to keep the success path a plain switch.
-        pub fn failureOrNull(self: @This()) ?Failure {
-            return switch (self) {
-                .ok => null,
-                .failure => |failure| failure,
-            };
+/// Where a refusal's reason travels. A step hands back `error.ZLoweringFail` and keeps the reason
+/// beside the error, the way Sema returns `error.AnalysisFail` after recording the message in
+/// `zcu.failed_analysis`: the tag is control flow, the sink is the payload. That split is what keeps
+/// `errdefer` working on every refusal path -- a `.failure` value return would be a successful
+/// return and skip it.
+///
+/// `first` holds the body's first recorded failure and only ever fills from empty: the body boundary
+/// reports one failure (`Diagnostics.reportFailure`), and the expansion loops keep walking after a
+/// site refuses, so the earliest refusal must win however many steps run afterwards.
+///
+/// The sink belongs to the body boundary. Per-body objects (`PlanSession`, `BodyPrologue`,
+/// `Emitter`, `EmittedBody`) hold a `*FailureSink` to it rather than a sink of their own, so one
+/// body has one ledger however many objects record into it. Inside the sink no field repeats the type (`first`, not
+/// `first_failure`); outside it, where no owner says which failure is meant, the name stays
+/// `first_failure`.
+pub const FailureSink = struct {
+    first: ?Failure = null,
+
+    /// Record `failure` and yield the tag that returns it through the error union. The parameter is
+    /// not optional: a refusal without a reason cannot be spelled, so no site can write its origin
+    /// in the debug log and forget the payload. The result is an error *set* value, which is what
+    /// lets a call site write `return sink.refuse(failure)` and keep the reason and the tag on one
+    /// line.
+    pub fn refuse(self: *FailureSink, failure: Failure) Error {
+        if (self.first == null) self.first = failure;
+        return error.ZLoweringFail;
+    }
+
+    /// End one step's error at the boundary: `error.ZLoweringFail` stops here, because its reason is
+    /// already in `first`, while `OutOfMemory` and `AnalysisFail` keep travelling. `refuse` is the
+    /// only producer of the tag, so a missing reason means the tag came back through a path that
+    /// never recorded one; the assertion is always on, because the report below would otherwise
+    /// reach the user with nothing to print.
+    pub fn absorb(self: *FailureSink, err: Error) Zcu.SemaError!void {
+        switch (err) {
+            error.ZLoweringFail => alwaysAssert(self.first != null, "error.ZLoweringFail without a recorded failure", .{}),
+            error.OutOfMemory => return error.OutOfMemory,
+            error.AnalysisFail => return error.AnalysisFail,
         }
-    };
-}
+    }
+};
 
 /// Record that a step could not read the body it was handed. Every `failure:` line in this file is
 /// written by one of the failure helpers (`decodeAirFailure`, `decodeAirFailureFmt`,

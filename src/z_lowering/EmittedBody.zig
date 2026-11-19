@@ -20,7 +20,6 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskHead = @import("./TaskHead.zig");
 const DefinitionVisibility = Operands.DefinitionVisibility;
 const Failure = FailureChannel.Failure;
-const FailureOr = FailureChannel.FailureOr;
 const InstTable = BodyTree.InstTable;
 const RefReader = Operands.RefReader;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
@@ -292,6 +291,9 @@ done_label: u32,
 yield_label: u32,
 missed_refs: []const bool,
 gpa: std.mem.Allocator,
+/// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
+/// inside the emitter's transaction, and the reason has to reach the boundary's report.
+failures: *FailureChannel.FailureSink,
 
 /// Labels split the flat body into blocks: a label opens a block, and everything up to the next
 /// label belongs to it. `block_of_pos` maps each position to its block; `label_block` keeps the
@@ -309,24 +311,18 @@ const Blocks = struct {
     }
 };
 
-fn verify(self: *const EmittedBody) !FailureOr(void) {
-    if (self.body.len == 0) return .{ .ok = {} };
-    var blocks = switch (try self.buildBlocks()) {
-        .ok => |blocks| blocks,
-        .failure => |failure| return .{ .failure = failure },
-    };
+fn verify(self: *const EmittedBody) FailureChannel.Error!void {
+    if (self.body.len == 0) return;
+    var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
-    if ((try self.checkExitPair()).failureOrNull()) |failure| return .{ .failure = failure };
-    var pos_of = switch (try self.buildDefinitions()) {
-        .ok => |pos_of| pos_of,
-        .failure => |failure| return .{ .failure = failure },
-    };
+    try self.checkExitPair();
+    var pos_of = try self.buildDefinitions();
     defer pos_of.deinit(self.gpa);
-    if ((try self.checkAlignment()).failureOrNull()) |failure| return .{ .failure = failure };
-    return self.checkVisibility(&blocks, &pos_of);
+    try self.checkAlignment();
+    try self.checkVisibility(&blocks, &pos_of);
 }
 
-fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
+fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
     var blocks = Blocks{};
     errdefer blocks.deinit(self.gpa);
     blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
@@ -347,16 +343,15 @@ fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
             // internal check, the same channel as the duplicate instruction it looks for.
             const entry = try blocks.label_block.getOrPut(self.gpa, id);
             if (entry.found_existing) {
-                blocks.deinit(self.gpa);
-                return .{ .failure = FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}) };
+                return self.failures.refuse(FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}));
             }
             entry.value_ptr.* = block;
         }
     }
-    return .{ .ok = blocks };
+    return blocks;
 }
 
-fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
+fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
     const view = AirView.of(self.sema);
     // The shared-exit premise every rule below relies on: a lowered body has exactly two native
     // returns, one immediately after the done label and one immediately after the yield label.
@@ -382,37 +377,36 @@ fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
         }
     }
     if (native_ret_count != 2) {
-        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}) };
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "native_ret={d}", .{native_ret_count}));
     }
     const done_at = done_pos orelse
-        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}) };
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "done_label={d} absent", .{self.done_label}));
     const yield_at = yield_pos orelse
-        return .{ .failure = FailureChannel.emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}) };
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(.exit_pair, "yield_label={d} absent", .{self.yield_label}));
     // The equality tests below index the instruction after each terminal label. State the bounds
     // first so the index is proved safe before the structural comparison reads it; a label at the
     // end of the body is a malformed emitted body, not a reason to trust the following test.
     if (done_at + 1 >= self.body.len or yield_at + 1 >= self.body.len) {
-        return .{ .failure = FailureChannel.emittedBodyFailure(
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(
             .exit_pair,
             "done_label={d} yield_label={d} body_len={d}",
             .{ done_at, yield_at, self.body.len },
-        ) };
+        ));
     }
     if (native_ret_positions[0] != done_at + 1 or
         AirView.tagOf(self.sema, self.body[done_at + 1]) != .ret or
         native_ret_positions[1] != yield_at + 1 or
         AirView.tagOf(self.sema, self.body[yield_at + 1]) != .ret)
     {
-        return .{ .failure = FailureChannel.emittedBodyFailure(
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(
             .exit_pair,
             "done_label={d} yield_label={d} ret_pos={d},{d}",
             .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
-        ) };
+        ));
     }
-    return .{ .ok = {} };
 }
 
-fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
+fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
     // Every instruction is laid down once: a second copy would hand the backend two definitions
     // of one value, and its uses would follow whichever copy came first. Positions come along
     // because the visibility test below needs a definition's block and its order.
@@ -421,22 +415,21 @@ fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
     try pos_of.reset(self.gpa, @intCast(self.sema.air_instructions.len));
     for (self.body, 0..) |inst, pos| {
         if (pos_of.contains(inst)) {
-            pos_of.deinit(self.gpa);
-            return .{ .failure = FailureChannel.emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}) };
+            return self.failures.refuse(FailureChannel.emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
         }
         pos_of.set(inst, @intCast(pos));
     }
-    return .{ .ok = pos_of };
+    return pos_of;
 }
 
-fn checkAlignment(self: *const EmittedBody) !FailureOr(void) {
+fn checkAlignment(self: *const EmittedBody) FailureChannel.Error!void {
     // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim
     // is a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as
     // soon as the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
-    return checkSlotAlign(self.sema, self.body, self.frame_base, self.result_ptr);
+    return checkSlotAlign(self.sema, self.body, self.frame_base, self.result_ptr, self.failures);
 }
 
-fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) !FailureOr(void) {
+fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) FailureChannel.Error!void {
     const block_count: u32 = @intCast(blocks.starts.items.len);
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
@@ -483,18 +476,18 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
             // A flagged instruction names an operand the walk does not report, so the check below
             // would read a short operand list and pass on a shape it cannot see.
             if (inst_idx < self.missed_refs.len and self.missed_refs[inst_idx]) {
-                return .{ .failure = FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
+                return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} pos={d}", .{
                     @tagName(AirView.tagOf(self.sema, inst)), inst_idx, pos,
-                }) };
+                }));
             }
             visibility.at_pos = @intCast(pos);
             const result = try walker.visit(inst, .{ .check = .{ .visibility = &visibility } });
             if (!result.ok) {
-                return .{ .failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst) };
+                const failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst);
+                return self.failures.refuse(failure);
             }
         }
     }
-    return .{ .ok = {} };
 }
 
 /// Explain a failed visibility walk. The walk answered "no" for one of two different reasons,
@@ -560,7 +553,7 @@ fn explainInvisibleOperand(
 /// every instruction an operand names is already defined on every path that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
 /// The backend reports a broken module without naming the body; failing here keeps the failure
-/// inside the pass, where the returned failure is the report. An instruction the operand walk
+/// inside the pass, where the recorded failure is the report. An instruction the operand walk
 /// cannot answer for carries a shape failure (`instruction`), so the wording names the construct
 /// instead of the stage that noticed it.
 ///
@@ -574,7 +567,8 @@ pub fn check(
     yield_label: u32,
     missed_refs: []const bool,
     gpa: std.mem.Allocator,
-) !FailureOr(void) {
+    failures: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const emitted = EmittedBody{
         .sema = sema,
         .body = body,
@@ -584,6 +578,7 @@ pub fn check(
         .yield_label = yield_label,
         .missed_refs = missed_refs,
         .gpa = gpa,
+        .failures = failures,
     };
     return emitted.verify();
 }
@@ -705,7 +700,8 @@ fn checkSlotAlign(
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,
     result_ptr_inst: ?Air.Inst.Index,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = sema.pt.zcu;
     const view = AirView.of(sema);
     for (body) |inst| {
@@ -722,10 +718,9 @@ fn checkSlotAlign(
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try AirView.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return .{ .failure = FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}) };
+            return sink.refuse(FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
         }
     }
-    return .{ .ok = {} };
 }
 
 /// The hidden parameters must stay inside their own region.

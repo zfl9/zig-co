@@ -17,7 +17,6 @@ const FailureChannel = @import("./FailureChannel.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const AirSnapshot = AirChecks.AirSnapshot;
-const Failure = FailureChannel.Failure;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -49,9 +48,10 @@ pub fn lowerFnBody(
     }
 
     var record: FnLoweringRecord = .{ .is_zfn = is_zfn };
-    // First failure for the terminal report. The expansions and the plan walk return their cause;
-    // this body boundary keeps the first one and owns the rollback.
-    var first_failure: ?Failure = null;
+    // The body's failure ledger. The expansions, the plan walk and the emitter record their
+    // refusals into it and return `error.ZLoweringFail`; this boundary reports `first` once the
+    // body has been rolled back or left unlowered.
+    var failures: FailureChannel.FailureSink = .{};
     // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
     // caller and empties them on return, so scanning the whole table is scanning the body. That is
     // what makes the per-body counters below -- and the two `abortCompilation` calls that read
@@ -130,9 +130,7 @@ pub fn lowerFnBody(
 
     const driver_z_insts = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
     if (driver_z_insts > 0) {
-        if ((try TaskDrive.expand(pt, sema)).failureOrNull()) |failure| {
-            if (first_failure == null) first_failure = failure;
-        }
+        TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         // A zfn body's spawn sites wait for its own layout: a site sizes the spawned task's
         // allocation from the target frame and types the prologue's frame pointer from it, so a
         // worker spawning its own type has no frame to read until this body published one, and a
@@ -140,20 +138,17 @@ pub fn lowerFnBody(
         // expands anything). The emitter expands them, right after publishing; a plain body has no
         // frame of its own, so it keeps this order.
         if (!is_zfn) {
-            if ((try TaskSpawn.expand(pt, sema)).failureOrNull()) |failure| {
-                if (first_failure == null) first_failure = failure;
-            }
+            TaskSpawn.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
     }
 
     if (is_zfn) {
-        switch (try BodyPipeline.lowerZFnBody(pt, func_index, sema)) {
-            .ok => record.is_lowered = true,
-            .failure => |failure| {
-                if (first_failure == null) first_failure = failure;
-                if (snapshot) |*held| held.restore(sema) else abortCompilation("zfn lowering without a snapshot", .{});
-                BodyTree.dropFrameKeys(pt, func_index);
-            },
+        if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &failures)) |_| {
+            record.is_lowered = true;
+        } else |err| {
+            try failures.absorb(err);
+            if (snapshot) |*held| held.restore(sema) else abortCompilation("zfn lowering without a snapshot", .{});
+            BodyTree.dropFrameKeys(pt, func_index);
         }
     }
 
@@ -181,11 +176,11 @@ pub fn lowerFnBody(
     // the second has nothing to point at, so it names the failure -- without it the declaration
     // would fail here silently and surface later from whatever touched the function first.
     const not_lowered_with_z_inst = unlowered_count != 0 and (!is_zfn or !lowered);
-    const not_lowered_without_z_inst = unlowered_count == 0 and is_zfn and !lowered and first_failure != null;
+    const not_lowered_without_z_inst = unlowered_count == 0 and is_zfn and !lowered and failures.first != null;
     if (not_lowered_with_z_inst or not_lowered_without_z_inst) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
-            const failure_tag: []const u8 = if (first_failure) |failure| failure.debugTag() else "-";
-            const failure_detail: []const u8 = if (first_failure) |failure| failure.debugDetail() else "-";
+            const failure_tag: []const u8 = if (failures.first) |failure| failure.debugTag() else "-";
+            const failure_detail: []const u8 = if (failures.first) |failure| failure.debugDetail() else "-";
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
@@ -206,7 +201,7 @@ pub fn lowerFnBody(
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;
-            return Diagnostics.reportFailure(sema, fn_src, first_failure, unlowered_tag);
+            return Diagnostics.reportFailure(sema, fn_src, failures.first, unlowered_tag);
         }
     }
 }

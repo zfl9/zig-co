@@ -175,8 +175,8 @@ def main(argv: list[str]) -> int:
                     extractor.attached_comment_start(raw, span["start"]),
                 )
             )
-    # A function can hold nested functions that the index still reports as top level (FailureOr
-    # and OperandWalker do). Only the outermost declaration is a movable unit.
+    # A function can hold nested functions that the index still reports as top level (a generic
+    # function returning a `type`, and `OperandWalker`). Only the outermost declaration is a movable unit.
     top_level = [
         item
         for item in candidates
@@ -208,8 +208,8 @@ def main(argv: list[str]) -> int:
 
     def nested_public_names(root: dict) -> set[str]:
         # Container parents and `members` give the declared surface of a type. A generic function
-        # returning `type` adds one more case: its own nested method belongs to the anonymous struct
-        # it returns (`FailureOr.failureOrNull`). Local structs inside ordinary functions are not part
+        # returning `type` adds one more case: its own nested methods belong to the anonymous struct
+        # it returns (`OperandWalker`). Local structs inside ordinary functions are not part
         # of that surface and must stay private.
         family = {root["id"]}
         names: set[str] = set()

@@ -604,7 +604,7 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 **import 风格**：模块一律作为 namespace 导入，写成 `const AirView = @import("./AirView.zig");`，调用点写
 `AirView.tagOf(...)`、`Operands.walk(...)`，让 owner 在阅读处可见。只有名字本身已经足够自明、namespace 只是
 噪音的原语可以保留直接 alias：`abortCompilation`、`alwaysAssert`、`log`、`debugAssert`。大写类型与类型构造器
-可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureOr = FailureChannel.FailureOr;`，因为类型名本身就是契约；
+可以保留 `const BodyRef = AirView.BodyRef;`、`const FailureSink = FailureChannel.FailureSink;`，因为类型名本身就是契约；
 其余 `const tagOf = ...`、`const airViewOf = ...` 这类函数 alias 不再使用。
 
 **禁魔术值／禁补丁式修复**：架构正确优雅，bug 根治；考虑 port 到新版本 zig
@@ -773,24 +773,25 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 |---|---|---|
 | `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
-| `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时返回 `FailureOr`，由调用方传播或回滚 |
+| `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时 `return sink.refuse(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
 | `failIf*` | 条件型失败（函数自己检查条件） | 返回错误/诊断；条件在函数内 |
 | `report*` | 只出诊断/日志 | 不改状态 |
 | `note*` | 把一次观察记入分析状态（判定表/理由表） | 不写用户可见诊断、不改 AIR、无返回值 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`logLoweredAirViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
-| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源；`first_failure` 只在 body 边界和 drive/spawn 循环本地保留。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
+| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个直接返回 `Failure`，`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag；第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），
 `log*` 只写调试 transcript（`store-of-alloc`、`self-check`），删掉它不改变任何消费者。
 `note*` 与两者的区别是它改变后续决策：观察进了判定状态，但既不产出诊断，也不改 AIR。
 
-- **同一失败语义只有一个通道**：形状不支持走 `FailureOr.failure`；编译器自检走 `check*` + 回滚，
-  失败同样返回 `Failure`；内部不变量或门后不可能走 `abortCompilation`。
+- **同一失败语义只有一个通道**：形状不支持走 `error.ZLoweringFail` + `sink.refuse(failure)`；编译器自检走 `check*` + 回滚，
+  拒绝同样经 `refuse`；内部不变量或门后不可能走 `abortCompilation`。
   `Zcu.SemaError!bool` 里 `error` 是分析失败（OOM/AnalysisFail）、`false` 是普通判定，语义不同，可以并存。
-- 结果联合只有 `FailureOr(T)`：`.failure` 携带完整 `Failure`；真正的 absence 用 `?T`，不要在 decoder
-  里让 null 兼表拒绝，也不为 spawn 另开一套结果联合。
+- 拒绝不是值：`Failure` 只作为 `refuse` 的实参和一个 `?Failure` 槽（`FailureSink.first`）；真正的 absence
+  用 `?T`，不要让 null 兼表拒绝，也不要为 spawn 另开一套结果联合（旧的 `FailureOr(T)` 已退役：
+  值返回会让 `errdefer` 失效）。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
   `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它；两者的报文都接受
   fmt 与 args（无参数写 `.{}`），所以一条不变量能在崩溃现场印出对不上的那两个值。

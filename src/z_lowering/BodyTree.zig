@@ -229,13 +229,14 @@ pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.cleanup_sites.deinit(gpa);
 }
 
-/// Downgrade on a shape (first cause sticky + loud).
+/// Downgrade on a shape (the first recorded failure stays sticky, and the downgrade is loud).
 fn downgradeShape(self: *BodyTree, reason: Reason) void {
     if (self.reason == .none) self.reason = reason;
     self.complete = false;
 }
 
-/// Downgrade on a check of the walk's own tables (first cause sticky + loud).
+/// Downgrade on a check of the walk's own tables (the first recorded failure stays sticky, and the
+/// downgrade is loud).
 fn downgradeAudit(self: *BodyTree, audit: Audit) void {
     if (self.audit == .none) self.audit = audit;
     self.complete = false;

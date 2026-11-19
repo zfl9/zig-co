@@ -19,7 +19,6 @@ const Operands = @import("./Operands.zig");
 const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const Failure = FailureChannel.Failure;
-const FailureOr = FailureChannel.FailureOr;
 const LoweredTry = FlatPlan.LoweredTry;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
@@ -41,6 +40,9 @@ const PlanSession = @This();
 pt: Zcu.PerThread,
 sema: *Sema,
 func_index: InternPool.Index,
+/// The body boundary's ledger. Every step this session drives records a refusal there rather than
+/// in a session field, so the first recorded failure is the same one the boundary reports.
+failures: *FailureChannel.FailureSink,
 
 body_tree: BodyTree,
 plan: FlatPlan,
@@ -59,11 +61,13 @@ pub fn init(
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
+    failures: *FailureChannel.FailureSink,
 ) Zcu.SemaError!void {
     session.* = .{
         .pt = pt,
         .sema = sema,
         .func_index = func_index,
+        .failures = failures,
         .body_tree = .{},
         .plan = .{},
         .spill = .{},
@@ -135,7 +139,7 @@ pub fn build(
     /// lowering already left its stand-ins in the body, so the table travels with the plan; the
     /// caller hands over ownership and clears its own copy.
     carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
-) Zcu.SemaError!FailureOr(void) {
+) FailureChannel.Error!void {
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const plan = &session.plan;
@@ -144,15 +148,15 @@ pub fn build(
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
         if (body_tree.audit != .none) {
-            return .{ .failure = .{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } } };
+            return session.failures.refuse(.{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } });
         } else {
             const shape: Failure.Shape = switch (body_tree.reason) {
                 // The reason and the user-facing shape name the same fact; the switch stays exhaustive
                 // so a second reason cannot reach the report without a mapping.
                 .nesting_limit => .nesting_limit,
-                .none => abortCompilation("body-tree walk failed without a cause", .{}),
+                .none => abortCompilation("body-tree walk failed without a recorded failure", .{}),
             };
-            return .{ .failure = .{ .shape = shape } };
+            return session.failures.refuse(.{ .shape = shape });
         }
     }
     plan.* = try FlatPlan.build(sema, body_tree);
@@ -163,16 +167,15 @@ pub fn build(
     plan.missed_refs = try Operands.scanMissedRefs(sema, session.allocator());
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
-        return .{ .failure = .{ .internal = .{ .check = .{ .plan_audit = audit_reason } } } };
+        return session.failures.refuse(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
     }
-    return .{ .ok = {} };
 }
 
 /// Build the emission order and the spill plan. The order tables are sized here, once the lowering
 /// tries have appended every stand-in they will: the recording only covers body members, all of them
 /// Sema-era indices, and a query for an instruction appended after this point is a query about
 /// something no recording saw.
-pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
+pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -189,7 +192,7 @@ pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     try emission_order.recorded_bodies.resize(gpa, body_tree.bodies.items.len);
     @memset(emission_order.recorded_bodies.items, false);
     if (!try emission_order.recordBody(0)) {
-        return .{ .failure = FailureChannel.decodeAirFailure("emission-order") };
+        return session.failures.refuse(FailureChannel.decodeAirFailure("emission-order"));
     }
     // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
     // is what records its members at all -- the graph reads a cleanup body as an island entered from
@@ -202,20 +205,15 @@ pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     for (body_tree.bodies.items, 0..) |info, body_id| {
         if (info.body_kind != .cleanup_body) continue;
         if (!try emission_order.recordBody(@intCast(body_id))) {
-            return .{ .failure = FailureChannel.decodeAirFailure("emission-order-cleanup") };
+            return session.failures.refuse(FailureChannel.decodeAirFailure("emission-order-cleanup"));
         }
     }
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
-    session.graph = switch (try SuspensionGraph.build(gpa, sema, body_tree, emission_order)) {
-        .ok => |graph| graph,
-        .failure => |failure| return .{ .failure = failure },
-    };
-    if ((try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
-        return .{ .failure = failure };
-    return .{ .ok = {} };
+    session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failures);
+    try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill, session.failures);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every

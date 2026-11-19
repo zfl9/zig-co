@@ -21,7 +21,6 @@ const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const CallResultTarget = Delivery.CallResultTarget;
 const DeliveryStep = Delivery.DeliveryStep;
-const FailureOr = FailureChannel.FailureOr;
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
@@ -121,25 +120,23 @@ fn collectSites(
     sema: *Sema,
     func_index: InternPool.Index,
     body_tree: *const BodyTree,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     // Decode every call site up front: the emitter needs the callee and the argument types, and
-    // the decode itself can fail. The callee result type is the z instruction's own, not
+    // the decode itself can refuse. The callee result type is the z instruction's own, not
     // the function's -- a `zcall` may deliver a type the caller's result does not carry
     // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
     // value lands rather than assuming one location for every call site.
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse {
-            return .{ .failure = FailureChannel.decodeAirFailureFmt("body-members", "body_id={d}", .{body_id}) };
+            return sink.refuse(FailureChannel.decodeAirFailureFmt("body-members", "body_id={d}", .{body_id}));
         };
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             if (AirView.tagOf(sema, inst) != .z_call) continue;
-            const site = switch (try CallSite.decode(pt, sema, inst)) {
-                .ok => |site| site,
-                .failure => |failure| return .{ .failure = failure },
-            };
+            const site = try CallSite.decode(pt, sema, inst, sink);
             try self.call_site_of.put(gpa, inst, site);
         }
     }
@@ -158,7 +155,7 @@ fn collectSites(
         _ = try TaskHead.resolve(pt, task_ty);
     }
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
-        return .{ .failure = FailureChannel.decodeAirFailure("task-ty") };
+        return sink.refuse(FailureChannel.decodeAirFailure("task-ty"));
     }
     // A result with no runtime bits needs neither a location nor a slot: the callee never writes
     // one (its own `ret` names a value, not storage) and every reader names the type's one
@@ -191,7 +188,6 @@ fn collectSites(
             }
         }
     }
-    return .{ .ok = {} };
 }
 
 /// Settle each call result's delivery: when exactly one delivery shape reads the result, the
@@ -211,7 +207,7 @@ pub fn collectCallResults(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     result_ty: Type,
-) Zcu.SemaError!FailureOr(void) {
+) Zcu.SemaError!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     var call_site_it = self.call_site_of.keyIterator();
@@ -273,7 +269,6 @@ pub fn collectCallResults(
         }
         try self.call_result_slot_requests.append(gpa, z_inst.*);
     }
-    return .{ .ok = {} };
 }
 
 /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
@@ -323,7 +318,8 @@ fn collectStorage(
     pt: Zcu.PerThread,
     sema: *Sema,
     body_tree: *const BodyTree,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     for (body_tree.bodies.items, 0..) |_, body_id| {
@@ -348,32 +344,27 @@ fn collectStorage(
     // same real Task layout the cancel guard reads; without the registry entry there is no field
     // to read.
     if (self.yield_slot_requests.items.len != 0 and self.task_ty == null) {
-        return .{ .failure = FailureChannel.decodeAirFailure("yield-task-ty") };
+        return sink.refuse(FailureChannel.decodeAirFailure("yield-task-ty"));
     }
-    return .{ .ok = {} };
 }
 
-/// Build the pre-layout tables, or report the failure that stopped them. The collection passes are
+/// Build the pre-layout tables. The collection passes are
 /// separate because they answer different questions; sharing the table keeps the call site from
-/// having to carry every collection that they fill. `.failure` is returned only after the failing
-/// collector has supplied its cause and the partial tables have been released.
+/// having to carry every collection that they fill. A refusing collector records in the session's
+/// sink and returns `error.ZLoweringFail`, so the `errdefer` below releases the partial tables on
+/// that path as well as on an allocation error.
 ///
 /// The cancel-guard decision is not one of these: it reads the delivery policy, which `SlotLayout`
 /// settles afterwards (see `collectCallTails`). Neither is the delivery policy itself: it asks who
 /// reads each result, and that answer is the emission order's users index (`collectCallResults`).
-pub fn build(session: *PlanSession) Zcu.SemaError!FailureOr(PlanTables) {
+pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const gpa = sema.gpa;
     var tables = PlanTables{};
-    if ((try tables.collectSites(pt, sema, session.func_index, body_tree)).failureOrNull()) |failure| {
-        tables.deinit(gpa);
-        return .{ .failure = failure };
-    }
-    if ((try tables.collectStorage(pt, sema, body_tree)).failureOrNull()) |failure| {
-        tables.deinit(gpa);
-        return .{ .failure = failure };
-    }
-    return .{ .ok = tables };
+    errdefer tables.deinit(gpa);
+    try tables.collectSites(pt, sema, session.func_index, body_tree, session.failures);
+    try tables.collectStorage(pt, sema, body_tree, session.failures);
+    return tables;
 }

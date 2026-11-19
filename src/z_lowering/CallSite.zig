@@ -14,8 +14,8 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const TaskHead = @import("./TaskHead.zig");
-const FailureOr = FailureChannel.FailureOr;
 const StoreContext = AirWriter.StoreContext;
+const abortCompilation = FailureChannel.abortCompilation;
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
@@ -28,15 +28,17 @@ pub fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Typ
 }
 
 /// Decode one call site's z instruction into a `CallSite` record (the callee/argument-count/frame rules the
-/// top-level scan enforces). `.failure` means the decoder could not shape a site that the caller
-/// reached. Shared by the top-level scan and the catch-join admission so both admit exactly the
+/// top-level scan enforces). A refusal means the decoder could not shape a site that the caller
+/// reached; it is recorded in `sink` and returns `error.ZLoweringFail`. Shared by the top-level scan
+/// and the catch-join admission so both admit exactly the
 /// same call sites. The callee-body query is the
 /// upstream read the scan already performs; miss paths append no AIR.
 pub fn decode(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
     z_inst: Air.Inst.Index,
-) Zcu.SemaError!FailureOr(CallSite) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!CallSite {
     const sema: *const Sema = sema_mut;
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
@@ -44,7 +46,7 @@ pub fn decode(
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     if (tags[@intFromEnum(z_inst)] != .z_call) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     const callee_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
     const z_call_payload = AirView.of(sema).extraData(
@@ -53,39 +55,45 @@ pub fn decode(
     ).data;
     const inner_call_inst = z_call_payload.inner_call;
     if (tags[@intFromEnum(inner_call_inst)] != .call) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     const call_op = datas[@intFromEnum(inner_call_inst)].pl_op;
     const call_payload = call_op.payload;
     const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
     if (extra_idx < TaskHead.z_hidden_param_count) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     const call_arg_refs: []const Air.Inst.Ref =
         @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
     const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - TaskHead.z_hidden_param_count];
     const callee_ref = call_op.operand;
-    const callee_value = (sema_mut.resolveValue(callee_ref) catch {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
-    }) orelse {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
-    };
+    // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
+    // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
+    // this pass runs on the runtime body, and every way into a z body refuses a comptime block
+    // before the callee is analyzed (`AirView.singleValueRef` states the same premise), so the
+    // message names the broken invariant instead of inventing a refusal.
+    const callee_value = (sema_mut.resolveValue(callee_ref) catch |err| switch (err) {
+        error.AnalysisFail => return sink.refuse(FailureChannel.decodeAirFailure("decode")),
+        error.OutOfMemory => return error.OutOfMemory,
+        error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
+            "resolveValue reached a comptime frame while decoding a zcall site",
+            .{},
+        ),
+    }) orelse return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     const interned_index = callee_value.toIntern();
     if (ip.indexToKey(interned_index) != .func) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
-    const callee_info = zcu.typeToFunc(callee_ty) orelse {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
-    };
+    const callee_info = zcu.typeToFunc(callee_ty) orelse return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     if (callee_info.comptime_bits != 0) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     if (callee_info.param_types.len < TaskHead.z_hidden_param_count) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     if (user_arg_refs.len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     var site = CallSite{
         .callee_ref = callee_ref,
@@ -93,6 +101,8 @@ pub fn decode(
         .frame_ty = undefined,
         .callee_result_ty = callee_result_ty,
     };
+    // A refusal returns `error.ZLoweringFail`, so this release covers every path out of the copies
+    // below, the allocation errors included.
     errdefer site.user_args.deinit(gpa);
     // A call site's child frame is embedded in this frame, so the callee has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
@@ -107,8 +117,9 @@ pub fn decode(
     // no second message once the compilation is failing -- it returns the failure so this body is
     // recorded as a transitive failure and kept out of codegen. So this refusal can only reach the
     // diagnostic when nothing else failed, which is the case no source change can reach.
-    pt.ensureFuncBodyUpToDate(interned_index) catch {
-        return .{ .failure = FailureChannel.decodeCalleeFailure("callee-analysis") };
+    pt.ensureFuncBodyUpToDate(interned_index) catch |err| switch (err) {
+        error.AnalysisFail => return sink.refuse(FailureChannel.decodeCalleeFailure("callee-analysis")),
+        error.OutOfMemory => return error.OutOfMemory,
     };
     // z-dialect: a callee with an inferred error set reports its union unresolved; the body
     // was just ensured above, so the resolved memo must exist (miss = refusal, not guess). The
@@ -117,7 +128,7 @@ pub fn decode(
     // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
     // slot).
     if (try resolveIesUnion(pt, callee_result_ty) == null) {
-        return .{ .failure = FailureChannel.decodeCalleeFailure("callee-ies-unresolved") };
+        return sink.refuse(FailureChannel.decodeCalleeFailure("callee-ies-unresolved"));
     }
     site.frame_ty = blk: {
         zcu.comp.mutex.lock();
@@ -129,17 +140,17 @@ pub fn decode(
         // one (whose key `dropFrameKeys` removed). Both leave the compilation failing before this
         // refusal can reach a user, and the instance key is the only one a frame is published
         // under, so no second lookup could answer for another body.
-        return .{ .failure = FailureChannel.decodeAirFailure("decode") };
+        return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     };
-    // The list is filled last: every failure above returns `.failure` rather than an error, so an
-    // errdefer cannot cover it, and nothing before this point reads it. Only the user prefix is
-    // kept: the hidden trailing parameters are named by position in the ABI, not by the call site,
-    // so pairing each argument with its callee parameter type here makes the record exact.
+    // The argument list is filled last because nothing before this point reads it; if a refusal or
+    // an allocation error follows, the `errdefer` above releases it. Only the user prefix is kept:
+    // the hidden trailing parameters are named by position in the ABI, not by the call site, so
+    // pairing each argument with its callee parameter type here makes the record exact.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
     for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count]) |arg_ref, param_ty| {
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
-    return .{ .ok = site };
+    return site;
 }
 
 /// One call argument together with the type that gives it meaning at its site: the callee's declared

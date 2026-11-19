@@ -87,65 +87,6 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 **回归钉**：`lowerBody` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
 `dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`。
 
-### `FailureOr` 的拒绝路径不触发 `errdefer`：内部构造改原生 `E!T` + 旁路 payload
-
-**状态**：方向已确认，未排期实现；源码保持只读。落地时同步修改 `docs/failure-handling.md`
-的“判定流程”第 3 条与 `work/tools/gates/check-failure-origins.py` 的纪律说明，不改 `z-spec.md`
-的语义。
-
-**症状**：`decode`（`src/z_lowering/CallSite.zig`）在 `.user_args = .empty` 之后写
-`errdefer site.user_args.deinit(gpa)`，但 `.failure` 是成功值返回，`errdefer` 不执行。当前所有
-`.failure` 都在列表填充之前，故没有泄漏；该 `errdefer` 在任何路径上都不释放非空列表，是死代码。
-`SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig`）、`EmittedBody.buildDefinitions` 与
-`SuspensionGraph.build`（均在 `src/z_lowering/`）则是先分配再可能拒绝，分别用手写 `deinit` 与
-`graph_transferred` 标志补洞。
-
-**机理**：Zig 的 `errdefer` 只绑定 error union 的错误出口；`FailureOr(T)` 把“值或已分类拒绝”
-做成值返回，等于把拒绝从原生错误路径上挪走。`Failure` 自身不持有堆资源（审计原因字段是静态
-token），可以安全放在栈上旁路；缺的是让构造期重新走真错误路径的机制。
-
-**修法（当前方向）**：
-
-- 公共契约不变：跨步骤仍返回 `Zcu.SemaError!FailureOr(T)`；body boundary 与 expansion loop
-  继续保留 first cause、措辞与回滚。
-- 只在“分配之后仍可能拒绝”的内部 decoder / builder 里，用失败通道模块内的错误集
-  `pub const Error = Zcu.SemaError || error{ZLoweringFail}` 与边界局部 sink
-  `FailureSink { first: ?Failure }`。拒绝时调用 `sink.refuse(helperReturnedFailure)`：写入
-  first-cause sticky 字段，返回 `error.ZLoweringFail`；半构造对象的清理回到原生 `errdefer`。
-- 命名的两层作用域要分清：类型名 `Error` 是模块词法作用域，`FailureChannel.Error` 已经点明归属，
-  短名符合上游的 `Verify.Error` / `Scanner.Error` 习惯；error value 名是全局命名空间，所以 tag
-  必须带 `ZLowering` 前缀，`ZLoweringFail` 与 `AnalysisFail`／`MakeFailed` 同族。裸 `error.Fail`
-  或 `error.Refused` 会与其它模块的同名 error 合并。该 tag 不加入 `Zcu.SemaError`，只允许出现在
-  内部 `Error` 集合，必须在边界适配器内消费，不放行到 Sema／Compilation 层。
-- `FailureSink` / `sink` 描述它接住的是 `Failure` 值；方法叫 `refuse` 而非 `fail`／`record`：
-  文档里 `fail*` 专指“写诊断并返回错误”，这里只暂存未措辞的原因，措辞仍在边界。
-- 边界适配器把 `error.ZLoweringFail` 翻回 `.failure`（`sink.first orelse abortCompilation(...)`），
-  `OutOfMemory` 与 `AnalysisFail` 原样传播。
-- sink 归边界所有、沿调用链显式传入，不写 `zcu.failed_analysis`。现有 failure helper 继续
-  “写 origin 日志并返回分类原因”：多数直接返回 `Failure`，`spawnRefusal` 返回 `FailureOr(T)`；
-  sink 只接住其中的 `Failure`，必要时经 `failureOrNull()` 取回。
-  `check-failure-origins.py` 的日志与原因同源约束不变。
-- 先落 `SpawnSite.decode`、`EmittedBody.buildDefinitions`、`SuspensionGraph.build` 这三处已有人工
-  清理的形状；`decode` 当前无需清理，最小处理是删掉死 `errdefer`，与范式统一时再迁。
-
-**摩擦（落地前要认账）**：签名多一层 `catch`／适配与一个 sink 参数；`spawnRefusal` 现在返回
-`FailureOr(T)` 而非裸 `Failure`，sink 路径要么加一个裸 `Failure` 伴生 helper，要么在调用点取
-`failureOrNull()`，且不能破坏门对它的分类约定；first cause 的记录点从 body
-boundary 下移到 leaf sink，文档与门里“只有 body boundary 记 first cause”的措辞必须同步；
-`error.ZLoweringFail` 一旦漏出边界就会污染上层错误集；sink 漏写由 `refuse()` 单一入口与
-`sink.first orelse abortCompilation(...)` 兜底；迁移期间两种运输形态并存，选择依据只能是
-“拒绝是否发生在分配之后”，不能随意混用。OOM 仍走 `Zcu.SemaError`，不能因为 sink 存在就伪装成拒绝。
-
-**验收**：`./work/run-tests.sh zcall spawn`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`
-与 `./work/gates.sh --only failure-origins` 全绿；`docs/failure-handling.md` 的判定流程与门的纪律
-说明同批更新；不声明新水线，源码改动后按 `conventions.md` 的口径重建重测。
-
-**回归钉**：分配后拒绝的三处调用链与已有 origin：
-`src/z_lowering/TaskSpawn.zig` 的 `callee-func-type-unavailable`、
-`src/z_lowering/EmittedBody.zig` 的 `duplicate`、
-`src/z_lowering/SuspensionGraph.zig` 的 first cause 路径；边界适配处钉住
-`error.ZLoweringFail` 不外泄。
-
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 
 **定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修
@@ -208,33 +149,33 @@ boundary 下移到 leaf sink，文档与门里“只有 body boundary 记 first 
 
 ## 2. 当前水线（唯一基准）
 
-> 2026-11-16 的 for iterator 合并（`22cc8a4c`）改了 Sema，源指纹已变化；本节的 `375fe…`
-> 指纹与 700/700 读数早于该合并。合并后已验证全量 701/701、反例 100/100、单元 91/91、
-> gates 44/44，但 z-lowering 专用放置/帧读数尚未在新指纹上重取；重取前不要把本节当现行基准。
-
-指纹 `375fe90c2b2bd30ae42ed37877c79dae06730022cca72ddb37d8754289d470c0`
+指纹 `7cb4622074f50e44d4e0b7d72dc5f2a553429fd2c67f762996541e8b31b03d6f`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-16）：`./work/build.sh` **BUILD OK**（增量 4m24s）；
-全量 `./work/run-tests.sh` **700/700 PASS**（Debug，批量，`ZIG_CO_ZFLAGS="--debug-log z_lowering"`）；
-`./work/run-reject.sh` **100/100 REJECT**；`./work/run-unit.sh z_lowering` **42/42**；
-`./work/gates.sh` **pass=44 red=0 skip=0 (total=44)**。
-十六例 store-delivery 钉子（`check-placement-reach.py`）：`prologue-stable`／`global-target`／
-`global-field`／`param-target`／`param-target-loop`／`derived-field`／`derived-param-cast`／
-`derived-param-field`（**`direct=2`**，两个 zfn）／`derived-index`（**`direct=1`**）／
+本指纹上的读数（2026-11-19，Debug，批量）：`./work/build.sh` **BUILD OK**；
+全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
+`./work/run-unit.sh z_lowering` **44/44**；`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**。
+
+十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
+`global-target`／`global-field`／`param-target`／`param-target-loop`／`derived-field`／
+`derived-param-cast`／`derived-param-field`（**`direct=2`**）／`derived-index`（**`direct=1`**）／
 `threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
 `threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1`**；反向对照 `rewritten-cell`
 （单元写两次）**`direct=0 stack=2`**，`derived-index-runtime`（运行期索引）**`direct=0 stack=1`**。
-语料级聚合（同一批量日志求和）：`call-result-placement total=364 direct=85 stack=211 frame=68`。
 
-帧字节与 placement 的逐例读数不算水线：`conventions.md` §2 已裁定 `ZIG_CO_NO_BATCH=1` **不是第二遍水线**
-（用户裁定 2026-11-09），它是逐例仪器的取证手段。那类读数属于 `perf-baseline.md`，按需重取。
-本指纹的失败运输口径：`EmittedBody.check` 的重复 `z_label` id、`analyzeSpills` 的零宽定义与
+逐例帧字节、`max_slot_bytes` 与语料级聚合（`call-result-placement`、`frame-bytes`）不在本节的报数口径内：
+它们随仪器重取，落在 `perf-baseline.md`。`ZIG_CO_NO_BATCH=1` 同理**不是第二遍水线**（用户裁定 2026-11-09），
+只是逐例取证手段。
+
+失败运输口径：拒绝走 `error.ZLoweringFail` + body 边界的 `FailureSink.first`（`refuse` 记录、`absorb` 收下并断言原因在），
+`OutOfMemory`／`AnalysisFail` 原样传播；`.failure` 值返回与 `FailureOr(T)` 已退役，判据与门的纪律在
+`failure-handling.md` 的“拒绝通道”“回滚边界”与 `work/tools/gates/check-failure-origins.py`。
+本指纹的失败分类不变：`EmittedBody.check` 的重复 `z_label` id、`analyzeSpills` 的零宽定义与
 `emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
 `.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的
 ICE；panic 只留给带不回去的站点，判据在 `failure-handling.md` 的“进程内失败”与“判定流程”。
 
-ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（同日裁定：不复跑），不隐含通过。
+ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（不复跑，不隐含通过）。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），
 不拿旧指纹对账。更早的水线与每轮读数在 git 历史里。

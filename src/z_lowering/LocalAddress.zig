@@ -16,7 +16,6 @@ const Operands = @import("./Operands.zig");
 const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
-const FailureOr = FailureChannel.FailureOr;
 const RefReader = Operands.RefReader;
 const UsersIndex = BodyTree.UsersIndex;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -42,7 +41,8 @@ fn buildUsersIndex(
     missed_refs: []const bool,
     index: *UsersIndex,
     gpa: std.mem.Allocator,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     try index.reset(gpa, live_count);
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -53,15 +53,15 @@ fn buildUsersIndex(
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
         if (!emission_order.pos_of.contains(user)) continue;
         if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return .{ .failure = FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+            return sink.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(AirView.tagOf(sema, user)), inst_idx,
-            }) };
+            }));
         }
         collected.clearRetainingCapacity();
         const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
             log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return .{ .failure = FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)) };
+            return sink.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
         }
         // A user reads a definition once whatever its operand list says: the placement passes below
         // lay down one load per user, not per mention, so a repeated operand must not become a
@@ -71,7 +71,6 @@ fn buildUsersIndex(
             try index.add(gpa, def, user);
         }
     }
-    return .{ .ok = {} };
 }
 
 /// Analyze the emission order and derive the spill set. A failure names a shape the shared slot
@@ -84,7 +83,8 @@ pub fn analyzeSpills(
     graph: *SuspensionGraph,
     missed_refs: []const bool,
     spill: *SpillPlan,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = sema.gpa;
     const view = AirView.of(sema);
@@ -92,9 +92,8 @@ pub fn analyzeSpills(
     const suspend_point_count: u32 = @intCast(emission_order.suspend_points.items.len);
     // The placement passes run for containers and suspend points even when nothing spills, so the index is
     // built (and its walk checked) before the early answer below.
-    if ((try buildUsersIndex(sema, emission_order, missed_refs, &emission_order.users, gpa)).failureOrNull()) |failure|
-        return .{ .failure = failure };
-    if (suspend_point_count == 0) return .{ .ok = {} };
+    try buildUsersIndex(sema, emission_order, missed_refs, &emission_order.users, gpa, sink);
+    if (suspend_point_count == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
@@ -139,7 +138,7 @@ pub fn analyzeSpills(
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
-        if (def_ty.toIntern() == .noreturn_type) return .{ .failure = FailureChannel.decodeAirFailure("spill-type") };
+        if (def_ty.toIntern() == .noreturn_type) return sink.refuse(FailureChannel.decodeAirFailure("spill-type"));
         // A definition with no runtime bits cannot need state across a suspension: `Sema.resolveValue`
         // answers the type's one possible value for any ref whose type has one, so every runtime
         // consumer of a zero-width operand is folded away while the body is built and the definition
@@ -149,11 +148,11 @@ pub fn analyzeSpills(
         // which is a failed read of the body Sema handed over. The check returns the same family as
         // the other spill refusals instead of panicking on the contradiction.
         if (!has_bits) {
-            return .{ .failure = FailureChannel.decodeAirFailureFmt(
+            return sink.refuse(FailureChannel.decodeAirFailureFmt(
                 "spill-zero-width",
                 "inst={d} tag={s}",
                 .{ @intFromEnum(def), @tagName(AirView.tagOf(sema, def)) },
-            ) };
+            ));
         }
         switch (def_ty.zigTypeTag(zcu)) {
             .int,
@@ -176,14 +175,13 @@ pub fn analyzeSpills(
             // siblings (optional / union / struct / array / vector) take the same path.
             .error_union,
             => {},
-            else => return .{ .failure = FailureChannel.decodeAirFailure("spill-type") },
+            else => return sink.refuse(FailureChannel.decodeAirFailure("spill-type")),
         }
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);
     }
     spill.total_count = total_count;
     spill.total_bytes = total_bytes;
-    return .{ .ok = {} };
 }
 
 /// The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
@@ -610,8 +608,8 @@ const Flow = struct {
                 // The paths disagree in a way the lattice cannot represent, so the value may be read
                 // as either shape and the local has to be where every holder looks. The placement
                 // reason stays `address_escape` (the log schema's closed vocabulary); this event
-                // names the actual cause, so a real publication and a join that fell back are
-                // distinguishable in the transcript.
+                // names the states that disagreed, so a real publication and a join that fell back
+                // are distinguishable in the transcript.
                 log.debug("local-state-join: inst={d} existing={s} incoming={s}", .{
                     @intFromEnum(result), @tagName(existing), @tagName(state),
                 });

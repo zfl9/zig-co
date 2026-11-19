@@ -30,7 +30,6 @@ const TaskSpawn = @import("./TaskSpawn.zig");
 const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
 const BodyParams = BodyPrologue.BodyParams;
-const FailureOr = FailureChannel.FailureOr;
 const FrameSignature = SlotLayout.FrameSignature;
 const LoadsByUser = PlacementCounts.LoadsByUser;
 const RefRewriter = Operands.RefRewriter;
@@ -42,18 +41,19 @@ const log = FailureChannel.log;
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
-/// `.failure` carries the count refusal; the caller does not add a reason.
+/// The count refusal goes to the body boundary's sink; the caller does not add a reason.
 fn splitBodyParams(
     sema: *const Sema,
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
-) Zcu.SemaError!FailureOr(BodyParams) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!BodyParams {
     var arg_count: u32 = 0;
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
     }
     if (arg_count < TaskHead.z_hidden_param_count) {
-        return .{ .failure = FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}) };
+        return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_count = arg_count - TaskHead.z_hidden_param_count;
     var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
@@ -72,7 +72,7 @@ fn splitBodyParams(
             params.result = inst;
         }
     }
-    return .{ .ok = params };
+    return params;
 }
 
 /// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
@@ -155,22 +155,24 @@ pub fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     var snapshot = try AirSnapshot.capture(sema);
     defer snapshot.release(sema);
-    const outcome = try lowerBody(pt, func_index, sema);
-    if (outcome.failureOrNull()) |failure| {
+    lowerBody(pt, func_index, sema, sink) catch |err| {
+        // The reason, if this was a refusal, is already in the sink. A transport error keeps
+        // travelling, exactly as the `try` this replaced did: an OOM return does not restore.
+        try sink.absorb(err);
         snapshot.restore(sema);
         BodyTree.dropFrameKeys(pt, func_index);
-        return .{ .failure = failure };
-    }
+        return error.ZLoweringFail;
+    };
     if (try AirChecks.checkLowered(sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
         BodyTree.dropFrameKeys(pt, func_index);
-        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_air = violation } } } };
+        return sink.refuse(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
-    return .{ .ok = {} };
 }
 
 /// Lower one zfn body: plan it, lay its frame out, expand its spawn sites, emit the flat body and
@@ -207,7 +209,8 @@ fn lowerBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
-) Zcu.SemaError!FailureOr(void) {
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Snapshots the instruction slice, so the first instruction append invalidates it. Growth starts
@@ -224,22 +227,22 @@ fn lowerBody(
     // layout), but its first drive is an ordinary `.call`: no walk has to skip anything, so the
     // layout matches the body the emitter lays down once the sites are expanded.
     var session: PlanSession = undefined;
-    try PlanSession.init(&session, pt, sema, func_index);
+    try PlanSession.init(&session, pt, sema, func_index, sink);
     defer session.deinit();
-    if ((try PlanSession.build(&session, null)).failureOrNull()) |failure| return .{ .failure = failure };
+    try PlanSession.build(&session, null);
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
-        return .{ .failure = FailureChannel.decodeAirFailure("plan-drive-status-missing") };
+        return sink.refuse(FailureChannel.decodeAirFailure("plan-drive-status-missing"));
     const user_ret = zcu.zUserRetTypeOf(func_index);
     var result_ty = Type.fromInterned(user_ret orelse
-        return .{ .failure = FailureChannel.decodeAirFailure("no-ret-ty") });
+        return sink.refuse(FailureChannel.decodeAirFailure("no-ret-ty")));
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and fail loudly while it is still open.
     if (try CallSite.resolveIesUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
-        return .{ .failure = FailureChannel.decodeAirFailure("plan-ies-unresolved") };
+        return sink.refuse(FailureChannel.decodeAirFailure("plan-ies-unresolved"));
     }
     // A result with no runtime bits has no location to hand a child: this body builds no result
     // material, and it passes a typed null on (`emitChildCall`) while its own `ret` stores nothing
@@ -253,12 +256,9 @@ fn lowerBody(
     try main_owned.appendSlice(gpa, view.getMainBody());
     const main = main_owned.items;
     if (main.len == 0) {
-        return .{ .failure = FailureChannel.decodeAirFailure("empty-main") };
+        return sink.refuse(FailureChannel.decodeAirFailure("empty-main"));
     }
-    var params = switch (try splitBodyParams(sema, main, gpa)) {
-        .ok => |params| params,
-        .failure => |failure| return .{ .failure = failure },
-    };
+    var params = try splitBodyParams(sema, main, gpa, sink);
     defer params.deinit(gpa);
     // The frame's parameter section is built from this `.arg` sequence and every site addresses it by
     // slot position, so the sequence has to be the declared runtime parameter list with the
@@ -272,10 +272,7 @@ fn lowerBody(
     try lowerZTaskInst(sema, &session.body_tree, params.task, gpa);
     // The tables are built before the frame (it sizes what they ask for) and keep filling while the
     // frame fills the slot maps; the prologue then rewrites the call arguments in place.
-    var tables = switch (try PlanTables.build(&session)) {
-        .ok => |tables| tables,
-        .failure => |failure| return .{ .failure = failure },
-    };
+    var tables = try PlanTables.build(&session);
     defer tables.deinit(gpa);
 
     // ---- Cross-suspend analysis ----
@@ -297,11 +294,11 @@ fn lowerBody(
             entry_air_len, sema.air_instructions.len,
         });
     }
-    if ((try lowerTries(&session)).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try PlanSession.buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+    try lowerTries(&session);
+    try PlanSession.buildEmissionOrder(&session);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
-    if ((try tables.collectCallResults(pt, sema, &session.emission_order, result_ty)).failureOrNull()) |failure| return .{ .failure = failure };
+    try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
     // A `loop_switch_br` is the switch a `continue :label <operand>` returns to: each non-zero-width
     // operand gets an entry-zone alloca that the head stores and loads and every dispatch stores back
     // (the slot only has to survive the back edge inside one drive). The containers come from every
@@ -376,14 +373,14 @@ fn lowerBody(
             &session.spill,
         );
         defer signature.deinit(gpa);
-        if ((try TaskSpawn.expand(pt, sema)).failureOrNull()) |failure| return .{ .failure = failure };
+        try TaskSpawn.expand(pt, sema, sink);
         if (sema.air_instructions.len != signature.inst_count) {
             var carried_tries = session.plan.lowered_try_of;
             defer carried_tries.deinit(gpa);
             session.plan.lowered_try_of = .empty;
             session.reset();
-            if ((try PlanSession.build(&session, &carried_tries)).failureOrNull()) |failure| return .{ .failure = failure };
-            if ((try PlanSession.buildEmissionOrder(&session)).failureOrNull()) |failure| return .{ .failure = failure };
+            try PlanSession.build(&session, &carried_tries);
+            try PlanSession.buildEmissionOrder(&session);
             try signature.assertMatches(pt, &session.plan, &session.spill, &session.emission_order, &session.graph, &layout);
         }
     }
@@ -438,13 +435,14 @@ fn lowerBody(
         .result_ptr = result_ptr,
         .loads_by_user = &loads_by_user,
         .store_by_def = &store_by_def,
+        .failures = sink,
     };
-    if ((try prologue.rewriteStorage()).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try prologue.emitSpills()).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try prologue.placeContainerReads()).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try prologue.placeCallResultReads()).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try prologue.placeYieldReads(params.task)).failureOrNull()) |failure| return .{ .failure = failure };
-    if ((try prologue.placeZeroWidthReads()).failureOrNull()) |failure| return .{ .failure = failure };
+    try prologue.rewriteStorage();
+    try prologue.emitSpills();
+    try prologue.placeContainerReads();
+    try prologue.placeCallResultReads();
+    try prologue.placeYieldReads(params.task);
+    try prologue.placeZeroWidthReads();
     // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
     // continuation, in suspend-point order, and case k jumps to the k'th entry of that table. checkPlan
     // proved every site carries a continuation label, so the unwrap below cannot trap.
@@ -467,6 +465,7 @@ fn lowerBody(
         .pt = pt,
         .sema = sema,
         .gpa = gpa,
+        .failures = sink,
         .writer = writer,
         .body_tree = &session.body_tree,
         .plan = &session.plan,
@@ -487,8 +486,7 @@ fn lowerBody(
     };
     defer emitter.loop_switch_head.deinit(gpa);
     defer emitter.pending_yield_edges.deinit(gpa);
-    const emitted = try emitter.emitBody(0, null);
-    if (emitted.failureOrNull()) |failure| return .{ .failure = failure };
+    try emitter.emitBody(0, null);
     // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
     // It goes down before the yielded edges so a body that runs off its end falls through into the
     // done label, as the body walk documents, rather than into the first call-site edge block.
@@ -502,7 +500,7 @@ fn lowerBody(
     emitted_body = emitter.emitted_body;
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
-    if ((try EmittedBody.check(
+    try EmittedBody.check(
         sema,
         emitted_body.items,
         frame_access.frame_ptr_inst,
@@ -511,7 +509,8 @@ fn lowerBody(
         session.plan.label_count + 1,
         session.plan.missed_refs,
         gpa,
-    )).failureOrNull()) |failure| return .{ .failure = failure };
+        sink,
+    );
     // The placement was decided before the spawn prologue and the emitter's appends existed; this
     // is the same invariant asserted again on the body the backend will see. `try` belongs to the
     // operand walk's allocation failure, not to the assertion.
@@ -545,7 +544,6 @@ fn lowerBody(
         "cancel cleanup bodies spliced={d} tabled={d}",
         .{ emitter.cleanup_bodies_spliced, cleanup_body_count },
     );
-    return .{ .ok = {} };
 }
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
@@ -555,7 +553,7 @@ fn lowerBody(
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
 /// lays the path down with the rest of the body.
-fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
+fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -568,7 +566,7 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     defer tries.deinit(gpa);
     for (body_tree.bodies.items, 0..) |_, body_id| {
         const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return .{ .failure = FailureChannel.decodeAirFailure("try-lower") };
+            return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
         var cursor = members.cursor();
         while (cursor.next()) |inst| {
             switch (AirView.tagOf(sema, inst)) {
@@ -577,7 +575,7 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
             }
         }
     }
-    if (tries.items.len == 0) return .{ .ok = {} };
+    if (tries.items.len == 0) return;
     var writer = AirWriter{ .sema = sema };
     for (tries.items) |inst| {
         const pointer_operand = switch (AirView.tagOf(sema, inst)) {
@@ -621,15 +619,14 @@ fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
                 .replace = .{ .old = inst, .new = payload.toRef() },
             });
             if (!outcome.ok) {
-                return .{ .failure = FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)) };
+                return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
             }
             if (!outcome.found) {
                 if (Operands.dataHoldsRef(sema, user, inst)) |word| {
                     Operands.reportMissedRef(sema, user, inst, word);
-                    return .{ .failure = FailureChannel.decodeAirFailure("try-lower") };
+                    return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
                 }
             }
         }
     }
-    return .{ .ok = {} };
 }
