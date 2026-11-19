@@ -87,11 +87,15 @@ def main(argv: list[str]) -> int:
         if not appends:
             continue
         reported += 1
-        origin_path, origin_line = source_set.origin(offset)
+        # `offset` starts the line after the capture, which is where the body scan begins; the
+        # capture's own line starts at the sum before it, and that is the line a reader has to open.
+        capture_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[:index])
+        origin_path, origin_line = source_set.origin(capture_offset)
         print(f"{origin_path}:{origin_line}: view `{bind}` in {name}() is read at line {last_read + 1} "
               f"after {len(appends)} append-shaped call(s)")
         for site in appends[:8]:
-            site_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[: site + 1])
+            # `site` is a 0-based line index in `lines`, so its start is the sum before it.
+            site_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[:site])
             site_path, site_line = source_set.origin(site_offset)
             print(f"    {site_path}:{site_line}: {lines[site].strip()[:96]}")
         if len(appends) > 8:
