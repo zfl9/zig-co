@@ -22,7 +22,7 @@ const expandDrive = @import("./task_drive.zig").expandDrive;
 const expandSpawn = @import("./task_spawn.zig").expandSpawn;
 const firstUnloweredTag = @import("./diagnostics.zig").firstUnloweredTag;
 const log = @import("./common.zig").log;
-const lowerZFnBody = @import("./PlanSession.zig").lowerZFnBody;
+const lowerZFnBody = @import("./emit_plan.zig").lowerZFnBody;
 const reportFailureAtSource = @import("./diagnostics.zig").reportFailureAtSource;
 /// Lower one function body, plain or zfn. An unlowered z instruction at exit is reported here, at
 /// the function source: a fresh Sema error when the compilation has no recorded error yet, a log

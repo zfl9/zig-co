@@ -10,7 +10,6 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./plans.zig").EmissionOrder;
 const Failure = @import("./common.zig").Failure;
@@ -26,43 +25,14 @@ const airViewOf = @import("./air_view.zig").airViewOf;
 const analyzeSpills = @import("./LocalAddress.zig").analyzeSpills;
 const buildFlatPlan = @import("./plan_build.zig").buildFlatPlan;
 const buildSuspensionGraph = @import("./SuspensionGraph.zig").buildSuspensionGraph;
-const checkLoweredAir = @import("./air_checks.zig").checkLoweredAir;
 const checkPlan = @import("./plan_build.zig").checkPlan;
 const decodeAirFailure = @import("./common.zig").decodeAirFailure;
-const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
-const emitPlan = @import("./emit_plan.zig").emitPlan;
 const isSpawnExpansionInst = @import("./task_spawn.zig").isSpawnExpansionInst;
 const log = @import("./common.zig").log;
 const no_node = @import("./plans.zig").no_node;
 const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
-/// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
-/// it, so a failure restores the AIR to the state the pass found it in. The frame keys are dropped
-/// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
-/// still fail -- so a failed path may have registered one. The entry's rule is "failure means
-/// nothing registered", and this line is what makes it true wherever the path ends.
-pub fn lowerZFnBody(
-    pt: Zcu.PerThread,
-    func_index: InternPool.Index,
-    sema: *Sema,
-) Zcu.SemaError!FailureOr(void) {
-    var snapshot = try AirSnapshot.capture(sema);
-    defer snapshot.release(sema);
-    const outcome = try emitPlan(pt, func_index, sema);
-    if (outcome.failureOrNull()) |failure| {
-        snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
-        return .{ .failure = failure };
-    }
-    if (try checkLoweredAir(sema)) |violation| {
-        log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
-        snapshot.restore(sema);
-        dropFrameKeys(pt, func_index);
-        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_air = violation } } } };
-    }
-    return .{ .ok = {} };
-}
 /// One function's planning session: the body tree of its bodies, the flat plan built over it, the
 /// emission order recorded over that plan, and the spill plan and control-flow graph derived from
 /// it -- plus the lowering context they all read. A spawn expansion that changes the body rebuilds

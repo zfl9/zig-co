@@ -10,6 +10,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
+const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
 const AirWriter = @import("./AirWriter.zig");
 const BaseRefs = @import("./FrameLayout.zig").BaseRefs;
 const BodyParams = @import("./BodyPrologue.zig").BodyParams;
@@ -31,12 +32,14 @@ const buildEmissionOrder = @import("./PlanSession.zig").buildEmissionOrder;
 const buildPlan = @import("./PlanSession.zig").buildPlan;
 const buildPlanTables = @import("./PlanTables.zig").buildPlanTables;
 const checkEmittedBody = @import("./EmittedBody.zig").checkEmittedBody;
+const checkLoweredAir = @import("./air_checks.zig").checkLoweredAir;
 const childSlotSummary = @import("./SlotLayout.zig").childSlotSummary;
 const collectTaggedMembers = @import("./plan_build.zig").collectTaggedMembers;
 const dataOf = @import("./air_view.zig").dataOf;
 const dataPtrOf = @import("./air_view.zig").dataPtrOf;
 const decodeAirFailure = @import("./common.zig").decodeAirFailure;
 const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
+const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
 const emitEntryDispatch = @import("./FrameLayout.zig").emitEntryDispatch;
 const emitFrameAccess = @import("./FrameLayout.zig").emitFrameAccess;
 const emitResultPointer = @import("./FrameLayout.zig").emitResultPointer;
@@ -155,6 +158,32 @@ fn lowerZTaskInst(
         dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
     }
 }
+/// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
+/// it, so a failure restores the AIR to the state the pass found it in. The frame keys are dropped
+/// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
+/// still fail -- so a failed path may have registered one. The entry's rule is "failure means
+/// nothing registered", and this line is what makes it true wherever the path ends.
+pub fn lowerZFnBody(
+    pt: Zcu.PerThread,
+    func_index: InternPool.Index,
+    sema: *Sema,
+) Zcu.SemaError!FailureOr(void) {
+    var snapshot = try AirSnapshot.capture(sema);
+    defer snapshot.release(sema);
+    const outcome = try emitPlan(pt, func_index, sema);
+    if (outcome.failureOrNull()) |failure| {
+        snapshot.restore(sema);
+        dropFrameKeys(pt, func_index);
+        return .{ .failure = failure };
+    }
+    if (try checkLoweredAir(sema)) |violation| {
+        log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
+        snapshot.restore(sema);
+        dropFrameKeys(pt, func_index);
+        return .{ .failure = .{ .internal = .{ .check = .{ .lowered_air = violation } } } };
+    }
+    return .{ .ok = {} };
+}
 /// Lower one zfn body: plan it, lay its frame out, expand its spawn sites, emit the flat body and
 /// check it before handing it back.
 ///
@@ -185,7 +214,7 @@ fn lowerZTaskInst(
 ///                      runs off its end falls through into the tail that follows it.
 ///   . verification   — the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-pub fn emitPlan(
+fn emitPlan(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,
