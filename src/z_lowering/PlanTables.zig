@@ -123,7 +123,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
 /// container values that deliver their result through a slot, and the task layout their cancel
 /// guards read. The delivery policy itself is settled separately, once the emission order's
 /// users index exists (`collectCallResults`).
-pub fn collectSites(
+fn collectSites(
     self: *PlanTables,
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -326,7 +326,7 @@ pub fn collectCallTails(
 /// so every `alloc` takes a frame slot and `ret_ptr` becomes the caller's result location. A
 /// yield whose resume value has runtime bits is a value like any other, and its body needs the
 /// same task layout the cancel guard reads.
-pub fn collectStorage(
+fn collectStorage(
     self: *PlanTables,
     pt: Zcu.PerThread,
     sema: *Sema,

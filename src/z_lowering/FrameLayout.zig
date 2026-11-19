@@ -90,7 +90,7 @@ pub fn assertLoweredAir(sema: *const Sema) void {
 /// `unwrapSwitch` here exactly as that helper's own callers do. `depth` is the recursion budget:
 /// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
 /// a malformed body would otherwise recurse without bound.
-pub fn assertBodyShape(
+fn assertBodyShape(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     depth: usize,
@@ -242,14 +242,14 @@ pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
     self.local_sources.deinit(gpa);
 }
 
-pub fn advance(self: *FrameLayout, rank: u8) void {
+fn advance(self: *FrameLayout, rank: u8) void {
     alwaysAssert(self.group_rank <= rank, "frame layout group order moved backwards", .{});
     self.group_rank = rank;
 }
 
 /// Append a slot and return the field index it took. Every slot is a runtime field, so the
 /// tuple's value list stays `.none` (the frame carries no comptime fields).
-pub fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
+fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
     try self.types.append(gpa, ty);
     try self.values.append(gpa, .none);
     try self.aligns.append(gpa, .none);
@@ -603,7 +603,7 @@ pub fn emitResultPointer(
 }
 /// Entry dispatch material: load the program counter and switch on it. The label that follows
 /// the dispatch is the caller's (first entry lands on label 0).
-pub const EntryDispatch = struct {
+const EntryDispatch = struct {
     pc_load_inst: Air.Inst.Index,
     dispatch_inst: Air.Inst.Index,
 };

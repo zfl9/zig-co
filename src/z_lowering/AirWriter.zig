@@ -237,7 +237,7 @@ pub fn appendZLabel(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
 
 /// The extra items of a switch case header, in field order. The struct has no guaranteed
 /// in-memory layout, so the fields are widened one at a time instead of reinterpreted.
-pub fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"struct".fields.len]u32 {
+fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"struct".fields.len]u32 {
     const fields = @typeInfo(Air.SwitchBr.Case).@"struct".fields;
     var items: [fields.len]u32 = undefined;
     inline for (fields, 0..) |field, index| items[index] = @field(case, field.name);
@@ -246,7 +246,7 @@ pub fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"
 
 /// Pack one prong hint into the ten-per-word bags `Air.SwitchBr.getHint` reads: three bits per
 /// prong, first prong in the low bits.
-pub fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
+fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
     const shift: u5 = @intCast(Air.SwitchBr.hint_bits * (index % Air.SwitchBr.hints_per_bag));
     words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
 }

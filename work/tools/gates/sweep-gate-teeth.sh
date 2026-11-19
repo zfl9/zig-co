@@ -601,7 +601,7 @@ clone_lowering log_schema_promotion
 python3 - "$T/log_schema_promotion/z_lowering/LocalAddress.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-start = t.index('pub const PromotionReason = enum {')
+start = t.index('const PromotionReason = enum {')
 end = t.index('\n};', start)
 old = '    address_escape,\n'
 assert t.count(old, start, end) == 1
@@ -863,6 +863,32 @@ const facade = @import("foo.zig");
 EOF
 expect_green import_boundaries_ok python3 "$TOOLS/check-import-boundaries.py" \
     --root "$T/import_boundaries_ok" --baseline "$PROJ_ROOT/.git-upstream"
+
+# Export surface: a `pub` function its own file never shares. The tree is synthetic -- one facade,
+# one internal file, one importer -- so the red names the surplus, and the green side proves the
+# gate is not just refusing every declaration (the facade selects `named`, so it stays public).
+prepare pub_visibility
+mkdir -p "$T/pub_visibility/src/foo"
+cat >"$T/pub_visibility/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility/src/foo/internal.zig" <<'EOF'
+pub fn named() void {}
+pub fn silent() void {}
+EOF
+expect_red pub_visibility 'is named by no other file' python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility/src/foo.zig" --refs "$T/pub_visibility/src"
+
+prepare pub_visibility_ok
+mkdir -p "$T/pub_visibility_ok/src/foo"
+cat >"$T/pub_visibility_ok/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_ok/src/foo/internal.zig" <<'EOF'
+pub fn named() void {}
+EOF
+expect_green pub_visibility_ok python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_ok/src/foo.zig" --refs "$T/pub_visibility_ok/src"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

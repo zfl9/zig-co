@@ -75,7 +75,7 @@ pub fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void)
     return .{ .ok = {} };
 }
 /// resume/cancel share drive decode results (all owned/value copies).
-pub const DriveInputs = struct {
+const DriveInputs = struct {
     task_ref: Air.Inst.Ref,
     arg_ref: Air.Inst.Ref,
     state_union_ty: Type,
@@ -208,7 +208,7 @@ pub fn emitDriveSequence(
 /// `publishedDriveStatusType` owns the gate and its mutex; this route adds only the origin. The value
 /// is read once and carried: the slot is per compilation and another function's lowering may set
 /// it, so a second read late in the build could name a different zfn.
-pub fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
+fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
     const ty = publishedDriveStatusType(zcu) orelse {
         // A drive only ever sees a task value after a spawn resolved its zfn, and that rewrite
         // sets the flow type first, so a miss would mean the front end changed that order.
@@ -236,7 +236,7 @@ pub fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
 /// such a block is silently skipped). Isomorphic with `Sema.zirUnreachable`, which picks
 /// `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer that decides it
 /// comes from `Sema.wantSafetyByMode`, and the call below says what the pass cannot honor.
-pub fn emitDriveGuard(
+fn emitDriveGuard(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -316,7 +316,7 @@ test "the drive guard's safety decision follows the build mode" {
 /// The tag is transient: the lowered zfn's return path rewrites it to `.yielded` or `.done` once the
 /// re-call returns. The argument goes into the state union's `.resuming` payload, and only when it
 /// occupies bytes: a zero-width `ResumeArg` (`void`, `struct {}`) has nothing to move.
-pub fn emitDriveResumeStore(
+fn emitDriveResumeStore(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -347,7 +347,7 @@ pub fn emitDriveResumeStore(
 /// What the drive call carries after the task handle: the frame the lowered zfn reads its parameters from
 /// and writes its locals into, and the slot it writes its result through (a typed null when the
 /// result has no runtime bits).
-pub const DriveCallOperands = struct {
+const DriveCallOperands = struct {
     frame: Air.Inst.Ref,
     result: Air.Inst.Ref,
 };
@@ -364,7 +364,7 @@ pub const DriveCallOperands = struct {
 /// The result slot takes the same shape as a spawn's: a result with no runtime bits passes a typed
 /// null, anything else the address of the state union's `.done` payload, wrapped in the same optional
 /// so the lowered zfn sees one parameter type on both paths.
-pub fn emitDriveCalleeOperands(
+fn emitDriveCalleeOperands(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -458,7 +458,7 @@ pub fn emitDriveCalleeOperands(
 /// user parameters live in the frame (the spawn and `zcall` first entries store them there), and the
 /// ABI narrowing dropped them from the prototype -- hence the erased entry type, which is not a
 /// `zfn` (no skipping, exactly three arguments).
-pub fn emitDriveCall(
+fn emitDriveCall(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),

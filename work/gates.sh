@@ -315,6 +315,13 @@ gate source-doc-refs python3 "$G/check-source-doc-refs.py"
 # from the source index's call facts, so an external import of `foo/*.zig` or an internal file no
 # facade can reach is red without hand-maintained names (check-import-boundaries.py).
 gate import-boundaries python3 "$G/check-import-boundaries.py"
+# Export surface: every `pub` in the lowering pass is named by a file other than its own. Zig has
+# no package privacy, so `pub` is the whole contract, and nothing else notices when a private helper
+# keeps wearing it -- the program still compiles and every behavioural gate still passes. The names
+# come from the source index's expression facts, and the audit is one-sided (a same-named member
+# keeps a declaration public), so a red row is a real surplus
+# (work/tools/gates/check-pub-visibility.py).
+gate pub-visibility python3 "$G/check-pub-visibility.py"
 # Placement reachability check: it runs the three cases whose programs reach every placement of each
 # delivery -- all three of a call result, both of a container's slot, both of a yield's resume value
 # (work/tools/gates/check-placement-reach.py) -- and fails when a placement reports no slot. The

@@ -42,8 +42,8 @@ pub fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
-pub const ExpansionKind = enum { drive, spawn };
-pub fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
+const ExpansionKind = enum { drive, spawn };
+fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
     return switch (expansion_kind) {
         .drive => inst_tag == .z_resume or inst_tag == .z_cancel,
         .spawn => inst_tag == .z_spawn,
@@ -62,7 +62,7 @@ pub fn findNextExpansionInst(
     const main_body = bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
     return findNextExpansionInstRec(sema, main_body.get(), expansion_kind, failed_expansions, 0);
 }
-pub fn findNextExpansionInstRec(
+fn findNextExpansionInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
     expansion_kind: ExpansionKind,
@@ -132,7 +132,7 @@ pub fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     // own them, so a cleanup member is located by the same recursion rather than by a second walk.
     return locateInstRec(sema, bodyRefFromSlice(sema, airViewOf(sema).getMainBody()).get(), target, 0);
 }
-pub fn locateInstRec(
+fn locateInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
     target: Air.Inst.Index,
@@ -226,7 +226,7 @@ pub fn locateInstRec(
 ///
 /// Only `.then_body` and `.else_body` name an arm here. A single `BodyKind` also names bodies a
 /// `cond_br` cannot own, so the wrong kind fails loud instead of silently reading the else arm.
-pub fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
+fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
     const payload = dataOf(sema, owner).pl_op.payload;
     const view = airViewOf(sema);
     const cond_extra = view.extraData(Air.CondBr, payload);
@@ -244,8 +244,8 @@ pub fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) 
 /// and its extra is `DbgInlineBlock{func, body_len}` rather than `Block{body_len}` - one word
 /// more. A switch is a multi-body container whose arms are read one case at a time
 /// (`switchArmOf`), so it stays out of this helper.
-pub const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
-pub fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
+const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
+fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
     const inst_tag = tagOf(sema, inst);
     switch (inst_tag) {
         .block, .loop => {
@@ -267,14 +267,14 @@ pub fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWind
 /// Members of the single body a value container owns: `block`, `loop` or `inline_block`. The
 /// container kinds are the closed set `singleBodyWindow` accepts; every other owner reads its body
 /// through its own arm (cond arms, switch arms, cleanup sites).
-pub fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
+fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return borrowBody(sema, window.start, window.len);
 }
 /// Write back the single body a container instruction owns (new payload re-pointed, old body
 /// orphaned). An inlined body's `func` travels with the rewrite: it names the function the body
 /// came from for debug info, so dropping it would silently change what the AIR says.
-pub fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     if (tagOf(sema, owner) == .dbg_inline_block) {
         const payload = dataOf(sema, owner).ty_pl.payload;
@@ -301,7 +301,7 @@ pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
 /// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that
 /// has already excluded `.main` has no null to unwrap: one here means the locator or the caller broke
 /// the contract, and a plain `.?` would read whatever word happened to be there in a safety-off build.
-pub fn bodyOwner(inst_loc: InstLoc) Air.Inst.Index {
+fn bodyOwner(inst_loc: InstLoc) Air.Inst.Index {
     return inst_loc.owner orelse
         abortCompilation("located {s} body without an owner", .{@tagName(inst_loc.body_kind)});
 }
@@ -329,7 +329,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
 /// which is why the pair belongs to the instruction instead of a table beside the AIR. The site
 /// itself is never turned into a no-op afterwards: `replaceZInstWithNoOp` only rewrites the drive z
 /// instructions, and every expansion runs before the emitter reads the payload.
-pub fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);
@@ -347,7 +347,7 @@ pub fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const
 /// it is AssumeCapacity, so the source words stay put while the new payload is written.
 /// `body_kind` must name a switch body (`.case_body` or `.switch_else_body`); any other kind is a
 /// caller bug and fails loud before the payload is touched.
-pub fn writeSwitchBody(
+fn writeSwitchBody(
     sema: *Sema,
     owner: Air.Inst.Index,
     body_kind: BodyKind,

@@ -55,7 +55,7 @@ const z_hidden_param_count = @import("./common.zig").z_hidden_param_count;
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
 /// `.failure` carries the count refusal; the caller does not add a reason.
-pub fn splitBodyParams(
+fn splitBodyParams(
     sema: *const Sema,
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
@@ -98,7 +98,7 @@ pub fn splitBodyParams(
 /// A zfn's function type spells the user parameters out and then the hidden triple the ABI appends
 /// (task, frame, result); only the prefix is the frame's parameter list, and the `.arg` instructions
 /// for the triple are the last three of the body's own sequence.
-pub fn assertParamSlotSequence(
+fn assertParamSlotSequence(
     pt: Zcu.PerThread,
     sema: *Sema,
     func_index: InternPool.Index,
@@ -140,7 +140,7 @@ pub fn assertParamSlotSequence(
 /// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
 /// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
 /// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
-pub fn lowerZTaskInst(
+fn lowerZTaskInst(
     sema: *Sema,
     body_tree: *const BodyTree,
     task_arg: Air.Inst.Index,

@@ -36,7 +36,7 @@ const walkInstruction = @import("./plan_build.zig").walkInstruction;
 /// source control-flow tag arriving here would mean the body does not match what this graph
 /// assumes, and the fallthrough below is the only answer the scan gives without asking -- which is
 /// what makes that rewrite a precondition rather than an optimisation.
-pub fn collectBlockTargets(
+fn collectBlockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     starts: []const u32,
@@ -61,7 +61,7 @@ pub fn collectBlockTargets(
 /// `air_extra` rather than the flat body, and control leaving it continues inside the switch, so it
 /// has no successor of its own (`fallthrough_block = null`). One scan also keeps the two callers
 /// from disagreeing about which tags are terminators or about the source-branch precondition below.
-pub fn collectBodyTargets(
+fn collectBodyTargets(
     sema: *const Sema,
     members: []const Air.Inst.Index,
     view: Air,
@@ -112,7 +112,7 @@ pub fn collectBodyTargets(
 /// plan emitted, so a miss means the verifier's graph does not cover the body and the dominance
 /// result would be a guess -- and a missing edge can only widen what looks dominating. Loud rather
 /// than skipped: the check exists to fail before the backend does.
-pub fn appendBranchTarget(
+fn appendBranchTarget(
     label_block: *const std.AutoHashMapUnmanaged(u32, u32),
     id: u32,
     gpa: std.mem.Allocator,
@@ -164,7 +164,7 @@ pub const DefinitionVisibility = struct {
 /// intersect the already settled predecessors of each one, repeating until nothing moves. The
 /// emitted body is the pass's own output and can nest the same arm body twice, so the repetition is
 /// what keeps the result independent of reducibility.
-pub fn dominatorIntervals(
+fn dominatorIntervals(
     gpa: std.mem.Allocator,
     block_count: u32,
     edges: []const u32,
@@ -298,7 +298,7 @@ pub fn dominatorIntervals(
 }
 /// Lowest common ancestor of two blocks in the dominator tree built so far: climb the deeper one
 /// until both sit on the same branch. Both arguments must already have an immediate dominator.
-pub fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
+fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
     var a = a_in;
     var b = b_in;
     while (a != b) {
@@ -389,7 +389,7 @@ gpa: std.mem.Allocator,
 /// Labels split the flat body into blocks: a label opens a block, and everything up to the next
 /// label belongs to it. `block_of_pos` maps each position to its block; `label_block` keeps the
 /// id-to-block map the branch walk reads.
-pub const Blocks = struct {
+const Blocks = struct {
     starts: std.ArrayListUnmanaged(u32) = .empty,
     block_of_pos: []u32 = &.{},
     label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty,
@@ -419,7 +419,7 @@ pub fn check(self: *const EmittedBody) !FailureOr(void) {
     return self.checkVisibility(&blocks, &pos_of);
 }
 
-pub fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
+fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
     var blocks = Blocks{};
     errdefer blocks.deinit(self.gpa);
     blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
@@ -449,7 +449,7 @@ pub fn buildBlocks(self: *const EmittedBody) !FailureOr(Blocks) {
     return .{ .ok = blocks };
 }
 
-pub fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
+fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
     const view = airViewOf(self.sema);
     // The shared-exit premise every rule below relies on: a lowered body has exactly two native
     // returns, one immediately after the done label and one immediately after the yield label.
@@ -505,7 +505,7 @@ pub fn checkExitPair(self: *const EmittedBody) !FailureOr(void) {
     return .{ .ok = {} };
 }
 
-pub fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
+fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
     // Every instruction is laid down once: a second copy would hand the backend two definitions
     // of one value, and its uses would follow whichever copy came first. Positions come along
     // because the visibility test below needs a definition's block and its order.
@@ -522,14 +522,14 @@ pub fn buildDefinitions(self: *const EmittedBody) !FailureOr(InstTable) {
     return .{ .ok = pos_of };
 }
 
-pub fn checkAlignment(self: *const EmittedBody) !FailureOr(void) {
+fn checkAlignment(self: *const EmittedBody) !FailureOr(void) {
     // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim
     // is a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as
     // soon as the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
     return checkSlotAlign(self.sema, self.body, self.frame_base, self.result_ptr);
 }
 
-pub fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) !FailureOr(void) {
+fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) !FailureOr(void) {
     const block_count: u32 = @intCast(blocks.starts.items.len);
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
@@ -596,7 +596,7 @@ pub fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: 
 /// rather than a body it produced. The scan runs first because finding the operand is what tells
 /// the two apart, and the message that names the wrong one sends the reader looking for a missing
 /// feature instead of a misordered body.
-pub fn explainInvisibleOperand(
+fn explainInvisibleOperand(
     self: *const EmittedBody,
     walker: *RefReader,
     visibility: *const DefinitionVisibility,
@@ -790,7 +790,7 @@ pub fn assertLocalPlacements(
 ///
 /// Returns a failure like `checkEmittedBody` when a frame-derived pointer carries the wrong
 /// alignment.
-pub fn checkSlotAlign(
+fn checkSlotAlign(
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base: Air.Inst.Index,

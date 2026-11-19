@@ -176,7 +176,7 @@ pub const CallResultTarget = union(enum) {
 /// site's continuation label. The admission decides it and the emitter acts on it, which is why the
 /// target carries the answer instead of a second table keyed by the site: a table the emitter missed
 /// would silently hand the callee `undef`, while a tagged union makes the emitter's switch total.
-pub const StoreDestinationOrigin = union(enum) {
+const StoreDestinationOrigin = union(enum) {
     /// The site was collected before the frame existed, so no answer is available yet. `SlotLayout`'s
     /// admission replaces this tag before anything reads the target, and the emitter treats a
     /// remaining one as the phase break it is rather than as a destination.
@@ -249,20 +249,20 @@ pub const DeliveryStep = union(enum) {
     /// An element view over a slice value the previous step produced.
     slice_elem_ptr: ElemProjection,
 };
-pub const FieldProjection = struct { ptr_ty: Air.Inst.Ref, field: u32 };
+const FieldProjection = struct { ptr_ty: Air.Inst.Ref, field: u32 };
 /// The element pointer type and a comptime index: `Air.Bin`'s `.lhs` is the slice value, which is
 /// the previous step, so only the pair that names the elements travels.
-pub const ElemProjection = struct { ptr_ty: Air.Inst.Ref, index: Air.Inst.Ref };
+const ElemProjection = struct { ptr_ty: Air.Inst.Ref, index: Air.Inst.Ref };
 /// One frame parameter's slot: the `.arg` that names the value and the frame field that holds it.
 /// The pair travels together because neither half follows from the other at the delivery point --
 /// the field comes from the ABI order, the type from the `.arg`.
-pub const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
+const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 /// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
 /// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission, the
 /// delivery's replay and the prologue's parameter rewrite all answer "which field holds this
 /// parameter" through here, so the slot a delivery reads cannot drift from the one the call setup
 /// wrote.
-pub fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
+fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
     for (user_params, 0..) |candidate, slot_pos| {
         if (candidate != arg_inst) continue;
         return paramSlotFieldAt(slot_pos);
@@ -271,14 +271,14 @@ pub fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.In
 }
 /// A store-shaped call-result target: the store whose destination the callee fills, and the origin of
 /// that destination.
-pub const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
+const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
 /// The consumer shape that reads a call result. A `br` into a value container names the block, a
 /// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
 /// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
 /// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-pub const ResultConsumer = enum { container, ret, store, dispatch };
+const ResultConsumer = enum { container, ret, store, dispatch };
 /// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
 /// which operand names the result, and what the delivery target is.
 pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
@@ -313,7 +313,7 @@ test "a result-location store is not a result consumer" {
 /// This is the type side of the admission. The lifetime side is separate and cannot be answered
 /// here: the delivery reads the destination *after* the continuation label, so the address has to
 /// hold a value on the resumed side too. See `storeDestinationOrigin`.
-pub fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
+fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = airViewOf(sema);
     const dest_ty = air.typeOf(dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
@@ -453,7 +453,7 @@ pub fn storeDestinationOrigin(
 /// `rewriteStorage`, which is the reason a list exists at all (see `storeDestinationOrigin`): a leaf
 /// is recorded as the source wrote it -- an `.arg`, an `alloc` -- and never as the spelling the
 /// rewrite replaces it with.
-pub fn compileDeliveryPlace(
+fn compileDeliveryPlace(
     sema: *const Sema,
     tables: *PlanTables,
     user_params: []const Air.Inst.Index,
@@ -530,7 +530,7 @@ pub fn compileDeliveryPlace(
 /// anything that could write it. The frame slot is the other half -- `storeDestinationOrigin`
 /// requires the cell in `local_slot`, because a stack cell's bytes belong to the drive that issued
 /// the alloca.
-pub fn deliveryCellOf(
+fn deliveryCellOf(
     sema: *const Sema,
     tables: *const PlanTables,
     ref: Air.Inst.Ref,
@@ -550,7 +550,7 @@ pub fn deliveryCellOf(
 /// replays; null when the pointer bottoms out in anything else. The question is structural -- it
 /// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
 /// layout decide whether the cell qualifies.
-pub fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
+fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
     const inst = ref.toIndexAllowNone() orelse return null;
     if (fieldPtrOf(sema, inst)) |field_ptr| return loadCellOf(sema, field_ptr.base);
     return switch (tagOf(sema, inst)) {
@@ -579,7 +579,7 @@ pub fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
 /// delivery's. It is not `LocalAddress`'s flow: that asks where the storage lives and answers from
 /// the roles of the same users, while this asks whether the contents ever change. Neither question
 /// is the other's input.
-pub fn singleWrittenCell(
+fn singleWrittenCell(
     sema: *const Sema,
     session: *const PlanSession,
     cell: Air.Inst.Index,
@@ -667,7 +667,7 @@ pub fn markDeliveryCells(
         try markDeliveryCellsOf(sema, session, tables, dataOf(sema, store_inst).bin_op.lhs);
     }
 }
-pub fn markDeliveryCellsOf(
+fn markDeliveryCellsOf(
     sema: *const Sema,
     session: *const PlanSession,
     tables: *PlanTables,
@@ -694,7 +694,7 @@ pub fn markDeliveryCellsOf(
 }
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of
 /// `compileDeliveryPlace`, and the guard the whole place decision rests on.
-pub fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.Index) bool {
+fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.Index) bool {
     return switch (ip.indexToKey(interned)) {
         .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
         else => false,
@@ -710,7 +710,7 @@ pub fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPoo
 /// add theirs. `int`, `comptime_field`, `arr_elem` and `comptime_alloc` do not inherit it: the first
 /// is a raw address the program computed, the second and third are comptime-only values with no
 /// runtime storage at all (the codegen refuses them), and the last names Sema's own storage.
-pub fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Ptr.BaseAddr) bool {
+fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Ptr.BaseAddr) bool {
     return switch (base) {
         .nav => |nav| !isThreadlocalNav(ip, nav),
         .uav => true,
@@ -725,7 +725,7 @@ pub fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Pt
 }
 /// The same question for a base that names another interned pointer, which the payload projections
 /// need: they store the inner pointer by value rather than by `BaseAddr`.
-pub fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPool.Index) bool {
+fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPool.Index) bool {
     return switch (ip.indexToKey(ptr_index)) {
         .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
         else => false,
@@ -733,7 +733,7 @@ pub fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: Inte
 }
 /// Whether a `nav` names thread-local storage. Wrapper so the recursion above stays a pure question
 /// about addresses; the flag itself lives on the resolved value, not on the `Nav`.
-pub fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool {
+fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool {
     const nav = ip.getNav(nav_index);
     return switch (nav.status) {
         // `unresolved` has no answer this pass may rely on, and such a `nav` cannot reach runtime
@@ -769,7 +769,7 @@ pub fn targetAcceptsCalleeResult(
     };
 }
 /// The continuation shape that makes a call site's cancel guard redundant.
-pub const CallTailShape = union(enum) {
+const CallTailShape = union(enum) {
     /// A `ret`/`ret_safe` names the call site directly and delivers a result with runtime bits.
     direct_return,
     /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`

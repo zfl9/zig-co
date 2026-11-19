@@ -69,7 +69,7 @@ pub fn zInstResultReadsStayInSegment(
 /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
 /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
 /// instruction holding the same integer would otherwise cost the container its stack placement.
-pub fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
+fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
     if (tag != .br) return false;
     const br_data = data.br;
     if (br_data.block_inst == block_inst) return true;

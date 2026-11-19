@@ -50,7 +50,7 @@ const tagOf = @import("./air_view.zig").tagOf;
 /// frame slot would put the store back on the done path). Collecting the edges and laying them down
 /// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
 /// native returns.
-pub const PendingYieldEdge = struct {
+const PendingYieldEdge = struct {
     label: u32,
     pc_value: Air.Inst.Ref,
 };
@@ -58,7 +58,7 @@ pub const PendingYieldEdge = struct {
 /// two flat buffers beside the case list, so the per-case record is the only place a span lives: a
 /// case's members and the slices the switch plan hands to `AirWriter` are read from the same
 /// numbers instead of from a five-way zip over parallel lists.
-pub const SwitchCaseSource = struct {
+const SwitchCaseSource = struct {
     body_id: u32,
     hint: std.builtin.BranchHint,
     item_start: u32,
@@ -124,19 +124,19 @@ store_by_def: *const StoreByDef,
 /// on paths that no suspend point continuation dominates, so it reads the slot where it stands.
 loads_by_user: *const LoadsByUser,
 
-pub fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
+fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
     return bodyRefById(self.sema, self.body_tree, body_id);
 }
 
 /// Append an instruction together with the reads the cross-suspend analysis placed for it.
 /// The member hook in `emitBody` does this while walking a body; a stand-in the lowering
 /// created is not a member, so its reads have to travel with it.
-pub fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
     if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
     try self.emitted_body.append(self.gpa, inst);
 }
 
-pub fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
+fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
 }
 
@@ -159,7 +159,7 @@ pub fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 /// True when an instruction's type carries a value the frame has to hold: `noreturn` delivers
 /// nothing, and a type with no runtime bits has one possible value that every reader names
 /// without any storage at all.
-pub fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
+fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
     return dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
 }
 
@@ -169,13 +169,13 @@ pub fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
 /// and appending it again from a body that already holds it (the entry body is `emitted_body`) would
 /// put one instruction in the
 /// list twice, which the emitter verifier rejects.
-pub const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
+const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
 
 /// Pointer to a value container's own slot: the entry-zone alloca when the container's writes
 /// and reads share one segment, otherwise the frame slot. The slot list is built with the frame,
 /// and every non-void container reachable from the walk is in one list or the other, so a miss in
 /// both is an invariant break.
-pub fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
+fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
     if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
     const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
     const container_ty = dataOf(self.sema, container_inst).ty_pl.ty.toType();
@@ -187,7 +187,7 @@ pub fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.Sem
 /// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
 /// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
 /// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
-pub fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
+fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
     const switch_inst = dataOf(self.sema, dispatch_inst).br.block_inst;
     return self.layout.loop_switch_stack.get(switch_inst) orelse
         abortCompilation("dispatch delivery without a loop-switch slot", .{});
@@ -198,7 +198,7 @@ pub fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.In
 /// location by default. A result with no runtime bits has no location at all -- the callee writes
 /// nothing and every reader names the type's one value -- so the callee is handed a typed null
 /// there, exactly as a `void` result is.
-pub fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
+fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Ref {
     const site = self.tables.call_site_of.get(z_inst) orelse
         abortCompilation("call delivery pointer without a call-site record", .{});
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
@@ -252,7 +252,7 @@ pub fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!
 /// source's AIR again: the admission compiled the place before `rewriteStorage` re-pointed the
 /// source's operands, so the only spellings this walk can meet are the ones it admitted (see
 /// `DeliveryPlace`).
-pub fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.Inst.Ref {
+fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.Inst.Ref {
     var value = try self.emitDeliveryRoot(place.root);
     var step_idx: u32 = 0;
     while (step_idx < place.step_count) : (step_idx += 1) {
@@ -301,7 +301,7 @@ pub fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!A
 /// The value a compiled destination starts from, emitted where the delivery stands. Every arm
 /// names storage this drive already holds, which is what makes the whole place safe to derive
 /// after the continuation label.
-pub fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
+fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
     return switch (root) {
         // No instruction: an interned constant address, or a hidden `.arg` this drive receives.
         .held => |ref| ref,
@@ -376,7 +376,7 @@ pub fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.In
 /// The cancel prong is marked `.unlikely`, not `.cold`: `airZCondBr` drops `.cold` to no
 /// weights for a flattened branch (a cold marker would have to sit on a shared target block,
 /// which is not cold), while `.unlikely` reaches the backend as branch weights.
-pub fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!FailureOr(void) {
+fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Zcu.SemaError!FailureOr(void) {
     const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
     const bool_ty_ref = Air.internedToRef(.bool_type);
     const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
@@ -413,7 +413,7 @@ pub fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) 
 /// suspension needs the save: the next resume overwrites the payload, and reading it there would
 /// silently hand the reader the next argument instead. A value read before that point is not saved
 /// at all, because the payload is where it already stands.
-pub fn emitYieldResumeSave(
+fn emitYieldResumeSave(
     self: *Emitter,
     inst: Air.Inst.Index,
     slot: u32,
@@ -454,11 +454,11 @@ pub fn emitYieldResumeSave(
 /// the z instruction needs no load on this side.
 /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
 /// index the entry dispatch switches on.
-pub fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
+fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
     return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, suspend_ordinal + 1)).toIntern());
 }
 
-pub fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.SemaError!FailureOr(void) {
+fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Zcu.SemaError!FailureOr(void) {
     const site = self.tables.call_site_of.get(z_inst) orelse
         return .{ .failure = decodeAirFailure("call-site") };
     const continuation_label = self.plan.cont_label.get(z_inst) orelse
@@ -597,7 +597,7 @@ pub fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Z
 /// folds the whole case list into one branch (see the fold before the head). A failure names a
 /// case body or the else body that is missing, or a zero-width operand with no value for its
 /// items to have been coerced to.
-pub fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
+fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
     // Collect the case plan first: emitting appends to `air_extra`, which would
     // move the switch's borrowed item slices.
     var cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty;
@@ -740,7 +740,7 @@ pub fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaErro
 ///
 /// `body_kind` also names the container in the debug log; only the three container kinds are
 /// accepted, and the origin is derived rather than passed beside it.
-pub fn emitChild(
+fn emitChild(
     self: *Emitter,
     inst: Air.Inst.Index,
     comptime body_kind: BodyKind,
@@ -913,7 +913,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) Zcu.SemaError!FailureO
 /// continuation -- the same one the member loop would have reached, so both arms are emitted
 /// with the caller's `join` rather than a join of their own. The source branch's prong hints
 /// move onto the jump: they are what the flattened form has instead of the arms' bodies.
-pub fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
+fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaError!FailureOr(void) {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
         return .{ .failure = decodeAirFailure("body-walk-then-body") };
     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
@@ -948,7 +948,7 @@ pub fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) Zcu.SemaE
 /// and a set flag means the operand holds no error, so the fall-through path is the one that
 /// stays. The error path is a body that returns, so its delivery is the walk's usual `ret`
 /// rewrite.
-pub fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
         return .{ .failure = decodeAirFailure("body-walk-try-lowered") };
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
@@ -980,7 +980,7 @@ pub fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(
 ///
 /// The continuation's number is taken here, before the child call emits, because the call site draws
 /// numbers of its own from the same counter while it works.
-pub fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const after_label = self.next_label;
     self.next_label += 1;
     if ((try self.emitChildCall(inst, after_label)).failureOrNull()) |failure|
@@ -990,7 +990,7 @@ pub fn emitZCall(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(v
 }
 
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
-pub fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const continuation_label = self.plan.cont_label.get(inst) orelse
         return .{ .failure = decodeAirFailure("body-walk-yield-cont") };
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
@@ -1020,7 +1020,7 @@ pub fn emitYield(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(v
 }
 
 /// Close a loop body by branching back to the body it repeats.
-pub fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const loop_inst = dataOf(self.sema, inst).repeat.loop_inst;
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
         return .{ .failure = decodeAirFailure("body-walk-repeat") };
@@ -1029,7 +1029,7 @@ pub fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(
 }
 
 /// Branch to a block, copying the carried value into the block's slot first when it has one.
-pub fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const br_data = dataOf(self.sema, inst).br;
     const target_block = br_data.block_inst;
     if (self.carriesValue(target_block)) {
@@ -1063,7 +1063,7 @@ pub fn emitBr(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void
 /// the three ways that happened and stores only when it did not. A result with no runtime bits is
 /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
 /// every reader names the type's one value.
-pub fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const operand = dataOf(self.sema, inst).un_op;
     // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
     // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
@@ -1097,7 +1097,7 @@ pub fn emitRet(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(voi
 ///
 /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
 /// instruction is a terminator, so what follows this case is dead.
-pub fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const br = dataOf(self.sema, inst).br;
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return .{ .failure = decodeAirFailure("body-walk-dispatch-head") };

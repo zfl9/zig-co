@@ -101,7 +101,7 @@ pub fn assertFramePrologueSlotsWritten(
 /// (the base rides in the operand, the index is implied), while `struct_field_ptr` carries both in an
 /// `Air.StructField` extra. Decoding the two shapes here is what keeps the spawn prologue check, the
 /// field-pointer type read and the no-task-access audit from disagreeing about which word is which.
-pub const FieldPtr = struct {
+const FieldPtr = struct {
     base: Air.Inst.Ref,
     field: u32,
     ptr_ty: Air.Inst.Ref,
@@ -126,7 +126,7 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
 }
 /// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
 /// pointer `set_union_tag` tags. Null when the prologue has no such write.
-pub fn findPrologueStoreTarget(
+fn findPrologueStoreTarget(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
     base: Air.Inst.Ref,
@@ -149,7 +149,7 @@ pub fn findPrologueStoreTarget(
 /// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
 /// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
 /// field pointer cannot be checked that way and reports null.
-pub fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
+fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
     const field_ptr = fieldPtrOf(sema, field_ptr_inst) orelse return null;
     return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
@@ -357,7 +357,7 @@ pub const BodyRef = struct {
 /// corrupt the iteration. The cursor itself is pure offsets (no heap, no lifetimes); sema
 /// threads explicitly per call. pos reads the upcoming index (last yielded = pos - 1), so
 /// enumerate-style loops need no separate counter.
-pub const BodyCursor = struct {
+const BodyCursor = struct {
     body: BodyRef,
     pos: u32,
     end: u32,
@@ -404,7 +404,7 @@ pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref 
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
 /// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
-pub const AbiSizeSite = enum {
+const AbiSizeSite = enum {
     drive_arg,
     drive_head,
     spawn_head,
@@ -437,7 +437,7 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
 /// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
 /// everything that hangs off it -- the terminal hook call and the assertion that nothing
 /// accesses the task afterwards -- are written once here instead of once per route.
-pub const TerminalSequence = struct {
+const TerminalSequence = struct {
     /// Block both arms branch to; the caller creates it and puts it in the owner body (the
     /// only terminal instruction that needs owner-body scope: the `outer_cond` lives in its
     /// body, so the block itself has to be reachable from the owner).
@@ -472,7 +472,7 @@ pub const TerminalSequence = struct {
 /// comment: a path that lowers a zfn without that analysis fails loudly here rather than emitting a
 /// call with a signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the
 /// hook's body.
-pub fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
+fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const gpa = pt.zcu.gpa;
@@ -511,7 +511,7 @@ pub fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.I
 /// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
 /// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
 /// an instruction it never lowered.
-pub fn appendTerminalHook(
+fn appendTerminalHook(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     hook_ref: ?Air.Inst.Ref,
@@ -537,7 +537,7 @@ pub fn appendTerminalHook(
 }
 /// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
 /// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
-pub fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
+fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
     const field_ptr = fieldPtrOf(sema, inst) orelse
         abortCompilation("field-pointer tag expected", .{});
     return field_ptr.base;
@@ -551,7 +551,7 @@ pub fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
 ///
 /// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
 /// pointer laundered through another instruction would need the same scrutiny at review.
-pub fn assertNoTaskAccessAfterHook(
+fn assertNoTaskAccessAfterHook(
     sema: *const Sema,
     arm: []const Air.Inst.Index,
     tail_start: usize,

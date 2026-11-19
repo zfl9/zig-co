@@ -34,7 +34,7 @@ const log = @import("./common.zig").log;
 /// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
 /// analysis (comptime branch), so const-side operand visits always carry null (a replace
 /// ctx arriving with null fails loudly in visitOperand, never silently).
-pub fn OperandWalker(comptime SemaPtr: type) type {
+fn OperandWalker(comptime SemaPtr: type) type {
     const read_only = SemaPtr == *const Sema;
     return struct {
         sema: SemaPtr,
@@ -73,7 +73,7 @@ pub fn OperandWalker(comptime SemaPtr: type) type {
         /// order they are laid down, so it fills a set as it goes; the emitted body answers the same
         /// question from its own structure, because a set holding every definition visible in a block
         /// costs one entry per block and per instruction.
-        pub const CheckScope = union(enum) {
+        const CheckScope = union(enum) {
             set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
             visibility: *const DefinitionVisibility,
 
@@ -86,15 +86,15 @@ pub fn OperandWalker(comptime SemaPtr: type) type {
         };
 
         /// Mutable-address supplier for replace writes (const side prunes to null).
-        pub fn writableRef(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+        fn writableRef(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
             if (read_only) return null;
             return ptr;
         }
-        pub fn writableExtra(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+        fn writableExtra(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
             if (read_only) return null;
             return @ptrCast(ptr);
         }
-        pub fn visitOperand(
+        fn visitOperand(
             walker: *Self,
             value_ref: Air.Inst.Ref,
             ptr: ?*Air.Inst.Ref,
@@ -140,7 +140,7 @@ pub fn OperandWalker(comptime SemaPtr: type) type {
         /// The five call sites that read such a run differ only in how they find it; routing them
         /// through one entry keeps the writable-pointer convention in one place, where
         /// `writableExtra` decides whether the visit may replace in the read-only walker.
-        pub fn visitRefRun(
+        fn visitRefRun(
             walker: *Self,
             start: usize,
             count: usize,
@@ -163,7 +163,7 @@ pub fn OperandWalker(comptime SemaPtr: type) type {
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
-        pub fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
                 return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
@@ -182,10 +182,10 @@ pub fn OperandWalker(comptime SemaPtr: type) type {
             return outcome;
         }
 
-        pub fn visitExtra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitExtra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
             const bin_pair = struct {
-                pub fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
+                fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
                     const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
                     const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
                     const first_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
@@ -658,7 +658,7 @@ pub const RefRewriter = OperandWalker(*Sema);
 pub const RefReader = OperandWalker(*const Sema);
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
-pub const UnenumeratedFieldReport = struct {
+const UnenumeratedFieldReport = struct {
     items: [16][]const u8 = undefined,
     len: usize = 0,
 
@@ -677,13 +677,13 @@ pub const UnenumeratedFieldReport = struct {
 /// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
 /// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
 /// read.
-pub const ContainerFields = struct {
+const ContainerFields = struct {
     pub const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
         .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
         .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
     };
 
-    pub fn isNamed(comptime member: []const u8, comptime field: []const u8) bool {
+    fn isNamed(comptime member: []const u8, comptime field: []const u8) bool {
         inline for (entries) |named| {
             if (comptime std.mem.eql(u8, named.member, member) and std.mem.eql(u8, named.field, field)) {
                 return true;
@@ -695,7 +695,7 @@ pub const ContainerFields = struct {
 /// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
 /// this version does not know stops the build, where the decision belongs, instead of being walked
 /// past as "holds nothing".
-pub fn typeMentions(comptime T: type, comptime Needle: type) bool {
+fn typeMentions(comptime T: type, comptime Needle: type) bool {
     if (T == Needle) return true;
     return switch (@typeInfo(T)) {
         .@"struct" => |info| blk: {
@@ -724,7 +724,7 @@ pub fn typeMentions(comptime T: type, comptime Needle: type) bool {
 /// walk's answer is what the promotion and liveness rules decide on. A reference nested below a
 /// struct field is the case that would otherwise slip through silently: no rule would see the
 /// operand and the local would keep its stack placement across a suspension.
-pub fn collectUnenumerated(
+fn collectUnenumerated(
     comptime member: []const u8,
     comptime Member: type,
     report: *UnenumeratedFieldReport,

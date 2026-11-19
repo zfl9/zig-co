@@ -213,7 +213,7 @@ inline fn spawnRefusal(
 /// `air_extra` and
 /// an append may reallocate the array a borrowed slice points into. A site that does not fit the
 /// expansion decodes to `.failure` before any copy is made, so the refusal path allocates nothing.
-pub const SpawnSite = struct {
+const SpawnSite = struct {
     /// The z instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
     /// payload pointer are interned from it.
     error_union_ty: Type,
@@ -460,7 +460,7 @@ pub const SpawnSite = struct {
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
 /// unlock/lock while the `defer` covers the function's own reads on every exit path.
-pub fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!FailureOr(Type) {
+fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaError!FailureOr(Type) {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
@@ -491,7 +491,7 @@ pub fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.Se
 /// split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
 /// writes go by index).
-pub fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Decode is read-only; everything the emit half still needs was either copied by
@@ -642,7 +642,7 @@ pub fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zc
 /// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
 /// field pointer, which the first-call branch and the result slot both read back, and the erased
 /// entry bitcast stored in the head, which the first drive calls through directly.
-pub const SpawnHead = struct {
+const SpawnHead = struct {
     task_inst: Air.Inst.Index,
     state_ptr_inst: Air.Inst.Index,
     entry_val_inst: Air.Inst.Index,
@@ -656,7 +656,7 @@ pub const SpawnHead = struct {
 /// whose allocator takes a length so a task that outlived its spawn scope can still hand its bytes
 /// back. The ctx field is not here: it is built from a value or by a call, so it has a step of its
 /// own (`emitSpawnCtx`).
-pub fn emitSpawnHead(
+fn emitSpawnHead(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
@@ -743,7 +743,7 @@ pub fn emitSpawnHead(
 ///
 /// Returns the context's size, which decides both whether that store exists and whether the
 /// prologue coverage check counts the field as written by one.
-pub fn emitSpawnCtx(
+fn emitSpawnCtx(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
@@ -784,7 +784,7 @@ pub fn emitSpawnCtx(
 /// The frame address in the two shapes the prologue needs: `*Frame` for the field pointers and
 /// parameter stores, and a `*anyopaque`, which is the shape the lowered zfn's hidden frame parameter
 /// holds and the one the erased first drive passes.
-pub const SpawnFrame = struct {
+const SpawnFrame = struct {
     typed_ptr: Air.Inst.Index,
     erased_ptr: Air.Inst.Index,
     /// How many parameter slots the prologue wrote, so the coverage check is asked about exactly the
@@ -798,7 +798,7 @@ pub const SpawnFrame = struct {
 /// halves, but the frame starts at the task head's size, so a slot's address is only guaranteed
 /// alignment when the frame's own alignment divides that offset -- which the decode arranged when it
 /// padded the head up to the allocation alignment.
-pub fn emitSpawnFrame(
+fn emitSpawnFrame(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,
@@ -865,7 +865,7 @@ pub fn emitSpawnFrame(
 /// The null is typed rather than an untyped `.null_value`: an untyped null must not enter call
 /// arguments directly (the LLVM lowerer's `.null` path explodes on it), while the normal path has
 /// Sema coerce to a typed null at the call site.
-pub fn emitSpawnResultOperand(
+fn emitSpawnResultOperand(
     writer: *AirWriter,
     pt: Zcu.PerThread,
     site: *const SpawnSite,

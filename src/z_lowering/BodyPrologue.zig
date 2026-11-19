@@ -57,7 +57,7 @@ const walkInstruction = @import("./plan_build.zig").walkInstruction;
 /// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
 /// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
 /// is the same defect as a placement for values that have no storage.
-pub const ReadSource = union(enum) {
+const ReadSource = union(enum) {
     /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
     /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
     /// loads through it and the single-value path does not apply.
@@ -79,7 +79,7 @@ pub const ReadSource = union(enum) {
 /// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
 /// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
 /// slot, so they never ask this question.
-pub const ZeroWidthOrigin = enum {
+const ZeroWidthOrigin = enum {
     container,
     z_inst,
 
@@ -92,7 +92,7 @@ pub const ZeroWidthOrigin = enum {
 };
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
 /// keeps the four call sites from spelling their own label.
-pub const RewriteContext = enum {
+const RewriteContext = enum {
     param_rewrite,
     alloc_rewrite,
     ret_ptr_rewrite,
@@ -111,17 +111,17 @@ pub const RewriteContext = enum {
 /// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
 /// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
 /// cleanup body id. A broken chain is an internal invariant break, not a fourth answer.
-pub const CleanupOwner = union(enum) { not_cleanup, body: u32 };
+const CleanupOwner = union(enum) { not_cleanup, body: u32 };
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
-pub const ParamCleanupGroup = struct {
+const ParamCleanupGroup = struct {
     body_id: u32,
     first_inst: Air.Inst.Index,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 /// One parameter's cycle readers that share a container, plus the single drive root the container is
 /// reached from. A group is one preheader load: every reader in it is redirected to that load.
-pub const ParamCycleGroup = struct {
+const ParamCycleGroup = struct {
     container: Air.Inst.Index,
     root_node: u32,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -129,7 +129,7 @@ pub const ParamCycleGroup = struct {
 /// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
 /// has been classified: a group's placement can still fall back because another reader in the same
 /// parameter has no usable container.
-pub const ParamRootDecision = struct {
+const ParamRootDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
     roots_count: u8,
@@ -168,7 +168,7 @@ store_by_def: *StoreByDef,
 /// load. The lists live together because every one of them is per-parameter scratch and the
 /// three stages below hand the same set forward; keeping them in one owner is what lets
 /// `deinit` release the two group tables' nested readers in the same place that creates them.
-pub const ParamReaders = struct {
+const ParamReaders = struct {
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     cleanup_groups: std.ArrayListUnmanaged(ParamCleanupGroup) = .empty,
     cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -329,7 +329,7 @@ pub const ParamReaders = struct {
     /// `redirectRead` would then find nothing, silently leaving its load dead and reporting a
     /// placement that did not happen. A remaining reference reaches this dominating prologue load
     /// instead.
-    pub fn emit(
+    fn emit(
         self: *ParamReaders,
         prologue: *BodyPrologue,
         arg_inst: Air.Inst.Index,
@@ -399,7 +399,7 @@ pub const ParamReaders = struct {
 /// Rewrite one parameter's readers and lay down the loads they share. The collection,
 /// classification and emission pass one `ParamReaders` between them, so the seven temporary
 /// lists have a single owner and are released at the end of the parameter.
-pub fn rewriteParamReaders(
+fn rewriteParamReaders(
     self: *BodyPrologue,
     arg_inst: Air.Inst.Index,
     slot_pos: usize,
@@ -474,7 +474,7 @@ pub fn rewriteStorage(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
 /// Whether an instruction the users index reports will actually be laid down as a reader.
 /// Debug records and stores a child already filled are dropped by the emitter, so a load placed
 /// before them would run without being read. Every other user is a real operand read.
-pub fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
+fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
     if (emitsNothing(tagOf(self.sema, user))) return false;
     if (self.tables.store_filled.contains(user)) return false;
     return true;
@@ -484,7 +484,7 @@ pub fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
 /// found by reversing `plan.lowered_try_of`. Callers take readers from `UsersIndex` and drop the
 /// shapes the emitter skips, so every remaining reader is one of these two; a miss means the
 /// body tree, the emission order and the index disagree.
-pub fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
+fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
     const body_tree = self.emission_order.body_tree;
     if (body_tree.body_of.get(user)) |body_id| return body_id;
     var try_it = self.emission_order.lowered_try_of.iterator();
@@ -505,7 +505,7 @@ pub fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
 /// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
 /// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
 /// the body table means the body tree and the walk disagree, which is not a placement answer.
-pub fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
+fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
     const body_tree = self.emission_order.body_tree;
     var current = body_id;
     var steps: usize = 0;
@@ -531,7 +531,7 @@ pub fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
 /// member, so `emitBody` lays it down before anything the cleanup itself emits, a container's own
 /// labels included. Callers ask only about a cleanup body that already has a reader, so an empty
 /// body or an entry the recording never saw is a failed body read, reported by the caller.
-pub fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
+fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
     const node = bodyEntry(self.emission_order, body_id) orelse return null;
     if (node == no_node or node >= self.emission_order.order.items.len) return null;
     return self.emission_order.order.items[node];
@@ -542,7 +542,7 @@ pub fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index 
 /// places its load at the cleanup entry. The graph answers the loop question on emission edges:
 /// a `@yield` cuts the back edge, a `zcall` does not. The reader came from `UsersIndex`, so its
 /// node exists; a miss is an internal invariant break.
-pub fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
+fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
     const node = self.emission_order.pos_of.get(user) orelse
         abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
             @intFromEnum(user),
@@ -556,7 +556,7 @@ pub fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool 
 /// ask only about a reader the graph reports as repeating within one drive, so the answer is
 /// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
 /// an internal invariant break.
-pub fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.Index {
+fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.Index {
     const body_tree = self.emission_order.body_tree;
     var current = self.readerBodyId(user);
     var container: ?Air.Inst.Index = null;
@@ -600,7 +600,7 @@ pub fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.
 /// call argument tables (a copy the emitter reads later, so it needs the same redirect). A
 /// reference still in place afterwards is one the walk did not see, and the body cannot be laid
 /// down with it left behind. `context` names the rewrite in the debug log.
-pub fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: RewriteContext) Zcu.SemaError!FailureOr(void) {
+fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: Air.Inst.Ref, context: RewriteContext) Zcu.SemaError!FailureOr(void) {
     // The call-site tables are not a view of the AIR, so rewriting them first cannot make the walk
     // below enumerate more (or fewer) references; one order for all three redirects keeps this
     // method the only place either happens.
@@ -638,7 +638,7 @@ pub fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, n
 /// Register a load to splice in front of `user`. A reader may already hold loads for other
 /// values, and a container owns one shared load for all readers in its cycle group, so the list
 /// is appended to rather than replaced.
-pub fn registerLoad(self: *BodyPrologue, user: Air.Inst.Index, load: Air.Inst.Index) Zcu.SemaError!void {
+fn registerLoad(self: *BodyPrologue, user: Air.Inst.Index, load: Air.Inst.Index) Zcu.SemaError!void {
     const entry = try self.loads_by_user.getOrPut(self.gpa, user);
     if (!entry.found_existing) entry.value_ptr.* = .empty;
     try entry.value_ptr.append(self.gpa, load);
@@ -647,7 +647,7 @@ pub fn registerLoad(self: *BodyPrologue, user: Air.Inst.Index, load: Air.Inst.In
 /// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
 /// it. The caller owns the guards (which readers need a load at all); this is the part every
 /// read shape does the same way.
-pub fn loadRedirect(
+fn loadRedirect(
     self: *BodyPrologue,
     walker: *RefRewriter,
     user: Air.Inst.Index,
@@ -673,7 +673,7 @@ pub fn loadRedirect(
 /// never happened. Every caller takes its readers from `UsersIndex`, which reports only
 /// instructions that hold the definition, so the miss can only come from this pass rewriting one
 /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
-pub fn redirectRead(
+fn redirectRead(
     self: *BodyPrologue,
     walker: *RefRewriter,
     user: Air.Inst.Index,
@@ -754,7 +754,7 @@ pub fn emitSpills(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
 /// gate the slot on "has runtime bits" (the result slot and the resume payload). Inline
 /// assembly is the one consumer that would materialize it, and Sema rejects a zero-bit operand
 /// in `zirAsm`, so an accepted body never hands one to codegen.
-pub fn placeReads(
+fn placeReads(
     self: *BodyPrologue,
     def: Air.Inst.Index,
     def_ty: Type,
@@ -920,7 +920,7 @@ pub fn placeZeroWidthReads(self: *BodyPrologue) Zcu.SemaError!FailureOr(void) {
 
 /// Issue the task's resume-payload pointer, once, when some yield reads its value straight from
 /// the payload instead of going through a frame slot (the resume value save fills that slot).
-pub fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
+fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
     if (self.layout.yield_direct.count() == 0) return null;
     const task_ty = self.tables.task_ty.?;
     const task_ptr = try self.writer.appendBitcast(

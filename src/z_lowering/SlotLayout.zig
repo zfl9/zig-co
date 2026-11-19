@@ -31,7 +31,7 @@ const widerChildFrameType = @import("./CallSite.zig").widerChildFrameType;
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
 /// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
-pub const ChildSlot = struct {
+const ChildSlot = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
 };
@@ -59,7 +59,7 @@ pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapU
 /// refuses to run until the locals are placed (see `assertLocalsPlaced`) instead of trusting its own
 /// call site. Compiling a destination's steps has the same obligation for the other input it needs:
 /// the frame's parameter order, which the ABI collects before this runs (`user_params`).
-pub const StoreDeliveryAdmission = struct {
+const StoreDeliveryAdmission = struct {
     tables: *PlanTables,
     sema: *const Sema,
     /// The placements the local loop above produced. Read only by `assertLocalsPlaced`, which is what
@@ -86,7 +86,7 @@ pub const StoreDeliveryAdmission = struct {
     /// operand, so the delivery reads them on the resumed side by construction and only the store
     /// shape ever asks the lifetime question. `.dispatch` is not recorded here at all -- it lands in
     /// `dispatch_delivery` (see `CallResultTarget`).
-    pub fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
+    fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
         self.assertLocalsPlaced();
         const gpa = self.sema.gpa;
         const tables = self.tables;
@@ -137,7 +137,7 @@ pub const StoreDeliveryAdmission = struct {
     /// `local_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
     /// is a function with no locals rather than an unfinished collection: the check passes there
     /// because there is nothing to misorder.
-    pub fn assertLocalsPlaced(self: StoreDeliveryAdmission) void {
+    fn assertLocalsPlaced(self: StoreDeliveryAdmission) void {
         const placed = self.tables.local_slot.count() + self.local_stack.count();
         alwaysAssert(
             placed == self.tables.local_insts.items.len,
@@ -149,7 +149,7 @@ pub const StoreDeliveryAdmission = struct {
 /// The inputs of `SlotLayout.init`, named so the two slot lists, the child summary and the two output
 /// sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the context
 /// every function in the file takes, not this layout's data.
-pub const SlotLayoutInputs = struct {
+const SlotLayoutInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     /// The declared runtime parameters, in the order the frame's parameter section stores them.

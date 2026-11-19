@@ -38,7 +38,7 @@ pub const Placement = enum {
 /// One placement's tally over the values an event covers: how many took it, and the byte size of
 /// the types they carry. Bytes are the delivered type's size, not the frame's, so a placement that
 /// keeps a value out of the frame still reports the traffic it keeps out.
-pub const PlacementTally = struct {
+const PlacementTally = struct {
     count: usize = 0,
     bytes: u64 = 0,
 
@@ -68,7 +68,7 @@ pub const PlacementTally = struct {
 /// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
 /// this delivery replaces -- a dispatch-fed call result lands in the loop switch's slot, so the
 /// dispatch has nothing left to store -- and is null when no dispatch is involved.
-pub const ValuePlacement = union(enum) {
+const ValuePlacement = union(enum) {
     direct: ?Air.Inst.Index,
     stack,
     frame: FrameSlotSource,
@@ -81,7 +81,7 @@ pub const ValuePlacement = union(enum) {
 /// The `count`/`bytes` accessors take a `Placement` rather than returning the whole array
 /// because the call sites read one member at a time, and `placed(.frame).count` says which number it
 /// wants where `frame_by_source.call_result.count` says it twice.
-pub const Placed = struct {
+const Placed = struct {
     direct: PlacementTally = .{},
     stack: PlacementTally = .{},
     frame: PlacementTally = .{},
@@ -94,7 +94,7 @@ pub const Placed = struct {
         };
     }
 
-    pub fn placed(self: *const Placed, placement: Placement) PlacementTally {
+    fn placed(self: *const Placed, placement: Placement) PlacementTally {
         return switch (placement) {
             .direct => self.direct,
             .stack => self.stack,
@@ -103,7 +103,7 @@ pub const Placed = struct {
     }
 
     /// Every value the event covers, whichever placement it took. The three members partition it.
-    pub fn total(self: *const Placed) PlacementTally {
+    fn total(self: *const Placed) PlacementTally {
         var sum = PlacementTally{};
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             sum.add(self.placed(@field(Placement, field.name)));
@@ -186,7 +186,7 @@ pub const ValuePlacementDecision = struct {
 /// this struct is that record summed. The events below compare their table-derived counts against
 /// it, which is what makes "no slot exists that no placement accounts for" a check instead of a
 /// convention.
-pub const FrameSourceTallies = struct {
+const FrameSourceTallies = struct {
     alloc: PlacementTally = .{},
     call_result: PlacementTally = .{},
     resume_value: PlacementTally = .{},
@@ -204,7 +204,7 @@ pub const FrameSourceTallies = struct {
     }
 
     /// Every slot of the group, whatever asked for it.
-    pub fn total(self: *const FrameSourceTallies) PlacementTally {
+    fn total(self: *const FrameSourceTallies) PlacementTally {
         var sum = PlacementTally{};
         for (self.every()) |tally| {
             sum.count += tally.count;
@@ -213,7 +213,7 @@ pub const FrameSourceTallies = struct {
         return sum;
     }
 
-    pub fn every(self: *const FrameSourceTallies) [@typeInfo(FrameSlotSource).@"enum".fields.len]PlacementTally {
+    fn every(self: *const FrameSourceTallies) [@typeInfo(FrameSlotSource).@"enum".fields.len]PlacementTally {
         return .{ self.alloc, self.call_result, self.resume_value, self.value_container, self.register_value };
     }
 };
@@ -225,13 +225,13 @@ pub const PlacementCounts = @This();
 /// The frame's locals group decomposed by source, plus the widest slot's byte size. Every
 /// placement event reads its frame half from this one walk of `local_sources`; the separate
 /// byte totals it yields are the second reading the per-event assertions compare against.
-pub const FrameSources = struct {
+const FrameSources = struct {
     by_source: FrameSourceTallies,
     total: PlacementTally,
     largest_slot_bytes: u64,
 };
 
-pub fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!FrameSources {
+fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!FrameSources {
     var by_source = FrameSourceTallies{};
     var largest_slot_bytes: u64 = 0;
     const frame = &layout.frame;
@@ -250,7 +250,7 @@ pub fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!
 /// One placement event's tallies plus the denominator it prints as `total`. The denominator is not
 /// always `placed.total().count`: the loop switch and register-value groups count their own request
 /// lists, so each helper returns the reading its event uses instead of the aggregate re-deriving it.
-pub const Event = struct {
+const Event = struct {
     total: usize,
     placed: Placed,
 };
@@ -428,7 +428,7 @@ pub fn valueContainer(
 /// the observation: an operand missing from the table is an alloca that stopped being issued -- a
 /// regression no behavioural test can see, since a stack slot the frame does not own still reads
 /// back the right value on the first drive.
-pub fn loopSwitch(
+fn loopSwitch(
     pt: Zcu.PerThread,
     sema: *const Sema,
     layout: *const SlotLayout,
@@ -483,7 +483,7 @@ pub fn loopSwitch(
 ///
 /// Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
-pub fn registerValue(spill: *const SpillPlan, frame: FrameSourceTallies) Event {
+fn registerValue(spill: *const SpillPlan, frame: FrameSourceTallies) Event {
     const register_value_total: usize = spill.total_count;
     var register_value = Placed{ .frame = frame.register_value };
     alwaysAssert(

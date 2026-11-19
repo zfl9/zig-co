@@ -106,13 +106,13 @@ pub const Failure = union(enum) {
             alignment_too_large: AlignmentTooLarge,
         };
 
-        pub const FrameTooLarge = struct {
+        const FrameTooLarge = struct {
             allocation_size: u64,
             frame_size: u64,
             max_size: u64,
         };
 
-        pub const AlignmentTooLarge = struct {
+        const AlignmentTooLarge = struct {
             alignment: u64,
             max_alignment: u64,
         };
@@ -498,7 +498,7 @@ pub const TaskStateIndex = struct {
 /// scan neither interns a name nor builds the name map - lowering stays a reader. The index is a
 /// `usize` because that is the type the field tables are indexed with; the narrower AIR word is
 /// cast where it is written (`appendFieldPtr`).
-pub fn structFieldIndexByName(
+fn structFieldIndexByName(
     struct_type: InternPool.LoadedStructType,
     ip: *const InternPool,
     name: []const u8,
@@ -510,7 +510,7 @@ pub fn structFieldIndexByName(
     return null;
 }
 /// Declaration index of a named union variant, same discipline as the struct lookup above.
-pub fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool, name: []const u8) ?u32 {
+fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool, name: []const u8) ?u32 {
     for (0..tag_type.names.len) |i| {
         if (std.mem.eql(u8, tag_type.names.get(ip)[i].toSlice(ip), name)) return @intCast(i);
     }
@@ -534,7 +534,7 @@ pub const TaskHead = struct {
     entry_ty: Type,
 
     /// Resolve one reserved field by name and prove it sits at the index the emitter encodes.
-    pub fn fieldIndex(
+    fn fieldIndex(
         struct_type: InternPool.LoadedStructType,
         ip: *const InternPool,
         name: []const u8,

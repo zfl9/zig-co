@@ -185,7 +185,7 @@ pub fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
 /// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
 /// it that way. A failed allocation is neither: `walkInstruction` carries it out as
 /// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
-pub fn buildUsersIndex(
+fn buildUsersIndex(
     sema: *Sema,
     emission_order: *const EmissionOrder,
     missed_refs: []const bool,
@@ -343,7 +343,7 @@ pub const LocalAddress = @This();
 /// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that
 /// blocks most locals is the one whose necessity is worth proving.
-pub const PromotionReason = enum {
+const PromotionReason = enum {
     /// A suspension runs between the storage the local establishes and an access to it, so the
     /// frame is the only storage that outlives the access. The question is asked of the emitted
     /// control-flow graph, which sees both shapes: a suspension in emission order between the
@@ -363,7 +363,7 @@ pub const PromotionReason = enum {
 
 /// Where a local's storage lives, with the reason a frame placement carries. The union makes the
 /// two invalid shapes -- stack with a reason, frame without one -- unrepresentable.
-pub const Placement = union(enum) {
+const Placement = union(enum) {
     stack,
     frame: PromotionReason,
 };
@@ -373,7 +373,7 @@ pub const Placement = union(enum) {
 /// deliberately one bit wide: a field mask buys precision only for aggregates that carry several
 /// pointers, while a false positive costs frame bytes and a false negative would be a missed
 /// access.
-pub const State = enum {
+const State = enum {
     address,
     carrier,
     /// A local memory cell holding an address. The slice and pointer materializations Sema emits
@@ -390,7 +390,7 @@ pub const State = enum {
 /// flags makes the impossible combinations -- a use that both escapes and observes, a store that
 /// both derives and is silent -- unrepresentable, and gives the tag table one answer per tag
 /// instead of a row of booleans to read.
-pub const UseRole = union(enum) {
+const UseRole = union(enum) {
     /// The emitter lays no instruction down for the record (a dropped debug annotation), so no
     /// emitted instruction reads the local's value. Nothing can cross here and the placement
     /// rule has nothing to ask.
@@ -427,7 +427,7 @@ pub const UseRole = union(enum) {
     /// with this state.
     derive: Derive,
 
-    pub const Derive = struct {
+    const Derive = struct {
         state: State,
         /// The instruction that receives `state`; a store into a tracked memory cell derives the
         /// cell, not the store instruction.
@@ -437,7 +437,7 @@ pub const UseRole = union(enum) {
 
 /// A pointer derived from a tracked value. A cell address stays a cell address: loading through
 /// it reads the cell's contents, so collapsing it to `address` would lose the load edge.
-pub fn derivedPointer(state: State) State {
+fn derivedPointer(state: State) State {
     return switch (state) {
         .address => .address,
         .carrier => .address,
@@ -447,7 +447,7 @@ pub fn derivedPointer(state: State) State {
 
 /// The contents state a cell receives when `state` is stored into it. A pointer to a cell is not
 /// the cell's contents, so that shape is left to escape rather than propagated as another level.
-pub fn cellContent(state: State) ?State {
+fn cellContent(state: State) ?State {
     return switch (state) {
         .address => .cell_address,
         .carrier => .cell_carrier,
@@ -461,7 +461,7 @@ pub fn cellContent(state: State) ?State {
 /// bare address joined with a carrier is the carrier, whose uses fail closed on a load and keep
 /// the address tracked otherwise. `null` is a conflict, and the caller turns it into
 /// `address_escape`.
-pub fn joinState(a: State, b: State) ?State {
+fn joinState(a: State, b: State) ?State {
     if (a == b) return a;
     return switch (a) {
         .address => switch (b) {
@@ -492,7 +492,7 @@ pub fn joinState(a: State, b: State) ?State {
 /// take the tag in a register and are `observe`; their pointer forms belong to `access`, as above.
 ///
 /// A tag this table has not been taught falls through to `escape`.
-pub fn useRole(tag: Air.Inst.Tag) ?UseRole {
+fn useRole(tag: Air.Inst.Tag) ?UseRole {
     return switch (tag) {
         // Pointer predicates: the operand is a pointer, and the tag is read through it.
         .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,
@@ -675,7 +675,7 @@ pub const SpawnFirstCalls = struct {
 /// spawn first-call set is decoded once and shared by every local's flow.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
 /// cost frame bytes, never leave a stack address a later segment can read.
-pub const Flow = struct {
+const Flow = struct {
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
@@ -718,7 +718,7 @@ pub const Flow = struct {
 
     /// Record one rule hit. The reported reason is the first use by instruction index; an escape
     /// wins a tie because it moves the local into the frame without any crossing question.
-    pub fn note(self: *Flow, reason: PromotionReason, use_inst: Air.Inst.Index) void {
+    fn note(self: *Flow, reason: PromotionReason, use_inst: Air.Inst.Index) void {
         self.fired.insert(reason);
         const use_index: u32 = @intFromEnum(use_inst);
         const replace = if (self.first_use) |first| blk: {
@@ -736,7 +736,7 @@ pub const Flow = struct {
     /// from the allocation. The local's storage is established where the allocation runs, and an
     /// allocation that runs again -- a loop body re-executing it -- gives its own fresh storage,
     /// which is why the graph query starts there and cuts every path that comes back through it.
-    pub fn noteCrossesSuspend(self: *Flow, use_inst: Air.Inst.Index) void {
+    fn noteCrossesSuspend(self: *Flow, use_inst: Air.Inst.Index) void {
         // Every caller hands in an instruction the recording laid down: the order list itself, or a
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the recording disagree, which is an internal invariant break, not a shape
@@ -775,7 +775,7 @@ pub const Flow = struct {
         try self.worklist.append(self.sema.gpa, result);
     }
 
-    pub fn trackedOperandState(self: *Flow, user: Air.Inst.Index) Zcu.SemaError!?State {
+    fn trackedOperandState(self: *Flow, user: Air.Inst.Index) Zcu.SemaError!?State {
         self.collected.clearRetainingCapacity();
         const outcome = try walkInstruction(self.walker, user, .{ .collect = &self.collected });
         // `buildUsersIndex` refuses the whole body when this walk cannot read an instruction, so a
@@ -801,7 +801,7 @@ pub const Flow = struct {
         return found;
     }
 
-    pub fn refIs(ref: Air.Inst.Ref, inst: Air.Inst.Index) bool {
+    fn refIs(ref: Air.Inst.Ref, inst: Air.Inst.Index) bool {
         const index = ref.toIndexAllowNone() orelse return false;
         return index == inst;
     }
@@ -1005,7 +1005,7 @@ pub const Flow = struct {
         }
     }
 
-    pub fn solve(self: *Flow) Zcu.SemaError!void {
+    fn solve(self: *Flow) Zcu.SemaError!void {
         var cursor: usize = 0;
         while (cursor < self.worklist.items.len) : (cursor += 1) {
             const tracked = self.worklist.items[cursor];
@@ -1040,7 +1040,7 @@ pub const Flow = struct {
     /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
     /// reported reason otherwise. The reason is the first use by instruction index; an escape wins a
     /// tie because it moves the local into the frame without any crossing question (see `note`).
-    pub fn decide(self: *Flow) LocalAddress.Placement {
+    fn decide(self: *Flow) LocalAddress.Placement {
         const reason = self.first_reason orelse return .stack;
         var fired_it = self.fired.iterator();
         while (fired_it.next()) |hidden| {

@@ -25,7 +25,7 @@ const walkUnsupportedNote = @import("./FrameLayout.zig").walkUnsupportedNote;
 /// the program is not at fault. Neither line names the case -- the caller adds one note naming the
 /// check or the unlowered instruction, because a failure that names itself in the opening line and a
 /// names itself in a note are read (and grepped) differently.
-pub fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
+fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
     const msg = try sema.errMsg(
         fn_src,
         "z lowering pass: internal compiler error",
@@ -63,7 +63,7 @@ pub fn reportFailureAtSource(
 /// point the user away from the instruction the walk could not rewrite, and an origin name is a
 /// place in the pass rather than a fact about the program. An internal step never reaches here: its
 /// origin cannot be worded as a construct, which is why it is not in `Shape`.
-pub fn reportShapeFailure(
+fn reportShapeFailure(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     shape: Failure.Shape,
@@ -99,7 +99,7 @@ pub fn reportShapeFailure(
 }
 /// Word an internal failure. The case names itself in a note; the body is the pass's own artifact,
 /// so the opening line says the compiler failed rather than pointing at a program shape.
-pub fn reportInternalFailure(
+fn reportInternalFailure(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     internal: Failure.Internal,
@@ -148,7 +148,7 @@ pub fn reportInternalFailure(
 }
 /// Word a failed read: what it could not read, then the step that refused. Both halves are needed --
 /// the origin names a place in the pass, and the note says which of the pass's reads failed there.
-pub fn reportDecodeNote(
+fn reportDecodeNote(
     sema: *Sema,
     fn_src: Zcu.LazySrcLoc,
     msg: *Zcu.ErrorMsg,

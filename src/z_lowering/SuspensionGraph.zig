@@ -67,7 +67,7 @@ pub fn liveAcrossSuspend(
 /// definition there becomes available at the continuation (`availabilityPoint`), while a read there
 /// executes before the suspension. `classifySuspendCrossing` asks the definition form;
 /// `classifyReadToRead` asks between two reads.
-pub const SuspendCrossing = enum {
+const SuspendCrossing = enum {
     /// No suspend point lies on any path from the definition to the read: one segment holds both, and
     /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
     /// it, because on that arm the value is live across the possible suspension.
@@ -89,7 +89,7 @@ pub const SuspendCrossing = enum {
 /// most once per drive and dominates every reader in its body. `none` is a node no drive entry
 /// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
 /// that dominates every entry -- the prologue is the fallback for both.
-pub const DriveRootSet = union(enum) { single: u32, none, multiple };
+const DriveRootSet = union(enum) { single: u32, none, multiple };
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
 /// answer the question every placement rule asks: does this read execute with the definition that
 /// produced the value, or in a later segment?
@@ -176,7 +176,7 @@ scratch_cut_node: u32 = no_node,
 /// cross-suspension fixture both start here, so adding a field cannot leave one of them with an
 /// uninitialized slice: `deinit` frees exactly the fields this function allocates, and the two
 /// callers only fill `offsets`/`succ` afterwards.
-pub fn initFields(
+fn initFields(
     gpa: std.mem.Allocator,
     node_count: u32,
     suspension_count: usize,
@@ -231,17 +231,17 @@ pub fn deinit(self: *SuspensionGraph) void {
     self.* = .{ .gpa = gpa };
 }
 
-pub fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
+fn successors(self: *const SuspensionGraph, node: u32) []const u32 {
     return self.succ[self.offsets[node]..self.offsets[node + 1]];
 }
 
-pub fn predecessors(self: *const SuspensionGraph, node: u32) []const u32 {
+fn predecessors(self: *const SuspensionGraph, node: u32) []const u32 {
     return self.pred[self.pred_offsets[node]..self.pred_offsets[node + 1]];
 }
 
 /// Bump the shared visited stamp. Zero is reserved for "never seen"; a wrap clears the array
 /// instead of letting an old stamp alias the new query.
-pub fn nextQueryStamp(self: *SuspensionGraph) u32 {
+fn nextQueryStamp(self: *SuspensionGraph) u32 {
     self.query_generation +%= 1;
     if (self.query_generation == 0) {
         @memset(self.query_seen, 0);
@@ -326,7 +326,7 @@ pub fn driveRootSet(self: *SuspensionGraph, entry_root: u32, node: u32) DriveRoo
 /// asks `liveAcrossSuspend`; both narrow this answer and neither adds a question of its own,
 /// which is why the classification is written once, here. Reaching for this function directly
 /// means the direction is what the caller needs; outside the unit tests, only the reporter does.
-pub fn classifySuspendCrossing(
+fn classifySuspendCrossing(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     def: Air.Inst.Index,
@@ -342,7 +342,7 @@ pub fn classifySuspendCrossing(
 /// stands and no path back through it is cut. A read does not produce a fresh value; a loop
 /// that carries it past a suspension therefore makes its next execution a later segment, and
 /// the suspension still separates the two executions even when the instruction is the same.
-pub fn classifyReadToRead(
+fn classifyReadToRead(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     a: Air.Inst.Index,
@@ -357,7 +357,7 @@ pub fn classifyReadToRead(
 /// definition whose re-execution begins a new value (`no_node` for a read anchor), and
 /// `own_suspend_bit` the suspension that delivers the anchor (`no_node` for a read, whose own
 /// suspension still separates a later execution from the read).
-pub fn classifyFromStart(
+fn classifyFromStart(
     self: *SuspensionGraph,
     start: u32,
     cut_node: u32,
@@ -450,7 +450,7 @@ pub fn isSameSegment(
 ///
 /// A read at the same suspend point is not shifted: it executes before the suspension, and the
 /// read-to-read query starts where the read stands.
-pub fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
+fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
     if (self.suspend_bit[node] == no_node) return node;
     const continuation = self.resume_of[node];
     return if (continuation == no_node) null else continuation;
@@ -459,7 +459,7 @@ pub fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
 /// Build the two per-query sets `classifyFromStart` asks for. `start_node` is the first node of
 /// the live range, and `cut_node` the definition whose re-execution begins a new value;
 /// `no_node` means the anchor is a read, so no path is cut.
-pub fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
+fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
     if (self.scratch_start_node == start_node and self.scratch_cut_node == cut_node) return;
     self.scratch_start_node = start_node;
     self.scratch_cut_node = cut_node;
@@ -528,8 +528,8 @@ pub fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) voi
 /// question reads only the edges, the suspend points and their continuations, so the fixture supplies
 /// those directly. Instruction `i` stands at node `i`, and an index past the last node is the "not
 /// laid down" shape.
-pub const SuspendCrossingFixture = struct {
-    pub const Suspend = struct {
+const SuspendCrossingFixture = struct {
+    const Suspend = struct {
         node: u32,
         continuation: u32,
         is_yield: bool = false,
@@ -580,7 +580,7 @@ pub const SuspendCrossingFixture = struct {
     /// Whether the closed reach relation says `node` reaches the suspend point with bit `suspend_bit`.
     /// The rows are indexed by node, one word per 64 suspend points, so this is not the node bitset
     /// `isBitSet` answers.
-    pub fn reachesSuspend(graph: *const SuspensionGraph, node: u32, suspend_bit: u32) bool {
+    fn reachesSuspend(graph: *const SuspensionGraph, node: u32, suspend_bit: u32) bool {
         const row = rowOf(graph.can_reach_suspend, graph.row_words, node);
         return row[suspend_bit / 64] & (@as(u64, 1) << @intCast(suspend_bit % 64)) != 0;
     }
@@ -887,7 +887,7 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
 /// Whether `to` is reachable from `from`, with `blocked` (when given) never entered. A plain DFS per
 /// question: the differential test needs an answer the row closure did not produce, so it must not
 /// share the closure's propagation.
-pub fn referenceReaches(
+fn referenceReaches(
     graph: *const SuspensionGraph,
     from: u32,
     to: u32,
@@ -920,7 +920,7 @@ pub fn referenceReaches(
 /// point and the point's continuation reaches the read without entering the definition again. The
 /// production query merges two row sets and then subtracts the definition's own point; this walks
 /// the two sides separately.
-pub fn referenceCrossing(
+fn referenceCrossing(
     fixture: *const SuspendCrossingFixture,
     def: Air.Inst.Index,
     use: Air.Inst.Index,
@@ -951,7 +951,7 @@ pub fn referenceCrossing(
 /// The read-to-read rule walked once per suspend point: no availability shift, no path cut back
 /// through the anchor, and no subtraction of the anchor's own suspension. A read at a suspend point
 /// is on its near side, and a loop that re-executes it puts the next execution on the far side.
-pub fn referenceReadCrossing(
+fn referenceReadCrossing(
     fixture: *const SuspendCrossingFixture,
     a: Air.Inst.Index,
     b: Air.Inst.Index,
@@ -977,13 +977,13 @@ pub fn referenceReadCrossing(
     return crossing;
 }
 /// One suspend-set row of `node`.
-pub fn rowOf(rows: []u64, row_words: usize, node: u32) []u64 {
+fn rowOf(rows: []u64, row_words: usize, node: u32) []u64 {
     const base = @as(usize, node) * row_words;
     return rows[base .. base + row_words];
 }
 /// Union `source` into `target`; the answer is whether anything was added, which is what tells the
 /// worklist closures to keep going.
-pub fn unionRow(target: []u64, source: []const u64) bool {
+fn unionRow(target: []u64, source: []const u64) bool {
     var added = false;
     for (target, source) |*slot, bits| {
         const merged = slot.* | bits;
@@ -994,19 +994,19 @@ pub fn unionRow(target: []u64, source: []const u64) bool {
     }
     return added;
 }
-pub fn setSuspendBit(row: []u64, suspend_bit: u32) void {
+fn setSuspendBit(row: []u64, suspend_bit: u32) void {
     row[suspend_bit / 64] |= @as(u64, 1) << @intCast(suspend_bit % 64);
 }
 /// One node bit in a bitset over nodes.
-pub fn isBitSet(bits: []const u64, node: u32) bool {
+fn isBitSet(bits: []const u64, node: u32) bool {
     return bits[node / 64] & (@as(u64, 1) << @intCast(node % 64)) != 0;
 }
-pub fn setBit(bits: []u64, node: u32) void {
+fn setBit(bits: []u64, node: u32) void {
     bits[node / 64] |= @as(u64, 1) << @intCast(node % 64);
 }
 /// Record one successor, unless there is none: a body that runs off its end into nothing (the entry
 /// body's, a cleanup's, a terminator's) ends the path.
-pub fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node: u32) Zcu.SemaError!void {
+fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node: u32) Zcu.SemaError!void {
     if (node == no_node) return;
     try edges.append(gpa, node);
 }
@@ -1026,7 +1026,7 @@ pub fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) ?u32 {
 }
 /// The node control reaches after `node` when it stays in the same body: the next member, or whatever
 /// the end of that body continues into.
-pub fn fallThrough(
+fn fallThrough(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
@@ -1065,7 +1065,7 @@ pub fn fallOffBody(
 /// The node a container's join starts at: the member that follows the container in the container's
 /// own body. A lowered try has no member of its own standing in the flow, so its join is read from the
 /// payload stand-in, which is what the consumers of the try's value follow.
-pub fn containerContinuation(
+fn containerContinuation(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
@@ -1080,7 +1080,7 @@ pub fn containerContinuation(
 }
 /// The node a container's child body starts at, falling through to the container's join when the body
 /// is empty.
-pub fn containerEntry(
+fn containerEntry(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
@@ -1093,7 +1093,7 @@ pub fn containerEntry(
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
 /// edges in the other direction; deriving them once here keeps the graph builder the only place
 /// that knows how an edge is spelled. `sources` holds each edge's source node, grouped by target.
-pub const ReverseEdges = struct {
+const ReverseEdges = struct {
     pred_offsets: []u32 = &.{},
     pred: []u32 = &.{},
 
@@ -1102,7 +1102,7 @@ pub const ReverseEdges = struct {
         gpa.free(self.pred);
     }
 };
-pub fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const u32) !ReverseEdges {
+fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const u32) !ReverseEdges {
     const node_count: usize = offsets.len - 1;
     var reverse = ReverseEdges{};
     errdefer reverse.deinit(gpa);
@@ -1131,7 +1131,7 @@ pub fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []c
 /// The rows are a set-union dataflow, so a worklist hands a grown row to its predecessors instead of
 /// paying a full node scan per round. The queue holds one entry per node, and `queued` keeps a
 /// growing row from being pushed once per successor.
-pub fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
+fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
     const node_count: usize = graph.offsets.len - 1;
     const queue = try gpa.alloc(u32, node_count);
     defer gpa.free(queue);

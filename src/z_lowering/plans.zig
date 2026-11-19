@@ -153,7 +153,7 @@ pub const TagSets = struct {
     /// the set names that group rather than classifying every value-less tag.
     pub const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 };
-pub fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
+fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {
         if (tag == member) return true;
     }
@@ -161,7 +161,7 @@ pub fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
 }
 /// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
 /// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
-pub fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
+fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
     inline for (subset, 0..) |member, index| {
         inline for (subset, 0..) |earlier, earlier_index| {
             if (earlier_index < index and member == earlier) {
@@ -176,7 +176,7 @@ pub fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset:
     }
 }
 /// Fail the build when a tag is named by both sets: the two questions want one answer each.
-pub fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
+fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
     inline for (left) |member| {
         inline for (right) |candidate| {
             if (member == candidate) @compileError("tag sets overlap on " ++ @tagName(member));
@@ -357,7 +357,7 @@ pub const EmissionOrder = struct {
         self.recorded_bodies.deinit(self.gpa);
     }
 
-    pub fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
+    fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
         self.pos_of.set(inst, @intCast(self.order.items.len));
         try self.order.append(self.gpa, inst);
         if (tagOf(self.sema, inst) == .br) {
@@ -373,7 +373,7 @@ pub const EmissionOrder = struct {
     /// Record one laid-down instruction and chain it behind the one recorded before it in the same
     /// body. `previous` lives in the body's own walk frame, so the chain crosses the recursion: the
     /// member after a container links to the container, not to the child body's last instruction.
-    pub fn recordMember(
+    fn recordMember(
         self: *EmissionOrder,
         body_id: u32,
         inst: Air.Inst.Index,

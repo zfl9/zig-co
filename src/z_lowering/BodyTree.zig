@@ -69,7 +69,7 @@ pub const InstTable = struct {
     /// own members and no two bodies list the same instruction, which is what lets the redefinition
     /// barrier read `body_of(def) == body_id` as "this body lists the definition". A second claimant
     /// would make those two spellings disagree, so it fails here instead of settling by last write.
-    pub fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
+    fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
         const index = @intFromEnum(inst);
         alwaysAssert(index < self.values.items.len, "instruction table index out of range", .{});
         alwaysAssert(self.values.items[index] == unset, "instruction table entry claimed twice", .{});
@@ -132,7 +132,7 @@ pub const UsersIndex = struct {
 };
 /// Offset-based iteration cursor: the loop form of `UsersIndex.usersCursor`. `next` re-reads the
 /// table and hands out one index per call, so an append to any list cannot dangle the iteration.
-pub const UsersCursor = struct {
+const UsersCursor = struct {
     index: *const UsersIndex,
     def: Air.Inst.Index,
     pos: usize,
@@ -162,12 +162,12 @@ pub const UsersCursor = struct {
 /// guarding against walker blind spots).
 pub const BodyTree = @This();
 /// One walked body.
-pub const BodyInfo = struct {
+const BodyInfo = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     key: BodyKey,
 };
-pub const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
+const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
@@ -188,7 +188,7 @@ reason: Reason = .none,
 /// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
 /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
 audit: Audit = .none,
-pub const Reason = enum { none, nesting_limit };
+const Reason = enum { none, nesting_limit };
 /// One member per table the body tree reads back, plus the flat yield count. Named after the table and
 /// the tag whose body failed to fit, because the token is what the note names.
 pub const Audit = enum {
@@ -225,19 +225,19 @@ pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
 }
 
 /// Downgrade on a shape (first cause sticky + loud).
-pub fn downgradeShape(self: *BodyTree, reason: Reason) void {
+fn downgradeShape(self: *BodyTree, reason: Reason) void {
     if (self.reason == .none) self.reason = reason;
     self.complete = false;
 }
 
 /// Downgrade on a check of the walk's own tables (first cause sticky + loud).
-pub fn downgradeAudit(self: *BodyTree, audit: Audit) void {
+fn downgradeAudit(self: *BodyTree, audit: Audit) void {
     if (self.audit == .none) self.audit = audit;
     self.complete = false;
 }
 
 /// Body-level bounds guard (start+len stays inside total).
-pub fn fits(total: usize, start: usize, len: u32) bool {
+fn fits(total: usize, start: usize, len: u32) bool {
     const body_len: usize = len;
     return start <= total and body_len <= total - start;
 }
@@ -246,7 +246,7 @@ pub fn fits(total: usize, start: usize, len: u32) bool {
 // suspends - then/else/block - taken over by the existing splice, loops merely
 /// their ancestors, never constituting direct-hang rejection; the walk only
 /// records, never decides).
-pub fn suspendInLoopBody(self: *const BodyTree) bool {
+fn suspendInLoopBody(self: *const BodyTree) bool {
     for (self.yield_sites.items) |yield_site| {
         if (self.bodies.items[yield_site.body].body_kind == .loop_body) return true;
     }
@@ -275,7 +275,7 @@ pub fn childBodyId(self: *const BodyTree, owner: Air.Inst.Index, body_kind: Body
 /// Callers before the emission order is recorded ask here; afterwards, `EmissionOrder.pos_of`
 /// answers the same question for the same bodies, plus the lowered-try stand-ins the recording put
 /// in their place.
-pub fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
+fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
     return self.body_of.contains(inst);
 }
 
@@ -343,7 +343,7 @@ pub fn scanBodies(
     );
 }
 
-pub fn addBody(
+fn addBody(
     self: *BodyTree,
     sema: *const Sema,
     owner: ?Air.Inst.Index,
@@ -370,7 +370,7 @@ pub fn addBody(
     try self.walkBody(sema, body_id, child, nest_depth + 1);
 }
 
-pub fn walkBody(
+fn walkBody(
     self: *BodyTree,
     sema: *const Sema,
     body_id: u32,

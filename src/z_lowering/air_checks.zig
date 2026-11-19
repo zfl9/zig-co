@@ -146,7 +146,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
 /// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
 /// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
 /// records only the offset and length; the ranges were bounds-checked above.
-pub const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
+const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
 pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -205,11 +205,11 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
 /// them -- the field holds an index, not a ref -- so the order check compares the target against
 /// the body set itself. Keeping the list here is what stops the check from covering two of the
 /// three while its comment claims all of them.
-pub fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
+fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
     return tag == .br or tag == .repeat or tag == .switch_dispatch;
 }
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
-pub fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
+fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
     return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
 }
 /// True emission-order DFS (codegen translates in order straight through, defs must
@@ -219,7 +219,7 @@ pub fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Inde
 /// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
 /// risk). A non-null answer tells the caller to refuse the body, which is why the name says
 /// `check` rather than `assert` (see `alwaysAssert`).
-pub fn checkEmitOrder(
+fn checkEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
     full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),

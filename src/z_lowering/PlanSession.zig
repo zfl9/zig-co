@@ -155,7 +155,7 @@ pub fn reset(session: *PlanSession) void {
 
 /// The emission order borrows the plan's lowered-try table, so a rebuild points it at the plan
 /// that owns that table at that moment.
-pub fn newEmissionOrder(session: *PlanSession) EmissionOrder {
+fn newEmissionOrder(session: *PlanSession) EmissionOrder {
     return .{
         .sema = session.sema,
         .body_tree = &session.body_tree,
