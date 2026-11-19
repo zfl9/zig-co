@@ -91,7 +91,7 @@ def arm_tags(record, source, function_name):
 
     Every switch in the function contributes, because the body answers a tag twice: the wide switch
     names the arms that emit, and the fallback arm hand-decides a handful of tags in a switch of its
-    own (`tagOf(self.sema, inst)`). Reading only the widest switch called those fallback tags
+    own (`AirView.tagOf(self.sema, inst)`). Reading only the widest switch called those fallback tags
     unanswered and reported eight of them as drift, which is why the union is the answer rather than
     one switch.
     """

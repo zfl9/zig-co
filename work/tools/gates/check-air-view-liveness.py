@@ -22,6 +22,11 @@ the namespace instead of the method holding the capture, and the enclosing funct
 decides which appends count. A capture reported against the wrong scope is reported against the
 wrong set of appends, in both directions.
 
+Spans are byte offsets and the merged source is decoded text, so the body text is taken with
+`SourceText.slice`; slicing the decoded text with a byte offset starts one character late per
+non-ASCII character before the capture. Every printed line is mapped back through the merged
+source's byte origins, including the read's line, so a finding names the line a reader can open.
+
 Usage: python3 work/tools/gates/check-air-view-liveness.py [path-to-z_lowering.zig]
 Exit status is 0 when nothing is reported, 1 otherwise, 2 on a usage error.
 """
@@ -60,13 +65,14 @@ def main(argv: list[str]) -> int:
         return 2
 
     lines = source.text.splitlines()
+    starts = line_starts(lines)
     reported = 0
     for index, line in enumerate(lines):
         match = CAPTURE.match(line)
         if match is None:
             continue
         bind = match.group(1)
-        offset = sum(len(line.encode("utf-8")) + 1 for line in lines[: index + 1])
+        offset = starts[index + 1]
         enclosing = innermost_function(record, offset)
         if enclosing is None:
             continue
@@ -74,9 +80,9 @@ def main(argv: list[str]) -> int:
         end = enclosing["body_span"]["end"]
         # The capture itself is the first line; a read is any line after it that dereferences the
         # name, and an append is one that grows the arrays. Both are read as line text inside the
-        # declaring function's body span, which is what bounds the scan.
-        body_lines = source.text[offset:end].splitlines()
-        base = len(lines[: index + 1])
+        # declaring function's body span, which is what bounds the scan. The span is sliced in
+        # bytes: the decoded text would start a character late per non-ASCII character before it.
+        body_lines = source.slice({"start": offset, "end": end}).splitlines()
         reads = [i for i, text in enumerate(body_lines, start=index + 1)
                  if re.search(rf"\b{re.escape(bind)}\s*\.", text)]
         if not reads:
@@ -87,22 +93,28 @@ def main(argv: list[str]) -> int:
         if not appends:
             continue
         reported += 1
-        # `offset` starts the line after the capture, which is where the body scan begins; the
-        # capture's own line starts at the sum before it, and that is the line a reader has to open.
-        capture_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[:index])
-        origin_path, origin_line = source_set.origin(capture_offset)
-        print(f"{origin_path}:{origin_line}: view `{bind}` in {name}() is read at line {last_read + 1} "
+        # All three line numbers go through the merged byte origins. `last_read` is a merged line
+        # index, not a file line; printing it raw would point a reader at a line no file holds.
+        origin_path, origin_line = source_set.origin(starts[index])
+        _, read_line = source_set.origin(starts[last_read])
+        print(f"{origin_path}:{origin_line}: view `{bind}` in {name}() is read at line {read_line} "
               f"after {len(appends)} append-shaped call(s)")
         for site in appends[:8]:
-            # `site` is a 0-based line index in `lines`, so its start is the sum before it.
-            site_offset = sum(len(line.encode("utf-8")) + 1 for line in lines[:site])
-            site_path, site_line = source_set.origin(site_offset)
+            site_path, site_line = source_set.origin(starts[site])
             print(f"    {site_path}:{site_line}: {lines[site].strip()[:96]}")
         if len(appends) > 8:
             print(f"    ... and {len(appends) - 8} more")
 
     print(f"air view liveness: {reported} view(s) read after an append")
     return 1 if reported else 0
+
+
+def line_starts(lines: list[str]) -> list[int]:
+    """Return the merged byte offset of each line's start, plus one past the last line."""
+    starts = [0]
+    for line in lines:
+        starts.append(starts[-1] + len(line.encode("utf-8")) + 1)
+    return starts
 
 
 def innermost_function(record: dict, offset: int) -> dict | None:

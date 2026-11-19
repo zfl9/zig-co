@@ -58,8 +58,14 @@ SPAWN_REFUSAL_HELPERS = {
 FAILURE_LOG = 'log.debug("failure:'
 SPAWN_LOG = 'log.debug("spawn-refusal:'
 # The body boundary and the two expansion loops keep a local first cause while they skip failed
-# sites; only those call sites own the accumulator.
-FIRST_CAUSE_FNS = {"lowerFnBody", "expand"}
+# sites; only those call sites own the accumulator. Both expansion loops are named `expand`, so the
+# registry keys on the owning file too: a bare `expand` would admit a first cause in either loop
+# (and any future function of that name) without proving the other one still records its own.
+FIRST_CAUSE_FNS = {
+    ("Pass.zig", "lowerFnBody"),
+    ("TaskDrive.zig", "expand"),
+    ("TaskSpawn.zig", "expand"),
+}
 FIRST_CAUSE = "if (first_failure == null) first_failure = failure;"
 EXPECTED_FIRST_CAUSES = 5
 
@@ -154,14 +160,19 @@ def main():
         if FIRST_CAUSE in line and not line.lstrip().startswith("//"):
             first_causes += 1
             enclosing = innermost_function(record, source_offset(lines, i))
-            name = enclosing["name"] if enclosing else None
-            if name not in FIRST_CAUSE_FNS:
-                problems.append(
-                    f"{where(i)}: first cause recorded outside {sorted(FIRST_CAUSE_FNS)}; "
-                    "return the Failure from the nested step and record it at the body boundary or expansion loop"
-                )
+            if enclosing is None:
+                problems.append(f"{where(i)}: first cause recorded outside any function")
             else:
-                first_cause_fns.add(name)
+                origin = source_set.origin(enclosing["span"]["start"])[0].name
+                owner = (origin, enclosing["name"])
+                if owner not in FIRST_CAUSE_FNS:
+                    allowed = ", ".join(f"{file}:{name}" for file, name in sorted(FIRST_CAUSE_FNS))
+                    problems.append(
+                        f"{where(i)}: first cause recorded outside {allowed}; "
+                        "return the Failure from the nested step and record it at the body boundary or expansion loop"
+                    )
+                else:
+                    first_cause_fns.add(owner)
 
     bodies = declared_bodies(record, source, set(FAILURE_HELPERS) | set(SPAWN_REFUSAL_HELPERS))
     for name, family in FAILURE_HELPERS.items():
@@ -197,8 +208,9 @@ def main():
         )
     missing_first_cause_fns = FIRST_CAUSE_FNS - first_cause_fns
     if missing_first_cause_fns:
+        missing = sorted(f"{file}:{name}" for file, name in missing_first_cause_fns)
         problems.append(
-            f"{path.name}: first cause missing from {sorted(missing_first_cause_fns)}; "
+            f"{path.name}: first cause missing from {missing}; "
             "each body boundary and expansion loop must keep its local first cause"
         )
 

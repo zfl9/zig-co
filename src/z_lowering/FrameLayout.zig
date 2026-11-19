@@ -76,7 +76,7 @@ pub const pc: usize = 0;
 /// First frame field after the program counter: the parameter slots follow it in declaration
 /// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
 /// A site counts slots with its own cursor, never with the declared argument position.
-pub const param_base: usize = 1;
+const param_base: usize = 1;
 
 types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 values: std.ArrayListUnmanaged(InternPool.Index) = .empty,

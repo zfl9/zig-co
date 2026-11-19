@@ -16,8 +16,8 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       Air views (a view snapshots both arrays), and switch views/case iterators
       (their Air holds the extra snapshot). `*AssumeCapacity` appends and
       `addExtraAssumeCapacity` cannot move the store -- the reservation covered
-      them -- so they do not count as growth. Read live per use (tagOf/dataOf)
-      instead.
+      them -- so they do not count as growth. Read live per use
+      (AirView.tagOf/AirView.dataOf) instead.
   map_mutation. A hash-map iterator or `getPtr` result is not used after the same map is mutated
       (`put`/`getOrPut`/`remove`/... can rehash and move its metadata). A loop condition runs
       again after the body, so the body sits inside the iterator's live window even though its

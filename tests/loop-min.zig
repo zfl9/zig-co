@@ -22,7 +22,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{3});
-    // A block-level @resume inside main does not expand (the expandDrive top-level scan
+    // A block-level @resume inside main does not expand (the TaskDrive.expand top-level scan
     // limitation); three explicit calls here.
     switch (t.state) {
         .yielded => {},

@@ -3,8 +3,9 @@
 
 The verdict is `work/tools/lib/pub_visibility.py`'s: a declaration is reported only when no other
 file selects its identifier as a member or callee, so the rewrite removes only what the source
-index proves unused. `work/tools/gates/check-pub-visibility.py` runs the same analysis without the
-rewrite; this tool is the `--apply` half.
+index proves unused. Functions, containers, and file-root `const`/`var` declarations are audited;
+the file-root `@This()` alias has its own check. `work/tools/gates/check-pub-visibility.py` runs the
+same analysis without the rewrite; this tool is the `--apply` half.
 
 Usage:
     python3 work/tools/audit-pub-visibility.py [--facade PATH] [--refs DIR] [--apply] [-v]

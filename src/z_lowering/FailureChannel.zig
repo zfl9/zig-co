@@ -46,7 +46,7 @@ pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
 /// path and a release build still has an always-on guard for the same invariant; compile-time
 /// blocks may also use it because no runtime code is produced. It deliberately does not route
 /// through `abortCompilation`: routing it there would make it always-on.
-pub const debugAssert = std.debug.assert;
+const debugAssert = std.debug.assert;
 
 /// Why the pass gave up on a body. The top-level split is **who can fix it**: a shape failure names
 /// something the program can change, while an internal failure says the compiler could not account

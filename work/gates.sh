@@ -285,6 +285,12 @@ gate section-map python3 "$G/check-section-map.py"
 # it still compiles and the module's declarations still load. The tidy detector follows the import
 # graph, so a type alias kept alive only by another dead alias is reported too.
 gate unused-imports python3 "$G/../tidy-zig-layout.py" --unused-imports
+# Test registration: the facade's test block is the only mechanism that puts the internal modules'
+# `test` declarations into `test-unit`; an unused file-scope import is never analyzed and the tests
+# disappear while every case stays green. The gate derives the internal file set and reads the
+# test block's `@import` calls from the source index, so a new module without a registration line is
+# red instead of a smaller unit count nobody compares (work/tools/gates/check-test-registration.py).
+gate test-registration python3 "$G/check-test-registration.py"
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
@@ -321,9 +327,10 @@ gate source-doc-refs python3 "$G/check-source-doc-refs.py"
 gate import-boundaries python3 "$G/check-import-boundaries.py"
 # Export surface: every `pub` in the lowering pass is named by a file other than its own. Zig has
 # no package privacy, so `pub` is the whole contract, and nothing else notices when a private helper
-# keeps wearing it -- the program still compiles and every behavioural gate still passes. The names
-# come from the source index's expression facts, and the audit is one-sided (a same-named member
-# keeps a declaration public), so a red row is a real surplus
+# keeps wearing it -- the program still compiles and every behavioural gate still passes. Functions,
+# containers, and file-root `const`/`var` declarations are read from their declaration spans; the
+# names come from the source index's expression facts, and the audit is one-sided (a same-named
+# member keeps a declaration public), so a red row is a real surplus
 # (work/tools/gates/check-pub-visibility.py).
 gate pub-visibility python3 "$G/check-pub-visibility.py"
 # Placement reachability check: it runs the three cases whose programs reach every placement of each
@@ -408,7 +415,7 @@ gate walk python3 "$G/check-walk-lockstep.py"
 # and fails the emitted-body walk loudly. The same set is what makes the switch arms special-cased
 # in exactly the two walks that need it (work/tools/gates/check-body-container-lockstep.py).
 gate body-containers python3 "$G/check-body-container-lockstep.py"
-# Suspension-graph arms: `buildSuspensionGraph` writes one edge rule per control-flow tag and lets
+# Suspension-graph arms: `SuspensionGraph.build` writes one edge rule per control-flow tag and lets
 # every other tag fall through to the next node. The default is right for an arithmetic instruction
 # and wrong for anything control flow -- a container that falls through drops its body from the graph,
 # a suspend point that falls through loses the cut the criterion is about, a terminator that falls

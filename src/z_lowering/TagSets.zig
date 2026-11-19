@@ -21,7 +21,7 @@ pub const container = [_]Air.Inst.Tag{
 
 /// Tags the flat emitter does not keep in a register, besides the containers. Each group below
 /// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
-pub const non_register = [_]Air.Inst.Tag{
+const non_register = [_]Air.Inst.Tag{
     // Framed storage: the value always lives in a slot, because the pass rewrote every use to
     // point at it.
     .alloc,
@@ -58,18 +58,18 @@ pub const non_register = [_]Air.Inst.Tag{
 /// Tags the body walk emits no instruction for: the record names a value the flattening takes
 /// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
 /// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
-pub const emits_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+const emits_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
 
 /// Tags whose operand the emitter never reads, because it lays down no instruction for them.
 /// `dbg_arg_inline` stays out on purpose: the walk does read the value it names, and keeping that
 /// read counted is the conservative side of the delivery rules.
-pub const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
+const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
 
 /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
 /// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
 /// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
 /// the set names that group rather than classifying every value-less tag.
-pub const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
+const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 fn contains(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {

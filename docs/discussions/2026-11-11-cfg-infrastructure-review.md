@@ -88,7 +88,7 @@ continuation label 之后（pos 44）就读取了它。
 
 ### 2.2 机理
 
-相关代码路径（函数名是现名；行号是本次复核时的位置）：
+相关代码路径（函数名与路径是现名；行号是 2026-11-11 复核时 pass 仍是单文件的位置，只用于对照那次复核，不指向当前文件）：
 
 - `PlanTables.build`（`src/z_lowering/PlanTables.zig:373`）在“就绪”判定里选择 `.store` 直投：
   `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和

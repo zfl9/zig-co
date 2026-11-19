@@ -22,7 +22,12 @@ The file-root alias needs its own check. The index records it as a root declarat
 container, and it records the declaration span but not the initializer, so the alias is found by
 reading the span the index publishes: `const Foo = @This()` is the file's own type, which an
 importer already gets from `@import("Foo.zig")`. Publishing it would add a second, identical name
-to the export surface, and it is the one `pub` the fact-based audit cannot see.
+to the export surface, and it is the one `pub` the expression facts cannot see.
+
+A file-root `pub const` or `pub var` is a declaration like the functions and containers above, and
+the split moved data tables there too (`TagSets`, `FrameLayout`'s constants). It is audited by the
+same rule: the span starts at `pub` when the declaration is public, so the visibility is the span's
+first token. The `@This()` alias is skipped here because it has its own check and its own message.
 """
 
 from __future__ import annotations
@@ -110,7 +115,7 @@ def container_pub_start(data: bytes, start: int, name: str) -> int | None:
 
 
 def declarations(path: pathlib.Path, record: dict, data: bytes) -> list[Declaration]:
-    """Return the public functions and containers a file declares."""
+    """Return the public functions, containers, and root consts/vars a file declares."""
     found: list[Declaration] = []
     for field, kind, pub_start in (
         ("functions", "fn", function_pub_start),
@@ -128,7 +133,38 @@ def declarations(path: pathlib.Path, record: dict, data: bytes) -> list[Declarat
                 pub_start=owner,
                 line=data.count(b"\n", 0, start) + 1,
             ))
+    for item in record["root_declarations"]:
+        kind = item["kind"]
+        name = item["name"]
+        if kind not in ("const", "var") or name is None:
+            continue
+        start, end = item["span"]["start"], item["span"]["end"]
+        if not 0 <= start <= end <= len(data):
+            raise SourceAstError(f"root declaration {name}: span {item['span']} is outside the file")
+        if not data.startswith(b"pub ", start):
+            continue
+        if is_this_alias(data, start, end, name):
+            continue
+        found.append(Declaration(
+            path=path,
+            name=name,
+            kind=kind,
+            pub_start=start,
+            line=data.count(b"\n", 0, start) + 1,
+        ))
     return found
+
+
+def is_this_alias(data: bytes, start: int, end: int, name: str) -> bool:
+    """Whether a root declaration is the file's own `@This()` alias.
+
+    The root declaration span ends before the semicolon, but keep that tolerant: the alias check is
+    the one place the span shape is read as text, and a trailing semicolon is not a second name.
+    """
+    text = b"".join(data[start:end].split())
+    if text.endswith(b";"):
+        text = text[:-1]
+    return text == b"pubconst" + name.encode("ascii") + b"=@This()"
 
 
 def declaration_name_offsets(record: dict, source: SourceText) -> set[int]:

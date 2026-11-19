@@ -17,7 +17,9 @@ type keeps the declaration public -- so a red row is a real surplus rather than 
 The file-root alias is a root declaration, not a container: the index publishes its declaration
 span but not the initializer it is bound to, so the gate reads the span the index hands it
 (`const Foo = @This()`). An importer already gets that type from `@import("Foo.zig")`, so
-publishing the alias only adds a second name to the surface.
+publishing the alias only adds a second name to the surface. Other file-root `pub const`/`pub var`
+declarations (the split's data tables and layout constants) are audited from the same span: a
+public root declaration starts at `pub`, so the visibility is the span's first token.
 
 Usage: python3 work/tools/gates/check-pub-visibility.py [--facade PATH] [--refs DIR]
 Exit status is 0 when the surface is minimal, 1 when a surplus is reported, 2 on an index error.

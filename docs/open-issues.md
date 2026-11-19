@@ -17,8 +17,8 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `lowerBody` | `src/z_lowering/BodyPipeline.zig:227` | 337 / 229 | 4 | 3 |
-| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:211` | 206 / 125 | 11 | 2 |
+| `lowerBody` | `src/z_lowering/BodyPipeline.zig:206` | 337 / 229 | 4 | 3 |
+| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 206 / 125 | 11 | 2 |
 
 **机理**：`lowerBody` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
 相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
@@ -34,16 +34,16 @@
 
 **不拆清单**（这些长函数不是坏味道，理由随行）：
 
-- `OperandWalker.visit`（`src/z_lowering/Operands.zig:315`）：216/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
+- `OperandWalker.visit`（`src/z_lowering/Operands.zig:314`）：216/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
-- `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:482`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:804`）：tag 角色目录；`else => .escape`
+- `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:349`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:671`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:763`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:186`）：同一形状，分别由
+- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:755`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
-- `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:271`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
-- `lowerFnBody`（`src/z_lowering/Pass.zig:32`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
+- `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:146`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
+- `lowerFnBody`（`src/z_lowering/Pass.zig:29`）：own 179 行里 code 只有 82 行，长度来自 rationale，正是仓库要求的写法。
 
 **整文件拆分的前提已具备**：源码读取门统一走 pass 源码集合，`section-map` 逐文件校验 banner，
 `import-boundaries` 守 `foo.zig` + `foo/` 的模块边界；按 `docs/conventions.md` §7 的文件名规则拆分即可。
@@ -54,12 +54,12 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:891` | 171 / 131 | 12 | 5 |
-| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:501` | 148 / 100 | 2 | 3 |
-| `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:603` | 132 / 99 | 0 | 4 |
-| `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:172` | 125 / 117 | 0 | 4 |
-| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:464` | 119 / 92 | 0 | 2 |
-| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:382` | 101 / 95 | 8 | 3 |
+| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:885` | 171 / 131 | 12 | 5 |
+| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:376` | 148 / 100 | 2 | 3 |
+| `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:595` | 132 / 99 | 0 | 4 |
+| `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:138` | 125 / 117 | 0 | 4 |
+| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:456` | 119 / 92 | 0 | 2 |
+| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:378` | 101 / 95 | 8 | 3 |
 
 这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
 无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`

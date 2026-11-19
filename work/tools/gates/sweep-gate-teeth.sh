@@ -127,12 +127,57 @@ EOF
 expect_red borrow_view 'use_after_growth CHECK' python3 "$TOOLS/check-borrow-lifetimes.py" \
     "$T/borrow_view/z_lowering.zig"
 
+# 1c. check-air-view-liveness: a view captured and immediately appended through, inside a file
+# that carries non-ASCII prose. The scan must slice the merged bytes (`SourceText.slice`) and map
+# the read line back through the file origins; slicing decoded text with a byte offset starts a
+# character late per non-ASCII character, so the first body line -- the append -- was missed, and
+# the old message printed the merged line number as if it were a file line.
+clone_lowering view_liveness
+read -r view_capture_line view_read_line <<<"$(python3 - "$T/view_liveness/z_lowering/BodyPipeline.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+t = p.read_text()
+probe = '''
+fn view_liveness_probe(sema: *Sema) void {
+    const view = AirView.of(sema);
+    _ = sema.addExtra(Air.Block{ .body_len = 0 });
+    _ = view.instructions;
+}
+'''
+t += probe
+p.write_text(t)
+lines = t.splitlines()
+capture = next(
+    i for i, line in enumerate(lines, 1)
+    if line.strip() == 'const view = AirView.of(sema);'
+    and 'view_liveness_probe' in '\n'.join(lines[max(0, i - 3):i])
+)
+print(capture, capture + 2)
+PY
+)"
+expect_red view_liveness "BodyPipeline.zig:$view_capture_line: .*is read at line $view_read_line " \
+    python3 "$TOOLS/check-air-view-liveness.py" "$T/view_liveness/z_lowering.zig"
+
 # 1d. tidy --unused-imports: a namespace import nothing references. The checker must follow the
 # import graph rather than count declarations, or a dead type alias keeps its module alive.
 clone_lowering unused_import
 printf '\nconst unused_probe = @import("./AirWriter.zig");\n' >>"$T/unused_import/z_lowering/AirView.zig"
 expect_red unused_import 'unused import unused_probe' python3 "$TOOLS/../tidy-zig-layout.py" \
     --unused-imports --root "$T/unused_import/z_lowering"
+
+# 1e. test registration: a module missing from the facade test block. Its root type is never
+# created, so its tests drop out of `test-unit`; the gate derives the file set from the directory,
+# so a green here would mean the registration list is not being read.
+clone_lowering test_registration
+python3 - "$T/test_registration/z_lowering.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = '    _ = @import("z_lowering/AirWriter.zig");\n'
+assert t.count(old) == 1
+p.write_text(t.replace(old, "", 1))
+PY
+expect_red test_registration 'z_lowering/AirWriter.zig is not imported by the facade test block' \
+    python3 "$TOOLS/check-test-registration.py" --facade "$T/test_registration/z_lowering.zig"
 
 # 1c. check-borrow-lifetimes: a map iterator used after the map is mutated. The loop condition is
 # the textual last use, but it runs again after the body, so a rehash in the body is the hazard.
@@ -294,7 +339,7 @@ clone_lowering tagplace
 python3 - "$T/tagplace/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "pub const non_register = [_]Air.Inst.Tag{\n"
+old = "const non_register = [_]Air.Inst.Tag{\n"
 assert t.count(old) == 1
 p.write_text(t.replace(old, old + "    .breakpoint,\n", 1))
 PY
@@ -319,7 +364,7 @@ cp "$PROJ_ROOT/docs/glossary.md" "$T/gloss/glossary.md"
 python3 - "$T/gloss/glossary.md" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-for candidate in ("emitDriveSequence", "analyzeSpills", "lowerFnBody"):
+for candidate in ("TaskDrive.emitSequence", "analyzeSpills", "lowerFnBody"):
     if "`%s`" % candidate in t:
         p.write_text(t.replace("`%s`" % candidate, "`%sGone`" % candidate, 1))
         print("renamed anchor:", candidate)
@@ -897,6 +942,9 @@ const internal = @This();
 
 pub fn named(self: internal) void {}
 EOF
+cat >"$T/pub_visibility_ok/src/external.zig" <<'EOF'
+const named = @import("foo.zig").named;
+EOF
 expect_green pub_visibility_ok python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_ok/src/foo.zig" --refs "$T/pub_visibility_ok/src"
 
@@ -916,6 +964,23 @@ EOF
 expect_red pub_visibility_alias 'file-root alias .internal. is pub' \
     python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_alias/src/foo.zig" \
     --refs "$T/pub_visibility_alias/src"
+
+# A file-root `pub const` is a declaration of the module too. The split moved data tables there
+# (`TagSets`, `FrameLayout`), so the audit reads the root declaration span, not only the function
+# and container facts; a table no other file names is the same surplus as an unused helper.
+prepare pub_visibility_const
+mkdir -p "$T/pub_visibility_const/src/foo"
+cat >"$T/pub_visibility_const/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_const/src/foo/internal.zig" <<'EOF'
+pub const surplus = 1;
+
+pub fn named() void {}
+EOF
+expect_red pub_visibility_const 'pub const .surplus. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_const/src/foo.zig" \
+    --refs "$T/pub_visibility_const/src"
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))
