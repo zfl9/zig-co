@@ -49,7 +49,7 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     try:
         audit = pub_visibility.analyze(args.facade, args.refs)
-        aliases = pub_visibility.public_root_aliases(args.facade)
+        aliases = audit.root_aliases
     except SourceAstError as error:
         print(f"pub visibility: cannot run -- {error}", file=sys.stderr)
         return 2
@@ -75,7 +75,7 @@ def main(argv: list[str]) -> int:
     # Reload through the source index: the same verdict on the rewritten tree is the proof that the
     # rewrite changed exactly the reported tokens, not merely that the bytes went somewhere.
     remaining = pub_visibility.analyze(args.facade, args.refs)
-    remaining_aliases = pub_visibility.public_root_aliases(args.facade)
+    remaining_aliases = remaining.root_aliases
     if remaining.candidates or remaining_aliases:
         for decl in remaining.candidates:
             print(f"STILL PUBLIC     {decl.path.relative_to(REPO_ROOT)}:{decl.line} {decl.name}")

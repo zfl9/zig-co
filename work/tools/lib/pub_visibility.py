@@ -18,9 +18,11 @@ caller removes only what the analysis proves unused; the audit never trades a fa
 smaller surface. That is what makes it usable as a gate: a red row is a real surplus, not a
 judgement call.
 
-`pub const Foo = @This();` is not audited: the source index records a container by its literal body
-(`struct`/`enum`/`union`), and a file-root alias has none. Those lines are the module types, and an
-importer that names one through `.Foo` shows up as a member fact anyway.
+The file-root alias needs its own check. The index records it as a root declaration, not as a
+container, and it records the declaration span but not the initializer, so the alias is found by
+reading the span the index publishes: `const Foo = @This()` is the file's own type, which an
+importer already gets from `@import("Foo.zig")`. Publishing it would add a second, identical name
+to the export surface, and it is the one `pub` the fact-based audit cannot see.
 """
 
 from __future__ import annotations
@@ -46,10 +48,6 @@ DEFAULT_REFS = REPO_ROOT / "src"
 
 DECLARATION_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 PUB_TOKEN = re.compile(rb"(?<![\w@])pub(?=\s)")
-# The file-root alias is the one declaration the index cannot see: a container is recorded by its
-# literal body, and `@This()` has none. The shape is fixed and file-scope, so a line anchor is the
-# whole check rather than a window: only a column-0 `pub const` is a file-level declaration.
-ROOT_ALIAS = re.compile(r"^pub const ([A-Za-z_][A-Za-z0-9_]*) = @This\(\);", re.M)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -80,6 +78,7 @@ class Audit:
     files: int
     declarations: int
     candidates: tuple[Declaration, ...]
+    root_aliases: tuple[RootAlias, ...]
     evidence: dict[tuple[pathlib.Path, str], pathlib.Path]
 
 
@@ -165,24 +164,28 @@ def named_by_file(record: dict, source: SourceText) -> set[str]:
     return names
 
 
-def public_root_aliases(facade: pathlib.Path = DEFAULT_FACADE) -> list[RootAlias]:
-    """Return `pub const Foo = @This();` declarations in the pass source set.
+def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> list[RootAlias]:
+    """Return the public file-root `const Foo = @This();` declarations of one file.
 
-    A file's root type is what an importer already gets from `@import("Foo.zig")`, so publishing the
-    alias adds a second, identical name to the surface. The text pattern is the only way to see it:
-    the source index records containers by their literal body, and the alias has none.
+    The span comes from the index and covers the visibility keyword, so a published alias reads
+    `pub const Foo = @This()` and a private one `const Foo = @This()`. Only the initializer is read
+    from the span; the index records the declaration but not the expression it is bound to.
     """
     found: list[RootAlias] = []
-    for path in lowering_sources.pass_paths(facade):
-        path = pathlib.Path(path)
-        text = path.read_text(encoding="utf-8")
-        for match in ROOT_ALIAS.finditer(text):
-            found.append(RootAlias(
-                path=path,
-                name=match.group(1),
-                line=text.count("\n", 0, match.start()) + 1,
-                pub_start=len(text[: match.start()].encode("utf-8")),
-            ))
+    for declaration in record["root_declarations"]:
+        name = declaration["name"]
+        if declaration["kind"] != "const" or name is None or declaration["is_import"]:
+            continue
+        text = source.slice(declaration["span"])
+        if "".join(text.split()) != f"pubconst{name}=@This()":
+            continue
+        start = declaration["span"]["start"]
+        found.append(RootAlias(
+            path=path,
+            name=name,
+            line=source.line_of(start),
+            pub_start=start,
+        ))
     return found
 
 
@@ -206,10 +209,13 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
     }
 
     candidates: list[Declaration] = []
+    root_aliases: list[RootAlias] = []
     evidence: dict[tuple[pathlib.Path, str], pathlib.Path] = {}
     declaration_count = 0
     for path in decl_paths:
         data = path.read_bytes()
+        source = SourceText(path, records[str(path)])
+        root_aliases.extend(root_aliases_in(path, records[str(path)], source))
         for decl in declarations(path, records[str(path)], data):
             declaration_count += 1
             for other in ref_paths:
@@ -219,10 +225,12 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
             else:
                 candidates.append(decl)
     candidates.sort(key=lambda decl: (str(decl.path), decl.line))
+    root_aliases.sort(key=lambda alias: (str(alias.path), alias.line))
     return Audit(
         files=len(decl_paths),
         declarations=declaration_count,
         candidates=tuple(candidates),
+        root_aliases=tuple(root_aliases),
         evidence=evidence,
     )
 

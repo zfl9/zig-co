@@ -591,7 +591,7 @@ release：0.15.2+ztask
 不追改，新增模块不得再制造例外。
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
-与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出；AST 桥按字面体登记容器，`@This()` 没有体，所以这条由 `pub-visibility` 门按文本形状单独拦。
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。
 纯过程集合用 `snake_case`，像 `Sema/arith.zig`、`Air/print.zig` 那样，例如 `task_drive.zig`、`emit_plan.zig`。
 union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct，这种文件保留 `pub const Foo = ...;` 包装，
 或把它收进某个 struct namespace，不为同名强行改造。只服务一个 owner 的小类型留在 owner 文件里成为 `Owner.Child`；
