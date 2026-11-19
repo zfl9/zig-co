@@ -11,26 +11,26 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyTree = @import("./BodyTree.zig");
-const CallResultTarget = @import("./plan_build.zig").CallResultTarget;
+const CallResultTarget = @import("./delivery.zig").CallResultTarget;
 const CallSite = @import("./CallSite.zig");
-const DeliveryStep = @import("./plan_build.zig").DeliveryStep;
-const EmissionOrder = @import("./plans.zig").EmissionOrder;
-const FailureOr = @import("./common.zig").FailureOr;
+const DeliveryStep = @import("./delivery.zig").DeliveryStep;
+const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureOr = @import("./failure.zig").FailureOr;
 const PlanSession = @import("./PlanSession.zig");
-const TaskHead = @import("./common.zig").TaskHead;
-const bodyRefById = @import("./plan_build.zig").bodyRefById;
-const callContinuationIsPureReturn = @import("./plan_build.zig").callContinuationIsPureReturn;
-const callTailShape = @import("./plan_build.zig").callTailShape;
+const TaskHead = @import("./TaskHead.zig");
+const bodyRefById = @import("./BodyTree.zig").bodyRefById;
+const callContinuationIsPureReturn = @import("./delivery.zig").callContinuationIsPureReturn;
+const callTailShape = @import("./delivery.zig").callTailShape;
 const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailure = @import("./common.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
+const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
+const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
 const decodeCallSite = @import("./CallSite.zig").decodeCallSite;
-const readsNothing = @import("./plans.zig").readsNothing;
-const resultConsumerOf = @import("./plan_build.zig").resultConsumerOf;
-const tabledBodyRef = @import("./plan_build.zig").tabledBodyRef;
+const readsNothing = @import("./TagSets.zig").readsNothing;
+const resultConsumerOf = @import("./delivery.zig").resultConsumerOf;
+const tabledBodyRef = @import("./BodyTree.zig").tabledBodyRef;
 const tagOf = @import("./air_view.zig").tagOf;
-const targetAcceptsCalleeResult = @import("./plan_build.zig").targetAcceptsCalleeResult;
-const taskTypeOfZFn = @import("./EmittedBody.zig").taskTypeOfZFn;
+const targetAcceptsCalleeResult = @import("./delivery.zig").targetAcceptsCalleeResult;
+const taskTypeOfZFn = @import("./TaskHead.zig").taskTypeOfZFn;
 
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run

@@ -11,17 +11,18 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirWriter = @import("./AirWriter.zig");
-const BodyKind = @import("./common.zig").BodyKind;
+const BodyKind = @import("./BodyTree.zig").BodyKind;
 const BodyRef = @import("./air_view.zig").BodyRef;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
+const cleanupBodyOf = @import("./BodyTree.zig").cleanupBodyOf;
 const borrowBody = @import("./air_view.zig").borrowBody;
 const dataOf = @import("./air_view.zig").dataOf;
-const max_body_nesting = @import("./common.zig").max_body_nesting;
+const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
 const setBlockBody = @import("./air_view.zig").setBlockBody;
 const setPayload = @import("./air_view.zig").setPayload;
-const switchArmOf = @import("./diagnostics.zig").switchArmOf;
+const switchArmOf = @import("./BodyTree.zig").switchArmOf;
 const tagOf = @import("./air_view.zig").tagOf;
 
 /// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
@@ -302,15 +303,6 @@ fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const A
         return;
     }
     try setBlockBody(sema, owner, replacement);
-}
-
-/// Members of a cancel cleanup, read from the owning site's payload. The range is re-pointed by
-/// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
-/// across later appends, and every read re-checks it against the live table.
-pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
-    const z_call_payload = airViewOf(sema).extraData(Air.ZCall, dataOf(sema, owner).ty_pl.payload).data;
-    if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
-    return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
 
 /// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that

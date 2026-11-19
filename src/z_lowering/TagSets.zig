@@ -1,0 +1,183 @@
+//! Tag classification in the lowering pass.
+
+// Navigation map (file order; every section banner repeats the name below).
+//   Tag classification
+// ==== Tag classification ====
+const std = @import("std");
+const Air = @import("../Air.zig");
+
+/// Tag sets of the flat emitter's body layout. Each set is written once, here, and the pass asks
+/// its question through a named predicate, so a tag that belongs to two sets -- or a set that
+/// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
+/// The comptime audit below turns both mistakes into build errors, and a tag `Air.Inst.Tag` gains
+/// on an upstream merge stops the build until it is placed in the set it belongs to.
+pub const TagSets = struct {
+    pub const count: usize = 221;
+
+    /// Tags that own a child body and a join position.
+    pub const container = [_]Air.Inst.Tag{
+        .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
+        .switch_br, .loop_switch_br, .dbg_inline_block,
+    };
+
+    /// Tags the flat emitter does not keep in a register, besides the containers. Each group below
+    /// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
+    pub const non_register = [_]Air.Inst.Tag{
+        // Framed storage: the value always lives in a slot, because the pass rewrote every use to
+        // point at it.
+        .alloc,
+        .ret_ptr,
+        .inferred_alloc,
+        .inferred_alloc_comptime,
+        // A parameter definition: the prologue stores the argument where its uses read it.
+        .arg,
+        // No-code decorations: no instruction is laid down (see `emits_nothing`), except the two
+        // whose record is kept for the debugger (see `kept_void`).
+        .dbg_stmt,
+        .dbg_empty_stmt,
+        .dbg_var_val,
+        .dbg_var_ptr,
+        .dbg_arg_inline,
+        // z instructions: expanded by the pass or refused by name; `z_yield` is the one that survives into the
+        // body, which is why it is laid down rather than expanded.
+        .z_yield,
+        .z_call,
+        .z_spawn,
+        .z_resume,
+        .z_cancel,
+        .z_task,
+        // Terminators and the loop edge: no consumer, so nothing is worth keeping.
+        .br,
+        .ret,
+        .ret_safe,
+        .ret_load,
+        .repeat,
+        .unreach,
+        .trap,
+    };
+
+    /// Tags the body walk emits no instruction for: the record names a value the flattening takes
+    /// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
+    /// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
+    pub const emits_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+
+    /// Tags whose operand the emitter never reads, because it lays down no instruction for them.
+    /// `dbg_arg_inline` stays out on purpose: the walk does read the value it names, and keeping that
+    /// read counted is the conservative side of the delivery rules.
+    pub const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
+
+    /// Tags whose record is laid down although it defines no value: a line, a column, nothing else.
+    /// This is not the whole of "laid down without a value" -- `z_yield`, the terminators and `repeat`
+    /// define nothing either -- but it is the group whose `emitBody` arm asserts membership here, so
+    /// the set names that group rather than classifying every value-less tag.
+    pub const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
+};
+
+fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
+    inline for (set) |member| {
+        if (tag == member) return true;
+    }
+    return false;
+}
+
+/// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
+/// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
+fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
+    inline for (subset, 0..) |member, index| {
+        inline for (subset, 0..) |earlier, earlier_index| {
+            if (earlier_index < index and member == earlier) {
+                @compileError("tag set repeats " ++ @tagName(member));
+            }
+        }
+        var found = false;
+        inline for (superset) |candidate| {
+            if (member == candidate) found = true;
+        }
+        if (!found) @compileError("tag set is missing " ++ @tagName(member));
+    }
+}
+
+/// Fail the build when a tag is named by both sets: the two questions want one answer each.
+fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
+    inline for (left) |member| {
+        inline for (right) |candidate| {
+            if (member == candidate) @compileError("tag sets overlap on " ++ @tagName(member));
+        }
+    }
+}
+
+comptime {
+    // The sets answer different questions, so their relationships are the claim: containers are
+    // never also a laid-down value, and everything with no code in it is outside the register
+    // values by construction.
+    assertTagSetsDisjoint(&TagSets.container, &TagSets.non_register);
+    assertTagSubset(&TagSets.reads_nothing, &TagSets.emits_nothing);
+    assertTagSubset(&TagSets.emits_nothing, &TagSets.non_register);
+    assertTagSubset(&TagSets.kept_void, &TagSets.non_register);
+    // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
+    // first claims the body holds it, the second claims nothing of it reaches the body.
+    assertTagSetsDisjoint(&TagSets.kept_void, &TagSets.emits_nothing);
+    // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
+    // than in the arm is the difference between a build failure and nothing at all: the arm would be
+    // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
+    // the assertion.
+    for ([_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline }) |tag| {
+        if (!emitsNothing(tag)) {
+            @compileError(@tagName(tag) ++ " must stay in TagSets.emits_nothing: the emission drops it");
+        }
+    }
+    for ([_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt }) |tag| {
+        if (!tagIn(&TagSets.kept_void, tag)) {
+            @compileError(@tagName(tag) ++ " must stay in TagSets.kept_void: the emission lays it down");
+        }
+    }
+    // `dbg_arg_inline` emits nothing, yet its operand is still read, so it must stay out of the
+    // no-read set. Folding it in would silently stop a read the delivery rules count on.
+    if (tagIn(&TagSets.reads_nothing, .dbg_arg_inline)) {
+        @compileError("TagSets.reads_nothing must not hold dbg_arg_inline: the walk reads the value it names");
+    }
+    if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != TagSets.count) {
+        @compileError(std.fmt.comptimePrint(
+            "Air.Inst.Tag now holds {d} tags, {d} when the tag sets were written; place the new tag",
+            .{ @typeInfo(Air.Inst.Tag).@"enum".fields.len, TagSets.count },
+        ));
+    }
+}
+
+/// True for the tags that own a child body and a join position. Mirrors BodyTree's walk
+/// registration, so a container the body tree tabled always gets a join label.
+pub fn isContainerTag(tag: Air.Inst.Tag) bool {
+    return tagIn(&TagSets.container, tag);
+}
+
+/// True for a tag that can be the definition side of a cross-suspend value: everything outside the
+/// two sets above.
+///
+/// The test is a subtraction because most of the enum produces a value, and `TagSets.count` fails the
+/// build when upstream adds a tag, so a new one cannot fall into this answer unnoticed. Side-effect
+/// tags that define nothing (`store`, the memory and atomic stores, `prefetch`) are in this class
+/// too. Nothing names their result, so the user index answers "no use" and no slot is planned; if
+/// one ever did, the emitted-body walk would refuse the body rather than let a read cross a suspend point
+/// without a definition. They are not listed above because a set there earns its place by making a
+/// decision explicit.
+pub fn isRegisterValue(tag: Air.Inst.Tag) bool {
+    if (isContainerTag(tag)) return false;
+    return !tagIn(&TagSets.non_register, tag);
+}
+
+/// True for the tags the body walk lays no instruction down for: the flattening erases the record, so
+/// nothing about it reaches the emitted body. The slot and load sites ask this one -- a dropped record
+/// consumes no slot and no load. `dbg_arg_inline` is a member here but not in `readsNothing`; the two
+/// questions differ, and that function's note says how.
+pub fn emitsNothing(tag: Air.Inst.Tag) bool {
+    return tagIn(&TagSets.emits_nothing, tag);
+}
+
+/// True for the tags the emitter never reads the operand of, although the walk still indexes the record
+/// as a user of the value it names. The call-result delivery policy asks this (`collectCallResults`):
+/// it decides whether another consumer competes with a direct delivery, and counting a dropped record
+/// as a competitor is the conservative answer there. The slot and load sites ask `emitsNothing`
+/// instead, because a record the emitter drops consumes neither.
+pub fn readsNothing(tag: Air.Inst.Tag) bool {
+    return tagIn(&TagSets.reads_nothing, tag);
+}

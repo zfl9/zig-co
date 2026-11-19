@@ -20,8 +20,10 @@ test {
     _ = @import("z_lowering/BodyPrologue.zig");
     _ = @import("z_lowering/BodyTree.zig");
     _ = @import("z_lowering/CallSite.zig");
+    _ = @import("z_lowering/EmissionOrder.zig");
     _ = @import("z_lowering/EmittedBody.zig");
     _ = @import("z_lowering/Emitter.zig");
+    _ = @import("z_lowering/FlatPlan.zig");
     _ = @import("z_lowering/FrameLayout.zig");
     _ = @import("z_lowering/InstLoc.zig");
     _ = @import("z_lowering/LocalAddress.zig");
@@ -29,17 +31,19 @@ test {
     _ = @import("z_lowering/PlanSession.zig");
     _ = @import("z_lowering/PlanTables.zig");
     _ = @import("z_lowering/SlotLayout.zig");
+    _ = @import("z_lowering/SpillPlan.zig");
     _ = @import("z_lowering/SuspensionGraph.zig");
+    _ = @import("z_lowering/TagSets.zig");
+    _ = @import("z_lowering/TaskHead.zig");
     _ = @import("z_lowering/air_checks.zig");
     _ = @import("z_lowering/air_view.zig");
-    _ = @import("z_lowering/common.zig");
+    _ = @import("z_lowering/delivery.zig");
     _ = @import("z_lowering/diagnostics.zig");
     _ = @import("z_lowering/emit_plan.zig");
+    _ = @import("z_lowering/failure.zig");
     _ = @import("z_lowering/operand_walk.zig");
     _ = @import("z_lowering/pass.zig");
     _ = @import("z_lowering/placement_checks.zig");
-    _ = @import("z_lowering/plan_build.zig");
-    _ = @import("z_lowering/plans.zig");
     _ = @import("z_lowering/task_drive.zig");
     _ = @import("z_lowering/task_spawn.zig");
 }

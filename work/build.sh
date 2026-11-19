@@ -247,7 +247,14 @@ fi
 # build itself. Skipped when stage3 is absent (first build) or when ZIG_CO_NO_AST=1.
 AST_ZIG="$ZIG_SRC/build/stage3/bin/zig"
 if [ -x "$AST_ZIG" ] && [ "${ZIG_CO_NO_AST:-}" != "1" ]; then
-    mapfile -t DIRTY_ZIG < <(git -C "$PROJ_ROOT" status --porcelain=v1 --untracked-files=all 2>/dev/null | awk '{print $2}' | grep -E '^(src|lib/std/zig)/.*\.zig$' || true)
+    # Renames and deletions make a porcelain status line's second field the old path (or a
+    # deleted file), so read the surviving paths and the untracked set separately.
+    mapfile -t DIRTY_ZIG < <(
+        {
+            git -C "$PROJ_ROOT" diff HEAD --name-only --diff-filter=ACMR 2>/dev/null
+            git -C "$PROJ_ROOT" ls-files --others --exclude-standard 2>/dev/null
+        } | grep -E '^(src|lib/std/zig)/.*\.zig$' || true
+    )
     if [ "${#DIRTY_ZIG[@]}" -gt 0 ]; then
         echo "=== ast pre-check: ${#DIRTY_ZIG[@]} dirty files ==="
         for f in "${DIRTY_ZIG[@]}"; do

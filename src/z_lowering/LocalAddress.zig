@@ -7,154 +7,36 @@ const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
-const EmissionOrder = @import("./plans.zig").EmissionOrder;
-const FailureOr = @import("./common.zig").FailureOr;
-const PlanSession = @import("./PlanSession.zig");
+const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureOr = @import("./failure.zig").FailureOr;
 const RefReader = @import("./operand_walk.zig").RefReader;
 const RefRewriter = @import("./operand_walk.zig").RefRewriter;
-const SpillPlan = @import("./plans.zig").SpillPlan;
+const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const UsersIndex = @import("./BodyTree.zig").UsersIndex;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const bodyEntry = @import("./SuspensionGraph.zig").bodyEntry;
-const bodyRefById = @import("./plan_build.zig").bodyRefById;
-const dataHoldsRef = @import("./placement_checks.zig").dataHoldsRef;
+const bodyRefById = @import("./BodyTree.zig").bodyRefById;
+const dataHoldsRef = @import("./operand_walk.zig").dataHoldsRef;
 const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailure = @import("./common.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
-const emitsNothing = @import("./plans.zig").emitsNothing;
-const emittedBodyFailure = @import("./common.zig").emittedBodyFailure;
+const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
+const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
+const emitsNothing = @import("./TagSets.zig").emitsNothing;
+const emittedBodyFailure = @import("./failure.zig").emittedBodyFailure;
 const fallOffBody = @import("./SuspensionGraph.zig").fallOffBody;
-const instructionFailure = @import("./common.zig").instructionFailure;
-const isRegisterValue = @import("./plans.zig").isRegisterValue;
+const instructionFailure = @import("./failure.zig").instructionFailure;
+const isRegisterValue = @import("./TagSets.zig").isRegisterValue;
 const liveAcrossSuspend = @import("./SuspensionGraph.zig").liveAcrossSuspend;
-const log = @import("./common.zig").log;
-const no_node = @import("./plans.zig").no_node;
-const reportMissedRef = @import("./placement_checks.zig").reportMissedRef;
+const log = @import("./failure.zig").log;
+const no_node = @import("./EmissionOrder.zig").no_node;
+const reportMissedRef = @import("./operand_walk.zig").reportMissedRef;
 const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./plan_build.zig").walkInstruction;
-
-/// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
-/// declared here instead of appearing as a free string in one log line.
-pub const StoreContext = enum {
-    call_param,
-    block_value,
-    ret_store,
-    spill_def,
-
-    pub fn token(self: StoreContext) []const u8 {
-        return switch (self) {
-            .call_param => "call-param",
-            .block_value => "block-value",
-            .ret_store => "ret-store",
-            .spill_def => "spill-def",
-        };
-    }
-};
-
-/// Name the context when a store the pass inserts hands an `alloc` address to a slot. A local's
-/// address is frame storage in its own right, so the redirect never touches the `alloc` itself;
-/// storing that address again would keep an operand the body never lays down.
-pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
-    const idx = rhs.toIndex() orelse return;
-    if (tagOf(sema, idx) != .alloc) return;
-    log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
-        context.token(), @intFromEnum(idx), sema.air_instructions.len,
-    });
-}
-
-/// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
-/// try as a payload value plus an error path that always returns; the backend would lay that
-/// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
-/// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
-/// the value an ordinary register value the cross-suspend analysis can carry. The instruction
-/// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
-/// lays the path down with the rest of the body.
-pub fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
-    const pt = session.pt;
-    const sema = session.sema;
-    const body_tree = &session.body_tree;
-    const plan = &session.plan;
-    const zcu = pt.zcu;
-    const gpa = sema.gpa;
-    const ip = &zcu.intern_pool;
-    // No appends while a body slice is borrowed, so the tries are collected first.
-    var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer tries.deinit(gpa);
-    for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return .{ .failure = decodeAirFailure("try-lower") };
-        var cursor = members.cursor();
-        while (cursor.next()) |inst| {
-            switch (tagOf(sema, inst)) {
-                .@"try", .try_cold, .try_ptr, .try_ptr_cold => try tries.append(gpa, inst),
-                else => {},
-            }
-        }
-    }
-    if (tries.items.len == 0) return .{ .ok = {} };
-    var writer = AirWriter{ .sema = sema };
-    for (tries.items) |inst| {
-        const pointer_operand = switch (tagOf(sema, inst)) {
-            .try_ptr, .try_ptr_cold => true,
-            else => false,
-        };
-        // The appends below move the AIR arrays, so the instruction and its type are read
-        // through a view taken for this try. A view captured before the loop would still point
-        // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
-        const data = dataOf(sema, inst);
-        const operand: Air.Inst.Ref = if (pointer_operand)
-            airViewOf(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
-        else
-            data.pl_op.operand;
-        const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
-        const flag = try writer.appendInst(.{
-            // Pointer operands read through is_non_err_ptr (same boolean contract as
-            // is_non_err; the plain tag would hand codegen a pointer type it rejects).
-            .tag = if (pointer_operand) .is_non_err_ptr else .is_non_err,
-            .data = .{ .un_op = operand },
-        });
-        const payload = try writer.appendInst(.{
-            .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
-            .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
-        });
-        try plan.lowered_try_of.put(gpa, inst, .{ .flag = flag, .payload = payload });
-    }
-    // The stand-ins are not body members, so the shared walker is handed each candidate user
-    // explicitly. A user outside every body is never emitted, and its operand is left alone.
-    var walker = RefRewriter{ .sema = sema };
-    const live_count: u32 = @intCast(sema.air_instructions.len);
-    for (tries.items) |inst| {
-        const payload = plan.lowered_try_of.get(inst).?.payload;
-        for (0..live_count) |user_idx| {
-            const user: Air.Inst.Index = @enumFromInt(user_idx);
-            if (user == inst) continue;
-            // One walk answers both questions: the replacement reports whether it found the
-            // instruction, so a hit rewrites the operand and a miss leaves it alone. The
-            // membership pre-walk this replaced only repeated the traversal.
-            const outcome = try walkInstruction(&walker, user, .{
-                .replace = .{ .old = inst, .new = payload.toRef() },
-            });
-            if (!outcome.ok) {
-                return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
-            }
-            if (!outcome.found) {
-                if (dataHoldsRef(sema, user, inst)) |word| {
-                    reportMissedRef(sema, user, inst, word);
-                    return .{ .failure = decodeAirFailure("try-lower") };
-                }
-            }
-        }
-    }
-    return .{ .ok = {} };
-}
+const walkInstruction = @import("./operand_walk.zig").walkInstruction;
 
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
 /// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery

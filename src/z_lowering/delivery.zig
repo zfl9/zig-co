@@ -1,8 +1,8 @@
-//! Plan build and audit in the lowering pass.
+//! Call delivery admission in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Plan build and audit
-// ==== Plan build and audit ====
+//   Call delivery admission
+// ==== Call delivery admission ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
@@ -10,150 +10,17 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyRef = @import("./air_view.zig").BodyRef;
 const BodyTree = @import("./BodyTree.zig");
-const CallSite = @import("./CallSite.zig");
-const FlatPlan = @import("./plans.zig").FlatPlan;
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
-const abortCompilation = @import("./common.zig").abortCompilation;
+const bodyRefById = @import("./BodyTree.zig").bodyRefById;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
-const bodyRefFromOwner = @import("./diagnostics.zig").bodyRefFromOwner;
-const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const dataOf = @import("./air_view.zig").dataOf;
 const fieldPtrOf = @import("./air_view.zig").fieldPtrOf;
-const isContainerTag = @import("./plans.zig").isContainerTag;
 const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
-const pcSlotType = @import("./FrameLayout.zig").pcSlotType;
 const tagOf = @import("./air_view.zig").tagOf;
-
-/// Assign labels and suspend-point ordinals by scanning the body tree in body id order. The scan is
-/// deterministic but it is not emission order, and the plan does not need it to be: a label is a
-/// unique name handed to the emitter, never a position, and what the rest of the pass consumes is
-/// the count -- labels dense over [0, label_count) with none spare, because the emitter reserves
-/// the three labels directly above `label_count` for its done, yield and next blocks.
-pub fn buildFlatPlan(
-    sema: *const Sema,
-    body_tree: *const BodyTree,
-) Zcu.SemaError!FlatPlan {
-    const gpa = sema.gpa;
-    var plan = FlatPlan{};
-    errdefer plan.deinit(gpa);
-    const tags = sema.air_instructions.items(.tag);
-    for (body_tree.bodies.items, 0..) |body_info, body_id| {
-        // The entry body keeps the pc base (label 0); every other body takes a fresh label.
-        try plan.body_label.append(gpa, if (body_id == 0) 0 else plan.label_count);
-        if (body_id != 0) plan.label_count += 1;
-        if (body_info.body_kind == .loop_body) {
-            if (body_info.owner) |owner| try plan.loop_body_of.put(gpa, owner, @intCast(body_id));
-        }
-        // The main body carries no owner, so its members come from the view directly; every
-        // other body reads back through its owner's payload. No appends happen in this walk,
-        // so the borrowed slices stay stable. A body whose members cannot be read back is a
-        // body-tree registration bug: this loop has no failure channel, so it skips, and
-        // `checkPlan` rejects any plan built this way rather than shipping an incomplete site
-        // table.
-        const members = if (body_id == 0)
-            airViewOf(sema).getMainBody()
-        else
-            (bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse continue).get();
-        for (members) |inst| {
-            const tag = tags[@intFromEnum(inst)];
-            if (isContainerTag(tag)) {
-                try plan.after_label.put(gpa, inst, plan.label_count);
-                plan.label_count += 1;
-            }
-            if (tag != .z_yield and tag != .z_call) continue;
-            try plan.suspend_points.append(gpa, inst);
-            try plan.suspend_ordinal.put(gpa, inst, @intCast(plan.suspend_points.items.len - 1));
-            try plan.cont_label.put(gpa, inst, plan.label_count);
-            plan.label_count += 1;
-        }
-    }
-    plan.pc_ty = pcSlotType(plan.suspend_points.items.len);
-    return plan;
-}
-
-/// Structural self-check over a built plan: the label cursor matches the issued labels, every
-/// tabled suspend point resolves to a body, every body-tree yield carries a continuation, and
-/// every branch/fall-through names a label it can reach. A downgraded body-tree walk leaves
-/// bodies unvisited, so the plan would silently miss suspend points; that is reported rather than
-/// papered over. Null = the plan was derived soundly.
-pub fn checkPlan(session: *const PlanSession) ?[]const u8 {
-    const sema: *const Sema = session.sema;
-    const plan = &session.plan;
-    const body_tree = &session.body_tree;
-    if (!body_tree.complete) return "body-tree walk downgraded";
-    if (plan.body_label.items.len != body_tree.bodies.items.len) return "body label count mismatch";
-    if (plan.cont_label.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
-    if (plan.suspend_ordinal.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
-    for (plan.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
-        // The count check above only balances totals, so each suspend point is checked for both keys it
-        // needs downstream. The pc store and the dispatch case both derive from the ordinal, so an
-        // ordinal that drifts from the suspend-point order would send a resume to the wrong continuation,
-        // and the dispatch reads its label straight out of the map.
-        if (!plan.cont_label.contains(suspend_point)) return "suspend point without a continuation label";
-        if ((plan.suspend_ordinal.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
-            return "continuation ordinal does not follow the suspend-point order";
-        }
-    }
-    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.suspend_points.items.len) {
-        return "label cursor does not match the issued labels";
-    }
-    for (plan.suspend_points.items) |suspend_point| {
-        if (!body_tree.body_of.contains(suspend_point)) return "suspend point outside every tabled body";
-    }
-    for (body_tree.yield_sites.items) |yield_site| {
-        if (!plan.cont_label.contains(yield_site.inst)) return "body-tree yield without a continuation label";
-    }
-    // Edge resolution: a break names its container's join, a continue names the loop body it
-    // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
-    // unresolved would leave the emitter without a branch target.
-    const tags = sema.air_instructions.items(.tag);
-    for (body_tree.bodies.items, 0..) |body_info, body_id| {
-        // Owner and fall-through come first so they are checked even for a body whose members
-        // cannot be read back below; each reported reason then names the actual gap.
-        switch (body_info.body_kind) {
-            .main, .block_body, .loop_body, .cleanup_body => {},
-            else => {
-                const owner = body_info.owner orelse return "child body without an owner container";
-                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
-            },
-        }
-        const members = if (body_id == 0)
-            airViewOf(sema).getMainBody()
-        else
-            (bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse
-                return "tabled body without readable members").get();
-        // A loop body is re-entered by falling off its tail: the emitter hands it its own label
-        // as the join, so a member list that runs out of instructions branches back to its own
-        // head. Sema only leaves a loop body in place when it ends with `repeat` -- a body whose
-        // tail is noreturn is merged into the enclosing block, so no `loop` instruction exists --
-        // and the expansions substitute members without dropping the tail. Checking the tail here
-        // makes that shape a mechanism: anything else is refused instead of turning a fall-through
-        // into a back edge.
-        if (body_info.body_kind == .loop_body) {
-            if (members.len == 0) return "loop body without a tail";
-            const tail_tag = tags[@intFromEnum(members[members.len - 1])];
-            if (tail_tag != .repeat) return "loop body without a repeat tail";
-        }
-        for (members) |inst| {
-            switch (tags[@intFromEnum(inst)]) {
-                .br => {
-                    const target = dataOf(sema, inst).br.block_inst;
-                    if (!plan.after_label.contains(target)) return "break without a join label";
-                },
-                .repeat => {
-                    const loop_inst = dataOf(sema, inst).repeat.loop_inst;
-                    if (!plan.loop_body_of.contains(loop_inst)) return "continue without a loop body";
-                },
-                else => {},
-            }
-        }
-    }
-    return null;
-}
 
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
@@ -875,95 +742,6 @@ pub fn callContinuationIsPureReturn(
         }
     }
     return false;
-}
-
-/// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
-/// operands from the call its z instruction owns, so a value that reaches one has to be
-/// visible here; `visit` alone stops at the z instruction because it answers for that
-/// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
-/// The find-only call sites hand this the read-only walker instance: the walk answers about one
-/// operand field per instruction and never rewrites one.
-pub fn walkInstruction(
-    walker: anytype,
-    user: Air.Inst.Index,
-    ctx: @TypeOf(walker.*).VisitContext,
-) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
-    const direct = try walker.visit(user, ctx);
-    if (!direct.ok) return direct;
-    const args = try walker.visitCallArgs(user, ctx);
-    return direct.merge(args);
-}
-
-/// A call site copies its operands into the child frame from the plan, and the emitter reads that
-/// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
-/// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle. Only the site whose own z instruction the walk just rewrote may take
-/// `replacement`: every site places its operand reads where that site stands, so another site's
-/// read can sit past a terminator or in another arm, and storing it would leave this setup reading
-/// an operand that does not dominate it.
-pub fn relinkSiteArgs(
-    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
-    z_inst: Air.Inst.Index,
-    def: Air.Inst.Index,
-    replacement: Air.Inst.Ref,
-) void {
-    const site = call_site_of.getPtr(z_inst) orelse return;
-    for (site.user_args.items) |*arg| {
-        const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
-        if (arg_inst == def) arg.ref = replacement;
-    }
-}
-
-/// Live body handle for a body id; body 0 is the main body, every other body reads
-/// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
-/// appends cannot dangle the iteration.
-pub fn bodyRefById(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
-    if (body_id == 0) return bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
-    return bodyRefFromOwner(sema, body_tree, body_id);
-}
-
-/// The members of a tabled body, or an ICE. `bodyRefById` answers null when a body's payload cannot be
-/// read back, and `checkPlan` refuses a plan holding such a body before any consumer gets here. A miss
-/// at this point is therefore the audit and the consumer disagreeing, not a program shape: skipping
-/// the body would silently drop every member it holds.
-pub fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) BodyRef {
-    return bodyRefById(sema, body_tree, body_id) orelse abortCompilation(
-        "a tabled body's members cannot be read back: body={d}",
-        .{body_id},
-    );
-}
-
-/// Collect every member carrying `want` over every body the body tree tabled, ascending by index.
-/// The body list comes from the body tree, not from a recursion over container payloads: a cancel
-/// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
-/// container references it, so a main-body-rooted recursion is blind to its members, and a
-/// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
-/// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
-/// wherever the two agree on the set.
-pub fn collectTaggedMembers(
-    sema: *const Sema,
-    body_tree: *const BodyTree,
-    want: Air.Inst.Tag,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    gpa: std.mem.Allocator,
-) Zcu.SemaError!void {
-    out.clearRetainingCapacity();
-    const tags = sema.air_instructions.items(.tag);
-    for (body_tree.bodies.items, 0..) |_, body_id| {
-        // No appends happen in this walk, so the borrowed member slices stay stable. Every caller runs
-        // after `checkPlan`, which refuses a plan holding a body whose members cannot be read back, so
-        // a miss here is a registration bug this walk must not paper over: the members it would skip
-        // are exactly the instructions the caller is looking for.
-        const body = tabledBodyRef(sema, body_tree, @intCast(body_id));
-        for (body.get()) |inst| {
-            if (tags[@intFromEnum(inst)] == want) try out.append(gpa, inst);
-        }
-    }
-    std.mem.sort(Air.Inst.Index, out.items, {}, struct {
-        fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
-            return @intFromEnum(lhs) < @intFromEnum(rhs);
-        }
-    }.lessThan);
 }
 
 test "a result-location store is not a result consumer" {

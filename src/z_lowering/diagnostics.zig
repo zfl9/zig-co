@@ -10,17 +10,9 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyRef = @import("./air_view.zig").BodyRef;
-const BodyTree = @import("./BodyTree.zig");
-const Failure = @import("./common.zig").Failure;
-const abortCompilation = @import("./common.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
-const borrowBody = @import("./air_view.zig").borrowBody;
-const cleanupBodyOf = @import("./InstLoc.zig").cleanupBodyOf;
-const max_body_nesting = @import("./common.zig").max_body_nesting;
-const tagOf = @import("./air_view.zig").tagOf;
-const walkUnsupportedNote = @import("./FrameLayout.zig").walkUnsupportedNote;
+const Failure = @import("./failure.zig").Failure;
+const abortCompilation = @import("./failure.zig").abortCompilation;
+const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
 
 /// The two lines every internal failure opens with: the compiler-failed wording and the note that says
 /// the program is not at fault. Neither line names the case -- the caller adds one note naming the
@@ -129,11 +121,11 @@ fn reportInternalFailure(
                 "the plan audit could not account for this body: {s}",
                 .{reason},
             ),
-            .body_tree_audit => |audit| try sema.errNote(
+            .body_tree_audit => |token| try sema.errNote(
                 fn_src,
                 msg,
                 "the body tree audit failed `{s}`",
-                .{audit.token()},
+                .{token},
             ),
         },
         // A failed read names what it could not read; the token alone is a place in the pass.
@@ -201,81 +193,23 @@ pub fn firstUnloweredTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     return task_only;
 }
 
-/// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
-/// payloads keep every body inline behind that case's items and ranges, so an arm is only
-/// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
-/// offset handle is taken at the borrow point, before any append can move the backing store.
-pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
-    const view = airViewOf(sema);
-    var case_iter = view.unwrapSwitch(owner).iterateCases();
-    if (case_idx) |wanted| {
-        while (case_iter.next()) |switch_case| {
-            if (switch_case.idx == wanted) return bodyRefFromSlice(sema, switch_case.body);
-        }
-        return null;
-    }
-    while (case_iter.next()) |_| {}
-    return bodyRefFromSlice(sema, case_iter.elseBody());
-}
-
-/// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
-/// walkBody's registration (one place per body kind). The main body has no owner (callers
-/// hold its slice themselves); null = body kind not tabled or payload not understood.
-/// Returned as an offset handle: the caller reads through get, so later appends cannot
-/// dangle it.
-pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
-    const info = body_tree.bodies.items[body_id];
-    const owner = info.owner orelse return null;
-    const datas = sema.air_instructions.items(.data);
-    const view = airViewOf(sema);
-    switch (info.body_kind) {
-        // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
-        // shape every other body has; the site's payload names the range, so the re-point every
-        // expansion does is visible here without a table to keep in step.
-        .cleanup_body => return cleanupBodyOf(sema, owner),
-        .block_body, .loop_body => {
-            const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
-            return borrowBody(sema, block_extra.end, block_extra.data.body_len);
-        },
-        .then_body, .else_body => {
-            const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(owner)].pl_op.payload);
-            if (info.body_kind == .then_body)
-                return borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            return borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
-        },
-        .try_body => {
-            // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
-            // the owner tag (closed set - both register in walkBody above). Anything else
-            // is our own registration bug, fail loud (firstUnloweredTag precedent).
-            const owner_tag = tagOf(sema, owner);
-            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
-                const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
-                return borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
-            }
-            if (owner_tag == .@"try" or owner_tag == .try_cold) {
-                const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
-                return borrowBody(sema, try_extra.end, try_extra.data.body_len);
-            }
-            return abortCompilation("try_body owned by a non-try instruction", .{});
-        },
-        .inline_body => {
-            const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
-            return borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
-        },
-        .case_body => {
-            const case_idx = switch (info.key) {
-                .case_idx => |case_idx| case_idx,
-                else => abortCompilation("switch case body without a case index", .{}),
-            };
-            return switchArmOf(sema, owner, case_idx);
-        },
-        .switch_else_body => return switchArmOf(sema, owner, null),
-        .main => return null,
-    }
+/// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
+/// zfn body, for the refusal the rewrite walks report. The labels below are the decision record: the
+/// walk lockstep gate requires them to equal its acknowledged unsupported set, so covering one of
+/// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
+/// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
+/// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
+/// an unlowered tag are `.decode.air`.
+fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
+    // The target is not the constraint: Sema admits these instructions only on the target that owns
+    // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
+    // and the pass has no lowering for them. Saying "only available on the wasm target" here would
+    // name a target the compilation is already using, so the note names the body instead.
+    return switch (tag) {
+        .wasm_memory_size => "a zfn body cannot use `@wasmMemorySize`",
+        .work_group_id, .work_group_size, .work_item_id => "a zfn body cannot use a work-group builtin (`@workGroupId`, `@workGroupSize` or `@workItemId`)",
+        else => abortCompilation("operand walk has no arm for {s} and no unsupported-tag wording", .{@tagName(tag)}),
+    };
 }
 
 // The reporter has to see what the success-path assert rejects: `z_task` is value-shaped, but

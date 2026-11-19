@@ -23,13 +23,19 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`common.zig`、`air_view.zig`、`FrameLayout.zig`、`pass.zig`、
-`diagnostics.zig`、`CallSite.zig`、`operand_walk.zig`、`air_checks.zig`、`BodyTree.zig`、
-`task_drive.zig`、`InstLoc.zig`、`task_spawn.zig`、`AirWriter.zig`、`plans.zig`、
-`SuspensionGraph.zig`、`LocalAddress.zig`、`placement_checks.zig`、`plan_build.zig`、
-`Emitter.zig`、`EmittedBody.zig`、`PlanSession.zig`、`PlanTables.zig`、`SlotLayout.zig`、
-`PlacementCounts.zig`、`BodyPrologue.zig`、`emit_plan.zig`。
+内部文件按职责落位：`failure.zig`（失败通道、日志与断言基础层）、`air_view.zig`（AIR 视图与 body 读取）、
+`operand_walk.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
+`TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillPlan.zig`、`EmissionOrder.zig`、`SuspensionGraph.zig`、
+`FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
+`LocalAddress.zig`、`placement_checks.zig`、`PlacementCounts.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`EmittedBody.zig`、`air_checks.zig`、`TaskHead.zig`、`emit_plan.zig`、`pass.zig`、`diagnostics.zig`、
+`task_drive.zig`、`task_spawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。
+
+依赖方向是契约：`failure.zig` 是叶（只依赖上游），`air_view.zig` 只依赖 `failure.zig`；`TagSets.zig`、
+`SpillPlan.zig` 也是叶；`operand_walk.zig` 只向 `air_view.zig`／`BodyTree.zig`／`TagSets.zig`／`failure.zig` 取依赖，
+`BodyTree.zig` 只向 `air_view.zig`／`failure.zig` 取依赖。
+新增模块不得让 `failure.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 
 ### 1.1 总则：新形状必须同时被三处看见
 

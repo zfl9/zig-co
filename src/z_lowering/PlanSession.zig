@@ -7,32 +7,30 @@ const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyTree = @import("./BodyTree.zig");
-const EmissionOrder = @import("./plans.zig").EmissionOrder;
-const Failure = @import("./common.zig").Failure;
-const FailureOr = @import("./common.zig").FailureOr;
-const FlatPlan = @import("./plans.zig").FlatPlan;
-const LoweredTry = @import("./plans.zig").LoweredTry;
+const bodyRefFromOwner = @import("./BodyTree.zig").bodyRefFromOwner;
+const EmissionOrder = @import("./EmissionOrder.zig");
+const Failure = @import("./failure.zig").Failure;
+const FailureOr = @import("./failure.zig").FailureOr;
+const FlatPlan = @import("./FlatPlan.zig");
+const LoweredTry = @import("./FlatPlan.zig").LoweredTry;
 const RefReader = @import("./operand_walk.zig").RefReader;
-const SlotLayout = @import("./SlotLayout.zig");
-const SpillPlan = @import("./plans.zig").SpillPlan;
+const SpillPlan = @import("./SpillPlan.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const abortCompilation = @import("./common.zig").abortCompilation;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
+const dataOf = @import("./air_view.zig").dataOf;
 const analyzeSpills = @import("./LocalAddress.zig").analyzeSpills;
-const buildFlatPlan = @import("./plan_build.zig").buildFlatPlan;
 const buildSuspensionGraph = @import("./SuspensionGraph.zig").buildSuspensionGraph;
-const checkPlan = @import("./plan_build.zig").checkPlan;
-const decodeAirFailure = @import("./common.zig").decodeAirFailure;
+const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
 const isSpawnExpansionInst = @import("./task_spawn.zig").isSpawnExpansionInst;
-const log = @import("./common.zig").log;
-const no_node = @import("./plans.zig").no_node;
-const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
+const log = @import("./failure.zig").log;
+const no_node = @import("./EmissionOrder.zig").no_node;
+const scanMissedRefs = @import("./operand_walk.zig").scanMissedRefs;
 const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./plan_build.zig").walkInstruction;
+const walkInstruction = @import("./operand_walk.zig").walkInstruction;
 
 /// One function's planning session: the body tree of its bodies, the flat plan built over it, the
 /// emission order recorded over that plan, and the spill plan and control-flow graph derived from
@@ -154,7 +152,7 @@ pub fn buildPlan(
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.
         if (body_tree.audit != .none) {
-            return .{ .failure = .{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit } } } };
+            return .{ .failure = .{ .internal = .{ .check = .{ .body_tree_audit = body_tree.audit.token() } } } };
         } else {
             const shape: Failure.Shape = switch (body_tree.reason) {
                 // The reason and the user-facing shape name the same fact; the switch stays exhaustive
@@ -165,7 +163,7 @@ pub fn buildPlan(
             return .{ .failure = .{ .shape = shape } };
         }
     }
-    plan.* = try buildFlatPlan(sema, body_tree);
+    plan.* = try FlatPlan.build(sema, body_tree);
     if (carried_tries) |carried| {
         plan.lowered_try_of = carried.*;
         carried.* = .empty;
@@ -177,136 +175,6 @@ pub fn buildPlan(
     }
     return .{ .ok = {} };
 }
-
-/// What the frame was built from, captured before a spawn expansion appends anything, so the
-/// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
-/// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- locals, call
-/// results, value containers, resume values, loop-switch operands -- are collected once and never
-/// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
-/// `isSpawnExpansionInst`). A difference means the body would disagree with the allocation a caller
-/// already sized from that frame, so the check aborts rather than emitting it.
-///
-/// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
-/// definition-to-slot map instead of re-deriving it, and `SlotLayout.init` numbers slots by iterating
-/// that same set in order over a frame that is not rebuilt, so an equal list means the carried
-/// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
-/// type, which the comparison does not read; that is safe because the expansion preserves the type
-/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `z_call` becomes a tag that carries
-/// no value) and appends nothing a spill set can contain.
-pub const FrameSignature = struct {
-    inst_count: u32,
-    pc_ty: Type,
-    suspend_points: []Air.Inst.Index,
-    spill_defs: []Air.Inst.Index,
-
-    pub fn capture(
-        gpa: std.mem.Allocator,
-        inst_count: u32,
-        plan: *const FlatPlan,
-        spill: *const SpillPlan,
-    ) Zcu.SemaError!FrameSignature {
-        var signature = FrameSignature{
-            .inst_count = inst_count,
-            .pc_ty = plan.pc_ty,
-            .suspend_points = &.{},
-            .spill_defs = &.{},
-        };
-        errdefer signature.deinit(gpa);
-        signature.suspend_points = try gpa.dupe(Air.Inst.Index, plan.suspend_points.items);
-        signature.spill_defs = try gpa.dupe(Air.Inst.Index, spill.defs.items);
-        return signature;
-    }
-
-    pub fn deinit(self: *FrameSignature, gpa: std.mem.Allocator) void {
-        gpa.free(self.suspend_points);
-        gpa.free(self.spill_defs);
-        self.* = undefined;
-    }
-
-    /// Abort unless the rebuilt plan still fits the published frame. Every comparison names the fact
-    /// that differs, because a hit here means the expansion and the frame disagree about a slot and
-    /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
-    /// fails while a check runs is still an allocation that failed.
-    pub fn assertMatches(
-        self: *const FrameSignature,
-        pt: Zcu.PerThread,
-        plan: *const FlatPlan,
-        spill: *const SpillPlan,
-        emission_order: *const EmissionOrder,
-        graph: *SuspensionGraph,
-        layout: *const SlotLayout,
-    ) Zcu.SemaError!void {
-        if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
-            abortCompilation("spawn expansion changed the program-counter type the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.suspend_points, plan.suspend_points.items)) {
-            abortCompilation("spawn expansion changed the suspend-point list the frame sized", .{});
-        }
-        if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
-            abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
-        }
-        // Every use the expansion added must stay in the segment that owns the storage it reads: a
-        // value the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
-        // lives for one drive, so a read a suspension stands between would take the next drive's
-        // unwritten storage. The answer comes from the same graph query the placement passes use, not
-        // from a position comparison: a value a suspend point delivers starts its segment at the
-        // continuation and never counts the suspension that delivered it, and a loop carries a read
-        // around to execute past a suspension without changing the position at which it was written
-        // down. The anchor here is the value's own instruction, which for a container is wider than
-        // the delivery its placement compares against -- and safely so, because the delivery is in
-        // the container's segment, so a suspension between delivery and read is one between the
-        // container and the read too.
-        // The scan covers the instructions appended since the capture -- those are the ones the
-        // expansion added -- and the spill comparison above is the other half: the rebuild re-derived
-        // the spill set over the whole rewritten body, so a value that now has to cross a suspension is
-        // named there instead.
-        const sema = emission_order.sema;
-        const air_len: u32 = @intCast(sema.air_instructions.len);
-        var walker = RefReader{ .sema = sema };
-        var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer operands.deinit(pt.zcu.gpa);
-        var inst_idx: u32 = self.inst_count;
-        while (inst_idx < air_len) : (inst_idx += 1) {
-            const inst: Air.Inst.Index = @enumFromInt(inst_idx);
-            // The frame's remaining inputs were collected before the expansion and are never
-            // re-collected, so this is what proves they cannot have changed: nothing able to feed one
-            // was appended. A value-carrying container or an `alloc` here would take a slot the
-            // published frame does not have.
-            if (!isSpawnExpansionInst(sema, inst)) {
-                abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
-                    @tagName(tagOf(sema, inst)),
-                });
-            }
-            operands.clearRetainingCapacity();
-            const outcome = try walkInstruction(&walker, inst, .{ .collect = &operands });
-            // Every tag above is one this walk reads, so an abstention means the walk regressed --
-            // and an instruction it skips is a read of a value placed outside the frame, which the
-            // scan below never sees.
-            if (!outcome.ok) {
-                abortCompilation("spawn expansion built a {s} instruction the operand walk does not read", .{
-                    @tagName(tagOf(sema, inst)),
-                });
-            }
-            // An instruction the walk records is one the body lays down; the graph answers
-            // `unknown` for anything else, which would read as a crossing. The walk is also what
-            // says the operand is laid down at all, so a superseded index on either side is skipped.
-            if (!emission_order.pos_of.contains(inst)) continue;
-            for (operands.items) |operand| {
-                const outside_frame = layout.local_stack.contains(operand) or
-                    layout.call_result_stack.contains(operand) or
-                    layout.value_container_stack.contains(operand) or
-                    layout.yield_direct.contains(operand);
-                if (!outside_frame) continue;
-                if (!emission_order.pos_of.contains(operand)) continue;
-                if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) {
-                    abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
-                        @intFromEnum(operand),
-                    });
-                }
-            }
-        }
-    }
-};
 
 /// Build the emission order and the spill plan. The order tables are sized here, once the lowering
 /// tries have appended every stand-in they will: the recording only covers body members, all of them
@@ -356,4 +224,84 @@ pub fn buildEmissionOrder(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     if ((try analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill)).failureOrNull()) |failure|
         return .{ .failure = failure };
     return .{ .ok = {} };
+}
+
+/// Structural self-check over a built plan: the label cursor matches the issued labels, every
+/// tabled suspend point resolves to a body, every body-tree yield carries a continuation, and
+/// every branch/fall-through names a label it can reach. A downgraded body-tree walk leaves
+/// bodies unvisited, so the plan would silently miss suspend points; that is reported rather than
+/// papered over. Null = the plan was derived soundly.
+fn checkPlan(session: *const PlanSession) ?[]const u8 {
+    const sema: *const Sema = session.sema;
+    const plan = &session.plan;
+    const body_tree = &session.body_tree;
+    if (!body_tree.complete) return "body-tree walk downgraded";
+    if (plan.body_label.items.len != body_tree.bodies.items.len) return "body label count mismatch";
+    if (plan.cont_label.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
+    if (plan.suspend_ordinal.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
+    for (plan.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
+        // The count check above only balances totals, so each suspend point is checked for both keys it
+        // needs downstream. The pc store and the dispatch case both derive from the ordinal, so an
+        // ordinal that drifts from the suspend-point order would send a resume to the wrong continuation,
+        // and the dispatch reads its label straight out of the map.
+        if (!plan.cont_label.contains(suspend_point)) return "suspend point without a continuation label";
+        if ((plan.suspend_ordinal.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
+            return "continuation ordinal does not follow the suspend-point order";
+        }
+    }
+    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.suspend_points.items.len) {
+        return "label cursor does not match the issued labels";
+    }
+    for (plan.suspend_points.items) |suspend_point| {
+        if (!body_tree.body_of.contains(suspend_point)) return "suspend point outside every tabled body";
+    }
+    for (body_tree.yield_sites.items) |yield_site| {
+        if (!plan.cont_label.contains(yield_site.inst)) return "body-tree yield without a continuation label";
+    }
+    // Edge resolution: a break names its container's join, a continue names the loop body it
+    // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
+    // unresolved would leave the emitter without a branch target.
+    const tags = sema.air_instructions.items(.tag);
+    for (body_tree.bodies.items, 0..) |body_info, body_id| {
+        // Owner and fall-through come first so they are checked even for a body whose members
+        // cannot be read back below; each reported reason then names the actual gap.
+        switch (body_info.body_kind) {
+            .main, .block_body, .loop_body, .cleanup_body => {},
+            else => {
+                const owner = body_info.owner orelse return "child body without an owner container";
+                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
+            },
+        }
+        const members = if (body_id == 0)
+            airViewOf(sema).getMainBody()
+        else
+            (bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse
+                return "tabled body without readable members").get();
+        // A loop body is re-entered by falling off its tail: the emitter hands it its own label
+        // as the join, so a member list that runs out of instructions branches back to its own
+        // head. Sema only leaves a loop body in place when it ends with `repeat` -- a body whose
+        // tail is noreturn is merged into the enclosing block, so no `loop` instruction exists --
+        // and the expansions substitute members without dropping the tail. Checking the tail here
+        // makes that shape a mechanism: anything else is refused instead of turning a fall-through
+        // into a back edge.
+        if (body_info.body_kind == .loop_body) {
+            if (members.len == 0) return "loop body without a tail";
+            const tail_tag = tags[@intFromEnum(members[members.len - 1])];
+            if (tail_tag != .repeat) return "loop body without a repeat tail";
+        }
+        for (members) |inst| {
+            switch (tags[@intFromEnum(inst)]) {
+                .br => {
+                    const target = dataOf(sema, inst).br.block_inst;
+                    if (!plan.after_label.contains(target)) return "break without a join label";
+                },
+                .repeat => {
+                    const loop_inst = dataOf(sema, inst).repeat.loop_inst;
+                    if (!plan.loop_body_of.contains(loop_inst)) return "continue without a loop body";
+                },
+                else => {},
+            }
+        }
+    }
+    return null;
 }

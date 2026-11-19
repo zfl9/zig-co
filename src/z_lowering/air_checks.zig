@@ -5,19 +5,19 @@
 // ==== Self-verification asserts ====
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const BodyRef = @import("./air_view.zig").BodyRef;
-const Failure = @import("./common.zig").Failure;
+const Failure = @import("./failure.zig").Failure;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const RefReader = @import("./operand_walk.zig").RefReader;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const borrowBody = @import("./air_view.zig").borrowBody;
-const logLoweredAirViolation = @import("./common.zig").logLoweredAirViolation;
-const max_body_nesting = @import("./common.zig").max_body_nesting;
-const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
+const childrenOf = @import("./air_view.zig").childrenOf;
+const logLoweredAirViolation = @import("./failure.zig").logLoweredAirViolation;
+const max_body_nesting = @import("./BodyTree.zig").max_body_nesting;
+const scanMissedRefs = @import("./operand_walk.zig").scanMissedRefs;
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, so a failed attempt leaves its z instructions in place, where the pass names
@@ -142,71 +142,6 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
     return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
 }
 
-/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
-/// container tags listed below have children here: a switch's case and else bodies are expanded by
-/// the callers, which walk each prong body and ask this function about the instructions inside it.
-///
-/// Each slot holds the pass's offset handle (`BodyRef`) instead of a count beside a fixed slice
-/// array: a block owns one body and a `cond_br` two, and an absent arm is `null` rather than a slot
-/// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
-/// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
-/// records only the offset and length; the ranges were bounds-checked above.
-const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
-
-pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const extra_items = sema.air_extra.items;
-    const extra_len = extra_items.len;
-    const inst_idx = @intFromEnum(inst);
-    var children: ChildBodies = .{};
-    switch (tags[inst_idx]) {
-        .block, .loop => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload >= extra_len) return null;
-            const body_len: u32 = extra_items[payload];
-            if (payload + 1 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
-        },
-        .dbg_inline_block => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload + 1 >= extra_len) return null;
-            const body_len: u32 = extra_items[payload + 1]; // {func, body_len}
-            if (payload + 2 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
-        },
-        .cond_br => {
-            const payload = datas[inst_idx].pl_op.payload;
-            const view = airViewOf(sema);
-            const cond_extra = view.extraData(Air.CondBr, payload);
-            if (cond_extra.end + cond_extra.data.then_body_len + cond_extra.data.else_body_len > extra_len)
-                return null;
-            children.bodies[0] = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            children.bodies[1] = borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
-        },
-        .@"try", .try_cold => {
-            const payload = datas[inst_idx].pl_op.payload;
-            if (payload >= extra_len) return null;
-            const body_len: u32 = extra_items[payload]; // Try{body_len}
-            if (payload + 1 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
-        },
-        .try_ptr, .try_ptr_cold => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload + 1 >= extra_len) return null;
-            const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
-            if (payload + 2 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
-        },
-        else => {},
-    }
-    return children;
-}
-
 /// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
 /// container control leaves for, `repeat` names the loop it re-enters. The operand walk cannot see
 /// them -- the field holds an index, not a ref -- so the order check compares the target against
@@ -305,4 +240,88 @@ fn checkEmitOrder(
         }
     }
     return null;
+}
+
+/// Air sanity check that the freshly lowered AIR still describes itself consistently.
+///
+/// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
+/// taken before the array grows points into freed memory. In a release build the body then
+/// holds whatever the allocator left behind, an instruction index that names nothing or a
+/// payload extent that runs off the array, and nothing complains until something much later
+/// walks that body. Verifying what the array claims about itself reports the corruption next
+/// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
+/// the compiler's own optimize mode.
+///
+/// Member uniqueness is deliberately not checked here: a rewrite can list one value under several
+/// paths (the same body is entered more than once), so a repeated member is a normal shape once the
+/// pass has run.
+///
+/// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
+/// its own invariant, never a shape a program can have.
+pub fn assertLoweredAir(sema: *const Sema) void {
+    // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
+    // instruction inside a `defer` expands, so the self-description check reaches them through
+    // the sites that own them -- the same `.z_call` arm the search and the locator use.
+    assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
+}
+
+/// Walk one laid-down body and its containers, checking that every member names an instruction the
+/// AIR table actually holds and that every container decodes through `childrenOf` -- the same
+/// helper the success-path asserts use, so this tripwire and those asserts cannot drift apart. A
+/// switch stores variable-width case records instead of fixed slots, so it expands through
+/// `unwrapSwitch` here exactly as that helper's own callers do. `depth` is the recursion budget:
+/// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
+/// a malformed body would otherwise recurse without bound.
+fn assertBodyShape(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    depth: usize,
+) void {
+    // The nesting limit is the body tree's (`max_body_nesting` refuses past it); this is the
+    // runaway-recursion backstop for a body that never went through the body-tree walk.
+    if (depth > max_body_nesting) return;
+    const tags = sema.air_instructions.items(.tag);
+    const inst_count = tags.len;
+    for (body) |inst| {
+        const idx = @intFromEnum(inst);
+        // A body member names an instruction that exists (abortCompilation, not a recoverable
+        // check: the panic message is the diagnosis, and the pass would otherwise read it out of
+        // bounds deeper in).
+        if (idx >= inst_count) abortCompilation("body member {d} out of range (air len {d})", .{ idx, inst_count });
+        const tag = tags[idx];
+        // The fixed-layout containers decode through the same helper the success-path asserts use,
+        // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
+        // case records instead of fixed-width entries and is expanded here, exactly as the callers of
+        // that helper expand it.
+        if (tag == .switch_br or tag == .loop_switch_br) {
+            const view = airViewOf(sema);
+            const unwrapped_switch = view.unwrapSwitch(inst);
+            var case_iter = unwrapped_switch.iterateCases();
+            while (case_iter.next()) |switch_case| {
+                assertBodyShape(sema, switch_case.body, depth + 1);
+            }
+            assertBodyShape(sema, case_iter.elseBody(), depth + 1);
+            continue;
+        }
+        // A cancel cleanup is not a container body: its range lives in the site's payload and an
+        // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
+        // rather than by the emitter reading past the table.
+        if (tag == .z_call) {
+            const z_call_payload = airViewOf(sema).extraData(
+                Air.ZCall,
+                sema.air_instructions.items(.data)[idx].ty_pl.payload,
+            ).data;
+            if (z_call_payload.cleanup_len != 0) {
+                const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+                assertBodyShape(sema, cleanup_body.get(), depth + 1);
+            }
+            continue;
+        }
+        const children = childrenOf(sema, inst) orelse
+            abortCompilation("container {s} {d} does not decode", .{ @tagName(tag), idx });
+        for (children.bodies) |maybe_child| {
+            const child = maybe_child orelse continue;
+            assertBodyShape(sema, child.get(), depth + 1);
+        }
+    }
 }

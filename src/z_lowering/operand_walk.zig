@@ -10,11 +10,11 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const DefinitionVisibility = @import("./EmittedBody.zig").DefinitionVisibility;
-const PayloadWindow = @import("./placement_checks.zig").PayloadWindow;
-const TagSets = @import("./plans.zig").TagSets;
+const InstTable = @import("./BodyTree.zig").InstTable;
+const TagSets = @import("./TagSets.zig").TagSets;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const log = @import("./common.zig").log;
+const log = @import("./failure.zig").log;
+const tagOf = @import("./air_view.zig").tagOf;
 
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
@@ -41,7 +41,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         sema: SemaPtr,
         const Self = @This();
 
-        pub const VisitContext = union(enum) {
+        const VisitContext = union(enum) {
             find: Air.Inst.Index,
             replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
             // Self-check assertion: verify operand reference integrity (visibility miss =
@@ -55,7 +55,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// One walk's answer. `ok` is the mode's verdict: in `.check`, every operand reference is
         /// inside the visible set; in `.replace`, the requested write landed; `.find` and `.collect`
         /// answer true because they have no integrity question. `found` says the target was seen.
-        pub const VisitResult = struct {
+        const VisitResult = struct {
             ok: bool,
             found: bool,
 
@@ -298,7 +298,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
         /// see the call site's arguments asks for them here (`walkInstruction`).
-        pub fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
@@ -770,6 +770,253 @@ comptime {
         @compileError("Air.Inst.Data field the operand walk cannot reach: " ++ report.items[0]);
     }
 }
+
+/// Byte count of an `Air.Inst.Data` payload. Every member of that union fits in these bytes, which the
+/// comptime check below pins; in safety builds the compiler appends a secret tag after the payload, so
+/// a scan bounded only by the value's size would reach bytes no member uses. Those bytes are the tag's,
+/// they hold values that have nothing to do with the instruction, and they exist only in safety builds
+/// -- which is why the cross-check below is bounded by the payload rather than by the value's size.
+/// Payloads longer than the union live in `air_extra`, where the visitor's own paths are the only
+/// reader. Being inside the payload is not enough on its own: a tag activates one member of the
+/// union, and the bytes outside that member belong to whatever instruction used this slot before, so
+/// the reference scans read the window `PayloadWindow.of` returns rather than these bytes.
+/// The table is indexed by tag value, and `Air.Inst.Tag` must stay dense for that (checked below).
+const PayloadWindow = struct {
+    /// The full payload every tag's member fits inside. The `Air.Inst.Data` union stores no member
+    /// wider than this, asserted by the comptime block below.
+    pub const bytes: usize = 8;
+
+    /// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
+    /// payload instead reaches bytes the instruction never wrote - the reused instruction array still
+    /// holds another instruction's payload there, and a leftover can decode as a live reference, which
+    /// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
+    /// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/gates/check-air-data-lockstep.py`
+    /// re-derives this list from that file, compares it with the member the operand walk consults, and
+    /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
+    /// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
+    /// writer live in `code_cited` below.
+    pub const narrow = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+        .{ .tag = .repeat, .member = "repeat" },
+        .{ .tag = .ret_addr, .member = "no_op" },
+        .{ .tag = .frame_addr, .member = "no_op" },
+        .{ .tag = .alloc, .member = "ty" },
+        .{ .tag = .ret_ptr, .member = "ty" },
+        .{ .tag = .c_va_start, .member = "ty" },
+        .{ .tag = .sqrt, .member = "un_op" },
+        .{ .tag = .sin, .member = "un_op" },
+        .{ .tag = .cos, .member = "un_op" },
+        .{ .tag = .tan, .member = "un_op" },
+        .{ .tag = .exp, .member = "un_op" },
+        .{ .tag = .exp2, .member = "un_op" },
+        .{ .tag = .log, .member = "un_op" },
+        .{ .tag = .log2, .member = "un_op" },
+        .{ .tag = .log10, .member = "un_op" },
+        .{ .tag = .floor, .member = "un_op" },
+        .{ .tag = .ceil, .member = "un_op" },
+        .{ .tag = .round, .member = "un_op" },
+        .{ .tag = .trunc_float, .member = "un_op" },
+        .{ .tag = .neg, .member = "un_op" },
+        .{ .tag = .is_null, .member = "un_op" },
+        .{ .tag = .is_non_null, .member = "un_op" },
+        .{ .tag = .is_null_ptr, .member = "un_op" },
+        .{ .tag = .is_non_null_ptr, .member = "un_op" },
+        .{ .tag = .is_err, .member = "un_op" },
+        .{ .tag = .is_non_err, .member = "un_op" },
+        .{ .tag = .is_err_ptr, .member = "un_op" },
+        .{ .tag = .is_non_err_ptr, .member = "un_op" },
+        .{ .tag = .ret, .member = "un_op" },
+        .{ .tag = .ret_load, .member = "un_op" },
+        .{ .tag = .is_named_enum_value, .member = "un_op" },
+        .{ .tag = .tag_name, .member = "un_op" },
+        .{ .tag = .error_name, .member = "un_op" },
+        .{ .tag = .cmp_lt_errors_len, .member = "un_op" },
+        .{ .tag = .c_va_end, .member = "un_op" },
+    };
+
+    /// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
+    /// (all 44 undocumented tags read 2026-09-23; 8 narrow, 36 exactly the full payload and
+    /// needing no row). Each row cites its construction site; the gate pins the rows (narrow
+    /// member, still undocumented, writer-site comment present, present walker arm agrees).
+    /// A writer change needs a re-audit of the cited site.
+    pub const code_cited = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+        .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .dbg_empty_stmt, .member = "no_op" }, // writer: addNoOp, Sema.zig
+        .{ .tag = .neg_optimized, .member = "un_op" }, // writer: addUnOp shared with neg, Sema.zig
+        .{ .tag = .ret_safe, .member = "un_op" }, // writer: addUnOp shared with ret, Sema.zig
+        .{ .tag = .set_err_return_trace, .member = "un_op" }, // writer: addUnOp, Sema.zig
+        .{ .tag = .err_return_trace, .member = "ty" }, // writer: addTy, Sema.zig
+    };
+
+    /// Payload window the reference scans may read per tag: the size of the member the tag activates,
+    /// taken from reflection rather than from a copied number, and the full payload for every tag the
+    /// narrow list does not name.
+    pub const table = blk: {
+        var windows: [TagSets.count]u8 = @splat(@intCast(bytes));
+        for (narrow) |narrow_row| {
+            windows[@intFromEnum(narrow_row.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow_row.member)));
+        }
+        for (code_cited) |cited| {
+            windows[@intFromEnum(cited.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, cited.member)));
+        }
+        break :blk windows;
+    };
+
+    /// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
+    pub fn of(tag: Air.Inst.Tag, available: usize) usize {
+        return @min(available, table[@intFromEnum(tag)]);
+    }
+};
+
+comptime {
+    // The window table is indexed by tag value, so a sparse upstream enum would index out of bounds.
+    // The member count itself is pinned by the tag-set audit above, which stops the build on a tag
+    // `Air.Inst.Tag` gains upstream.
+    for (@typeInfo(Air.Inst.Tag).@"enum".fields, 0..) |tag_field, i| {
+        if (tag_field.value != i) {
+            @compileError("Air.Inst.Tag is not dense: the payload window table indexes by tag value");
+        }
+    }
+}
+
+comptime {
+    for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
+        if (@sizeOf(field.type) > PayloadWindow.bytes) {
+            @compileError("an Air.Inst.Data member is larger than the reference cross-check's bound");
+        }
+    }
+}
+
+/// Cross-check for the visitor's table: the needle is the exact encoding of a reference
+/// (`Air.Inst.Ref.toRef`, bit 31 set), so a real reference always matches and a coincidence never
+/// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
+/// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
+/// invariant break: it reports it and takes the conservative action for its own rule (keep the local
+/// in the frame, refuse the body), so a hit never admits a placement. The step is the alignment of
+/// a `Ref`, because a match stitched from the tail of one field and the head of the next is what a
+/// ReleaseFast-shaped body produced once.
+///
+/// Reachability: a hit means the payload holds a reference the operand walk does not report, which
+/// is exactly what `scanMissedRefs` records, and building the users index refuses on every
+/// flagged instruction inside a walked body. Callers therefore check the instruction's flag first:
+/// what reaches the probe is flagged material outside the walked bodies (never emitted) at most,
+/// and the probe stays target-specific there instead of trusting the coarser flag.
+pub fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
+    const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
+    const bytes = std.mem.asBytes(data);
+    const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
+    const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
+    if (payload_len < needle.len) return null;
+    var offset: usize = 0;
+    // Only the naturally aligned offsets can hold a `Ref`: every member of `Air.Inst.Data` is an
+    // ordinary struct or scalar, so a `Ref` field sits at a multiple of its own alignment, and no
+    // member is packed or declared `align(1)`. Scanning every byte offset would instead accept a
+    // match stitched from the tail of one field and the head of the next, which is what a loop with
+    // many locals produced once its AIR was built for ReleaseFast.
+    while (offset + needle.len <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
+        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
+    }
+    return null;
+}
+
+/// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
+/// liveness and spill rules decide on, so a hit is an internal invariant break: the caller takes its
+/// conservative action on the same hit, and this reports it. The level is `err` rather than `warn`
+/// because the compiler's own log level is `.err` in a ReleaseSmall build, where a warning is
+/// dropped; staying quiet about a break is the one outcome this family of checks exists to prevent.
+pub fn reportMissedRef(
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    target: Air.Inst.Index,
+    payload_offset: u8,
+) void {
+    log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_offset={d}", .{
+        @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), payload_offset,
+    });
+}
+
+/// One read-only pass over the instructions, flagging the ones whose payload names a reference the
+/// operand walk does not report. The scan reads the window `PayloadWindow.of` allows, so every
+/// word it asks about lies inside the member the tag activates; each naturally aligned word of that
+/// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
+/// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
+/// word no member writes is not read at all. The two checking families read the walk's answer as a
+/// check, so a flagged instruction makes that check unsound and they refuse instead of trusting it.
+pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    const missed_ref_flags = try gpa.alloc(bool, live_count);
+    errdefer gpa.free(missed_ref_flags);
+    @memset(missed_ref_flags, false);
+    const datas = sema.air_instructions.items(.data);
+    var walker = RefReader{ .sema = sema };
+    for (0..live_count) |inst_idx| {
+        const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        const bytes = std.mem.asBytes(&datas[inst_idx]);
+        const payload_len = PayloadWindow.of(tagOf(sema, user), bytes.len);
+        var offset: usize = 0;
+        while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
+            const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
+            const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
+            if (@intFromEnum(target) >= live_count) continue;
+            const found = try walkInstruction(&walker, user, .{ .find = target });
+            if (!found.ok or found.found) continue;
+            missed_ref_flags[inst_idx] = true;
+            reportMissedRef(sema, user, target, @intCast(offset));
+        }
+    }
+    return missed_ref_flags;
+}
+
+/// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
+/// operands from the call its z instruction owns, so a value that reaches one has to be
+/// visible here; `visit` alone stops at the z instruction because it answers for that
+/// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
+/// The find-only call sites hand this the read-only walker instance: the walk answers about one
+/// operand field per instruction and never rewrites one.
+pub fn walkInstruction(
+    walker: anytype,
+    user: Air.Inst.Index,
+    ctx: @TypeOf(walker.*).VisitContext,
+) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
+    const direct = try walker.visit(user, ctx);
+    if (!direct.ok) return direct;
+    const args = try walker.visitCallArgs(user, ctx);
+    return direct.merge(args);
+}
+
+/// Answers "is the definition this operand names visible at this use" for one laid-down body. A
+/// definition is visible when its block dominates the use's block, or when it sits earlier in the
+/// use's own block; labels are values only across blocks, so an earlier label in the same block
+/// names no definition. Blocks no path from the entry reaches answer `true` for every definition
+/// outside themselves -- what the reachability test that measured dominance block by block said
+/// about them too, since a block nothing can reach falls out of the entry's paths either way.
+pub const DefinitionVisibility = struct {
+    sema: *const Sema,
+    /// Laid-down position of every body instruction; anything else reads as absent.
+    pos_of: *const InstTable,
+    block_of_pos: []const u32,
+    /// Dominator-tree preorder intervals (`dominatorIntervals`); an unreachable block keeps the
+    /// sentinel, so no interval test can match it.
+    enter: []const u32,
+    exit: []const u32,
+    reachable: *const std.DynamicBitSetUnmanaged,
+    at_block: u32,
+    at_pos: u32,
+
+    pub fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
+        const pos = visibility.pos_of.get(inst) orelse return false;
+        const def_block = visibility.block_of_pos[pos];
+        if (def_block == visibility.at_block) {
+            if (pos >= visibility.at_pos) return false;
+            return tagOf(visibility.sema, inst) != .z_label;
+        }
+        if (!visibility.reachable.isSet(visibility.at_block)) return true;
+        if (!visibility.reachable.isSet(def_block)) return false;
+        return visibility.enter[def_block] <= visibility.enter[visibility.at_block] and
+            visibility.exit[visibility.at_block] <= visibility.exit[def_block];
+    }
+};
 
 test "the operand walk reaches every Air.Inst.Data field that holds a reference" {
     const violations = comptime count: {

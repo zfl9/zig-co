@@ -86,7 +86,7 @@
 | plain-arm | 双臂形状、无主干挂起点（`suspend_points` 空）：每臂独立尾 | 装配 gate 注释 |
 | sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
 | join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.after_label` |
-| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `BodyTree` / `buildFlatPlan` |
+| straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `BodyTree` / `FlatPlan.build` |
 | flat | 主干挂起点平铺（外层右嵌套重排） | flat 装配注释 |
 
 ## 出口与汇入点

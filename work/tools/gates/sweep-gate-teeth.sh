@@ -231,9 +231,10 @@ first = next(i for i, line in enumerate(lines) if line.startswith("//   "))
 padding = ["/// header prose, pushing the section list further down"] * 35
 p.write_text("\n".join(lines[:first] + padding + lines[first:]))
 PY
+expected_sections=$(grep -rh '^// ==== ' "$T/section_map_tall/z_lowering"/*.zig | wc -l)
 if out=$(python3 "$TOOLS/check-section-map.py" --file "$T/section_map_tall/z_lowering.zig" 2>&1); then
-    if printf '%s' "$out" | grep -q 'sections=26'; then
-        echo "SWEEP PASS section_map_tall: all 26 entries matched with the list pushed past line 60"
+    if printf '%s' "$out" | grep -q "sections=$expected_sections"; then
+        echo "SWEEP PASS section_map_tall: all $expected_sections entries matched with the list pushed past line 60"
         pass=$((pass + 1))
     else
         echo "SWEEP FAIL section_map_tall: green but the wrong reading -- $out"
@@ -246,7 +247,7 @@ fi
 
 # 2. air-data lockstep: one override row names a member the write does not use.
 clone_lowering airdata
-python3 - "$T/airdata/z_lowering/placement_checks.zig" <<'PY'
+python3 - "$T/airdata/z_lowering/operand_walk.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = '.{ .tag = .alloc, .member = "ty" },'
@@ -271,7 +272,7 @@ expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py
 
 # 4. body containers: a container dropped from the fallback refusal list.
 clone_lowering body
-python3 - "$T/body/z_lowering/plans.zig" <<'PY'
+python3 - "$T/body/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "        .switch_br, .loop_switch_br, .dbg_inline_block,\n    };"
@@ -283,7 +284,7 @@ expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-contai
 
 # 5. tag placement: a tag declared non-register with no arm of its own.
 clone_lowering tagplace
-python3 - "$T/tagplace/z_lowering/plans.zig" <<'PY'
+python3 - "$T/tagplace/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "    pub const non_register = [_]Air.Inst.Tag{\n"
@@ -545,7 +546,7 @@ expect_red hyg-pyc 'bytecode in the source tree' bash "$TOOLS/check-work-tree-hy
 # names the family, but the debug transcript no longer has the stable key a reader follows, which is
 # the drift this gate exists for.
 clone_lowering failure_origins
-python3 - "$T/failure_origins/z_lowering/common.zig" <<'PY'
+python3 - "$T/failure_origins/z_lowering/failure.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 # The whole helper body, not just its log line: several helpers write `failure: {s}`, so an anchor
@@ -791,7 +792,7 @@ expect_red graph_arm_helper 'cannot classify: analyzeInstFence' \
 # is the emitter's own list; a container only it knows drops a body from the graph, and a container
 # only Liveness knows is laid down as if it had no body.
 clone_lowering graph_arm_table
-python3 - "$T/graph_arm_table/z_lowering/plans.zig" <<'PY'
+python3 - "$T/graph_arm_table/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "        .switch_br, .loop_switch_br, .dbg_inline_block,"

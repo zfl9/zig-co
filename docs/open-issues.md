@@ -17,7 +17,7 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `emitPlan` | `src/z_lowering/emit_plan.zig:222` | 337 / 229 | 4 | 3 |
+| `emitPlan` | `src/z_lowering/emit_plan.zig:227` | 337 / 229 | 4 | 3 |
 | `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:211` | 206 / 125 | 11 | 2 |
 
 **机理**：`emitPlan` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个

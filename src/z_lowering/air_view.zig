@@ -1,8 +1,8 @@
-//! AIR reader, setters and rejection gates in the lowering pass.
+//! AIR view and body reader in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   AIR reader, setters and rejection gates
-// ==== AIR reader, setters and rejection gates ====
+//   AIR view and body reader
+// ==== AIR view and body reader ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
@@ -10,93 +10,8 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const AirWriter = @import("./AirWriter.zig");
-const CallArg = @import("./CallSite.zig").CallArg;
-const FrameLayout = @import("./FrameLayout.zig");
-const StoreContext = @import("./LocalAddress.zig").StoreContext;
-const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
-const TaskStateIndex = @import("./common.zig").TaskStateIndex;
-const abortCompilation = @import("./common.zig").abortCompilation;
-const log = @import("./common.zig").log;
-const logAllocStore = @import("./LocalAddress.zig").logAllocStore;
-const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
-const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
-// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so logic
-// functions below stay on the semantic backbone. Port touches this section.
-
-/// Prove the spawn prologue wrote every `@Task()` head field a reader can reach. The AIR verifier
-/// proves operand definedness and dominance, but it sees instructions, not memory: a store's target
-/// is opaque to it, so the head's coverage rested on an argument in prose (`entry`, `alloc_align`,
-/// `alloc_size`, `state`, `canceling`). The fields are a property of the head layout the expansion
-/// itself published, never of the shape of the user code, so a miss means the emitter disagrees with
-/// its own layout -- panic rather than refuse, because a refusal would hide the broken prologue
-/// behind the fallback lowering.
-///
-/// A union tag write counts like a store: the head's state field is written as a tag
-/// (`set_union_tag`), not as a value.
-pub fn assertSpawnHeadFieldsWritten(
-    sema: *const Sema,
-    prologue_insts: []const Air.Inst.Index,
-    head_ptr: Air.Inst.Ref,
-    fields: []const usize,
-) void {
-    for (fields) |field| {
-        if (findPrologueStoreTarget(sema, prologue_insts, head_ptr, field) == null) {
-            abortCompilation("spawn prologue did not write @Task() head field {d}", .{field});
-        }
-    }
-}
-
-/// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
-/// and that every such slot was written through a field pointer whose pointee is the type the frame
-/// declares there. The slot count comes from the site's own cursor and the types from the published
-/// frame, so this is the join that turns "the site wrote something" into "the site wrote the layout".
-///
-/// A frame's parameter slots are bounded by the user's parameter count, so the index space has no upper bound a
-/// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
-/// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
-/// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
-pub fn assertFramePrologueSlotsWritten(
-    sema: *const Sema,
-    prologue_insts: []const Air.Inst.Index,
-    frame_ptr: Air.Inst.Ref,
-    frame_ty: Type,
-    param_slot_count: usize,
-    prologue_kind: []const u8,
-) void {
-    if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, FrameLayout.pc) == null) {
-        abortCompilation("{s} prologue did not write the frame program counter", .{prologue_kind});
-    }
-    const zcu = sema.pt.zcu;
-    const field_count = frame_ty.structFieldCount(zcu);
-    for (0..param_slot_count) |slot_pos| {
-        const slot = paramSlotFieldAt(slot_pos);
-        if (slot >= field_count) {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
-                prologue_kind, slot, field_count,
-            });
-        }
-        const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
-            abortCompilation("{s} prologue did not write frame parameter slot {d}", .{ prologue_kind, slot });
-        };
-        const store_target_inst = store_target.toIndex() orelse {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-instruction pointer", .{
-                prologue_kind, slot,
-            });
-        };
-        const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
-                prologue_kind, slot,
-            });
-        };
-        const declared_ty = frame_ty.fieldType(slot, zcu);
-        if (written_ty.toIntern() != declared_ty.toIntern()) {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} as type {d} but the frame declares {d}", .{
-                prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
-            });
-        }
-    }
-}
+const abortCompilation = @import("./failure.zig").abortCompilation;
+const log = @import("./failure.zig").log;
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
@@ -126,37 +41,6 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
         .struct_field_ptr_index_3 => .{ .base = data.ty_op.operand, .field = 3, .ptr_ty = data.ty_op.ty },
         else => null,
     };
-}
-
-/// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
-/// pointer `set_union_tag` tags. Null when the prologue has no such write.
-fn findPrologueStoreTarget(
-    sema: *const Sema,
-    prologue_insts: []const Air.Inst.Index,
-    base: Air.Inst.Ref,
-    field: usize,
-) ?Air.Inst.Ref {
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    for (prologue_insts) |inst| {
-        const store_target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
-            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
-            else => continue,
-        };
-        const store_target_inst = store_target.toIndex() orelse continue;
-        const field_ptr = fieldPtrOf(sema, store_target_inst) orelse continue;
-        if (field_ptr.base.toIndex() != base.toIndex()) continue;
-        if (@as(usize, field_ptr.field) == field) return store_target;
-    }
-    return null;
-}
-
-/// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
-/// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
-/// field pointer cannot be checked that way and reports null.
-fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
-    const field_ptr = fieldPtrOf(sema, field_ptr_inst) orelse return null;
-    return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
 
 /// The one value a type has, or null when it has more than one possible value. This is
@@ -201,44 +85,6 @@ pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
 /// they have no slot.
 pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
     return (try singleValueRef(sema, ty)) == null;
-}
-
-/// Write the child frame's parameter section: one store per declared runtime parameter that needs a
-/// slot, in declaration order, and return how many slots were written. Both paths that build a child
-/// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
-/// count has to be the `.arg` sequence the callee's prologue reads back;
-/// `assertFramePrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
-/// parameter can be missing.
-///
-/// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
-/// slot and must not shift the ones behind it.
-/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent. The
-/// spawn frame passes null because its store writes the argument tuple's field
-/// (`struct_field_val`), not a direct `alloc`: the check asks about an alloc operand, and the address
-/// travels through the tuple on that path. The emitter passes `.call_param`.
-pub fn appendUserParamStores(
-    writer: *AirWriter,
-    pt: Zcu.PerThread,
-    frame_typed: Air.Inst.Ref,
-    user_args: []const CallArg,
-    out: *std.ArrayListUnmanaged(Air.Inst.Index),
-    log_context: ?StoreContext,
-) Zcu.SemaError!usize {
-    const gpa = pt.zcu.gpa;
-    var slot_pos: usize = 0;
-    for (user_args) |arg| {
-        if (!try paramNeedsSlot(writer.sema, arg.param_ty)) continue;
-        const param_ptr = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, arg.param_ty)).toIntern()),
-            frame_typed,
-            paramSlotFieldAt(slot_pos),
-        );
-        const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
-        if (log_context) |context| logAllocStore(writer.sema, arg.ref, context);
-        try out.appendSlice(gpa, &.{ param_ptr, param_store });
-        slot_pos += 1;
-    }
-    return slot_pos;
 }
 
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
@@ -457,249 +303,81 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
     };
 }
 
-/// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
-/// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
-/// everything that hangs off it -- the terminal hook call and the assertion that nothing
-/// accesses the task afterwards -- are written once here instead of once per route.
-const TerminalSequence = struct {
-    /// Block both arms branch to; the caller creates it and puts it in the owner body (the
-    /// only terminal instruction that needs owner-body scope: the `outer_cond` lives in its
-    /// body, so the block itself has to be reachable from the owner).
-    outer_block_inst: Air.Inst.Index,
-    /// The DriveStatus comparison, already computed by the caller and already placed in the
-    /// owner body, because the `outer_cond` reads it from inside the block.
-    is_yielded_inst: Air.Inst.Index,
-    /// Field pointer to the task's `state` union.
-    state_ptr_inst: Air.Inst.Index,
-    task_ref: Air.Inst.Ref,
-    /// ctx type (head field 0); void when the root declares no ZTaskContext. The hook is
-    /// resolved from this type, so both routes carry it rather than re-deriving it.
-    ctx_ty: Type,
-    /// The spawn first drive cannot observe `canceling` set, so it passes false and the
-    /// translation collapses to a plain `.done` store; the drive route passes true.
-    checks_canceling: bool,
-};
-
-/// z-dialect: find the terminal hook from the ctx type, emitting nothing. A function
-/// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
-/// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
-/// emitter. Returns null when the context type declares no hook (the emitter then inserts a
-/// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
-/// declarations first, then private ones -- a hook is an ordinary member).
+/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
+/// container tags listed below have children here: a switch's case and else bodies are expanded by
+/// the callers, which walk each prong body and ask this function about the instructions inside it.
 ///
-/// The signature is not re-read here, and the reason is a producer the pass can name: `getZTaskInfo`
-/// validates `on_finish` (argument count, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
-/// parameters, not a `zfn`) and publishes the context type in `zcu.z_validated_ctx_ty`. That call
-/// belongs to the sites that create, drive, suspend, or observe a task -- every `@spawn`, `@yield`,
-/// `@task`, `@resume` and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis
-/// validated the hooks before the body could even be analyzed. One context governs the compilation, so
-/// that one entry is the whole truth. The assertion below reads the entry instead of trusting the
-/// comment: a path that lowers a zfn without that analysis fails loudly here rather than emitting a
-/// call with a signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the
-/// hook's body.
-fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = pt.zcu.gpa;
-    if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
-        abortCompilation("terminal hook resolved against a context type Sema never validated", .{});
-    }
-    if (ctx_ty.toIntern() == .void_type) return null;
-    if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
-    const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-    try pt.ensureNamespaceUpToDate(ctx_ns);
-    const adapter: Zcu.Namespace.NameAdapter = .{ .zcu = zcu };
-    const str_hook = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
-    const ctx_ns_ptr = zcu.namespacePtr(ctx_ns);
-    const hook_nav = ctx_ns_ptr.pub_decls.getKeyAdapted(str_hook, adapter) orelse
-        ctx_ns_ptr.priv_decls.getKeyAdapted(str_hook, adapter) orelse
-        return null;
-    try pt.ensureNavValUpToDate(hook_nav);
-    const hook_status = ip.getNav(hook_nav).status.fully_resolved;
-    const hook_ptr_ty = try pt.ptrTypeSema(.{
-        .child = ip.typeOf(hook_status.val),
-        .flags = .{
-            .alignment = hook_status.alignment,
-            .is_const = hook_status.is_const,
-            .address_space = hook_status.@"addrspace",
-        },
-    });
-    return Air.internedToRef((try pt.intern(.{ .ptr = .{
-        .ty = hook_ptr_ty.toIntern(),
-        .base_addr = .{ .nav = hook_nav },
-        .byte_offset = 0,
-    } })));
-}
+/// Each slot holds the pass's offset handle (`BodyRef`) instead of a count beside a fixed slice
+/// array: a block owns one body and a `cond_br` two, and an absent arm is `null` rather than a slot
+/// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
+/// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
+/// records only the offset and length; the ranges were bounds-checked above.
+const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
 
-/// z-dialect: insert the terminal hook call in a final-state arm, or a placeholder when the
-/// context type declares none (one emitted shape either way). The final tag is committed
-/// before this hook on every arm; the hook is the framework's last access to the task.
-/// Writes one instruction (the placeholder) or two (the field pointer plus the call) into
-/// `out_insts`: every operand the call reads must join the same walked arm, or codegen meets
-/// an instruction it never lowered.
-fn appendTerminalHook(
-    writer: *AirWriter,
-    pt: Zcu.PerThread,
-    hook_ref: ?Air.Inst.Ref,
-    ctx_ty: Type,
-    task_ref: Air.Inst.Ref,
-    out_insts: *[2]Air.Inst.Index,
-) Zcu.SemaError!usize {
-    if (hook_ref) |callee| {
-        const ctx_ptr_inst = try writer.appendFieldPtr(
-            Air.internedToRef((try naturalPtrType(pt, ctx_ty)).toIntern()),
-            task_ref,
-            TaskHeadLayout.ctx,
-        );
-        const hook_call_inst = try writer.appendCall(callee, &.{ ctx_ptr_inst.toRef(), task_ref });
-        out_insts.* = .{ ctx_ptr_inst, hook_call_inst };
-        return 2;
-    }
-    out_insts[0] = try writer.appendInst(.{
-        .tag = .dbg_empty_stmt,
-        .data = .{ .no_op = {} },
-    });
-    return 1;
-}
-
-/// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
-/// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
-fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
-    const field_ptr = fieldPtrOf(sema, inst) orelse
-        abortCompilation("field-pointer tag expected", .{});
-    return field_ptr.base;
-}
-
-/// Prove no task memory is accessed after the terminal hook inside the arm that carries it: past
-/// the hook, that arm accesses no memory of the task. The AIR verifier proves operand
-/// definedness and dominance, but it sees instructions, not their position relative to the
-/// hook in the arm, so this property rested on the shape the emitter assembles -- panic
-/// rather than refuse, because a refusal would hide a stray post-hook access behind the
-/// fallback lowering (same reasoning as `assertFramePrologueSlotsWritten`).
-///
-/// Only direct operands are chased (`task` itself and the hook's field pointer into it); a
-/// pointer laundered through another instruction would need the same scrutiny at review.
-fn assertNoTaskAccessAfterHook(
-    sema: *const Sema,
-    arm: []const Air.Inst.Index,
-    tail_start: usize,
-    task_ref: Air.Inst.Ref,
-    hook_field_ptr_inst: ?Air.Inst.Index,
-) void {
+pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
-    for (arm[tail_start..]) |inst| {
-        const tag = tags[@intFromEnum(inst)];
-        const accessed_ref: Air.Inst.Ref = switch (tag) {
-            .struct_field_ptr,
-            .struct_field_ptr_index_0,
-            .struct_field_ptr_index_1,
-            .struct_field_ptr_index_2,
-            .struct_field_ptr_index_3,
-            => fieldPtrBase(sema, inst),
-            .load => datas[@intFromEnum(inst)].ty_op.operand,
-            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
-            else => continue,
-        };
-        const through_alias = if (hook_field_ptr_inst) |alias| accessed_ref == alias.toRef() else false;
-        if (accessed_ref == task_ref or through_alias) {
-            abortCompilation("z lowering pass terminal sequence accesses the task after the on_finish hook", .{});
-        }
+    const extra_items = sema.air_extra.items;
+    const extra_len = extra_items.len;
+    const inst_idx = @intFromEnum(inst);
+    var children: ChildBodies = .{};
+    switch (tags[inst_idx]) {
+        .block, .loop => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload >= extra_len) return null;
+            const body_len: u32 = extra_items[payload];
+            if (payload + 1 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+        },
+        .dbg_inline_block => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload + 1 >= extra_len) return null;
+            const body_len: u32 = extra_items[payload + 1]; // {func, body_len}
+            if (payload + 2 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+        },
+        .cond_br => {
+            const payload = datas[inst_idx].pl_op.payload;
+            const view = airViewOf(sema);
+            const cond_extra = view.extraData(Air.CondBr, payload);
+            if (cond_extra.end + cond_extra.data.then_body_len + cond_extra.data.else_body_len > extra_len)
+                return null;
+            children.bodies[0] = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            children.bodies[1] = borrowBody(
+                sema,
+                cond_extra.end + cond_extra.data.then_body_len,
+                cond_extra.data.else_body_len,
+            );
+        },
+        .@"try", .try_cold => {
+            const payload = datas[inst_idx].pl_op.payload;
+            if (payload >= extra_len) return null;
+            const body_len: u32 = extra_items[payload]; // Try{body_len}
+            if (payload + 1 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+        },
+        .try_ptr, .try_ptr_cold => {
+            const payload = datas[inst_idx].ty_pl.payload;
+            if (payload + 1 >= extra_len) return null;
+            const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
+            if (payload + 2 + body_len > extra_len) return null;
+            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+        },
+        else => {},
     }
+    return children;
 }
 
-/// Emit the terminal state sequence: `.yielded` when the lowered zfn returned yielded, otherwise
-/// the final state (`.canceled` or `.done` per the `checks_canceling` argument).
-///
-/// Nesting travels through the `Air.Block`/`Air.CondBr` body lists, not through instruction
-/// adjacency, so nothing here joins the caller's owner-body list: every instruction below is
-/// reachable as a cond arm or a block body. Adding them to that list would re-root each one
-/// at the owner, duplicating it into a second body and stranding the arms.
-pub fn emitTerminalSequence(
-    sema: *Sema,
-    pt: Zcu.PerThread,
-    writer: *AirWriter,
-    state_tag_ty: Type,
-    sequence: TerminalSequence,
-) Zcu.SemaError!void {
-    const yielded_state_inst = try writer.appendSetUnionTag(
-        sequence.state_ptr_inst.toRef(),
-        try enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
-    );
-    const yield_br_inst = try writer.appendBr(sequence.outer_block_inst, .void_value);
-    // Outer done arm: the canceling check nests one block deep, the spawn route stores
-    // `.done` directly.
-    // The terminal hook (when declared) runs after the final tag is committed, on every
-    // final-state arm; without one a placeholder keeps the emitted shape identical.
-    const hook_ref = try resolveTerminalHook(pt, sequence.ctx_ty);
-    var hook_insts: [2]Air.Inst.Index = undefined;
-    const hook_inst_count = try appendTerminalHook(writer, pt, hook_ref, sequence.ctx_ty, sequence.task_ref, &hook_insts);
-    var outer_else: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer outer_else.deinit(sema.gpa);
-    if (sequence.checks_canceling) {
-        // @cancel = set-bit + @resume, all state switching inside
-        // @resume - when the lowered zfn returns .done check task.canceling: true = driven by a
-        // cancel request (rollback or cooperative finale) -> .canceled; false = natural
-        // completion -> .done. The cancel flag is the task's canceling field, isomorphic
-        // with the flag expandCancelOne reads.
-        const bool_ty = Type.fromInterned(.bool_type);
-        const cancel_ptr_inst = try writer.appendFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-            sequence.task_ref,
-            TaskHeadLayout.canceling,
-        );
-        const is_canceling_inst = try writer.appendLoad(
-            Air.internedToRef(bool_ty.toIntern()),
-            cancel_ptr_inst.toRef(),
-        );
-        const canceled_state_inst = try writer.appendSetUnionTag(
-            sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
-        );
-        const done_state_inst = try writer.appendSetUnionTag(
-            sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
-        );
-        // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
-        // to join.
-        const done_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
-            .ty = .void_type,
-            .payload = 0,
-        } } });
-        const done_then_br_inst = try writer.appendBr(done_block_inst, .void_value);
-        const done_else_br_inst = try writer.appendBr(done_block_inst, .void_value);
-        const done_cond_inst = try writer.appendCondBr(
-            is_canceling_inst.toRef(),
-            &.{ canceled_state_inst, done_then_br_inst },
-            &.{ done_state_inst, done_else_br_inst },
-        );
-        try setBlockBody(sema, done_block_inst, &.{done_cond_inst});
-        try outer_else.appendSlice(sema.gpa, &.{ cancel_ptr_inst, is_canceling_inst, done_block_inst });
-    } else {
-        const done_state_inst = try writer.appendSetUnionTag(
-            sequence.state_ptr_inst.toRef(),
-            try enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
-        );
-        try outer_else.append(sema.gpa, done_state_inst);
-    }
-    // The arm is built in the order it executes: the canceling check above, the terminal hook, and
-    // the join branch. Appending at each emission point keeps that order the emission's own, so no
-    // slot count or unset slot has to be carried beside the members.
-    try outer_else.appendSlice(sema.gpa, hook_insts[0..hook_inst_count]);
-    // Everything from here on runs after the hook, which is the only task access this arm allows.
-    const tail_start = outer_else.items.len;
-    try outer_else.append(sema.gpa, try writer.appendBr(sequence.outer_block_inst, .void_value));
-    const outer_cond_inst = try writer.appendCondBr(
-        sequence.is_yielded_inst.toRef(),
-        &.{ yielded_state_inst, yield_br_inst },
-        outer_else.items,
-    );
-    try setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
-    assertNoTaskAccessAfterHook(
-        sema,
-        outer_else.items,
-        tail_start,
-        sequence.task_ref,
-        if (hook_inst_count == 2) hook_insts[0] else null,
-    );
+/// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
+/// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
+/// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
+/// aligned address. Promising less than the
+/// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
+/// byte-aligned pointer as unaligned -- so `checkEmittedBody` rejects any frame-derived pointer that
+/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
+/// access.
+pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
+    return pt.ptrType(.{
+        .child = pointee.toIntern(),
+    });
 }

@@ -10,16 +10,16 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyKey = @import("./common.zig").BodyKey;
-const BodyKind = @import("./common.zig").BodyKind;
-const Failure = @import("./common.zig").Failure;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const BodyRef = @import("./air_view.zig").BodyRef;
+const Failure = @import("./failure.zig").Failure;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
 const borrowBody = @import("./air_view.zig").borrowBody;
-const log = @import("./common.zig").log;
-const max_body_nesting = @import("./common.zig").max_body_nesting;
+const dataOf = @import("./air_view.zig").dataOf;
+const log = @import("./failure.zig").log;
+const tagOf = @import("./air_view.zig").tagOf;
 
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
 /// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
@@ -200,7 +200,7 @@ const Reason = enum { none, nesting_limit };
 
 /// One member per table the body tree reads back, plus the flat yield count. Named after the table and
 /// the tag whose body failed to fit, because the token is what the note names.
-pub const Audit = enum {
+const Audit = enum {
     none,
     air_table_block,
     air_table_cond,
@@ -487,6 +487,201 @@ fn walkBody(
     }
 }
 
+/// Container nesting the pass admits below a function's main body. Shared by every walker that
+/// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and refuses
+/// them, while deeper bodies refuse through the body tree's `.nesting_limit` downgrade. One nested runtime
+/// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
+/// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels is refused cleanly.
+///
+/// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
+/// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
+/// pass. Neither axis costs the pass more than linear work -- the emitted body's dominance check
+/// answers from a dominator tree -- so the cap is a fail-fast policy, not a cliff: a construct
+/// beyond it is refused in seconds with a named reason instead of paying the frontend's cost on a
+/// shape nobody writes by hand. Width is not bounded here: an emitted entry dispatch carries one
+/// body per suspend point, so a legal body set can hold more bodies than this cap, and every walk
+/// over it stays linear in the bodies it scans.
+pub const max_body_nesting = 1024;
+
+/// What kind of body a body-tree entry is: the function body, a child body owned by a container, or a
+/// cancel cleanup. One enum serves the body tree, the z instruction locator and the emitter because the same
+/// fact answers all three: who owns the body, which payload shape reads it back, and where an
+/// inserted instruction belongs. A single-body container names its concrete kind
+/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a z instruction location can
+/// answer its owner body without re-reading the owner tag.
+pub const BodyKind = enum {
+    /// The function body; no container owns it.
+    main,
+    block_body,
+    loop_body,
+    then_body,
+    else_body,
+    try_body,
+    case_body,
+    switch_else_body,
+    inline_body,
+    /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
+    /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
+    cleanup_body,
+
+    /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
+    /// reach `emitChild`; any other kind is a registration mistake, not a log value.
+    pub fn containerToken(self: BodyKind) []const u8 {
+        return switch (self) {
+            .block_body => "block",
+            .loop_body => "loop",
+            .inline_body => "inline",
+            else => abortCompilation("body kind {s} has no container token", .{@tagName(self)}),
+        };
+    }
+};
+
+/// The second identifier a body's kind may need: a switch case body is keyed by its case index.
+/// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
+/// indexing another table with a number that happens to be in range.
+const BodyKey = union(enum) {
+    none,
+    case_idx: u32,
+};
+
+/// Live body handle for a body id; body 0 is the main body, every other body reads
+/// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
+/// appends cannot dangle the iteration.
+pub fn bodyRefById(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
+    if (body_id == 0) return bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
+    return bodyRefFromOwner(sema, body_tree, body_id);
+}
+
+/// The members of a tabled body, or an ICE. `bodyRefById` answers null when a body's payload cannot be
+/// read back, and `checkPlan` refuses a plan holding such a body before any consumer gets here. A miss
+/// at this point is therefore the audit and the consumer disagreeing, not a program shape: skipping
+/// the body would silently drop every member it holds.
+pub fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) BodyRef {
+    return bodyRefById(sema, body_tree, body_id) orelse abortCompilation(
+        "a tabled body's members cannot be read back: body={d}",
+        .{body_id},
+    );
+}
+
+/// Collect every member carrying `want` over every body the body tree tabled, ascending by index.
+/// The body list comes from the body tree, not from a recursion over container payloads: a cancel
+/// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
+/// container references it, so a main-body-rooted recursion is blind to its members, and a
+/// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
+/// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
+/// wherever the two agree on the set.
+pub fn collectTaggedMembers(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    want: Air.Inst.Tag,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    out.clearRetainingCapacity();
+    const tags = sema.air_instructions.items(.tag);
+    for (body_tree.bodies.items, 0..) |_, body_id| {
+        // No appends happen in this walk, so the borrowed member slices stay stable. Every caller runs
+        // after `checkPlan`, which refuses a plan holding a body whose members cannot be read back, so
+        // a miss here is a registration bug this walk must not paper over: the members it would skip
+        // are exactly the instructions the caller is looking for.
+        const body = tabledBodyRef(sema, body_tree, @intCast(body_id));
+        for (body.get()) |inst| {
+            if (tags[@intFromEnum(inst)] == want) try out.append(gpa, inst);
+        }
+    }
+    std.mem.sort(Air.Inst.Index, out.items, {}, struct {
+        fn lessThan(_: void, lhs: Air.Inst.Index, rhs: Air.Inst.Index) bool {
+            return @intFromEnum(lhs) < @intFromEnum(rhs);
+        }
+    }.lessThan);
+}
+
+/// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
+/// payloads keep every body inline behind that case's items and ranges, so an arm is only
+/// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
+/// offset handle is taken at the borrow point, before any append can move the backing store.
+pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
+    const view = airViewOf(sema);
+    var case_iter = view.unwrapSwitch(owner).iterateCases();
+    if (case_idx) |wanted| {
+        while (case_iter.next()) |switch_case| {
+            if (switch_case.idx == wanted) return bodyRefFromSlice(sema, switch_case.body);
+        }
+        return null;
+    }
+    while (case_iter.next()) |_| {}
+    return bodyRefFromSlice(sema, case_iter.elseBody());
+}
+
+/// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
+/// walkBody's registration (one place per body kind). The main body has no owner (callers
+/// hold its slice themselves); null = body kind not tabled or payload not understood.
+/// Returned as an offset handle: the caller reads through get, so later appends cannot
+/// dangle it.
+pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
+    const info = body_tree.bodies.items[body_id];
+    const owner = info.owner orelse return null;
+    const datas = sema.air_instructions.items(.data);
+    const view = airViewOf(sema);
+    switch (info.body_kind) {
+        // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
+        // shape every other body has; the site's payload names the range, so the re-point every
+        // expansion does is visible here without a table to keep in step.
+        .cleanup_body => return cleanupBodyOf(sema, owner),
+        .block_body, .loop_body => {
+            const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
+            return borrowBody(sema, block_extra.end, block_extra.data.body_len);
+        },
+        .then_body, .else_body => {
+            const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(owner)].pl_op.payload);
+            if (info.body_kind == .then_body)
+                return borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+            return borrowBody(
+                sema,
+                cond_extra.end + cond_extra.data.then_body_len,
+                cond_extra.data.else_body_len,
+            );
+        },
+        .try_body => {
+            // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
+            // the owner tag (closed set - both register in walkBody above). Anything else
+            // is our own registration bug, fail loud (firstUnloweredTag precedent).
+            const owner_tag = tagOf(sema, owner);
+            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
+                const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
+                return borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
+            }
+            if (owner_tag == .@"try" or owner_tag == .try_cold) {
+                const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
+                return borrowBody(sema, try_extra.end, try_extra.data.body_len);
+            }
+            return abortCompilation("try_body owned by a non-try instruction", .{});
+        },
+        .inline_body => {
+            const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
+            return borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
+        },
+        .case_body => {
+            const case_idx = switch (info.key) {
+                .case_idx => |case_idx| case_idx,
+                else => abortCompilation("switch case body without a case index", .{}),
+            };
+            return switchArmOf(sema, owner, case_idx);
+        },
+        .switch_else_body => return switchArmOf(sema, owner, null),
+        .main => return null,
+    }
+}
+
+/// Members of a cancel cleanup, read from the owning site's payload. The range is re-pointed by
+/// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
+/// across later appends, and every read re-checks it against the live table.
+pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
+    const z_call_payload = airViewOf(sema).extraData(Air.ZCall, dataOf(sema, owner).ty_pl.payload).data;
+    if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
+    return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+}
+
 // The failure model has two top-level classes; the payloads below them choose wording and debug
 // labels, not another result class. Pin the class of every member so moving one across the split is
 // a test change, not a silent reclassification. `Shape` is exhaustive over the constructs a source
@@ -507,7 +702,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
         .{ .internal = .{ .check = .{ .lowered_air = .unlowered_z_inst } } },
         .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
-        .{ .internal = .{ .check = .{ .body_tree_audit = .yield_table } } },
+        .{ .internal = .{ .check = .{ .body_tree_audit = Audit.yield_table.token() } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
         .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
         .{ .internal = .{ .decode = .{ .spawn = "first-call-not-a-call" } } },

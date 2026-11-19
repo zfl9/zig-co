@@ -12,19 +12,21 @@ const Zcu = @import("../Zcu.zig");
 
 const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
 const AirWriter = @import("./AirWriter.zig");
-const BaseRefs = @import("./FrameLayout.zig").BaseRefs;
+const BaseRefs = @import("./TaskHead.zig").BaseRefs;
 const BodyParams = @import("./BodyPrologue.zig").BodyParams;
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
 const Emitter = @import("./Emitter.zig");
-const FailureOr = @import("./common.zig").FailureOr;
-const FrameSignature = @import("./PlanSession.zig").FrameSignature;
+const FailureOr = @import("./failure.zig").FailureOr;
+const RefRewriter = @import("./operand_walk.zig").RefRewriter;
+const FrameSignature = @import("./SlotLayout.zig").FrameSignature;
 const LoadsByUser = @import("./PlacementCounts.zig").LoadsByUser;
+const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanSession = @import("./PlanSession.zig");
 const ResultPointer = @import("./FrameLayout.zig").ResultPointer;
 const SlotLayout = @import("./SlotLayout.zig");
 const StoreByDef = @import("./PlacementCounts.zig").StoreByDef;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const assertHiddenRegionsStayTyped = @import("./EmittedBody.zig").assertHiddenRegionsStayTyped;
 const assertLocalPlacements = @import("./EmittedBody.zig").assertLocalPlacements;
@@ -34,26 +36,30 @@ const buildPlanTables = @import("./PlanTables.zig").buildPlanTables;
 const checkEmittedBody = @import("./EmittedBody.zig").checkEmittedBody;
 const checkLoweredAir = @import("./air_checks.zig").checkLoweredAir;
 const childSlotSummary = @import("./SlotLayout.zig").childSlotSummary;
-const collectTaggedMembers = @import("./plan_build.zig").collectTaggedMembers;
+const bodyRefById = @import("./BodyTree.zig").bodyRefById;
+const collectTaggedMembers = @import("./BodyTree.zig").collectTaggedMembers;
+const dataHoldsRef = @import("./operand_walk.zig").dataHoldsRef;
 const dataOf = @import("./air_view.zig").dataOf;
 const dataPtrOf = @import("./air_view.zig").dataPtrOf;
-const decodeAirFailure = @import("./common.zig").decodeAirFailure;
-const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
+const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
+const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
 const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
 const emitEntryDispatch = @import("./FrameLayout.zig").emitEntryDispatch;
 const emitFrameAccess = @import("./FrameLayout.zig").emitFrameAccess;
 const emitResultPointer = @import("./FrameLayout.zig").emitResultPointer;
 const expandSpawn = @import("./task_spawn.zig").expandSpawn;
-const log = @import("./common.zig").log;
-const lowerTries = @import("./LocalAddress.zig").lowerTries;
-const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
+const instructionFailure = @import("./failure.zig").instructionFailure;
+const log = @import("./failure.zig").log;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
 const paramNeedsSlot = @import("./air_view.zig").paramNeedsSlot;
-const publishedDriveStatusType = @import("./FrameLayout.zig").publishedDriveStatusType;
+const publishedDriveStatusType = @import("./TaskHead.zig").publishedDriveStatusType;
 const reportFrameBytes = @import("./SlotLayout.zig").reportFrameBytes;
-const resolveIesUnion = @import("./EmittedBody.zig").resolveIesUnion;
+const reportMissedRef = @import("./operand_walk.zig").reportMissedRef;
+const resolveIesUnion = @import("./CallSite.zig").resolveIesUnion;
 const setTag = @import("./air_view.zig").setTag;
 const tagOf = @import("./air_view.zig").tagOf;
-const z_hidden_param_count = @import("./common.zig").z_hidden_param_count;
+const walkInstruction = @import("./operand_walk.zig").walkInstruction;
+const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
 
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
@@ -347,6 +353,9 @@ fn emitPlan(
         .emitted_body = &emitted_body,
     });
     defer layout.deinit(gpa);
+    // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
+    // they are reported after it rather than between the decisions.
+    try PlacementCounts.report(pt, sema, &tables, &layout, &session.spill);
     const frame = &layout.frame;
     const frame_ty = layout.frame_ty;
     // The counts below slice the slot list by the recorded group boundaries and every frame
@@ -558,5 +567,91 @@ fn emitPlan(
         "cancel cleanup bodies spliced={d} tabled={d}",
         .{ emitter.cleanup_bodies_spliced, cleanup_body_count },
     );
+    return .{ .ok = {} };
+}
+
+/// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
+/// try as a payload value plus an error path that always returns; the backend would lay that
+/// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
+/// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
+/// the value an ordinary register value the cross-suspend analysis can carry. The instruction
+/// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
+/// lays the path down with the rest of the body.
+fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
+    const pt = session.pt;
+    const sema = session.sema;
+    const body_tree = &session.body_tree;
+    const plan = &session.plan;
+    const zcu = pt.zcu;
+    const gpa = sema.gpa;
+    const ip = &zcu.intern_pool;
+    // No appends while a body slice is borrowed, so the tries are collected first.
+    var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer tries.deinit(gpa);
+    for (body_tree.bodies.items, 0..) |_, body_id| {
+        const members = bodyRefById(sema, body_tree, @intCast(body_id)) orelse
+            return .{ .failure = decodeAirFailure("try-lower") };
+        var cursor = members.cursor();
+        while (cursor.next()) |inst| {
+            switch (tagOf(sema, inst)) {
+                .@"try", .try_cold, .try_ptr, .try_ptr_cold => try tries.append(gpa, inst),
+                else => {},
+            }
+        }
+    }
+    if (tries.items.len == 0) return .{ .ok = {} };
+    var writer = AirWriter{ .sema = sema };
+    for (tries.items) |inst| {
+        const pointer_operand = switch (tagOf(sema, inst)) {
+            .try_ptr, .try_ptr_cold => true,
+            else => false,
+        };
+        // The appends below move the AIR arrays, so the instruction and its type are read
+        // through a view taken for this try. A view captured before the loop would still point
+        // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
+        const data = dataOf(sema, inst);
+        const operand: Air.Inst.Ref = if (pointer_operand)
+            airViewOf(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
+        else
+            data.pl_op.operand;
+        const result_ty = airViewOf(sema).typeOfIndex(inst, ip);
+        const flag = try writer.appendInst(.{
+            // Pointer operands read through is_non_err_ptr (same boolean contract as
+            // is_non_err; the plain tag would hand codegen a pointer type it rejects).
+            .tag = if (pointer_operand) .is_non_err_ptr else .is_non_err,
+            .data = .{ .un_op = operand },
+        });
+        const payload = try writer.appendInst(.{
+            .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
+            .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
+        });
+        try plan.lowered_try_of.put(gpa, inst, .{ .flag = flag, .payload = payload });
+    }
+    // The stand-ins are not body members, so the shared walker is handed each candidate user
+    // explicitly. A user outside every body is never emitted, and its operand is left alone.
+    var walker = RefRewriter{ .sema = sema };
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    for (tries.items) |inst| {
+        const payload = plan.lowered_try_of.get(inst).?.payload;
+        for (0..live_count) |user_idx| {
+            const user: Air.Inst.Index = @enumFromInt(user_idx);
+            if (user == inst) continue;
+            // One walk answers both questions: the replacement reports whether it found the
+            // instruction, so a hit rewrites the operand and a miss leaves it alone. The
+            // membership pre-walk this replaced only repeated the traversal.
+            const outcome = try walkInstruction(&walker, user, .{
+                .replace = .{ .old = inst, .new = payload.toRef() },
+            });
+            if (!outcome.ok) {
+                return .{ .failure = instructionFailure("operand-walk", tagOf(sema, user)) };
+            }
+            if (!outcome.found) {
+                if (dataHoldsRef(sema, user, inst)) |word| {
+                    reportMissedRef(sema, user, inst, word);
+                    return .{ .failure = decodeAirFailure("try-lower") };
+                }
+            }
+        }
+    }
     return .{ .ok = {} };
 }

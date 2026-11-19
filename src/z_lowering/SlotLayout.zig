@@ -12,21 +12,29 @@ const Zcu = @import("../Zcu.zig");
 
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
+const EmissionOrder = @import("./EmissionOrder.zig");
+const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const FrameSlotSource = @import("./FrameLayout.zig").FrameSlotSource;
 const LocalAddress = @import("./LocalAddress.zig");
-const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
+const SpillPlan = @import("./SpillPlan.zig");
+const SuspensionGraph = @import("./SuspensionGraph.zig");
 const RefReader = @import("./operand_walk.zig").RefReader;
-const ValuePlacementDecision = @import("./PlacementCounts.zig").ValuePlacementDecision;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const valueContainerReadsStayInSegment = @import("./placement_checks.zig").valueContainerReadsStayInSegment;
+const zInstResultReadsStayInSegment = @import("./placement_checks.zig").zInstResultReadsStayInSegment;
+const walkInstruction = @import("./operand_walk.zig").walkInstruction;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const dataOf = @import("./air_view.zig").dataOf;
-const log = @import("./common.zig").log;
-const markDeliveryCells = @import("./plan_build.zig").markDeliveryCells;
-const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
-const storeDestinationOrigin = @import("./plan_build.zig").storeDestinationOrigin;
+const log = @import("./failure.zig").log;
+const markDeliveryCells = @import("./delivery.zig").markDeliveryCells;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
+const storeDestinationOrigin = @import("./delivery.zig").storeDestinationOrigin;
+const tagOf = @import("./air_view.zig").tagOf;
+const isSpawnExpansionInst = @import("./task_spawn.zig").isSpawnExpansionInst;
 const widerChildFrameType = @import("./CallSite.zig").widerChildFrameType;
 
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
@@ -408,9 +416,6 @@ pub fn init(
         const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), .register_value);
         try session.spill.slot_of.put(gpa, def, slot);
     }
-    // The counts close over the whole locals group, which the loop above just finished, so they
-    // are reported after it rather than between the decisions.
-    try PlacementCounts.report(pt, sema, tables, &layout, &session.spill);
     if (inputs.child.ty) |child_slot_ty| {
         const slot = try frame.appendChildSlot(gpa, child_slot_ty.toIntern());
         frame.requireSlotAlign(slot, inputs.child.alignment, child_slot_ty.abiAlignment(zcu));
@@ -486,3 +491,230 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
         groups[0].padding, groups[1].padding, groups[2].padding, groups[3].padding, tail,
     });
 }
+
+/// What the frame was built from, captured before a spawn expansion appends anything, so the
+/// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
+/// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- locals, call
+/// results, value containers, resume values, loop-switch operands -- are collected once and never
+/// re-collected, so what keeps them valid is that the expansion appends nothing able to feed one (see
+/// `isSpawnExpansionInst`). A difference means the body would disagree with the allocation a caller
+/// already sized from that frame, so the check aborts rather than emitting it.
+///
+/// The spill set is the whole of what the rebuild must re-ask about slots: the rebuild carries the
+/// definition-to-slot map instead of re-deriving it, and `SlotLayout.init` numbers slots by iterating
+/// that same set in order over a frame that is not rebuilt, so an equal list means the carried
+/// numbers are what a rebuild would have produced. The slot's *size* comes from the definition's
+/// type, which the comparison does not read; that is safe because the expansion preserves the type
+/// of every instruction it rewrites (`z_spawn` keeps its `Eu`, `z_call` becomes a tag that carries
+/// no value) and appends nothing a spill set can contain.
+pub const FrameSignature = struct {
+    inst_count: u32,
+    pc_ty: Type,
+    suspend_points: []Air.Inst.Index,
+    spill_defs: []Air.Inst.Index,
+
+    pub fn capture(
+        gpa: std.mem.Allocator,
+        inst_count: u32,
+        plan: *const FlatPlan,
+        spill: *const SpillPlan,
+    ) Zcu.SemaError!FrameSignature {
+        var signature = FrameSignature{
+            .inst_count = inst_count,
+            .pc_ty = plan.pc_ty,
+            .suspend_points = &.{},
+            .spill_defs = &.{},
+        };
+        errdefer signature.deinit(gpa);
+        signature.suspend_points = try gpa.dupe(Air.Inst.Index, plan.suspend_points.items);
+        signature.spill_defs = try gpa.dupe(Air.Inst.Index, spill.defs.items);
+        return signature;
+    }
+
+    pub fn deinit(self: *FrameSignature, gpa: std.mem.Allocator) void {
+        gpa.free(self.suspend_points);
+        gpa.free(self.spill_defs);
+        self.* = undefined;
+    }
+
+    /// Abort unless the rebuilt plan still fits the published frame. Every comparison names the fact
+    /// that differs, because a hit here means the expansion and the frame disagree about a slot and
+    /// no later check can repair it. `try` is for the operand walk's own failure: an allocation that
+    /// fails while a check runs is still an allocation that failed.
+    pub fn assertMatches(
+        self: *const FrameSignature,
+        pt: Zcu.PerThread,
+        plan: *const FlatPlan,
+        spill: *const SpillPlan,
+        emission_order: *const EmissionOrder,
+        graph: *SuspensionGraph,
+        layout: *const SlotLayout,
+    ) Zcu.SemaError!void {
+        if (plan.pc_ty.toIntern() != self.pc_ty.toIntern()) {
+            abortCompilation("spawn expansion changed the program-counter type the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.suspend_points, plan.suspend_points.items)) {
+            abortCompilation("spawn expansion changed the suspend-point list the frame sized", .{});
+        }
+        if (!std.mem.eql(Air.Inst.Index, self.spill_defs, spill.defs.items)) {
+            abortCompilation("spawn expansion moved a value across a suspension the published frame has no slot for", .{});
+        }
+        // Every use the expansion added must stay in the segment that owns the storage it reads: a
+        // value the frame did not take -- an entry-zone alloca or the yield payload the driver wrote --
+        // lives for one drive, so a read a suspension stands between would take the next drive's
+        // unwritten storage. The answer comes from the same graph query the placement passes use, not
+        // from a position comparison: a value a suspend point delivers starts its segment at the
+        // continuation and never counts the suspension that delivered it, and a loop carries a read
+        // around to execute past a suspension without changing the position at which it was written
+        // down. The anchor here is the value's own instruction, which for a container is wider than
+        // the delivery its placement compares against -- and safely so, because the delivery is in
+        // the container's segment, so a suspension between delivery and read is one between the
+        // container and the read too.
+        // The scan covers the instructions appended since the capture -- those are the ones the
+        // expansion added -- and the spill comparison above is the other half: the rebuild re-derived
+        // the spill set over the whole rewritten body, so a value that now has to cross a suspension is
+        // named there instead.
+        const sema = emission_order.sema;
+        const air_len: u32 = @intCast(sema.air_instructions.len);
+        var walker = RefReader{ .sema = sema };
+        var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer operands.deinit(pt.zcu.gpa);
+        var inst_idx: u32 = self.inst_count;
+        while (inst_idx < air_len) : (inst_idx += 1) {
+            const inst: Air.Inst.Index = @enumFromInt(inst_idx);
+            // The frame's remaining inputs were collected before the expansion and are never
+            // re-collected, so this is what proves they cannot have changed: nothing able to feed one
+            // was appended. A value-carrying container or an `alloc` here would take a slot the
+            // published frame does not have.
+            if (!isSpawnExpansionInst(sema, inst)) {
+                abortCompilation("spawn expansion built {s}, which the published frame was not sized for", .{
+                    @tagName(tagOf(sema, inst)),
+                });
+            }
+            operands.clearRetainingCapacity();
+            const outcome = try walkInstruction(&walker, inst, .{ .collect = &operands });
+            // Every tag above is one this walk reads, so an abstention means the walk regressed --
+            // and an instruction it skips is a read of a value placed outside the frame, which the
+            // scan below never sees.
+            if (!outcome.ok) {
+                abortCompilation("spawn expansion built a {s} instruction the operand walk does not read", .{
+                    @tagName(tagOf(sema, inst)),
+                });
+            }
+            // An instruction the walk records is one the body lays down; the graph answers
+            // `unknown` for anything else, which would read as a crossing. The walk is also what
+            // says the operand is laid down at all, so a superseded index on either side is skipped.
+            if (!emission_order.pos_of.contains(inst)) continue;
+            for (operands.items) |operand| {
+                const outside_frame = layout.local_stack.contains(operand) or
+                    layout.call_result_stack.contains(operand) or
+                    layout.value_container_stack.contains(operand) or
+                    layout.yield_direct.contains(operand);
+                if (!outside_frame) continue;
+                if (!emission_order.pos_of.contains(operand)) continue;
+                if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) {
+                    abortCompilation("spawn expansion reads off-frame value {d} across a suspension", .{
+                        @intFromEnum(operand),
+                    });
+                }
+            }
+        }
+    }
+};
+
+/// Where a value path puts a value it has to place. The three value paths return it -- call result,
+/// value container and resume value -- so "two maps, who contains whom" becomes one expression at
+/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`: that
+/// one also carries the reason a promotion happened, and is never `direct`, because a local has
+/// storage by definition.
+///
+/// Every path's answer is one of `Placement`'s three buckets, so the buckets and the two concrete
+/// answers share the word: `Placement` is the vocabulary the tallies are indexed by, and
+/// `ValuePlacement` / `LocalAddress.Placement` are the answers a path produces, each carrying what
+/// its own question needs -- an `alloc` the reason, a value the dispatch whose store its delivery
+/// replaces. The concrete types stay distinct because the questions do: an `alloc` asks "where does
+/// this storage live", and its answer decides how every use of the address is rewritten; a value
+/// asks "which storage covers this live range", and its answer decides where one definition is read
+/// from. Sharing a name across the two containers is deliberate; a bare `Placement` is the buckets,
+/// and the local answer has to be written `LocalAddress.Placement` even inside that container, so
+/// the compiler names which one a site means.
+///
+/// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
+/// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
+/// this delivery replaces -- a dispatch-fed call result lands in the loop switch's slot, so the
+/// dispatch has nothing left to store -- and is null when no dispatch is involved.
+const ValuePlacement = union(enum) {
+    direct: ?Air.Inst.Index,
+    stack,
+    frame: FrameSlotSource,
+};
+
+/// The decisions the three value paths make, gathered so `SlotLayout.init` reads as a sequence of
+/// questions rather than a sequence of `put` calls. Each function answers one path's question and
+/// writes no table: it reads the ones its question needs and returns the answer, which the caller
+/// records where that path's tables live, because a call result, a container and a resume value each
+/// keep their own stack alloca, their own frame slot map and their own direct marker. What the three
+/// share is the question and the vocabulary of the answer, not the storage of it.
+///
+/// `loop_switch` and `register_value` are absent on purpose. A loop switch's operand is
+/// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
+/// `SpillPlan`'s answer rather than a question asked here; giving either an empty decision function
+/// would say "this path decides" where it does not.
+const ValuePlacementDecision = struct {
+    /// A call result reaches its consumer in the consumer's own location when that consumer is the
+    /// only read and the callee can write it, in an entry-zone slot when every read shares the
+    /// segment that produces the result, and in the frame otherwise.
+    ///
+    /// A dispatch-fed result is the first answer even though it is not the only read: the loop
+    /// switch's slot is the destination the dispatch would have stored into, so the callee writes it
+    /// and the dispatch keeps only its jump. The type check keeps a result the slot cannot carry on
+    /// the caller-side path, and a read that crosses a further suspension drops the entry and takes
+    /// the frame slot, which gives the dispatch its store back.
+    pub fn callResult(
+        session: *PlanSession,
+        tables: *const PlanTables,
+        z_inst: Air.Inst.Index,
+    ) Zcu.SemaError!ValuePlacement {
+        if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
+            if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+                return .{ .direct = dispatch_inst };
+            }
+            // The switch slot is reissued by the entry zone on every drive, so a read crossing a
+            // further suspension cannot use it: the value takes a frame slot instead.
+            return .{ .frame = .call_result };
+        }
+        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
+            return .stack;
+        }
+        return .{ .frame = .call_result };
+    }
+
+    /// A value container's slot is written by its delivery and read by its consumers, so it takes the
+    /// entry zone when the two share a segment and the frame when a suspension separates them.
+    /// It has no direct placement at all: the `br` that delivers into the container writes the slot
+    /// itself, so there is always storage of the pass's involved.
+    pub fn valueContainer(
+        sema: *Sema,
+        session: *PlanSession,
+        tables: *const PlanTables,
+        container_inst: Air.Inst.Index,
+    ) Zcu.SemaError!ValuePlacement {
+        if (try valueContainerReadsStayInSegment(
+            sema,
+            &session.emission_order,
+            &session.graph,
+            &tables.call_result_target,
+            container_inst,
+        )) return .stack;
+        return .{ .frame = .value_container };
+    }
+
+    /// A resume value is written into the task's `.resuming` payload by the driver before it
+    /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
+    /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
+    /// fills, because the next resume overwrites the payload.
+    pub fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
+        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
+        return .{ .frame = .resume_value };
+    }
+};

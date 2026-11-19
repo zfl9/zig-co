@@ -1,8 +1,8 @@
-//! Call site decoding in the lowering pass.
+//! Call site decoding and child frame setup in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Call site decoding
-// ==== Call site decoding ====
+//   Call site decoding and child frame setup
+// ==== Call site decoding and child frame setup ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
@@ -10,12 +10,18 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const FailureOr = @import("./common.zig").FailureOr;
+const AirWriter = @import("./AirWriter.zig");
+const FailureOr = @import("./failure.zig").FailureOr;
+const FrameLayout = @import("./FrameLayout.zig");
+const StoreContext = @import("./AirWriter.zig").StoreContext;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const decodeAirFailure = @import("./common.zig").decodeAirFailure;
-const decodeCalleeFailure = @import("./common.zig").decodeCalleeFailure;
-const resolveIesUnion = @import("./EmittedBody.zig").resolveIesUnion;
-const z_hidden_param_count = @import("./common.zig").z_hidden_param_count;
+const decodeAirFailure = @import("./failure.zig").decodeAirFailure;
+const decodeCalleeFailure = @import("./failure.zig").decodeCalleeFailure;
+const logAllocStore = @import("./AirWriter.zig").logAllocStore;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
+const paramNeedsSlot = @import("./air_view.zig").paramNeedsSlot;
+const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
+const z_hidden_param_count = @import("./TaskHead.zig").z_hidden_param_count;
 
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
@@ -162,3 +168,78 @@ frame_ty: Type,
 /// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
 /// result is delivered through a slot the frame carries (see call_result_slot).
 callee_result_ty: Type,
+
+/// Write the child frame's parameter section: one store per declared runtime parameter that needs a
+/// slot, in declaration order, and return how many slots were written. Both paths that build a child
+/// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
+/// count has to be the `.arg` sequence the callee's prologue reads back;
+/// `assertFramePrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
+/// parameter can be missing.
+///
+/// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
+/// slot and must not shift the ones behind it.
+/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent. The
+/// spawn frame passes null because its store writes the argument tuple's field
+/// (`struct_field_val`), not a direct `alloc`: the check asks about an alloc operand, and the address
+/// travels through the tuple on that path. The emitter passes `.call_param`.
+pub fn appendUserParamStores(
+    writer: *AirWriter,
+    pt: Zcu.PerThread,
+    frame_typed: Air.Inst.Ref,
+    user_args: []const CallArg,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+    log_context: ?StoreContext,
+) Zcu.SemaError!usize {
+    const gpa = pt.zcu.gpa;
+    var slot_pos: usize = 0;
+    for (user_args) |arg| {
+        if (!try paramNeedsSlot(writer.sema, arg.param_ty)) continue;
+        const param_ptr = try writer.appendFieldPtr(
+            Air.internedToRef((try naturalPtrType(pt, arg.param_ty)).toIntern()),
+            frame_typed,
+            paramSlotFieldAt(slot_pos),
+        );
+        const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
+        if (log_context) |context| logAllocStore(writer.sema, arg.ref, context);
+        try out.appendSlice(gpa, &.{ param_ptr, param_store });
+        slot_pos += 1;
+    }
+    return slot_pos;
+}
+
+/// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
+/// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
+/// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
+/// `naturalPtrType` leaves it, so a report of "unresolved" keeps naming the fact it actually saw.
+pub fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    if (ty.zigTypeTag(zcu) != .error_union) return ty;
+    const set_idx = ip.errorUnionSet(ty.toIntern());
+    if (ip.indexToKey(set_idx) != .inferred_error_set_type) return ty;
+    const ies_func = zcu.funcInfo(ip.iesFuncIndex(set_idx));
+    const resolved = ies_func.resolvedErrorSetUnordered(ip);
+    if (resolved == .none) return null;
+    const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
+    return try pt.errorUnionType(Type.fromInterned(resolved), payload);
+}
+
+/// A call site copies its operands into the child frame from the plan, and the emitter reads that
+/// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
+/// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
+/// appends would dangle. Only the site whose own z instruction the walk just rewrote may take
+/// `replacement`: every site places its operand reads where that site stands, so another site's
+/// read can sit past a terminator or in another arm, and storing it would leave this setup reading
+/// an operand that does not dominate it.
+pub fn relinkSiteArgs(
+    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
+    z_inst: Air.Inst.Index,
+    def: Air.Inst.Index,
+    replacement: Air.Inst.Ref,
+) void {
+    const site = call_site_of.getPtr(z_inst) orelse return;
+    for (site.user_args.items) |*arg| {
+        const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
+        if (arg_inst == def) arg.ref = replacement;
+    }
+}

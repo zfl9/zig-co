@@ -11,152 +11,12 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirWriter = @import("./AirWriter.zig");
-const DriveStatusIndex = @import("./common.zig").DriveStatusIndex;
 const SwitchCasePlan = @import("./AirWriter.zig").SwitchCasePlan;
-const abortCompilation = @import("./common.zig").abortCompilation;
-const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
-const borrowBody = @import("./air_view.zig").borrowBody;
-const childrenOf = @import("./air_checks.zig").childrenOf;
+const abortCompilation = @import("./failure.zig").abortCompilation;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const dataOf = @import("./air_view.zig").dataOf;
-const enumFieldRef = @import("./air_view.zig").enumFieldRef;
-const max_body_nesting = @import("./common.zig").max_body_nesting;
-const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
-
-/// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
-/// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
-/// only the members used here. The mutex for the DriveStatus type lives in publishedDriveStatusType
-/// (call it first - it doubles as the gate).
-pub const BaseRefs = struct {
-    pc_ty: Type,
-    pc_ptr_ty_ref: Air.Inst.Ref,
-    yielded_ref: Air.Inst.Ref,
-    done_ref: Air.Inst.Ref,
-    anyopaque_ptr_ty: Type,
-    anyopaque_ptr_ty_ref: Air.Inst.Ref,
-    opt_anyopaque_ty: Type,
-    opt_anyopaque_ty_ref: Air.Inst.Ref,
-    null_opt_anyopaque_ref: Air.Inst.Ref,
-
-    pub fn derive(pt: Zcu.PerThread, drive_status_ty: Type, pc_ty: Type) Zcu.SemaError!BaseRefs {
-        const anyopaque_ptr_ty = try pt.ptrType(.{ .child = .anyopaque_type });
-        const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
-        return .{
-            .pc_ty = pc_ty,
-            .pc_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
-            .done_ref = try enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
-            .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
-            .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
-            .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
-            .anyopaque_ptr_ty = anyopaque_ptr_ty,
-            .opt_anyopaque_ty = opt_anyopaque_ty,
-        };
-    }
-};
-
-/// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
-/// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
-pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    if (zcu.z_drive_status_ty == .none) return null;
-    return .fromInterned(zcu.z_drive_status_ty);
-}
-
-/// Air sanity check that the freshly lowered AIR still describes itself consistently.
-///
-/// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
-/// taken before the array grows points into freed memory. In a release build the body then
-/// holds whatever the allocator left behind, an instruction index that names nothing or a
-/// payload extent that runs off the array, and nothing complains until something much later
-/// walks that body. Verifying what the array claims about itself reports the corruption next
-/// to the rewrite that caused it. Runs in every build mode: the tripwire must not depend on
-/// the compiler's own optimize mode.
-///
-/// Member uniqueness is deliberately not checked here: a rewrite can list one value under several
-/// paths (the same body is entered more than once), so a repeated member is a normal shape once the
-/// pass has run.
-///
-/// A violation panics (`abortCompilation`): an AIR table contradicting itself is the pass breaking
-/// its own invariant, never a shape a program can have.
-pub fn assertLoweredAir(sema: *const Sema) void {
-    // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
-    // instruction inside a `defer` expands, so the self-description check reaches them through
-    // the sites that own them -- the same `.z_call` arm the search and the locator use.
-    assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
-}
-
-/// Walk one laid-down body and its containers, checking that every member names an instruction the
-/// AIR table actually holds and that every container decodes through `childrenOf` -- the same
-/// helper the success-path asserts use, so this tripwire and those asserts cannot drift apart. A
-/// switch stores variable-width case records instead of fixed slots, so it expands through
-/// `unwrapSwitch` here exactly as that helper's own callers do. `depth` is the recursion budget:
-/// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
-/// a malformed body would otherwise recurse without bound.
-fn assertBodyShape(
-    sema: *const Sema,
-    body: []const Air.Inst.Index,
-    depth: usize,
-) void {
-    // The nesting limit is the body tree's (`max_body_nesting` refuses past it); this is the
-    // runaway-recursion backstop for a body that never went through the body-tree walk.
-    if (depth > max_body_nesting) return;
-    const tags = sema.air_instructions.items(.tag);
-    const inst_count = tags.len;
-    for (body) |inst| {
-        const idx = @intFromEnum(inst);
-        // A body member names an instruction that exists (abortCompilation, not a recoverable
-        // check: the panic message is the diagnosis, and the pass would otherwise read it out of
-        // bounds deeper in).
-        if (idx >= inst_count) abortCompilation("body member {d} out of range (air len {d})", .{ idx, inst_count });
-        const tag = tags[idx];
-        // The fixed-layout containers decode through the same helper the success-path asserts use,
-        // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
-        // case records instead of fixed-width entries and is expanded here, exactly as the callers of
-        // that helper expand it.
-        if (tag == .switch_br or tag == .loop_switch_br) {
-            const view = airViewOf(sema);
-            const unwrapped_switch = view.unwrapSwitch(inst);
-            var case_iter = unwrapped_switch.iterateCases();
-            while (case_iter.next()) |switch_case| {
-                assertBodyShape(sema, switch_case.body, depth + 1);
-            }
-            assertBodyShape(sema, case_iter.elseBody(), depth + 1);
-            continue;
-        }
-        // A cancel cleanup is not a container body: its range lives in the site's payload and an
-        // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
-        // rather than by the emitter reading past the table.
-        if (tag == .z_call) {
-            const z_call_payload = airViewOf(sema).extraData(
-                Air.ZCall,
-                sema.air_instructions.items(.data)[idx].ty_pl.payload,
-            ).data;
-            if (z_call_payload.cleanup_len != 0) {
-                const cleanup_body = borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
-                assertBodyShape(sema, cleanup_body.get(), depth + 1);
-            }
-            continue;
-        }
-        const children = childrenOf(sema, inst) orelse
-            abortCompilation("container {s} {d} does not decode", .{ @tagName(tag), idx });
-        for (children.bodies) |maybe_child| {
-            const child = maybe_child orelse continue;
-            assertBodyShape(sema, child.get(), depth + 1);
-        }
-    }
-}
-
-/// Slot type for the program counter of a lowered zfn with `suspend_point_count` suspend points. The pc holds a
-/// dense index -- zero for the entry, one past a suspend ordinal for a resume -- so its largest value is the
-/// suspend point count itself, and a narrow slot both shrinks the frame and lets the layout pack whatever
-/// follows closer.
-pub fn pcSlotType(suspend_point_count: usize) Type {
-    if (suspend_point_count <= std.math.maxInt(u8)) return Type.fromInterned(.u8_type);
-    if (suspend_point_count <= std.math.maxInt(u16)) return Type.fromInterned(.u16_type);
-    return Type.fromInterned(.u32_type);
-}
+const fieldPtrOf = @import("./air_view.zig").fieldPtrOf;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and
@@ -525,23 +385,86 @@ pub fn emitEntryDispatch(
     return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
 }
 
-/// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
-/// zfn body, for the refusal the rewrite walks report. The labels below are the decision record: the
-/// walk lockstep gate requires them to equal its acknowledged unsupported set, so covering one of
-/// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
-/// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
-/// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
-/// an unlowered tag are `.decode.air`.
-pub fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
-    // The target is not the constraint: Sema admits these instructions only on the target that owns
-    // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
-    // and the pass has no lowering for them. Saying "only available on the wasm target" here would
-    // name a target the compilation is already using, so the note names the body instead.
-    return switch (tag) {
-        .wasm_memory_size => "a zfn body cannot use `@wasmMemorySize`",
-        .work_group_id, .work_group_size, .work_item_id => "a zfn body cannot use a work-group builtin (`@workGroupId`, `@workGroupSize` or `@workItemId`)",
-        else => abortCompilation("operand walk has no arm for {s} and no unsupported-tag wording", .{@tagName(tag)}),
-    };
+/// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
+/// and that every such slot was written through a field pointer whose pointee is the type the frame
+/// declares there. The slot count comes from the site's own cursor and the types from the published
+/// frame, so this is the join that turns "the site wrote something" into "the site wrote the layout".
+///
+/// A frame's parameter slots are bounded by the user's parameter count, so the index space has no upper bound a
+/// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
+/// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
+/// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
+pub fn assertFramePrologueSlotsWritten(
+    sema: *const Sema,
+    prologue_insts: []const Air.Inst.Index,
+    frame_ptr: Air.Inst.Ref,
+    frame_ty: Type,
+    param_slot_count: usize,
+    prologue_kind: []const u8,
+) void {
+    if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, FrameLayout.pc) == null) {
+        abortCompilation("{s} prologue did not write the frame program counter", .{prologue_kind});
+    }
+    const zcu = sema.pt.zcu;
+    const field_count = frame_ty.structFieldCount(zcu);
+    for (0..param_slot_count) |slot_pos| {
+        const slot = paramSlotFieldAt(slot_pos);
+        if (slot >= field_count) {
+            abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
+                prologue_kind, slot, field_count,
+            });
+        }
+        const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
+            abortCompilation("{s} prologue did not write frame parameter slot {d}", .{ prologue_kind, slot });
+        };
+        const store_target_inst = store_target.toIndex() orelse {
+            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-instruction pointer", .{
+                prologue_kind, slot,
+            });
+        };
+        const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
+            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
+                prologue_kind, slot,
+            });
+        };
+        const declared_ty = frame_ty.fieldType(slot, zcu);
+        if (written_ty.toIntern() != declared_ty.toIntern()) {
+            abortCompilation("{s} prologue wrote frame parameter slot {d} as type {d} but the frame declares {d}", .{
+                prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
+            });
+        }
+    }
+}
+
+/// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
+/// pointer `set_union_tag` tags. Null when the prologue has no such write.
+pub fn findPrologueStoreTarget(
+    sema: *const Sema,
+    prologue_insts: []const Air.Inst.Index,
+    base: Air.Inst.Ref,
+    field: usize,
+) ?Air.Inst.Ref {
+    const tags = sema.air_instructions.items(.tag);
+    const datas = sema.air_instructions.items(.data);
+    for (prologue_insts) |inst| {
+        const store_target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
+            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
+            else => continue,
+        };
+        const store_target_inst = store_target.toIndex() orelse continue;
+        const field_ptr = fieldPtrOf(sema, store_target_inst) orelse continue;
+        if (field_ptr.base.toIndex() != base.toIndex()) continue;
+        if (@as(usize, field_ptr.field) == field) return store_target;
+    }
+    return null;
+}
+
+/// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
+/// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
+/// field pointer cannot be checked that way and reports null.
+fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
+    const field_ptr = fieldPtrOf(sema, field_ptr_inst) orelse return null;
+    return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
 
 test "frame layout numbers the slots in group order and reaches all four ranks" {
@@ -616,14 +539,6 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
             layout.local_sources.items.len,
         );
     }
-}
-
-test "pc slot type narrows to the widest rank the dispatch has to address" {
-    try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(0));
-    try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(255));
-    try std.testing.expectEqual(Type.fromInterned(.u16_type), pcSlotType(256));
-    try std.testing.expectEqual(Type.fromInterned(.u16_type), pcSlotType(65535));
-    try std.testing.expectEqual(Type.fromInterned(.u32_type), pcSlotType(65536));
 }
 
 test "frame layout keeps the locals base total when no local was appended" {

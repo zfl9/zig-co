@@ -11,16 +11,13 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const FrameSlotSource = @import("./FrameLayout.zig").FrameSlotSource;
-const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
-const SpillPlan = @import("./plans.zig").SpillPlan;
+const SpillPlan = @import("./SpillPlan.zig");
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const dataOf = @import("./air_view.zig").dataOf;
-const log = @import("./common.zig").log;
-const valueContainerReadsStayInSegment = @import("./placement_checks.zig").valueContainerReadsStayInSegment;
-const zInstResultReadsStayInSegment = @import("./placement_checks.zig").zInstResultReadsStayInSegment;
+const log = @import("./failure.zig").log;
 
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
 /// placement events, and naming them once is what keeps six events readable as one family: every
@@ -48,33 +45,6 @@ const PlacementTally = struct {
         self.count += other.count;
         self.bytes += other.bytes;
     }
-};
-
-/// Where a value path puts a value it has to place. The three value paths return it -- call result,
-/// value container and resume value -- so "two maps, who contains whom" becomes one expression at
-/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`: that
-/// one also carries the reason a promotion happened, and is never `direct`, because a local has
-/// storage by definition.
-///
-/// Every path's answer is one of `Placement`'s three buckets, so the buckets and the two concrete
-/// answers share the word: `Placement` is the vocabulary the tallies are indexed by, and
-/// `ValuePlacement` / `LocalAddress.Placement` are the answers a path produces, each carrying what
-/// its own question needs -- an `alloc` the reason, a value the dispatch whose store its delivery
-/// replaces. The concrete types stay distinct because the questions do: an `alloc` asks "where does
-/// this storage live", and its answer decides how every use of the address is rewritten; a value
-/// asks "which storage covers this live range", and its answer decides where one definition is read
-/// from. Sharing a name across the two containers is deliberate; a bare `Placement` is the buckets,
-/// and the local answer has to be written `LocalAddress.Placement` even inside that container, so
-/// the compiler names which one a site means.
-///
-/// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
-/// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
-/// this delivery replaces -- a dispatch-fed call result lands in the loop switch's slot, so the
-/// dispatch has nothing left to store -- and is null when no dispatch is involved.
-const ValuePlacement = union(enum) {
-    direct: ?Air.Inst.Index,
-    stack,
-    frame: FrameSlotSource,
 };
 
 /// One event's tallies, indexed by placement. A kind that cannot take a placement leaves it empty,
@@ -113,76 +83,6 @@ const Placed = struct {
             sum.add(self.placed(@field(Placement, field.name)));
         }
         return sum;
-    }
-};
-
-/// The decisions the three value paths make, gathered so `SlotLayout.init` reads as a sequence of
-/// questions rather than a sequence of `put` calls. Each function answers one path's question and
-/// writes no table: it reads the ones its question needs and returns the answer, which the caller
-/// records where that path's tables live, because a call result, a container and a resume value each
-/// keep their own stack alloca, their own frame slot map and their own direct marker. What the three
-/// share is the question and the vocabulary of the answer, not the storage of it.
-///
-/// `loop_switch` and `register_value` are absent on purpose. A loop switch's operand is
-/// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
-/// `SpillPlan`'s answer rather than a question asked here; giving either an empty decision function
-/// would say "this path decides" where it does not.
-pub const ValuePlacementDecision = struct {
-    /// A call result reaches its consumer in the consumer's own location when that consumer is the
-    /// only read and the callee can write it, in an entry-zone slot when every read shares the
-    /// segment that produces the result, and in the frame otherwise.
-    ///
-    /// A dispatch-fed result is the first answer even though it is not the only read: the loop
-    /// switch's slot is the destination the dispatch would have stored into, so the callee writes it
-    /// and the dispatch keeps only its jump. The type check keeps a result the slot cannot carry on
-    /// the caller-side path, and a read that crosses a further suspension drops the entry and takes
-    /// the frame slot, which gives the dispatch its store back.
-    pub fn callResult(
-        session: *PlanSession,
-        tables: *const PlanTables,
-        z_inst: Air.Inst.Index,
-    ) Zcu.SemaError!ValuePlacement {
-        if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-            if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
-                return .{ .direct = dispatch_inst };
-            }
-            // The switch slot is reissued by the entry zone on every drive, so a read crossing a
-            // further suspension cannot use it: the value takes a frame slot instead.
-            return .{ .frame = .call_result };
-        }
-        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, z_inst)) {
-            return .stack;
-        }
-        return .{ .frame = .call_result };
-    }
-
-    /// A value container's slot is written by its delivery and read by its consumers, so it takes the
-    /// entry zone when the two share a segment and the frame when a suspension separates them.
-    /// It has no direct placement at all: the `br` that delivers into the container writes the slot
-    /// itself, so there is always storage of the pass's involved.
-    pub fn valueContainer(
-        sema: *Sema,
-        session: *PlanSession,
-        tables: *const PlanTables,
-        container_inst: Air.Inst.Index,
-    ) Zcu.SemaError!ValuePlacement {
-        if (try valueContainerReadsStayInSegment(
-            sema,
-            &session.emission_order,
-            &session.graph,
-            &tables.call_result_target,
-            container_inst,
-        )) return .stack;
-        return .{ .frame = .value_container };
-    }
-
-    /// A resume value is written into the task's `.resuming` payload by the driver before it
-    /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
-    /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
-    /// fills, because the next resume overwrites the payload.
-    pub fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
-        if (zInstResultReadsStayInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
-        return .{ .frame = .resume_value };
     }
 };
 

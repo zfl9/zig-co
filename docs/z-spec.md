@@ -95,7 +95,7 @@ zfn name(params) T { body }
 // root.zig（无声明则全缺省）
 // 声明钩子：**只声明类型/常量，不含行为**；
 // 结构体本体作为运行时载荷内联进 @Task()。
-// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`，现位于 `src/z_lowering/common.zig`）。
+// 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`，现位于 `src/z_lowering/TaskHead.zig`）。
 pub const ZTaskContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
@@ -724,7 +724,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 - computed-goto（dispatch-v3）设计的本意即 Duff's-device 式：body 原样保留＋labels＋入口跳入
  （`~/ztask/src/z_task.hpp` 核心语义优势）。
-- deny-list（`src/z_lowering/common.zig:195` "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
+- deny-list（`src/z_lowering/BodyTree.zig` 的 `max_body_nesting` 注释 "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
   不是设计使然。flatten 与 dispatch-v3 自相矛盾。
 
 ### 2. 等价性（不另造跳转原语）

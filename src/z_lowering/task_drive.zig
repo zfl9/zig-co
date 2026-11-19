@@ -11,27 +11,28 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirWriter = @import("./AirWriter.zig");
-const DriveStatusIndex = @import("./common.zig").DriveStatusIndex;
-const Failure = @import("./common.zig").Failure;
-const FailureOr = @import("./common.zig").FailureOr;
+const DriveStatusIndex = @import("./TaskHead.zig").DriveStatusIndex;
+const Failure = @import("./failure.zig").Failure;
+const FailureOr = @import("./failure.zig").FailureOr;
 const InstLoc = @import("./InstLoc.zig");
-const TaskHead = @import("./common.zig").TaskHead;
-const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
-const TaskStateIndex = @import("./common.zig").TaskStateIndex;
+const TaskHead = @import("./TaskHead.zig");
+const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
+const TaskStateIndex = @import("./TaskHead.zig").TaskStateIndex;
 const abiSizeOrFail = @import("./air_view.zig").abiSizeOrFail;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const assertLoweredAir = @import("./FrameLayout.zig").assertLoweredAir;
+const assertLoweredAir = @import("./air_checks.zig").assertLoweredAir;
 const dataOf = @import("./air_view.zig").dataOf;
-const decodeDriveFailure = @import("./common.zig").decodeDriveFailure;
-const emitTerminalSequence = @import("./air_view.zig").emitTerminalSequence;
+const decodeDriveFailure = @import("./failure.zig").decodeDriveFailure;
+const emitTerminalSequence = @import("./TaskHead.zig").emitTerminalSequence;
 const enumFieldRef = @import("./air_view.zig").enumFieldRef;
-const expandCancelOne = @import("./task_spawn.zig").expandCancelOne;
-const expandResumeOne = @import("./task_spawn.zig").expandResumeOne;
 const findNextExpansionInst = @import("./InstLoc.zig").findNextExpansionInst;
 const locateInstBody = @import("./InstLoc.zig").locateInstBody;
-const log = @import("./common.zig").log;
-const publishedDriveStatusType = @import("./FrameLayout.zig").publishedDriveStatusType;
+const log = @import("./failure.zig").log;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
+const publishedDriveStatusType = @import("./TaskHead.zig").publishedDriveStatusType;
+const replaceZInstWithNoOp = @import("./InstLoc.zig").replaceZInstWithNoOp;
 const setBlockBody = @import("./air_view.zig").setBlockBody;
+const spliceAtLoc = @import("./InstLoc.zig").spliceAtLoc;
 const tagOf = @import("./air_view.zig").tagOf;
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
@@ -486,6 +487,113 @@ fn emitDriveCall(
     });
     try out.append(gpa, drive_call_inst);
     return drive_call_inst;
+}
+
+/// Expand a single z_resume. A failure carries the refusing origin; the caller leaves the z
+/// instruction unexpanded and preserves the baseline.
+fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const gpa = pt.zcu.gpa;
+    const drive_inputs = switch (try decodeDriveInputs(pt, sema, z_inst)) {
+        .ok => |inputs| inputs,
+        .failure => |failure| return .{ .failure = failure },
+    };
+    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs)) {
+        .ok => |sequence| sequence,
+        .failure => |failure| return .{ .failure = failure },
+    };
+    defer sequence.deinit(gpa);
+    try spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
+    replaceZInstWithNoOp(sema, z_inst);
+    return .{ .ok = {} };
+}
+
+/// Expand a single z_cancel (canceling set-bit + thin resume wrapper; already-set skips
+/// driving). A failure carries the refusing origin; the caller leaves the z instruction unexpanded
+/// and preserves the baseline. Outer native if (is_cancel? skip : set-bit + drive); drive all inside
+/// the else arm, the main splice takes only [cancel_ptr, is_c, outer] (single home, yield-value
+/// discipline). `.canceled` finale translation is left to the terminal sequence (a body returns
+/// only yielded/done to its caller).
+fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
+    const gpa = pt.zcu.gpa;
+    const drive_inputs = switch (try decodeDriveInputs(pt, sema, z_inst)) {
+        .ok => |inputs| inputs,
+        .failure => |failure| return .{ .failure = failure },
+    };
+    // cancel flag bit (Task.canceling: bool).
+    const bool_ty = Type.fromInterned(.bool_type);
+    var writer = AirWriter{ .sema = sema };
+    const cancel_ptr_inst = try writer.appendFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
+        drive_inputs.task_ref,
+        TaskHeadLayout.canceling,
+    );
+    const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
+    const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
+    var sequence = switch (try emitDriveSequence(pt, sema, &drive_inputs)) {
+        .ok => |sequence| sequence,
+        .failure => |failure| return .{ .failure = failure },
+    };
+    defer sequence.deinit(gpa);
+    const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type,
+        .payload = 0,
+    } } });
+    const then_br_inst = try writer.appendBr(outer_block_inst, .void_value);
+    // A cond_br arm is a body, so it has to end in a terminator even when the instructions before
+    // it already leave in every path. This one belongs to the outer arm, whose last instruction is
+    // the gate block; the gate keeps its own.
+    const outer_else_br_inst = try writer.appendBr(outer_block_inst, .void_value);
+    // Endpoint gate: the two finales are mutually exclusive, and a finished result must not be
+    // re-judged, so a cancel that arrives
+    // after the task retired leaves the task exactly as it is -- no flag, no drive. A suspended
+    // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
+    // states are unreachable from a driver (the drive is synchronous, see emitDriveSequence) and
+    // fall through to the drive guard, which reports them as the misuse they are.
+    const state_ptr_inst = try writer.appendFieldPtr(
+        Air.internedToRef((try naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
+        drive_inputs.task_ref,
+        TaskHeadLayout.state,
+    );
+    const state_value_inst = try writer.appendLoad(
+        Air.internedToRef(drive_inputs.state_union_ty.toIntern()),
+        state_ptr_inst.toRef(),
+    );
+    const state_tag_inst = try writer.appendInst(.{ .tag = .get_union_tag, .data = .{ .ty_op = .{
+        .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
+        .operand = state_value_inst.toRef(),
+    } } });
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
+    const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
+    const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = .void_type,
+        .payload = 0,
+    } } });
+    // Both gate arms break to the gate block itself, and the fall-through that follows it
+    // (`outer_else_br_inst`) leaves the outer arm. A non-noreturn block must be a branch target or
+    // liveness sees a block no `br` names.
+    const gate_skip_br_inst = try writer.appendBr(gate_block_inst, .void_value);
+    var gate_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer gate_arm.deinit(gpa);
+    try gate_arm.append(gpa, store_true_inst);
+    try gate_arm.appendSlice(gpa, sequence.items);
+    try gate_arm.append(gpa, try writer.appendBr(gate_block_inst, .void_value));
+    const gate_cond_inst = try writer.appendCondBr(is_terminal_inst.toRef(), &.{gate_skip_br_inst}, gate_arm.items);
+    try setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
+    var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer else_arm.deinit(gpa);
+    try else_arm.appendSlice(gpa, &.{
+        state_ptr_inst,   state_value_inst, state_tag_inst,  is_done_inst,
+        is_canceled_inst, is_terminal_inst, gate_block_inst, outer_else_br_inst,
+    });
+    const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items);
+    try setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
+    var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer cancel_prefix.deinit(gpa);
+    try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_inst, is_canceling_inst, outer_block_inst });
+    try spliceAtLoc(sema, drive_inputs.inst_loc, cancel_prefix.items);
+    replaceZInstWithNoOp(sema, z_inst);
+    return .{ .ok = {} };
 }
 
 test "the drive guard's safety decision follows the build mode" {

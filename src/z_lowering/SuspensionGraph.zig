@@ -10,18 +10,17 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const BodyKind = @import("./common.zig").BodyKind;
+const BodyKind = @import("./BodyTree.zig").BodyKind;
 const BodyTree = @import("./BodyTree.zig");
-const EmissionOrder = @import("./plans.zig").EmissionOrder;
-const FailureOr = @import("./common.zig").FailureOr;
+const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureOr = @import("./failure.zig").FailureOr;
 const InstTable = @import("./BodyTree.zig").InstTable;
-const LiveAcrossSuspendKind = @import("./plans.zig").LiveAcrossSuspendKind;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const dataOf = @import("./air_view.zig").dataOf;
-const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
-const log = @import("./common.zig").log;
-const no_node = @import("./plans.zig").no_node;
+const decodeAirFailureFmt = @import("./failure.zig").decodeAirFailureFmt;
+const log = @import("./failure.zig").log;
+const no_node = @import("./EmissionOrder.zig").no_node;
 const tagOf = @import("./air_view.zig").tagOf;
 
 /// Record one read the graph separates from its anchor by a back edge, and answer whether the read
@@ -1066,6 +1065,27 @@ pub fn buildSuspensionGraph(
     graph_transferred = true;
     return .{ .ok = graph };
 }
+
+/// The placement paths that report a `live-across-suspend` record, one member each. The kind is a
+/// closed set because the event's shape is a contract the `live-across-suspend-reach` gate reads: a
+/// producer that invented a name would print a line the gate counts under no key, and the count it
+/// was meant to contribute would vanish from a total that still looked complete.
+///
+/// The member answers "which path kept this value alive", not "what storage did it get": `local` is
+/// an address the promotion decision followed, `z_inst` a call result, `container` a value container's
+/// slot, and `register_value` a spilled definition. All four are the same observation -- a read a
+/// position comparison calls same-segment but a loop carries around to execute after a suspension --
+/// so they share one helper (`liveAcrossSuspend`) and differ only in the name they print.
+const LiveAcrossSuspendKind = enum {
+    local,
+    z_inst,
+    container,
+    register_value,
+
+    pub fn token(self: LiveAcrossSuspendKind) []const u8 {
+        return @tagName(self);
+    }
+};
 
 test "an unreachable read is placed by emission order on either side of the start" {
     const gpa = std.testing.allocator;

@@ -10,10 +10,12 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const abortCompilation = @import("./common.zig").abortCompilation;
+const abortCompilation = @import("./failure.zig").abortCompilation;
+const log = @import("./failure.zig").log;
 const airViewOf = @import("./air_view.zig").airViewOf;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
 const appendBodyWords = @import("./air_view.zig").appendBodyWords;
+const tagOf = @import("./air_view.zig").tagOf;
 
 /// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
 /// body that hands control to the case's label (the caller builds the jump first), and the source
@@ -367,4 +369,33 @@ pub fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaErr
     const sema = writer.sema;
     const payload = try appendBodyWords(sema, body);
     sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = payload;
+}
+
+/// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
+/// declared here instead of appearing as a free string in one log line.
+pub const StoreContext = enum {
+    call_param,
+    block_value,
+    ret_store,
+    spill_def,
+
+    pub fn token(self: StoreContext) []const u8 {
+        return switch (self) {
+            .call_param => "call-param",
+            .block_value => "block-value",
+            .ret_store => "ret-store",
+            .spill_def => "spill-def",
+        };
+    }
+};
+
+/// Name the context when a store the pass inserts hands an `alloc` address to a slot. A local's
+/// address is frame storage in its own right, so the redirect never touches the `alloc` itself;
+/// storing that address again would keep an operand the body never lays down.
+pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void {
+    const idx = rhs.toIndex() orelse return;
+    if (tagOf(sema, idx) != .alloc) return;
+    log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
+        context.token(), @intFromEnum(idx), sema.air_instructions.len,
+    });
 }

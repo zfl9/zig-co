@@ -235,7 +235,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 不是某个当时够用的数字。`check-source-parsing.py` 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
-lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/common.zig`）以 `});` 收尾而不是 `);`，
+lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/failure.zig`）以 `});` 收尾而不是 `);`，
 窗口于是一路吃到下面两个调用，把 53 处 helper 格式串读成 62 处。多出来的都是重复键，所以字段词表检查
 看不出差别——但一个只在**下一个**调用里出现的键会被这里当成已打印而放行。
 

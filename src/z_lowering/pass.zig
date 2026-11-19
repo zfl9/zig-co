@@ -3,7 +3,6 @@
 // Navigation map (file order; every section banner repeats the name below).
 //   Pass entry
 // ==== Pass entry ====
-const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
@@ -11,17 +10,16 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirSnapshot = @import("./air_checks.zig").AirSnapshot;
-const Failure = @import("./common.zig").Failure;
-const FnLoweringRecord = @import("./common.zig").FnLoweringRecord;
-const abortCompilation = @import("./common.zig").abortCompilation;
-const alwaysAssert = @import("./common.zig").alwaysAssert;
-const assertLoweredAir = @import("./FrameLayout.zig").assertLoweredAir;
+const Failure = @import("./failure.zig").Failure;
+const abortCompilation = @import("./failure.zig").abortCompilation;
+const alwaysAssert = @import("./failure.zig").alwaysAssert;
+const assertLoweredAir = @import("./air_checks.zig").assertLoweredAir;
 const countUnloweredZInsts = @import("./diagnostics.zig").countUnloweredZInsts;
 const dropFrameKeys = @import("./BodyTree.zig").dropFrameKeys;
 const expandDrive = @import("./task_drive.zig").expandDrive;
 const expandSpawn = @import("./task_spawn.zig").expandSpawn;
 const firstUnloweredTag = @import("./diagnostics.zig").firstUnloweredTag;
-const log = @import("./common.zig").log;
+const log = @import("./failure.zig").log;
 const lowerZFnBody = @import("./emit_plan.zig").lowerZFnBody;
 const reportFailureAtSource = @import("./diagnostics.zig").reportFailureAtSource;
 
@@ -213,3 +211,19 @@ pub fn lowerFnBody(
         }
     }
 }
+
+/// One lowering record per analyzed function: the z instruction counts the pass reads, and
+/// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
+/// in a branch Sema pruned) and still be lowered.
+const FnLoweringRecord = struct {
+    is_zfn: bool,
+    z_yield_count: u32 = 0,
+    z_call_count: u32 = 0,
+    z_spawn_count: u32 = 0,
+    z_resume_count: u32 = 0,
+    z_cancel_count: u32 = 0,
+    z_task_count: u32 = 0,
+    /// The zfn body was laid down and proved clean: frame registered, no live z instruction
+    /// left. The exit check reports a body that is not; plain functions never set it.
+    is_lowered: bool = false,
+};

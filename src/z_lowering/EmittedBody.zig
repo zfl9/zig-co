@@ -10,23 +10,25 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
-const EmissionOrder = @import("./plans.zig").EmissionOrder;
-const Failure = @import("./common.zig").Failure;
-const FailureOr = @import("./common.zig").FailureOr;
+const EmissionOrder = @import("./EmissionOrder.zig");
+const Failure = @import("./failure.zig").Failure;
+const FailureOr = @import("./failure.zig").FailureOr;
 const InstTable = @import("./BodyTree.zig").InstTable;
 const LocalAddress = @import("./LocalAddress.zig");
+const DefinitionVisibility = @import("./operand_walk.zig").DefinitionVisibility;
 const RefReader = @import("./operand_walk.zig").RefReader;
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const TaskHeadLayout = @import("./common.zig").TaskHeadLayout;
-const abortCompilation = @import("./common.zig").abortCompilation;
+const TaskHeadLayout = @import("./TaskHead.zig").TaskHeadLayout;
+const abortCompilation = @import("./failure.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
+const naturalPtrType = @import("./air_view.zig").naturalPtrType;
 const dataOf = @import("./air_view.zig").dataOf;
-const emittedBodyFailure = @import("./common.zig").emittedBodyFailure;
-const instructionFailure = @import("./common.zig").instructionFailure;
-const log = @import("./common.zig").log;
+const emittedBodyFailure = @import("./failure.zig").emittedBodyFailure;
+const instructionFailure = @import("./failure.zig").instructionFailure;
+const log = @import("./failure.zig").log;
 const tagOf = @import("./air_view.zig").tagOf;
-const walkInstruction = @import("./plan_build.zig").walkInstruction;
+const walkInstruction = @import("./operand_walk.zig").walkInstruction;
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
@@ -124,39 +126,6 @@ fn appendBranchTarget(
     const target = label_block.get(id) orelse abortCompilation("branch target without a label block", .{});
     try out.append(gpa, target);
 }
-
-/// Answers "is the definition this operand names visible at this use" for one laid-down body. A
-/// definition is visible when its block dominates the use's block, or when it sits earlier in the
-/// use's own block; labels are values only across blocks, so an earlier label in the same block
-/// names no definition. Blocks no path from the entry reaches answer `true` for every definition
-/// outside themselves -- what the reachability test that measured dominance block by block said
-/// about them too, since a block nothing can reach falls out of the entry's paths either way.
-pub const DefinitionVisibility = struct {
-    sema: *const Sema,
-    /// Laid-down position of every body instruction; anything else reads as absent.
-    pos_of: *const InstTable,
-    block_of_pos: []const u32,
-    /// Dominator-tree preorder intervals (`dominatorIntervals`); an unreachable block keeps the
-    /// sentinel, so no interval test can match it.
-    enter: []const u32,
-    exit: []const u32,
-    reachable: *const std.DynamicBitSetUnmanaged,
-    at_block: u32,
-    at_pos: u32,
-
-    pub fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
-        const pos = visibility.pos_of.get(inst) orelse return false;
-        const def_block = visibility.block_of_pos[pos];
-        if (def_block == visibility.at_block) {
-            if (pos >= visibility.at_pos) return false;
-            return tagOf(visibility.sema, inst) != .z_label;
-        }
-        if (!visibility.reachable.isSet(visibility.at_block)) return true;
-        if (!visibility.reachable.isSet(def_block)) return false;
-        return visibility.enter[def_block] <= visibility.enter[visibility.at_block] and
-            visibility.exit[visibility.at_block] <= visibility.exit[def_block];
-    }
-};
 
 /// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
@@ -819,47 +788,6 @@ pub fn assertHiddenRegionsStayTyped(
             abortCompilation("z lowering wrote the task head as a whole (use_tag={s})", .{@tagName(tag)});
         }
     }
-}
-
-/// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
-/// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
-/// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
-/// `naturalPtrType` leaves it, so a report of "unresolved" keeps naming the fact it actually saw.
-pub fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    if (ty.zigTypeTag(zcu) != .error_union) return ty;
-    const set_idx = ip.errorUnionSet(ty.toIntern());
-    if (ip.indexToKey(set_idx) != .inferred_error_set_type) return ty;
-    const ies_func = zcu.funcInfo(ip.iesFuncIndex(set_idx));
-    const resolved = ies_func.resolvedErrorSetUnordered(ip);
-    if (resolved == .none) return null;
-    const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
-    return try pt.errorUnionType(Type.fromInterned(resolved), payload);
-}
-
-/// The real `@Task()` type behind a zfn's erased task parameter: the hidden parameter erases to
-/// `*anyopaque`, so its layout is unusable and the registry has to supply the real one
-/// (`Zcu.zTaskTypeOf` owns the key chain). The compilation's one context type stands behind every
-/// zfn's erased parameter; a miss means the registration never happened, and a caller that needs the
-/// layout has to refuse rather than guess.
-pub fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
-    const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
-    return Type.fromInterned(task_ty);
-}
-
-/// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
-/// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
-/// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
-/// aligned address. Promising less than the
-/// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
-/// byte-aligned pointer as unaligned -- so `checkEmittedBody` rejects any frame-derived pointer that
-/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
-/// access.
-pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
-    return pt.ptrType(.{
-        .child = pointee.toIntern(),
-    });
 }
 
 test "the dominator intervals answer dominance over a diamond" {
