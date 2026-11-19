@@ -22,6 +22,7 @@ const dataOf = @import("./air_view.zig").dataOf;
 const enumFieldRef = @import("./air_view.zig").enumFieldRef;
 const max_body_nesting = @import("./common.zig").max_body_nesting;
 const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
+
 /// Base interned types/refs the flat emitter derives once at entry (drive/spawn derive
 /// their own - the member set differs). Pure intern-pool values: derive once, then unwrap
 /// only the members used here. The mutex for the DriveStatus type lives in publishedDriveStatusType
@@ -53,6 +54,7 @@ pub const BaseRefs = struct {
         };
     }
 };
+
 /// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
 /// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
 pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
@@ -61,6 +63,7 @@ pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
     if (zcu.z_drive_status_ty == .none) return null;
     return .fromInterned(zcu.z_drive_status_ty);
 }
+
 /// Air sanity check that the freshly lowered AIR still describes itself consistently.
 ///
 /// Lowering reads and rewrites one air_extra array, and Zig has no borrow checking: a slice
@@ -83,6 +86,7 @@ pub fn assertLoweredAir(sema: *const Sema) void {
     // the sites that own them -- the same `.z_call` arm the search and the locator use.
     assertBodyShape(sema, airViewOf(sema).getMainBody(), 0);
 }
+
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
 /// AIR table actually holds and that every container decodes through `childrenOf` -- the same
 /// helper the success-path asserts use, so this tripwire and those asserts cannot drift apart. A
@@ -143,6 +147,7 @@ fn assertBodyShape(
         }
     }
 }
+
 /// Slot type for the program counter of a lowered zfn with `suspend_point_count` suspend points. The pc holds a
 /// dense index -- zero for the entry, one past a suspend ordinal for a resume -- so its largest value is the
 /// suspend point count itself, and a narrow slot both shrinks the frame and lets the layout pack whatever
@@ -152,6 +157,7 @@ pub fn pcSlotType(suspend_point_count: usize) Type {
     if (suspend_point_count <= std.math.maxInt(u16)) return Type.fromInterned(.u16_type);
     return Type.fromInterned(.u32_type);
 }
+
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and
 /// nothing can occupy a slot without naming which decision asked for it.
@@ -179,6 +185,7 @@ pub const FrameSlotSource = enum {
     /// its slot where it is defined and reloads at every read (see `SpillPlan`).
     register_value,
 };
+
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the locals (frame-resident
 /// local storage: promoted `alloc`s and the temporaries that need a home across a suspension) and
@@ -203,8 +210,10 @@ pub const FrameSlotSource = enum {
 /// order is free. What is left reads as identity, inputs, the storage the pass keeps in the frame,
 /// and the child frame a callee writes into.
 const FrameLayout = @This();
+
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 pub const pc: usize = 0;
+
 /// First frame field after the program counter: the parameter slots follow it in declaration
 /// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
 /// A site counts slots with its own cursor, never with the declared argument position.
@@ -399,6 +408,7 @@ pub fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerTh
         .field_aligns = self.aligns.items,
     }));
 }
+
 /// The frame field that holds user parameter `slot_pos`'s slot. The parameter frame order and the
 /// ABI's user-parameter order are the same sequence, so every site that names a parameter's field --
 /// the call setup that writes it, the prologue's check, the rewrite and the delivery admission --
@@ -406,6 +416,134 @@ pub fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerTh
 pub fn paramSlotFieldAt(slot_pos: usize) u32 {
     return @intCast(FrameLayout.param_base + slot_pos);
 }
+
+/// Frame access material shared by every body kind: the cast frame pointer and the program
+/// counter slot pointer. Construction only; the caller places the pair in the emitted body. There is
+/// one such caller -- the flat path lays both down at the head of the body, ahead of the entry
+/// dispatch -- so where the pair lands is a local decision, not a per-body-kind one. That position
+/// is what the rest of the prologue and every suspend point need: every other slot pointer is a
+/// field of the frame pointer, and the pc slot pointer has to dominate the constant pc store each
+/// suspend point emits.
+pub const FrameAccess = struct {
+    frame_ptr_inst: Air.Inst.Index,
+    pc_ptr_inst: Air.Inst.Index,
+};
+
+pub fn emitFrameAccess(
+    writer: *AirWriter,
+    frame_ptr_ty_ref: Air.Inst.Ref,
+    frame_arg_ref: Air.Inst.Ref,
+    pc_ptr_ty_ref: Air.Inst.Ref,
+) Zcu.SemaError!FrameAccess {
+    const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ty_ref, frame_arg_ref);
+    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), FrameLayout.pc);
+    return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
+}
+
+/// One frame parameter's field pointer. The placement decides where the load lands: the prologue,
+/// a reader, a container preheader, or a cleanup entry; every load reads through this pointer.
+pub fn emitParamFieldPtr(
+    pt: Zcu.PerThread,
+    writer: *AirWriter,
+    frame_ptr_inst: Air.Inst.Index,
+    arg_inst: Air.Inst.Index,
+    field: u32,
+) Zcu.SemaError!Air.Inst.Index {
+    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
+    return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
+}
+
+/// A load of one frame parameter through its field pointer. The slot holds the argument's own type,
+/// so the load's type is the `.arg`'s: every placement reads through this one derivation -- the
+/// prologue, a cleanup entry, a container preheader, a reader, and the delivery that re-reads a
+/// parameter's destination after a continuation label.
+pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
+    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
+    return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
+}
+
+/// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
+/// to `*UserRet`. Derived once at the entry, so it stays valid across resumes.
+pub const ResultPointer = struct {
+    ref: Air.Inst.Ref,
+    insts: [2]Air.Inst.Index,
+};
+
+pub fn emitResultPointer(
+    pt: Zcu.PerThread,
+    writer: *AirWriter,
+    anyopaque_ptr_ty_ref: Air.Inst.Ref,
+    result_arg_ref: Air.Inst.Ref,
+    result_ty: Type,
+) Zcu.SemaError!ResultPointer {
+    const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ty_ref, result_arg_ref);
+    const result_ptr_cast = try writer.appendBitcast(
+        Air.internedToRef((try naturalPtrType(pt, result_ty)).toIntern()),
+        optional_value.toRef(),
+    );
+    return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
+}
+
+/// Entry dispatch material: load the program counter and switch on it. The label that follows
+/// the dispatch is the caller's (first entry lands on label 0).
+const EntryDispatch = struct {
+    pc_load_inst: Air.Inst.Index,
+    dispatch_inst: Air.Inst.Index,
+};
+
+pub fn emitEntryDispatch(
+    writer: *AirWriter,
+    pc_ptr_ref: Air.Inst.Ref,
+    pc_ty: Type,
+    target_labels: []const u32,
+) Zcu.SemaError!EntryDispatch {
+    const sema = writer.sema;
+    const pc_load_inst = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
+    // The out-of-range path is unreachable: the pass is the only writer of the pc, it stores zero
+    // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
+    // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
+    // as an address that came from anywhere.
+    const out_of_range = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    // The case values and jumps are built before the switch payload: the payload is written in one
+    // reserved stretch, so nothing may append between its reserve and its last word.
+    const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
+    defer sema.gpa.free(case_values);
+    const cases = try sema.gpa.alloc(SwitchCasePlan, target_labels.len);
+    defer sema.gpa.free(cases);
+    for (target_labels, 0..) |target_label, index| {
+        const case_int = try sema.pt.intValue(pc_ty, index);
+        case_values[index] = Air.internedToRef(case_int.toIntern());
+        cases[index] = .{
+            .items = case_values[index..][0..1],
+            .ranges = &.{},
+            .body = try writer.appendZBr(target_label),
+            .hint = .none,
+        };
+    }
+    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
+    return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
+}
+
+/// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
+/// zfn body, for the refusal the rewrite walks report. The labels below are the decision record: the
+/// walk lockstep gate requires them to equal its acknowledged unsupported set, so covering one of
+/// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
+/// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
+/// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
+/// an unlowered tag are `.decode.air`.
+pub fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
+    // The target is not the constraint: Sema admits these instructions only on the target that owns
+    // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
+    // and the pass has no lowering for them. Saying "only available on the wasm target" here would
+    // name a target the compilation is already using, so the note names the body instead.
+    return switch (tag) {
+        .wasm_memory_size => "a zfn body cannot use `@wasmMemorySize`",
+        .work_group_id, .work_group_size, .work_item_id => "a zfn body cannot use a work-group builtin (`@workGroupId`, `@workGroupSize` or `@workItemId`)",
+        else => abortCompilation("operand walk has no arm for {s} and no unsupported-tag wording", .{@tagName(tag)}),
+    };
+}
+
 test "frame layout numbers the slots in group order and reaches all four ranks" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
@@ -440,6 +578,7 @@ test "frame layout numbers the slots in group order and reaches all four ranks" 
         layout.local_sources.items,
     );
 }
+
 test "frame layout assert accepts the empty-group shapes and the full rank order" {
     const gpa = std.testing.allocator;
     // Parameter group only: no locals group, no child zone.
@@ -478,6 +617,7 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         );
     }
 }
+
 test "pc slot type narrows to the widest rank the dispatch has to address" {
     try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(0));
     try std.testing.expectEqual(Type.fromInterned(.u8_type), pcSlotType(255));
@@ -485,6 +625,7 @@ test "pc slot type narrows to the widest rank the dispatch has to address" {
     try std.testing.expectEqual(Type.fromInterned(.u16_type), pcSlotType(65535));
     try std.testing.expectEqual(Type.fromInterned(.u32_type), pcSlotType(65536));
 }
+
 test "frame layout keeps the locals base total when no local was appended" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
@@ -499,6 +640,7 @@ test "frame layout keeps the locals base total when no local was appended" {
     try std.testing.expectEqual(@as(u32, 2), child_index);
     try std.testing.expectEqual(@as(u32, 2), layout.localBase());
 }
+
 test "a slot records a declared alignment only when it exceeds its type's own" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
@@ -519,6 +661,7 @@ test "a slot records a declared alignment only when it exceeds its type's own" {
     layout.requireSlotAlign(slot, .@"8", natural);
     try std.testing.expectEqual(InternPool.Alignment.@"16", layout.aligns.items[slot]);
 }
+
 test "frame layout accepts a repeated rank and refuses to move backwards" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
@@ -538,122 +681,4 @@ test "frame layout accepts a repeated rank and refuses to move backwards" {
     // Moving backwards is refused by an always-on check (not a debug assertion), so a
     // mis-ordered append fails in every build mode of the compiler.
     try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
-}
-/// Frame access material shared by every body kind: the cast frame pointer and the program
-/// counter slot pointer. Construction only; the caller places the pair in the emitted body. There is
-/// one such caller -- the flat path lays both down at the head of the body, ahead of the entry
-/// dispatch -- so where the pair lands is a local decision, not a per-body-kind one. That position
-/// is what the rest of the prologue and every suspend point need: every other slot pointer is a
-/// field of the frame pointer, and the pc slot pointer has to dominate the constant pc store each
-/// suspend point emits.
-pub const FrameAccess = struct {
-    frame_ptr_inst: Air.Inst.Index,
-    pc_ptr_inst: Air.Inst.Index,
-};
-pub fn emitFrameAccess(
-    writer: *AirWriter,
-    frame_ptr_ty_ref: Air.Inst.Ref,
-    frame_arg_ref: Air.Inst.Ref,
-    pc_ptr_ty_ref: Air.Inst.Ref,
-) Zcu.SemaError!FrameAccess {
-    const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ty_ref, frame_arg_ref);
-    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), FrameLayout.pc);
-    return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
-}
-/// One frame parameter's field pointer. The placement decides where the load lands: the prologue,
-/// a reader, a container preheader, or a cleanup entry; every load reads through this pointer.
-pub fn emitParamFieldPtr(
-    pt: Zcu.PerThread,
-    writer: *AirWriter,
-    frame_ptr_inst: Air.Inst.Index,
-    arg_inst: Air.Inst.Index,
-    field: u32,
-) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
-    const arg_ptr_ty_ref = Air.internedToRef((try naturalPtrType(pt, arg_ty)).toIntern());
-    return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
-}
-/// A load of one frame parameter through its field pointer. The slot holds the argument's own type,
-/// so the load's type is the `.arg`'s: every placement reads through this one derivation -- the
-/// prologue, a cleanup entry, a container preheader, a reader, and the delivery that re-reads a
-/// parameter's destination after a continuation label.
-pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = dataOf(writer.sema, arg_inst).arg.ty.toType();
-    return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
-}
-/// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
-/// to `*UserRet`. Derived once at the entry, so it stays valid across resumes.
-pub const ResultPointer = struct {
-    ref: Air.Inst.Ref,
-    insts: [2]Air.Inst.Index,
-};
-pub fn emitResultPointer(
-    pt: Zcu.PerThread,
-    writer: *AirWriter,
-    anyopaque_ptr_ty_ref: Air.Inst.Ref,
-    result_arg_ref: Air.Inst.Ref,
-    result_ty: Type,
-) Zcu.SemaError!ResultPointer {
-    const optional_value = try writer.appendOptionalPayload(anyopaque_ptr_ty_ref, result_arg_ref);
-    const result_ptr_cast = try writer.appendBitcast(
-        Air.internedToRef((try naturalPtrType(pt, result_ty)).toIntern()),
-        optional_value.toRef(),
-    );
-    return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
-}
-/// Entry dispatch material: load the program counter and switch on it. The label that follows
-/// the dispatch is the caller's (first entry lands on label 0).
-const EntryDispatch = struct {
-    pc_load_inst: Air.Inst.Index,
-    dispatch_inst: Air.Inst.Index,
-};
-pub fn emitEntryDispatch(
-    writer: *AirWriter,
-    pc_ptr_ref: Air.Inst.Ref,
-    pc_ty: Type,
-    target_labels: []const u32,
-) Zcu.SemaError!EntryDispatch {
-    const sema = writer.sema;
-    const pc_load_inst = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
-    // The out-of-range path is unreachable: the pass is the only writer of the pc, it stores zero
-    // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
-    // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
-    // as an address that came from anywhere.
-    const out_of_range = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
-    // The case values and jumps are built before the switch payload: the payload is written in one
-    // reserved stretch, so nothing may append between its reserve and its last word.
-    const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
-    defer sema.gpa.free(case_values);
-    const cases = try sema.gpa.alloc(SwitchCasePlan, target_labels.len);
-    defer sema.gpa.free(cases);
-    for (target_labels, 0..) |target_label, index| {
-        const case_int = try sema.pt.intValue(pc_ty, index);
-        case_values[index] = Air.internedToRef(case_int.toIntern());
-        cases[index] = .{
-            .items = case_values[index..][0..1],
-            .ranges = &.{},
-            .body = try writer.appendZBr(target_label),
-            .hint = .none,
-        };
-    }
-    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
-    return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
-}
-/// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
-/// zfn body, for the refusal the rewrite walks report. The labels below are the decision record: the
-/// walk lockstep gate requires them to equal its acknowledged unsupported set, so covering one of
-/// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
-/// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
-/// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
-/// an unlowered tag are `.decode.air`.
-pub fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
-    // The target is not the constraint: Sema admits these instructions only on the target that owns
-    // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
-    // and the pass has no lowering for them. Saying "only available on the wasm target" here would
-    // name a target the compilation is already using, so the note names the body instead.
-    return switch (tag) {
-        .wasm_memory_size => "a zfn body cannot use `@wasmMemorySize`",
-        .work_group_id, .work_group_size, .work_item_id => "a zfn body cannot use a work-group builtin (`@workGroupId`, `@workGroupSize` or `@workItemId`)",
-        else => abortCompilation("operand walk has no arm for {s} and no unsupported-tag wording", .{@tagName(tag)}),
-    };
 }

@@ -23,6 +23,7 @@ const decodeAirFailureFmt = @import("./common.zig").decodeAirFailureFmt;
 const log = @import("./common.zig").log;
 const no_node = @import("./plans.zig").no_node;
 const tagOf = @import("./air_view.zig").tagOf;
+
 /// Record one read the graph separates from its anchor by a back edge, and answer whether the read
 /// lies beyond a suspension at all. The four placement paths all ask the same question of the same
 /// graph, so they all come through here: a miss in one of them would be a value that silently stopped
@@ -57,6 +58,7 @@ pub fn liveAcrossSuspend(
     }
     return crossing != .none;
 }
+
 /// Which suspend points stand between a definition and a read, and in which direction they lie. The
 /// placement rules ask whether the answer is `none`: that is the answer that keeps the storage on the
 /// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
@@ -84,12 +86,14 @@ const SuspendCrossing = enum {
     /// bytes; a read of storage a suspension destroyed is a wrong answer.
     unknown,
 };
+
 /// Which drive entries can reach a node along the same-drive edges. A `single` root is the only
 /// shape a container preheader can use: the container must sit after that root, so the load runs at
 /// most once per drive and dominates every reader in its body. `none` is a node no drive entry
 /// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
 /// that dominates every entry -- the prologue is the fallback for both.
 const DriveRootSet = union(enum) { single: u32, none, multiple };
+
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
 /// answer the question every placement rule asks: does this read execute with the definition that
 /// produced the value, or in a later segment?
@@ -523,6 +527,7 @@ fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
         }
     }
 }
+
 /// A `SuspensionGraph` built by hand for the `SuspendCrossing` tests. The production builder derives the
 /// same fields from a `Sema` and an `EmissionOrder`, and a unit test can construct neither; the placement
 /// question reads only the edges, the suspend points and their continuations, so the fixture supplies
@@ -585,305 +590,7 @@ const SuspendCrossingFixture = struct {
         return row[suspend_bit / 64] & (@as(u64, 1) << @intCast(suspend_bit % 64)) != 0;
     }
 };
-test "an unreachable read is placed by emission order on either side of the start" {
-    const gpa = std.testing.allocator;
-    // 0 def -> 1 suspend -> 2 resume -> 3 join. Node 4 is a cleanup-body read: it is entered from the
-    // cancel arm and from no ordinary instruction, so no segment of the definition reaches it.
-    const edges = [_]u32{ 1, 2, 3 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 3, 3 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 1, .continuation = 2 },
-    });
-    defer fixture.deinit(gpa);
-    // The cleanup body is laid down after the main body, so emission order puts the read after the
-    // start even though the reach set does not hold it.
-    try std.testing.expectEqual(
-        SuspendCrossing.forward,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)),
-    );
-    // The same fallback in the other direction: a read laid down before the start is a back edge.
-    try std.testing.expectEqual(
-        SuspendCrossing.back_edge,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(2), @enumFromInt(0)),
-    );
-    // A reachable read on the far side of the suspension is the position-visible crossing.
-    try std.testing.expectEqual(
-        SuspendCrossing.forward,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
-    );
-    // An instruction the position table does not hold (node 5, past the last node) cannot be answered.
-    try std.testing.expectEqual(
-        SuspendCrossing.unknown,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(5)),
-    );
-}
-test "a witness suspension at or after the read is a back edge" {
-    const gpa = std.testing.allocator;
-    // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
-    // from 3 re-executes it on the far side of the suspension.
-    const edges = [_]u32{ 1, 2, 3, 1 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 2, .continuation = 3 },
-    });
-    defer fixture.deinit(gpa);
-    // Emission order sees the read before the suspension; only the witness position (2 >= 1) answers
-    // that the loop carries the read past it.
-    try std.testing.expectEqual(
-        SuspendCrossing.back_edge,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
-    );
-    // A read laid down after the same suspension is separated in the ordinary direction.
-    try std.testing.expectEqual(
-        SuspendCrossing.forward,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
-    );
-}
-test "a definition at a resume point does not inherit that suspension" {
-    const gpa = std.testing.allocator;
-    // 0 suspend -> 1 def -> 2 read -> 3 repeat -> 0. The definition is the first instruction of the
-    // resumed segment, so the suspension that delivered it is behind it, not between it and the read.
-    const edges = [_]u32{ 1, 2, 3, 0 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 0, .continuation = 1 },
-    });
-    defer fixture.deinit(gpa);
-    // The definition's segment does reach the suspension (3 -> 0), so the same-segment answer below is
-    // the seed rule's doing and not an empty reach set.
-    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 1, 0));
-    try std.testing.expectEqual(
-        SuspendCrossing.none,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
-    );
-}
-test "the resume sweep cuts the path that re-executes the definition" {
-    const gpa = std.testing.allocator;
-    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-executes the
-    // definition at 0 before the read runs again, so the read never finds storage the suspension
-    // destroyed.
-    const edges = [_]u32{ 1, 2, 3, 0, 0 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 2, .continuation = 3 },
-    });
-    defer fixture.deinit(gpa);
-    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 0, 0));
-    try std.testing.expectEqual(
-        SuspendCrossing.none,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
-    );
-    // A definition outside the cycle (4 -> 0) has no such path back through itself before the read:
-    // the suspension stays between the two.
-    try std.testing.expectEqual(
-        SuspendCrossing.back_edge,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
-    );
-}
-test "a read at a suspend point stays in the segment before it" {
-    const gpa = std.testing.allocator;
-    // 0 def -> 1 suspend -> 2 continuation. The operand read at 1 executes before the suspension;
-    // the value the suspension delivers is the one whose range starts at 2.
-    const edges = [_]u32{ 1, 2 };
-    const offsets = [_]u32{ 0, 1, 2, 2 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 1, .continuation = 2 },
-    });
-    defer fixture.deinit(gpa);
-    try std.testing.expectEqual(
-        SuspendCrossing.none,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
-    );
-    try std.testing.expectEqual(
-        SuspendCrossing.forward,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
-    );
-}
-test "a loop carries a suspend-point read past its own suspension" {
-    const gpa = std.testing.allocator;
-    // 0 def -> 1 suspend -> 2 continuation -> 3 back-edge read -> 1. The read at 1 runs again after
-    // the suspension on the next iteration, so the definition reaches it across the back edge.
-    const edges = [_]u32{ 1, 2, 3, 1 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 1, .continuation = 2 },
-    });
-    defer fixture.deinit(gpa);
-    try std.testing.expectEqual(
-        SuspendCrossing.back_edge,
-        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
-    );
-}
-test "a read at a suspend point is not in its continuation's segment" {
-    const gpa = std.testing.allocator;
-    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 read after the resume.
-    const edges = [_]u32{ 1, 2, 3 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 1, .continuation = 2 },
-    });
-    defer fixture.deinit(gpa);
-    // The read-to-read form starts at the read itself. The definition-side form answers a value's
-    // live range: it shifts node 1 to its continuation and would call this pair same-segment.
-    try std.testing.expect(!fixture.graph.isSameSegment(
-        &fixture.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(3),
-    ));
-    // The same read against itself is one instruction in one segment.
-    try std.testing.expect(fixture.graph.isSameSegment(
-        &fixture.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(1),
-    ));
-    // A prior read and a read after the resume are separated as well.
-    try std.testing.expect(!fixture.graph.isSameSegment(
-        &fixture.pos_of,
-        @enumFromInt(0),
-        @enumFromInt(3),
-    ));
-}
-test "a loop keeps a suspend-point read out of its own segment" {
-    const gpa = std.testing.allocator;
-    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 back-edge read -> 1.
-    const edges = [_]u32{ 1, 2, 3, 1 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
-    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-        .{ .node = 1, .continuation = 2 },
-    });
-    defer fixture.deinit(gpa);
-    // The back edge re-executes the read at 1 after its own suspension, so the two executions are
-    // not one segment. The definition-side form answers a value's live range and cuts the path back
-    // through its anchor; the read-to-read form must not.
-    try std.testing.expect(!fixture.graph.isSameSegment(
-        &fixture.pos_of,
-        @enumFromInt(1),
-        @enumFromInt(1),
-    ));
-}
-test "the same-drive cycle cuts at a yield and keeps a zcall" {
-    const gpa = std.testing.allocator;
-    // 0 -> 1 -> 2 -> 0, with 3 outside the cycle.
-    const edges = [_]u32{ 1, 2, 0 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
-    {
-        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{});
-        defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(1));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(3));
-    }
-    // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
-    // reaches 0 again within one drive.
-    {
-        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-            .{ .node = 1, .continuation = 2, .is_yield = true },
-        });
-        defer fixture.deinit(gpa);
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));
-        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(2));
-    }
-    // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
-    {
-        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-            .{ .node = 1, .continuation = 2 },
-        });
-        defer fixture.deinit(gpa);
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
-        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
-    }
-}
-test "the drive roots stop at a yield and follow a zcall back to the entry" {
-    const gpa = std.testing.allocator;
-    // 0 entry -> 1 suspend -> 2 continuation -> 3 reader. A yield makes 2 the only root of 3; a
-    // zcall keeps the same-drive edge back to the entry, so 3 has two possible drive entries.
-    const edges = [_]u32{ 1, 2, 3 };
-    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
-    {
-        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-            .{ .node = 1, .continuation = 2, .is_yield = true },
-        });
-        defer fixture.deinit(gpa);
-        const roots = fixture.graph.driveRootSet(0, 3);
-        try std.testing.expectEqual(@as(u32, 2), roots.single);
-    }
-    {
-        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
-            .{ .node = 1, .continuation = 2 },
-        });
-        defer fixture.deinit(gpa);
-        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 3)) == .multiple);
-    }
-    // A linear body has one root; an isolated node has none.
-    {
-        const linear_edges = [_]u32{1};
-        const linear_offsets = [_]u32{ 0, 1, 1, 1 };
-        var fixture = try SuspendCrossingFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
-        defer fixture.deinit(gpa);
-        const roots = fixture.graph.driveRootSet(0, 1);
-        try std.testing.expectEqual(@as(u32, 0), roots.single);
-        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 2)) == .none);
-    }
-}
-test "the shared closure agrees with a per-suspend-point reference on random graphs" {
-    const gpa = std.testing.allocator;
-    // The graphs are small enough to answer by walking, and the walk is a different algorithm from
-    // the row closure: reachability from one node at a time, no bitset propagation. A row the closure
-    // forgets to grow shows up as a disagreement instead of as the same mistake on both sides.
-    var prng = std.Random.DefaultPrng.init(0x5eed_5a11);
-    const random = prng.random();
-    const max_nodes = 7;
-    var seen: [max_nodes + 1]bool = undefined;
-    var stack: [max_nodes + 1]u32 = undefined;
-    for (0..128) |_| {
-        const node_count: u32 = 2 + random.uintLessThan(u32, max_nodes - 1);
-        var edges: std.ArrayListUnmanaged(u32) = .empty;
-        defer edges.deinit(gpa);
-        var offsets: std.ArrayListUnmanaged(u32) = .empty;
-        defer offsets.deinit(gpa);
-        try offsets.append(gpa, 0);
-        for (0..node_count) |_| {
-            for (0..random.uintLessThan(u32, 3)) |_| try edges.append(gpa, random.uintLessThan(u32, node_count));
-            try offsets.append(gpa, @intCast(edges.items.len));
-        }
-        var suspends: std.ArrayListUnmanaged(SuspendCrossingFixture.Suspend) = .empty;
-        defer suspends.deinit(gpa);
-        var suspended = [_]bool{false} ** max_nodes;
-        for (0..random.uintLessThan(u32, 4)) |_| {
-            const node = random.uintLessThan(u32, node_count);
-            if (suspended[node]) continue;
-            suspended[node] = true;
-            // A suspend point whose body runs off its end has no continuation, which is the shape
-            // `availabilityPoint` answers `null` for; otherwise the continuation is one of its
-            // successors, as the builder derives it from `fallThrough`.
-            const fan = offsets.items[node + 1] - offsets.items[node];
-            const continuation: u32 = if (fan == 0)
-                no_node
-            else
-                edges.items[offsets.items[node] + random.uintLessThan(u32, fan)];
-            try suspends.append(gpa, .{ .node = node, .continuation = continuation, .is_yield = random.boolean() });
-        }
-        var fixture = try SuspendCrossingFixture.init(gpa, edges.items, offsets.items, suspends.items);
-        defer fixture.deinit(gpa);
-        // One index past the last node exercises the "not laid down" answer.
-        for (0..node_count + 1) |def_index| {
-            for (0..node_count + 1) |use_index| {
-                const def: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(def_index)));
-                const use: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(use_index)));
-                try std.testing.expectEqual(
-                    referenceCrossing(&fixture, def, use, &seen, &stack),
-                    fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
-                );
-                try std.testing.expectEqual(
-                    referenceReadCrossing(&fixture, def, use, &seen, &stack),
-                    fixture.graph.classifyReadToRead(&fixture.pos_of, def, use),
-                );
-            }
-        }
-    }
-}
+
 /// Whether `to` is reachable from `from`, with `blocked` (when given) never entered. A plain DFS per
 /// question: the differential test needs an answer the row closure did not produce, so it must not
 /// share the closure's propagation.
@@ -916,6 +623,7 @@ fn referenceReaches(
     }
     return false;
 }
+
 /// The documented rule asked once per suspend point: a crossing exists when the start reaches the
 /// point and the point's continuation reaches the read without entering the definition again. The
 /// production query merges two row sets and then subtracts the definition's own point; this walks
@@ -948,6 +656,7 @@ fn referenceCrossing(
     }
     return crossing;
 }
+
 /// The read-to-read rule walked once per suspend point: no availability shift, no path cut back
 /// through the anchor, and no subtraction of the anchor's own suspension. A read at a suspend point
 /// is on its near side, and a loop that re-executes it puts the next execution on the far side.
@@ -976,11 +685,13 @@ fn referenceReadCrossing(
     }
     return crossing;
 }
+
 /// One suspend-set row of `node`.
 fn rowOf(rows: []u64, row_words: usize, node: u32) []u64 {
     const base = @as(usize, node) * row_words;
     return rows[base .. base + row_words];
 }
+
 /// Union `source` into `target`; the answer is whether anything was added, which is what tells the
 /// worklist closures to keep going.
 fn unionRow(target: []u64, source: []const u64) bool {
@@ -994,22 +705,27 @@ fn unionRow(target: []u64, source: []const u64) bool {
     }
     return added;
 }
+
 fn setSuspendBit(row: []u64, suspend_bit: u32) void {
     row[suspend_bit / 64] |= @as(u64, 1) << @intCast(suspend_bit % 64);
 }
+
 /// One node bit in a bitset over nodes.
 fn isBitSet(bits: []const u64, node: u32) bool {
     return bits[node / 64] & (@as(u64, 1) << @intCast(node % 64)) != 0;
 }
+
 fn setBit(bits: []u64, node: u32) void {
     bits[node / 64] |= @as(u64, 1) << @intCast(node % 64);
 }
+
 /// Record one successor, unless there is none: a body that runs off its end into nothing (the entry
 /// body's, a cleanup's, a terminator's) ends the path.
 fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node: u32) Zcu.SemaError!void {
     if (node == no_node) return;
     try edges.append(gpa, node);
 }
+
 /// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
 /// through to the container's join. A body id outside the table, or inside it but never visited by
 /// the walk, is not an empty body: its entry is unknown, and `no_node` would read as "runs off the
@@ -1024,6 +740,7 @@ pub fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) ?u32 {
     if (!emission_order.recorded_bodies.items[body_id]) return null;
     return emission_order.first_of.items[body_id];
 }
+
 /// The node control reaches after `node` when it stays in the same body: the next member, or whatever
 /// the end of that body continues into.
 fn fallThrough(
@@ -1038,6 +755,7 @@ fn fallThrough(
     if (emission_order.next_in_body.get(inst)) |next| return next;
     return fallOffBody(sema, body_tree, emission_order, emission_order.body_of_node.items[node]);
 }
+
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
 /// that is the back edge, and it is the only one the emitter writes without a `repeat`. The entry and
 /// cleanup bodies are entered from outside the control flow (the prologue and the cancel arm), so
@@ -1062,6 +780,7 @@ pub fn fallOffBody(
     const owner = info.owner orelse return null;
     return containerContinuation(sema, body_tree, emission_order, owner);
 }
+
 /// The node a container's join starts at: the member that follows the container in the container's
 /// own body. A lowered try has no member of its own standing in the flow, so its join is read from the
 /// payload stand-in, which is what the consumers of the try's value follow.
@@ -1078,6 +797,7 @@ fn containerContinuation(
     const payload_node = emission_order.pos_of.get(lowered.payload) orelse return null;
     return fallThrough(sema, body_tree, emission_order, payload_node);
 }
+
 /// The node a container's child body starts at, falling through to the container's join when the body
 /// is empty.
 fn containerEntry(
@@ -1090,6 +810,7 @@ fn containerEntry(
     const entry = bodyEntry(emission_order, body_id) orelse return null;
     return if (entry == no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
 }
+
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
 /// edges in the other direction; deriving them once here keeps the graph builder the only place
 /// that knows how an edge is spelled. `sources` holds each edge's source node, grouped by target.
@@ -1102,6 +823,7 @@ const ReverseEdges = struct {
         gpa.free(self.pred);
     }
 };
+
 fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const u32) !ReverseEdges {
     const node_count: usize = offsets.len - 1;
     var reverse = ReverseEdges{};
@@ -1124,6 +846,7 @@ fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const
     }
     return reverse;
 }
+
 /// Close `can_reach_suspend` under the edges: a node reaches every suspend point its successors
 /// reach. The caller seeds each suspend point's own row first; the reverse edges are the ones it
 /// already built.
@@ -1159,6 +882,7 @@ fn closeCanReachSuspend(gpa: std.mem.Allocator, graph: *SuspensionGraph) !void {
         }
     }
 }
+
 /// Build the control-flow graph over the order the walk fixed, then close the two bitsets under its
 /// edges. A body-tree or emission-order read that does not hold returns a classified failure: the
 /// graph is derived from the pass's own tables, so the body boundary can report and roll back a miss
@@ -1341,4 +1065,314 @@ pub fn buildSuspensionGraph(
     try closeCanReachSuspend(gpa, &graph);
     graph_transferred = true;
     return .{ .ok = graph };
+}
+
+test "an unreachable read is placed by emission order on either side of the start" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 resume -> 3 join. Node 4 is a cleanup-body read: it is entered from the
+    // cancel arm and from no ordinary instruction, so no segment of the definition reaches it.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3, 3 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // The cleanup body is laid down after the main body, so emission order puts the read after the
+    // start even though the reach set does not hold it.
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(4)),
+    );
+    // The same fallback in the other direction: a read laid down before the start is a back edge.
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(2), @enumFromInt(0)),
+    );
+    // A reachable read on the far side of the suspension is the position-visible crossing.
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+    );
+    // An instruction the position table does not hold (node 5, past the last node) cannot be answered.
+    try std.testing.expectEqual(
+        SuspendCrossing.unknown,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(5)),
+    );
+}
+
+test "a witness suspension at or after the read is a back edge" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
+    // from 3 re-executes it on the far side of the suspension.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 2, .continuation = 3 },
+    });
+    defer fixture.deinit(gpa);
+    // Emission order sees the read before the suspension; only the witness position (2 >= 1) answers
+    // that the loop carries the read past it.
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    // A read laid down after the same suspension is separated in the ordinary direction.
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
+    );
+}
+
+test "a definition at a resume point does not inherit that suspension" {
+    const gpa = std.testing.allocator;
+    // 0 suspend -> 1 def -> 2 read -> 3 repeat -> 0. The definition is the first instruction of the
+    // resumed segment, so the suspension that delivered it is behind it, not between it and the read.
+    const edges = [_]u32{ 1, 2, 3, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 0, .continuation = 1 },
+    });
+    defer fixture.deinit(gpa);
+    // The definition's segment does reach the suspension (3 -> 0), so the same-segment answer below is
+    // the seed rule's doing and not an empty reach set.
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 1, 0));
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(1), @enumFromInt(2)),
+    );
+}
+
+test "the resume sweep cuts the path that re-executes the definition" {
+    const gpa = std.testing.allocator;
+    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-executes the
+    // definition at 0 before the read runs again, so the read never finds storage the suspension
+    // destroyed.
+    const edges = [_]u32{ 1, 2, 3, 0, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 2, .continuation = 3 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 0, 0));
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    // A definition outside the cycle (4 -> 0) has no such path back through itself before the read:
+    // the suspension stays between the two.
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
+    );
+}
+
+test "a read at a suspend point stays in the segment before it" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 continuation. The operand read at 1 executes before the suspension;
+    // the value the suspension delivers is the one whose range starts at 2.
+    const edges = [_]u32{ 1, 2 };
+    const offsets = [_]u32{ 0, 1, 2, 2 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+    );
+}
+
+test "a loop carries a suspend-point read past its own suspension" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 continuation -> 3 back-edge read -> 1. The read at 1 runs again after
+    // the suspension on the next iteration, so the definition reaches it across the back edge.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+}
+
+test "a read at a suspend point is not in its continuation's segment" {
+    const gpa = std.testing.allocator;
+    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 read after the resume.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // The read-to-read form starts at the read itself. The definition-side form answers a value's
+    // live range: it shifts node 1 to its continuation and would call this pair same-segment.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(3),
+    ));
+    // The same read against itself is one instruction in one segment.
+    try std.testing.expect(fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(1),
+    ));
+    // A prior read and a read after the resume are separated as well.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(3),
+    ));
+}
+
+test "a loop keeps a suspend-point read out of its own segment" {
+    const gpa = std.testing.allocator;
+    // 0 prior read -> 1 read at the suspend point -> 2 continuation -> 3 back-edge read -> 1.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // The back edge re-executes the read at 1 after its own suspension, so the two executions are
+    // not one segment. The definition-side form answers a value's live range and cuts the path back
+    // through its anchor; the read-to-read form must not.
+    try std.testing.expect(!fixture.graph.isSameSegment(
+        &fixture.pos_of,
+        @enumFromInt(1),
+        @enumFromInt(1),
+    ));
+}
+
+test "the same-drive cycle cuts at a yield and keeps a zcall" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1 -> 2 -> 0, with 3 outside the cycle.
+    const edges = [_]u32{ 1, 2, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{});
+        defer fixture.deinit(gpa);
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(1));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(3));
+    }
+    // The same cycle with a yield at 1: its continuation belongs to the next drive, so nothing
+    // reaches 0 again within one drive.
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2, .is_yield = true },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));
+        try std.testing.expect(!fixture.graph.hasCycleWithinDrive(2));
+    }
+    // A `zcall` at the same node keeps its continuation in the drive, so the cycle survives.
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2 },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(0));
+        try std.testing.expect(fixture.graph.hasCycleWithinDrive(2));
+    }
+}
+
+test "the drive roots stop at a yield and follow a zcall back to the entry" {
+    const gpa = std.testing.allocator;
+    // 0 entry -> 1 suspend -> 2 continuation -> 3 reader. A yield makes 2 the only root of 3; a
+    // zcall keeps the same-drive edge back to the entry, so 3 has two possible drive entries.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2, .is_yield = true },
+        });
+        defer fixture.deinit(gpa);
+        const roots = fixture.graph.driveRootSet(0, 3);
+        try std.testing.expectEqual(@as(u32, 2), roots.single);
+    }
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+            .{ .node = 1, .continuation = 2 },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 3)) == .multiple);
+    }
+    // A linear body has one root; an isolated node has none.
+    {
+        const linear_edges = [_]u32{1};
+        const linear_offsets = [_]u32{ 0, 1, 1, 1 };
+        var fixture = try SuspendCrossingFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
+        defer fixture.deinit(gpa);
+        const roots = fixture.graph.driveRootSet(0, 1);
+        try std.testing.expectEqual(@as(u32, 0), roots.single);
+        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 2)) == .none);
+    }
+}
+
+test "the shared closure agrees with a per-suspend-point reference on random graphs" {
+    const gpa = std.testing.allocator;
+    // The graphs are small enough to answer by walking, and the walk is a different algorithm from
+    // the row closure: reachability from one node at a time, no bitset propagation. A row the closure
+    // forgets to grow shows up as a disagreement instead of as the same mistake on both sides.
+    var prng = std.Random.DefaultPrng.init(0x5eed_5a11);
+    const random = prng.random();
+    const max_nodes = 7;
+    var seen: [max_nodes + 1]bool = undefined;
+    var stack: [max_nodes + 1]u32 = undefined;
+    for (0..128) |_| {
+        const node_count: u32 = 2 + random.uintLessThan(u32, max_nodes - 1);
+        var edges: std.ArrayListUnmanaged(u32) = .empty;
+        defer edges.deinit(gpa);
+        var offsets: std.ArrayListUnmanaged(u32) = .empty;
+        defer offsets.deinit(gpa);
+        try offsets.append(gpa, 0);
+        for (0..node_count) |_| {
+            for (0..random.uintLessThan(u32, 3)) |_| try edges.append(gpa, random.uintLessThan(u32, node_count));
+            try offsets.append(gpa, @intCast(edges.items.len));
+        }
+        var suspends: std.ArrayListUnmanaged(SuspendCrossingFixture.Suspend) = .empty;
+        defer suspends.deinit(gpa);
+        var suspended = [_]bool{false} ** max_nodes;
+        for (0..random.uintLessThan(u32, 4)) |_| {
+            const node = random.uintLessThan(u32, node_count);
+            if (suspended[node]) continue;
+            suspended[node] = true;
+            // A suspend point whose body runs off its end has no continuation, which is the shape
+            // `availabilityPoint` answers `null` for; otherwise the continuation is one of its
+            // successors, as the builder derives it from `fallThrough`.
+            const fan = offsets.items[node + 1] - offsets.items[node];
+            const continuation: u32 = if (fan == 0)
+                no_node
+            else
+                edges.items[offsets.items[node] + random.uintLessThan(u32, fan)];
+            try suspends.append(gpa, .{ .node = node, .continuation = continuation, .is_yield = random.boolean() });
+        }
+        var fixture = try SuspendCrossingFixture.init(gpa, edges.items, offsets.items, suspends.items);
+        defer fixture.deinit(gpa);
+        // One index past the last node exercises the "not laid down" answer.
+        for (0..node_count + 1) |def_index| {
+            for (0..node_count + 1) |use_index| {
+                const def: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(def_index)));
+                const use: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(use_index)));
+                try std.testing.expectEqual(
+                    referenceCrossing(&fixture, def, use, &seen, &stack),
+                    fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
+                );
+                try std.testing.expectEqual(
+                    referenceReadCrossing(&fixture, def, use, &seen, &stack),
+                    fixture.graph.classifyReadToRead(&fixture.pos_of, def, use),
+                );
+            }
+        }
+    }
 }

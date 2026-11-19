@@ -46,6 +46,7 @@ pub fn assertSpawnHeadFieldsWritten(
         }
     }
 }
+
 /// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
 /// and that every such slot was written through a field pointer whose pointee is the type the frame
 /// declares there. The slot count comes from the site's own cursor and the types from the published
@@ -96,6 +97,7 @@ pub fn assertFramePrologueSlotsWritten(
         }
     }
 }
+
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
 /// (the base rides in the operand, the index is implied), while `struct_field_ptr` carries both in an
@@ -106,6 +108,7 @@ const FieldPtr = struct {
     field: u32,
     ptr_ty: Air.Inst.Ref,
 };
+
 pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     const data = dataOf(sema, inst);
     return switch (tagOf(sema, inst)) {
@@ -124,6 +127,7 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
         else => null,
     };
 }
+
 /// The pointer that writes field `field` of `base`: the target of a `store`/`store_safe`, or the
 /// pointer `set_union_tag` tags. Null when the prologue has no such write.
 fn findPrologueStoreTarget(
@@ -146,6 +150,7 @@ fn findPrologueStoreTarget(
     }
     return null;
 }
+
 /// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
 /// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
 /// field pointer cannot be checked that way and reports null.
@@ -153,6 +158,7 @@ fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?T
     const field_ptr = fieldPtrOf(sema, field_ptr_inst) orelse return null;
     return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
+
 /// The one value a type has, or null when it has more than one possible value. This is
 /// `Sema.typeHasOnePossibleValue` wrapped for the pass: the model gives `void`, zero-width
 /// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
@@ -185,6 +191,7 @@ pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     };
     return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
 }
+
 /// Whether a declared parameter needs a frame slot. This has to be the question
 /// `Zcu.PerThread.analyzeFnBodyInner` answers when it decides whether to emit an `.arg`, because the
 /// callee's frame parameter section is exactly the `.arg` sequence: a site that answers differently
@@ -195,6 +202,7 @@ pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
 pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
     return (try singleValueRef(sema, ty)) == null;
 }
+
 /// Write the child frame's parameter section: one store per declared runtime parameter that needs a
 /// slot, in declaration order, and return how many slots were written. Both paths that build a child
 /// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
@@ -232,28 +240,34 @@ pub fn appendUserParamStores(
     }
     return slot_pos;
 }
+
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
 /// reallocate, never hold one across appends.
 pub fn airViewOf(sema: *const Sema) Air {
     return .{ .instructions = sema.air_instructions.slice(), .extra = sema.air_extra };
 }
+
 /// Live-fetch one instruction tag (single bounds point for the per-inst read).
 pub fn tagOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Tag {
     return sema.air_instructions.items(.tag)[@intFromEnum(inst)];
 }
+
 /// Live-fetch one instruction data payload (see tagOf).
 pub fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
     return sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }
+
 /// Mutable handle to one instruction's data payload (write counterpart of dataOf; take it
 /// fresh per write - appends may reallocate the backing store).
 pub fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
     return &sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }
+
 /// Store one instruction tag (write counterpart of tagOf; same fresh-per-write rule).
 pub fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
     sema.air_instructions.items(.tag)[@intFromEnum(inst)] = tag;
 }
+
 /// Store a fresh extra payload offset into a container inst. The payload field depends on the
 /// tag (ty_pl for block/loop/inlined bodies, pl_op for the operand/body tags) - one place encoding
 /// that mapping, so a container cannot be rewritable in one walk and unhandled in another.
@@ -265,6 +279,7 @@ pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
         else => abortCompilation("payload-carrying container tag only", .{}),
     }
 }
+
 /// Append one `Air.Block`-shaped body to `air_extra` and return the payload offset its header took.
 /// The declared length and the appended words are the same list here, so a caller cannot write a
 /// header for one member list and append another. `setBlockBody` and `AirWriter.setMainBody` are the
@@ -280,12 +295,14 @@ pub fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaErr
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
     return payload;
 }
+
 /// Point `owner`'s body payload at a freshly appended member list (see `appendBodyWords`). One
 /// statement for the block bodies the drive, cancel and terminal sequences open, so their header
 /// lengths cannot drift from the members they name.
 pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Inst.Index) Zcu.SemaError!void {
     setPayload(sema, owner, try appendBodyWords(sema, members));
 }
+
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.
 ///
 /// Lowering both reads and grows air_extra, and Zig has no borrow checking, so a native
@@ -352,6 +369,7 @@ pub const BodyRef = struct {
         return .{ .body = self, .pos = @intCast(lo), .end = @intCast(hi) };
     }
 };
+
 /// Offset-based iteration cursor: the loop form of BodyRef (see cursorless_loop). Each next() re-derives
 /// the base from the live tables, so appends inside the loop body - to either table - cannot
 /// corrupt the iteration. The cursor itself is pure offsets (no heap, no lifetimes); sema
@@ -369,10 +387,12 @@ const BodyCursor = struct {
         return member;
     }
 };
+
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
 pub fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
     return .{ .sema = sema, .off = @intCast(end), .len = len, .extra_len = sema.air_extra.items.len };
 }
+
 /// Convert a just-borrowed body slice into an offset handle (see BodyRef). The slice must lie
 /// within the live backing store (true when no append happened since the borrow); otherwise
 /// fail loud instead of creating a handle to freed memory. Empty bodies carry no pointer, so
@@ -394,6 +414,7 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
         .extra_len = items.len,
     };
 }
+
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
 /// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
@@ -401,6 +422,7 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
 pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
 }
+
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
 /// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
@@ -421,6 +443,7 @@ const AbiSizeSite = enum {
         };
     }
 };
+
 /// Size of `ty` for this instantiation, or the failure that prevented measuring it.
 ///
 /// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
@@ -433,6 +456,7 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
         return err;
     };
 }
+
 /// What `emitTerminalSequence` needs from its caller. Both terminal routes (the drive
 /// expansion and the spawn first drive) emit the same native-if shape, so the sequence and
 /// everything that hangs off it -- the terminal hook call and the assertion that nothing
@@ -455,6 +479,7 @@ const TerminalSequence = struct {
     /// translation collapses to a plain `.done` store; the drive route passes true.
     checks_canceling: bool,
 };
+
 /// z-dialect: find the terminal hook from the ctx type, emitting nothing. A function
 /// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
 /// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
@@ -505,6 +530,7 @@ fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.
         .byte_offset = 0,
     } })));
 }
+
 /// z-dialect: insert the terminal hook call in a final-state arm, or a placeholder when the
 /// context type declares none (one emitted shape either way). The final tag is committed
 /// before this hook on every arm; the hook is the framework's last access to the task.
@@ -535,6 +561,7 @@ fn appendTerminalHook(
     });
     return 1;
 }
+
 /// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
 /// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
 fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
@@ -542,6 +569,7 @@ fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
         abortCompilation("field-pointer tag expected", .{});
     return field_ptr.base;
 }
+
 /// Prove no task memory is accessed after the terminal hook inside the arm that carries it: past
 /// the hook, that arm accesses no memory of the task. The AIR verifier proves operand
 /// definedness and dominance, but it sees instructions, not their position relative to the
@@ -579,6 +607,7 @@ fn assertNoTaskAccessAfterHook(
         }
     }
 }
+
 /// Emit the terminal state sequence: `.yielded` when the lowered zfn returned yielded, otherwise
 /// the final state (`.canceled` or `.done` per the `checks_canceling` argument).
 ///

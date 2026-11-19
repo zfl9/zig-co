@@ -21,6 +21,7 @@ const cleanupBodyOf = @import("./InstLoc.zig").cleanupBodyOf;
 const max_body_nesting = @import("./common.zig").max_body_nesting;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkUnsupportedNote = @import("./FrameLayout.zig").walkUnsupportedNote;
+
 /// The two lines every internal failure opens with: the compiler-failed wording and the note that says
 /// the program is not at fault. Neither line names the case -- the caller adds one note naming the
 /// check or the unlowered instruction, because a failure that names itself in the opening line and a
@@ -34,6 +35,7 @@ fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.Er
     try sema.errNote(fn_src, msg, "this is a compiler bug, not a problem with the program", .{});
     return msg;
 }
+
 /// Report a failure at the function's source. `first_failure` is the first cause the lowering
 /// recorded; `unlowered_tag` is the evidence a plain function left behind when no first cause was
 /// recorded. At least one must supply the report; a recorded first cause wins, because an unlowered
@@ -59,6 +61,7 @@ pub fn reportFailureAtSource(
     };
     return sema.failWithOwnedErrorMsg(null, err_msg);
 }
+
 /// Word a shape failure. The construct is the subject: naming the untouched z instruction would
 /// point the user away from the instruction the walk could not rewrite, and an origin name is a
 /// place in the pass rather than a fact about the program. An internal step never reaches here: its
@@ -97,6 +100,7 @@ fn reportShapeFailure(
         },
     };
 }
+
 /// Word an internal failure. The case names itself in a note; the body is the pass's own artifact,
 /// so the opening line says the compiler failed rather than pointing at a program shape.
 fn reportInternalFailure(
@@ -146,6 +150,7 @@ fn reportInternalFailure(
     }
     return msg;
 }
+
 /// Word a failed read: what it could not read, then the step that refused. Both halves are needed --
 /// the origin names a place in the pass, and the note says which of the pass's reads failed there.
 fn reportDecodeNote(
@@ -157,6 +162,7 @@ fn reportDecodeNote(
     const subject = decode.subject();
     try sema.errNote(fn_src, msg, "could not read {s} (`{s}`)", .{ subject, decode.detail() });
 }
+
 /// Count the unlowered z instructions the exit check reports -- the tags `Air.isZFrontendTag` names,
 /// which are also the ones the success-path assert rejects and the backend's backstop reports.
 ///
@@ -175,6 +181,7 @@ pub fn countUnloweredZInsts(tags: []const Air.Inst.Tag) usize {
     }
     return count;
 }
+
 /// First unlowered z instruction for the error report, over the same predicate as `countUnloweredZInsts`
 /// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
 /// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
@@ -193,35 +200,7 @@ pub fn firstUnloweredTag(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
     }
     return task_only;
 }
-// The reporter has to see what the success-path assert rejects: `z_task` is value-shaped, but
-// nothing lowers it on the way out, so a scan that stopped at the five source-spelled z instructions
-// would leave a kept `z_task` unnamed. The inserted labels are the mirror case -- they are what the
-// pass leaves for codegen, so counting them would make every lowered body look unlowered. When a
-// prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
-test "the unlowered report counts and names every z instruction, and leaves the inserted labels alone" {
-    const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
-    try std.testing.expectEqual(@as(usize, 2), countUnloweredZInsts(&tags));
-    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstUnloweredTag(&tags).?);
-    const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstUnloweredTag(&prologue_only).?);
-    try std.testing.expectEqual(null, firstUnloweredTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
-}
-// The unlowered question has one answer, asked from three places (this file's reporter, its success-path
-// assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
-// classes, so a new z instruction cannot be quietly counted as already lowered. Both counts are
-// pinned too: moving a tag from one class to the other is a decision, not a detail.
-test "the frontend-tag predicate splits the fork's tags into exactly the frontend and the inserted" {
-    var frontend_tags: usize = 0;
-    var inserted_count: usize = 0;
-    for (std.enums.values(Air.Inst.Tag)) |tag| {
-        if (!std.mem.startsWith(u8, @tagName(tag), "z_")) continue;
-        const is_frontend_tag = Air.isZFrontendTag(tag);
-        try std.testing.expect(is_frontend_tag != Air.isZInsertedTag(tag));
-        if (is_frontend_tag) frontend_tags += 1 else inserted_count += 1;
-    }
-    try std.testing.expectEqual(@as(usize, 6), frontend_tags);
-    try std.testing.expectEqual(@as(usize, 3), inserted_count);
-}
+
 /// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
 /// payloads keep every body inline behind that case's items and ranges, so an arm is only
 /// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
@@ -238,6 +217,7 @@ pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?Bo
     while (case_iter.next()) |_| {}
     return bodyRefFromSlice(sema, case_iter.elseBody());
 }
+
 /// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
 /// walkBody's registration (one place per body kind). The main body has no owner (callers
 /// hold its slice themselves); null = body kind not tabled or payload not understood.
@@ -296,4 +276,35 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
         .switch_else_body => return switchArmOf(sema, owner, null),
         .main => return null,
     }
+}
+
+// The reporter has to see what the success-path assert rejects: `z_task` is value-shaped, but
+// nothing lowers it on the way out, so a scan that stopped at the five source-spelled z instructions
+// would leave a kept `z_task` unnamed. The inserted labels are the mirror case -- they are what the
+// pass leaves for codegen, so counting them would make every lowered body look unlowered. When a
+// prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
+test "the unlowered report counts and names every z instruction, and leaves the inserted labels alone" {
+    const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
+    try std.testing.expectEqual(@as(usize, 2), countUnloweredZInsts(&tags));
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstUnloweredTag(&tags).?);
+    const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstUnloweredTag(&prologue_only).?);
+    try std.testing.expectEqual(null, firstUnloweredTag(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
+}
+
+// The unlowered question has one answer, asked from three places (this file's reporter, its success-path
+// assert, and the backend's backstop). The fork's tags have to land in exactly one of the two
+// classes, so a new z instruction cannot be quietly counted as already lowered. Both counts are
+// pinned too: moving a tag from one class to the other is a decision, not a detail.
+test "the frontend-tag predicate splits the fork's tags into exactly the frontend and the inserted" {
+    var frontend_tags: usize = 0;
+    var inserted_count: usize = 0;
+    for (std.enums.values(Air.Inst.Tag)) |tag| {
+        if (!std.mem.startsWith(u8, @tagName(tag), "z_")) continue;
+        const is_frontend_tag = Air.isZFrontendTag(tag);
+        try std.testing.expect(is_frontend_tag != Air.isZInsertedTag(tag));
+        if (is_frontend_tag) frontend_tags += 1 else inserted_count += 1;
+    }
+    try std.testing.expectEqual(@as(usize, 6), frontend_tags);
+    try std.testing.expectEqual(@as(usize, 3), inserted_count);
 }

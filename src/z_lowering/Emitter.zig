@@ -44,6 +44,7 @@ const logAllocStore = @import("./LocalAddress.zig").logAllocStore;
 const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
 const singleValueRef = @import("./air_view.zig").singleValueRef;
 const tagOf = @import("./air_view.zig").tagOf;
+
 /// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
 /// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
 /// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
@@ -54,6 +55,7 @@ const PendingYieldEdge = struct {
     label: u32,
     pc_value: Air.Inst.Ref,
 };
+
 /// One case of a source switch as `emitSwitch` collected it. `item_start`/`range_start` index the
 /// two flat buffers beside the case list, so the per-case record is the only place a span lives: a
 /// case's members and the slices the switch plan hands to `AirWriter` are read from the same
@@ -66,6 +68,7 @@ const SwitchCaseSource = struct {
     range_start: u32,
     range_count: u32,
 };
+
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value

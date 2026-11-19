@@ -33,6 +33,7 @@ const log = @import("./common.zig").log;
 const publishedDriveStatusType = @import("./FrameLayout.zig").publishedDriveStatusType;
 const setBlockBody = @import("./air_view.zig").setBlockBody;
 const tagOf = @import("./air_view.zig").tagOf;
+
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
 /// cancel cleanups -- the one body kind no container references (a defer's clone, so only a zfn
@@ -74,6 +75,7 @@ pub fn expandDrive(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void)
     if (first_failure) |failure| return .{ .failure = failure };
     return .{ .ok = {} };
 }
+
 /// resume/cancel share drive decode results (all owned/value copies).
 const DriveInputs = struct {
     task_ref: Air.Inst.Ref,
@@ -85,6 +87,7 @@ const DriveInputs = struct {
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
     inst_loc: InstLoc, // Body nesting (body/cond arm) and position of the drive z instruction.
 };
+
 /// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). A failure
 /// carries the refusing origin; the caller leaves the z instruction unexpanded and keeps the
 /// baseline.
@@ -149,6 +152,7 @@ pub fn decodeDriveInputs(
         .inst_loc = inst_loc,
     } };
 }
+
 /// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
 /// frame/result derivation + drive call + yielded/done native if. Return exp (the
 /// caller handles splice + z instruction). All inputs value-copied through DriveInputs (the
@@ -202,6 +206,7 @@ pub fn emitDriveSequence(
     // Hand the drive's products to the caller (exp ownership transfers, never deinit).
     return .{ .ok = sequence };
 }
+
 /// DriveStatus return type a drive compares against, or the failure when this body cannot build a
 /// drive.
 ///
@@ -216,6 +221,7 @@ fn driveStatusType(zcu: *Zcu, task_ref: Air.Inst.Ref) FailureOr(Type) {
     };
     return .{ .ok = ty };
 }
+
 /// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel path's
 /// already-set skip branches live in `expandCancelOne`). Every other state -- `.spawning`,
 /// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
@@ -302,15 +308,7 @@ fn emitDriveGuard(
     try out.append(gpa, guard_block);
     return state_ptr_inst;
 }
-test "the drive guard's safety decision follows the build mode" {
-    // The pass has no `Block`, so the mode default is the whole answer it gets; this pins the
-    // direction a mistaken flip would break. The scope override the pass cannot see is covered by
-    // `tests/setrt-cross.zig`, which runs a `@setRuntimeSafety` body end to end.
-    try std.testing.expect(Sema.wantSafetyByMode(.Debug));
-    try std.testing.expect(Sema.wantSafetyByMode(.ReleaseSafe));
-    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseFast));
-    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseSmall));
-}
+
 /// Move the task into `.resuming` and hand the resume argument to the lowered zfn.
 ///
 /// The tag is transient: the lowered zfn's return path rewrites it to `.yielded` or `.done` once the
@@ -344,6 +342,7 @@ fn emitDriveResumeStore(
     const arg_store_inst = try writer.appendStore(payload_ptr_inst.toRef(), drive_inputs.arg_ref);
     try out.appendSlice(gpa, &.{ payload_ptr_inst, arg_store_inst });
 }
+
 /// What the drive call carries after the task handle: the frame the lowered zfn reads its parameters from
 /// and writes its locals into, and the slot it writes its result through (a typed null when the
 /// result has no runtime bits).
@@ -351,6 +350,7 @@ const DriveCallOperands = struct {
     frame: Air.Inst.Ref,
     result: Air.Inst.Ref,
 };
+
 /// The two pointers the drive call carries, in the shape its ABI triple expects.
 ///
 /// The frame offset is derived from the alignment the spawn stored in the head, with
@@ -452,6 +452,7 @@ fn emitDriveCalleeOperands(
     };
     return .{ .frame = frame_erased_ptr_inst.toRef(), .result = result_ref };
 }
+
 /// Emit the drive call through the lowered zfn entry the spawn expansion stored in the head.
 ///
 /// The callee is a runtime value here, so the call carries only the ABI triple: a lowered zfn's leading
@@ -485,4 +486,14 @@ fn emitDriveCall(
     });
     try out.append(gpa, drive_call_inst);
     return drive_call_inst;
+}
+
+test "the drive guard's safety decision follows the build mode" {
+    // The pass has no `Block`, so the mode default is the whole answer it gets; this pins the
+    // direction a mistaken flip would break. The scope override the pass cannot see is covered by
+    // `tests/setrt-cross.zig`, which runs a `@setRuntimeSafety` body end to end.
+    try std.testing.expect(Sema.wantSafetyByMode(.Debug));
+    try std.testing.expect(Sema.wantSafetyByMode(.ReleaseSafe));
+    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseFast));
+    try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseSmall));
 }

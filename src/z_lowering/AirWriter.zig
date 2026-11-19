@@ -14,6 +14,7 @@ const abortCompilation = @import("./common.zig").abortCompilation;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const alwaysAssert = @import("./common.zig").alwaysAssert;
 const appendBodyWords = @import("./air_view.zig").appendBodyWords;
+
 /// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
 /// body that hands control to the case's label (the caller builds the jump first), and the source
 /// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
@@ -24,6 +25,7 @@ pub const SwitchCasePlan = struct {
     body: Air.Inst.Index,
     hint: std.builtin.BranchHint,
 };
+
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const AirWriter = @This();

@@ -40,26 +40,7 @@ const no_node = @import("./plans.zig").no_node;
 const reportMissedRef = @import("./placement_checks.zig").reportMissedRef;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
-test "a body entry or continuation the tables never recorded is a read failure" {
-    const gpa = std.testing.allocator;
-    var order = EmissionOrder{
-        .sema = undefined,
-        .body_tree = undefined,
-        .gpa = gpa,
-        .lowered_try_of = undefined,
-    };
-    defer order.deinit();
-    try order.first_of.appendSlice(gpa, &.{ 0, no_node });
-    try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
-    try std.testing.expectEqual(@as(?u32, 0), bodyEntry(&order, 0));
-    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 1));
-    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 2));
-    var body_tree: BodyTree = .{};
-    defer body_tree.deinit(gpa);
-    try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
-    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
-    try std.testing.expectEqual(@as(?u32, no_node), fallOffBody(undefined, &body_tree, &order, no_node));
-}
+
 /// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
 /// declared here instead of appearing as a free string in one log line.
 pub const StoreContext = enum {
@@ -77,6 +58,7 @@ pub const StoreContext = enum {
         };
     }
 };
+
 /// Name the context when a store the pass inserts hands an `alloc` address to a slot. A local's
 /// address is frame storage in its own right, so the redirect never touches the `alloc` itself;
 /// storing that address again would keep an operand the body never lays down.
@@ -87,6 +69,7 @@ pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void
         context.token(), @intFromEnum(idx), sema.air_instructions.len,
     });
 }
+
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error path that always returns; the backend would lay that
 /// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
@@ -172,6 +155,7 @@ pub fn lowerTries(session: *PlanSession) Zcu.SemaError!FailureOr(void) {
     }
     return .{ .ok = {} };
 }
+
 /// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
 /// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
 /// placements, the parameter prologue and `emitSpills` -- so no consumer scans the body per
@@ -222,6 +206,7 @@ fn buildUsersIndex(
     }
     return .{ .ok = {} };
 }
+
 /// Analyze the emission order and derive the spill set. A failure names a shape the shared slot
 /// machinery cannot carry, so the caller reports it instead of laying down a body that reads a
 /// value its resume edge does not define.
@@ -333,6 +318,7 @@ pub fn analyzeSpills(
     spill.total_bytes = total_bytes;
     return .{ .ok = {} };
 }
+
 /// The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
 /// has to move into the coroutine frame, and why. Everything that answers that question lives in
 /// this namespace, because the pieces are one argument, not independent topics: a value carries an
@@ -340,6 +326,7 @@ pub fn analyzeSpills(
 /// the derivation closure merging states and recording the first reason a promotion is needed.
 /// `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
 const LocalAddress = @This();
+
 /// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that
 /// blocks most locals is the one whose necessity is worth proving.
@@ -1088,6 +1075,28 @@ pub fn decidePlacement(
     try flow.solve();
     return flow.decide();
 }
+
+test "a body entry or continuation the tables never recorded is a read failure" {
+    const gpa = std.testing.allocator;
+    var order = EmissionOrder{
+        .sema = undefined,
+        .body_tree = undefined,
+        .gpa = gpa,
+        .lowered_try_of = undefined,
+    };
+    defer order.deinit();
+    try order.first_of.appendSlice(gpa, &.{ 0, no_node });
+    try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
+    try std.testing.expectEqual(@as(?u32, 0), bodyEntry(&order, 0));
+    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 1));
+    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 2));
+    var body_tree: BodyTree = .{};
+    defer body_tree.deinit(gpa);
+    try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
+    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
+    try std.testing.expectEqual(@as(?u32, no_node), fallOffBody(undefined, &body_tree, &order, no_node));
+}
+
 test "the local use role table separates pointer predicates from value predicates" {
     // `*?T => bool` and `*E!T => bool` read the tag through the operand, so they are accesses.
     // The value forms take the tag in a register and observe no storage. Lumping the two lists
@@ -1136,6 +1145,7 @@ test "the local use role table separates pointer predicates from value predicate
     // instead of being silently unclassified.
     for (std.enums.values(Air.Inst.Tag)) |tag| _ = LocalAddress.useRole(tag);
 }
+
 test "the call family is an escape in the table and a borrow only at a spawn's first drive" {
     // The verdict for a call is a property of its *site*: an ordinary call hands the address to a
     // holder the closure cannot follow, while a `@spawn`'s first drive borrows it for that drive.

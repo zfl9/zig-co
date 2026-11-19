@@ -12,7 +12,9 @@ const Zcu = @import("../Zcu.zig");
 
 const BodyTree = @import("./BodyTree.zig");
 const publishedDriveStatusType = @import("./FrameLayout.zig").publishedDriveStatusType;
+
 pub const log = std.log.scoped(.z_lowering);
+
 // Memory layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra
 // storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
 // this pins that assumption at compile time so a future tag-type change fails loudly
@@ -21,6 +23,7 @@ comptime {
     debugAssert(@sizeOf(Air.Inst.Index) == 4);
     debugAssert(@sizeOf(Air.Inst.Ref) == 4);
 }
+
 /// Abort the current compilation with a loud internal compiler error. This is the only
 /// always-on, `noreturn` exit for states that must never occur: continuing would risk a silent
 /// miscompile, and `unreachable` is undefined behavior in a Release-built compiler. It is also
@@ -28,6 +31,7 @@ comptime {
 pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
     std.debug.panic("z_lowering ICE: " ++ fmt, args);
 }
+
 /// Always-on boolean assertion for an invariant the pass itself must uphold. `std.debug.assert`
 /// is compiled out without runtime safety and then falls through on whatever memory holds; this
 /// one panics loudly in every build mode. A failure means the pass is wrong, not the program.
@@ -44,11 +48,13 @@ pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
     if (!ok) abortCompilation(why, args);
 }
+
 /// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
 /// path and a release build still has an always-on guard for the same invariant; compile-time
 /// blocks may also use it because no runtime code is produced. It deliberately does not route
 /// through `abortCompilation`: routing it there would make it always-on.
 pub const debugAssert = std.debug.assert;
+
 /// One lowering record per analyzed function: the z instruction counts the pass reads, and
 /// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
 /// in a branch Sema pruned) and still be lowered.
@@ -64,6 +70,7 @@ pub const FnLoweringRecord = struct {
     /// left. The exit check reports a body that is not; plain functions never set it.
     is_lowered: bool = false,
 };
+
 /// Why the pass gave up on a body. The top-level split is **who can fix it**: a shape failure names
 /// something the program can change, while an internal failure says the compiler could not account
 /// for its own work. The stages (`decode`, `check`) stay inside the payloads: they are observation
@@ -293,6 +300,7 @@ pub const Failure = union(enum) {
         };
     }
 };
+
 /// A step that either produced a value or refused with a classified failure. A decoder that can
 /// answer `.failure` carries the cause in the value, so the caller never has to guess whether a
 /// missing value means "no object" or "refused after explaining why". A true absence stays `?T`; it
@@ -312,6 +320,7 @@ pub fn FailureOr(comptime T: type) type {
         }
     };
 }
+
 /// Record that a step could not read the body it was handed. Every `failure:` line in this file is
 /// written by one of the failure helpers (`decodeAirFailure`, `decodeAirFailureFmt`,
 /// `decodeCalleeFailure`, `instructionFailure`, `decodeDriveFailure`, `emittedBodyFailure`): the log
@@ -322,6 +331,7 @@ pub fn decodeAirFailure(origin: []const u8) Failure {
     log.debug("failure: {s}", .{origin});
     return .{ .internal = .{ .decode = .{ .air = origin } } };
 }
+
 /// Record a failed read whose origin line also carries fields for the debug transcript. The fields
 /// do not enter the Failure: the result is still a `.decode.air` with the origin. The helper owns
 /// the separator, so call sites pass only the field text.
@@ -333,6 +343,7 @@ pub fn decodeAirFailureFmt(
     log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
     return .{ .internal = .{ .decode = .{ .air = origin } } };
 }
+
 /// Record that the callee a `zcall` names could not be read. Sema checked that callee and emitted
 /// the call, so a step that cannot get to its body or its inferred error set has misread what it
 /// was handed -- `.decode.callee`, not a shape the program could avoid.
@@ -340,12 +351,14 @@ pub fn decodeCalleeFailure(origin: []const u8) Failure {
     log.debug("failure: {s}", .{origin});
     return .{ .internal = .{ .decode = .{ .callee = origin } } };
 }
+
 /// Record an instruction failure: the tag travels into the failure so the diagnostic can name the
 /// instruction instead of the origin.
 pub fn instructionFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
     log.debug("failure: {s} tag={s}", .{ origin, @tagName(tag) });
     return .{ .shape = .{ .instruction = tag } };
 }
+
 /// Record that a `@resume`/`@cancel` step could not read the parts Sema emitted for the drive. The
 /// origin names the pass's own stage in the debug transcript; the note says what could not be read.
 pub fn decodeDriveFailure(
@@ -356,6 +369,7 @@ pub fn decodeDriveFailure(
     log.debug("failure: {s} " ++ fmt, .{origin} ++ args);
     return .{ .internal = .{ .decode = .{ .drive = origin } } };
 }
+
 /// Record an emission-stage body-check failure: the log line and the failure come from one place,
 /// so the token the log records cannot drift from the token the note prints. `fmt`/`args` are the
 /// fields the check wants on the record (its tag, position or block); the helper owns the separator.
@@ -367,6 +381,7 @@ pub fn emittedBodyFailure(
     log.debug("failure: {s} " ++ fmt, .{violation.token()} ++ args);
     return .{ .internal = .{ .check = .{ .emitted_body = violation } } };
 }
+
 /// Log a lowered-AIR invariant failure and hand the verdict back, so the `self-check:` line a
 /// reader greps and the token the ICE note prints come from one place: the helper owns the log,
 /// the returned value carries the same token.
@@ -378,11 +393,13 @@ pub fn logLoweredAirViolation(
     log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
     return violation;
 }
+
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
 /// AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
+
 /// Container nesting the pass admits below a function's main body. Shared by every walker that
 /// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and refuses
 /// them, while deeper bodies refuse through the body tree's `.nesting_limit` downgrade. One nested runtime
@@ -398,6 +415,7 @@ pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// body per suspend point, so a legal body set can hold more bodies than this cap, and every walk
 /// over it stays linear in the bodies it scans.
 pub const max_body_nesting = 1024;
+
 /// What kind of body a body-tree entry is: the function body, a child body owned by a container, or a
 /// cancel cleanup. One enum serves the body tree, the z instruction locator and the emitter because the same
 /// fact answers all three: who owns the body, which payload shape reads it back, and where an
@@ -430,6 +448,7 @@ pub const BodyKind = enum {
         };
     }
 };
+
 /// The second identifier a body's kind may need: a switch case body is keyed by its case index.
 /// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
 /// indexing another table with a number that happens to be in range.
@@ -437,6 +456,7 @@ pub const BodyKey = union(enum) {
     none,
     case_idx: u32,
 };
+
 /// z-dialect layout facts for the Task head: `lib/std/ztask.zig` declares Task{ ctx (initialized at
 /// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
 /// canceling }. The field indices are declaration indices, and `TaskHead.resolve` below proves that
@@ -476,6 +496,7 @@ pub const TaskHeadLayout = struct {
     /// `SpawnSite` refuses a larger one at the @spawn point instead of narrowing with `@intCast`.
     pub const max_alloc_align: u64 = 1 << 15;
 };
+
 /// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
 /// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
 /// from std.ztask, so a reorder fails compilation instead of silently swapping the returns.
@@ -483,6 +504,7 @@ pub const DriveStatusIndex = struct {
     pub const yielded: u32 = 0;
     pub const done: u32 = 1;
 };
+
 /// Declaration-order indices of the Task state union's variants. `TaskHead.resolve` proves the five
 /// by name against their declaration, so a reorder fails at the head rather than resuming in the
 /// wrong state.
@@ -493,6 +515,7 @@ pub const TaskStateIndex = struct {
     pub const done: u32 = 3;
     pub const canceled: u32 = 4;
 };
+
 /// Declaration index of a named struct field, found by scanning the declaration: the field name
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
 /// scan neither interns a name nor builds the name map - lowering stays a reader. The index is a
@@ -509,6 +532,7 @@ fn structFieldIndexByName(
     }
     return null;
 }
+
 /// Declaration index of a named union variant, same discipline as the struct lookup above.
 fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool, name: []const u8) ?u32 {
     for (0..tag_type.names.len) |i| {
@@ -516,6 +540,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
     }
     return null;
 }
+
 /// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
 /// checked against the AIR the emitter builds for it (u16 alignment and u32 allocation size, bool

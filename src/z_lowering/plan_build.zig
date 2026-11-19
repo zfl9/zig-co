@@ -27,6 +27,7 @@ const isContainerTag = @import("./plans.zig").isContainerTag;
 const paramSlotFieldAt = @import("./FrameLayout.zig").paramSlotFieldAt;
 const pcSlotType = @import("./FrameLayout.zig").pcSlotType;
 const tagOf = @import("./air_view.zig").tagOf;
+
 /// Assign labels and suspend-point ordinals by scanning the body tree in body id order. The scan is
 /// deterministic but it is not emission order, and the plan does not need it to be: a label is a
 /// unique name handed to the emitter, never a position, and what the rest of the pass consumes is
@@ -73,6 +74,7 @@ pub fn buildFlatPlan(
     plan.pc_ty = pcSlotType(plan.suspend_points.items.len);
     return plan;
 }
+
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every
 /// tabled suspend point resolves to a body, every body-tree yield carries a continuation, and
 /// every branch/fall-through names a label it can reach. A downgraded body-tree walk leaves
@@ -152,6 +154,7 @@ pub fn checkPlan(session: *const PlanSession) ?[]const u8 {
     }
     return null;
 }
+
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
 /// that block's own frame slot, a store names its destination directly, and a `switch_dispatch`
@@ -172,6 +175,7 @@ pub const CallResultTarget = union(enum) {
     /// readers, which read that same slot (see `SlotLayout`).
     dispatch: Air.Inst.Index,
 };
+
 /// The origin of a store delivery's destination: which way the address is obtained after the call
 /// site's continuation label. The admission decides it and the emitter acts on it, which is why the
 /// target carries the answer instead of a second table keyed by the site: a table the emitter missed
@@ -190,6 +194,7 @@ const StoreDestinationOrigin = union(enum) {
     /// where the admission read it (see `DeliveryPlace`).
     rederived: DeliveryPlace,
 };
+
 /// A delivery destination compiled into the steps the emitter replays. The admission builds it from
 /// the AIR as it stands *before* the prologue rewrites the source's operands, and that is the point
 /// rather than an optimization: `rewriteStorage` re-points a user parameter's `.arg` at the load that
@@ -208,6 +213,7 @@ pub const DeliveryPlace = struct {
     step_pos: u32,
     step_count: u32,
 };
+
 /// What a delivery derives first, before any step over it. Every arm names storage the drive
 /// that performs the store already holds, so replaying it yields this drive's address rather than the
 /// one the first drive parked.
@@ -228,6 +234,7 @@ pub const DeliveryRoot = union(enum) {
     /// step. Its payload is comptime only, so the copy is the same question the source asked.
     nav: Air.Inst.Index,
 };
+
 /// One derivation over the `DeliveryRoot`, or over the step before it. The emitter appends these in
 /// list order after the continuation label, so the last one is the destination.
 ///
@@ -249,14 +256,18 @@ pub const DeliveryStep = union(enum) {
     /// An element view over a slice value the previous step produced.
     slice_elem_ptr: ElemProjection,
 };
+
 const FieldProjection = struct { ptr_ty: Air.Inst.Ref, field: u32 };
+
 /// The element pointer type and a comptime index: `Air.Bin`'s `.lhs` is the slice value, which is
 /// the previous step, so only the pair that names the elements travels.
 const ElemProjection = struct { ptr_ty: Air.Inst.Ref, index: Air.Inst.Ref };
+
 /// One frame parameter's slot: the `.arg` that names the value and the frame field that holds it.
 /// The pair travels together because neither half follows from the other at the delivery point --
 /// the field comes from the ABI order, the type from the `.arg`.
 const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
+
 /// The frame field that holds one user parameter's slot, or null for an `.arg` outside the user
 /// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission, the
 /// delivery's replay and the prologue's parameter rewrite all answer "which field holds this
@@ -269,9 +280,11 @@ fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index)
     }
     return null;
 }
+
 /// A store-shaped call-result target: the store whose destination the callee fills, and the origin of
 /// that destination.
 const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
+
 /// The consumer shape that reads a call result. A `br` into a value container names the block, a
 /// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
 /// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
@@ -279,6 +292,7 @@ const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: S
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
 const ResultConsumer = enum { container, ret, store, dispatch };
+
 /// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
 /// which operand names the result, and what the delivery target is.
 pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
@@ -290,19 +304,7 @@ pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
         else => null,
     };
 }
-test "a result-location store is not a result consumer" {
-    // The predicate below reads `bin_op.lhs`, and a `.ret_ptr` instruction carries the
-    // pointer-producing `ty` payload instead. The store it would describe writes the caller's result
-    // location, which `emitRet` delivers into itself, so no question about a delivery destination is
-    // ever about that instruction.
-    try std.testing.expectEqual(@as(?ResultConsumer, null), resultConsumerOf(.ret_ptr));
-    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store).?);
-    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store_safe).?);
-    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret).?);
-    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret_safe).?);
-    try std.testing.expectEqual(ResultConsumer.container, resultConsumerOf(.br).?);
-    try std.testing.expectEqual(ResultConsumer.dispatch, resultConsumerOf(.switch_dispatch).?);
-}
+
 /// Whether a call result may land in a store's destination instead of through that store.
 /// The callee writes at its `ret`, which is where the store would have written, so the two agree
 /// on what the destination holds and on everything read afterwards. A volatile destination
@@ -327,6 +329,7 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
     if (ptr_info.flags.address_space != .generic) return false;
     return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
 }
+
 /// Where a delivery store's destination comes from when `Emitter.callResultLocation` reads it, so
 /// the callee may write through it instead of the store copying the value afterwards; null when the
 /// delivery cannot name that destination at all.
@@ -444,6 +447,7 @@ pub fn storeDestinationOrigin(
         .step_count = @intCast(tables.delivery_steps.items.len - step_pos),
     } };
 }
+
 /// Compile one destination place into the steps the emitter replays after the continuation label,
 /// appending the derivations to `PlanTables.delivery_steps`; null when the place is not one this pass
 /// can derive again.
@@ -524,6 +528,7 @@ fn compileDeliveryPlace(
         else => null,
     };
 }
+
 /// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
 /// runs once, before the frame is laid out (`markDeliveryCells`), and answers two things at once:
 /// the cell has one write the main body runs before any suspension, and no use hands its address to
@@ -546,6 +551,7 @@ fn deliveryCellOf(
         else => null,
     };
 }
+
 /// The `alloc` a load's pointer names, through the casts and projections the place compiler
 /// replays; null when the pointer bottoms out in anything else. The question is structural -- it
 /// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
@@ -559,6 +565,7 @@ fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
         else => null,
     };
 }
+
 /// Whether `cell` holds the same bytes on every drive: exactly one write, in the main body and
 /// earlier in emission order than every read, with no use that could write it behind the analysis's
 /// back.
@@ -644,6 +651,7 @@ fn singleWrittenCell(
     }
     return true;
 }
+
 /// Mark the cells a store delivery reads back after the label, so the local loop keeps their bytes
 /// in the frame. Without the mark such a cell has no reason to be promoted: its source reads all
 /// fit in one segment, so `LocalAddress` answers `.stack`, and the replay would read the first
@@ -667,6 +675,7 @@ pub fn markDeliveryCells(
         try markDeliveryCellsOf(sema, session, tables, dataOf(sema, store_inst).bin_op.lhs);
     }
 }
+
 fn markDeliveryCellsOf(
     sema: *const Sema,
     session: *const PlanSession,
@@ -692,6 +701,7 @@ fn markDeliveryCellsOf(
         else => {},
     }
 }
+
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of
 /// `compileDeliveryPlace`, and the guard the whole place decision rests on.
 fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.Index) bool {
@@ -700,6 +710,7 @@ fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.In
         else => false,
     };
 }
+
 /// Whether the base address a constant pointer names is the same address in every drive. The two
 /// admitted bases are the ones whose value is settled before the program runs and does not depend on
 /// which thread or drive asks: a `nav` (a global's storage) unless it is thread-local, and an
@@ -723,6 +734,7 @@ fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Ptr.Ba
         .int, .comptime_field, .arr_elem, .comptime_alloc => false,
     };
 }
+
 /// The same question for a base that names another interned pointer, which the payload projections
 /// need: they store the inner pointer by value rather than by `BaseAddr`.
 fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPool.Index) bool {
@@ -731,6 +743,7 @@ fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPo
         else => false,
     };
 }
+
 /// Whether a `nav` names thread-local storage. Wrapper so the recursion above stays a pure question
 /// about addresses; the flag itself lives on the resolved value, not on the `Nav`.
 fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool {
@@ -742,6 +755,7 @@ fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool
         .type_resolved, .fully_resolved => nav.isThreadlocal(ip),
     };
 }
+
 /// Whether a single consumer may take the callee's own write instead of the caller-side slot.
 /// The callee writes through the ABI's `*anyopaque` result pointer, so the destination has to
 /// carry exactly the callee's result type. AIR types every operand, which already proves the
@@ -768,6 +782,7 @@ pub fn targetAcceptsCalleeResult(
         },
     };
 }
+
 /// The continuation shape that makes a call site's cancel guard redundant.
 const CallTailShape = union(enum) {
     /// A `ret`/`ret_safe` names the call site directly and delivers a result with runtime bits.
@@ -780,6 +795,7 @@ const CallTailShape = union(enum) {
     /// emitter's nothing-to-do arm, so the tail is the same exit jump as a direct return.
     store_then_ret_load: Air.Inst.Index,
 };
+
 /// The way a call site's result reaches the function exit without the caller running any code,
 /// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
 /// `call_result_target` (there is no location to deliver), so it is named by its own table.
@@ -795,6 +811,7 @@ pub fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailS
         .container, .dispatch => null,
     };
 }
+
 /// Whether the members after a call site, in the body that holds it, reach the function exit
 /// without running anything the caller would have to cut on a cancel. The scan skips members the
 /// emitter lays down no code for and accepts exactly the forms `CallTailShape` names. Anything
@@ -859,6 +876,7 @@ pub fn callContinuationIsPureReturn(
     }
     return false;
 }
+
 /// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
 /// operands from the call its z instruction owns, so a value that reaches one has to be
 /// visible here; `visit` alone stops at the z instruction because it answers for that
@@ -875,6 +893,7 @@ pub fn walkInstruction(
     const args = try walker.visitCallArgs(user, ctx);
     return direct.merge(args);
 }
+
 /// A call site copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
@@ -894,6 +913,7 @@ pub fn relinkSiteArgs(
         if (arg_inst == def) arg.ref = replacement;
     }
 }
+
 /// Live body handle for a body id; body 0 is the main body, every other body reads
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
 /// appends cannot dangle the iteration.
@@ -901,6 +921,7 @@ pub fn bodyRefById(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) 
     if (body_id == 0) return bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
     return bodyRefFromOwner(sema, body_tree, body_id);
 }
+
 /// The members of a tabled body, or an ICE. `bodyRefById` answers null when a body's payload cannot be
 /// read back, and `checkPlan` refuses a plan holding such a body before any consumer gets here. A miss
 /// at this point is therefore the audit and the consumer disagreeing, not a program shape: skipping
@@ -911,6 +932,7 @@ pub fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32
         .{body_id},
     );
 }
+
 /// Collect every member carrying `want` over every body the body tree tabled, ascending by index.
 /// The body list comes from the body tree, not from a recursion over container payloads: a cancel
 /// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
@@ -942,4 +964,18 @@ pub fn collectTaggedMembers(
             return @intFromEnum(lhs) < @intFromEnum(rhs);
         }
     }.lessThan);
+}
+
+test "a result-location store is not a result consumer" {
+    // The predicate below reads `bin_op.lhs`, and a `.ret_ptr` instruction carries the
+    // pointer-producing `ty` payload instead. The store it would describe writes the caller's result
+    // location, which `emitRet` delivers into itself, so no question about a delivery destination is
+    // ever about that instruction.
+    try std.testing.expectEqual(@as(?ResultConsumer, null), resultConsumerOf(.ret_ptr));
+    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store).?);
+    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store_safe).?);
+    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret).?);
+    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret_safe).?);
+    try std.testing.expectEqual(ResultConsumer.container, resultConsumerOf(.br).?);
+    try std.testing.expectEqual(ResultConsumer.dispatch, resultConsumerOf(.switch_dispatch).?);
 }

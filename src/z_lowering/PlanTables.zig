@@ -31,6 +31,7 @@ const tabledBodyRef = @import("./plan_build.zig").tabledBodyRef;
 const tagOf = @import("./air_view.zig").tagOf;
 const targetAcceptsCalleeResult = @import("./plan_build.zig").targetAcceptsCalleeResult;
 const taskTypeOfZFn = @import("./EmittedBody.zig").taskTypeOfZFn;
+
 /// Emit one function from its plan: the prologue (frame access, result pointer, parameter
 /// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
 /// under the caller's snapshot, so any refusal leaves the AIR as it was.
@@ -360,6 +361,7 @@ fn collectStorage(
     }
     return .{ .ok = {} };
 }
+
 /// Build the pre-layout tables, or report the failure that stopped them. The collection passes are
 /// separate because they answer different questions; sharing the table keeps the call site from
 /// having to carry every collection that they fill. `.failure` is returned only after the failing

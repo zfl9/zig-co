@@ -15,6 +15,7 @@ const PayloadWindow = @import("./placement_checks.zig").PayloadWindow;
 const TagSets = @import("./plans.zig").TagSets;
 const airViewOf = @import("./air_view.zig").airViewOf;
 const log = @import("./common.zig").log;
+
 /// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
 /// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
@@ -651,11 +652,14 @@ fn OperandWalker(comptime SemaPtr: type) type {
         }
     };
 }
+
 pub const RefRewriter = OperandWalker(*Sema);
+
 /// The find/collect instance: those call sites answer about an operand field and never rewrite one,
 /// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
 /// A replace added to one of them would need a mutable pointer the type cannot hand out.
 pub const RefReader = OperandWalker(*const Sema);
+
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
 const UnenumeratedFieldReport = struct {
@@ -673,6 +677,7 @@ const UnenumeratedFieldReport = struct {
         self.len += 1;
     }
 };
+
 /// `Air.Inst.Index` fields name containers instead of operands, so `memberOperands` skips them on
 /// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
 /// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
@@ -692,6 +697,7 @@ const ContainerFields = struct {
         return false;
     }
 };
+
 /// Whether `T` holds `Needle` anywhere inside it. The kind list is exhaustive on purpose: a kind
 /// this version does not know stops the build, where the decision belongs, instead of being walked
 /// past as "holds nothing".
@@ -718,6 +724,7 @@ fn typeMentions(comptime T: type, comptime Needle: type) bool {
         .int, .float, .bool, .void, .noreturn, .null, .undefined, .comptime_int, .comptime_float, .@"enum", .@"fn", .enum_literal, .error_set, .type, .@"opaque", .frame, .@"anyframe" => false,
     };
 }
+
 /// Collect the fields of one `Air.Inst.Data` member that the operand walk cannot reach. The walk
 /// reaches a member that is a `Ref` itself and, for a member that is a struct, the fields whose
 /// type is exactly `Air.Inst.Ref`; everything else holding a reference is invisible to it, and the
@@ -753,6 +760,7 @@ fn collectUnenumerated(
         },
     }
 }
+
 comptime {
     var report: UnenumeratedFieldReport = .{};
     for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
@@ -762,6 +770,7 @@ comptime {
         @compileError("Air.Inst.Data field the operand walk cannot reach: " ++ report.items[0]);
     }
 }
+
 test "the operand walk reaches every Air.Inst.Data field that holds a reference" {
     const violations = comptime count: {
         var report: UnenumeratedFieldReport = .{};
@@ -772,6 +781,7 @@ test "the operand walk reaches every Air.Inst.Data field that holds a reference"
     };
     try std.testing.expectEqual(@as(usize, 0), violations);
 }
+
 test "the operand walk reports a reference nested below a struct field" {
     const Nested = struct { inner: struct { operand: Air.Inst.Ref } };
     const violations = comptime count: {
@@ -781,6 +791,7 @@ test "the operand walk reports a reference nested below a struct field" {
     };
     try std.testing.expectEqual(@as(usize, 1), violations);
 }
+
 test "the reference scan window follows the tag's own payload member" {
     // `repeat` writes four bytes (`loop_inst`), so a scan reading the whole payload reads four bytes
     // this instruction never wrote, and a leftover there can decode as a live reference. The window
@@ -792,6 +803,7 @@ test "the reference scan window follows the tag's own payload member" {
     try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.br, PayloadWindow.bytes));
     try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.add, PayloadWindow.bytes));
 }
+
 test "the narrow window table names each tag once and stays inside the payload" {
     var seen: [TagSets.count]bool = @splat(false);
     for (PayloadWindow.narrow) |narrow| {

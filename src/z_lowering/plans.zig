@@ -30,6 +30,7 @@ pub const LoweredTry = struct {
     flag: Air.Inst.Index,
     payload: Air.Inst.Index,
 };
+
 /// Label assignment over the flat body tree. A plan is pure data: one entry label per body
 /// (body 0 sits at the pc base, label 0), one join label per container (the position right
 /// after the container in its parent body), and one continuation label per suspend point. The
@@ -87,6 +88,7 @@ pub const FlatPlan = struct {
         self.lowered_try_of.deinit(gpa);
     }
 };
+
 /// Tag sets of the flat emitter's body layout. Each set is written once, here, and the pass asks
 /// its question through a named predicate, so a tag that belongs to two sets -- or a set that
 /// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
@@ -153,12 +155,14 @@ pub const TagSets = struct {
     /// the set names that group rather than classifying every value-less tag.
     pub const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 };
+
 fn tagIn(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {
         if (tag == member) return true;
     }
     return false;
 }
+
 /// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
 /// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
 fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
@@ -175,6 +179,7 @@ fn assertTagSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []c
         if (!found) @compileError("tag set is missing " ++ @tagName(member));
     }
 }
+
 /// Fail the build when a tag is named by both sets: the two questions want one answer each.
 fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
     inline for (left) |member| {
@@ -183,6 +188,7 @@ fn assertTagSetsDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []
         }
     }
 }
+
 comptime {
     // The sets answer different questions, so their relationships are the claim: containers are
     // never also a laid-down value, and everything with no code in it is outside the register
@@ -220,11 +226,13 @@ comptime {
         ));
     }
 }
+
 /// True for the tags that own a child body and a join position. Mirrors BodyTree's walk
 /// registration, so a container the body tree tabled always gets a join label.
 pub fn isContainerTag(tag: Air.Inst.Tag) bool {
     return tagIn(&TagSets.container, tag);
 }
+
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside the
 /// two sets above.
 ///
@@ -239,6 +247,7 @@ pub fn isRegisterValue(tag: Air.Inst.Tag) bool {
     if (isContainerTag(tag)) return false;
     return !tagIn(&TagSets.non_register, tag);
 }
+
 /// True for the tags the body walk lays no instruction down for: the flattening erases the record, so
 /// nothing about it reaches the emitted body. The slot and load sites ask this one -- a dropped record
 /// consumes no slot and no load. `dbg_arg_inline` is a member here but not in `readsNothing`; the two
@@ -246,6 +255,7 @@ pub fn isRegisterValue(tag: Air.Inst.Tag) bool {
 pub fn emitsNothing(tag: Air.Inst.Tag) bool {
     return tagIn(&TagSets.emits_nothing, tag);
 }
+
 /// True for the tags the emitter never reads the operand of, although the walk still indexes the record
 /// as a user of the value it names. The call-result delivery policy asks this (`collectCallResults`):
 /// it decides whether another consumer competes with a direct delivery, and counting a dropped record
@@ -254,6 +264,7 @@ pub fn emitsNothing(tag: Air.Inst.Tag) bool {
 pub fn readsNothing(tag: Air.Inst.Tag) bool {
     return tagIn(&TagSets.reads_nothing, tag);
 }
+
 /// Cross-suspend spill plan: which register values ride a frame slot. The criterion is data
 /// flow, not shape: a definition a suspension stands between and one of its reads would be read
 /// through a resume edge that no pre-suspension definition dominates, so it parks itself in its
@@ -278,10 +289,12 @@ pub const SpillPlan = struct {
         self.slot_of.deinit(gpa);
     }
 };
+
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
 /// can store one id per node without a second representation of "absent".
 pub const no_node = std.math.maxInt(u32);
+
 /// The emitted body's emission order, and the tables keyed by it. Once the structured control flow
 /// is flattened, the order in which the emitter lays its members down is the only order in which a
 /// definition dominates its uses: a container's child bodies come before the member that follows it.
@@ -470,6 +483,7 @@ pub const EmissionOrder = struct {
         return true;
     }
 };
+
 /// The placement paths that report a `live-across-suspend` record, one member each. The kind is a
 /// closed set because the event's shape is a contract the `live-across-suspend-reach` gate reads: a
 /// producer that invented a name would print a line the gate counts under no key, and the count it

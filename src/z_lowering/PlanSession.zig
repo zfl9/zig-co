@@ -33,6 +33,7 @@ const no_node = @import("./plans.zig").no_node;
 const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
+
 /// One function's planning session: the body tree of its bodies, the flat plan built over it, the
 /// emission order recorded over that plan, and the spill plan and control-flow graph derived from
 /// it -- plus the lowering context they all read. A spawn expansion that changes the body rebuilds
@@ -133,6 +134,7 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
         .lowered_try_of = &session.plan.lowered_try_of,
     };
 }
+
 /// Build the body tree and the flat plan over the body as it stands, then audit the plan. Both are
 /// pure data over the current AIR, which is why the emitter can run this again after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
@@ -175,6 +177,7 @@ pub fn buildPlan(
     }
     return .{ .ok = {} };
 }
+
 /// What the frame was built from, captured before a spawn expansion appends anything, so the
 /// rebuild can prove the published frame still fits the body. Three facts are re-derived and compared
 /// (the pc type, the suspend-point list, the spill set); the rest of the frame's inputs -- locals, call
@@ -304,6 +307,7 @@ pub const FrameSignature = struct {
         }
     }
 };
+
 /// Build the emission order and the spill plan. The order tables are sized here, once the lowering
 /// tries have appended every stand-in they will: the recording only covers body members, all of them
 /// Sema-era indices, and a query for an instruction appended after this point is a query about

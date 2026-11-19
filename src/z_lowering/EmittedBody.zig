@@ -27,6 +27,7 @@ const instructionFailure = @import("./common.zig").instructionFailure;
 const log = @import("./common.zig").log;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
+
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
 /// runs off its end.
@@ -52,6 +53,7 @@ fn collectBlockTargets(
     const fallthrough_block: ?u32 = if (block + 1 < starts.len) block + 1 else null;
     return collectBodyTargets(sema, body[lo..hi], airViewOf(sema), label_block, gpa, out, fallthrough_block);
 }
+
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
 /// `z_cond_br`, the case targets of a switch, or `fallthrough_block` when the list runs off its end
 /// without a terminator.
@@ -108,6 +110,7 @@ fn collectBodyTargets(
     }
     if (fallthrough_block) |next_block| try out.append(gpa, next_block);
 }
+
 /// Append the block a branch target names. Every id a laid-down body branches on is a label the
 /// plan emitted, so a miss means the verifier's graph does not cover the body and the dominance
 /// result would be a guess -- and a missing edge can only widen what looks dominating. Loud rather
@@ -121,6 +124,7 @@ fn appendBranchTarget(
     const target = label_block.get(id) orelse abortCompilation("branch target without a label block", .{});
     try out.append(gpa, target);
 }
+
 /// Answers "is the definition this operand names visible at this use" for one laid-down body. A
 /// definition is visible when its block dominates the use's block, or when it sits earlier in the
 /// use's own block; labels are values only across blocks, so an earlier label in the same block
@@ -153,6 +157,7 @@ pub const DefinitionVisibility = struct {
             visibility.exit[visibility.at_block] <= visibility.exit[def_block];
     }
 };
+
 /// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
 /// visibility question needs "does D dominate B", which the intervals answer as
@@ -296,6 +301,7 @@ fn dominatorIntervals(
     }
     return reachable;
 }
+
 /// Lowest common ancestor of two blocks in the dominator tree built so far: climb the deeper one
 /// until both sit on the same branch. Both arguments must already have an immediate dominator.
 fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
@@ -307,72 +313,7 @@ fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []con
     }
     return a;
 }
-test "the dominator intervals answer dominance over a diamond" {
-    const gpa = std.testing.allocator;
-    // The visibility test asks `enter[D] <= enter[B] and exit[B] <= exit[D]`, so the answer is checked
-    // through that relation rather than through the numbering the walk happens to produce.
-    const Dom = struct {
-        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
-            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
-        }
-    };
-    // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
-    const edges = [_]u32{ 1, 2, 3, 3 };
-    const edge_start = [_]u32{ 0, 2, 3, 4, 4 };
-    var enter: [4]u32 = undefined;
-    var exit: [4]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
-    defer reachable.deinit(gpa);
-    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
-    // The entry dominates every block; neither arm dominates the join, and neither dominates the
-    // other arm -- the two claims a one-pass walk over reverse postorder would also get right.
-    for (0..4) |block| try std.testing.expect(Dom.holds(&enter, &exit, 0, @intCast(block)));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 3));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 3));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 2));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
-}
-test "a back edge and a self loop leave the loop body under its header" {
-    const gpa = std.testing.allocator;
-    const Dom = struct {
-        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
-            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
-        }
-    };
-    // 0 -> 1, 1 -> 2, 2 -> 1 (back edge), 2 -> 2 (self loop), 2 -> 3
-    const edges = [_]u32{ 1, 2, 1, 2, 3 };
-    const edge_start = [_]u32{ 0, 1, 2, 5, 5 };
-    var enter: [4]u32 = undefined;
-    var exit: [4]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
-    defer reachable.deinit(gpa);
-    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
-    try std.testing.expect(Dom.holds(&enter, &exit, 0, 3));
-    // The header dominates the body and everything the body reaches.
-    try std.testing.expect(Dom.holds(&enter, &exit, 1, 2));
-    try std.testing.expect(Dom.holds(&enter, &exit, 1, 3));
-    // The body does not dominate the header: the entry reaches it without going through the body.
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
-}
-test "an unreachable block keeps the sentinel so no interval test matches it" {
-    const gpa = std.testing.allocator;
-    // 0 -> 1; block 2 has no predecessor at all.
-    const edges = [_]u32{1};
-    const edge_start = [_]u32{ 0, 1, 1, 1 };
-    var enter: [3]u32 = undefined;
-    var exit: [3]u32 = undefined;
-    var reachable = try dominatorIntervals(gpa, 3, &edges, &edge_start, &enter, &exit);
-    defer reachable.deinit(gpa);
-    try std.testing.expect(reachable.isSet(0));
-    try std.testing.expect(reachable.isSet(1));
-    try std.testing.expect(!reachable.isSet(2));
-    try std.testing.expectEqual(std.math.maxInt(u32), enter[2]);
-    try std.testing.expectEqual(std.math.maxInt(u32), exit[2]);
-    // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
-    // question on its own; this pins that it cannot answer `true` by accident either way.
-    try std.testing.expect(!(enter[2] <= enter[1] and exit[1] <= exit[2]));
-    try std.testing.expect(!(enter[1] <= enter[2] and exit[2] <= exit[1]));
-}
+
 /// One emitted body and the material every check below reads: the body slice, the frame base and
 /// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
 /// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
@@ -648,6 +589,7 @@ fn explainInvisibleOperand(
     // No operand explains it, so the tag itself is what the walk cannot decode.
     return instructionFailure("operand-walk", tagOf(self.sema, inst));
 }
+
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,
 /// every instruction an operand names is already defined on every path that reaches the use, and
 /// no slot pointer the body dereferences claims more alignment than its storage actually has.
@@ -679,6 +621,7 @@ pub fn checkEmittedBody(
     };
     return emitted.check();
 }
+
 /// Assert the stack-local placement on the body the backend will see.
 ///
 /// The decision runs on the plan that exists before `expandSpawn` splices the spawn prologue and
@@ -765,6 +708,7 @@ pub fn assertLocalPlacements(
         }
     }
 }
+
 /// Every pointer the pass takes out of the frame must claim exactly the alignment the frame
 /// guarantees, and nothing more.
 ///
@@ -817,6 +761,7 @@ fn checkSlotAlign(
     }
     return .{ .ok = {} };
 }
+
 /// The hidden parameters must stay inside their own region.
 ///
 /// `task`, `frame` and `result` address three byte ranges of one allocation: the head, the frame
@@ -875,6 +820,7 @@ pub fn assertHiddenRegionsStayTyped(
         }
     }
 }
+
 /// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
 /// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
 /// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
@@ -891,6 +837,7 @@ pub fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Typ
     const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
     return try pt.errorUnionType(Type.fromInterned(resolved), payload);
 }
+
 /// The real `@Task()` type behind a zfn's erased task parameter: the hidden parameter erases to
 /// `*anyopaque`, so its layout is unusable and the registry has to supply the real one
 /// (`Zcu.zTaskTypeOf` owns the key chain). The compilation's one context type stands behind every
@@ -900,6 +847,7 @@ pub fn taskTypeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
     const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
     return Type.fromInterned(task_ty);
 }
+
 /// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
 /// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
 /// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
@@ -912,4 +860,73 @@ pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!
     return pt.ptrType(.{
         .child = pointee.toIntern(),
     });
+}
+
+test "the dominator intervals answer dominance over a diamond" {
+    const gpa = std.testing.allocator;
+    // The visibility test asks `enter[D] <= enter[B] and exit[B] <= exit[D]`, so the answer is checked
+    // through that relation rather than through the numbering the walk happens to produce.
+    const Dom = struct {
+        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
+            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
+        }
+    };
+    // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
+    const edges = [_]u32{ 1, 2, 3, 3 };
+    const edge_start = [_]u32{ 0, 2, 3, 4, 4 };
+    var enter: [4]u32 = undefined;
+    var exit: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
+    defer reachable.deinit(gpa);
+    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
+    // The entry dominates every block; neither arm dominates the join, and neither dominates the
+    // other arm -- the two claims a one-pass walk over reverse postorder would also get right.
+    for (0..4) |block| try std.testing.expect(Dom.holds(&enter, &exit, 0, @intCast(block)));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 3));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 3));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 2));
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
+}
+
+test "a back edge and a self loop leave the loop body under its header" {
+    const gpa = std.testing.allocator;
+    const Dom = struct {
+        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
+            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
+        }
+    };
+    // 0 -> 1, 1 -> 2, 2 -> 1 (back edge), 2 -> 2 (self loop), 2 -> 3
+    const edges = [_]u32{ 1, 2, 1, 2, 3 };
+    const edge_start = [_]u32{ 0, 1, 2, 5, 5 };
+    var enter: [4]u32 = undefined;
+    var exit: [4]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
+    defer reachable.deinit(gpa);
+    for (0..4) |block| try std.testing.expect(reachable.isSet(block));
+    try std.testing.expect(Dom.holds(&enter, &exit, 0, 3));
+    // The header dominates the body and everything the body reaches.
+    try std.testing.expect(Dom.holds(&enter, &exit, 1, 2));
+    try std.testing.expect(Dom.holds(&enter, &exit, 1, 3));
+    // The body does not dominate the header: the entry reaches it without going through the body.
+    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
+}
+
+test "an unreachable block keeps the sentinel so no interval test matches it" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1; block 2 has no predecessor at all.
+    const edges = [_]u32{1};
+    const edge_start = [_]u32{ 0, 1, 1, 1 };
+    var enter: [3]u32 = undefined;
+    var exit: [3]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 3, &edges, &edge_start, &enter, &exit);
+    defer reachable.deinit(gpa);
+    try std.testing.expect(reachable.isSet(0));
+    try std.testing.expect(reachable.isSet(1));
+    try std.testing.expect(!reachable.isSet(2));
+    try std.testing.expectEqual(std.math.maxInt(u32), enter[2]);
+    try std.testing.expectEqual(std.math.maxInt(u32), exit[2]);
+    // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
+    // question on its own; this pins that it cannot answer `true` by accident either way.
+    try std.testing.expect(!(enter[2] <= enter[1] and exit[1] <= exit[2]));
+    try std.testing.expect(!(enter[1] <= enter[2] and exit[2] <= exit[1]));
 }

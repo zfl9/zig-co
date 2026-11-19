@@ -54,6 +54,7 @@ const resolveIesUnion = @import("./EmittedBody.zig").resolveIesUnion;
 const setTag = @import("./air_view.zig").setTag;
 const tagOf = @import("./air_view.zig").tagOf;
 const z_hidden_param_count = @import("./common.zig").z_hidden_param_count;
+
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
@@ -89,6 +90,7 @@ fn splitBodyParams(
     }
     return .{ .ok = params };
 }
+
 /// Prove this body's `.arg` sequence is its declared user parameter list with the single-valued
 /// parameters removed, in declaration order and with their types. `SlotLayout` builds the frame's
 /// parameter section from the `.arg` sequence, every site addresses it by slot position, and the
@@ -140,6 +142,7 @@ fn assertParamSlotSequence(
         });
     }
 }
+
 /// Rewrite every `@task()` z instruction in the body into the bitcast that names the hidden task parameter.
 /// The z instruction has no instruction of its own; the walk lays this one down as an ordinary value, so
 /// the cross-suspend analysis sees a value rather than a construct it would have to special-case.
@@ -158,6 +161,7 @@ fn lowerZTaskInst(
         dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
     }
 }
+
 /// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
 /// it, so a failure restores the AIR to the state the pass found it in. The frame keys are dropped
 /// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
@@ -184,6 +188,7 @@ pub fn lowerZFnBody(
     }
     return .{ .ok = {} };
 }
+
 /// Lower one zfn body: plan it, lay its frame out, expand its spawn sites, emit the flat body and
 /// check it before handing it back.
 ///

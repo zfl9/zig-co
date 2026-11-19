@@ -23,6 +23,7 @@ const setBlockBody = @import("./air_view.zig").setBlockBody;
 const setPayload = @import("./air_view.zig").setPayload;
 const switchArmOf = @import("./diagnostics.zig").switchArmOf;
 const tagOf = @import("./air_view.zig").tagOf;
+
 /// Locate result for any AIR instruction: which body a member sits in and where. `owner` is the
 /// instruction that holds the body -- a container, or the `z_call` a cancel cleanup belongs to --
 /// and null only for the main body; `body_kind` says which of that owner's bodies it is, and
@@ -33,22 +34,26 @@ body_kind: BodyKind,
 pos: usize,
 /// Names the case when `body_kind` is `.case_body`; unused by every other kind.
 case_idx: u32 = 0,
+
 /// Whether two located members sit in the same body (a cleanup is identified by its site, a switch
 /// arm by the case it belongs to).
 pub fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
     return lhs.owner == rhs.owner and lhs.body_kind == rhs.body_kind and
         lhs.case_idx == rhs.case_idx;
 }
+
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
 const ExpansionKind = enum { drive, spawn };
+
 fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
     return switch (expansion_kind) {
         .drive => inst_tag == .z_resume or inst_tag == .z_cancel,
         .spawn => inst_tag == .z_spawn,
     };
 }
+
 /// Recursively DFS for the next z instruction of `expansion_kind` whose expansion has not already
 /// failed. Reaches the main body, block/loop bodies, inlined bodies (`.dbg_inline_block`, where z
 /// instructions carried in by an `inline fn` live), both cond arms, every switch arm (each case and
@@ -62,6 +67,7 @@ pub fn findNextExpansionInst(
     const main_body = bodyRefFromSlice(sema, airViewOf(sema).getMainBody());
     return findNextExpansionInstRec(sema, main_body.get(), expansion_kind, failed_expansions, 0);
 }
+
 fn findNextExpansionInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -122,6 +128,7 @@ fn findNextExpansionInstRec(
     }
     return null;
 }
+
 /// Locate any AIR instruction (not only a z instruction) by body and position.
 pub fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     var main_scan = bodyRefFromSlice(sema, airViewOf(sema).getMainBody()).cursor();
@@ -132,6 +139,7 @@ pub fn locateInstBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
     // own them, so a cleanup member is located by the same recursion rather than by a second walk.
     return locateInstRec(sema, bodyRefFromSlice(sema, airViewOf(sema).getMainBody()).get(), target, 0);
 }
+
 fn locateInstRec(
     sema: *Sema,
     body: []const Air.Inst.Index,
@@ -221,6 +229,7 @@ fn locateInstRec(
     }
     return null;
 }
+
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept). Returns an offset handle: the arm stays readable across later appends.
 ///
@@ -238,6 +247,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
         else => abortCompilation("cond_br arm body kind expected", .{}),
     };
 }
+
 /// Body window of the single body a container instruction owns. This is the one place that
 /// knows the set of single-body containers, their body kind and their extra layouts:
 /// `dbg_inline_block` is the slot z instructions travel in when an `inline fn` is inlined into a caller,
@@ -245,6 +255,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 /// more. A switch is a multi-body container whose arms are read one case at a time
 /// (`switchArmOf`), so it stays out of this helper.
 const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
+
 fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
     const inst_tag = tagOf(sema, inst);
     switch (inst_tag) {
@@ -264,6 +275,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
         else => return null,
     }
 }
+
 /// Members of the single body a value container owns: `block`, `loop` or `inline_block`. The
 /// container kinds are the closed set `singleBodyWindow` accepts; every other owner reads its body
 /// through its own arm (cond arms, switch arms, cleanup sites).
@@ -271,6 +283,7 @@ fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return borrowBody(sema, window.start, window.len);
 }
+
 /// Write back the single body a container instruction owns (new payload re-pointed, old body
 /// orphaned). An inlined body's `func` travels with the rewrite: it names the function the body
 /// came from for debug info, so dropping it would silently change what the AIR says.
@@ -290,6 +303,7 @@ fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const A
     }
     try setBlockBody(sema, owner, replacement);
 }
+
 /// Members of a cancel cleanup, read from the owning site's payload. The range is re-pointed by
 /// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
 /// across later appends, and every read re-checks it against the live table.
@@ -298,6 +312,7 @@ pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
     if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
     return borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
+
 /// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that
 /// has already excluded `.main` has no null to unwrap: one here means the locator or the caller broke
 /// the contract, and a plain `.?` would read whatever word happened to be there in a safety-off build.
@@ -305,6 +320,7 @@ fn bodyOwner(inst_loc: InstLoc) Air.Inst.Index {
     return inst_loc.owner orelse
         abortCompilation("located {s} body without an owner", .{@tagName(inst_loc.body_kind)});
 }
+
 /// Re-fetch the owner body (called after the appends; the offset handle stays valid across
 /// them). The main body has no container: convert its live slice
 /// at the borrow point (no append happens inside this call, so the conversion is exact).
@@ -322,6 +338,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
         .try_body => abortCompilation("try body is not a located instruction body", .{}),
     }
 }
+
 /// Re-point a cleanup at a replacement member list. The members are appended (the old ones stay
 /// behind, orphaned, exactly as a rewritten container body leaves its old payload behind) and the
 /// site's own payload is re-pointed at the new range. That write is an in-place word pair below any
@@ -339,6 +356,7 @@ fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air
     const payload = dataOf(sema, owner).ty_pl.payload;
     Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
 }
+
 /// Write back one arm of a switch: the whole payload is re-serialized (hint bags copied verbatim,
 /// every case's items and ranges, the replaced arm at its new length, the else body last), then the
 /// instruction's payload is re-pointed and the old payload left orphaned. A body sits inline in
@@ -414,6 +432,7 @@ fn writeSwitchBody(
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
     setPayload(sema, owner, new_payload);
 }
+
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
 /// rebuild the whole payload, body order then->else unchanged; a switch arm re-serializes the
 /// whole switch payload; a cleanup re-points its site). `replacement` must be an owned list (a
@@ -482,6 +501,7 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));
     setPayload(sema, owner, new_cond_extra);
 }
+
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
 /// arms, switch cases and the switch else body, cleanups -- the bodies `bodyContaining` answers).
 pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index) Zcu.SemaError!void {
@@ -505,6 +525,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
     if (!inserted) abortCompilation("splice position not in its body", .{});
     try writeBodyAt(sema, location, rebuilt_body.items);
 }
+
 /// Clean up an unlowered z instruction (unused void -> dbg no-op).
 pub fn replaceZInstWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
     const live_tags = sema.air_instructions.items(.tag);

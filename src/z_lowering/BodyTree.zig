@@ -20,6 +20,7 @@ const bodyRefFromSlice = @import("./air_view.zig").bodyRefFromSlice;
 const borrowBody = @import("./air_view.zig").borrowBody;
 const log = @import("./common.zig").log;
 const max_body_nesting = @import("./common.zig").max_body_nesting;
+
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
 /// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
 /// failure first and both readers refuse on it, so the removal is a second line of defence rather
@@ -33,6 +34,7 @@ pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
     defer zcu.comp.mutex.unlock();
     _ = zcu.zfn_frame_types.swapRemove(func_index);
 }
+
 /// A table dense over AIR instruction indices. The body tree and the emission order each answer one
 /// such question per instruction ("which body is this in", "where does it stand", "did the emission
 /// order record it"), and the spill pair loop asks the same questions once per pair: a hash lookup per
@@ -87,6 +89,7 @@ pub const InstTable = struct {
         return self.get(inst) != null;
     }
 };
+
 /// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
 /// names it. Every placement consumer asks "which instructions read this definition" -- the spill
 /// analysis, the address-flow closure, the delivery placements (call result, value container, yield
@@ -130,6 +133,7 @@ pub const UsersIndex = struct {
         return .{ .index = self, .def = def, .pos = 0 };
     }
 };
+
 /// Offset-based iteration cursor: the loop form of `UsersIndex.usersCursor`. `next` re-reads the
 /// table and hands out one index per call, so an append to any list cannot dangle the iteration.
 const UsersCursor = struct {
@@ -147,6 +151,7 @@ const UsersCursor = struct {
         return user;
     }
 };
+
 /// Body tree - the recursive walk over the bodies Sema laid down (observes only, never decides;
 /// emission changes zero behavior). Runs before all gates and any AIR append (REJECT bodies covered
 /// too), taking Sema's original bodies as input (zero appends while the tree is built, extra slice
@@ -161,12 +166,14 @@ const UsersCursor = struct {
 /// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
 /// guarding against walker blind spots).
 const BodyTree = @This();
+
 /// One walked body.
 const BodyInfo = struct {
     owner: ?Air.Inst.Index,
     body_kind: BodyKind,
     key: BodyKey,
 };
+
 const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
@@ -188,7 +195,9 @@ reason: Reason = .none,
 /// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
 /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
 audit: Audit = .none,
+
 const Reason = enum { none, nesting_limit };
+
 /// One member per table the body tree reads back, plus the flat yield count. Named after the table and
 /// the tag whose body failed to fit, because the token is what the note names.
 pub const Audit = enum {
@@ -477,6 +486,7 @@ fn walkBody(
         }
     }
 }
+
 // The failure model has two top-level classes; the payloads below them choose wording and debug
 // labels, not another result class. Pin the class of every member so moving one across the split is
 // a test change, not a silent reclassification. `Shape` is exhaustive over the constructs a source
@@ -529,6 +539,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         } } } }).debugDetail(),
     );
 }
+
 // The ICE note prints the token the `self-check:` line recorded, so the two must be one string per
 // invariant: a member whose token repeats another, loses the family prefix, or never reaches the
 // note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
@@ -560,6 +571,7 @@ test "every lowered AIR invariant has its own family token" {
     // The eight refusals of `checkLoweredAir`/`checkEmitOrder`.
     try std.testing.expectEqual(@as(usize, 8), count);
 }
+
 // The commit gate's verdicts reach the user through the same token the `failure:` line records:
 // `emittedBodyFailure` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
 // `debugDetail()` carries it into the failure transcript. Pinning the set keeps a member from
@@ -583,6 +595,7 @@ test "every emitted-body verdict has its own family token" {
     // The six verdicts of the emission-stage checks.
     try std.testing.expectEqual(@as(usize, 6), count);
 }
+
 // The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
 // end's writer: a wrong count moves every word that follows it, so the point where a second bag
 // starts has to be a stated number. The corpus's widest switch does not reach it;
@@ -594,6 +607,7 @@ test "switch hint bags hold ten prongs and cover the else prong" {
     try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(19));
     try std.testing.expectEqual(@as(u32, 3), Air.SwitchBr.hintBagCount(20));
 }
+
 // The tables the body tree reads back are Sema's, so a mismatch is a compiler bug: splitting the
 // downgrades into `Reason` (a shape the program can cause, worded as that shape) and `Audit` (a
 // check of the walk's own bookkeeping, worded as an internal error) is what picks the wording

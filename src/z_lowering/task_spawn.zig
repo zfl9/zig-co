@@ -44,6 +44,7 @@ const spliceAtLoc = @import("./InstLoc.zig").spliceAtLoc;
 const tagOf = @import("./air_view.zig").tagOf;
 const writeBodyAt = @import("./InstLoc.zig").writeBodyAt;
 const z_hidden_param_count = @import("./common.zig").z_hidden_param_count;
+
 /// Expand a single z_resume. A failure carries the refusing origin; the caller leaves the z
 /// instruction unexpanded and preserves the baseline.
 pub fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.SemaError!FailureOr(void) {
@@ -61,6 +62,7 @@ pub fn expandResumeOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Z
     replaceZInstWithNoOp(sema, z_inst);
     return .{ .ok = {} };
 }
+
 /// Expand a single z_cancel (canceling set-bit + thin resume wrapper; already-set skips
 /// driving). A failure carries the refusing origin; the caller leaves the z instruction unexpanded
 /// and preserves the baseline. Outer native if (is_cancel? skip : set-bit + drive); drive all inside
@@ -149,6 +151,7 @@ pub fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Z
     replaceZInstWithNoOp(sema, z_inst);
     return .{ .ok = {} };
 }
+
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each z instruction is independent: a step that fails leaves that instruction
 /// unexpanded, and an unlowered z instruction is then named when the body fails (unlowered tag or
@@ -181,6 +184,7 @@ pub fn expandSpawn(pt: Zcu.PerThread, sema: *Sema) Zcu.SemaError!FailureOr(void)
     if (first_failure) |failure| return .{ .failure = failure };
     return .{ .ok = {} };
 }
+
 /// Refuse a spawn z instruction, naming the origin in the debug log and returning the result type
 /// the step owns. The origin is the only record of which step refused, so it stays the log key.
 ///
@@ -201,6 +205,7 @@ inline fn spawnRefusal(
     if (limit) |info| return .{ .failure = .{ .shape = .{ .spawn = info } } };
     return .{ .failure = .{ .internal = .{ .decode = .{ .spawn = origin } } } };
 }
+
 /// One spawn site, decoded from the z instruction and the two instructions Sema emitted around
 /// it: the allocator try-unwrap join and the inner `.call` (the first drive). Sema stores the
 /// site's shape as a
@@ -439,6 +444,7 @@ const SpawnSite = struct {
         return .{ .ok = site };
     }
 };
+
 /// Resolve the frame type a spawn target published. The table is keyed by function instance only:
 /// a frame depends on the instance's parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a
 /// template-level answer could only hold the last instance that published and would be wrong for
@@ -484,6 +490,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index) Zcu.SemaEr
     if (zcu.zfn_frame_types.get(callee)) |frame_ty| return .{ .ok = Type.fromInterned(frame_ty) };
     return spawnRefusal(Type, "child-frame-not-registered", null);
 }
+
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
 /// from what `SpawnSite.decode` read, then splice both chunks into the body that owns the
 /// z instruction. `.ok` on success; `.failure` carries the refusing origin and cause (the caller
@@ -639,6 +646,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index) Zcu.Se
     }
     return .{ .ok = {} };
 }
+
 /// The task head the spawn expansion builds: the `*Task` every head field hangs off, and its state
 /// field pointer, which the first-call branch and the result slot both read back, and the erased
 /// entry bitcast stored in the head, which the first drive calls through directly.
@@ -647,6 +655,7 @@ const SpawnHead = struct {
     state_ptr_inst: Air.Inst.Index,
     entry_val_inst: Air.Inst.Index,
 };
+
 /// Lay down one task head: the address the allocator returned, the fields that must hold before the
 /// lowered zfn runs, and the allocation shape `Task.free` reads back.
 ///
@@ -733,6 +742,7 @@ fn emitSpawnHead(
     try out.appendSlice(gpa, &.{ alloc_size_ptr_inst, alloc_size_store_inst });
     return .{ .task_inst = task_inst, .state_ptr_inst = state_ptr_inst, .entry_val_inst = entry_val_inst };
 }
+
 /// Build the head's ctx field, the one head field with two shapes: Sema's default value stored into
 /// it, or the context type's `init` called on the field's own address -- the latter being the only
 /// way a value can come to hold that address (a self-referential node points at itself). The call
@@ -781,6 +791,7 @@ fn emitSpawnCtx(
     }
     return ctx_size;
 }
+
 /// The frame address in the two shapes the prologue needs: `*Frame` for the field pointers and
 /// parameter stores, and a `*anyopaque`, which is the shape the lowered zfn's hidden frame parameter
 /// holds and the one the erased first drive passes.
@@ -791,6 +802,7 @@ const SpawnFrame = struct {
     /// slots this expansion filled instead of re-deriving them from the argument list.
     param_slot_count: usize,
 };
+
 /// Place the frame in the tail of the task allocation: its bytes, the program counter that makes the
 /// first drive a resume at label 0, and every user argument.
 ///
@@ -857,6 +869,7 @@ fn emitSpawnFrame(
         .param_slot_count = param_slot_count,
     };
 }
+
 /// Build the result operand the inner call is handed: the `state.done` payload for a result that
 /// occupies bytes (`*UserRet` bitcast to `*anyopaque`, then wrapped optional, matching the hidden
 /// parameter's type), or a typed null for a result with no runtime bits (`void` and every zero-width
@@ -892,6 +905,7 @@ fn emitSpawnResultOperand(
     try out.append(gpa, wrapped_optional);
     return wrapped_optional.toRef();
 }
+
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
 /// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitDriveSequence`
 /// (including the void blocks and the empty-statement placeholder the terminal sequence uses).

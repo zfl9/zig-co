@@ -28,6 +28,7 @@ const markDeliveryCells = @import("./plan_build.zig").markDeliveryCells;
 const naturalPtrType = @import("./EmittedBody.zig").naturalPtrType;
 const storeDestinationOrigin = @import("./plan_build.zig").storeDestinationOrigin;
 const widerChildFrameType = @import("./CallSite.zig").widerChildFrameType;
+
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
 /// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
@@ -35,6 +36,7 @@ const ChildSlot = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
 };
+
 pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
     const zcu = pt.zcu;
     var child = ChildSlot{};
@@ -45,6 +47,7 @@ pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapU
     }
     return child;
 }
+
 /// The call-result targets whose store the callee's write replaces, settled once the frame is final.
 ///
 /// The two answers live together because they are one decision: the direct entry and the
@@ -146,6 +149,7 @@ const StoreDeliveryAdmission = struct {
         );
     }
 };
+
 /// The inputs of `SlotLayout.init`, named so the two slot lists, the child summary and the two output
 /// sinks cannot be passed in the wrong order. `pt` and `sema` stay positional: they are the context
 /// every function in the file takes, not this layout's data.
@@ -161,6 +165,7 @@ const SlotLayoutInputs = struct {
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 };
+
 /// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
 /// plus the values that never need a frame slot at all: a container result or a call result whose
 /// reads all stay in the segment that produces it becomes an entry-zone alloca, because the frame's
@@ -422,6 +427,7 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.loop_switch_stack.deinit(gpa);
     self.yield_direct.deinit(gpa);
 }
+
 /// Frame-byte decomposition (diagnostic only): how much of the frame each group owns, and how many
 /// bytes between the groups no slot owns. It is reported before any minimization argument, so the
 /// size of each group is measured rather than assumed; the groups sum can trail the frame size by

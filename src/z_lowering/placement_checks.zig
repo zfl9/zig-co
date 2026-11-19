@@ -23,6 +23,7 @@ const liveAcrossSuspend = @import("./SuspensionGraph.zig").liveAcrossSuspend;
 const log = @import("./common.zig").log;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
+
 /// Whether every read of a z instruction's result stays in the segment that produces it, so that no
 /// suspension ever stands between the value and a read of it. Both kinds of z instruction that carry
 /// a result use it: a call site's callee writes the result in the segment that resumes past the z
@@ -66,6 +67,7 @@ pub fn zInstResultReadsStayInSegment(
     }
     return true;
 }
+
 /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
 /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
 /// instruction holding the same integer would otherwise cost the container its stack placement.
@@ -76,40 +78,7 @@ fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst
     const operand_inst = br_data.operand.toIndexAllowNone() orelse return false;
     return operand_inst == block_inst;
 }
-test "a br names a container through its target or its operand, and nothing else does" {
-    const container: Air.Inst.Index = @enumFromInt(7);
-    const other: Air.Inst.Index = @enumFromInt(9);
-    // The delivery: the branch targets the container, so it writes the container's slot.
-    try std.testing.expect(brNamesContainer(
-        .br,
-        .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
-        container,
-    ));
-    // A branch carrying the container's value reads it.
-    try std.testing.expect(brNamesContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
-        container,
-    ));
-    // An unrelated branch must not count: counting it would promote the slot into the frame.
-    try std.testing.expect(!brNamesContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
-        container,
-    ));
-    // A comptime operand carries no index to compare.
-    try std.testing.expect(!brNamesContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = .none } },
-        container,
-    ));
-    // Only branches are considered at all.
-    try std.testing.expect(!brNamesContainer(
-        .block,
-        .{ .br = .{ .block_inst = container, .operand = .none } },
-        container,
-    ));
-}
+
 /// Whether a value container's slot can live on the native stack instead of in the frame. The slot
 /// is written by the delivery -- the `br` that breaks out of the container, or a call site that hands
 /// the callee the container's pointer and so writes it in the segment that resumes the body past the
@@ -195,6 +164,7 @@ pub fn valueContainerReadsStayInSegment(
     }
     return true;
 }
+
 /// Byte count of an `Air.Inst.Data` payload. Every member of that union fits in these bytes, which the
 /// comptime check below pins; in safety builds the compiler appends a secret tag after the payload, so
 /// a scan bounded only by the value's size would reach bytes no member uses. Those bytes are the tag's,
@@ -292,6 +262,7 @@ pub const PayloadWindow = struct {
         return @min(available, table[@intFromEnum(tag)]);
     }
 };
+
 comptime {
     // The window table is indexed by tag value, so a sparse upstream enum would index out of bounds.
     // The member count itself is pinned by the tag-set audit above, which stops the build on a tag
@@ -302,6 +273,7 @@ comptime {
         }
     }
 }
+
 comptime {
     for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
         if (@sizeOf(field.type) > PayloadWindow.bytes) {
@@ -309,6 +281,7 @@ comptime {
         }
     }
 }
+
 /// Cross-check for the visitor's table: the needle is the exact encoding of a reference
 /// (`Air.Inst.Ref.toRef`, bit 31 set), so a real reference always matches and a coincidence never
 /// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
@@ -340,6 +313,7 @@ pub fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.In
     }
     return null;
 }
+
 /// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
 /// liveness and spill rules decide on, so a hit is an internal invariant break: the caller takes its
 /// conservative action on the same hit, and this reports it. The level is `err` rather than `warn`
@@ -355,6 +329,7 @@ pub fn reportMissedRef(
         @intFromEnum(user), @tagName(tagOf(sema, user)), @intFromEnum(target), payload_offset,
     });
 }
+
 /// One read-only pass over the instructions, flagging the ones whose payload names a reference the
 /// operand walk does not report. The scan reads the window `PayloadWindow.of` allows, so every
 /// word it asks about lies inside the member the tag activates; each naturally aligned word of that
@@ -385,4 +360,39 @@ pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
         }
     }
     return missed_ref_flags;
+}
+
+test "a br names a container through its target or its operand, and nothing else does" {
+    const container: Air.Inst.Index = @enumFromInt(7);
+    const other: Air.Inst.Index = @enumFromInt(9);
+    // The delivery: the branch targets the container, so it writes the container's slot.
+    try std.testing.expect(brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
+        container,
+    ));
+    // A branch carrying the container's value reads it.
+    try std.testing.expect(brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
+        container,
+    ));
+    // An unrelated branch must not count: counting it would promote the slot into the frame.
+    try std.testing.expect(!brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
+        container,
+    ));
+    // A comptime operand carries no index to compare.
+    try std.testing.expect(!brNamesContainer(
+        .br,
+        .{ .br = .{ .block_inst = other, .operand = .none } },
+        container,
+    ));
+    // Only branches are considered at all.
+    try std.testing.expect(!brNamesContainer(
+        .block,
+        .{ .br = .{ .block_inst = container, .operand = .none } },
+        container,
+    ));
 }

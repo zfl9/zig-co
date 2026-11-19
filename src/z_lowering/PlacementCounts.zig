@@ -21,6 +21,7 @@ const dataOf = @import("./air_view.zig").dataOf;
 const log = @import("./common.zig").log;
 const valueContainerReadsStayInSegment = @import("./placement_checks.zig").valueContainerReadsStayInSegment;
 const zInstResultReadsStayInSegment = @import("./placement_checks.zig").zInstResultReadsStayInSegment;
+
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
 /// placement events, and naming them once is what keeps six events readable as one family: every
 /// event reports a subset of these, and the subset is the kind's business rather than a property of
@@ -35,6 +36,7 @@ pub const Placement = enum {
     stack,
     frame,
 };
+
 /// One placement's tally over the values an event covers: how many took it, and the byte size of
 /// the types they carry. Bytes are the delivered type's size, not the frame's, so a placement that
 /// keeps a value out of the frame still reports the traffic it keeps out.
@@ -47,6 +49,7 @@ const PlacementTally = struct {
         self.bytes += other.bytes;
     }
 };
+
 /// Where a value path puts a value it has to place. The three value paths return it -- call result,
 /// value container and resume value -- so "two maps, who contains whom" becomes one expression at
 /// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`: that
@@ -73,6 +76,7 @@ const ValuePlacement = union(enum) {
     stack,
     frame: FrameSlotSource,
 };
+
 /// One event's tallies, indexed by placement. A kind that cannot take a placement leaves it empty,
 /// so "which placements can this kind reach" is a value rather than a convention the reporter has
 /// to remember: the aggregate reads the three slots and the partition assertion covers them
@@ -111,6 +115,7 @@ const Placed = struct {
         return sum;
     }
 };
+
 /// The decisions the three value paths make, gathered so `SlotLayout.init` reads as a sequence of
 /// questions rather than a sequence of `put` calls. Each function answers one path's question and
 /// writes no table: it reads the ones its question needs and returns the answer, which the caller
@@ -180,6 +185,7 @@ pub const ValuePlacementDecision = struct {
         return .{ .frame = .resume_value };
     }
 };
+
 /// The frame's locals group decomposed by the decision that asked for each slot. Filled from
 /// `FrameLayout.local_sources`, so these are the group's own counts rather than a second pass over
 /// the tables that requested the placements: the layout recorded one source per appended slot, and
@@ -217,11 +223,13 @@ const FrameSourceTallies = struct {
         return .{ self.alloc, self.call_result, self.resume_value, self.value_container, self.register_value };
     }
 };
+
 /// The placement report: one function per event, each returning the event's tally and logging it
 /// when it covers a value, plus `report`, which runs them in order, sums the tallies, and checks the
 /// aggregate against the per-kind readings. The namespace keeps the event names (`alloc`,
 /// `callResult`, …) from reading as general-purpose helpers at file scope.
 const PlacementCounts = @This();
+
 /// The frame's locals group decomposed by source, plus the widest slot's byte size. Every
 /// placement event reads its frame half from this one walk of `local_sources`; the separate
 /// byte totals it yields are the second reading the per-event assertions compare against.
@@ -601,10 +609,12 @@ pub fn report(
         );
     }
 }
+
 /// Loads to splice in front of a reader, keyed by the reader. A value crossing a suspension is
 /// read back where it stands, and more than one slot can deliver the same instruction, so a
 /// reader may hold several loads.
 pub const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index));
+
 /// Slots a definition's store lands in, keyed by the definition: the emitter looks one up to
 /// rewrite a read of a spilled value through the store that already filled the slot.
 pub const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);

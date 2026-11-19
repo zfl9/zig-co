@@ -90,7 +90,7 @@ continuation label 之后（pos 44）就读取了它。
 
 相关代码路径（函数名是现名；行号是本次复核时的位置）：
 
-- `buildPlanTables`（`src/z_lowering/PlanTables.zig:371`）在“就绪”判定里选择 `.store` 直投：
+- `buildPlanTables`（`src/z_lowering/PlanTables.zig:373`）在“就绪”判定里选择 `.store` 直投：
   `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`（`:9306-9330`）只检查结果类型和
   `volatile`，**不检查目标指针在 resume 之后是否可用**。
 - `Emitter.callResultLocation`（`:9671`）对 `.store` 直接返回：

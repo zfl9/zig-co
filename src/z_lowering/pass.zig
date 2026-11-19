@@ -24,6 +24,7 @@ const firstUnloweredTag = @import("./diagnostics.zig").firstUnloweredTag;
 const log = @import("./common.zig").log;
 const lowerZFnBody = @import("./emit_plan.zig").lowerZFnBody;
 const reportFailureAtSource = @import("./diagnostics.zig").reportFailureAtSource;
+
 /// Lower one function body, plain or zfn. An unlowered z instruction at exit is reported here, at
 /// the function source: a fresh Sema error when the compilation has no recorded error yet, a log
 /// line otherwise (a second error would only double-report an already-failing compile). The backend

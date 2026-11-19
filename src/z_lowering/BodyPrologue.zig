@@ -47,6 +47,7 @@ const reportMissedRef = @import("./placement_checks.zig").reportMissedRef;
 const singleValueRef = @import("./air_view.zig").singleValueRef;
 const tagOf = @import("./air_view.zig").tagOf;
 const walkInstruction = @import("./plan_build.zig").walkInstruction;
+
 /// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
 /// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
 /// value with storage cannot take the single-value path, and a value with no storage cannot take a
@@ -68,6 +69,7 @@ const ReadSource = union(enum) {
     /// when the type turns out to have neither storage nor a single value.
     single: ZeroWidthOrigin,
 };
+
 /// Which path delivered a zero-width value to its readers.
 ///
 ///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
@@ -90,6 +92,7 @@ const ZeroWidthOrigin = enum {
         };
     }
 };
+
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
 /// keeps the four call sites from spelling their own label.
 const RewriteContext = enum {
@@ -107,11 +110,13 @@ const RewriteContext = enum {
         };
     }
 };
+
 /// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
 /// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
 /// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
 /// cleanup body id. A broken chain is an internal invariant break, not a fourth answer.
 const CleanupOwner = union(enum) { not_cleanup, body: u32 };
+
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
 const ParamCleanupGroup = struct {
@@ -119,6 +124,7 @@ const ParamCleanupGroup = struct {
     first_inst: Air.Inst.Index,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
+
 /// One parameter's cycle readers that share a container, plus the single drive root the container is
 /// reached from. A group is one preheader load: every reader in it is redirected to that load.
 const ParamCycleGroup = struct {
@@ -126,6 +132,7 @@ const ParamCycleGroup = struct {
     root_node: u32,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
+
 /// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
 /// has been classified: a group's placement can still fall back because another reader in the same
 /// parameter has no usable container.
@@ -136,6 +143,7 @@ const ParamRootDecision = struct {
     is_entry: bool,
     accepted: bool,
 };
+
 /// The material every body position may depend on, laid down before the walk emits anything, plus
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
@@ -936,6 +944,7 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
     try self.emitted_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
     return state_ptr_inst;
 }
+
 /// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
 /// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
 /// call chain), the frame pointer, and the result pointer.

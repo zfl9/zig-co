@@ -18,6 +18,7 @@ const borrowBody = @import("./air_view.zig").borrowBody;
 const logLoweredAirViolation = @import("./common.zig").logLoweredAirViolation;
 const max_body_nesting = @import("./common.zig").max_body_nesting;
 const scanMissedRefs = @import("./placement_checks.zig").scanMissedRefs;
+
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
 /// but success, so a failed attempt leaves its z instructions in place, where the pass names
 /// them and fails the compilation -- an unlowered instruction names its tag, a rolled-back body names the
@@ -47,6 +48,7 @@ pub const AirSnapshot = struct {
         errdefer gpa.free(extra);
         return .{ .tags = tags, .datas = datas, .extra = extra };
     }
+
     pub fn restore(self: *const AirSnapshot, sema: *Sema) void {
         @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
         @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
@@ -54,6 +56,7 @@ pub const AirSnapshot = struct {
         @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
         sema.air_extra.shrinkRetainingCapacity(self.extra.len);
     }
+
     pub fn release(self: *AirSnapshot, sema: *Sema) void {
         const gpa = sema.gpa;
         gpa.free(self.tags);
@@ -62,6 +65,7 @@ pub const AirSnapshot = struct {
         self.* = .{};
     }
 };
+
 /// Success-path check of the whole lowered AIR: (1) reference integrity (every operand ref of
 /// reachable bodies lands on constants/args/body definitions - orphan references caught on the
 /// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
@@ -137,6 +141,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
     defer gpa.free(missed_refs);
     return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
 }
+
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
 /// container tags listed below have children here: a switch's case and else bodies are expanded by
 /// the callers, which walk each prong body and ask this function about the instructions inside it.
@@ -147,6 +152,7 @@ pub fn checkLoweredAir(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.Lowere
 /// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
 /// records only the offset and length; the ranges were bounds-checked above.
 const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
+
 pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
@@ -200,6 +206,7 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
     }
     return children;
 }
+
 /// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
 /// container control leaves for, `repeat` names the loop it re-enters. The operand walk cannot see
 /// them -- the field holds an index, not a ref -- so the order check compares the target against
@@ -208,10 +215,12 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
 fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
     return tag == .br or tag == .repeat or tag == .switch_dispatch;
 }
+
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
 fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
     return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
 }
+
 /// True emission-order DFS (codegen translates in order straight through, defs must
 /// come first; always holds for legal AIR).
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
