@@ -6,7 +6,8 @@ is the one place that defines the set and rebases the source index into a single
 
   * byte spans are shifted by each file's start in the concatenation;
   * ids are shifted per namespace (containers, fields, members, functions, switches, loops,
-    conditionals), so `function`/`container_id`/`parent` references still name the right entity;
+    conditionals, root declarations, root fields), so `function`/`container_id`/`parent`
+    references still name the right entity;
   * `field_start` is shifted because it indexes the concatenated `fields` array;
   * an offset can be mapped back to its real file and line, so a gate's finding still names the
     file that holds it.
@@ -40,6 +41,8 @@ ENTITY_ARRAYS = (
     "switches",
     "loops",
     "conditionals",
+    "root_declarations",
+    "root_fields",
 )
 ID_KEYS = ("id", "parent", "container_id", "function", "switch_id")
 
@@ -174,7 +177,6 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
         "path": str(paths[0]),
         "parse_errors": 0,
         "source_length": offset,
-        "root_declarations": sum(records[str(path)]["root_declarations"] for path in paths),
     }
     bases = {name: 0 for name in ENTITY_ARRAYS}
     field_index = 0

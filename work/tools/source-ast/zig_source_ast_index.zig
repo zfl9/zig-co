@@ -119,6 +119,35 @@ pub const MemberFact = struct {
     span: Span,
 };
 
+/// One declaration written at file scope: an import, a constant, a function, a `test`, or a
+/// `comptime` block. The index already publishes functions and containers, but a file-scope
+/// `const`/`var` had no fact at all, because a member fact is limited to declarations written
+/// directly in a container. A layout question needs every top-level declaration's span, including
+/// imports: a formatter that guessed the import block's end from text would re-implement the
+/// parser this bridge exists to avoid.
+pub const RootDeclarationFact = struct {
+    id: u32,
+    name: ?[]const u8,
+    /// `const`, `var`, `fn`, `zfn`, `test`, `comptime`, or the AST tag name for a shape this tool
+    /// does not classify.
+    kind: []const u8,
+    span: Span,
+    /// The declaration's initializer is rooted at `@import(...)`: the call itself or a field
+    /// access off one (`@import("x.zig").Name`). A `const` holding an `if` that selects between
+    /// imports is not an import here: its root is the condition, and a layout rule that treated it
+    /// as one would move a computed declaration into the import block.
+    is_import: bool,
+};
+
+/// A field written directly in the file's root container: `field: T,` beside a `const Self =
+/// @This();`. It is not a declaration a layout rule separates with blank lines, but it is the
+/// declaration a following function must be separated from, so its span is published apart from
+/// `root_declarations` rather than mixed into that list.
+pub const RootFieldFact = struct {
+    id: u32,
+    span: Span,
+};
+
 pub const Index = struct {
     functions: std.ArrayList(FunctionFact),
     switches: std.ArrayList(SwitchFact),
@@ -129,6 +158,8 @@ pub const Index = struct {
     containers: std.ArrayList(ContainerFact),
     fields: std.ArrayList(FieldFact),
     members: std.ArrayList(MemberFact),
+    root_declarations: std.ArrayList(RootDeclarationFact),
+    root_fields: std.ArrayList(RootFieldFact),
 
     pub fn init() Index {
         return .{
@@ -141,6 +172,8 @@ pub const Index = struct {
             .containers = .empty,
             .fields = .empty,
             .members = .empty,
+            .root_declarations = .empty,
+            .root_fields = .empty,
         };
     }
 
@@ -154,6 +187,8 @@ pub const Index = struct {
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
         self.members.deinit(allocator);
+        self.root_declarations.deinit(allocator);
+        self.root_fields.deinit(allocator);
     }
 };
 
@@ -416,7 +451,96 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         conditional.id = @intCast(position);
     }
 
+    // Every top-level declaration, not only the ones another fact happens to publish. A file-scope
+    // `const` is invisible to the member list by design, and an import is exactly the declaration a
+    // layout rule has to recognize first. `rootDecls` is the parser's own file-scope list, so this
+    // loop adds no scope rule of its own.
+    for (tree.rootDecls()) |node| {
+        // The root container also lists its fields: a file whose type is `@This()` may write
+        // `field: T,` at column 0. A field is a container member, not a declaration a layout rule
+        // separates with blank lines, so it goes to its own list and stays out of this one.
+        switch (tree.nodeTag(node)) {
+            .container_field, .container_field_init, .container_field_align => {
+                try index.root_fields.append(allocator, .{
+                    .id = @intCast(index.root_fields.items.len),
+                    .span = source_ast.nodeSpan(tree, node),
+                });
+                continue;
+            },
+            else => {},
+        }
+        try index.root_declarations.append(allocator, .{
+            .id = @intCast(index.root_declarations.items.len),
+            .name = rootDeclarationName(tree, node),
+            .kind = rootDeclarationKind(tree, node),
+            .span = source_ast.nodeSpan(tree, node),
+            .is_import = rootDeclarationIsImport(tree, node),
+        });
+    }
+
     return index;
+}
+
+/// The name a root declaration writes, or null for a `test` without one and for a `comptime` block.
+/// A test's string literal is kept verbatim, quotes included: it is a label, not an identifier, and
+/// stripping them would be a second spelling of the same name.
+fn rootDeclarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
+    return switch (tree.nodeTag(node)) {
+        .fn_decl => fn_name: {
+            var parameter_buffer: [1]Ast.Node.Index = undefined;
+            const function = tree.fullFnProto(&parameter_buffer, node) orelse break :fn_name null;
+            break :fn_name if (function.name_token) |token| tree.tokenSlice(token) else null;
+        },
+        .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => declarationName(tree, node),
+        .test_decl => test_name: {
+            const data = tree.nodeData(node).opt_token_and_node;
+            break :test_name if (data[0].unwrap()) |token| tree.tokenSlice(token) else null;
+        },
+        else => null,
+    };
+}
+
+fn rootDeclarationKind(tree: *const Ast, node: Ast.Node.Index) []const u8 {
+    return switch (tree.nodeTag(node)) {
+        .fn_decl => fn_kind: {
+            var parameter_buffer: [1]Ast.Node.Index = undefined;
+            const function = tree.fullFnProto(&parameter_buffer, node) orelse break :fn_kind "fn";
+            break :fn_kind if (tree.tokenTag(function.ast.fn_token) == .keyword_zfn) "zfn" else "fn";
+        },
+        .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => var_kind: {
+            const declaration = tree.fullVarDecl(node) orelse break :var_kind "var";
+            break :var_kind if (tree.tokenTag(declaration.ast.mut_token) == .keyword_var) "var" else "const";
+        },
+        .test_decl => "test",
+        .@"comptime" => "comptime",
+        else => @tagName(tree.nodeTag(node)),
+    };
+}
+
+/// Whether the declaration's initializer is rooted at the `@import` builtin: the direct call or a
+/// field access off one (`@import("x.zig").Name`). The second shape is how the pass re-exports a
+/// symbol, and it belongs to the same import block as the call it reads. A conditional initializer
+/// is deliberately not an import: its root is the condition, not a module.
+fn rootDeclarationIsImport(tree: *const Ast, node: Ast.Node.Index) bool {
+    switch (tree.nodeTag(node)) {
+        .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {},
+        else => return false,
+    }
+    const declaration = tree.fullVarDecl(node) orelse return false;
+    const init_node = declaration.ast.init_node.unwrap() orelse return false;
+    return expressionRootsAtImport(tree, init_node);
+}
+
+fn expressionRootsAtImport(tree: *const Ast, node: Ast.Node.Index) bool {
+    return switch (tree.nodeTag(node)) {
+        .builtin_call_two, .builtin_call_two_comma, .builtin_call, .builtin_call_comma => std.mem.eql(u8, tree.tokenSlice(tree.firstToken(node)), "@import"),
+        .field_access, .unwrap_optional => expressionRootsAtImport(
+            tree,
+            tree.nodeData(node).node_and_token[0],
+        ),
+        .array_access => expressionRootsAtImport(tree, tree.nodeData(node).node_and_node[0]),
+        else => false,
+    };
 }
 
 fn appendContainer(
@@ -895,4 +1019,44 @@ test "index conditionals with both branches" {
     try std.testing.expect(std.mem.indexOf(u8, chained_body, "return 3") != null);
     const chained_else = document.source[chained.else_span.start..chained.else_span.end];
     try std.testing.expect(std.mem.indexOf(u8, chained_else, "return 4") != null);
+}
+
+test "root declarations cover imports, var kinds, tests and comptime blocks" {
+    const source =
+        "const std = @import(\"std\");\n" ++
+        "const Alias = @import(\"std\").mem;\n" ++
+        "const answer = 42;\n" ++
+        "var counter: u8 = 0;\n" ++
+        "/// Docs.\n" ++
+        "pub fn run() void {}\n" ++
+        "zfn drain() void {}\n" ++
+        "test \"a case\" {}\n" ++
+        "comptime {\n" ++
+        "    _ = answer;\n" ++
+        "}\n" ++
+        "field: u8,\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 8), index.root_declarations.items.len);
+    try std.testing.expectEqual(@as(usize, 1), index.root_fields.items.len);
+    const expected_kinds = [_][]const u8{
+        "const", "const", "const", "var", "fn", "zfn", "test", "comptime",
+    };
+    for (index.root_declarations.items, expected_kinds) |declaration, kind| {
+        try std.testing.expectEqualStrings(kind, declaration.kind);
+        try std.testing.expect(document.source[declaration.span.start..declaration.span.end].len > 0);
+    }
+    try std.testing.expect(index.root_declarations.items[0].is_import);
+    try std.testing.expect(index.root_declarations.items[1].is_import);
+    try std.testing.expect(!index.root_declarations.items[2].is_import);
+    try std.testing.expectEqualStrings("std", index.root_declarations.items[0].name.?);
+    try std.testing.expectEqualStrings("Alias", index.root_declarations.items[1].name.?);
+    try std.testing.expectEqualStrings("answer", index.root_declarations.items[2].name.?);
+    try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[6].name.?);
+    try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[7].name);
 }

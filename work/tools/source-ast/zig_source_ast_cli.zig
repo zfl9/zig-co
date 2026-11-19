@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 7;
+const SchemaVersion: u32 = 8;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -171,7 +171,43 @@ pub fn emitBatch(
         try output.write(@as(u64, @intCast(document.source.len)));
 
         try output.objectField("root_declarations");
-        try output.write(@as(u64, @intCast(document.tree.rootDecls().len)));
+        try output.beginArray();
+        for (index.root_declarations.items) |declaration| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(declaration.id);
+
+            try output.objectField("name");
+            try writeOptionalText(&output, declaration.name);
+
+            try output.objectField("kind");
+            try output.write(declaration.kind);
+
+            try output.objectField("span");
+            try writeSpan(&output, declaration.span);
+
+            try output.objectField("is_import");
+            try output.write(declaration.is_import);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("root_fields");
+        try output.beginArray();
+        for (index.root_fields.items) |field| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(field.id);
+
+            try output.objectField("span");
+            try writeSpan(&output, field.span);
+
+            try output.endObject();
+        }
+        try output.endArray();
 
         try output.objectField("parse_errors");
         try output.write(@as(u64, @intCast(document.tree.errors.len)));

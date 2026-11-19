@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -162,6 +162,8 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             "containers",
             "members",
             "fields",
+            "root_declarations",
+            "root_fields",
             "token_facts",
         ):
             if not isinstance(record.get(field), list):
