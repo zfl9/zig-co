@@ -172,152 +172,36 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
 `tests-probe/for-iterator{,-reject}/`、`tests/for-iterator-zfn-suspend.zig` 与对应套件入口。
 
-### lowering pass 模块边界与 API 组织复审（只读发现，待处置）
+### lowering pass 模块边界与 API 组织复审（余项记录）
 
-**来源与范围**：本次只读复审按 `docs/conventions.md` §2.2 用 `source-ast` 桥与
-`source-metrics.py` 逐个盘点 `src/z_lowering/*.zig` 的 30 个文件；未编辑源码、未构建、未跑矩阵。
-只读跑过 `python3 -B work/tools/gates/check-pub-visibility.py`（`files=31 declarations=311`，OK）与
-`python3 -B work/tools/tidy-zig-layout.py --unused-imports`（OK）。复审期间观察到其他 agent 同时修改
-`src/z_lowering/BodyPipeline.zig`（`BodyEmission` 在途重构）；落笔时另有 `src/z_lowering/Pass.zig`、
-`docs/failure-handling.md`、`docs/glossary.md` 的未提交改动。本条**不评判这些在途形态**；下列行号、
-函数形态与读数均按本会话读到的快照，处置前需重定位／重测。
+**来源**：2026-11-20 按 `docs/conventions.md` §2.2 对 `src/z_lowering/*.zig` 的只读盘点；可落地的
+修正已落到源码与门（`PlanTables` 类型 doc、`SpillPlan.resetPreservingSlots`、跨文件 token 的
+`pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin），下面只留未排期的判断。
 
-**已核对的事实（处置时不用重查）**：
+**余项（记录，不排期）**：
 
-- `src/z_lowering.zig` 是 49 行门面，只重导 `lowerFnBody`；AST 桥取到的内部 import 图里
-  **唯一的环是 `PlanTables ↔ Delivery`**，与 `docs/maintenance.md` §1.0 的解释一致。
-- 依赖方向符合维护契约：`FailureChannel` 是叶；`AirView` 只依赖 `FailureChannel`；
-  `TagSets`／`SpillPlan` 是叶；`SlotLayout` 依赖面最广（16 个内部模块），是耦合热点。
-- 未发现 `@constCast`、`catch/orelse unreachable`、裸 `@panic` 或块体 `for` 后的分号；
-  `pub-visibility` 与 `unused-imports` 两门只读运行均为绿。门面边界与 section-map 未在本轮重跑。
-- 长函数／深度嵌套读数与上方“lowering pass 长尾过程体的拆分点”条目一致；本条**不重判**那份
-  no-split 判词，只补模块边界、命名与 API 组织面的发现。
+- `LocalAddress.zig`（千行级）同时拥有 users 边构建、spill 分析、tag 角色／地址流与放置决策；
+  文件名只说“local address decisions”。可选方向是改成更宽的 placement／flow 名，或把 users
+  index 构建与 spill 分析外迁。约束：`analyzeSpills` 复用 `EmissionOrder.users`，迁移时保持
+  `check-walk-lockstep`／`frame-bytes` 的读数口径不变；本轮不动语义。
+- 低优先级命名／归属疑点经判断不值得单独改动：`AirChecks` 的 snapshot 事务、`AirWriter.logAllocStore`
+  的 `*Sema` 形参、`FrameLayout` 的文件头、`Diagnostics` 对 `BodyTree.max_body_nesting` 的反向
+  依赖、`Failure.Internal.Check` 的自由文本、`PlacementChecks`／`PlacementCounts` 的关注点。
+- 容器下降的多处复制按 `body-containers`／`walk`／`suspension-graph-arms` 门维护，不合并；
+  `SlotLayout` 与 `FrameLayout` 的术语边界已在 `glossary.md` 的两行里，不因文件名相似合并。
 
-**高优先级：错位文档与封装泄漏**
-
-- `src/z_lowering/PlanTables.zig:25` 的类型 doc 开头是“Emit one function from its plan: the
-  prologue … then the recursive walk …”，描述的是发射流程而不是表；真正的表说明从下一句才开始。
-  这是整文件拆分后残留的错锚点，读者会按它判断模块职责。修法：把这三行移到
-  `BodyPipeline` 的相应方法或删除，只保留表自身说明；不要改代码语义。
-- `src/z_lowering/SpillPlan.zig`（32 行）只有字段与 `deinit`（:28），算法在
-  `LocalAddress.analyzeSpills`（`LocalAddress.zig:79`）；`PlanSession.reset`（`PlanSession.zig:103`）
-  为了保留 `slot_of` 手工初始化 `SpillPlan` 的其余字段。这是两件事：文件名/归属让人以为有
-  “计划”逻辑却只有数据袋；且 `SpillPlan` 新增字段时 `reset` 会静默保留旧值。修法：把
-  “保留 slot 编号的 reset”收成 `SpillPlan` 自己的方法（例如 `resetPreservingSlots`），由
-  `PlanSession.reset` 调用；命名层面再决定是否把数据袋改名或并入 owner。验收：reset 后
-  `defs`／`ty_of`／计数清零而 `slot_of` 保留，spawn 后重建 plan 的既有语料不变。
-
-**中优先级：跨文件使用的私有 token 类型**
-
-多个跨文件调用的 `pub` 签名使用了文件内非 `pub` 的类型。Zig 靠枚举字面量推断可以编译，
-但外部无法命名这些类型、无法写带类型的局部／辅助函数；`pub-visibility` 门只看已 `pub` 的声明，
-看不到这种“根本不 pub”的契约。已定位的站点：
-
-- `AirView.zig:21` 的 `FieldPtr` 由 `fieldPtrOf`（:27）返回，读方在 `TaskHead`／`FrameLayout`／
-  `Delivery`；`AirView.zig:275` 的 `AbiSizeSite` 由 `abiSizeOrFail`（:299）接参，调用点在
-  `TaskDrive`／`TaskSpawn`。
-- `InstLoc.zig:40` 的 `ExpansionKind` 由 `findNextExpansion`（:54）接参，调用点在 `TaskDrive`／
-  `TaskSpawn`；`SuspensionGraph.zig:1070` 的 `LiveAcrossSuspendKind` 由 `liveAcrossSuspend`（:35）
-  接参，`SuspensionGraph.zig:88` 的 `DriveRootSet` 由 `driveRootSet` 返回。
-- `Delivery.zig:157` 的 `ResultConsumer` 由 `resultConsumerOf`（:161）返回给 `PlanTables`；
-  `SlotLayout.zig:38` 的 `ChildSlot` 由 `childSlotSummary`（:43）返回。
-- `BodyTree.UsersIndex.usersCursor` 返回私有 `UsersCursor`、`AirView.BodyRef.cursor/range` 返回私有
-  `BodyCursor`，同属这一类，但调用方目前都只用推断。
-
-修法：先定策略再批量改——凡跨文件以字面量／返回值形式使用的 token 与结构，显式 `pub`；
-只在本文件内出现的保持私有。不要为“让门绿”把所有私有类型公开。验收：`ast-check` +
-`run-unit.sh z_lowering` + `gates.sh` 的 `pub-visibility`／`import-boundaries`。
-
-**中优先级：`@ptrCast` 的布局 pin 不完整**
-
-`FailureChannel.zig:16` 的 comptime pin 只断言 `@sizeOf(Air.Inst.Index) == 4` 与
-`@sizeOf(Air.Inst.Ref) == 4`，但 pass 里多处把 `[]Index`／`[]Ref`／`[2]Ref` 与 `[]u32` 互转：
-`AirView.zig:141,201`、`AirWriter.zig:296,297,358,359`、`InstLoc.zig:292,337,412,415,483,484`、
-`AirChecks.zig:86`、`CallSite.zig:67`、`TaskSpawn.zig:164,175`、`Operands.zig:95`。
-尺寸相等不保证对齐与步长相等；若枚举改成 align 1 的 4 字节表示，`@ptrCast` 到 `[]u32` 会静默错读。
-修法：在 pin 旁补 `@alignOf` 与 `@sizeOf([2]Ref) == @sizeOf([2]u32)` 一类断言；只在确有
-`@ptrCast` 的表示上 pin，不新增运行时成本。验收：`ast-check` + `run-unit.sh z_lowering`。
-
-**中优先级：`LocalAddress` 的职责与命名疑点**
-
-`LocalAddress.zig`（1036 行）实际包含 `buildUsersIndex`（users 边构建）、`analyzeSpills`（ spill 分析）、
-`useRole`／`Flow.classify`（tag 角色与地址流）、`SpawnFirstCalls` 与 `decidePlacement`。文件名只说
-“local address decisions”，读者会低估其内容；`UsersIndex` 的构建尤其更像 `BodyTree`／`Operands`
-的职责。修法：先只记录，不动语义；可选方向是改名为更宽的 placement/flow 名，或把 users index
-构建与 spill 分析外迁。约束：`analyzeSpills` 复用 `EmissionOrder.users`，迁移时保持
-`check-walk-lockstep`／`frame-bytes` 的读数口径不变。
-
-**低优先级：其余命名／归属疑点（逐条判断是否值得动）**
-
-- `AirChecks.zig` 除 `checkLowered`／`assertLowered` 还拥有 `AirSnapshot` 事务；名字未覆盖回滚。
-- `AirView.of(sema)` 返回持有 `air_instructions.slice()` 的 `Air` 值：注释说明视图每次重建、不可跨
-  append 持有，但类型本身不阻止调用方绑定后增长；当前靠借用纪律与门守护，属可接受的 footgun，
-  不是已见 bug。
-- `AirWriter.zig` 的 `setMainBody` 与 `logAllocStore`（:393）收 `*Sema` 而非统一的 `*AirWriter`
-  接收者，后者是 writer 文件里的诊断 helper。
-- `BodyTree.dropFrameKeys`（frame key 撤回入口）与 body 扫描／索引同处一文件；模块名 body tree
-  未覆盖 frame 注册生命周期，但依赖方向无害。
-- `FrameLayout.zig` 的文件头自称 “Frame layout and prologue emission”，除布局还发
-  `emitFrameAccess`／`emitResultPointer`／`emitEntryDispatch`；因共享组下标拆开成本高，倾向保留。
-- `Diagnostics.zig` 为 `BodyTree.max_body_nesting` 反向依赖 `BodyTree`，只是取一个常量；可接受。
-- `Failure.Internal.Check` 的 `.plan_audit`／`.body_tree_audit` 携带自由文本而非闭合 token，与
-  “token 一处定义”的纪律略张力（源码注释已说明原因，不必急改）。
-- `SuspensionGraph.liveAcrossSuspend`（`SuspensionGraph.zig:35`）既做查询，又在 back_edge 时写
-  debug 事件；调用方传 `LiveAcrossSuspendKind` 只为给事件命名，`PlacementChecks` 则把它当查询参数。
-  查询与计量关注点混在一起。`PlacementCounts` 名为“计数”却同时承担分区不变量断言。
-- 容器下降逻辑在 `BodyTree.scanBodies`／`EmissionOrder.recordBody`／`InstLoc` 的三个递归／
-  `EmittedBody`／`Emitter.emitBody` 多处复制；这是被 `body-containers`／`walk`／
-  `suspension-graph-arms` 等门钉住的已知债，**不要顺手合并**，新增容器 tag 时按这些门同步。
-
-**逐文件盘点结论（本会话；只记判断，不重抄已有判词）**
-
-- 基础层：`FailureChannel` 失败分类／sink 集中且为叶，好；`TagSets` 编译期 tag 审计，好；
-  `AirView` 的 `BodyRef` 偏移句柄文档充分，`of()` 的切片 footgun 与私有类型问题见上；
-  `AirWriter` 的预容量 + `AssumeCapacity` 写法正确，`setMainBody`／`logAllocStore` 略异质；
-  `SpillPlan` 见高优先级；`Diagnostics` 可接受。
-- 读取/图层：`BodyTree` 的稠密表与容器目录集中；`Operands` 的反射式 walk + const/可写双实例化是
-  正确抽象；`EmissionOrder` 的表归属清楚；`FlatPlan` 的借用切片生命周期已写明；`SuspensionGraph`
-  是最大文件但函数中位数 8 行，`build` 是边目录；`InstLoc` 的定位+回写合理，递归重复见低优先级；
-  `FrameLayout` 的组序 pin 严谨；`CallSite.decode` 是 guard 目录；`TaskHead` 范围略宽但围绕同一 ABI。
-- 计划层：`PlanSession` 的 session 归属清楚，reset 问题见上；`PlanTables` 错位注释见上；
-  `Delivery` 的联合让发射端 switch 穷尽，好；`LocalAddress` 见中优先级；`PlacementChecks`／
-  `PlacementCounts`／`SlotLayout` 职责见上。
-- 发射/入口层：`BodyPrologue` 的 `ReadSource` 联合消除了不可达组合，好；`Emitter` 的
-  `emitBody`／`emitChildCall` 属目录与线性序，保持；`EmittedBody` 的 check/assert 分工清楚，
-  `assertLocalPlacements` 5 层压平项已记在既有 deep-nesting 读数条目，不重复排期；
-  `TaskDrive`／`TaskSpawn` 两个扩张器时序不同，**不要合并**，`SpawnSite.decode` 的 guard 目录
-  判词已在既有不拆清单；`Pass.lowerFnBody` 是薄边界，175 own 行里 code 77 行，保留。
-
-**术语澄清（防误合并，不是缺陷）**：需澄清的是 `FrameLayout` 与 `SlotLayout` 的区别，以及
-“slot 是否就是 frame 的一个 field”。结论：在 frame 语境里是的（`appendLocalSlot` 返回字段下标），
-但 `docs/glossary.md` 的 slot 外延更宽，还包括入口区 alloca 与 task `.done`／`.resuming` 载荷中的
-存储单元。`FrameLayout` 输出 `frame_ty`、字段下标与 `emitFrameAccess`／`emitEntryDispatch`；
-`SlotLayout` 输出“值 → 放置结果”的映射，写入 `local_stack`／`call_result_stack`／
-`value_container_slot`／`local_slot` 等表，其中只有 `.frame` 分支调 `FrameLayout.appendLocalSlot`。
-
-具体链路：`Delivery` 判消费者形状 → `PlacementChecks.zInstResultStaysInSegment` 判读是否跨挂起
-→ `SlotLayout.ValuePlacementDecision.callResult` 给 `.direct`／`.stack`／`.frame` → 仅 `.frame` 调
-`frame.appendLocalSlot(..., .call_result)` 写 `tables.call_result_slot`。`SlotLayout.init` 的五步
-顺序契约（容器/loop-switch 放置 → local slot → store delivery 准入 → call tail → 交付放置）全在
-高分析层；`FrameLayout` 只有组序单调与 group rank 的表示层约束。两者变更原因不同：字段顺序／
-ABI 对齐属于表示约束，值是否占帧属于语义分析结果。**不要因为文件名相似就合并两个文件**；
-可讨论的只是 `SlotLayout` 这个名字是否过宽，其 `init` 过长已由既有 deferred 条目覆盖。
-
-**验收（处置时按改动面取，不强制一次全量）**：文档锚点改动跑 `ast-check` 与相应结构门；
-涉及源码／日志／schema 的改动按 `docs/conventions.md` §2 的收口口径补 `run-unit.sh z_lowering`、
-相关 `run-tests.sh` 关键词子集与 `gates.sh`；`BodyPipeline` 在途重构落地后须重取水线，不拿本条
-的读数对账。回归钉：放置类改动看 `call-result-placement`／`locals-placement`／`frame-bytes`
-与 `placement-reach`；失败与日志改动看 `failure-origins`／`log-schema`；模块边界看
-`import-boundaries`／`pub-visibility`／`unused-imports`／`section-map`。
+**验收**：余项均不改变语义；若将来动 `LocalAddress` 的归属，按放置类回归钉取
+`call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
+`run-unit.sh z_lowering`。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `319522e4d7fc92a24652f861cf75d4f789b8b4a2427e2ddcf2f4ad988eeb58fc`
+指纹 `424cb96ffc39055536c70042a3b7686fed7646d3160e4bc56a117bc7b0d7928c`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-20，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
-`./work/run-unit.sh z_lowering` **44/44**；`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**。
+`./work/run-unit.sh z_lowering` **45/45**；`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**。
 
 十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
 `global-target`／`global-field`／`param-target`／`param-target-loop`／`derived-field`／
