@@ -11,56 +11,6 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### drive 展开收进 zfn 事务边界
-
-**症状**：`src/z_lowering/Pass.zig` 的 `lowerFnBody` 把三类 driver z 指令放在同一个
-`driver_z_insts` 守卫里：`TaskDrive.expand` 对两种 body 都跑，随后 `if (!is_zfn)` 才给普通函数跑
-`TaskSpawn.expand`；zfn 的 spawn 则由 `BodyPipeline.lowerZFnBody` 在帧发布后展开。读起来像 drive
-阶段对 zfn 的 spawn 开了特例，而守卫又把不消费的 `z_spawn` 算进去（spawn-only 的 zfn 空跑一趟
-drive 循环）。zfn 同时有两层 snapshot：Pass 的一层与 `lowerZFnBody` 外层的一层。
-
-**机理**：`TaskDrive.expand` 只扫 `.drive`（`z_resume`/`z_cancel`），解码只依赖任务头的 `*@Task()`
-类型、state union、result type 和 `entry` 字段，不依赖目标帧，所以可以在帧发布前展开。
-`TaskSpawn.expand` 要在 `SpawnSite.decode` 里读目标 zfn 已发布的帧类型（`resolveChildFrameType`
-查 `zcu.zfn_frame_types`，miss 则 `ensureFuncBodyUpToDate` 再查），自 spawn 与互 spawn 环都靠
-“先发布、后展开”才成立；帧发布、spawn 展开、plan 重建与 `FrameSignature` 校验因此留在
-`BodyPipeline` 内。展开是 append + splice，必须早于 plan 与发射：晚于发射会撞 `Emitter.emitBody`
-的 `body-walk-tag` 拒绝臂和 `AirChecks.checkLowered` 的 `unlowered_z_inst`，也会破坏
-`lowerZFnBodyInner` 的 `entry_air_len`／read-only plan 层断言。所以“先 `lowerZFnBody`、后展开三类”
-不成立；可行的只是把 drive 展开挪进 zfn 事务内部、仍在 plan 之前。
-
-**修法（用户裁定 2026-11-20，选中此重排）**：
-
-1. `Pass.zig`：删掉 `driver_z_insts` 混合块、zfn 的 snapshot 及其 `defer`，并移除不再使用的
-   `AirSnapshot`/`BodyTree` import。改成按 body 种类分两支：zfn 只调 `BodyPipeline.lowerZFnBody`，
-   失败时仅 `try failures.absorb(err)`（回滚与 `dropFrameKeys` 已由 wrapper 完成）；普通函数按
-   `z_resume + z_cancel` 与 `z_spawn` 两个守卫分别调 `TaskDrive.expand` / `TaskSpawn.expand`，
-   各自 `catch |err| try failures.absorb(err)`。重写“Two steps, in this order”长注释；
-   zcall/yield 冲突检查、`AirChecks.assertLowered` 与出口报告逻辑不动。
-2. `BodyPipeline.zig`：import `TaskDrive`；在 `lowerZFnBody` 的 `AirSnapshot.capture` 之后、
-   `lowerZFnBodyInner` 之前扫 tag 统计 `z_resume`/`z_cancel`，非零则调 `TaskDrive.expand`。
-   失败路径与 inner 的 catch 同形：`sink.absorb(err)` → `snapshot.restore(sema)` →
-   `BodyTree.dropFrameKeys(pt, func_index)` → `return error.ZLoweringFail`；`absorb` 抛出的 OOM
-   按现有语义不 restore。更新 wrapper 的 doc comment，说明 snapshot 现在从 drive 展开覆盖到 check；
-   `lowerZFnBodyInner`、帧发布与 spawn 展开的 `FrameSignature` 校验均保持原位不动。
-3. 文档：`docs/glossary.md` 的 driver 行删掉 `driver_z_insts` 锚点，保留“driver 含 spawn 首驱”的
-   概念并把落点改指 `lowerFnBody` / `lowerZFnBody`；`docs/failure-handling.md` 的 expansion 段补明
-   zfn 的 drive 展开由 `lowerZFnBody` 外层 snapshot 包住、失败同形回滚。`docs/z-spec.md` 无阶段
-   顺序契约，不改。
-
-**验收**：结构判据是 `Pass.zig` 不再有 `driver_z_insts`、不再有夹在 drive 调用后的 `if (!is_zfn)`，
-且 zfn snapshot 只剩 `lowerZFnBody` 一处；失败语义判据是最早拒绝仍留在 `failures.first`，`restore`
-回到 drive 展开之前，`not_lowered_without_z_inst` 出口仍能报告、不重复诊断，`AirChecks.assertLowered`
-仍通过。落地按结构重构收口：`git diff` → `ast-check` → `work/build.sh` → `run-unit.sh z_lowering`
-→ `run-tests.sh`（全量）→ `run-reject.sh` → `gates.sh`；门红时更新源码事实/锚点，不放宽断言。
-
-**回归钉**：`tests/spawn-self-recursive.zig`、`tests/spawn-mutual-recursive.zig` 钉住帧发布与
-spawn 展开的环；`run-reject.sh` 的 resume/cancel 用例钉住报文不变成第二条诊断；门 `z-unlowered`、
-`failure-origins`、`unused-imports`、`glossary`、`source-doc-refs` 最容易受结构移动影响。
-
-**不做**：不要把 `TaskSpawn.expand` 一并搬出 `BodyPipeline`；不要把 drive 展开放到 plan 之后或
-`lowerZFnBody` 之后（发射器拒绝臂、checkLowered、`entry_air_len` 三处都会挡）。
-
 ### lowering pass 长尾过程体的拆分点
 
 **症状**：整文件拆分已完成；`BodyEmission` 落地后 `lowerZFnBodyInner` 的 long-body 读数退出

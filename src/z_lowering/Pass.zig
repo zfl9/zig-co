@@ -10,13 +10,11 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirChecks = @import("./AirChecks.zig");
-const BodyTree = @import("./BodyTree.zig");
 const Diagnostics = @import("./Diagnostics.zig");
 const BodyPipeline = @import("./BodyPipeline.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
-const AirSnapshot = AirChecks.AirSnapshot;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -83,32 +81,30 @@ pub fn lowerFnBody(
         record.z_resume_count,    record.z_cancel_count, record.z_task_count,
     });
 
-    // Two steps, in this order, for every analyzed body.
-    //
-    // The driver expansion first rewrites the driver z instructions into ordinary AIR, wherever
-    // they sit: the same expanders serve a plain function and a zfn body, because the spawn stores
-    // the lowered zfn address in the task head and the drive reads it back from there, so neither cares
-    // which kind of body the z instruction came from. Their order does not matter either (each
-    // rewrites only its own z instructions), they are append-only (value and index references stay stable),
-    // and each inner loop consumes one z instruction per round, so they converge with no cap. A z instruction that
+    // The z instructions are expanded before the body is laid down. A plain function expands both
+    // families here, in place: drive and spawn share no z instruction, the rewrites are append-only
+    // (value and index references stay stable), and each inner loop consumes one z instruction per
+    // round, so the order is not a dependency and they converge with no cap. A z instruction that
     // cannot be expanded stays in the AIR and the exit check below reports it.
     //
-    // The zfn lowering then registers the frame type and lays the body down with its prologue,
-    // entry dispatch and terminal tail, which is also where `@task()` becomes a read of the hidden
-    // task parameter -- an ABI fact only this step knows. It runs for every zfn body whatever the
-    // AIR holds, including one whose z constructs all sat in branches Sema pruned: the front end
-    // judges the source form and this step judges the AIR, so neither sees the other's fact. Without
-    // that rule the shape would fall through every route: not lowered, it would register no frame
-    // type and fail later as whatever touched it first, as a generic spawn refusal pointing away from
+    // A zfn body expands its drives inside `BodyPipeline.lowerZFnBody`, under the snapshot that
+    // owns the whole body: a drive refusal restores the rewrite, and the frame, plan and emission
+    // that follow are covered by the same snapshot, so no half-expanded body leaks. Its spawn sites stay inside the zfn lowering, between layout
+    // and emission: a site sizes the spawned task's allocation from the target frame and types its
+    // prologue from it, so it can only run once every frame it reads is published -- its own (a
+    // worker spawning its own type) and its partner's (a mutual pair, where each member publishes
+    // before expanding). The Pass therefore expands only plain bodies here; a zfn body's drives
+    // and spawns are both part of its transaction.
+    //
+    // The zfn lowering registers the frame type and lays the body down with its prologue, entry
+    // dispatch and terminal tail, which is also where `@task()` becomes a read of the hidden task
+    // parameter -- an ABI fact only this step knows. It runs for every zfn body whatever the AIR
+    // holds, including one whose z constructs all sat in branches Sema pruned: the front end judges
+    // the source form and this step judges the AIR, so neither sees the other's fact. Without that
+    // rule the shape would fall through every route: not lowered, it would register no frame type
+    // and fail later as whatever touched it first, as a generic spawn refusal pointing away from
     // the declaration that is actually misshapen. The emitter carries a body with no call site (a
     // spawn-only zfn is one), so the shape is admitted rather than refused.
-    //
-    // A zfn body's `@spawn` sites belong to the zfn lowering, between its layout and its emission:
-    // a site sizes the spawned task's allocation from the target frame and types its prologue from it,
-    // so it can only run once every frame it reads is published -- its own (a worker spawning its
-    // own type) and its partner's (a mutual pair, where each member publishes before expanding).
-    // The driver expansion therefore handles only the drives there; a plain body has no frame and
-    // expands its sites during driver expansion, where the drive order is still the whole story.
     //
     // The front end bans a body that mixes a source-level zcall with @yield. A @spawn is not a
     // source zcall (AstGen's `has_call` tracks only `zcall`), and its first drive is an ordinary
@@ -119,40 +115,29 @@ pub fn lowerFnBody(
         abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
     }
 
-    // A zfn body rolls back as a whole -- the expansions included -- so the snapshot is taken before
-    // driver expansion. Plain functions take none: their expansions rewrite in place, and a failure is
-    // reported as an unlowered z instruction, which already fails the compilation the body would
-    // have been emitted in.
-    var snapshot: ?AirSnapshot = if (is_zfn) try AirSnapshot.capture(sema) else null;
-    defer {
-        if (snapshot) |*held| held.release(sema);
-    }
-
-    const driver_z_insts = record.z_spawn_count + record.z_resume_count + record.z_cancel_count;
-    if (driver_z_insts > 0) {
-        TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
-        // A zfn body's spawn sites wait for its own layout: a site sizes the spawned task's
-        // allocation from the target frame and types the prologue's frame pointer from it, so a
-        // worker spawning its own type has no frame to read until this body published one, and a
-        // mutual pair reads the partner's layout the same way (each member publishes before it
-        // expands anything). The emitter expands them, right after publishing; a plain body has no
-        // frame of its own, so it keeps this order.
-        if (!is_zfn) {
-            TaskSpawn.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
-        }
-    }
-
     if (is_zfn) {
+        // The wrapper owns the body's snapshot: it opens before drive expansion and closes after
+        // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
+        // and drops the frame keys. The Pass only records whether the body was lowered;
+        // it never rolls a zfn back here.
         if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &failures)) |_| {
             record.is_lowered = true;
         } else |err| {
             try failures.absorb(err);
-            if (snapshot) |*held| held.restore(sema) else abortCompilation("zfn lowering without a snapshot", .{});
-            BodyTree.dropFrameKeys(pt, func_index);
+        }
+    } else {
+        // A plain body has no frame and no snapshot: both expansions rewrite it in place. Drive
+        // and spawn touch disjoint z instructions, so their order is not a dependency; a refusal
+        // leaves the z instruction for the exit check below.
+        if (record.z_resume_count > 0 or record.z_cancel_count > 0) {
+            TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
+        }
+        if (record.z_spawn_count > 0) {
+            TaskSpawn.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
     }
 
-    // Runs even where the block above rolled the body back: the restore truncated `air_instructions`,
+    // Runs even where `lowerZFnBody` rolled the body back: the restore truncated `air_instructions`,
     // shrank `air_extra` and re-pointed the cleanup ranges at it, so a member index or a cleanup range
     // left dangling by that is exactly what this catches. The report below reads the restored AIR
     // only to count z instruction tags, which cannot see a dangling index.

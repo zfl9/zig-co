@@ -25,6 +25,7 @@ const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
+const TaskDrive = @import("./TaskDrive.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const AirSnapshot = AirChecks.AirSnapshot;
@@ -149,10 +150,11 @@ fn lowerZTaskInst(
 }
 
 /// Lower one zfn body with the flat emitter under a snapshot: it owns the whole body or none of
-/// it, so a failure restores the AIR to the state the pass found it in. The frame keys are dropped
-/// too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild that can
-/// still fail -- so a failed path may have registered one. The entry's rule is "failure means
-/// nothing registered", and this line is what makes it true wherever the path ends.
+/// it. The snapshot opens before the drive expansion, so a drive refusal restores the rewrite; the
+/// frame, plan and emission that follow are covered by the same snapshot. The frame keys are
+/// dropped too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild
+/// that can still fail -- so a failed path may have registered one. The entry's rule is "failure means nothing registered", and this line
+/// is what makes it true wherever the path ends.
 pub fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -161,6 +163,28 @@ pub fn lowerZFnBody(
 ) FailureChannel.Error!void {
     var snapshot = try AirSnapshot.capture(sema);
     defer snapshot.release(sema);
+    // The drive expansion appends and rewrites, so it belongs inside the transaction: a refusal
+    // must leave the body as Sema handed it over, not half-expanded. A body with no
+    // `z_resume`/`z_cancel` skips the walk; `z_spawn` sites stay for `lowerZFnBodyInner`, which
+    // expands them after the frame is published.
+    var drive_count: u32 = 0;
+    for (sema.air_instructions.items(.tag)) |tag| {
+        switch (tag) {
+            .z_resume, .z_cancel => drive_count += 1,
+            else => {},
+        }
+    }
+    if (drive_count > 0) {
+        TaskDrive.expand(pt, sema, sink) catch |err| {
+            // Same shape as the inner catch below: a refusal is already in the sink, so restore
+            // the snapshot and drop the frame keys before returning the tag. A transport error
+            // keeps travelling and does not restore, exactly as the `try` this replaced did.
+            try sink.absorb(err);
+            snapshot.restore(sema);
+            BodyTree.dropFrameKeys(pt, func_index);
+            return error.ZLoweringFail;
+        };
+    }
     lowerZFnBodyInner(pt, func_index, sema, sink) catch |err| {
         // The reason, if this was a refusal, is already in the sink. A transport error keeps
         // travelling, exactly as the `try` this replaced did: an OOM return does not restore.
@@ -183,11 +207,12 @@ pub fn lowerZFnBody(
 /// The stages below run in the only order that works, and each one names what breaks when it moves,
 /// because the order is this function's content rather than its presentation:
 ///
-///   . plan layer     — the body tree, plan and audit describe the body as Sema left it, so they run
-///                      before anything is appended; the body list is copied out for the same reason,
-///                      since a later append moves the storage a live slice points into.
-///   . scope gate     — refusals here cost nothing: nothing has been appended yet, so a refusal
-///                      leaves the instruction stream exactly as the caller's snapshot will restore it.
+///   . plan layer     — the body tree, plan and audit describe the body before this function
+///                      appends anything, so they run first; the body list is copied out for the same
+///                      reason, since a later append moves the storage a live slice points into.
+///   . scope gate     — refusals here cost nothing: this function has not appended anything yet, so
+///                      a refusal leaves the instruction stream exactly as the caller's snapshot will
+///                      restore it.
 ///   . first growth   — the try stand-ins appear here and never earlier: the walk below orders them
 ///                      like any other definition, so they must exist before it starts.
 ///   . layout         — the frame asks the emission order for its evidence (the segment a value lives in,

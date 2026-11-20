@@ -12,7 +12,7 @@
 | leaf / compositor | zfn 体的两种**语义**形（leaf 只含 `@yield`，compositor 只含 `zcall`；带 `@spawn`/`@resume`/`@cancel` 的体展开后落在两者之一，而“z 元素全被 comptime 剪掉”的空体既非此也非彼）。它们是源码与 spec 的形状词，**不再是 lowering 路由**：一条 zfn lowering 路吃下全部形状 | `FnLoweringRecord.is_lowered` |
 | drive | 一次进入 lowered zfn 的调用（spawn 首驱、zcall callee、@resume/@cancel）；相一展开 resume/cancel 的驱动帧 | `TaskDrive.emitSequence` / `TaskDrive.expand` |
 | drive primitive（驱动原语） | `z_spawn` 创建并启动新 task；`z_resume`/`z_cancel` 驱动目标 task 到终态。三者在 caller 的**同一次 segment** 内完成这次创建/驱动，**不产生挂起点**（不切 segment）。所以“交给它的 `&local` 只在那次 drive 内有效”，越过 = UAF（spec §6.7 第 8 条）；`zcall` 不在此列（caller 在它上面挂起、callee 的帧内联在 caller 帧里）。与 `suspend point` 是两个词，不互换 | `expandSpawnOne` / `expandResumeOne` / `expandCancelOne` |
-| driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `driver_z_insts` 覆盖 `z_spawn`/`z_resume`/`z_cancel` | `driver_z_insts` / `lowerFnBody` |
+| driver | 执行一次 drive 的一侧；含 spawn 首驱，所以 `z_spawn`/`z_resume`/`z_cancel` 都是 driver z 指令 | `lowerFnBody` / `lowerZFnBody` |
 | 执行上下文（execution context） | 承载一次求值的线程上下文：`threadlocal` 的实例、线程标识、栈地址都由它决定。它只在**求值**时取样；写进任务存储的值不再随 drive 换线程而改变，而 place 的派生属于**施加操作的那次 drive**（spec §6.9）。一个 task 的不同 drive 可以在不同线程上执行，并发 drive 同一 task 是 UB | `runtime_nav_ptr` / `compileDeliveryPlace` |
 | 求值点（evaluation point） | 源码表达式被求值的那一点，线程上下文随它固定：`zcall` 实参 = 首次到达该调用点的那次 drive，`@spawn` 实参 = spawn 点（spawner 的线程），`@resume`／`@cancel` 实参 = 发起那次 drive 的线程。值是求值点的结果；place 不是值，它在操作点派生（spec §6.9） | `appendUserParamStores` / `emitSpawnFrame` |
 | spawn | 相一（展开）：z_spawn 展开（alloc size 回写 + entry store） | `expandSpawnOne` |
