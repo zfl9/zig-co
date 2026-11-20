@@ -161,7 +161,7 @@ pub fn lowerZFnBody(
 ) FailureChannel.Error!void {
     var snapshot = try AirSnapshot.capture(sema);
     defer snapshot.release(sema);
-    lowerBody(pt, func_index, sema, sink) catch |err| {
+    lowerZFnBodyInner(pt, func_index, sema, sink) catch |err| {
         // The reason, if this was a refusal, is already in the sink. A transport error keeps
         // travelling, exactly as the `try` this replaced did: an OOM return does not restore.
         try sink.absorb(err);
@@ -207,7 +207,7 @@ pub fn lowerZFnBody(
 ///                      runs off its end falls through into the tail that follows it.
 ///   . verification   — the finished body is checked before it is committed, and the cleanup contract
 ///                      reads what emission recorded.
-fn lowerBody(
+fn lowerZFnBodyInner(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
     sema: *Sema,

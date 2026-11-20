@@ -17,16 +17,16 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `lowerBody` | `src/z_lowering/BodyPipeline.zig:210` | 337 / 229 | 4 | 3 |
+| `lowerZFnBodyInner` | `src/z_lowering/BodyPipeline.zig:210` | 337 / 229 | 4 | 3 |
 | `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 206 / 125 | 11 | 2 |
 
-**机理**：`lowerBody` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
+**机理**：`lowerZFnBodyInner` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
 相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
 （pc/param 槽、loop-switch alloca、value container、局部提升），可以按决策拆。
 
 **修法**（每项一个提交，均为纯重构）：
 
-- `lowerBody`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
+- `lowerZFnBodyInner`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
   函数里，比这 338 行更糟。
 - `SlotLayout.init`：四组决策彼此独立（pc/param 槽、loop-switch alloca、value container、局部
@@ -84,7 +84,7 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`、`./work/gates.sh`
 四条全绿。拆分若改变发射序或放置计数，那是行为改动，不是重构。
 
-**回归钉**：`lowerBody` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
+**回归钉**：`lowerZFnBodyInner` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
 `dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`。
 
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
