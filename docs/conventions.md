@@ -897,7 +897,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 2. **分角色**：对每个候选问它是 key、输入、输出、局部量、日志还是用户文本；不同角色允许分层，但必须写清。
 3. **定映射**：每个 old→new 写明消除的误读；保留项也写明理由（§8.9）。
 4. **同一批改边界**：源码标识符、日志 key、门/工具、测试名、活文档、讨论档一起改；需要动 `failure:`/`spawn-refusal:`、`emit-verify-*`、counts 正则时先改 gate/工具。
-5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`，再按 `AGENTS.md` 跑格式化、单测、四套矩阵与 `gates.sh`。
+5. **用工具证明**：批量标识符改名走 `work/tools/rename-identifiers.py`；完成跑 `--verify-sweep`。**收口只需 `git diff` 自审（第 6 步）+ `work/build.sh` + 按改动面选 keyword 的抽样测试**（如 `./work/run-tests.sh <kw>`），不跑单测、四套矩阵与 `gates.sh`（用户裁定 2026-11-20）。这只适用于纯改名：改名之外还动了语义、发射序或诊断文本时，按常规四条水线全跑。
 6. **读 diff 反查**：逐 hunk 确认没有把上游词、公开 ABI、测量读数或“其实不歧义”的名字一起改掉；把不确定项留在审查档，不混进同一批。
 
 ### 8.11 z 方言专名
