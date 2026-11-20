@@ -93,8 +93,9 @@ yield_label: u32,
 /// Label cursor for the continuation that follows a suspend point inside its own body; these
 /// are local to the flat body and never enter the dispatch table.
 next_label: u32,
-/// The emitted body under construction: instructions in the order this emission lays them down.
-/// The caller's list: the walk appends through this pointer, so its release covers every exit.
+/// The emitted body under construction: instructions in the order this emission lays them down. The
+/// list belongs to the caller and the walk appends through this pointer, so one release covers
+/// every exit.
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 /// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
 /// compares the count against the cleanup bodies the body tree tabled (see the wiring contract

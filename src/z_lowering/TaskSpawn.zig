@@ -175,9 +175,10 @@ const SpawnSite = struct {
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
         const user_arg_refs = inner_call_args[0 .. arg_count - TaskHead.z_hidden_param_count];
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
-        // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised
-        // here for the same reason `CallSite.decode` states: this pass runs on the runtime body, and
-        // every way into a z body refuses a comptime block before the callee is analyzed.
+        // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
+        // this pass runs on the runtime body, and every way into a z body refuses a comptime block
+        // before the callee is analyzed (`AirView.singleValueRef` states the same premise), so the
+        // message names the broken invariant instead of inventing a refusal.
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch |err| switch (err) {
             error.AnalysisFail => return spawnRefusal(sink, "callee-unresolved", null),
             error.OutOfMemory => return error.OutOfMemory,

@@ -152,8 +152,8 @@ fn decodeInputs(
 }
 
 /// Build the drive (shared by resume/cancel): state set to .resuming + arg into slot +
-/// frame/result derivation + drive call + yielded/done native if. Return exp (the
-/// caller handles splice + z instruction). All inputs value-copied through DriveInputs (the
+/// frame/result derivation + drive call + yielded/done native if. Return the instruction list;
+/// the caller handles splice + z instruction. All inputs value-copied through DriveInputs (the
 /// entry type rides along; the entry itself is loaded at emission time).
 /// A missing published DriveStatus type (theoretically unreachable, decode already verified) is the
 /// one refusal the sequence itself can record.
@@ -207,7 +207,7 @@ fn emitSequence(
         .ctx_ty = drive_inputs.ctx_ty,
         .checks_canceling = true,
     });
-    // Hand the drive's products to the caller (exp ownership transfers, never deinit).
+    // Hand the drive's products to the caller: ownership of the list transfers here.
     return sequence;
 }
 
