@@ -334,6 +334,20 @@ PY
 expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
 
+# 4b. body containers: an InstLoc locator drops the cleanup-host arm. The compiler cannot catch this
+# one -- the walker is an if/else chain on Air.Inst.Tag, not an exhaustive switch -- so the gate has
+# to name the missing z_call and the stray replacement tag.
+clone_lowering instloc
+python3 - "$T/instloc/z_lowering/InstLoc.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "        } else if (inst_tag == .z_call) {"
+assert t.count(old) == 1
+p.write_text(t.replace(old, "        } else if (inst_tag == .z_task) {", 1))
+PY
+expect_red instloc 'findNextExpansionInstRec.*z_' python3 "$TOOLS/check-body-container-lockstep.py" \
+    --file "$T/instloc/z_lowering.zig"
+
 # 5. tag placement: a tag declared non-register with no arm of its own.
 clone_lowering tagplace
 python3 - "$T/tagplace/z_lowering/TagSets.zig" <<'PY'

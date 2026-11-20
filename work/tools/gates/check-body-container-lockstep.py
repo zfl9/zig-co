@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep the three enumerations of AIR body containers in step.
+"""Keep the body-container enumerations and the InstLoc locators in step.
 
 `childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
 down for, and `TagSets.container` is the list the emitter's fallback arm reads to refuse a container it
@@ -22,6 +22,14 @@ saw, not lines beginning with a dot, and `TagSets.container` is the array litera
 declaration the index publishes. Counting braces per line cannot answer either question -- the
 pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a multi-line literal
 whose elements a line scan cannot separate from the dotted paths around it.
+
+The two InstLoc walkers are a fourth consumer, not a fourth source of the set. They descend
+`Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new container there the way it
+catches a missing arm in an exhaustive switch. They must reach
+`(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) | {z_call}`: try bodies are not
+located instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cleanup body
+is hosted by the `z_call` site rather than by a value container. The walkers' conditions and the
+`singleBodyWindow` switch are read through expression facts, not line scans.
 
 Usage:
     python3 work/tools/gates/check-body-container-lockstep.py [--file src/z_lowering.zig]
@@ -47,6 +55,14 @@ EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
 # because a switch holds one body per case and `childrenOf`'s two slots cannot.
 SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
+# The two InstLoc walks that locate bodies before the plan exists. They descend Air.Inst.Tag with
+# if/else chains rather than a switch, so the compiler cannot catch a new container for them.
+INST_LOC_WALKS = ("findNextExpansionInstRec", "locateInstRec")
+INST_LOC_HELPER = "singleBodyWindow"
+# Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
+# cleanup body has no tag of its own: its host is the z_call site, which is not a value container.
+INST_LOC_EXCLUDED = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
+INST_LOC_CLEANUP_HOST = "z_call"
 # A method call on the emitter: the one hop an arm's meaning can depend on.
 HELPER_CALL = re.compile(r"self\.(\w+)\(")
 
@@ -121,6 +137,38 @@ def tag_list(record, source, name):
     if len(literals) != 1:
         sys.exit(f"{name}: expected one `[_]Air.Inst.Tag{{...}}` literal, found {len(literals)}")
     return {normalized(part) for part in expressions.parts(literals[0])}
+
+
+def inst_loc_container_tags(record, source):
+    """Return the body-hosting tags each InstLoc walk reaches.
+
+    Each walk descends an if/else chain on `inst_tag`; a condition that compares it to a tag is an
+    expression fact `(inst_tag == .tag)`. `singleBodyWindow` supplies the block/loop/inline arms
+    both walks delegate to. Both functions must call that helper: adding an arm to the helper but
+    dropping the call would leave the reach in the helper, not in the walker.
+    """
+    expressions = Expressions(record, source)
+    helper_tags: set[str] = set()
+    for tags, _body in arms_for(record, source, INST_LOC_HELPER, "inst_tag"):
+        helper_tags |= tags
+    reached: dict[str, set[str]] = {}
+    for name in INST_LOC_WALKS:
+        function = one_function(record, source, name)
+        if not expressions.calls_named(function["body_span"], INST_LOC_HELPER):
+            sys.exit(f"{name}: does not call {INST_LOC_HELPER}")
+        tags: set[str] = set(helper_tags)
+        for call in expressions.of_kind(function["body_span"], "call"):
+            if "inst_tag==." not in expressions.text(call["span"]):
+                continue
+            for fact in expressions.within(call["span"]):
+                if fact["kind"] != "member":
+                    continue
+                if expressions.text(fact["base"]) != "":
+                    continue
+                tags.add(expressions.text(fact["name"]))
+        reached[name] = tags
+    return reached
+
 
 def expands(record, source, body):
     """Whether an arm lays a body down, directly or through the helper it delegates to.
@@ -197,7 +245,19 @@ def main() -> int:
         if extra:
             print("TagSets.container names tags that carry no body: %s" % ", ".join(extra))
         return 1
+
+    expected = (listed - INST_LOC_EXCLUDED) | {INST_LOC_CLEANUP_HOST}
+    for name, reached in inst_loc_container_tags(record, source).items():
+        missing = sorted(expected - reached)
+        extra = sorted(reached - expected)
+        if missing or extra:
+            if missing:
+                print("%s does not reach: %s" % (name, ", ".join(missing)))
+            if extra:
+                print("%s reaches beyond the body set: %s" % (name, ", ".join(extra)))
+            return 1
     print("body containers agree in all three places: %s" % " ".join(sorted(checks)))
+    print("InstLoc locators reach: %s" % " ".join(sorted(expected)))
     return 0
 
 
