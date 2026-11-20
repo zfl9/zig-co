@@ -97,22 +97,16 @@ pub fn deinit(session: *PlanSession) void {
 ///
 /// The spill slot *numbering* survives: those slots were reserved in the frame, and the re-derived
 /// analysis only decides which definitions need one -- the caller's signature check proves that
-/// set is unchanged. So the map stays where it is instead of being carried across the reset by
-/// hand; `SpillPlan.deinit` would free it, so a reset that dropped the whole plan would have to
-/// empty the field first and move the map back in afterwards.
+/// set is unchanged. `SpillPlan.resetPreservingSlots` owns that rule, so this reset cannot drift
+/// when the plan grows a field.
 pub fn reset(session: *PlanSession) void {
     const gpa = session.allocator();
     session.body_tree.deinit(gpa);
     session.plan.deinit(gpa);
     session.emission_order.deinit();
-    session.spill.defs.deinit(gpa);
-    session.spill.ty_of.deinit(gpa);
+    session.spill.resetPreservingSlots(gpa);
     session.body_tree = .{};
     session.plan = .{};
-    session.spill.defs = .empty;
-    session.spill.ty_of = .empty;
-    session.spill.total_count = 0;
-    session.spill.total_bytes = 0;
     session.graph.deinit();
     session.graph = .{ .gpa = gpa };
     session.emission_order = session.newEmissionOrder();
