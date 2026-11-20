@@ -13,34 +13,31 @@
 
 ### lowering pass 长尾过程体的拆分点
 
-**症状**：整文件拆分（`src/z_lowering.zig` 门面 + `src/z_lowering/*.zig`）已完成，剩余的是函数级
-长尾。读数 2026-11-20（`source-metrics.py`，树 `0dc779f8`；位置按函数名重定位）：
+**症状**：整文件拆分已完成；`BodyEmission` 落地后 `lowerZFnBodyInner` 的 long-body 读数退出
+（123 / 67），函数级长尾只剩 `SlotLayout.init`。读数 2026-11-20（`source-metrics.py`；`SlotLayout.init`
+取树 `0dc779f8`，`BodyEmission` 落地后复测 `lowerZFnBodyInner`）：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `lowerZFnBodyInner` | `src/z_lowering/BodyPipeline.zig:210` | 334 / 224 | 0 | 2 |
 | `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 203 / 124 | 11 | 2 |
 
-**机理**：`lowerZFnBodyInner` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
-相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
-（pc/param 槽、loop-switch alloca、value container、局部提升），可以按决策拆。
+**机理**：`lowerZFnBodyInner` 的 emission 半段已收进 `BodyEmission`，driver 仍按
+`layout`→`publish`→`expand`→`prologue`→`emit`→`verify` 的顺序调用，顺序契约不变；方法各自
+<80 code。`SlotLayout.init` 的四个决策彼此独立（pc/param 槽、loop-switch alloca、value container、
+局部提升），可以按决策拆。
 
 **修法**（每项一个提交，均为纯重构）：
 
-- `lowerZFnBodyInner`：**方案变更**——不再按“read-only 半段 / mutation 半段”机械二切，也不引入
-  `BodyPlan` 载体。把 emission 半段自己的状态收成 `BodyEmission`（`layout`、`emitted_body`、
-  `writer`、`loads_by_user`、`store_by_def`、`base_refs`、`result_ptr`、`frame_access`、`child`、
-  `prologue`、`emitter`），按 `layout`/`publish`/`expand`/`prologue`/`emit`/`verify` 方法组织；
-  plan 输出（`session`、`tables`、`main`、`params`、`loop_switch_insts`、`drive_status_ty`、
-  `result_ty`、`result_has_bits`）仍由 driver 持有并传入。判据：driver 仍按顺序看到每个会 append
-  的相位；`BodyEmission` 只拥有 emission 自己的状态，plan 输出不塞进 bag。
+- `lowerZFnBodyInner`：**已落地**——emission 半段收进 `BodyEmission`（`src/z_lowering/BodyPipeline.zig`），
+  driver 123/67；方法 `layout`/`publish`/`expand`/`prologue`/`emit`/`verify` 各自 <80 code。plan 输出
+  仍由 driver 持有并传入，没有 `BodyPlan` bag。抽样：`run-unit.sh z_lowering` 44/44，
+  `run-tests.sh spawn zcall resume switch` 195/195；全量留到收尾/里程碑。
 - `SlotLayout.init`：四组决策彼此独立（pc/param 槽、loop-switch alloca、value container、局部
   提升），顺手改到它时再拆，不单独排期。
 
-**`BodyEmission` 的前置依赖**：没有硬前置。plan 输出已经由现有读-only 半段产出，`BodyPrologue`
-与 `Emitter` 已经是现成的 emission 子对象，因此现在就可以做；`emitSwitch` 的只读收集段已经落地，
-不再占排期。暂缓的理由只有评审面与风险：它改变的是对象归属而不是发射序，落地时必须按
-收尾/里程碑口径跑全量（build、`run-tests`、`run-reject`、`gates`、`perf-baseline`）。
+**`BodyEmission` 的前置依赖**：无硬前置，已按此结论落地；`emitSwitch` 的只读收集段先落地，
+`BodyEmission` 随后。全量验收仍按收尾/里程碑口径（build、`run-tests`、`run-reject`、`gates`、
+`perf-baseline`）。
 
 **不拆清单**（这些长函数不是坏味道，理由随行）：
 
@@ -91,8 +88,8 @@
 `dispatch-shape`/`body-containers` 钉子照旧）；其余四条 no-split，理由已进上方“不拆清单”。
 另外四条随各自主题复核：`expandSpawnOne`/`emitChildCall` 随 spawn/zcall，
 `SuspensionGraph.build` 随 suspension graph，`BodyTree.walkBody` 随 body-containers。本条目的
-long-body 账 = 一处方案变更（`lowerZFnBodyInner` 的 `BodyEmission`）+ 一处 deferred
-（`SlotLayout.init`）+ 十一条 no-split。
+long-body 账 = 一处 deferred（`SlotLayout.init`）+ 十一条 no-split；`BodyEmission` 与两处 split
+已落地。
 
 **回归钉（按判词取）**：`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；no-split 四条
 各自的钉子保留（`BodyTree.walkBody` 的 `body-containers`、`SuspensionGraph.build` 的
@@ -111,8 +108,9 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`、`./work/gates.sh`
 四条全绿。拆分若改变发射序或放置计数，那是行为改动，不是重构。
 
-**回归钉**：`lowerZFnBodyInner` 动 `air-data`、`body-containers`、`suspension-graph-arms`、
-`dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`。
+**回归钉**：`BodyEmission`（`lowerZFnBodyInner` 的 emission 半段）动 `air-data`、`body-containers`、
+`suspension-graph-arms`、`dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、
+`zcall-tail-cancel`。
 
 ### 投放点读回的单元可以由“重放写者”省掉帧槽
 
