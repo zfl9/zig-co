@@ -12,11 +12,13 @@ const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
+const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const InstTable = BodyTree.InstTable;
 const LoweredTry = FlatPlan.LoweredTry;
 const UsersIndex = BodyTree.UsersIndex;
 const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
@@ -209,4 +211,54 @@ pub fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
         }
     }
     return true;
+}
+
+/// Fill `users` with the reverse edges of the recorded order, one operand walk per instruction.
+/// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
+/// placements, the parameter prologue and `emitSpills` -- so no consumer scans the body per
+/// definition before this index exists.
+///
+/// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
+/// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
+/// value that does not get its slot. The other is `missed_refs`, the per-instruction flags
+/// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
+/// and the walk does not report, so its edges are short for the same reason. That flag already
+/// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
+/// it that way. A failed allocation is neither: `walk` carries it out as
+/// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
+pub fn buildUsersIndex(
+    self: *EmissionOrder,
+    missed_refs: []const bool,
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
+    const sema = self.sema;
+    const gpa = self.gpa;
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    try self.users.reset(gpa, live_count);
+    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer collected.deinit(gpa);
+    var walker = Operands.RefReader{ .sema = sema };
+    for (0..live_count) |inst_idx| {
+        const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
+        if (!self.pos_of.contains(user)) continue;
+        if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
+            return sink.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+                @tagName(AirView.tagOf(sema, user)), inst_idx,
+            }));
+        }
+        collected.clearRetainingCapacity();
+        const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
+        if (!outcome.ok) {
+            log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
+            return sink.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
+        }
+        // A user reads a definition once whatever its operand list says: the placement passes lay
+        // down one load per user, not per mention, so a repeated operand must not become a repeated
+        // edge.
+        for (collected.items, 0..) |def, k| {
+            if (std.mem.indexOfScalar(Air.Inst.Index, collected.items[0..k], def) != null) continue;
+            try self.users.add(gpa, def, user);
+        }
+    }
 }

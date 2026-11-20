@@ -17,71 +17,20 @@ const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const RefReader = Operands.RefReader;
-const UsersIndex = BodyTree.UsersIndex;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// Build the reverse-edge index (`UsersIndex`) with the operand walk, one walk per instruction.
-/// Every placement consumer reads it -- the spill analysis, the address-flow closure, the delivery
-/// placements, the parameter prologue and `emitSpills` -- so no consumer scans the body per
-/// definition before this index exists.
-///
-/// Two checks keep that substitution honest. The walk's own unmodeled result (`ok = false`) fails: an
-/// instruction whose operands the walk cannot enumerate has no edges here, and a missing edge is a
-/// value that does not get its slot. The other is `missed_refs`, the per-instruction flags
-/// `scanMissedRefs` recorded at plan audit: a flagged instruction names a reference its payload holds
-/// and the walk does not report, so its edges are short for the same reason. That flag already
-/// refuses the function there, which is what makes this check unreachable; keeping it is what keeps
-/// it that way. A failed allocation is neither: `walk` carries it out as
-/// `error.OutOfMemory` before `ok` is read, so it never reaches the wording above.
-fn buildUsersIndex(
-    sema: *Sema,
-    emission_order: *const EmissionOrder,
-    missed_refs: []const bool,
-    index: *UsersIndex,
-    gpa: std.mem.Allocator,
-    sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!void {
-    const live_count: u32 = @intCast(sema.air_instructions.len);
-    try index.reset(gpa, live_count);
-    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer collected.deinit(gpa);
-    var walker = RefReader{ .sema = sema };
-    for (0..live_count) |inst_idx| {
-        const user: Air.Inst.Index = @enumFromInt(inst_idx);
-        // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.
-        if (!emission_order.pos_of.contains(user)) continue;
-        if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
-            return sink.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
-                @tagName(AirView.tagOf(sema, user)), inst_idx,
-            }));
-        }
-        collected.clearRetainingCapacity();
-        const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
-        if (!outcome.ok) {
-            log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return sink.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
-        }
-        // A user reads a definition once whatever its operand list says: the placement passes below
-        // lay down one load per user, not per mention, so a repeated operand must not become a
-        // repeated edge.
-        for (collected.items, 0..) |def, k| {
-            if (std.mem.indexOfScalar(Air.Inst.Index, collected.items[0..k], def) != null) continue;
-            try index.add(gpa, def, user);
-        }
-    }
-}
-
-/// Analyze the emission order and derive the spill set. A failure names a shape the shared slot
-/// machinery cannot carry, so the caller reports it instead of laying down a body that reads a
-/// value its resume edge does not define.
+/// Analyze the emission order and derive the spill set. The reverse-edge index is already built
+/// (`EmissionOrder.buildUsersIndex`): its walk and refusal checks run for every body, including one
+/// with no suspend point, because the placement passes read the same table. A failure names a shape
+/// the shared slot machinery cannot carry, so the caller reports it instead of laying down a body
+/// that reads a value its resume edge does not define.
 pub fn analyzeSpills(
     pt: Zcu.PerThread,
     sema: *Sema,
     emission_order: *EmissionOrder,
     graph: *SuspensionGraph,
-    missed_refs: []const bool,
     spill: *SpillRecord,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
@@ -90,9 +39,6 @@ pub fn analyzeSpills(
     const view = AirView.of(sema);
     const ip = &zcu.intern_pool;
     const suspend_point_count: u32 = @intCast(emission_order.suspend_points.items.len);
-    // The placement passes run for containers and suspend points even when nothing spills, so the index is
-    // built (and its walk checked) before the early answer below.
-    try buildUsersIndex(sema, emission_order, missed_refs, &emission_order.users, gpa, sink);
     if (suspend_point_count == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.

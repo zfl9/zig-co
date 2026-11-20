@@ -207,7 +207,11 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
     session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failures);
-    try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, plan.missed_refs, spill, session.failures);
+    // The reverse-edge index belongs to the order, and the placement passes read it (the spill
+    // analysis below, the delivery placements, the prologue and `emitSpills`), so it is filled for
+    // every body -- including one with no suspend point, where the spill analysis returns early.
+    try emission_order.buildUsersIndex(plan.missed_refs, session.failures);
+    try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, spill, session.failures);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every
