@@ -123,6 +123,33 @@ fn appendBranchTarget(
     try out.append(gpa, target);
 }
 
+/// The sentinel for a block index the analysis has not assigned: an immediate dominator or an
+/// interval endpoint. `std.math.maxInt(u32)` cannot collide with a real block index.
+const unset_block: u32 = std.math.maxInt(u32);
+
+/// The reverse postorder of the blocks the entry reaches: `post[0..len]` is the postorder the DFS
+/// produced, and reading it backwards is the order the dominator walk wants.
+const DfsOrder = struct {
+    post: []u32,
+    len: usize,
+
+    fn deinit(self: *DfsOrder, gpa: std.mem.Allocator) void {
+        gpa.free(self.post);
+    }
+};
+
+/// The predecessor lists in compressed form: the predecessors of `block` are
+/// `list[start[block]..start[block + 1]]`.
+const Predecessors = struct {
+    start: []u32,
+    list: []u32,
+
+    fn deinit(self: *Predecessors, gpa: std.mem.Allocator) void {
+        gpa.free(self.start);
+        gpa.free(self.list);
+    }
+};
+
 /// Preorder intervals of the dominator tree over `block_count` blocks whose paths are
 /// `edges[edge_start[block]..edge_start[block + 1]]`, plus the blocks the entry reaches. A
 /// visibility question needs "does D dominate B", which the intervals answer as
@@ -142,22 +169,38 @@ fn dominatorIntervals(
     enter: []u32,
     exit: []u32,
 ) !std.DynamicBitSetUnmanaged {
-    const unset: u32 = std.math.maxInt(u32);
     const count: usize = block_count;
-    @memset(enter, unset);
-    @memset(exit, unset);
-    // Depth first from the entry: the postorder it leaves behind read backwards is the reverse
-    // postorder the dominator walk wants, and the same walk marks every block the entry reaches.
+    @memset(enter, unset_block);
+    @memset(exit, unset_block);
     var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, count);
     errdefer reachable.deinit(gpa);
-    const Frame = struct { block: u32, edge: u32 };
-    var frames: std.ArrayListUnmanaged(Frame) = .empty;
-    defer frames.deinit(gpa);
+    var order = try dfsPostorder(gpa, count, edges, edge_start, &reachable);
+    defer order.deinit(gpa);
+    var preds = try buildPredecessors(gpa, count, edges, edge_start);
+    defer preds.deinit(gpa);
+    const idom = try computeImmediateDominators(gpa, count, order, preds);
+    defer gpa.free(idom);
+    try writeDominatorIntervals(gpa, count, idom, enter, exit);
+    return reachable;
+}
+
+/// Depth first from the entry, filling `reachable` and returning the postorder. The caller owns
+/// the bitset; this walk only marks it.
+fn dfsPostorder(
+    gpa: std.mem.Allocator,
+    count: usize,
+    edges: []const u32,
+    edge_start: []const u32,
+    reachable: *std.DynamicBitSetUnmanaged,
+) !DfsOrder {
     const state = try gpa.alloc(u8, count);
     defer gpa.free(state);
     @memset(state, 0);
     const post = try gpa.alloc(u32, count);
-    defer gpa.free(post);
+    errdefer gpa.free(post);
+    const Frame = struct { block: u32, edge: u32 };
+    var frames: std.ArrayListUnmanaged(Frame) = .empty;
+    defer frames.deinit(gpa);
     var post_len: usize = 0;
     state[0] = 1;
     reachable.set(0);
@@ -179,73 +222,123 @@ fn dominatorIntervals(
             frames.items.len -= 1;
         }
     }
-    // Predecessors, because an immediate dominator intersects the settled ones.
-    const pred_start = try gpa.alloc(u32, count + 1);
-    defer gpa.free(pred_start);
-    @memset(pred_start, 0);
-    for (edges) |target| pred_start[target + 1] += 1;
-    for (1..count + 1) |at| pred_start[at] += pred_start[at - 1];
-    const preds = try gpa.alloc(u32, edges.len);
-    defer gpa.free(preds);
+    return .{ .post = post, .len = post_len };
+}
+
+/// Group every edge by its target, because an immediate dominator intersects the settled
+/// predecessors of a block.
+fn buildPredecessors(
+    gpa: std.mem.Allocator,
+    count: usize,
+    edges: []const u32,
+    edge_start: []const u32,
+) !Predecessors {
+    const start = try gpa.alloc(u32, count + 1);
+    errdefer gpa.free(start);
+    @memset(start, 0);
+    for (edges) |target| start[target + 1] += 1;
+    for (1..count + 1) |at| start[at] += start[at - 1];
+    const list = try gpa.alloc(u32, edges.len);
+    errdefer gpa.free(list);
     const cursor = try gpa.alloc(u32, count);
     defer gpa.free(cursor);
-    @memcpy(cursor, pred_start[0..count]);
+    @memcpy(cursor, start[0..count]);
     for (0..count) |block| {
         for (edges[edge_start[block]..edge_start[block + 1]]) |target| {
-            preds[cursor[target]] = @intCast(block);
+            list[cursor[target]] = @intCast(block);
             cursor[target] += 1;
         }
     }
+    return .{ .start = start, .list = list };
+}
+
+/// Compute each block's immediate dominator, indexed by block. The entry dominates itself;
+/// unreachable blocks keep `unset_block`.
+fn computeImmediateDominators(
+    gpa: std.mem.Allocator,
+    count: usize,
+    order: DfsOrder,
+    preds: Predecessors,
+) ![]u32 {
     const idom = try gpa.alloc(u32, count);
-    defer gpa.free(idom);
-    @memset(idom, unset);
+    errdefer gpa.free(idom);
+    @memset(idom, unset_block);
     idom[0] = 0;
     const rpo_index = try gpa.alloc(u32, count);
     defer gpa.free(rpo_index);
-    for (0..post_len) |at| rpo_index[post[post_len - 1 - at]] = @intCast(at);
+    for (0..order.len) |at| rpo_index[order.post[order.len - 1 - at]] = @intCast(at);
     var settled = false;
     while (!settled) {
         settled = true;
         // The first position in the reverse postorder is the entry, whose dominator it is by
         // definition; the walk starts one past it.
-        var at = post_len - 1;
+        var at = order.len - 1;
         while (at > 0) {
             at -= 1;
-            const block = post[at];
-            var new_idom = unset;
-            for (preds[pred_start[block]..pred_start[block + 1]]) |pred| {
+            const block = order.post[at];
+            var new_idom = unset_block;
+            for (preds.list[preds.start[block]..preds.start[block + 1]]) |pred| {
                 // A back edge into the block names no path the other predecessors do not already
                 // name, and the dominator it would read is the one being computed here.
                 if (pred == block) continue;
-                if (idom[pred] == unset) continue;
-                new_idom = if (new_idom == unset)
+                if (idom[pred] == unset_block) continue;
+                new_idom = if (new_idom == unset_block)
                     pred
                 else
                     intersectDominators(pred, new_idom, idom, rpo_index);
             }
-            if (new_idom == unset) continue;
+            if (new_idom == unset_block) continue;
             if (idom[block] == new_idom) continue;
             idom[block] = new_idom;
             settled = false;
         }
     }
-    // Children of the tree, then one walk handing every block the interval its subtree covers.
+    return idom;
+}
+
+/// Lowest common ancestor of two blocks in the dominator tree built so far: climb the deeper one
+/// until both sit on the same branch. Both arguments must already have an immediate dominator.
+fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
+    var a = a_in;
+    var b = b_in;
+    while (a != b) {
+        while (rpo_index[a] > rpo_index[b]) a = idom[a];
+        while (rpo_index[b] > rpo_index[a]) b = idom[b];
+    }
+    return a;
+}
+
+/// Build the tree's child lists and walk it once, entering a block before its children and
+/// leaving it after them. The interval the walk assigns is the subtree, which is exactly what the
+/// visibility query compares.
+fn writeDominatorIntervals(
+    gpa: std.mem.Allocator,
+    count: usize,
+    idom: []const u32,
+    enter: []u32,
+    exit: []u32,
+) !void {
     const child_start = try gpa.alloc(u32, count + 1);
     defer gpa.free(child_start);
     @memset(child_start, 0);
     for (1..count) |block| {
-        if (idom[block] == unset) continue;
+        if (idom[block] == unset_block) continue;
         child_start[idom[block] + 1] += 1;
     }
     for (1..count + 1) |at| child_start[at] += child_start[at - 1];
     const children = try gpa.alloc(u32, child_start[count]);
     defer gpa.free(children);
+    const cursor = try gpa.alloc(u32, count);
+    defer gpa.free(cursor);
     @memcpy(cursor, child_start[0..count]);
     for (1..count) |block| {
-        if (idom[block] == unset) continue;
+        if (idom[block] == unset_block) continue;
         children[cursor[idom[block]]] = @intCast(block);
         cursor[idom[block]] += 1;
     }
+    const Frame = struct { block: u32, edge: u32 };
+    var frames: std.ArrayListUnmanaged(Frame) = .empty;
+    defer frames.deinit(gpa);
     var timer: u32 = 0;
     enter[0] = timer;
     timer += 1;
@@ -264,19 +357,6 @@ fn dominatorIntervals(
             frames.items.len -= 1;
         }
     }
-    return reachable;
-}
-
-/// Lowest common ancestor of two blocks in the dominator tree built so far: climb the deeper one
-/// until both sit on the same branch. Both arguments must already have an immediate dominator.
-fn intersectDominators(a_in: u32, b_in: u32, idom: []const u32, rpo_index: []const u32) u32 {
-    var a = a_in;
-    var b = b_in;
-    while (a != b) {
-        while (rpo_index[a] > rpo_index[b]) a = idom[a];
-        while (rpo_index[b] > rpo_index[a]) b = idom[b];
-    }
-    return a;
 }
 
 /// One emitted body and the material every check below reads: the body slice, the frame base and

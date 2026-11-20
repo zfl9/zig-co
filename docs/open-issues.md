@@ -61,37 +61,34 @@
 模块；`section-map` 逐文件校验 banner，`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界，
 `test-registration` 守门面登记的 `test` 块。上面各条函数级判词仍然逐条适用。
 
-**六条 long-body 的判词**（读数 2026-11-20，树 `0dc779f8`；位置按当前树重定位）：
-不拆清单覆盖十一条有明确形状理由的长函数；原先六条未判词的 long-body 现在都有归属：
+**五条 long-body 的判词**（读数 2026-11-20，树 `0dc779f8`；位置按当前树重定位）：
+不拆清单覆盖十一条有明确形状理由的长函数；原先六条未判词的 long-body 中，`dominatorIntervals`
+已 split 落地；余下五条都有归属：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 | 判词 |
 |---|---|---|---|---|---|
 | `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:884` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
 | `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:389` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
 | `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:597` | 130 / 97 | 0 | 4 | split：先抽只读 case 收集 |
-| `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:137` | 125 / 117 | 0 | 4 | split：四段纯算法 |
 | `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:459` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
 | `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
 
-这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法（DFS postorder、
-predecessor CSR、迭代 idom、dominator-tree 区间四段）；`Emitter.emitSwitch` 无标签、4 层嵌套，
-是发射相位，但前半段是必须在任何 append 之前完成的只读 case 收集；`BodyTree.walkBody` 的 8 行
-标签是容器种类分派；`expandSpawnOne` 与 `emitChildCall` 是 spawn/zcall 的发射相位；
-`SuspensionGraph.build` 的 12 个 arm 是控制流边目录（另有 5 层控制嵌套），与 `Emitter.emitBody`
-同形，`suspension-graph-arms` 按 arm 对表。
+这五条不能套用同一条判据：`Emitter.emitSwitch` 无标签、4 层嵌套，是发射相位，但前半段是
+必须在任何 append 之前完成的只读 case 收集；`BodyTree.walkBody` 的 8 行标签是容器种类分派；
+`expandSpawnOne` 与 `emitChildCall` 是 spawn/zcall 的发射相位；`SuspensionGraph.build` 的
+12 个 arm 是控制流边目录（另有 5 层控制嵌套），与 `Emitter.emitBody` 同形，
+`suspension-graph-arms` 按 arm 对表。
 
-**处置（排期评估，不在本条的拆分提交内）**：判词已按读数落定：`dominatorIntervals` 与
-`Emitter.emitSwitch` 的只读收集段 split，其余四条 no-split，理由已进上方“不拆清单”。优先级：
-`dominatorIntervals` 先做（纯算法、无标签、已有三条单测），`Emitter.emitSwitch` 的收集段随后
-（发射半段保持原位，`dispatch-shape`/`body-containers` 钉子照旧）；另外四条随各自主题复核：
-`expandSpawnOne`/`emitChildCall` 随 spawn/zcall，`SuspensionGraph.build` 随 suspension graph，
-`BodyTree.walkBody` 随 body-containers。六条判词落定后，本条目的 long-body 账 = 两处排期
-（`lowerZFnBodyInner`、`SlotLayout.init`）+ 两处 split（`dominatorIntervals`、`emitSwitch` 收集段）+
-十一条 no-split。
+**处置（排期评估，不在本条的拆分提交内）**：`dominatorIntervals` 已按四段纯算法 split 落地
+（`run-unit.sh z_lowering` 44/44，`run-tests.sh switch` 53/53）；`Emitter.emitSwitch` 的只读收集段
+仍待 split（发射半段保持原位，`dispatch-shape`/`body-containers` 钉子照旧）；其余四条 no-split，
+理由已进上方“不拆清单”。另外四条随各自主题复核：`expandSpawnOne`/`emitChildCall` 随
+spawn/zcall，`SuspensionGraph.build` 随 suspension graph，`BodyTree.walkBody` 随
+body-containers。本条目的 long-body 账 = 两处排期（`lowerZFnBodyInner`、`SlotLayout.init`）+
+一处 split（`emitSwitch` 收集段）+ 十一条 no-split。
 
-**回归钉（按判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
-`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；no-split 四条各自的钉子保留
-（`BodyTree.walkBody` 的 `body-containers`、`SuspensionGraph.build` 的
+**回归钉（按判词取）**：`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；no-split 四条
+各自的钉子保留（`BodyTree.walkBody` 的 `body-containers`、`SuspensionGraph.build` 的
 `suspension-graph-arms` 与 `SuspendCrossingFixture` 单测、`expandSpawnOne` 的
 `run-tests.sh spawn`、`Emitter.emitChildCall` 的 `run-tests.sh zcall` 与
 `zcall-frame-transfer`/`zcall-pc-store`/`zcall-tail-cancel`），改动它们时仍按这些钉复验。
