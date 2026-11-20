@@ -16,7 +16,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const LocalAddress = @import("./LocalAddress.zig");
 const Operands = @import("./Operands.zig");
-const SpillPlan = @import("./SpillPlan.zig");
+const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const Failure = FailureChannel.Failure;
 const LoweredTry = FlatPlan.LoweredTry;
@@ -24,7 +24,7 @@ const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
 /// One function's planning session: the body tree of its bodies, the flat plan built over it, the
-/// emission order recorded over that plan, and the spill plan and control-flow graph derived from
+/// emission order recorded over that plan, and the spill record and control-flow graph derived from
 /// it -- plus the lowering context they all read. A spawn expansion that changes the body rebuilds
 /// it from the AIR as it then stands.
 ///
@@ -47,7 +47,7 @@ failures: *FailureChannel.FailureSink,
 body_tree: BodyTree,
 plan: FlatPlan,
 emission_order: EmissionOrder,
-spill: SpillPlan,
+spill: SpillRecord,
 /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
 /// the plan (the graphs describe the body the plan describes), and dead once the frame is sized.
 graph: SuspensionGraph,
@@ -97,8 +97,8 @@ pub fn deinit(session: *PlanSession) void {
 ///
 /// The spill slot *numbering* survives: those slots were reserved in the frame, and the re-derived
 /// analysis only decides which definitions need one -- the caller's signature check proves that
-/// set is unchanged. `SpillPlan.resetPreservingSlots` owns that rule, so this reset cannot drift
-/// when the plan grows a field.
+/// set is unchanged. `SpillRecord.resetPreservingSlots` owns that rule, so this reset cannot drift
+/// when the record grows a field.
 pub fn reset(session: *PlanSession) void {
     const gpa = session.allocator();
     session.body_tree.deinit(gpa);
@@ -165,7 +165,7 @@ pub fn build(
     }
 }
 
-/// Build the emission order and the spill plan. The order tables are sized here, once the lowering
+/// Build the emission order and the spill record. The order tables are sized here, once the lowering
 /// tries have appended every stand-in they will: the recording only covers body members, all of them
 /// Sema-era indices, and a query for an instruction appended after this point is a query about
 /// something no recording saw.

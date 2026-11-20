@@ -175,8 +175,9 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 
 **来源**：2026-11-20 按 `docs/conventions.md` §2.2 对 `src/z_lowering/*.zig` 的只读盘点；可落地的
-修正已落到源码与门（`PlanTables` 类型 doc、`SpillPlan.resetPreservingSlots`、跨文件 token 的
-`pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin），下面只留未排期的判断。
+修正已落到源码与门（`PlanTables` 类型 doc、`SpillRecord` 的 record 语义与 `resetPreservingSlots`
+的结构化重置、跨文件 token 的 `pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin），
+下面只留未排期的判断。
 
 **余项（记录，不排期）**：
 

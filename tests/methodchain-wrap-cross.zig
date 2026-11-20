@@ -1,7 +1,7 @@
 // Boundary survey: method-chain intermediate across a suspend (the arena-cross theme without
 // std.heap.ArenaAllocator, so a failure isolates the frame-slot rule itself). `w.get()` returns
 // mem.Allocator by value; Sema materializes that temporary as an alloca + store + load pair, which
-// puts a by-value struct def in the same body as the suspend. The narrow gate and the spill plan
+// puts a by-value struct def in the same body as the suspend. The narrow gate and the spill record
 // must visit only real body members: Sema's append-only instruction table keeps superseded slots
 // alive with stale Data, and a flat scan that trusted such a slot fabricated a reference from it
 // (the original shape was refused here with "user pos missing").

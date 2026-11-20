@@ -13,7 +13,7 @@ const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
-const SpillPlan = @import("./SpillPlan.zig");
+const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const RefReader = Operands.RefReader;
@@ -82,7 +82,7 @@ pub fn analyzeSpills(
     emission_order: *EmissionOrder,
     graph: *SuspensionGraph,
     missed_refs: []const bool,
-    spill: *SpillPlan,
+    spill: *SpillRecord,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;

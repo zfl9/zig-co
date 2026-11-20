@@ -25,7 +25,8 @@
 
 内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
-`TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillPlan.zig`、`EmissionOrder.zig`、`SuspensionGraph.zig`、
+`TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
+`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
 `LocalAddress.zig`、`PlacementChecks.zig`、`PlacementCounts.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
@@ -35,7 +36,7 @@
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
 依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 只依赖 `FailureChannel.zig`；`TagSets.zig`、
-`SpillPlan.zig` 也是叶；`Operands.zig` 只向 `AirView.zig`／`BodyTree.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
+`SpillRecord.zig` 也是叶；`Operands.zig` 只向 `AirView.zig`／`BodyTree.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig` 取依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，

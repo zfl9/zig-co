@@ -23,7 +23,7 @@ const Operands = @import("./Operands.zig");
 const PlacementChecks = @import("./PlacementChecks.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
-const SpillPlan = @import("./SpillPlan.zig");
+const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
@@ -398,12 +398,12 @@ pub fn init(
             }
         }
     }
-    // The spill plan's slots join the same group: a spilled register value is frame-resident
+    // The spill record's slots join the same group: a spilled register value is frame-resident
     // storage the same way a promoted local is, and nothing downstream can tell the two apart
-    // once the frame is a tuple. The plan still decides which values need one -- that analysis is
+    // once the frame is a tuple. The record still decides which values need one -- that analysis is
     // the whole reason the slot exists -- so this loop only records the answer.
     //
-    // Every definition in the plan has runtime bits and a type the frame can hold: `analyzeSpills`
+    // Every definition in the record has runtime bits and a type the frame can hold: `analyzeSpills`
     // admits one only after asserting both, so this loop reserves a slot for each and `emitSpills`
     // can take `slot_of.get(def).?` as an invariant.
     for (session.spill.defs.items) |def| {
@@ -512,7 +512,7 @@ pub const FrameSignature = struct {
         gpa: std.mem.Allocator,
         inst_count: u32,
         plan: *const FlatPlan,
-        spill: *const SpillPlan,
+        spill: *const SpillRecord,
     ) Zcu.SemaError!FrameSignature {
         var signature = FrameSignature{
             .inst_count = inst_count,
@@ -540,7 +540,7 @@ pub const FrameSignature = struct {
         self: *const FrameSignature,
         pt: Zcu.PerThread,
         plan: *const FlatPlan,
-        spill: *const SpillPlan,
+        spill: *const SpillRecord,
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
         layout: *const SlotLayout,
@@ -653,7 +653,7 @@ const ValuePlacement = union(enum) {
 ///
 /// `loop_switch` and `register_value` are absent on purpose. A loop switch's operand is
 /// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
-/// `SpillPlan`'s answer rather than a question asked here; giving either an empty decision function
+/// `SpillRecord`'s answer rather than a question asked here; giving either an empty decision function
 /// would say "this path decides" where it does not.
 const ValuePlacementDecision = struct {
     /// A call result reaches its consumer in the consumer's own location when that consumer is the

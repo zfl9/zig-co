@@ -19,7 +19,7 @@ const Operands = @import("./Operands.zig");
 const PlacementCounts = @import("./PlacementCounts.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
-const SpillPlan = @import("./SpillPlan.zig");
+const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
@@ -61,7 +61,7 @@ const ReadSource = union(enum) {
 ///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
 ///     drives its child or parks the task, only its value stops being storage.
 ///
-/// A spilled definition is not a third path. A definition reaches `SpillPlan.defs` only through the
+/// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
 /// `needs_slot` gate, and a zero-width definition has no readers at all (see `analyzeSpills`), so it
 /// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
 /// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
@@ -149,7 +149,7 @@ writer: *AirWriter,
 emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 tables: *PlanTables,
 layout: *const SlotLayout,
-spill: *SpillPlan,
+spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
 params: BodyParams,

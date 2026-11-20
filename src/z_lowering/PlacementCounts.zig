@@ -14,7 +14,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
-const SpillPlan = @import("./SpillPlan.zig");
+const SpillRecord = @import("./SpillRecord.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -383,20 +383,20 @@ fn loopSwitch(
 /// separates from a read takes the frame slot it parks in. There is no `stack` member: a register
 /// value has no entry-zone alloca as a possible destination, only its own instruction or the frame.
 ///
-/// The group is counted from the spill plan's own sets rather than from the layout, because the
+/// The group is counted from the spill record's own sets rather than from the layout, because the
 /// `direct` half has no table to walk: a value that never needed a slot left no record. The
-/// denominator is `SpillPlan.total_count`, which counts definitions that have runtime bits -- a
+/// denominator is `SpillRecord.total_count`, which counts definitions that have runtime bits -- a
 /// zero-width value can never take a slot -- so `direct` is the remainder and the two add up by
 /// construction.
 ///
 /// Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
-fn registerValue(spill: *const SpillPlan, frame: FrameSourceTallies) Event {
+fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
     const register_value_total: usize = spill.total_count;
     var register_value = Placed{ .frame = frame.register_value };
     alwaysAssert(
         register_value.frame.count == spill.slot_of.count(),
-        "spilled values do not match the slots the spill plan holds: slots={d} frame={d}",
+        "spilled values do not match the slots the spill record holds: slots={d} frame={d}",
         .{ spill.slot_of.count(), register_value.frame.count },
     );
     // The count assertion below pins the count half of the residue; this one pins the byte half, which
@@ -449,7 +449,7 @@ pub fn report(
     sema: *const Sema,
     tables: *const PlanTables,
     layout: *const SlotLayout,
-    spill: *const SpillPlan,
+    spill: *const SpillRecord,
 ) Zcu.SemaError!void {
     const frame_sources = try frameSources(pt, layout);
     const alloc_event = try alloc(pt, sema, tables, layout, frame_sources.by_source);
@@ -463,7 +463,7 @@ pub fn report(
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
     // took, plus the frame's own field count and bytes. `total` partitions into `direct`, `stack`
-    // and `frame`, and `frame` is the whole locals group -- including the slots the spill plan asked
+    // and `frame`, and `frame` is the whole locals group -- including the slots the spill record asked
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
@@ -471,7 +471,7 @@ pub fn report(
     // The members are summed here once rather than by hand six times: the alloc event and the
     // loop switch have no direct placement, a container has no direct one, and `register_value` has no stack
     // one, so each event's empty members add nothing. `register_value.direct` is the remainder its
-    // helper computed from the spill plan's two readings, so it is already a member of `placed`.
+    // helper computed from the spill record's two readings, so it is already a member of `placed`.
     var locals = Placed{};
     inline for (.{ alloc_event.placed, call.placed, resume_value.placed, container.placed, loop_switch.placed, register_value.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {

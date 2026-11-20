@@ -428,6 +428,6 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `LocalAddress.decidePlacement` / `LocalAddress.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `PlacementChecks.valueContainerStaysInSegment` / `PlacementChecks.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
-- `analyzeSpills` / `SpillPlan`：spill 集合与 `total_count` 分母。
+- `analyzeSpills` / `SpillRecord`：spill 集合与 `total_count` 分母。
 - `PlacementCounts.report` / `reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。

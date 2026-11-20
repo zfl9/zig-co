@@ -41,7 +41,7 @@ pub const FrameSlotSource = enum {
     /// share one segment.
     value_container,
     /// A register value whose definition and a read are separated by a suspension, so it parks in
-    /// its slot where it is defined and reloads at every read (see `SpillPlan`).
+    /// its slot where it is defined and reloads at every read (see `SpillRecord`).
     register_value,
 };
 

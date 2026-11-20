@@ -31,7 +31,7 @@ test {
     _ = @import("z_lowering/PlanSession.zig");
     _ = @import("z_lowering/PlanTables.zig");
     _ = @import("z_lowering/SlotLayout.zig");
-    _ = @import("z_lowering/SpillPlan.zig");
+    _ = @import("z_lowering/SpillRecord.zig");
     _ = @import("z_lowering/SuspensionGraph.zig");
     _ = @import("z_lowering/TagSets.zig");
     _ = @import("z_lowering/TaskHead.zig");

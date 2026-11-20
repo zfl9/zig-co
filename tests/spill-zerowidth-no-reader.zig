@@ -1,4 +1,4 @@
-// A zero-width `zcall` result, which the spill plan must never park: the definition has no reader
+// A zero-width `zcall` result, which the spill record must never park: the definition has no reader
 // that could cross a suspension, so no slot is reserved and the plan never holds it.
 //
 // `Sema.resolveValue` returns the type's one possible value for any ref whose type has one
@@ -6,7 +6,7 @@
 // value"), so every runtime consumer of a zero-width operand is folded away before the pass sees the
 // body. What survives is the definition itself and no users at all. That is the fact this case
 // pins: `analyzeSpills` walks the definition, finds no reader to ask `crossesSuspend` about, and
-// therefore never appends it to `SpillPlan.defs`. The invariant is an always-on assertion at that
+// therefore never appends it to `SpillRecord.defs`. The invariant is an always-on assertion at that
 // admission point, so the prologue never has to ask the question again.
 //
 // Three placements have to stay silent for this shape, and each for its own reason:
@@ -15,7 +15,7 @@
 //     runtime bits to `zero_width_calls` before any placement is decided, so the value is neither
 //     direct nor stack nor frame;
 //   * `register-value-placement` does not count it either -- its denominator is
-//     `SpillPlan.total_count`, which counts only definitions with runtime bits;
+//     `SpillRecord.total_count`, which counts only definitions with runtime bits;
 //   * `locals-placement.frame` does not grow, because no slot was appended for it.
 //
 // The one thing that does happen is the value path: `placeZeroWidthReads` points every reader at the
