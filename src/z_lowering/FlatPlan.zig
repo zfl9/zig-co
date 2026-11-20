@@ -68,7 +68,7 @@ label_count: u32 = 1,
 missed_refs: []bool = &.{},
 
 pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
-    if (self.missed_refs.len != 0) gpa.free(self.missed_refs);
+    gpa.free(self.missed_refs);
     self.body_label.deinit(gpa);
     self.cont_label.deinit(gpa);
     self.suspend_points.deinit(gpa);

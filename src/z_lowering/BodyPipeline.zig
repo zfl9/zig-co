@@ -56,6 +56,8 @@ fn splitBodyParams(
         return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
     const user_count = arg_count - TaskHead.z_hidden_param_count;
+    // The walk below assigns the three hidden indices; `deinit` releases only the user list, so
+    // registering the release before they are set cannot read the undefined fields.
     var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
     errdefer params.deinit(gpa);
     var seen: u32 = 0;
@@ -480,7 +482,7 @@ fn lowerBody(
         .next_label = session.plan.label_count + 2,
         .tables = &tables,
         .layout = &layout,
-        .emitted_body = emitted_body,
+        .emitted_body = &emitted_body,
         .store_by_def = &store_by_def,
         .loads_by_user = &loads_by_user,
     };
@@ -497,7 +499,6 @@ fn lowerBody(
         try writer.appendRet(base_refs.yielded_ref),
     });
     try emitter.flushYieldEdges();
-    emitted_body = emitter.emitted_body;
     // The body is complete here: check it before the pass commits, so a structural mistake
     // fails and names itself instead of reaching the backend as a broken module.
     try EmittedBody.check(

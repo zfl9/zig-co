@@ -17,7 +17,7 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `lowerBody` | `src/z_lowering/BodyPipeline.zig:208` | 337 / 229 | 4 | 3 |
+| `lowerBody` | `src/z_lowering/BodyPipeline.zig:210` | 337 / 229 | 4 | 3 |
 | `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 206 / 125 | 11 | 2 |
 
 **机理**：`lowerBody` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
@@ -149,7 +149,7 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `9ebe369c446369060feca278e9ece0d83372d4fece3aa73d467e8a55dd5d2791`
+指纹 `aa1dc541d337942c9b07ace809117af4158f7d7b07ee27ef59c63c8f56bd9271`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-20，Debug，批量）：`./work/build.sh` **BUILD OK**；

@@ -94,8 +94,8 @@ yield_label: u32,
 /// are local to the flat body and never enter the dispatch table.
 next_label: u32,
 /// The emitted body under construction: instructions in the order this emission lays them down.
-/// The walk appends, and nothing reads it until the finished body is handed back.
-emitted_body: std.ArrayListUnmanaged(Air.Inst.Index),
+/// The caller's list: the walk appends through this pointer, so its release covers every exit.
+emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 /// Cancel cleanups this emission spliced onto a site's cancel arm. The plan's success path
 /// compares the count against the cleanup bodies the body tree tabled (see the wiring contract
 /// there); a cleanup tabled but never spliced would silently skip the defers live at its site.
@@ -488,7 +488,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
             self.pt,
             setup_child_typed.toRef(),
             site.user_args.items,
-            &self.emitted_body,
+            self.emitted_body,
             .call_param,
         );
         FrameLayout.assertPrologueSlotsWritten(self.sema, self.emitted_body.items[setup_begin..], setup_child_typed.toRef(), site.frame_ty, param_slot_count, "child call");

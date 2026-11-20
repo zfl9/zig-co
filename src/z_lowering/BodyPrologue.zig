@@ -919,6 +919,8 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
 /// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
 /// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
 /// call chain), the frame pointer, and the result pointer.
+/// `deinit` releases only `user_param_insts`: the three hidden indices carry no allocation, so a
+/// caller may register the release before the walk assigns them.
 pub const BodyParams = struct {
     user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     task: Air.Inst.Index,
