@@ -45,7 +45,7 @@
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
-- `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:347`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:669`）：tag 角色目录；`else => .escape`
+- `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:182`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:504`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
 - `Emitter.emitBody`（`src/z_lowering/Emitter.zig:773`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
@@ -176,31 +176,27 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **来源**：2026-11-20 按 `docs/conventions.md` §2.2 对 `src/z_lowering/*.zig` 的只读盘点；可落地的
 修正已落到源码与门（`PlanTables` 类型 doc、`SpillRecord` 的 record 语义与 `resetPreservingSlots`
-的结构化重置、跨文件 token 的 `pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin），
-下面只留未排期的判断。
+的结构化重置、跨文件 token 的 `pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin、
+users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），下面只留未排期的判断。
 
 **余项（记录，不排期）**：
 
-- `LocalAddress.zig`（千行级）同时拥有 users 边构建、spill 分析、tag 角色／地址流与放置决策；
-  文件名只说“local address decisions”。可选方向是改成更宽的 placement／flow 名，或把 users
-  index 构建与 spill 分析外迁。约束：`analyzeSpills` 复用 `EmissionOrder.users`，迁移时保持
-  `check-walk-lockstep`／`frame-bytes` 的读数口径不变；本轮不动语义。
 - 低优先级命名／归属疑点经判断不值得单独改动：`AirChecks` 的 snapshot 事务、`AirWriter.logAllocStore`
   的 `*Sema` 形参、`FrameLayout` 的文件头、`Diagnostics` 对 `BodyTree.max_body_nesting` 的反向
   依赖、`Failure.Internal.Check` 的自由文本、`PlacementChecks`／`PlacementCounts` 的关注点。
 - 容器下降的多处复制按 `body-containers`／`walk`／`suspension-graph-arms` 门维护，不合并；
   `SlotLayout` 与 `FrameLayout` 的术语边界已在 `glossary.md` 的两行里，不因文件名相似合并。
 
-**验收**：余项均不改变语义；若将来动 `LocalAddress` 的归属，按放置类回归钉取
+**验收**：余项均不改变语义；任何触及放置归属的改动按放置类回归钉取
 `call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
 `run-unit.sh z_lowering`。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `424cb96ffc39055536c70042a3b7686fed7646d3160e4bc56a117bc7b0d7928c`
+指纹 `69cf5de5e60617810f1f8692b5e807a89506523bee2881e1eaef2237435a6522`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-20，Debug，批量）：`./work/build.sh` **BUILD OK**；
+本指纹上的读数（2026-11-21，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
 `./work/run-unit.sh z_lowering` **45/45**；`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**。
 

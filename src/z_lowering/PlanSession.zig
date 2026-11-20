@@ -14,8 +14,8 @@ const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
-const LocalAddress = @import("./LocalAddress.zig");
 const Operands = @import("./Operands.zig");
+const SpillAnalysis = @import("./SpillAnalysis.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const Failure = FailureChannel.Failure;
@@ -165,10 +165,10 @@ pub fn build(
     }
 }
 
-/// Build the emission order and the spill record. The order tables are sized here, once the lowering
-/// tries have appended every stand-in they will: the recording only covers body members, all of them
-/// Sema-era indices, and a query for an instruction appended after this point is a query about
-/// something no recording saw.
+/// Build the emission order, its reverse-edge index, and the spill record. The order tables are
+/// sized here, once the lowering tries have appended every stand-in they will: the recording only
+/// covers body members, all of them Sema-era indices, and a query for an instruction appended after
+/// this point is a query about something no recording saw.
 pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
@@ -211,7 +211,7 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     // analysis below, the delivery placements, the prologue and `emitSpills`), so it is filled for
     // every body -- including one with no suspend point, where the spill analysis returns early.
     try emission_order.buildUsersIndex(plan.missed_refs, session.failures);
-    try LocalAddress.analyzeSpills(pt, sema, emission_order, &session.graph, spill, session.failures);
+    try SpillAnalysis.analyzeSpills(pt, sema, emission_order, &session.graph, spill, session.failures);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every

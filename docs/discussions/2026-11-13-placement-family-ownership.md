@@ -101,7 +101,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    已由 `ReadSource` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
 8. ~~**全仓没有一处类型表达“这五条是一个家族”。**~~ —— **已裁定：不需要**。`LocalAddress` 是
-   alloc 专属命名空间，`SpillRecord` 是独立的 leaf 记录（`analyzeSpills` 在 `LocalAddress`），
+   alloc 专属命名空间，`SpillRecord` 是独立的 leaf 记录（`analyzeSpills` 在 `SpillAnalysis`），
    `CallResultTarget` 在 `Delivery`（`callResultLocation` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
    **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
    把它们抄一遍，要么把它们抽象掉，两种都比今天难读。共用的三样已经各有所有者：答案词汇
