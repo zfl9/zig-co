@@ -85,7 +85,7 @@ const SuspendCrossing = enum {
 /// most once per drive and dominates every reader in its body. `none` is a node no drive entry
 /// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
 /// that dominates every entry -- the prologue is the fallback for both.
-const DriveRootSet = union(enum) { single: u32, none, multiple };
+pub const DriveRootSet = union(enum) { single: u32, none, multiple };
 
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
 /// answer the question every placement rule asks: does this read execute with the definition that
@@ -1067,7 +1067,7 @@ pub fn build(
 /// slot, and `register_value` a spilled definition. All four are the same observation -- a read a
 /// position comparison calls same-segment but a loop carries around to execute after a suspension --
 /// so they share one helper (`liveAcrossSuspend`) and differ only in the name they print.
-const LiveAcrossSuspendKind = enum {
+pub const LiveAcrossSuspendKind = enum {
     local,
     z_inst,
     container,

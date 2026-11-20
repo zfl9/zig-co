@@ -38,13 +38,14 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
+    const expansion_kind: InstLoc.ExpansionKind = .spawn;
     while (true) {
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
         AirChecks.assertLowered(sema);
         // Block-nested locating (recursive DFS; first expansion candidate wins).
-        const target = InstLoc.findNextExpansion(sema, .spawn, &failed_expansions);
+        const target = InstLoc.findNextExpansion(sema, expansion_kind, &failed_expansions);
         const z_inst = target orelse break;
         // A refusing site is marked and skipped rather than propagated at once: a plain body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z

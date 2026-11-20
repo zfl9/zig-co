@@ -154,7 +154,7 @@ const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: S
 /// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-const ResultConsumer = enum { container, ret, store, dispatch };
+pub const ResultConsumer = enum { container, ret, store, dispatch };
 
 /// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
 /// which operand names the result, and what the delivery target is.

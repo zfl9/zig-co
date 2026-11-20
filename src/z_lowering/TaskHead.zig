@@ -394,7 +394,7 @@ fn appendTerminalHook(
 /// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
 /// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
 fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
-    const field_ptr = AirView.fieldPtrOf(sema, inst) orelse
+    const field_ptr: AirView.FieldPtr = AirView.fieldPtrOf(sema, inst) orelse
         abortCompilation("field-pointer tag expected", .{});
     return field_ptr.base;
 }

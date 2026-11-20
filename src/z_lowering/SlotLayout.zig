@@ -35,7 +35,7 @@ const log = FailureChannel.log;
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
 /// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
-const ChildSlot = struct {
+pub const ChildSlot = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
 };

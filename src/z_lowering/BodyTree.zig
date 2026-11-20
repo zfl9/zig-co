@@ -132,7 +132,7 @@ pub const UsersIndex = struct {
 
 /// Offset-based iteration cursor: the loop form of `UsersIndex.usersCursor`. `next` re-reads the
 /// table and hands out one index per call, so an append to any list cannot dangle the iteration.
-const UsersCursor = struct {
+pub const UsersCursor = struct {
     index: *const UsersIndex,
     def: Air.Inst.Index,
     pos: usize,

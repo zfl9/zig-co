@@ -248,7 +248,7 @@ const ParamReaders = struct {
                 abortCompilation("a cycle container is not in the emission order: inst={d}", .{
                     @intFromEnum(container),
                 });
-            const roots = prologue.graph.driveRootSet(entry_root, user_node);
+            const roots: SuspensionGraph.DriveRootSet = prologue.graph.driveRootSet(entry_root, user_node);
             const root_count: u8 = switch (roots) {
                 .single => 1,
                 .multiple => 2,

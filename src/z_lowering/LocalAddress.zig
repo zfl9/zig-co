@@ -123,7 +123,7 @@ pub fn analyzeSpills(
             total_bytes += try def_ty.abiSizeSema(pt);
         }
         needs_slot = false;
-        var user_cursor = emission_order.users.usersCursor(def);
+        var user_cursor: BodyTree.UsersCursor = emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk

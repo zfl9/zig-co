@@ -228,7 +228,7 @@ pub fn collectCallResults(
             // user the index reports counts once, whatever its operand list repeats.
             if (TagSets.readsNothing(AirView.tagOf(sema, user))) continue;
             all_reads += 1;
-            const consumer = Delivery.resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
+            const consumer: Delivery.ResultConsumer = Delivery.resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
             const operand_ref: Air.Inst.Ref = switch (consumer) {
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.

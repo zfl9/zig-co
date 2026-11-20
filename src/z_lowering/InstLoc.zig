@@ -37,7 +37,7 @@ pub fn sameBody(lhs: InstLoc, rhs: InstLoc) bool {
 /// Which z instruction family a search looks for: `.drive` = the resume/cancel pair (the drive
 /// layer), `.spawn` = z_spawn. `z_yield` and `z_call` are found by their own walks, not through this
 /// enum.
-const ExpansionKind = enum { drive, spawn };
+pub const ExpansionKind = enum { drive, spawn };
 
 fn needsExpansionTag(expansion_kind: ExpansionKind, inst_tag: Air.Inst.Tag) bool {
     return switch (expansion_kind) {
@@ -123,7 +123,7 @@ fn findNextExpansionInstRec(
 
 /// Locate any AIR instruction (not only a z instruction) by body and position.
 pub fn locateBody(sema: *Sema, target: Air.Inst.Index) ?InstLoc {
-    var main_scan = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody()).cursor();
+    var main_scan: AirView.BodyCursor = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody()).cursor();
     while (main_scan.next()) |inst| {
         if (inst == target) return .{ .owner = null, .body_kind = .main, .pos = main_scan.pos - 1 };
     }

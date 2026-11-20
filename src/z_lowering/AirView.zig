@@ -18,7 +18,7 @@ const log = FailureChannel.log;
 /// (the base rides in the operand, the index is implied), while `struct_field_ptr` carries both in an
 /// `Air.StructField` extra. Decoding the two shapes here is what keeps the spawn prologue check, the
 /// field-pointer type read and the no-task-access audit from disagreeing about which word is which.
-const FieldPtr = struct {
+pub const FieldPtr = struct {
     base: Air.Inst.Ref,
     field: u32,
     ptr_ty: Air.Inst.Ref,
@@ -221,7 +221,7 @@ pub const BodyRef = struct {
 /// corrupt the iteration. The cursor itself is pure offsets (no heap, no lifetimes); sema
 /// threads explicitly per call. pos reads the upcoming index (last yielded = pos - 1), so
 /// enumerate-style loops need no separate counter.
-const BodyCursor = struct {
+pub const BodyCursor = struct {
     body: BodyRef,
     pos: u32,
     end: u32,
@@ -272,7 +272,7 @@ pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref 
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
 /// error, not a shape failure, so it has its own event and never enters the `failure:`
 /// family; the enum keeps the five call sites from inventing a sixth spelling.
-const AbiSizeSite = enum {
+pub const AbiSizeSite = enum {
     drive_arg,
     drive_head,
     spawn_head,

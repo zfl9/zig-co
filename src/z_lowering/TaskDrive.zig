@@ -38,6 +38,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
+    const expansion_kind: InstLoc.ExpansionKind = .drive;
     while (true) {
         // Each round rewrites the AIR, and the next round's search reads it. Checking here,
         // rather than once at the end, means a rewrite that left a body pointing outside
@@ -45,7 +46,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         AirChecks.assertLowered(sema);
         // Live read per round (each round rewrites the AIR; a bound slice would dangle
         // past the first expansion - use_after_growth).
-        const target = InstLoc.findNextExpansion(sema, .drive, &failed_expansions);
+        const target = InstLoc.findNextExpansion(sema, expansion_kind, &failed_expansions);
         const z_inst = target orelse break;
         const is_cancel = AirView.tagOf(sema, z_inst) == .z_cancel;
         // A site that refuses is marked and skipped, not propagated: a plain body has no snapshot
@@ -316,7 +317,8 @@ fn emitDriveResumeStore(
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const need_arg_payload = (try AirView.abiSizeOrFail(pt, .drive_arg, arg_ty)) != 0;
+    const arg_size_site: AirView.AbiSizeSite = .drive_arg;
+    const need_arg_payload = (try AirView.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
         try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
