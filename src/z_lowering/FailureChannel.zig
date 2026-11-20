@@ -12,10 +12,15 @@ pub const log = std.log.scoped(.z_lowering);
 // Memory layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra
 // storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
 // this pins that assumption at compile time so a future tag-type change fails loudly
-// here instead of silently corrupting extra traffic.
+// here instead of silently corrupting extra traffic. The array sizes cover the [2]Ref
+// payloads that cross the same casts; equal element size alone would not pin them.
 comptime {
     debugAssert(@sizeOf(Air.Inst.Index) == 4);
     debugAssert(@sizeOf(Air.Inst.Ref) == 4);
+    debugAssert(@alignOf(Air.Inst.Index) == @alignOf(u32));
+    debugAssert(@alignOf(Air.Inst.Ref) == @alignOf(u32));
+    debugAssert(@sizeOf([2]Air.Inst.Index) == @sizeOf([2]u32));
+    debugAssert(@sizeOf([2]Air.Inst.Ref) == @sizeOf([2]u32));
 }
 
 /// Abort the current compilation with a loud internal compiler error. This is the only
