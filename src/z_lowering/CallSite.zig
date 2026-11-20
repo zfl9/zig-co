@@ -103,7 +103,7 @@ pub fn decode(
     };
     // A refusal returns `error.ZLoweringFail`, so this release covers every path out of the copies
     // below, the allocation errors included.
-    errdefer site.user_args.deinit(gpa);
+    errdefer site.deinit(gpa);
     // A call site's child frame is embedded in this frame, so the callee has to be lowered before the
     // slot can be sized. `is_analyzed` makes this return for a callee that is already being
     // analyzed, which means the request is re-entrant: the callee is a body further up this thread's
@@ -173,6 +173,10 @@ frame_ty: Type,
 /// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
 /// result is delivered through a slot the frame carries (see call_result_slot).
 callee_result_ty: Type,
+
+pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
+    self.user_args.deinit(gpa);
+}
 
 /// Write the child frame's parameter section: one store per declared runtime parameter that needs a
 /// slot, in declaration order, and return how many slots were written. Both paths that build a child

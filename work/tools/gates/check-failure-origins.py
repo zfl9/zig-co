@@ -66,8 +66,9 @@ SINK_WRITER = "self.first = failure"
 SINK_WRITER_GUARD = "if (self.first == null)"
 SINK_WRITER_OWNER = ("FailureChannel.zig", "refuse")
 # The single consumer. The boundary ends the tag here, and the assertion is the always-on check
-# that a tag can never arrive without a reason -- `refuse` is the only producer, so a missing one
-# means the tag travelled through a path that did not record it.
+# that a tag can never arrive without a reason -- `refuse` starts every refusal, and the expansion
+# loops and the body pipeline only re-raise a tag they caught, so a missing one means the tag
+# travelled through a path that did not record it.
 SINK_CONSUMER_OWNER = ("FailureChannel.zig", "absorb")
 SINK_CONSUMER_ASSERT = "alwaysAssert(self.first != null"
 SINK_CONSUMER_TRANSPORT = "error.OutOfMemory"

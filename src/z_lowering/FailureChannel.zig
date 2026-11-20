@@ -318,9 +318,10 @@ pub const FailureSink = struct {
 
     /// End one step's error at the boundary: `error.ZLoweringFail` stops here, because its reason is
     /// already in `first`, while `OutOfMemory` and `AnalysisFail` keep travelling. `refuse` is the
-    /// only producer of the tag, so a missing reason means the tag came back through a path that
-    /// never recorded one; the assertion is always on, because the report below would otherwise
-    /// reach the user with nothing to print.
+    /// only site that starts a refusal; the expansion loops and the body pipeline only re-raise a
+    /// tag they caught, so a missing reason means the tag came back through a path that never
+    /// recorded one. The assertion is always on, because the report below would otherwise reach the
+    /// user with nothing to print.
     pub fn absorb(self: *FailureSink, err: Error) Zcu.SemaError!void {
         switch (err) {
             error.ZLoweringFail => alwaysAssert(self.first != null, "error.ZLoweringFail without a recorded failure", .{}),

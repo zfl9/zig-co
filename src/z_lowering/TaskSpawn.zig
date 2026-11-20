@@ -174,8 +174,18 @@ const SpawnSite = struct {
         if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_payload + 1 ..][0..arg_count]);
         const user_arg_refs = inner_call_args[0 .. arg_count - TaskHead.z_hidden_param_count];
-        const callee_value = (sema.resolveValue(inner_call_op.operand) catch
-            return spawnRefusal(sink, "callee-unresolved", null)) orelse return spawnRefusal(sink, "callee-not-a-value", null);
+        // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
+        // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised
+        // here for the same reason `CallSite.decode` states: this pass runs on the runtime body, and
+        // every way into a z body refuses a comptime block before the callee is analyzed.
+        const callee_value = (sema.resolveValue(inner_call_op.operand) catch |err| switch (err) {
+            error.AnalysisFail => return spawnRefusal(sink, "callee-unresolved", null),
+            error.OutOfMemory => return error.OutOfMemory,
+            error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
+                "resolveValue reached a comptime frame while decoding a spawn site",
+                .{},
+            ),
+        }) orelse return spawnRefusal(sink, "callee-not-a-value", null);
         // The declared runtime parameter list the arguments fill. The callee is a function instance,
         // whose type holds runtime parameters only, so this length is exactly how many arguments a
         // call to it carries -- the same pairing `decode` makes for `zcall`, and the same list
@@ -351,15 +361,16 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
     const callee_key = ip.indexToKey(callee);
     if (callee_key != .func) return spawnRefusal(sink, "callee-not-a-function", null);
     zcu.comp.mutex.unlock();
-    pt.ensureFuncBodyUpToDate(callee) catch |err| switch (err) {
-        // The wait returns with the mutex free on every return path, so the function's own release
-        // still has to find it held. A callee that failed already left its diagnostic; that is a
-        // refusal of this read, while OOM is transport.
-        error.AnalysisFail => {
-            zcu.comp.mutex.lock();
-            return spawnRefusal(sink, "callee-body-unavailable", null);
-        },
-        error.OutOfMemory => return error.OutOfMemory,
+    pt.ensureFuncBodyUpToDate(callee) catch |err| {
+        // The wait returns with the mutex free on every return path, so this function's `defer`
+        // release still has to find it held. Re-lock before choosing an exit; OOM is transport, but
+        // it leaves through the same re-locked state as the refusal below.
+        zcu.comp.mutex.lock();
+        switch (err) {
+            // A callee that failed already left its diagnostic; that is a refusal of this read.
+            error.AnalysisFail => return spawnRefusal(sink, "callee-body-unavailable", null),
+            error.OutOfMemory => return error.OutOfMemory,
+        }
     };
     // The wait returns with the mutex free (its own contract), so the tables are read again under the
     // lock.

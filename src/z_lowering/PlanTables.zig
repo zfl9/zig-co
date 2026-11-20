@@ -88,7 +88,7 @@ cancel_guard_elided: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     var site_it = self.call_site_of.valueIterator();
     while (site_it.next()) |site| {
-        site.user_args.deinit(gpa);
+        site.deinit(gpa);
     }
     self.call_site_of.deinit(gpa);
     self.value_containers.deinit(gpa);
@@ -136,8 +136,14 @@ fn collectSites(
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             if (AirView.tagOf(sema, inst) != .z_call) continue;
-            const site = try CallSite.decode(pt, sema, inst, sink);
-            try self.call_site_of.put(gpa, inst, site);
+            // `put` takes ownership of the decoded argument list. If the table cannot grow, the
+            // release has to happen here; the inner scope keeps the `errdefer` from firing on a
+            // later refusal after a successful insert.
+            {
+                var site = try CallSite.decode(pt, sema, inst, sink);
+                errdefer site.deinit(gpa);
+                try self.call_site_of.put(gpa, inst, site);
+            }
         }
     }
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task

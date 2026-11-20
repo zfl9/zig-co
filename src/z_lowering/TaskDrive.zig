@@ -182,6 +182,9 @@ fn emitSequence(
     const gpa = pt.zcu.gpa;
     var writer = AirWriter{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    // The list hands over to the caller on success; an allocation error before that transfer still
+    // has to release it.
+    errdefer sequence.deinit(gpa);
     const state_ptr_inst = try emitDriveGuard(&writer, pt, &sequence, drive_inputs);
     try emitDriveResumeStore(&writer, pt, &sequence, drive_inputs, state_ptr_inst);
     const operands = try emitDriveCalleeOperands(&writer, pt, &sequence, drive_inputs, state_ptr_inst);
