@@ -47,10 +47,10 @@ const PendingYieldEdge = struct {
     pc_value: Air.Inst.Ref,
 };
 
-/// One case of a source switch as `emitSwitch` collected it. `item_start`/`range_start` index the
-/// two flat buffers beside the case list, so the per-case record is the only place a span lives: a
-/// case's members and the slices the switch plan hands to `AirWriter` are read from the same
-/// numbers instead of from a five-way zip over parallel lists.
+/// One case of a source switch as `collectSwitchPlan` collected it. `item_start`/`range_start`
+/// index the two flat buffers beside the case list, so the per-case record is the only place a
+/// span lives: a case's members and the slices the switch plan hands to `AirWriter` are read from
+/// the same numbers instead of from a five-way zip over parallel lists.
 const SwitchCaseSource = struct {
     body_id: u32,
     hint: std.builtin.BranchHint,
@@ -58,6 +58,23 @@ const SwitchCaseSource = struct {
     item_count: u32,
     range_start: u32,
     range_count: u32,
+};
+
+/// The read-only half of a source switch: the case list plus the two flat buffers its spans index,
+/// and the else target and hint. Collected before the emitting walk appends anything, because the
+/// case slices are borrowed from `air_extra` and an append can move them.
+const SwitchPlan = struct {
+    cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty,
+    case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty,
+    else_body_id: u32,
+    else_hint: std.builtin.BranchHint,
+
+    fn deinit(self: *SwitchPlan, gpa: std.mem.Allocator) void {
+        self.cases.deinit(gpa);
+        self.case_items.deinit(gpa);
+        self.case_ranges.deinit(gpa);
+    }
 };
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
@@ -595,41 +612,8 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
 /// case body or the else body that is missing, or a zero-width operand with no value for its
 /// items to have been coerced to.
 fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
-    // Collect the case plan first: emitting appends to `air_extra`, which would
-    // move the switch's borrowed item slices.
-    var cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty;
-    defer cases.deinit(self.gpa);
-    var case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty;
-    defer case_items.deinit(self.gpa);
-    var case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty;
-    defer case_ranges.deinit(self.gpa);
-    var else_body_id: u32 = undefined;
-    var else_hint: std.builtin.BranchHint = undefined;
-    {
-        // Named for the window's sake: the case slices are borrowed from this view,
-        // and the collection below appends nothing (the emitting walk follows the
-        // reservation rule instead).
-        const view = AirView.of(self.sema);
-        const unwrapped = view.unwrapSwitch(inst);
-        var case_iter = unwrapped.iterateCases();
-        while (case_iter.next()) |switch_case| {
-            const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
-                return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-case"));
-            try cases.append(self.gpa, .{
-                .body_id = case_body,
-                .hint = unwrapped.getHint(switch_case.idx),
-                .item_start = @intCast(case_items.items.len),
-                .item_count = @intCast(switch_case.items.len),
-                .range_start = @intCast(case_ranges.items.len),
-                .range_count = @intCast(switch_case.ranges.len),
-            });
-            try case_items.appendSlice(self.gpa, switch_case.items);
-            try case_ranges.appendSlice(self.gpa, switch_case.ranges);
-        }
-        else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-            return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-else"));
-        else_hint = unwrapped.getElseHint();
-    }
+    var switch_plan = try self.collectSwitchPlan(inst);
+    defer switch_plan.deinit(self.gpa);
     var switch_operand = AirView.dataOf(self.sema, inst).pl_op.operand;
     if (switch_operand.toIndexAllowNone()) |operand_inst| {
         // A call result has no register to compare against: it would need a
@@ -648,12 +632,12 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
     // can carry no item at all -- Sema rejects an item it cannot coerce to the operand's type --
     // so that shape is refused by name rather than folded onto a value that does not exist.
     const operand_ty = AirView.of(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
-    const has_items = case_items.items.len != 0 or case_ranges.items.len != 0;
+    const has_items = switch_plan.case_items.items.len != 0 or switch_plan.case_ranges.items.len != 0;
     var folded_case_body: ?u32 = null;
     if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
         if ((try AirView.singleValueRef(self.sema, operand_ty)) != null) {
             // First match wins, and every case that carries an item or a range matches.
-            for (cases.items) |case| {
+            for (switch_plan.cases.items) |case| {
                 if (case.item_count == 0 and case.range_count == 0) continue;
                 folded_case_body = case.body_id;
                 break;
@@ -695,34 +679,69 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         // Straight to the case the operand's one value selects: a dispatch here would compare a
         // value with no bits, and every comparison it made would have come out true.
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[case_body]));
-    } else if (cases.items.len == 0) {
+    } else if (switch_plan.cases.items.len == 0) {
         // Nothing tests the operand, so the switch is the else path itself. A plain switch with
         // only an else body and a loop switch whose case list is empty both land here.
-        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[else_body_id]));
+        try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.plan.body_label.items[switch_plan.else_body_id]));
     } else {
         // Both tags use one `switch_br`: a regular switch reads its operand where it stands,
         // and a loop switch reads the load the head laid down. The head's back edge makes the
         // switch re-execute, so a `continue` needs no second copy of the case plan.
-        const plan_cases = try self.gpa.alloc(SwitchCasePlan, cases.items.len);
+        const plan_cases = try self.gpa.alloc(SwitchCasePlan, switch_plan.cases.items.len);
         defer self.gpa.free(plan_cases);
-        for (plan_cases, cases.items) |*plan_case, case| {
+        for (plan_cases, switch_plan.cases.items) |*plan_case, case| {
             plan_case.* = .{
-                .items = case_items.items[case.item_start..][0..case.item_count],
-                .ranges = case_ranges.items[case.range_start..][0..case.range_count],
+                .items = switch_plan.case_items.items[case.item_start..][0..case.item_count],
+                .ranges = switch_plan.case_ranges.items[case.range_start..][0..case.range_count],
                 // The jump is built here, before the switch payload: that payload is
                 // written in one reserved stretch.
                 .body = try self.writer.appendZBr(self.plan.body_label.items[case.body_id]),
                 .hint = case.hint,
             };
         }
-        const else_jump = try self.writer.appendZBr(self.plan.body_label.items[else_body_id]);
-        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, else_hint));
+        const else_jump = try self.writer.appendZBr(self.plan.body_label.items[switch_plan.else_body_id]);
+        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, switch_plan.else_hint));
     }
-    for (cases.items) |case| {
+    for (switch_plan.cases.items) |case| {
         try self.emitBody(case.body_id, join);
     }
-    try self.emitBody(else_body_id, join);
+    try self.emitBody(switch_plan.else_body_id, join);
     return;
+}
+
+/// Collect a switch's case plan before the emitting walk appends anything. The case slices are
+/// borrowed from `air_extra`, and an append can move them; copying them here is what lets the
+/// emission below append freely. The per-case spans index the plan's two flat buffers.
+fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!SwitchPlan {
+    var plan = SwitchPlan{
+        .else_body_id = undefined,
+        .else_hint = undefined,
+    };
+    errdefer plan.deinit(self.gpa);
+    // Named for the window's sake: the case slices are borrowed from this view, and the
+    // collection itself appends nothing (the emitting walk follows the reservation rule
+    // instead).
+    const view = AirView.of(self.sema);
+    const unwrapped = view.unwrapSwitch(inst);
+    var case_iter = unwrapped.iterateCases();
+    while (case_iter.next()) |switch_case| {
+        const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
+            return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-case"));
+        try plan.cases.append(self.gpa, .{
+            .body_id = case_body,
+            .hint = unwrapped.getHint(switch_case.idx),
+            .item_start = @intCast(plan.case_items.items.len),
+            .item_count = @intCast(switch_case.items.len),
+            .range_start = @intCast(plan.case_ranges.items.len),
+            .range_count = @intCast(switch_case.ranges.len),
+        });
+        try plan.case_items.appendSlice(self.gpa, switch_case.items);
+        try plan.case_ranges.appendSlice(self.gpa, switch_case.ranges);
+    }
+    plan.else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-else"));
+    plan.else_hint = unwrapped.getElseHint();
+    return plan;
 }
 
 /// Lay down a container's child body, then the label its remaining members resume at.
