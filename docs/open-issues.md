@@ -149,10 +149,10 @@ arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `7cb4622074f50e44d4e0b7d72dc5f2a553429fd2c67f762996541e8b31b03d6f`
+指纹 `9ebe369c446369060feca278e9ece0d83372d4fece3aa73d467e8a55dd5d2791`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-19，Debug，批量）：`./work/build.sh` **BUILD OK**；
+本指纹上的读数（2026-11-20，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
 `./work/run-unit.sh z_lowering` **44/44**；`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**。
 
