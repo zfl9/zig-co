@@ -22,9 +22,6 @@ const TaskHead = @import("./TaskHead.zig");
 const CallResultTarget = Delivery.CallResultTarget;
 const DeliveryStep = Delivery.DeliveryStep;
 
-/// Emit one function from its plan: the prologue (frame access, result pointer, parameter
-/// loads, entry dispatch) lands first, then the recursive walk lays the bodies down. Both run
-/// under the caller's snapshot, so any refusal leaves the AIR as it was.
 /// Everything the layout and the emitter read back after the body has been planned: the call-site map,
 /// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
