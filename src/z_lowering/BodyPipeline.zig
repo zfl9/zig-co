@@ -310,242 +310,369 @@ fn lowerZFnBodyInner(
     try BodyTree.collectTaggedMembers(sema, &session.body_tree, .loop_switch_br, &loop_switch_insts, gpa);
 
     // ---- Mutation point ----
-    const base_refs = try BaseRefs.derive(pt, drive_status_ty, session.plan.pc_ty);
-    // The emitter's own appends start here, not the first mutation of the AIR: the try stand-ins
-    // above already grew it, and `@task` was rewritten in place before that. What this half reads it
-    // reads by index -- the copied body list and fresh views -- and the writer's appends below are
-    // only visible through the latter. An instruction the pass built -- a slot pointer, a stack slot for
-    // a call result -- is laid down by appearing in one of the body lists below.
-    var writer = AirWriter{ .sema = sema };
-    var emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer emitted_body.deinit(gpa);
-    const child = SlotLayout.childSlotSummary(pt, &tables.call_site_of);
-    var layout = try SlotLayout.init(pt, sema, .{
+    // The emission owns the material it lays down: the frame layout, the emitted body, the writer
+    // and the prologue/emitter state. The plan outputs above stay in this frame and are borrowed
+    // by the emission, so their `defer`s outlive the emission's own cleanup.
+    var emission: BodyEmission = undefined;
+    emission.init(.{
+        .pt = pt,
+        .sema = sema,
+        .failures = sink,
+        .func_index = func_index,
         .session = &session,
         .tables = &tables,
-        .user_params = params.user_param_insts.items,
-        .loop_switches = loop_switch_insts,
-        .child = child,
-        .writer = &writer,
-        .emitted_body = &emitted_body,
+        .main = main,
+        .params = &params,
+        .drive_status_ty = drive_status_ty,
+        .result_ty = result_ty,
+        .result_has_bits = result_has_bits,
     });
-    defer layout.deinit(gpa);
-    // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
-    // they are reported after it rather than between the decisions.
-    try PlacementCounts.report(pt, sema, &tables, &layout, &session.spill);
-    const frame = &layout.frame;
-    const frame_ty = layout.frame_ty;
-    // The counts below slice the slot list by the recorded group boundaries and every frame
-    // access is derived from them, so the boundaries are checked against the list before either
-    // reads them.
-    frame.assertLayout();
-    try SlotLayout.reportFrameBytes(pt, frame, frame_ty);
-    // The frame is final here. Publishing it before the rest of the body is emitted is what makes a
-    // spawn cycle lowerable: a site sizes the spawned task's allocation from the target frame and types
-    // its prologue from it, so a worker spawning its own type reads the frame of the body it is
-    // inside, and a mutual pair reads the partner's layout, which that partner published before it
-    // expanded anything. A body that fails after this point drops the entry again
-    // (`dropFrameKeys`).
-    //
-    // One key, one layout: the instance. A generic template's instances size their frames from their
-    // own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
-    // hold the last instance that published and would be wrong for every other one.
-    // `zfn_user_ret_types` and `zfn_task_types` keep their template key because their answer does
-    // not vary by instance; the frame table never registers one.
-    {
+    defer emission.deinit();
+    try emission.layout(loop_switch_insts);
+    try emission.publish();
+    try emission.expand();
+    try emission.prologue();
+    try emission.emit();
+    try emission.verify();
+}
+
+/// The plan outputs `BodyEmission` borrows. Grouping them keeps `init` from taking twelve
+/// positional values; the object copies the values, never the allocations.
+const BodyEmissionInputs = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    failures: *FailureChannel.FailureSink,
+    func_index: InternPool.Index,
+    session: *PlanSession,
+    tables: *PlanTables,
+    main: []const Air.Inst.Index,
+    params: *const BodyParams,
+    drive_status_ty: Type,
+    result_ty: Type,
+    result_has_bits: bool,
+};
+
+/// The material the emission half of one zfn body owns: the frame layout, the body list the walk
+/// fills, the writer that appends to `air_extra`, and the prologue/emitter state built over them.
+/// The plan outputs stay in `lowerZFnBodyInner` and are borrowed here, so this object never owns
+/// the session, the tables, the parameter list, or the result type.
+const BodyEmission = struct {
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    gpa: std.mem.Allocator,
+    failures: *FailureChannel.FailureSink,
+    func_index: InternPool.Index,
+
+    // Plan outputs, borrowed from the driver. The driver's `defer`s outlive this object's.
+    session: *PlanSession,
+    tables: *PlanTables,
+    main: []const Air.Inst.Index,
+    params: *const BodyParams,
+    drive_status_ty: Type,
+    result_ty: Type,
+    result_has_bits: bool,
+
+    // Material the emission creates and owns.
+    base_refs: BaseRefs,
+    writer: AirWriter,
+    emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    child_ty: ?Type = null,
+    slot_layout: SlotLayout = .{},
+    frame_access: FrameLayout.FrameAccess,
+    result_ptr: ?ResultPointer = null,
+    loads_by_user: LoadsByUser = .empty,
+    store_by_def: StoreByDef = .empty,
+    cleanup_bodies_spliced: u32 = 0,
+
+    fn init(self: *BodyEmission, inputs: BodyEmissionInputs) void {
+        self.* = .{
+            .pt = inputs.pt,
+            .sema = inputs.sema,
+            .gpa = inputs.pt.zcu.gpa,
+            .failures = inputs.failures,
+            .func_index = inputs.func_index,
+            .session = inputs.session,
+            .tables = inputs.tables,
+            .main = inputs.main,
+            .params = inputs.params,
+            .drive_status_ty = inputs.drive_status_ty,
+            .result_ty = inputs.result_ty,
+            .result_has_bits = inputs.result_has_bits,
+            .base_refs = undefined,
+            .writer = .{ .sema = inputs.sema },
+            .emitted_body = .empty,
+            .child_ty = null,
+            .slot_layout = .{},
+            .frame_access = undefined,
+            .result_ptr = null,
+            .loads_by_user = .empty,
+            .store_by_def = .empty,
+            .cleanup_bodies_spliced = 0,
+        };
+    }
+
+    fn deinit(self: *BodyEmission) void {
+        self.store_by_def.deinit(self.gpa);
+        var load_it = self.loads_by_user.valueIterator();
+        while (load_it.next()) |loads| loads.deinit(self.gpa);
+        self.loads_by_user.deinit(self.gpa);
+        self.slot_layout.deinit(self.gpa);
+        self.emitted_body.deinit(self.gpa);
+    }
+
+    /// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
+    /// allocas `SlotLayout.init` issues are the first instructions the emission appends, and every
+    /// read after them goes by index.
+    fn layout(self: *BodyEmission, loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index)) FailureChannel.Error!void {
+        self.base_refs = try BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
+        const child = SlotLayout.childSlotSummary(self.pt, &self.tables.call_site_of);
+        self.child_ty = child.ty;
+        self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{
+            .session = self.session,
+            .tables = self.tables,
+            .user_params = self.params.user_param_insts.items,
+            .loop_switches = loop_switch_insts,
+            .child = child,
+            .writer = &self.writer,
+            .emitted_body = &self.emitted_body,
+        });
+        // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
+        // they are reported after it rather than between the decisions.
+        try PlacementCounts.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
+        // The counts below slice the slot list by the recorded group boundaries and every frame
+        // access is derived from them, so the boundaries are checked against the list before either
+        // reads them.
+        self.slot_layout.frame.assertLayout();
+        try SlotLayout.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
+    }
+
+    /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation
+    /// from the target frame and types its prologue from it, so a worker spawning its own type reads
+    /// the frame of the body it is inside, and a mutual pair reads the partner's layout, which that
+    /// partner published before it expanded anything. A body that fails after this point drops the
+    /// entry again (`dropFrameKeys`).
+    ///
+    /// One key, one layout: the instance. A generic template's instances size their frames from their
+    /// own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
+    /// hold the last instance that published and would be wrong for every other one.
+    /// `zfn_user_ret_types` and `zfn_task_types` keep their template key because their answer does
+    /// not vary by instance; the frame table never registers one.
+    fn publish(self: *BodyEmission) FailureChannel.Error!void {
+        const zcu = self.pt.zcu;
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
-        try zcu.zfn_frame_types.put(gpa, func_index, frame_ty.toIntern());
+        try zcu.zfn_frame_types.put(self.gpa, self.func_index, self.slot_layout.frame_ty.toIntern());
     }
-    // Spawn sites expand here: after the layout whose frame they size, and before the emitter lays
-    // the body down. They append instructions and splice them into bodies, so the plan-layer tables
-    // above describe the pre-expansion body and are rebuilt when anything was expanded. The frame is
-    // not rebuilt -- a caller already sized a task from the frame published above, so the body
-    // running inside it has to carry the same slots, and the check below proves the rebuild asks
-    // for exactly that layout instead of assuming it.
-    var spawn_site_count: u32 = 0;
-    for (sema.air_instructions.items(.tag)) |tag| {
-        if (tag == .z_spawn) spawn_site_count += 1;
-    }
-    if (spawn_site_count != 0) {
+
+    /// Expand every spawn site after the frame is published and before the walk lays the body
+    /// down. Expansion appends instructions and splices them into bodies, so the plan is rebuilt
+    /// when anything was expanded, and `FrameSignature` proves the rebuild still asks for the
+    /// published layout instead of assuming it.
+    fn expand(self: *BodyEmission) FailureChannel.Error!void {
+        var spawn_site_count: u32 = 0;
+        for (self.sema.air_instructions.items(.tag)) |tag| {
+            if (tag == .z_spawn) spawn_site_count += 1;
+        }
+        if (spawn_site_count == 0) return;
         var signature = try FrameSignature.capture(
-            gpa,
-            @intCast(sema.air_instructions.len),
-            &session.plan,
-            &session.spill,
+            self.gpa,
+            @intCast(self.sema.air_instructions.len),
+            &self.session.plan,
+            &self.session.spill,
         );
-        defer signature.deinit(gpa);
-        try TaskSpawn.expand(pt, sema, sink);
-        if (sema.air_instructions.len != signature.inst_count) {
-            var carried_tries = session.plan.lowered_try_of;
-            defer carried_tries.deinit(gpa);
-            session.plan.lowered_try_of = .empty;
-            session.reset();
-            try PlanSession.build(&session, &carried_tries);
-            try PlanSession.buildEmissionOrder(&session);
-            try signature.assertMatches(pt, &session.plan, &session.spill, &session.emission_order, &session.graph, &layout);
+        defer signature.deinit(self.gpa);
+        try TaskSpawn.expand(self.pt, self.sema, self.failures);
+        if (self.sema.air_instructions.len != signature.inst_count) {
+            var carried_tries = self.session.plan.lowered_try_of;
+            defer carried_tries.deinit(self.gpa);
+            self.session.plan.lowered_try_of = .empty;
+            self.session.reset();
+            try PlanSession.build(self.session, &carried_tries);
+            try PlanSession.buildEmissionOrder(self.session);
+            try signature.assertMatches(self.pt, &self.session.plan, &self.session.spill, &self.session.emission_order, &self.session.graph, &self.slot_layout);
         }
     }
-    const frame_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, frame_ty)).toIntern());
-    const child_slot = if (frame.has_child) frame.childSlot() else 0;
-    // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
-    // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
-    // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto
-    // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
-    for (main) |inst| {
-        if (AirView.tagOf(sema, inst) == .arg) try emitted_body.append(gpa, inst);
+
+    /// Lay down the shared material every body reads: the user `.arg` placeholders, the frame and
+    /// result pointers, the parameter reads, the spill stores and the container/call/yield reads.
+    /// It runs after the expansion (it must describe the final bodies) and before any body is
+    /// emitted, because the bodies use it.
+    fn prologue(self: *BodyEmission) FailureChannel.Error!void {
+        const pt = self.pt;
+        const sema = self.sema;
+        const gpa = self.gpa;
+        const frame_ty = self.slot_layout.frame_ty;
+        const frame_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, frame_ty)).toIntern());
+        // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
+        // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
+        // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto
+        // the user positions. Their reads are redirected below; the emitted `undef` has no consumer.
+        for (self.main) |inst| {
+            if (AirView.tagOf(sema, inst) == .arg) try self.emitted_body.append(gpa, inst);
+        }
+        const frame_access = try FrameLayout.emitFrameAccess(
+            &self.writer,
+            frame_ptr_ty_ref,
+            self.params.frame.toRef(),
+            self.base_refs.pc_ptr_ty_ref,
+        );
+        const frame_ptr_inst = frame_access.frame_ptr_inst;
+        try self.emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
+        // The result pointer is the shared delivery location; a body whose result has no runtime bits
+        // has none, so it emits no material and its call sites hand the callee a null.
+        const result_ptr: ?ResultPointer = if (!self.result_has_bits) null else try FrameLayout.emitResultPointer(
+            pt,
+            &self.writer,
+            self.base_refs.anyopaque_ptr_ty_ref,
+            self.params.result.toRef(),
+            self.result_ty,
+        );
+        if (result_ptr) |ptr| try self.emitted_body.appendSlice(gpa, &ptr.insts);
+        self.frame_access = frame_access;
+        self.result_ptr = result_ptr;
+        var body_prologue = BodyPrologue{
+            .pt = pt,
+            .sema = sema,
+            .gpa = gpa,
+            .writer = &self.writer,
+            .emitted_body = &self.emitted_body,
+            .tables = self.tables,
+            .layout = &self.slot_layout,
+            .spill = &self.session.spill,
+            .emission_order = &self.session.emission_order,
+            .graph = &self.session.graph,
+            .params = self.params.*,
+            .frame_ptr_inst = frame_ptr_inst,
+            .result_ptr = result_ptr,
+            .loads_by_user = &self.loads_by_user,
+            .store_by_def = &self.store_by_def,
+            .failures = self.failures,
+        };
+        try body_prologue.rewriteStorage();
+        try body_prologue.emitSpills();
+        try body_prologue.placeContainerReads();
+        try body_prologue.placeCallResultReads();
+        try body_prologue.placeYieldReads(self.params.task);
+        try body_prologue.placeZeroWidthReads();
     }
-    const frame_access = try FrameLayout.emitFrameAccess(
-        &writer,
-        frame_ptr_ty_ref,
-        params.frame.toRef(),
-        base_refs.pc_ptr_ty_ref,
-    );
-    const frame_ptr_inst = frame_access.frame_ptr_inst;
-    try emitted_body.appendSlice(gpa, &.{ frame_ptr_inst, frame_access.pc_ptr_inst });
-    // The result pointer is the shared delivery location; a body whose result has no runtime bits
-    // has none, so it emits no material and its call sites hand the callee a null.
-    const result_ptr: ?ResultPointer = if (!result_has_bits) null else try FrameLayout.emitResultPointer(
-        pt,
-        &writer,
-        base_refs.anyopaque_ptr_ty_ref,
-        params.result.toRef(),
-        result_ty,
-    );
-    if (result_ptr) |ptr| try emitted_body.appendSlice(gpa, &ptr.insts);
-    var loads_by_user: LoadsByUser = .empty;
-    defer {
-        var load_it = loads_by_user.valueIterator();
-        while (load_it.next()) |loads| loads.deinit(gpa);
-        loads_by_user.deinit(gpa);
+
+    /// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The
+    /// emitter is a local: only its cleanup count survives, because `verify` compares it with the
+    /// body tree's count after the emitter's own lists are released.
+    fn emit(self: *BodyEmission) FailureChannel.Error!void {
+        const gpa = self.gpa;
+        const frame = &self.slot_layout.frame;
+        const child_slot = if (frame.has_child) frame.childSlot() else 0;
+        // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
+        // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
+        // checkPlan proved every site carries a continuation label, so the unwrap below cannot trap.
+        var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
+        defer dispatch_labels.deinit(gpa);
+        try dispatch_labels.append(gpa, 0);
+        for (self.session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, self.session.plan.cont_label.get(suspend_point).?);
+        const entry = try FrameLayout.emitEntryDispatch(
+            &self.writer,
+            self.frame_access.pc_ptr_inst.toRef(),
+            self.base_refs.pc_ty,
+            dispatch_labels.items,
+        );
+        try self.emitted_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
+        try self.emitted_body.append(gpa, try self.writer.appendZLabel(0));
+        // Recursive emission: the prologue has laid down the shared material, and the walk lays
+        // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
+        // anywhere leaves the AIR as it was.
+        var emitter = Emitter{
+            .pt = self.pt,
+            .sema = self.sema,
+            .gpa = gpa,
+            .failures = self.failures,
+            .writer = self.writer,
+            .body_tree = &self.session.body_tree,
+            .plan = &self.session.plan,
+            .base_refs = self.base_refs,
+            .frame_access = self.frame_access,
+            .result_ptr = self.result_ptr,
+            .child_slot_ty = self.child_ty,
+            .task_arg_ref = self.params.task.toRef(),
+            .child_slot = child_slot,
+            .done_label = self.session.plan.label_count,
+            .yield_label = self.session.plan.label_count + 1,
+            .next_label = self.session.plan.label_count + 2,
+            .tables = self.tables,
+            .layout = &self.slot_layout,
+            .emitted_body = &self.emitted_body,
+            .store_by_def = &self.store_by_def,
+            .loads_by_user = &self.loads_by_user,
+        };
+        defer emitter.loop_switch_head.deinit(gpa);
+        defer emitter.pending_yield_edges.deinit(gpa);
+        try emitter.emitBody(0, null);
+        // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
+        // It goes down before the yielded edges so a body that runs off its end falls through into the
+        // done label, as the body walk documents, rather than into the first call-site edge block.
+        try emitter.emitted_body.appendSlice(gpa, &.{
+            try self.writer.appendZLabel(self.session.plan.label_count),
+            try self.writer.appendRet(self.base_refs.done_ref),
+            try self.writer.appendZLabel(self.session.plan.label_count + 1),
+            try self.writer.appendRet(self.base_refs.yielded_ref),
+        });
+        try emitter.flushYieldEdges();
+        self.cleanup_bodies_spliced = emitter.cleanup_bodies_spliced;
     }
-    var store_by_def: StoreByDef = .empty;
-    defer store_by_def.deinit(gpa);
-    var prologue = BodyPrologue{
-        .pt = pt,
-        .sema = sema,
-        .gpa = gpa,
-        .writer = &writer,
-        .emitted_body = &emitted_body,
-        .tables = &tables,
-        .layout = &layout,
-        .spill = &session.spill,
-        .emission_order = &session.emission_order,
-        .graph = &session.graph,
-        .params = params,
-        .frame_ptr_inst = frame_ptr_inst,
-        .result_ptr = result_ptr,
-        .loads_by_user = &loads_by_user,
-        .store_by_def = &store_by_def,
-        .failures = sink,
-    };
-    try prologue.rewriteStorage();
-    try prologue.emitSpills();
-    try prologue.placeContainerReads();
-    try prologue.placeCallResultReads();
-    try prologue.placeYieldReads(params.task);
-    try prologue.placeZeroWidthReads();
-    // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
-    // continuation, in suspend-point order, and case k jumps to the k'th entry of that table. checkPlan
-    // proved every site carries a continuation label, so the unwrap below cannot trap.
-    var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
-    defer dispatch_labels.deinit(gpa);
-    try dispatch_labels.append(gpa, 0);
-    for (session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, session.plan.cont_label.get(suspend_point).?);
-    const entry = try FrameLayout.emitEntryDispatch(
-        &writer,
-        frame_access.pc_ptr_inst.toRef(),
-        base_refs.pc_ty,
-        dispatch_labels.items,
-    );
-    try emitted_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
-    try emitted_body.append(gpa, try writer.appendZLabel(0));
-    // Recursive emission: the prologue has laid down the shared material, and the walk lays
-    // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
-    // anywhere leaves the AIR as it was.
-    var emitter = Emitter{
-        .pt = pt,
-        .sema = sema,
-        .gpa = gpa,
-        .failures = sink,
-        .writer = writer,
-        .body_tree = &session.body_tree,
-        .plan = &session.plan,
-        .base_refs = base_refs,
-        .frame_access = frame_access,
-        .result_ptr = result_ptr,
-        .child_slot_ty = child.ty,
-        .task_arg_ref = params.task.toRef(),
-        .child_slot = child_slot,
-        .done_label = session.plan.label_count,
-        .yield_label = session.plan.label_count + 1,
-        .next_label = session.plan.label_count + 2,
-        .tables = &tables,
-        .layout = &layout,
-        .emitted_body = &emitted_body,
-        .store_by_def = &store_by_def,
-        .loads_by_user = &loads_by_user,
-    };
-    defer emitter.loop_switch_head.deinit(gpa);
-    defer emitter.pending_yield_edges.deinit(gpa);
-    try emitter.emitBody(0, null);
-    // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
-    // It goes down before the yielded edges so a body that runs off its end falls through into the
-    // done label, as the body walk documents, rather than into the first call-site edge block.
-    try emitter.emitted_body.appendSlice(gpa, &.{
-        try writer.appendZLabel(session.plan.label_count),
-        try writer.appendRet(base_refs.done_ref),
-        try writer.appendZLabel(session.plan.label_count + 1),
-        try writer.appendRet(base_refs.yielded_ref),
-    });
-    try emitter.flushYieldEdges();
-    // The body is complete here: check it before the pass commits, so a structural mistake
-    // fails and names itself instead of reaching the backend as a broken module.
-    try EmittedBody.check(
-        sema,
-        emitted_body.items,
-        frame_access.frame_ptr_inst,
-        if (result_ptr) |rp| rp.insts[1] else null,
-        session.plan.label_count,
-        session.plan.label_count + 1,
-        session.plan.missed_refs,
-        gpa,
-        sink,
-    );
-    // The placement was decided before the spawn prologue and the emitter's appends existed; this
-    // is the same invariant asserted again on the body the backend will see. `try` belongs to the
-    // operand walk's allocation failure, not to the assertion.
-    try EmittedBody.assertLocalPlacements(
-        sema,
-        emitted_body.items,
-        &layout,
-        &session.emission_order,
-        &session.graph,
-        gpa,
-    );
-    // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
-    // hold only while no access spans two regions; the rule and its two supporting facts are on the
-    // check itself.
-    try EmittedBody.assertHiddenRegionsStayTyped(sema, emitted_body.items, tables.task_ty, frame_ty);
-    try writer.setMainBody(emitted_body.items);
-    log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
-        @intFromEnum(func_index), session.plan.body_label.items.len, session.plan.suspend_points.items.len,
-    });
-    // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
-    // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
-    // body had entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
-    // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
-    // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
-    // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
-    var cleanup_body_count: u32 = 0;
-    for (session.body_tree.bodies.items) |info| {
-        if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
+
+    /// Check the finished body before the pass commits, so a structural mistake fails and names
+    /// itself instead of reaching the backend as a broken module. The cleanup count is the one
+    /// piece the local emitter left behind for the cancel-cleanup wiring contract.
+    fn verify(self: *BodyEmission) FailureChannel.Error!void {
+        const sema = self.sema;
+        const gpa = self.gpa;
+        const frame_ty = self.slot_layout.frame_ty;
+        try EmittedBody.check(
+            sema,
+            self.emitted_body.items,
+            self.frame_access.frame_ptr_inst,
+            if (self.result_ptr) |rp| rp.insts[1] else null,
+            self.session.plan.label_count,
+            self.session.plan.label_count + 1,
+            self.session.plan.missed_refs,
+            gpa,
+            self.failures,
+        );
+        // The placement was decided before the spawn prologue and the emitter's appends existed; this
+        // is the same invariant asserted again on the body the backend will see. `try` belongs to the
+        // operand walk's allocation failure, not to the assertion.
+        try EmittedBody.assertLocalPlacements(
+            sema,
+            self.emitted_body.items,
+            &self.slot_layout,
+            &self.session.emission_order,
+            &self.session.graph,
+            gpa,
+        );
+        // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
+        // hold only while no access spans two regions; the rule and its two supporting facts are on the
+        // check itself.
+        try EmittedBody.assertHiddenRegionsStayTyped(sema, self.emitted_body.items, self.tables.task_ty, frame_ty);
+        try self.writer.setMainBody(self.emitted_body.items);
+        log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
+            @intFromEnum(self.func_index), self.session.plan.body_label.items.len, self.session.plan.suspend_points.items.len,
+        });
+        // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
+        // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
+        // body had entered unrun while the task still reports `.canceled`, so this aborts rather than refusing
+        // -- a refusal would read as an unsupported shape instead of the bug it is. The two sides are
+        // independent: the body tree counts what the plan holds, the emitter counts what it laid down,
+        // and a site whose guard was elided while a cleanup exists fails here instead of dropping it.
+        var cleanup_body_count: u32 = 0;
+        for (self.session.body_tree.bodies.items) |info| {
+            if (info.body_kind == .cleanup_body) cleanup_body_count += 1;
+        }
+        if (self.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(
+            "cancel cleanup bodies spliced={d} tabled={d}",
+            .{ self.cleanup_bodies_spliced, cleanup_body_count },
+        );
     }
-    if (emitter.cleanup_bodies_spliced != cleanup_body_count) abortCompilation(
-        "cancel cleanup bodies spliced={d} tabled={d}",
-        .{ emitter.cleanup_bodies_spliced, cleanup_body_count },
-    );
-}
+};
 
 /// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
 /// try as a payload value plus an error path that always returns; the backend would lay that
