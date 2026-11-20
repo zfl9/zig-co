@@ -13,12 +13,13 @@
 
 ### lowering pass 长尾过程体的拆分点
 
-**症状**：本条目剩余的长尾过程体（读数 2026-11-18，`source-metrics.py`；位置按函数名重定位）：
+**症状**：整文件拆分（`src/z_lowering.zig` 门面 + `src/z_lowering/*.zig`）已完成，剩余的是函数级
+长尾。读数 2026-11-20（`source-metrics.py`，树 `0dc779f8`；位置按函数名重定位）：
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `lowerZFnBodyInner` | `src/z_lowering/BodyPipeline.zig:210` | 337 / 229 | 4 | 3 |
-| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 206 / 125 | 11 | 2 |
+| `lowerZFnBodyInner` | `src/z_lowering/BodyPipeline.zig:210` | 334 / 224 | 0 | 2 |
+| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 203 / 124 | 11 | 2 |
 
 **机理**：`lowerZFnBodyInner` 的顺序本身就是契约（read-only 半段 → 第一个 append → mutation 点），每个
 相位都带一段说明，长度来自「相位多」而不是「单步绕」；`SlotLayout.init` 的四个决策彼此独立
@@ -28,57 +29,79 @@
 
 - `lowerZFnBodyInner`：只按它自己的相位切——读-only 半段与 mutation 之后的半段各成一个函数，driver 保留
   完整相位序列。判据：读 driver 的人仍能按顺序看到每个会 append 的相位；把顺序拆散到互相看不见的
-  函数里，比这 338 行更糟。
+  函数里，比这 334 行更糟。
 - `SlotLayout.init`：四组决策彼此独立（pc/param 槽、loop-switch alloca、value container、局部
   提升），顺手改到它时再拆，不单独排期。
 
 **不拆清单**（这些长函数不是坏味道，理由随行）：
 
-- `OperandWalker.visit`（`src/z_lowering/Operands.zig:314`）：216/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
+- `OperandWalker.visit`（`src/z_lowering/Operands.zig:314`）：217/221 个 `Air.Inst.Tag` 的 payload 形状目录，226 行标签、
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
 - `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:347`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:669`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:753`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
+- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:754`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
 - `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:150`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`src/z_lowering/Pass.zig:28`）：own 175 行里 code 只有 77 行（读数 2026-11-20），长度来自 rationale，正是仓库要求的写法。
+- `BodyTree.walkBody`（`src/z_lowering/BodyTree.zig:379`）：容器种类目录（`.block`/`.loop`、`.cond_br`、
+  `.try`/`.try_cold`、`.try_ptr`/`.try_ptr_cold`、`.switch_br`/`.loop_switch_br`、`.dbg_inline_block`、
+  `.z_call`），8 行标签就是容器种类，每个 arm 借子 body 后调 `addBody`；按 arm 拆是 8 个一臂函数。
+  `body-containers` 按 arm 对表。
+- `expandSpawnOne`（`src/z_lowering/TaskSpawn.zig:389`）：spawn 发射相位；decode、head/ctx/frame、
+  result operand 已各自成函数，余下是 prologue coverage、回填、first drive 与 splice 的顺序契约。
+  拆 splice 需要把 `site`/`head`/`frame`/两条 inst 列表装进上下文结构，随 spawn 主题再动。
+- `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:459`）：线性发射序，嵌套 1；每一步都是按序
+  append，抽函数只会把顺序藏起来。
+- `SuspensionGraph.build`（`src/z_lowering/SuspensionGraph.zig:884`）：控制流边目录，12 个 arm 对应
+  tag；按 arm 拆只是把 switch 摊成 12 个一臂函数，`suspension-graph-arms` 按 arm 对表。
 
-**整文件拆分的前提已具备**：源码读取门统一走 pass 源码集合，`section-map` 逐文件校验 banner，
-`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界；按 `docs/conventions.md` §7 的文件名规则拆分即可。
-上面各条长函数的拆与不拆判词仍然逐条适用。
+**整文件拆分已完成**：`src/z_lowering.zig` 是 49 行门面，内部实现是 `src/z_lowering/*.zig` 的 30 个
+模块；`section-map` 逐文件校验 banner，`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界，
+`test-registration` 守门面登记的 `test` 块。上面各条函数级判词仍然逐条适用。
 
-**待排期：六条未判词的 long-body**（读数 2026-11-16，树 `f41e0276`；位置按当前树重定位）：
-不拆清单覆盖七条有明确形状理由的长函数；`source-metrics.py` 仍报告六条 long-body 两边都没有归属：
+**六条 long-body 的判词**（读数 2026-11-20，树 `0dc779f8`；位置按当前树重定位）：
+不拆清单覆盖十一条有明确形状理由的长函数；原先六条未判词的 long-body 现在都有归属：
 
-| 函数 | 位置 | own / code | 标签行 | 嵌套 |
-|---|---|---|---|---|
-| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:884` | 171 / 131 | 12 | 5 |
-| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:388` | 148 / 100 | 2 | 3 |
-| `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:596` | 132 / 99 | 0 | 4 |
-| `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:137` | 125 / 117 | 0 | 4 |
-| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:458` | 119 / 92 | 0 | 2 |
-| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 |
+| 函数 | 位置 | own / code | 标签行 | 嵌套 | 判词 |
+|---|---|---|---|---|---|
+| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:884` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
+| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:389` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
+| `Emitter.emitSwitch` | `src/z_lowering/Emitter.zig:597` | 130 / 97 | 0 | 4 | split：先抽只读 case 收集 |
+| `dominatorIntervals` | `src/z_lowering/EmittedBody.zig:137` | 125 / 117 | 0 | 4 | split：四段纯算法 |
+| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:459` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
+| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
 
-这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法；`Emitter.emitSwitch`
-无标签、4 层嵌套，是发射相位；`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
-与 `emitChildCall` 是 spawn/zcall 的发射相位；`SuspensionGraph.build` 的 12 个 arm 是控制流边目录
-（另有 5 层控制嵌套），与 `Emitter.emitBody` 同形，`suspension-graph-arms` 按 arm 对表。
+这六条不能套用同一条判据：`dominatorIntervals` 无标签、无 arm，是纯算法（DFS postorder、
+predecessor CSR、迭代 idom、dominator-tree 区间四段）；`Emitter.emitSwitch` 无标签、4 层嵌套，
+是发射相位，但前半段是必须在任何 append 之前完成的只读 case 收集；`BodyTree.walkBody` 的 8 行
+标签是容器种类分派；`expandSpawnOne` 与 `emitChildCall` 是 spawn/zcall 的发射相位；
+`SuspensionGraph.build` 的 12 个 arm 是控制流边目录（另有 5 层控制嵌套），与 `Emitter.emitBody`
+同形，`suspension-graph-arms` 按 arm 对表。
 
-**处置（排期评估，不在本条的拆分提交内）**：逐条用 `source-metrics.py` 的 own/code、标签行、
-arm、嵌套读数判断 split 或 no-split；split 按本条“修法”的验收（纯重构、四条水线命令、
-`perf-baseline.md` 读数不变），no-split 把理由写进上方“不拆清单”。优先级：
-`dominatorIntervals`（120+ code、无标签，最像可拆的纯算法）与 `BodyTree.walkBody`（先确认它是否
-只是容器目录）先评估；`expandSpawnOne`/`emitChildCall` 随 spawn/zcall 主题；`SuspensionGraph.build`
-先确认按 arm 拆是否只是把 switch 摊成 12 个一臂函数，判词随 suspension graph 主题；
-`Emitter.emitSwitch` 最后（发射序敏感）。六条都有判词后，本条目的 long-body 账才闭合。
+**处置（排期评估，不在本条的拆分提交内）**：判词已按读数落定：`dominatorIntervals` 与
+`Emitter.emitSwitch` 的只读收集段 split，其余四条 no-split，理由已进上方“不拆清单”。优先级：
+`dominatorIntervals` 先做（纯算法、无标签、已有三条单测），`Emitter.emitSwitch` 的收集段随后
+（发射半段保持原位，`dispatch-shape`/`body-containers` 钉子照旧）；另外四条随各自主题复核：
+`expandSpawnOne`/`emitChildCall` 随 spawn/zcall，`SuspensionGraph.build` 随 suspension graph，
+`BodyTree.walkBody` 随 body-containers。六条判词落定后，本条目的 long-body 账 = 两处排期
+（`lowerZFnBodyInner`、`SlotLayout.init`）+ 两处 split（`dominatorIntervals`、`emitSwitch` 收集段）+
+十一条 no-split。
 
-**回归钉（候选，按最终判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
-`BodyTree.walkBody` 的 `body-containers`；`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；
-`SuspensionGraph.build` 的 `suspension-graph-arms` 与 `SuspendCrossingFixture` 单测；
-`expandSpawnOne` 的 `run-tests.sh spawn`；`Emitter.emitChildCall` 的 `run-tests.sh zcall` 与
-`zcall-frame-transfer`/`zcall-pc-store`/`zcall-tail-cancel`。
+**回归钉（按判词取）**：`dominatorIntervals` 的三条单测与 `run-unit.sh z_lowering`；
+`Emitter.emitSwitch` 的 `dispatch-shape`/`body-containers`；no-split 四条各自的钉子保留
+（`BodyTree.walkBody` 的 `body-containers`、`SuspensionGraph.build` 的
+`suspension-graph-arms` 与 `SuspendCrossingFixture` 单测、`expandSpawnOne` 的
+`run-tests.sh spawn`、`Emitter.emitChildCall` 的 `run-tests.sh zcall` 与
+`zcall-frame-transfer`/`zcall-pc-store`/`zcall-tail-cancel`），改动它们时仍按这些钉复验。
+
+**同一工具的 deep-nesting 读数（2026-11-20，树 `0dc779f8`；不在本条的 long-body 账内）**：
+`findNextExpansionInstRec`（`src/z_lowering/InstLoc.zig:63`，54/44，6 层）、`locateInstRec`
+（`InstLoc.zig:135`，84/76，5 层）、`splitBodyParams`（`BodyPipeline.zig:45`，29/27，5 层）、
+`assertLocalPlacements`（`EmittedBody.zig:606`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
+前两条是容器分派/递归，`splitBodyParams` 是 `else if` 链；只有 `assertLocalPlacements` 的
+body→operand→contains→pos_of→switch 是可顺手压平的小项，不排期。
 
 **验收**：重建 stage3 后，`perf-baseline.md` 的帧／指令读数与 §2 水线相等（指纹会变），
 `./work/run-tests.sh`、`./work/run-reject.sh`、`./work/run-unit.sh z_lowering`、`./work/gates.sh`
