@@ -17,6 +17,11 @@ const Slot = enum {
     busy,
 };
 
+const Bounds = struct {
+    low: usize,
+    high: usize,
+};
+
 const Config = struct {
     /// A member declaration: a named constant written directly in the container body, which an
     /// anchor can name (`Config.fallback_name`) but no field or function fact reaches.
@@ -24,6 +29,9 @@ const Config = struct {
 
     name: []const u8,
     slots: []Slot,
+    /// A field whose default is a typed literal: the rewrite drops the type this annotation
+    /// already spells, which is the field shape rather than a declaration.
+    bounds: Bounds = Bounds{ .low = 0, .high = 0 },
 };
 
 /// Report how many slots are busy and how much of the name the cursor reaches.
@@ -78,6 +86,10 @@ pub fn run(config: Config) Slot {
     };
 
     const fallback: Config = .{ .name = config.name, .slots = config.slots };
+    // The typed spelling of the same literal, and a container field carrying one: the two shapes a
+    // rewrite has to tell apart from the anonymous literal above, because their type text sits on
+    // the other side of the `=`.
+    const copied = Config{ .name = config.name, .slots = config.slots };
     const choice: Slot = if (Inner.busyCount(fallback.slots) == 0) .free else .busy;
     switch (choice) {
         .free => {

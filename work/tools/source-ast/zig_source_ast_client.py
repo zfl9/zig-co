@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -164,6 +164,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             "fields",
             "root_declarations",
             "root_fields",
+            "initializers",
             "token_facts",
         ):
             if not isinstance(record.get(field), list):
@@ -279,6 +280,18 @@ def load_file(path: str | Path) -> dict[str, Any]:
 def load_source(path: str | Path) -> SourceText:
     """Load one file's text aligned to the spans its record publishes."""
     return SourceText(path, load_file(path))
+
+
+def initializers(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return every declaration whose initializer is a struct or array literal.
+
+    One entry per declaration, in source order, carrying the literal's kind, its own type span
+    (empty for an anonymous `.{ ... }`), the brace an anonymous rewrite puts its `.` in front of,
+    and the annotation and name the declaration already writes. A declaration whose initializer is
+    a call, a name or a block publishes nothing, so a consumer sees the absence rather than a
+    guess.
+    """
+    return list(record.get("initializers", ()))
 
 
 def members_for_container(record: dict[str, Any], container: dict[str, Any]) -> list[dict[str, Any]]:

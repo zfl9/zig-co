@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Normalize blank lines and move top-level test blocks to the end of Zig files.
+"""Normalize Zig layout: blank lines, top-level tests, and a literal's type.
 
-The source index supplies every top-level declaration's span, so the tool never guesses a scope
-from indentation or counts braces. It makes two independent layout decisions:
+The source index supplies every declaration's span, so the tool never guesses a scope from
+indentation or counts braces. It makes three independent layout decisions:
 
   * imports keep their existing grouping; one blank line separates the last import from the
     first declaration;
@@ -14,11 +14,21 @@ from indentation or counts braces. It makes two independent layout decisions:
   * inside a container, functions get the same one-line separation from their preceding field,
     member or function, while field groups stay dense;
   * top-level `test` blocks move to the end of the file as one trailing group, in source order,
-    with their attached comments.
+    with their attached comments;
+  * a struct or array literal carries no type of its own: `var layout: SlotLayout = .{};` rather
+    than `var layout = SlotLayout{};`. The type moves into the declaration's annotation, and a
+    literal that already has an annotation drops its redundant copy.
 
 Only whitespace-only gaps (optionally ending in the field comma or container semicolon that ends
 the preceding declaration) are rewritten. A gap holding a section banner or a free-standing
 comment is left alone and reported, because deleting prose is not a layout decision.
+
+The literal rule is not cosmetic. `T{...}` builds a complete value and stores it, while `.{...}`
+initializes the declaration's storage field by field, so the two spellings differ in what a field
+initializer may read of the destination and in how many stores a packed struct's fields cost. The
+anonymous form is the one the language documents for a value whose type the declaration states.
+The rule declines the rewrites that would not be the same program: an inferred array length, a
+type declared in place, a type that disagrees with the annotation, and a type carrying a comment.
 
 The tool is a dry run unless `--apply` is passed. Before writing it re-indexes the rewritten bytes
 and proves that a second planning pass finds nothing to do, so a write that would not be idempotent
@@ -31,9 +41,16 @@ occurrences naively. Detection does not rewrite; `--apply` is ignored in this mo
 
 Usage:
     python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--tests-to-end]
-        [--blank-lines] [--verbose] [--unused-imports]
+        [--blank-lines] [--literal-types] [--verbose] [--unused-imports] [--literal-check]
 
-Exit status is 0 on a successful dry run or apply, 1 when --unused-imports finds a dead import,
+`--literal-check` switches the literal rule to detection, the way `--unused-imports` does for
+imports: it reports the declarations still spelled with a typed literal and exits 1, so the rule can
+be enforced by a gate instead of by whoever remembers to run the rewriter. It reports only the
+rewrites the apply mode would perform, never the ones it declines for a stated reason. The rule is
+not a gate on this tree yet: turning the tree over to the anonymous spelling and adding the gate
+are one change, because a gate arrives red on the tree it lands on.
+
+Exit status is 0 on a successful dry run, apply or check, 1 when a detection mode finds something,
 2 on an index or layout error.
 """
 
@@ -56,9 +73,11 @@ sys.path.insert(0, str(TOOL_DIR / "lib"))
 sys.path.insert(0, str(TOOL_DIR / "source-ast"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from strip_comments import strip_comments  # noqa: E402 (the one blanker of prose)
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
     fields_for_container,
+    initializers,
     innermost_container,
     load_files,
     members_for_container,
@@ -143,6 +162,14 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="normalize blank lines between declarations",
     )
     parser.add_argument(
+        "--literal-types",
+        action="store_true",
+        help=(
+            "prefer the anonymous literal: move a literal's type into the declaration's"
+            " annotation and drop it from the initializer"
+        ),
+    )
+    parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
@@ -152,6 +179,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--unused-imports",
         action="store_true",
         help="report top-level imports and type aliases no reachable code references",
+    )
+    parser.add_argument(
+        "--literal-check",
+        action="store_true",
+        help="report declarations a typed literal still spells the long way, and exit 1",
     )
     return parser.parse_args(argv)
 
@@ -583,6 +615,139 @@ def plan_container_blank_lines(
     return edits, skipped
 
 
+def plan_literal_types(
+    raw: bytes, record: dict[str, Any]
+) -> tuple[list[Edit], list[str]]:
+    """Move a literal's type out of the initializer and into the declaration's annotation.
+
+    `var layout = SlotLayout{};` constructs a complete value and then copies it into the
+    declaration, while `var layout: SlotLayout = .{};` hands the declaration's storage to the
+    literal and initializes it in place. The difference is not only a copy the optimizer usually
+    removes: the anonymous form initializes field by field against the destination, so the two
+    spellings differ in what a field initializer may read. This rule prefers the anonymous form,
+    the spelling the language documents for a value whose type the declaration already states.
+
+    Two shapes yield an edit, and each is a fact rather than a text pattern:
+
+      * a typed literal with no annotation -- the type moves onto the declaration as a copy of its
+        own source text, so `Foo`, `[3]u8` and `@TypeOf(other)` all arrive spelled as written;
+      * a typed literal whose annotation names the same type -- the redundant type in front of the
+        brace is dropped, since moving it would only repeat what is already there.
+
+    An anonymous literal is already in the preferred shape and yields nothing.
+
+    Rewrites are declined, with a reason, where the substitution is not the same program: an
+    inferred array length (`[_]u8{}` cannot become `x: [_]u8 = .{}`, which the compiler rejects as
+    "unable to infer array size"), a container declared inside the literal's type expression (its
+    text names no type that the annotation could repeat), a type whose text does not match the
+    annotation after whitespace is removed (a different coercion, or a different type spelled the
+    same way), and a comment between the type and the literal's brace (the rewrite deletes that
+    range, so the comment would be lost rather than moved).
+    """
+    edits: list[Edit] = []
+    skipped: list[str] = []
+
+    def text(span: dict[str, int]) -> str:
+        return raw[span["start"] : span["end"]].decode("utf-8")
+
+    def collapsed(value: str) -> str:
+        return "".join(value.split())
+
+    def carries_prose(span: dict[str, int]) -> bool:
+        """Whether a slice of source holds anything but code.
+
+        The check runs on the blanked text: a comment is replaced by spaces, a string literal by
+        spaces, and the comparison is between the two slices of the same length. A span whose
+        blanked form differs from its raw form has prose inside it.
+        """
+        if span["end"] <= span["start"]:
+            return False
+        raw_slice = raw[span["start"] : span["end"]].decode("utf-8")
+        return strip_comments(raw_slice) != raw_slice
+
+    for fact in initializers(record):
+        span = fact["span"]
+        line = raw.count(b"\n", 0, span["start"]) + 1
+        name = text(fact["name_span"]) if fact["name_span"]["end"] > fact["name_span"]["start"] else "<unnamed>"
+        annotation = text(fact["annotation_span"])
+        literal_type = text(fact["type_span"])
+
+        if fact["type_span"]["end"] <= fact["type_span"]["start"]:
+            continue
+
+        if fact["inferred_length"]:
+            skipped.append(
+                f"{name} at line {line}: {literal_type.strip()} infers its length, and an "
+                "annotation cannot spell `_`"
+            )
+            continue
+
+        if fact["anonymous_type"]:
+            skipped.append(
+                f"{name} at line {line}: {literal_type.strip()} declares a type in place, "
+                "which no annotation can name"
+            )
+            continue
+
+        # The rewrite deletes everything between the type and the literal's brace, so prose there
+        # -- a comment after the type, a comment inside the type -- would be deleted rather than
+        # moved. A comment inside the type expression alone would also ride into the annotation,
+        # which is the same loss in the other direction.
+        removal = {"start": fact["type_span"]["start"], "end": fact["brace_span"]["start"]}
+        if carries_prose(removal):
+            skipped.append(
+                f"{name} at line {line}: a comment sits between the type and the literal's "
+                "brace, where the rewrite would delete it"
+            )
+            continue
+
+        if annotation:
+            if collapsed(annotation) != collapsed(literal_type):
+                skipped.append(
+                    f"{name} at line {line}: the annotation spells {annotation.strip()} and the "
+                    f"literal {literal_type.strip()}; the two are not interchangeable"
+                )
+                continue
+            edits.append(
+                Edit(
+                    start=fact["type_span"]["start"],
+                    end=fact["brace_span"]["start"],
+                    replacement=b".",
+                    description=(
+                        f"drop the redundant {literal_type.strip()} from the initializer of {name}"
+                    ),
+                    line=line,
+                )
+            )
+            continue
+
+        # The type goes where the name is, after any `align(...)`/`linksection(...)` clause would
+        # be, which is the grammar's own order: `const name: T align(8) = ...`. The literal's type
+        # is inserted directly behind the name, and the literal itself loses it.
+        name_end = fact["name_span"]["end"]
+        type_start = fact["type_span"]["start"]
+        brace_start = fact["brace_span"]["start"]
+        edits.append(
+            Edit(
+                start=name_end,
+                end=name_end,
+                replacement=f": {literal_type}".encode("utf-8"),
+                description=f"annotate {name} with the type its literal spells",
+                line=line,
+            )
+        )
+        edits.append(
+            Edit(
+                start=type_start,
+                end=brace_start,
+                replacement=b".",
+                description=f"drop the type from the initializer of {name}",
+                line=line,
+            )
+        )
+    return edits, skipped
+
+
 def plan_blank_lines(
     raw: bytes, record: dict[str, Any]
 ) -> tuple[list[Edit], list[str]]:
@@ -734,6 +899,7 @@ def plan_files(
     *,
     tests_to_end: bool,
     blank_lines: bool,
+    literal_types: bool,
     verbose: bool,
 ) -> list[FilePlan]:
     raw_by_path = {path: path.read_bytes() for path in paths}
@@ -751,17 +917,27 @@ def plan_files(
         moved_by_path[path] = moved
 
     edits_by_path: dict[pathlib.Path, list[Edit]] = {path: [] for path in paths}
-    if blank_lines:
+    if blank_lines or literal_types:
         # A test move changes byte offsets, so the second plan reads the index of the staged
         # bytes rather than shifting the first plan's spans by hand.
         moved_paths = {path: staged[path] for path in paths if moved_by_path[path]}
         staged_records = index_staged_files(moved_paths)
         for path in paths:
             record = staged_records.get(path, records[str(path)])
-            edits, skipped = plan_blank_lines(staged[path], record)
-            if verbose:
-                for message in skipped:
-                    print(f"skip {display_path(path)}: {message}", file=sys.stderr)
+            edits: list[Edit] = []
+            if blank_lines:
+                blank_edits, skipped = plan_blank_lines(staged[path], record)
+                edits.extend(blank_edits)
+                if verbose:
+                    for message in skipped:
+                        print(f"skip {display_path(path)}: {message}", file=sys.stderr)
+            if literal_types:
+                literal_edits, skipped = plan_literal_types(staged[path], record)
+                edits.extend(literal_edits)
+                if verbose:
+                    for message in skipped:
+                        print(f"keep {display_path(path)}: {message}", file=sys.stderr)
+            edits.sort(key=lambda edit: edit.start)
             staged[path] = apply_edits(staged[path], edits)
             edits_by_path[path] = edits
 
@@ -777,7 +953,9 @@ def plan_files(
     ]
 
 
-def verify_plans(plans: list[FilePlan], *, tests_to_end: bool, blank_lines: bool) -> None:
+def verify_plans(
+    plans: list[FilePlan], *, tests_to_end: bool, blank_lines: bool, literal_types: bool
+) -> None:
     """Re-index the rewritten bytes and prove a second pass has nothing left to do."""
     changed = {plan.path: plan.rewritten for plan in plans if plan.changed}
     if not changed:
@@ -798,6 +976,12 @@ def verify_plans(plans: list[FilePlan], *, tests_to_end: bool, blank_lines: bool
             edits, _ = plan_blank_lines(raw, record)
             if edits:
                 problems.append(f"{plan.path}: a second pass still plans {len(edits)} edit(s)")
+        if literal_types:
+            edits, _ = plan_literal_types(raw, record)
+            if edits:
+                problems.append(
+                    f"{plan.path}: a second pass still rewrites {len(edits)} literal type(s)"
+                )
     if problems:
         raise SourceAstError("layout: the rewrite is not idempotent: " + "; ".join(problems))
 
@@ -842,9 +1026,37 @@ def main(argv: list[str]) -> int:
         print("tidy-zig-layout: no unused imports")
         return 0
 
-    if not args.tests_to_end and not args.blank_lines:
+    if args.literal_check:
+        try:
+            paths = source_paths(args.root)
+            records = load_files([str(path) for path in paths])
+            findings = []
+            for path in paths:
+                raw = path.read_bytes()
+                edits, _ = plan_literal_types(raw, records[str(path)])
+                for edit in edits:
+                    findings.append((path, edit.line, edit.description))
+        except SourceAstError as error:
+            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            return 2
+        # One finding per rewrite, not per declaration: a declaration whose type moves is two
+        # edits, and reporting half of it would describe a source state that never exists.
+        declarations = {(path, line) for path, line, _ in findings}
+        for path, line, description in findings:
+            print(f"{display_path(path)}:{line}: {description}")
+        if findings:
+            print(
+                f"tidy-zig-layout: {len(declarations)} declaration(s) still spell the literal's "
+                "type; run with --literal-types --apply"
+            )
+            return 1
+        print("tidy-zig-layout: no typed literals to rewrite")
+        return 0
+
+    if not args.tests_to_end and not args.blank_lines and not args.literal_types:
         args.tests_to_end = True
         args.blank_lines = True
+        args.literal_types = True
 
     try:
         paths = source_paths(args.root)
@@ -854,12 +1066,14 @@ def main(argv: list[str]) -> int:
             records,
             tests_to_end=args.tests_to_end,
             blank_lines=args.blank_lines,
+            literal_types=args.literal_types,
             verbose=args.verbose,
         )
         verify_plans(
             plans,
             tests_to_end=args.tests_to_end,
             blank_lines=args.blank_lines,
+            literal_types=args.literal_types,
         )
     except SourceAstError as error:
         print(f"tidy-zig-layout: {error}", file=sys.stderr)
@@ -872,7 +1086,7 @@ def main(argv: list[str]) -> int:
         relative = display_path(plan.path)
         print(
             f"{relative}: {len(plan.moved_tests)} test block(s), "
-            f"{len(plan.edits)} blank-line edit(s)"
+            f"{len(plan.edits)} layout edit(s)"
         )
         if args.verbose:
             for test in plan.moved_tests:
@@ -887,7 +1101,7 @@ def main(argv: list[str]) -> int:
     if not args.apply:
         print(
             f"tidy-zig-layout: {len(changed)} file(s), {moved_total} test block(s), "
-            f"{edit_total} blank-line edit(s); dry run, pass --apply to write"
+            f"{edit_total} layout edit(s); dry run, pass --apply to write"
         )
         return 0
 
@@ -895,7 +1109,7 @@ def main(argv: list[str]) -> int:
         write_file(plan.path, plan.rewritten)
     print(
         f"tidy-zig-layout: wrote {len(changed)} file(s), moved {moved_total} test block(s), "
-        f"applied {edit_total} blank-line edit(s)"
+        f"applied {edit_total} layout edit(s)"
     )
     return 0
 

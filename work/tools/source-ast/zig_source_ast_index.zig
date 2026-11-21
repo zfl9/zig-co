@@ -148,6 +148,46 @@ pub const RootFieldFact = struct {
     span: Span,
 };
 
+/// One declaration whose initializer is a struct or array literal, published as the spans a
+/// rewrite needs.
+///
+/// The two shapes are one language decision with different code behind them: `Foo{ ... }` names
+/// its type, evaluates every field expression on its own, and stores the finished value, while
+/// `.{ ... }` takes its type from context and initializes the result location field by field. A
+/// style rule that moves the type into the declaration's annotation therefore has to know which
+/// shape it is looking at, where the type text sits, which brace opens the literal, and what the
+/// annotation would attach to -- and every one of those is an AST position, not a text pattern.
+///
+/// Fields are published here too: `field: T = T{ ... }` needs the same brace rewrite, and its
+/// annotation already exists, so the rule only has to drop the redundant type.
+pub const InitializerFact = struct {
+    id: u32,
+    /// The whole declaration, from `pub`/`const`/`var` through the semicolon, or the field through
+    /// its value expression.
+    span: Span,
+    /// `struct` or `array`: which literal the initializer is.
+    literal_kind: []const u8,
+    /// The type expression written in front of the literal's brace, empty when the literal is
+    /// anonymous (`.{ ... }`).
+    type_span: Span,
+    /// The literal's opening brace: the token an anonymous rewrite introduces its `.` in front of.
+    brace_span: Span,
+    /// The declaration's own type annotation, empty when the declaration infers its type.
+    annotation_span: Span,
+    /// The declared name's token, empty when the declaration has none.
+    name_span: Span,
+    /// The literal's array length expression is `_`, which no declaration annotation can spell:
+    /// `var x: [_]u8 = .{ ... }` is rejected as "unable to infer array size", while
+    /// `var x = [_]u8{ ... }` is exactly the spelling this flag reports.
+    inferred_length: bool,
+    /// The literal's type expression declares a container in place (`struct { ... }`,
+    /// `union(...) { ... }`, `enum { ... }`, `opaque {}`) or a function body type rather than
+    /// naming one. Moving such a type into the annotation would write the declaration out there
+    /// and leave the initializer's `.{ ... }` with no type to infer from context -- the second
+    /// spelling declares a *different* anonymous type, which is what makes the pair unequal.
+    anonymous_type: bool,
+};
+
 pub const Index = struct {
     functions: std.ArrayList(FunctionFact),
     switches: std.ArrayList(SwitchFact),
@@ -160,6 +200,7 @@ pub const Index = struct {
     members: std.ArrayList(MemberFact),
     root_declarations: std.ArrayList(RootDeclarationFact),
     root_fields: std.ArrayList(RootFieldFact),
+    initializers: std.ArrayList(InitializerFact),
 
     pub fn init() Index {
         return .{
@@ -174,6 +215,7 @@ pub const Index = struct {
             .members = .empty,
             .root_declarations = .empty,
             .root_fields = .empty,
+            .initializers = .empty,
         };
     }
 
@@ -189,6 +231,7 @@ pub const Index = struct {
         self.members.deinit(allocator);
         self.root_declarations.deinit(allocator);
         self.root_fields.deinit(allocator);
+        self.initializers.deinit(allocator);
     }
 };
 
@@ -478,7 +521,177 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         });
     }
 
+    // Declarations whose initializer is a struct or array literal. Every scope is visited, because
+    // a rewrite of the literal's spelling is a declaration-level edit wherever the declaration is
+    // written; a function's local is the common case, and a container field is the case where the
+    // annotation already exists.
+    for (node_tags, 0..) |tag, raw_index| {
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        switch (tag) {
+            .global_var_decl, .local_var_decl, .simple_var_decl, .aligned_var_decl => {
+                const declaration = tree.fullVarDecl(node) orelse continue;
+                const init_node = declaration.ast.init_node.unwrap() orelse continue;
+                try appendInitializer(allocator, &index, tree, .{
+                    .span = source_ast.nodeSpan(tree, node),
+                    .init_node = init_node,
+                    .annotation = declaration.ast.type_node,
+                    .name_span = declarationNameSpan(tree, declaration.ast.mut_token),
+                });
+            },
+            .container_field, .container_field_init, .container_field_align => {
+                const field = tree.fullContainerField(node) orelse continue;
+                const init_node = field.ast.value_expr.unwrap() orelse continue;
+                try appendInitializer(allocator, &index, tree, .{
+                    .span = source_ast.nodeSpan(tree, node),
+                    .init_node = init_node,
+                    .annotation = field.ast.type_expr,
+                    .name_span = spanOfToken(tree, field.ast.main_token),
+                });
+            },
+            else => {},
+        }
+    }
+
+    // Node order is not source order, and the rewrite plans edits by offset: publishing the facts
+    // in the order the reader sees them is what lets a consumer report a file top to bottom.
+    std.mem.sort(
+        InitializerFact,
+        index.initializers.items,
+        {},
+        struct {
+            fn lessThan(_: void, left: InitializerFact, right: InitializerFact) bool {
+                return left.span.start < right.span.start;
+            }
+        }.lessThan,
+    );
+    for (index.initializers.items, 0..) |*initializer, position| {
+        initializer.id = @intCast(position);
+    }
+
     return index;
+}
+
+const InitializerSource = struct {
+    span: Span,
+    init_node: Ast.Node.Index,
+    annotation: Ast.Node.OptionalIndex,
+    name_span: Span,
+};
+
+/// Publish one declaration's literal initializer when it has one.
+///
+/// A literal's kind is read from the parser's own classification: `fullStructInit` covers both
+/// `Foo{ ... }` and `.{ ... }` (the latter has no `type_expr`), and `fullArrayInit` covers the
+/// array spellings. Everything else -- a call, a name, a block -- is not a literal and yields no
+/// fact, so a consumer sees "no initializer here" rather than a guess at what the expression is.
+fn appendInitializer(
+    allocator: Allocator,
+    index: *Index,
+    tree: *const Ast,
+    source: InitializerSource,
+) !void {
+    var literal_buffer: [2]Ast.Node.Index = undefined;
+    const found: struct {
+        literal_kind: []const u8,
+        type_expr: Ast.Node.OptionalIndex,
+        lbrace: Ast.TokenIndex,
+    } = found: {
+        if (tree.fullStructInit(&literal_buffer, source.init_node)) |literal| {
+            break :found .{
+                .literal_kind = "struct",
+                .type_expr = literal.ast.type_expr,
+                .lbrace = literal.ast.lbrace,
+            };
+        }
+        if (tree.fullArrayInit(&literal_buffer, source.init_node)) |literal| {
+            break :found .{
+                .literal_kind = "array",
+                .type_expr = literal.ast.type_expr,
+                .lbrace = literal.ast.lbrace,
+            };
+        }
+        return;
+    };
+
+    // A literal's own type expression can hold an inferred length, and an annotation cannot spell
+    // one: `var x: [_]u8 = .{ ... }` is rejected as "unable to infer array size". The scan is
+    // token-level over the type's own span, so `[3][_]u8` is caught as well as `[_]u8`; `_` lexes
+    // as an identifier and the only place it may stand in a type is an array length, which is
+    // exactly the identifier a `[` precedes.
+    const inferred_length = if (found.type_expr.unwrap()) |type_node|
+        typeHasInferredLength(tree, type_node)
+    else
+        false;
+    // A container declared inside the type expression cannot be lifted into an annotation: the
+    // keywords are read from the token stream, so an identifier or a doc comment that happens to
+    // contain `struct` is not a container declaration.
+    const anonymous_type = if (found.type_expr.unwrap()) |type_node|
+        typeDeclaresContainer(tree, type_node)
+    else
+        false;
+
+    try index.initializers.append(allocator, .{
+        .id = @intCast(index.initializers.items.len),
+        .span = source.span,
+        .literal_kind = found.literal_kind,
+        .type_span = if (found.type_expr.unwrap()) |type_node| source_ast.nodeSpan(tree, type_node) else Span{ .start = 0, .end = 0 },
+        .brace_span = spanOfToken(tree, found.lbrace),
+        .annotation_span = if (source.annotation.unwrap()) |type_node| source_ast.nodeSpan(tree, type_node) else Span{ .start = 0, .end = 0 },
+        .name_span = source.name_span,
+        .inferred_length = inferred_length,
+        .anonymous_type = anonymous_type,
+    });
+}
+
+/// Whether a type expression declares a container or a function type in place.
+///
+/// `struct`, `union`, `enum` and `opaque` open a declaration; `fn` opens a signature. A type that
+/// carries one of them is written out where it appears rather than named, so lifting its text into
+/// a declaration's annotation would move the declaration without giving it a name.
+fn typeDeclaresContainer(tree: *const Ast, type_node: Ast.Node.Index) bool {
+    const first = tree.firstToken(type_node);
+    const last = tree.lastToken(type_node);
+    var token = first;
+    while (token <= last) : (token += 1) {
+        switch (tree.tokenTag(token)) {
+            .keyword_struct, .keyword_union, .keyword_enum, .keyword_opaque, .keyword_fn => return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Whether a type expression spells an inferred array length anywhere inside it.
+fn typeHasInferredLength(tree: *const Ast, type_node: Ast.Node.Index) bool {
+    const first = tree.firstToken(type_node);
+    const last = tree.lastToken(type_node);
+    var token = first;
+    while (token <= last) : (token += 1) {
+        if (tree.tokenTag(token) != .identifier) continue;
+        if (!std.mem.eql(u8, tree.tokenSlice(token), "_")) continue;
+        if (token > 0 and tree.tokenTag(token - 1) == .l_bracket) return true;
+    }
+    return false;
+}
+
+/// The span of the identifier a `const`/`var` writes after its mutability keyword.
+fn declarationNameSpan(tree: *const Ast, mut_token: Ast.TokenIndex) Span {
+    var token = mut_token + 1;
+    while (token < tree.tokens.len) : (token += 1) {
+        switch (tree.tokenTag(token)) {
+            .identifier => return spanOfToken(tree, token),
+            .equal, .semicolon => return Span{ .start = 0, .end = 0 },
+            else => {},
+        }
+    }
+    return Span{ .start = 0, .end = 0 };
+}
+
+fn spanOfToken(tree: *const Ast, token: Ast.TokenIndex) Span {
+    return .{
+        .start = tree.tokenStart(token),
+        .end = tree.tokenStart(token) + @as(u32, @intCast(tree.tokenSlice(token).len)),
+    };
 }
 
 /// The name a root declaration writes, or null for a `test` without one and for a `comptime` block.
@@ -1059,4 +1272,83 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
     try std.testing.expectEqualStrings("answer", index.root_declarations.items[2].name.?);
     try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[6].name.?);
     try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[7].name);
+}
+
+test "initializer facts separate a typed literal from an anonymous one" {
+    // One declaration per shape the rewrite distinguishes: a typed struct literal, an anonymous
+    // struct literal, a typed array literal whose length is spelled out, and one whose length is
+    // inferred with `_`. The last two are the pair an annotation cannot interchange, which is why
+    // `inferred_length` is published rather than left to a text comparison.
+    const source =
+        "const T = struct { a: u32 };\n" ++
+        "fn f(x: u32) void {\n" ++
+        "    const typed = T{ .a = x };\n" ++
+        "    const anon: T = .{ .a = x };\n" ++
+        "    const sized = [2]u32{ x, x };\n" ++
+        "    const inferred = [_]u32{ x, x };\n" ++
+        "    _ = .{ typed, anon, sized, inferred };\n" ++
+        "}\n" ++
+        "const Fielded = struct {\n" ++
+        "    field: T = T{ .a = 0 },\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 5), index.initializers.items.len);
+
+    const typed = index.initializers.items[0];
+    try std.testing.expectEqualStrings("struct", typed.literal_kind);
+    try std.testing.expectEqualStrings("T", document.source[typed.type_span.start..typed.type_span.end]);
+    try std.testing.expectEqualStrings("{", document.source[typed.brace_span.start..typed.brace_span.end]);
+    try std.testing.expectEqual(@as(u32, 0), typed.annotation_span.end);
+    try std.testing.expectEqualStrings("typed", document.source[typed.name_span.start..typed.name_span.end]);
+    try std.testing.expect(!typed.inferred_length);
+
+    // The anonymous literal already has an annotation and no type of its own: the pair of facts
+    // that says "nothing to move, and a redundant spelling to drop".
+    const anon = index.initializers.items[1];
+    try std.testing.expectEqualStrings("struct", anon.literal_kind);
+    try std.testing.expectEqual(@as(u32, 0), anon.type_span.end);
+    try std.testing.expectEqualStrings("T", document.source[anon.annotation_span.start..anon.annotation_span.end]);
+    try std.testing.expectEqualStrings("{", document.source[anon.brace_span.start..anon.brace_span.end]);
+
+    const sized = index.initializers.items[2];
+    try std.testing.expectEqualStrings("array", sized.literal_kind);
+    try std.testing.expectEqualStrings("[2]u32", document.source[sized.type_span.start..sized.type_span.end]);
+    try std.testing.expect(!sized.inferred_length);
+
+    const inferred = index.initializers.items[3];
+    try std.testing.expectEqualStrings("array", inferred.literal_kind);
+    try std.testing.expectEqualStrings("[_]u32", document.source[inferred.type_span.start..inferred.type_span.end]);
+    try std.testing.expect(inferred.inferred_length);
+
+    // A container field is the shape whose annotation already exists: the rewrite only has to drop
+    // the redundant type in front of the literal, and the fact publishes the field's name so a
+    // report can say which declaration it edits.
+    const field = index.initializers.items[4];
+    try std.testing.expectEqualStrings("struct", field.literal_kind);
+    try std.testing.expectEqualStrings("T", document.source[field.type_span.start..field.type_span.end]);
+    try std.testing.expectEqualStrings("T", document.source[field.annotation_span.start..field.annotation_span.end]);
+    try std.testing.expectEqualStrings("field", document.source[field.name_span.start..field.name_span.end]);
+}
+
+test "an inferred length is found inside a composed type expression" {
+    // `[3][_]u8` is the shape a single-token check reads as an ordinary length: the `_` is not the
+    // outermost count, and an annotation cannot spell it either. The scan therefore covers the
+    // whole type expression rather than its first array level.
+    const source =
+        "const grid = [3][_]u8{ .{ 1, 2 }, .{ 3, 4 }, .{ 5, 6 } };\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), index.initializers.items.len);
+    try std.testing.expect(index.initializers.items[0].inferred_length);
 }

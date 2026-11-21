@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 8;
+const SchemaVersion: u32 = 9;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -204,6 +204,42 @@ pub fn emitBatch(
 
             try output.objectField("span");
             try writeSpan(&output, field.span);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("initializers");
+        try output.beginArray();
+        for (index.initializers.items) |initializer| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(initializer.id);
+
+            try output.objectField("span");
+            try writeSpan(&output, initializer.span);
+
+            try output.objectField("literal_kind");
+            try output.write(initializer.literal_kind);
+
+            try output.objectField("type_span");
+            try writeSpan(&output, initializer.type_span);
+
+            try output.objectField("brace_span");
+            try writeSpan(&output, initializer.brace_span);
+
+            try output.objectField("annotation_span");
+            try writeSpan(&output, initializer.annotation_span);
+
+            try output.objectField("name_span");
+            try writeSpan(&output, initializer.name_span);
+
+            try output.objectField("inferred_length");
+            try output.write(initializer.inferred_length);
+
+            try output.objectField("anonymous_type");
+            try output.write(initializer.anonymous_type);
 
             try output.endObject();
         }
