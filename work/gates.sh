@@ -281,10 +281,13 @@ gate c-opt "$G/check-c-opt-flags.sh"
 # parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
 # section banners are checked against each other in order (work/tools/gates/check-section-map.py).
 gate section-map python3 "$G/check-section-map.py"
-# A namespace import no code references is invisible to the compiler and to every functional test:
-# it still compiles and the module's declarations still load. The tidy detector follows the import
-# graph, so a type alias kept alive only by another dead alias is reported too.
-gate unused-imports python3 "$G/../tidy-zig-layout.py" --unused-imports
+# A file-scope declaration no code references is invisible to the compiler and to every functional
+# test: it still compiles and its own body still loads. Zig has no package privacy, so a private
+# declaration is reachable only from its own file -- the same surplus for a helper, a table, and a
+# namespace import, which is why one detector covers all three. It iterates to a fixed point, so a
+# declaration named only from another dead declaration is reported as well, and `pub`/`export`/
+# `extern` stay out because their consumer is outside this file or this object.
+gate unused-decls python3 "$G/../tidy-zig-layout.py" --unused-decls
 # A typed literal where the declaration already states the type constructs a value and stores it,
 # while the anonymous form initializes the declaration's storage field by field; a packed struct's
 # field store is one store on the first path and a read-modify-write on the second, and a field

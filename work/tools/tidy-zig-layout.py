@@ -39,17 +39,19 @@ fails instead of landing. `--check` is the gate form of that dry run: it reports
 rewrite and exits 1 without writing, so drift cannot land while nobody remembers to re-run the
 tool. `--apply` and `--check` are exclusive.
 
-`--unused-imports` switches the tool to detection: it reports every top-level import or type
-alias that no reachable code references, and exits 1 when it finds one. An import used only by
-another unused import is itself unused, so the check follows the import graph rather than counting
-occurrences naively. Detection does not rewrite; `--apply` is ignored in this mode.
+`--unused-decls` switches the tool to detection: it reports every file-scope `const`, `var`, `fn`
+or import that no reachable code references, and exits 1 when it finds one. Zig has no package
+privacy, so a private declaration is reachable only from its own file and one rule covers an unused
+helper and an unused import alike. A declaration named only from another dead declaration is dead
+too, so the check iterates to a fixed point instead of counting occurrences naively. Detection does
+not rewrite; `--apply` is ignored in this mode.
 
 Usage:
     python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--check] [--tests-to-end]
-        [--blank-lines] [--literal-types] [--verbose] [--unused-imports] [--literal-check]
+        [--blank-lines] [--literal-types] [--verbose] [--unused-decls] [--literal-check]
 
-`--literal-check` switches the literal rule to detection, the way `--unused-imports` does for
-imports: it reports the declarations still spelled with a typed literal and exits 1, so the rule can
+`--literal-check` switches the literal rule to detection, the way `--unused-decls` does for
+declarations: it reports the declarations still spelled with a typed literal and exits 1, so the rule can
 be enforced by a gate instead of by whoever remembers to run the rewriter. It reports only the
 rewrites the apply mode would perform, never the ones it declines for a stated reason. The rule is
 not a gate on this tree yet: turning the tree over to the anonymous spelling and adding the gate
@@ -90,6 +92,11 @@ from zig_source_ast_client import (  # noqa: E402
 
 DEFAULT_ROOT = REPO_ROOT / "src" / "z_lowering"
 
+# The declaration kinds that bind a name at file scope, and so have a spelling a human can grep.
+# `test` and `comptime` are excluded by having no usable name rather than by being harmless.
+DECLARATION_KINDS = ("const", "var", "fn", "zfn")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
 
 @dataclass(frozen=True)
 class Declaration:
@@ -120,12 +127,17 @@ class Edit:
 
 
 @dataclass(frozen=True)
-class ImportUse:
-    """One top-level import or type alias and the names its right-hand side references."""
+class RootDeclaration:
+    """One named declaration at file scope.
+
+    Every file-scope `const`, `var`, and `fn` is here, not only imports: Zig's module privacy is
+    per-file, so a private declaration nothing in its own file names is invisible to the compiler
+    and to every functional test, which is the same surplus an unused import is.
+    """
 
     declaration: Declaration
     name: str
-    dependencies: tuple[str, ...]
+    is_import: bool
 
 
 @dataclass
@@ -183,12 +195,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "-v",
         "--verbose",
         action="store_true",
-        help="list every moved test block, whitespace edit, or unused import",
+        help="list every moved test block, whitespace edit, or unused declaration",
     )
     parser.add_argument(
-        "--unused-imports",
+        "--unused-decls",
         action="store_true",
-        help="report top-level imports and type aliases no reachable code references",
+        help="report file-scope declarations no reachable code references",
     )
     parser.add_argument(
         "--literal-check",
@@ -911,12 +923,16 @@ def display_path(path: pathlib.Path) -> str:
 
 
 def identifier_tokens(raw: bytes, start: int, end: int):
-    """Yield (name, offset) for code identifiers in `[start, end)`.
+    """Yield (name, offset) for every code identifier in `[start, end)`.
 
     Comments, strings, character literals and `\\` multiline strings are skipped: a name quoted
-    in prose is not a reference, and treating it as one would keep a dead import alive forever.
-    A member name after `.` is skipped for the same reason: `AirView.tagOf` references `AirView`,
-    not a top-level `tagOf`.
+    in prose is not a reference, and treating it as one would keep a dead declaration alive forever.
+
+    A name after `.` is reported like any other. `AirView.tagOf` references `AirView`, but it also
+    names `tagOf`, and a reader of a file cannot tell `Tree.walkBody(...)` from `self.walkBody(...)`
+    without resolving the binding -- while both spell a file-scope `walkBody` that really is called
+    from that line. Dropping the after-dot token would report every file-scope helper this file
+    calls through a receiver as dead.
     """
     index = start
     while index < end:
@@ -960,57 +976,118 @@ def identifier_tokens(raw: bytes, start: int, end: int):
                     index += 1
                 else:
                     break
-            if token_start == start or raw[token_start - 1] != 0x2E:
-                yield raw[token_start:index].decode("ascii"), token_start
+            yield raw[token_start:index].decode("ascii"), token_start
             continue
         index += 1
 
 
-def import_uses(raw: bytes, record: dict[str, Any]) -> list[ImportUse]:
-    """Return the file's top-level imports and simple member aliases."""
-    uses = []
+def root_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDeclaration]:
+    """Return the file-scope declarations whose liveness a reader of this file can check.
+
+    Every named file-scope `const`, `var`, and `fn` is here, not only imports and type aliases.
+    Zig has no package privacy, so a private declaration is reachable only from its own file: what
+    no text there spells is invisible to the compiler and to every functional test, which makes it
+    the same surplus an unused import is and one rule enough for both.
+
+    A name the tree spells with a leading underscore is excluded: the language has no `unused`
+    marker, so the prefix is how this tree keeps a declaration on purpose. `test` and `comptime`
+    are excluded by kind: neither binds a name that other text can spell.
+    """
+    found: list[RootDeclaration] = []
     for declaration in declarations(record, raw):
-        text = raw[declaration.start : declaration.end]
-        if declaration.is_import:
-            if text.lstrip().startswith(b"pub "):
-                continue
-            uses.append(ImportUse(declaration, declaration.name, ()))
+        if declaration.kind not in DECLARATION_KINDS:
             continue
-        if declaration.kind != "const":
+        name = declaration.fact.get("name")
+        if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
             continue
-        match = re.match(
-            rb"^(?:pub\s+)?const\s+(\w+)\s*=\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*;?$",
-            text,
+        if name.startswith("_"):
+            continue
+        found.append(
+            RootDeclaration(
+                declaration=declaration,
+                name=name,
+                is_import=declaration.is_import,
+            )
         )
-        if match is None or text.lstrip().startswith(b"pub "):
+    return found
+
+
+def foreign_member_offsets(
+    record: dict[str, Any], source: bytes
+) -> set[int]:
+    """Return the name offsets of member reads whose base is a container this file declares.
+
+    `Tree.InstTable` reads a member of the file-root container `Tree`; it does not name this
+    file's `InstTable`. Resolving that needs the base's kind, which the expression facts carry and
+    a text scan cannot see, so the offsets come from the index. A base the index reports as neither
+    a container nor a call is left alone: an imported module's member (`FailureChannel.log`) and a
+    variable's (`self.helper`, `layout.deinit`) both keep a same-named declaration alive, because
+    the scan cannot tell their receiver apart without typing every local.
+    """
+    containers = {item["name"] for item in record["containers"]}
+    offsets: set[int] = set()
+    for fact in record["token_facts"]:
+        if fact["kind"] != "member":
             continue
-        name = match.group(1).decode("ascii")
-        uses.append(ImportUse(declaration, name, (match.group(2).decode("ascii"),)))
-    return uses
+        base = fact["base"]
+        if base["start"] == base["end"]:
+            continue
+        if source[base["start"] : base["end"]].decode("ascii", "replace") in containers:
+            offsets.add(fact["name"]["start"])
+    return offsets
 
 
-def find_unused_imports(raw: bytes, record: dict[str, Any]) -> list[ImportUse]:
-    """Return imports no reachable code references, following the import graph."""
-    uses = import_uses(raw, record)
-    by_name = {use.name: use for use in uses}
-    spans = [(use.declaration.start, use.declaration.end) for use in uses]
-    roots: set[str] = set()
+def find_unused_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDeclaration]:
+    """Return file-scope declarations no reachable code references.
+
+    A declaration is live when some identifier token spells its name outside the declaration's own
+    span. The token set comes from `identifier_tokens`, so a comment or a string that happens to
+    spell the name is not a reference; the token after a dot is, because `self.helper()` and
+    `Tree.helper()` both name this file's `helper`.
+
+    A declaration used only from another dead declaration is dead as well: a helper called
+    exclusively by an unused helper is unused. The fixed point is what makes that true -- every
+    round recomputes liveness against the set that has already gone dead, and an offset inside a
+    gone span stops counting as a reference. This is also what propagates the import graph: an
+    alias's right-hand side names its module inside the alias's own statement, so the module stays
+    alive exactly while the alias does.
+
+    `pub` is kept unconditionally, because the consumer this file cannot see is another file;
+    `export` is the external ABI, and `extern` is a prototype some other object defines. Judging
+    any of the three here would be trading a false removal for a smaller list.
+    """
+    found = root_declarations(raw, record)
+    spans = {item.name: (item.declaration.start, item.declaration.end) for item in found}
+    references: dict[str, list[int]] = {name: [] for name in spans}
+    foreign = foreign_member_offsets(record, raw)
     for name, offset in identifier_tokens(raw, 0, len(raw)):
-        if name in by_name and not any(start <= offset < end for start, end in spans):
-            roots.add(name)
-    used = set(roots)
-    # A name referenced only from another import is reachable only when that import is reachable.
+        if name in references and offset not in foreign:
+            references[name].append(offset)
+
+    kept = {
+        item.name
+        for item in found
+        if raw.startswith((b"pub ", b"export ", b"extern "), item.declaration.start)
+    }
+
+    dead: set[str] = set()
     changed = True
     while changed:
         changed = False
-        for use in uses:
-            if use.name not in used:
+        gone = [spans[name] for name in dead]
+        for item in found:
+            name = item.name
+            if name in dead or name in kept:
                 continue
-            for dependency in use.dependencies:
-                if dependency in by_name and dependency not in used:
-                    used.add(dependency)
-                    changed = True
-    return [use for use in uses if use.name not in used]
+            start, end = spans[name]
+            if not any(
+                (offset < start or offset >= end)
+                and not any(gone_start <= offset < gone_end for gone_start, gone_end in gone)
+                for offset in references[name]
+            ):
+                dead.add(name)
+                changed = True
+    return [item for item in found if item.name in dead]
 
 
 def plan_files(
@@ -1129,24 +1206,26 @@ def main(argv: list[str]) -> int:
     if args.check and args.apply:
         print("tidy-zig-layout: --check and --apply are exclusive", file=sys.stderr)
         return 2
-    if args.unused_imports:
+    if args.unused_decls:
         try:
             paths = source_paths(args.root)
             records = load_files([str(path) for path in paths])
             findings = []
             for path in paths:
                 raw = path.read_bytes()
-                for use in find_unused_imports(raw, records[str(path)]):
-                    findings.append((path, raw.count(b"\n", 0, use.declaration.start) + 1, use.name))
+                for item in find_unused_declarations(raw, records[str(path)]):
+                    start = item.declaration.start
+                    findings.append((path, raw.count(b"\n", 0, start) + 1, item))
         except SourceAstError as error:
             print(f"tidy-zig-layout: {error}", file=sys.stderr)
             return 2
-        for path, line, name in findings:
-            print(f"{display_path(path)}:{line}: unused import {name}")
+        for path, line, item in findings:
+            spelling = "import" if item.is_import else "declaration"
+            print(f"{display_path(path)}:{line}: unused {spelling} {item.name}")
         if findings:
-            print(f"tidy-zig-layout: {len(findings)} unused import(s)")
+            print(f"tidy-zig-layout: {len(findings)} unused declaration(s)")
             return 1
-        print("tidy-zig-layout: no unused imports")
+        print("tidy-zig-layout: no unused declarations")
         return 0
 
     if args.literal_check:

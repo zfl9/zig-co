@@ -158,12 +158,55 @@ PY
 expect_red view_liveness "BodyPipeline.zig:$view_capture_line: .*is read at line $view_read_line " \
     python3 "$TOOLS/check-air-view-liveness.py" "$T/view_liveness/z_lowering.zig"
 
-# 1d. tidy --unused-imports: a namespace import nothing references. The checker must follow the
-# import graph rather than count declarations, or a dead type alias keeps its module alive.
-clone_lowering unused_import
-printf '\nconst unused_probe = @import("./AirWriter.zig");\n' >>"$T/unused_import/z_lowering/AirView.zig"
-expect_red unused_import 'unused import unused_probe' python3 "$TOOLS/../tidy-zig-layout.py" \
-    --unused-imports --root "$T/unused_import/z_lowering"
+# 1d. tidy --unused-decls: a file-scope declaration nothing in its own file names. Zig has no
+# package privacy, so a private declaration is reachable only from its own file; the probe is one
+# dead table and one dead namespace import beside a live helper and a live table. Both red cases run
+# the same server, one per verdict, so a rule that finds one kind and not the other still fails.
+prepare unused_decls
+cat >"$T/unused_decls/probe.zig" <<'EOF'
+const std = @import("std");
+const unused_module = @import("std");
+const used_table = 1;
+const dead_table = 2;
+
+fn used_helper() u32 {
+    return used_table;
+}
+
+fn dead_helper() u32 {
+    return dead_table;
+}
+
+test "the file uses one helper" {
+    try std.testing.expectEqual(@as(u32, 1), used_helper());
+    _ = std;
+}
+EOF
+expect_red unused_decls 'unused import unused_module' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls --root "$T/unused_decls/probe.zig"
+expect_red unused_decls_table 'unused declaration dead_table' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls --root "$T/unused_decls/probe.zig"
+
+# The boundary: a dead helper's callee is a dead declaration, not a live one, and the same file's
+# live helper must stay green. Reading a `test` block as prose would report `used_helper`; stopping
+# at the first dead name instead of iterating would keep `dead_table` alive through `dead_helper`.
+expect_red unused_decls_chain 'unused declaration dead_helper' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls --root "$T/unused_decls/probe.zig"
+cat >"$T/unused_decls/boundary.zig" <<'EOF'
+const std = @import("std");
+const live_table = 1;
+
+fn test_only_helper() u32 {
+    return live_table;
+}
+
+test "the only caller is the test" {
+    try std.testing.expectEqual(@as(u32, 1), test_only_helper());
+    _ = std;
+}
+EOF
+expect_green unused_decls_boundary python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls \
+    --root "$T/unused_decls/boundary.zig"
 
 # 1d-bis. tidy --literal-check: a declaration that spells its type twice. The detector reads the
 # declaration and the literal from the index, so the probe is written in the multi-line spelling a
