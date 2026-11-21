@@ -418,7 +418,7 @@ while (round < 4) : (round += 1) {
   （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
   `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalAddress.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
-  `SlotLayout.init`、`PlacementCounts.report`。
+  `SlotLayout.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；

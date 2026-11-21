@@ -183,7 +183,7 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 - 低优先级命名／归属疑点经判断不值得单独改动：`AirChecks` 的 snapshot 事务、`AirWriter.logAllocStore`
   的 `*Sema` 形参、`FrameLayout` 的文件头、`Diagnostics` 对 `BodyTree.max_body_nesting` 的反向
-  依赖、`Failure.Internal.Check` 的自由文本、`PlacementChecks`／`PlacementCounts` 的关注点。
+  依赖、`Failure.Internal.Check` 的自由文本。
 - 容器下降的多处复制按 `body-containers`／`walk`／`suspension-graph-arms` 门维护，不合并；
   `SlotLayout` 与 `FrameLayout` 的术语边界已在 `glossary.md` 的两行里，不因文件名相似合并。
 

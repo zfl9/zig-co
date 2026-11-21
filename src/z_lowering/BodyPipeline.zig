@@ -21,7 +21,7 @@ const Emitter = @import("./Emitter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
-const PlacementCounts = @import("./PlacementCounts.zig");
+const PlacementAudit = @import("./PlacementAudit.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
@@ -32,10 +32,10 @@ const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
 const BodyParams = BodyPrologue.BodyParams;
 const FrameSignature = SlotLayout.FrameSignature;
-const LoadsByUser = PlacementCounts.LoadsByUser;
+const LoadsByUser = PlacementAudit.LoadsByUser;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
-const StoreByDef = PlacementCounts.StoreByDef;
+const StoreByDef = PlacementAudit.StoreByDef;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -463,12 +463,12 @@ const BodyEmission = struct {
         });
         // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
         // they are reported after it rather than between the decisions.
-        try PlacementCounts.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
+        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
         // The counts below slice the slot list by the recorded group boundaries and every frame
         // access is derived from them, so the boundaries are checked against the list before either
         // reads them.
         self.slot_layout.frame.assertLayout();
-        try PlacementCounts.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
+        try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
     }
 
     /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

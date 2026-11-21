@@ -1,13 +1,15 @@
-//! Placement counts in the lowering pass.
+//! Placement audit in the lowering pass.
 //!
 //! The placement report: one function per event, each returning the event's tally and logging it
-//! when it covers a value, plus `report`, which runs them in order, sums the tallies, and checks the
-//! aggregate against the per-kind readings. The namespace keeps the event names (`alloc`,
+//! when it covers a value, plus `report`, which sums the tallies and checks both halves of the
+//! bookkeeping: each event's placements partition the values it covers, and the frame half agrees
+//! with `FrameLayout.local_sources`. The assertions are part of the report -- a tally is evidence
+//! only when both readings of the same slots agree. The namespace keeps the event names (`alloc`,
 //! `callResult`, …) from reading as general-purpose helpers at file scope.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Placement counts
-// ==== Placement counts ====
+//   Placement audit
+// ==== Placement audit ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
@@ -429,8 +431,9 @@ fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
     return .{ .total = register_value_total, .placed = register_value };
 }
 
-/// Placement counts (diagnostic only): where each value lives on its way to its consumer, and what
-/// each placement carries in bytes of the delivered type. Every event reports the same shape:
+/// Placement audit (diagnostic only): where each value lives on its way to its consumer, what each
+/// placement carries in bytes of the delivered type, and the invariants those tallies have to
+/// satisfy. Every event reports the same shape:
 /// `total` is the number of values the event covers, the placement names (`direct` / `stack` /
 /// `frame`) are counts of those values, and `*_bytes` are the sizes of the delivered types in that
 /// placement. An event whose `total` is zero prints nothing: an absent line reads as zero, so a
