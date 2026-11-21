@@ -5,7 +5,7 @@
 // (`Sema.zig`, "Return the Value corresponding to a given AIR ref, or null if it refers to a runtime
 // value"), so every runtime consumer of a zero-width operand is folded away before the pass sees the
 // body. What survives is the definition itself and no users at all. That is the fact this case
-// pins: `analyzeSpills` walks the definition, finds no reader to ask `crossesSuspend` about, and
+// pins: `SpillAnalysis.analyze` walks the definition, finds no reader to ask `crossesSuspend` about, and
 // therefore never appends it to `SpillRecord.defs`. The invariant is an always-on assertion at that
 // admission point, so the prologue never has to ask the question again.
 //

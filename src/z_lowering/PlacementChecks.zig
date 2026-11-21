@@ -49,7 +49,7 @@ pub fn zInstResultStaysInSegment(
     while (users.next()) |user| {
         if (user == z_inst) continue;
         // A record the emitter lays no instruction down for reads nothing, so it cannot move the
-        // value out of the segment that delivers it. Asking the same set here that `analyzeSpills`
+        // value out of the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze`
         // and `placeReads` ask keeps the five placement sites agreeing on what a reader is: a value
         // held in the frame for a dropped record would take a slot no emitted instruction reads.
         if (TagSets.emitsNothing(AirView.tagOf(emission_order.sema, user))) continue;

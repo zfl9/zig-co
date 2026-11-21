@@ -389,7 +389,7 @@ fn loopSwitch(
 /// zero-width value can never take a slot -- so `direct` is the remainder and the two add up by
 /// construction.
 ///
-/// Reported here rather than in `analyzeSpills` because a plan rebuild re-runs that analysis with an
+/// Reported here rather than in `SpillAnalysis.analyze` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
 fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
     const register_value_total: usize = spill.total_count;

@@ -20,7 +20,7 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// with no suspend point, because the placement passes read the same table. A failure names a shape
 /// the shared slot machinery cannot carry, so the caller reports it instead of laying down a body
 /// that reads a value its resume edge does not define.
-pub fn analyzeSpills(
+pub fn analyze(
     pt: Zcu.PerThread,
     sema: *Sema,
     emission_order: *EmissionOrder,

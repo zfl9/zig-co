@@ -355,7 +355,7 @@ while (round < 4) : (round += 1) {
 * `assertLocalPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
   `classifySuspendCrossing`，非节点的发射器 append 只允许是写地址值的 store。
 * `SuspensionGraph.classifySuspendCrossing`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
-  `analyzeSpills`：值级 spill 的同一套 segment 判据。
+  `SpillAnalysis.analyze`：值级 spill 的同一套 segment 判据。
 * `SlotLayout.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
   不因地址流改变。
 

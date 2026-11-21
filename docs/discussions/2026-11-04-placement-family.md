@@ -319,7 +319,7 @@ register-value-placement: total=<值定义> direct=<就地读> frame=<槽位> di
 - `frame` 是跨挂起时停车在 `locals` 槽的定义数（`FrameSlotSource.register_value`）。
 - `total = direct + frame`，两个 `*_bytes` 是各自承载的类型的字节和。
 
-这行记在**落槽**的地方，不记在 `analyzeSpills` 里：计划重建会用同样的集合重跑分析，记在那里会
+这行记在**落槽**的地方，不记在 `SpillAnalysis.analyze` 里：计划重建会用同样的集合重跑分析，记在那里会
 把同一个体数两次。
 
 ### 为什么没有 `stack`
@@ -428,6 +428,6 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `LocalAddress.decidePlacement` / `LocalAddress.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `PlacementChecks.valueContainerStaysInSegment` / `PlacementChecks.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
-- `analyzeSpills` / `SpillRecord`：spill 集合与 `total_count` 分母。
+- `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
 - `PlacementCounts.report` / `reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。

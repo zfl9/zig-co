@@ -73,7 +73,7 @@ node.init();
 
 ### 3.2 `.alloc` 不是寄存器值，不参与 spill 选槽
 
-`analyzeSpills` 只把 `isRegisterValue(tag)` 为真的定义纳入 spill 候选；
+`SpillAnalysis.analyze` 只把 `isRegisterValue(tag)` 为真的定义纳入 spill 候选；
 `TagSets.non_register` 把 `.alloc`、`.inferred_alloc`、`.ret_ptr` 等列为不可 spill 的定义。因此局部
 `var node: Node` 对应的存储指令不会成为 `spill.defs`，也不会拿到 `register_value` 来源的帧槽。它
 只有两种去向：留在原生栈，或进入帧的 `locals` 组。
@@ -168,7 +168,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 | 函数 | 作用 |
 |---|---|
 | `LocalAddress.decidePlacement` / `LocalAddress.Flow.classify` | 给出局部被提升进帧的理由（`null` = 留在原生栈）；`classify` 区分存储访问、派生与 escape（地址发布判据已取代旧的 `localUseIsPlainAccess`） |
-| `analyzeSpills` | 推导跨挂起的 spill 集合 |
+| `SpillAnalysis.analyze` | 推导跨挂起的 spill 集合 |
 | `isRegisterValue` / `TagSets.non_register` | 哪些定义可进入 spill 集合 |
 | `rewriteStorage` / `redirectUses` | 把帧驻留 `alloc` 的用途改写到帧槽 |
 | `emitSpills` | 值停放：定义处 store、使用者处 load |

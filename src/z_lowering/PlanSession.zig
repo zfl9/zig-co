@@ -211,7 +211,7 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     // analysis below, the delivery placements, the prologue and `emitSpills`), so it is filled for
     // every body -- including one with no suspend point, where the spill analysis returns early.
     try emission_order.buildUsersIndex(plan.missed_refs, session.failures);
-    try SpillAnalysis.analyzeSpills(pt, sema, emission_order, &session.graph, spill, session.failures);
+    try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failures);
 }
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every

@@ -62,7 +62,7 @@ const ReadSource = union(enum) {
 ///     drives its child or parks the task, only its value stops being storage.
 ///
 /// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
-/// `needs_slot` gate, and a zero-width definition has no readers at all (see `analyzeSpills`), so it
+/// `needs_slot` gate, and a zero-width definition has no readers at all (see `SpillAnalysis.analyze`), so it
 /// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
 /// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
 /// slot, so they never ask this question.
@@ -688,7 +688,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (self.spill.defs.items) |def| {
         const def_ty = self.spill.ty_of.get(def).?;
-        // Both tables hold an entry for every definition: `analyzeSpills` asserts the type has
+        // Both tables hold an entry for every definition: `SpillAnalysis.analyze` asserts the type has
         // runtime bits before admitting one, and `SlotLayout.init` reserves a slot for each.
         const slot = self.spill.slot_of.get(def).?;
         const slot_ptr = try self.writer.appendFieldPtr(
@@ -710,7 +710,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             // The index holds laid-down users only, so a read without a node is the index and the
             // node table disagreeing, not a read to skip.
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
-            // A record the emitter lays no instruction down for takes no load, and `analyzeSpills`
+            // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
             // derived the set without it; `placeReads` skips the same set.
             if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;

@@ -474,13 +474,13 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 
 ### 6.2 `store_filled` 的不对称跳过
 
-- `analyzeSpills`（`:8130`）会跳过 `emitsNothing`，但**不**跳过 `store_filled`；
+- `SpillAnalysis.analyze`（`:8130`）会跳过 `emitsNothing`，但**不**跳过 `store_filled`；
 - `placeReads`（`:13125`）两者都跳过；
 - `readerIsEmitted`（`:12813`）两者都跳过。
 
 `PlanTables.build` 在 `buildEmissionOrder` 之前就已经填好了 `store_filled`（`:13507` 对
-`:13533`），所以 `analyzeSpills` 运行时表是存在的；它只是没有拿到 `PlanTables`。旧讨论档说
-“`analyzeSpills` 在计划表建好之前跑，看不到那张表”，这个说法对当前调用顺序不准确，需要同批
+`:13533`），所以 `SpillAnalysis.analyze` 运行时表是存在的；它只是没有拿到 `PlanTables`。旧讨论档说
+“`SpillAnalysis.analyze` 在计划表建好之前跑，看不到那张表”，这个说法对当前调用顺序不准确，需要同批
 修正。
 
 更重要的是：`store_filled` 是“这条 store 不落指令”的事实，不是“这条 store 不读任何值”的事实。
@@ -492,12 +492,12 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 的 store 只可能是“目的地由序言派生（`.operand`），或由投放点按步骤重发（`.rederived`，含常量根、
 `param` 根与它们的投影、cast）”那一类；目的地址退化的
 形状保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
-`analyzeSpills` 不跳它是对的——被填的 store 里 callee 的写已经发生，rhs 的读由 child 完成。
+`SpillAnalysis.analyze` 不跳它是对的——被填的 store 里 callee 的写已经发生，rhs 的读由 child 完成。
 
 ### 6.3 `emitsNothing` 过滤不一致
 
 `PlacementChecks.zInstResultStaysInSegment`（`:8794`）和 `PlacementChecks.valueContainerStaysInSegment`（`:8887`）没有
-跳过 `emitsNothing` 的 user；`analyzeSpills`／`placeReads` 跳过了。一个被 emitter 丢掉的
+跳过 `emitsNothing` 的 user；`SpillAnalysis.analyze`／`placeReads` 跳过了。一个被 emitter 丢掉的
 `dbg_var_*` 记录，如果在挂起之后读了一个 zcall 结果/容器结果，会把它判成跨挂起并多要一个 frame
 slot（然后 `placeReads` 又跳过它，load 也不会发）。这是浪费，不是错值；但它违反了“五个站点共用
 同一判据”的设计叙述。建议统一过滤，或者在函数注释里明确“这个站点故意把 dropped record 算作
@@ -806,6 +806,6 @@ failure: emit-verify-dominance use_tag=bitcast block=6
    需要按 operand 拆分~~——已回写：`docs/maintenance.md` §1.3 现在写着 `store_filled` 只说明那条
    store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，
    并以 `storeDestinationOrigin` 为例。三处值断言钉子已转正进 `tests/`。
-   （原先并列在这里的“某份讨论档说 `analyzeSpills` 看不到 `store_filled`”随那份档一起删除：
-   说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`analyzeSpills` 只是没有拿到
+   （原先并列在这里的“某份讨论档说 `SpillAnalysis.analyze` 看不到 `store_filled`”随那份档一起删除：
+   说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`SpillAnalysis.analyze` 只是没有拿到
    `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）

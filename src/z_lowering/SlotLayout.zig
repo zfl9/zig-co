@@ -403,7 +403,7 @@ pub fn init(
     // once the frame is a tuple. The record still decides which values need one -- that analysis is
     // the whole reason the slot exists -- so this loop only records the answer.
     //
-    // Every definition in the record has runtime bits and a type the frame can hold: `analyzeSpills`
+    // Every definition in the record has runtime bits and a type the frame can hold: `SpillAnalysis.analyze`
     // admits one only after asserting both, so this loop reserves a slot for each and `emitSpills`
     // can take `slot_of.get(def).?` as an invariant.
     for (session.spill.defs.items) |def| {

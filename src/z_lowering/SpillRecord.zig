@@ -13,7 +13,7 @@ const Type = @import("../Type.zig");
 /// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
 /// path.
 ///
-/// The record, not the planner: `SpillAnalysis.analyzeSpills` decides which definitions enter
+/// The record, not the planner: `SpillAnalysis.analyze` decides which definitions enter
 /// `defs`/`ty_of` and the totals, and `SlotLayout.init` assigns `slot_of`. Keeping the record a
 /// leaf lets the frame, prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();

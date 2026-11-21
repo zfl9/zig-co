@@ -137,7 +137,7 @@
 | `perf-wide-arms-400.zig` | **72.04s** | **5.03s** | 14.3× | 2.53s ✓（修前修后同值 ✓） |
 | `perf-wide-sequence-400.zig` | **133.32s** | **5.71s** | 23.3× | 2.53s ✓ |
 
-* **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`analyzeSpills` **70.4s / 总计 72.0s** ✓
+* **相位分解 ✓**（临时计时器 ✗，构建 `db915eaa` ✗，已删 ✓；仅 arms 形状）：`SpillAnalysis.analyze` **70.4s / 总计 72.0s** ✓
   （body-tree 2ms ✓、plan-build 1ms ✓、lower-tries 2ms ✓、emission-order 4ms ✓、promote 1ms ✓）⇒ 热点单一 ✓
   （`EmittedBody.check` 不在其中 ✓）。pair 计数 ✓：`defs=408 × insts=2824 ⇒ pairs=1 152 192` ✓，其中 99.8% 进
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
@@ -161,7 +161,7 @@
 
 ### 2.7 溢出配对代价普查 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
 
-口径 ✓：临时构建（`analyzeSpills` / `useIsLoopCarried` / `suspendPointRunsAfterUse` 内装计数器 + `std.time.nanoTimestamp`
+口径 ✓：临时构建（`SpillAnalysis.analyze` / `useIsLoopCarried` / `suspendPointRunsAfterUse` 内装计数器 + `std.time.nanoTimestamp`
 相位计时 ✓，`ZIG_CO_AUDIT_SPILL_COST` 门控打印 ✓；构建 `faac9848` ✓，读数后回退、指纹复原到 `2f239bc2` ✓）；
 每形状一个全新 cache ✓、`-fno-emit-bin` ✓。
 
@@ -220,7 +220,7 @@
   等价性用临时 `ZIG_CO_AUDIT_LOOP_BARRIER` 差分（旧扫描 vs 新答案）证明：538 语料 + 64 单测 + 四个热点形状
   零分歧，对照实现删净。挂起点密集形状**减半**（5.68→2.89s），宽体几乎不动 —— 它们的 barrier 代价本来就是查找，
   已随 ② 走掉。
-* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`analyzeSpills`、`placeReads`、`lowerZFnBodyInner` 的落 store 循环）
+* **④（`b047167e`）**：三处“每定义 × 每指令”扫描（`SpillAnalysis.analyze`、`placeReads`、`lowerZFnBodyInner` 的落 store 循环）
   合并为一趟反向边索引（`UsersIndex`，`OperandWalker` 新增 `collect` 模式）。索引按指令序建 ⇒ 每个定义的 user 列表
   顺序 = 旧循环顺序 ⇒ 落下的 load 及其顺序**逐位不变**。等价性用临时 `ZIG_CO_AUDIT_USERS_INDEX` 双向差分
   （枚举的边都在索引里、索引里的边都能被 `find` 走查证）证明：538 语料 + 三个热点形状零分歧，对照实现删净。
