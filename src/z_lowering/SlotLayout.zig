@@ -75,24 +75,35 @@ loop_switch_bytes: u64 = 0,
 /// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
 yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
+/// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
+/// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
+/// the slot declares the strictest alignment of its candidates, so a smaller frame asking for more is
+/// served by where the slot sits, not by a different storage type.
+fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
+    const ty = current orelse return candidate;
+    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
+    return ty;
+}
+
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
 /// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
 pub const ChildSlot = struct {
     ty: ?Type = null,
     alignment: InternPool.Alignment = .none,
-};
 
-pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
-    const zcu = pt.zcu;
-    var child: ChildSlot = .{};
-    var site_it = call_site_of.valueIterator();
-    while (site_it.next()) |site| {
-        child.ty = CallSite.widerChildFrameType(child.ty, site.frame_ty, zcu);
-        child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
+    /// Size the shared slot from the call-site records; a leaf leaves both fields at their defaults.
+    pub fn init(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
+        const zcu = pt.zcu;
+        var child: ChildSlot = .{};
+        var site_it = call_site_of.valueIterator();
+        while (site_it.next()) |site| {
+            child.ty = widerChildFrameType(child.ty, site.frame_ty, zcu);
+            child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
+        }
+        return child;
     }
-    return child;
-}
+};
 
 /// The call-result targets whose store the callee's write replaces, settled once the frame is final.
 ///
@@ -427,65 +438,6 @@ pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.value_container_stack.deinit(gpa);
     self.loop_switch_stack.deinit(gpa);
     self.yield_direct.deinit(gpa);
-}
-
-/// Frame-byte decomposition (diagnostic only): how much of the frame each group owns, and how many
-/// bytes between the groups no slot owns. It is reported before any minimization argument, so the
-/// size of each group is measured rather than assumed; the groups sum can trail the frame size by
-/// the struct padding the ABI adds.
-pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
-    // One group's boundary in the frame tuple and the two byte counts the report attributes to it.
-    // `padding` is the gap between the previous group's last field and this group's first one: field
-    // alignment inside a group and the alignment of the next group's first field are two different
-    // currencies in a layout change, so they are counted apart. Tail padding has no group and is
-    // counted on its own.
-    const FrameGroup = struct {
-        start: u32,
-        present: bool,
-        size: u64 = 0,
-        padding: u64 = 0,
-    };
-    var groups = [_]FrameGroup{
-        .{ .start = 0, .present = true }, // pc
-        .{ .start = frame.param_start, .present = true }, // params
-        .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
-        .{ .start = frame.child_start, .present = frame.has_child }, // child
-    };
-    var tail: u64 = 0;
-    {
-        // Resolve the layout first: `structFieldOffset` asserts it, and this is the first place that
-        // asks for the frame tuple's offsets.
-        const frame_size = try frame_ty.abiSizeSema(pt);
-        var previous_end: u64 = 0;
-        for (groups, 0..) |group, group_index| {
-            if (!group.present) continue;
-            var end: u32 = @intCast(frame.types.items.len);
-            for (groups[group_index + 1 ..]) |next| {
-                if (next.present) {
-                    end = next.start;
-                    break;
-                }
-            }
-            for (group.start..end) |field_index| {
-                const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
-                const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
-                if (offset > previous_end) groups[group_index].padding += offset - previous_end;
-                previous_end = offset + field_size;
-                groups[group_index].size += field_size;
-            }
-        }
-        if (frame_size > previous_end) tail = frame_size - previous_end;
-    }
-    // The frame's own alignment is what bounds the padding a different field order could still
-    // remove: a layout free to reorder fields packs them without internal gaps, so only the final
-    // rounding to this alignment is unavoidable.
-    const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
-    log.debug("frame-bytes: pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
-        groups[0].size, groups[1].size, groups[2].size, groups[3].size, try frame_ty.abiSizeSema(pt), frame_align_bytes,
-    });
-    log.debug("frame-padding: pc={d} params={d} locals={d} child={d} tail={d}", .{
-        groups[0].padding, groups[1].padding, groups[2].padding, groups[3].padding, tail,
-    });
 }
 
 /// What the frame was built from, captured before a spawn expansion appends anything, so the

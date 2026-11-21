@@ -43,16 +43,6 @@ pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
     self.user_args.deinit(gpa);
 }
 
-/// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
-/// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
-/// the slot declares the strictest alignment of its candidates, so a smaller frame asking for more is
-/// served by where the slot sits, not by a different storage type.
-pub fn widerChildFrameType(current: ?Type, candidate: Type, zcu: *const Zcu) Type {
-    const ty = current orelse return candidate;
-    if (candidate.abiSize(zcu) > ty.abiSize(zcu)) return candidate;
-    return ty;
-}
-
 /// Decode one call site's z instruction into a `CallSite` record (the callee/argument-count/frame rules the
 /// top-level scan enforces). A refusal means the decoder could not shape a site that the caller
 /// reached; it is recorded in `sink` and returns `error.ZLoweringFail`. Shared by the top-level scan

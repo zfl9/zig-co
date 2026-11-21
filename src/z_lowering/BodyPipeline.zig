@@ -450,7 +450,7 @@ const BodyEmission = struct {
     /// read after them goes by index.
     fn layout(self: *BodyEmission, loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index)) FailureChannel.Error!void {
         self.base_refs = try BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
-        const child: SlotLayout.ChildSlot = SlotLayout.childSlotSummary(self.pt, &self.tables.call_site_of);
+        const child: SlotLayout.ChildSlot = SlotLayout.ChildSlot.init(self.pt, &self.tables.call_site_of);
         self.child_ty = child.ty;
         self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{
             .session = self.session,
@@ -468,7 +468,7 @@ const BodyEmission = struct {
         // access is derived from them, so the boundaries are checked against the list before either
         // reads them.
         self.slot_layout.frame.assertLayout();
-        try SlotLayout.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
+        try PlacementCounts.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
     }
 
     /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation
