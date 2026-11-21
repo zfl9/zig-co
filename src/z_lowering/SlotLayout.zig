@@ -20,7 +20,7 @@ const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const LocalAddress = @import("./LocalAddress.zig");
 const Operands = @import("./Operands.zig");
-const PlacementChecks = @import("./PlacementChecks.zig");
+const PlacementQueries = @import("./PlacementQueries.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SpillRecord = @import("./SpillRecord.zig");
@@ -624,14 +624,14 @@ const ValuePlacementDecision = struct {
         z_inst: Air.Inst.Index,
     ) Zcu.SemaError!ValuePlacement {
         if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-            if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
+            if (PlacementQueries.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
                 return .{ .direct = dispatch_inst };
             }
             // The switch slot is reissued by the entry zone on every drive, so a read crossing a
             // further suspension cannot use it: the value takes a frame slot instead.
             return .{ .frame = .call_result };
         }
-        if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
+        if (PlacementQueries.zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
             return .stack;
         }
         return .{ .frame = .call_result };
@@ -647,7 +647,7 @@ const ValuePlacementDecision = struct {
         tables: *const PlanTables,
         container_inst: Air.Inst.Index,
     ) Zcu.SemaError!ValuePlacement {
-        if (try PlacementChecks.valueContainerStaysInSegment(
+        if (try PlacementQueries.valueContainerStaysInSegment(
             sema,
             &session.emission_order,
             &session.graph,
@@ -662,7 +662,7 @@ const ValuePlacementDecision = struct {
     /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
     /// fills, because the next resume overwrites the payload.
     pub fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
-        if (PlacementChecks.zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
+        if (PlacementQueries.zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
         return .{ .frame = .resume_value };
     }
 };

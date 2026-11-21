@@ -1,8 +1,13 @@
-//! Placement segment checks in the lowering pass.
+//! Placement segment queries in the lowering pass.
+//!
+//! Each public function answers whether a value's readers stay in the segment that produces or
+//! delivers it. `SlotLayout` turns that answer into a placement; this module only reads the
+//! emission order's user/delivery index and the suspension graph. The guards on those inputs are
+//! preconditions, not a check of the placement decision.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Placement segment checks
-// ==== Placement segment checks ====
+//   Placement segment queries
+// ==== Placement segment queries ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

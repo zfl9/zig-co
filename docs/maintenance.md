@@ -28,7 +28,7 @@
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
-`LocalAddress.zig`、`PlacementChecks.zig`、`PlacementAudit.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`LocalAddress.zig`、`PlacementQueries.zig`、`PlacementAudit.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
@@ -135,7 +135,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
-- 放置消费者优先读索引：`PlacementChecks.zInstResultStaysInSegment` 与 `PlacementChecks.valueContainerStaysInSegment` 的读侧用
+- 放置消费者优先读索引：`PlacementQueries.zInstResultStaysInSegment` 与 `PlacementQueries.valueContainerStaysInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。

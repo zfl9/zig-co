@@ -426,7 +426,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的四种交付目标与类型/volatile
   检查。
 - `LocalAddress.decidePlacement` / `LocalAddress.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
-- `PlacementChecks.valueContainerStaysInSegment` / `PlacementChecks.zInstResultStaysInSegment`：容器、call result、resume value 的
+- `PlacementQueries.valueContainerStaysInSegment` / `PlacementQueries.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
