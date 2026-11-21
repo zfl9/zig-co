@@ -17,76 +17,6 @@ const InstTable = BodyTree.InstTable;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// Record one read the graph separates from its anchor by a back edge, and answer whether the read
-/// lies beyond a suspension at all. The four placement paths all ask the same question of the same
-/// graph, so they all come through here: a miss in one of them would be a value that silently stopped
-/// being counted, and a second copy of the `back_edge` test is where that divergence would start.
-///
-/// `use_inst` is the read and `anchor` is the instruction whose storage has to reach it -- the
-/// definition for a local and a spilled value, the delivering instruction for a call result and a
-/// container. The answer is `true` for every crossing, `unknown` included: the caller decides what a
-/// crossing costs, but none of them may disagree about what counts as one.
-///
-/// This is the placement family's entry point, not a general graph query. The event is part of the
-/// measurement of why a value left the stack, so a consumer that is not placing a value -- the
-/// `assertLocalPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
-/// `classifyReadToRead`, because a read is not a definition and is not shifted to the continuation.
-/// Recording the event in either place would count one decision twice.
-pub fn liveAcrossSuspend(
-    graph: *SuspensionGraph,
-    pos_of: *const InstTable,
-    kind: LiveAcrossSuspendKind,
-    anchor: Air.Inst.Index,
-    use_inst: Air.Inst.Index,
-) bool {
-    const crossing = graph.classifySuspendCrossing(pos_of, anchor, use_inst);
-    // A back-edge crossing is the shape a position comparison cannot see: the read sits before the
-    // suspension in emission order and the loop brings it around to run again after it. That is the
-    // only crossing this event names -- `forward` is visible to a position comparison, so counting it
-    // here would report every ordinary crossing twice.
-    if (crossing == .back_edge) {
-        log.debug("live-across-suspend: kind={s} use_inst={d} anchor={d}", .{
-            kind.token(), @intFromEnum(use_inst), @intFromEnum(anchor),
-        });
-    }
-    return crossing != .none;
-}
-
-/// Which suspend points stand between a definition and a read, and in which direction they lie. The
-/// placement rules ask whether the answer is `none`: that is the answer that keeps the storage on the
-/// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
-/// shape `live-across-suspend` records. `unknown` is the conservative answer for a question the graph
-/// cannot answer, and it counts as a crossing.
-///
-/// A suspend point is one node shared by its two sides, and the sides are seeded differently: a
-/// definition there becomes available at the continuation (`availabilityPoint`), while a read there
-/// executes before the suspension. `classifySuspendCrossing` asks the definition form;
-/// `classifyReadToRead` asks between two reads.
-const SuspendCrossing = enum {
-    /// No suspend point lies on any path from the definition to the read: one segment holds both, and
-    /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
-    /// it, because on that arm the value is live across the possible suspension.
-    none,
-    /// A suspend point between them in emission order. A position comparison sees this shape, but it
-    /// cannot see `back_edge`; that is why the criterion is graph reachability, not position.
-    forward,
-    /// A suspend point laid down *after* the read that reaches it again around a cycle, so the second
-    /// execution of the read happens on the far side of it. Emission order cannot express this: the
-    /// read is written down once and the back edge is what re-executes it.
-    back_edge,
-    /// The graph cannot answer: one side is not a node of the graph, or the suspend point at the
-    /// definition has no continuation the emitter wrote, so no segment follows it. A frame slot costs
-    /// bytes; a read of storage a suspension destroyed is a wrong answer.
-    unknown,
-};
-
-/// Which drive entries can reach a node along the same-drive edges. A `single` root is the only
-/// shape a container preheader can use: the container must sit after that root, so the load runs at
-/// most once per drive and dominates every reader in its body. `none` is a node no drive entry
-/// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
-/// that dominates every entry -- the prologue is the fallback for both.
-pub const DriveRootSet = union(enum) { single: u32, none, multiple };
-
 /// The control-flow graph of the emission order with its suspend points marked, and the rows that
 /// answer the question every placement rule asks: does this read execute with the definition that
 /// produced the value, or in a later segment?
@@ -169,6 +99,76 @@ scratch_start_node: u32 = EmissionOrder.no_node,
 /// The anchor definition whose re-execution begins a new value. `no_node` when the anchor is a
 /// read: re-executing a read does not produce a fresh value, so no path is cut.
 scratch_cut_node: u32 = EmissionOrder.no_node,
+
+/// Record one read the graph separates from its anchor by a back edge, and answer whether the read
+/// lies beyond a suspension at all. The four placement paths all ask the same question of the same
+/// graph, so they all come through here: a miss in one of them would be a value that silently stopped
+/// being counted, and a second copy of the `back_edge` test is where that divergence would start.
+///
+/// `use_inst` is the read and `anchor` is the instruction whose storage has to reach it -- the
+/// definition for a local and a spilled value, the delivering instruction for a call result and a
+/// container. The answer is `true` for every crossing, `unknown` included: the caller decides what a
+/// crossing costs, but none of them may disagree about what counts as one.
+///
+/// This is the placement family's entry point, not a general graph query. The event is part of the
+/// measurement of why a value left the stack, so a consumer that is not placing a value -- the
+/// `assertLocalPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
+/// `classifyReadToRead`, because a read is not a definition and is not shifted to the continuation.
+/// Recording the event in either place would count one decision twice.
+pub fn liveAcrossSuspend(
+    graph: *SuspensionGraph,
+    pos_of: *const InstTable,
+    kind: LiveAcrossSuspendKind,
+    anchor: Air.Inst.Index,
+    use_inst: Air.Inst.Index,
+) bool {
+    const crossing = graph.classifySuspendCrossing(pos_of, anchor, use_inst);
+    // A back-edge crossing is the shape a position comparison cannot see: the read sits before the
+    // suspension in emission order and the loop brings it around to run again after it. That is the
+    // only crossing this event names -- `forward` is visible to a position comparison, so counting it
+    // here would report every ordinary crossing twice.
+    if (crossing == .back_edge) {
+        log.debug("live-across-suspend: kind={s} use_inst={d} anchor={d}", .{
+            kind.token(), @intFromEnum(use_inst), @intFromEnum(anchor),
+        });
+    }
+    return crossing != .none;
+}
+
+/// Which suspend points stand between a definition and a read, and in which direction they lie. The
+/// placement rules ask whether the answer is `none`: that is the answer that keeps the storage on the
+/// stack. `forward` and `back_edge` name the direction in emission order, and `back_edge` is the
+/// shape `live-across-suspend` records. `unknown` is the conservative answer for a question the graph
+/// cannot answer, and it counts as a crossing.
+///
+/// A suspend point is one node shared by its two sides, and the sides are seeded differently: a
+/// definition there becomes available at the continuation (`availabilityPoint`), while a read there
+/// executes before the suspension. `classifySuspendCrossing` asks the definition form;
+/// `classifyReadToRead` asks between two reads.
+const SuspendCrossing = enum {
+    /// No suspend point lies on any path from the definition to the read: one segment holds both, and
+    /// the storage keeps its stack home. A single arm that crosses a suspend point is enough to deny
+    /// it, because on that arm the value is live across the possible suspension.
+    none,
+    /// A suspend point between them in emission order. A position comparison sees this shape, but it
+    /// cannot see `back_edge`; that is why the criterion is graph reachability, not position.
+    forward,
+    /// A suspend point laid down *after* the read that reaches it again around a cycle, so the second
+    /// execution of the read happens on the far side of it. Emission order cannot express this: the
+    /// read is written down once and the back edge is what re-executes it.
+    back_edge,
+    /// The graph cannot answer: one side is not a node of the graph, or the suspend point at the
+    /// definition has no continuation the emitter wrote, so no segment follows it. A frame slot costs
+    /// bytes; a read of storage a suspension destroyed is a wrong answer.
+    unknown,
+};
+
+/// Which drive entries can reach a node along the same-drive edges. A `single` root is the only
+/// shape a container preheader can use: the container must sit after that root, so the load runs at
+/// most once per drive and dominates every reader in its body. `none` is a node no drive entry
+/// reaches (a cleanup body is entered from the cancel arm), and `multiple` has no single position
+/// that dominates every entry -- the prologue is the fallback for both.
+pub const DriveRootSet = union(enum) { single: u32, none, multiple };
 
 /// Allocate and zero every node- and suspend-indexed field. The production builder and the
 /// cross-suspension fixture both start here, so adding a field cannot leave one of them with an

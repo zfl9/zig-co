@@ -15,6 +15,24 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
+/// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
+/// is resolved by name and compared against the layout constant the emitter encodes, its type is
+/// checked against the AIR the emitter builds for it (u16 alignment and u32 allocation size, bool
+/// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
+/// the order the tag constants name.
+///
+/// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
+/// user program can move a field, change its type or reorder a variant: a disagreement here means
+/// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
+/// refusing would report "not supported yet" against code that is not the one at fault.
+const TaskHead = @This();
+
+state_union_ty: Type,
+state_tag_ty: Type,
+/// The `.done` payload type: the zfn's user return type (UserRet).
+result_ty: Type,
+entry_ty: Type,
+
 /// z-dialect hidden parameter count (task/frame/result), read from the producer's definition in
 /// AstGen so the compiler's copies cannot drift.
 /// Untyped (comptime_int): fits both u32 and usize contexts, avoiding @as/@intCast
@@ -104,24 +122,6 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
     }
     return null;
 }
-
-/// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
-/// is resolved by name and compared against the layout constant the emitter encodes, its type is
-/// checked against the AIR the emitter builds for it (u16 alignment and u32 allocation size, bool
-/// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
-/// the order the tag constants name.
-///
-/// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
-/// user program can move a field, change its type or reorder a variant: a disagreement here means
-/// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
-/// refusing would report "not supported yet" against code that is not the one at fault.
-const TaskHead = @This();
-
-state_union_ty: Type,
-state_tag_ty: Type,
-/// The `.done` payload type: the zfn's user return type (UserRet).
-result_ty: Type,
-entry_ty: Type,
 
 /// Resolve one reserved field by name and prove it sits at the index the emitter encodes.
 fn fieldIndex(

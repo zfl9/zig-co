@@ -26,6 +26,23 @@ const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
+/// One emitted body and the material every check below reads: the body slice, the frame base and
+/// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
+/// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
+const EmittedBody = @This();
+
+sema: *Sema,
+body: []const Air.Inst.Index,
+frame_base: Air.Inst.Index,
+result_ptr: ?Air.Inst.Index,
+done_label: u32,
+yield_label: u32,
+missed_refs: []const bool,
+gpa: std.mem.Allocator,
+/// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
+/// inside the emitter's transaction, and the reason has to reach the boundary's report.
+failures: *FailureChannel.FailureSink,
+
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
 /// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
 /// runs off its end.
@@ -358,23 +375,6 @@ fn writeDominatorIntervals(
         }
     }
 }
-
-/// One emitted body and the material every check below reads: the body slice, the frame base and
-/// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
-/// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
-const EmittedBody = @This();
-
-sema: *Sema,
-body: []const Air.Inst.Index,
-frame_base: Air.Inst.Index,
-result_ptr: ?Air.Inst.Index,
-done_label: u32,
-yield_label: u32,
-missed_refs: []const bool,
-gpa: std.mem.Allocator,
-/// The body boundary's ledger, for the same reason `PlanSession` carries one: these checks run
-/// inside the emitter's transaction, and the reason has to reach the boundary's report.
-failures: *FailureChannel.FailureSink,
 
 /// Labels split the flat body into blocks: a label opens a block, and everything up to the next
 /// label belongs to it. `block_of_pos` maps each position to its block; `label_block` keeps the

@@ -32,6 +32,49 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
+/// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
+/// plus the values that never need a frame slot at all: a container result or a call result whose
+/// reads all stay in the segment that produces it becomes an entry-zone alloca, because the frame's
+/// reason to exist -- surviving a suspension -- does not apply to it. Deciding that and laying the
+/// frame out happen together, since the decision is what asks for the slots.
+///
+/// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
+/// from, and each step names what would go wrong if it ran earlier:
+///
+/// 1. the container and loop-switch placements, which own their own `alloc`s;
+/// 2. the local for loop, which fills `local_slot` -- nothing may compile a delivery destination
+///    before this, because the `alloc` leaf of a place reads this table;
+/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
+///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
+/// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
+///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
+///    policy where the tables it reads are still only candidates;
+/// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
+///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
+///    dispatch the placement later drops is simply one the guard was never elided for.
+const SlotLayout = @This();
+
+frame: FrameLayout = .{},
+frame_ty: Type = undefined,
+local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
+/// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
+/// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
+loop_switch_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Non-zero-width loop-switch operands the plan asked to place, and their total bytes. The
+/// report's `frame` is `operands - stack` and `frame_bytes` is the byte remainder, so an operand
+/// that stops getting its entry-zone slot is reported as a frame placement instead of a
+/// hardcoded zero. The stack placement is unconditional today because the head's store, every
+/// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
+loop_switch_operand_count: usize = 0,
+loop_switch_bytes: u64 = 0,
+/// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
+/// before dispatching, and every read of such a value happens in the segment that resumes past
+/// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
+yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
 /// The shared child-frame slot: one child is done before its parent proceeds, so call sites never
 /// overlap and a single slot serves them all. Its size is the largest child frame and its alignment
 /// the strictest among them; a leaf has no call site, so the slot is absent rather than empty.
@@ -168,49 +211,6 @@ const SlotLayoutInputs = struct {
     writer: *AirWriter,
     emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
 };
-
-/// The frame the emitter addresses, in the group order it depends on (pc, params, locals, child),
-/// plus the values that never need a frame slot at all: a container result or a call result whose
-/// reads all stay in the segment that produces it becomes an entry-zone alloca, because the frame's
-/// reason to exist -- surviving a suspension -- does not apply to it. Deciding that and laying the
-/// frame out happen together, since the decision is what asks for the slots.
-///
-/// The order `init` runs the decisions in is a dependency chain, not a sequence a caller may pick
-/// from, and each step names what would go wrong if it ran earlier:
-///
-/// 1. the container and loop-switch placements, which own their own `alloc`s;
-/// 2. the local for loop, which fills `local_slot` -- nothing may compile a delivery destination
-///    before this, because the `alloc` leaf of a place reads this table;
-/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
-///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
-/// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
-///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
-///    policy where the tables it reads are still only candidates;
-/// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
-///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
-///    dispatch the placement later drops is simply one the guard was never elided for.
-const SlotLayout = @This();
-
-frame: FrameLayout = .{},
-frame_ty: Type = undefined,
-local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
-/// every `switch_dispatch` stores the next one before jumping back, so the slot only has to
-/// survive the back edge inside one drive; the entry zone reissues it at the start of each drive.
-loop_switch_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
-/// Non-zero-width loop-switch operands the plan asked to place, and their total bytes. The
-/// report's `frame` is `operands - stack` and `frame_bytes` is the byte remainder, so an operand
-/// that stops getting its entry-zone slot is reported as a frame placement instead of a
-/// hardcoded zero. The stack placement is unconditional today because the head's store, every
-/// dispatch store and the head's load share one drive; the subtraction keeps a regression visible.
-loop_switch_operand_count: usize = 0,
-loop_switch_bytes: u64 = 0,
-/// Yield resume values read straight out of the `.resuming` payload. The driver writes the argument
-/// before dispatching, and every read of such a value happens in the segment that resumes past
-/// the yield, so the payload is the slot: no frame space, no alloca, and no resume value save.
-yield_direct: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
 pub fn init(
     pt: Zcu.PerThread,

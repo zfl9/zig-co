@@ -33,33 +33,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
-/// its first member serves every reader, including readers inside loops the cleanup contains.
-const ParamCleanupGroup = struct {
-    body_id: u32,
-    first_inst: Air.Inst.Index,
-    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-};
-
-/// One parameter's cycle readers that share a container, plus the single drive root the container is
-/// reached from. A group is one preheader load: every reader in it is redirected to that load.
-const ParamCycleGroup = struct {
-    container: Air.Inst.Index,
-    root_node: u32,
-    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-};
-
-/// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
-/// has been classified: a group's placement can still fall back because another reader in the same
-/// parameter has no usable container.
-const ParamRootDecision = struct {
-    reader: Air.Inst.Index,
-    container: Air.Inst.Index,
-    roots_count: u8,
-    is_entry: bool,
-    accepted: bool,
-};
-
 /// The material every body position may depend on, laid down before the walk emits anything, plus
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
@@ -89,6 +62,33 @@ frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
 loads_by_user: *LoadsByUser,
 store_by_def: *StoreByDef,
+
+/// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
+/// its first member serves every reader, including readers inside loops the cleanup contains.
+const ParamCleanupGroup = struct {
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+
+/// One parameter's cycle readers that share a container, plus the single drive root the container is
+/// reached from. A group is one preheader load: every reader in it is redirected to that load.
+const ParamCycleGroup = struct {
+    container: Air.Inst.Index,
+    root_node: u32,
+    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+
+/// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
+/// has been classified: a group's placement can still fall back because another reader in the same
+/// parameter has no usable container.
+const ParamRootDecision = struct {
+    reader: Air.Inst.Index,
+    container: Air.Inst.Index,
+    roots_count: u8,
+    is_entry: bool,
+    accepted: bool,
+};
 
 /// One parameter's rewrite state: the seven temporary lists the collection and classification
 /// fill, plus the fallback flag that decides whether the cycle groups can carry a preheader

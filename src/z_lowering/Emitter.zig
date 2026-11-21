@@ -36,17 +36,6 @@ const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const TaskStateIndex = TaskHead.TaskStateIndex;
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
-/// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
-/// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
-/// frame slot would put the store back on the done path). Collecting the edges and laying them down
-/// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
-/// native returns.
-const PendingYieldEdge = struct {
-    label: u32,
-    pc_value: Air.Inst.Ref,
-};
-
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -110,6 +99,17 @@ store_by_def: *const StoreByDef,
 /// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
 /// on paths that no suspend point continuation dominates, so it reads the slot where it stands.
 loads_by_user: *const LoadsByUser,
+
+/// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
+/// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
+/// the ordinal is a per-site constant, so the shared exit cannot hold it (AIR has no phi, and a
+/// frame slot would put the store back on the done path). Collecting the edges and laying them down
+/// after every body keeps the done path's fallthrough and leaves the yield/done pair as the only
+/// native returns.
+const PendingYieldEdge = struct {
+    label: u32,
+    pc_value: Air.Inst.Ref,
+};
 
 fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
     return BodyTree.bodyRefById(self.sema, self.body_tree, body_id);

@@ -13,14 +13,6 @@ const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const TagSets = @import("./TagSets.zig");
 
-/// The two halves the flat path puts in a try's place: a flag that says whether the operand
-/// holds an error, and the payload read the value consumers follow. The try instruction itself
-/// stays untouched so the body tree can still find the error path it owns.
-pub const LoweredTry = struct {
-    flag: Air.Inst.Index,
-    payload: Air.Inst.Index,
-};
-
 /// Label assignment over the flat body tree. A plan is pure data: one entry label per body
 /// (body 0 sits at the pc base, label 0), one join label per container (the position right
 /// after the container in its parent body), and one continuation label per suspend point. The
@@ -67,6 +59,14 @@ label_count: u32 = 1,
 /// lays down each tag's canonical payload -- so a miss there could only be a writer bug, the one
 /// class of miss this tripwire cannot cover.
 missed_refs: []bool = &.{},
+
+/// The two halves the flat path puts in a try's place: a flag that says whether the operand
+/// holds an error, and the payload read the value consumers follow. The try instruction itself
+/// stays untouched so the body tree can still find the error path it owns.
+pub const LoweredTry = struct {
+    flag: Air.Inst.Index,
+    payload: Air.Inst.Index,
+};
 
 pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
     gpa.free(self.missed_refs);

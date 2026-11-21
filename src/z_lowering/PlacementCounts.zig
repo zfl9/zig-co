@@ -19,6 +19,12 @@ const FrameSlotSource = FrameLayout.FrameSlotSource;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
+/// The placement report: one function per event, each returning the event's tally and logging it
+/// when it covers a value, plus `report`, which runs them in order, sums the tallies, and checks the
+/// aggregate against the per-kind readings. The namespace keeps the event names (`alloc`,
+/// `callResult`, …) from reading as general-purpose helpers at file scope.
+const PlacementCounts = @This();
+
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
 /// placement events, and naming them once is what keeps six events readable as one family: every
 /// event reports a subset of these, and the subset is the kind's business rather than a property of
@@ -123,12 +129,6 @@ const FrameSourceTallies = struct {
         return .{ self.alloc, self.call_result, self.resume_value, self.value_container, self.register_value };
     }
 };
-
-/// The placement report: one function per event, each returning the event's tally and logging it
-/// when it covers a value, plus `report`, which runs them in order, sums the tallies, and checks the
-/// aggregate against the per-kind readings. The namespace keeps the event names (`alloc`,
-/// `callResult`, …) from reading as general-purpose helpers at file scope.
-const PlacementCounts = @This();
 
 /// The frame's locals group decomposed by source, plus the widest slot's byte size. Every
 /// placement event reads its frame half from this one walk of `local_sources`; the separate

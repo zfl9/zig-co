@@ -20,11 +20,6 @@ const UsersIndex = BodyTree.UsersIndex;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// Node id that names no instruction: control leaves the function here (a return, a trap), or a
-/// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
-/// can store one id per node without a second representation of "absent".
-pub const no_node = std.math.maxInt(u32);
-
 /// The emitted body's emission order, and the tables keyed by it. Once the structured control flow
 /// is flattened, the order in which the emitter lays its members down is the only order in which a
 /// definition dominates its uses: a container's child bodies come before the member that follows it.
@@ -86,6 +81,11 @@ body_of_node: std.ArrayListUnmanaged(u32) = .empty,
 /// covers everything after it, which includes the bodies its recursive walk already entered, so
 /// without this guard one body's members are recorded once per covering walk.
 recorded_bodies: std.ArrayListUnmanaged(bool) = .empty,
+
+/// Node id that names no instruction: control leaves the function here (a return, a trap), or a
+/// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
+/// can store one id per node without a second representation of "absent".
+pub const no_node = std.math.maxInt(u32);
 
 pub fn deinit(self: *EmissionOrder) void {
     self.order.deinit(self.gpa);

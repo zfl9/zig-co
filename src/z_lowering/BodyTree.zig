@@ -17,6 +17,41 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
+/// Body tree - the recursive walk over the bodies Sema laid down (observes only, never decides;
+/// emission changes zero behavior). Runs before all gates and any AIR append (REJECT bodies covered
+/// too), taking Sema's original bodies as input (zero appends while the tree is built, extra slice
+/// borrows stable; every record is an index, naturally immune to reallocation). Outputs body
+/// membership and the suspend point table, which `buildEmissionOrder` lays out as `order` and its
+/// control-flow graph; `suspendInLoopBody` answers the lexical loop question that
+/// cross-checks it. Unknown shapes always yield complete=false (loud, never skipping functions); OOM
+/// propagates upward. Trust layering: body-level slices hand-guarded (fits); switch internals reuse
+/// upstream battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
+/// cond trailing confirmed via Sema emission as an Index table (zirCondBr appends
+/// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
+/// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
+/// guarding against walker blind spots).
+const BodyTree = @This();
+
+bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
+/// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
+/// stood when the walk started.
+body_of: InstTable = .{},
+yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
+/// The `z_call` sites whose payload names a cancel cleanup, in the order the walk met them. A
+/// cleanup is a body like any other -- the plan gives it a label and the emission order places it
+/// -- but it is entered from the site's cancel arm and from no ordinary instruction, so it is
+/// tabled after the body the entry point reaches and named here rather than discovered by a
+/// container.
+cleanup_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+complete: bool = true,
+/// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
+/// contradict lives here: it is worded as a construct the program wrote.
+reason: Reason = .none,
+/// First failed check of the walk's own tables (sticky). Kept apart from `reason` because the two
+/// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
+/// Sema wrote, so a mismatch is a compiler bug and is worded as one.
+audit: Audit = .none,
+
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
 /// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
 /// failure first and both readers refuse on it, so the removal is a second line of defence rather
@@ -147,41 +182,6 @@ pub const UsersCursor = struct {
         return user;
     }
 };
-
-/// Body tree - the recursive walk over the bodies Sema laid down (observes only, never decides;
-/// emission changes zero behavior). Runs before all gates and any AIR append (REJECT bodies covered
-/// too), taking Sema's original bodies as input (zero appends while the tree is built, extra slice
-/// borrows stable; every record is an index, naturally immune to reallocation). Outputs body
-/// membership and the suspend point table, which `buildEmissionOrder` lays out as `order` and its
-/// control-flow graph; `suspendInLoopBody` answers the lexical loop question that
-/// cross-checks it. Unknown shapes always yield complete=false (loud, never skipping functions); OOM
-/// propagates upward. Trust layering: body-level slices hand-guarded (fits); switch internals reuse
-/// upstream battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
-/// cond trailing confirmed via Sema emission as an Index table (zirCondBr appends
-/// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
-/// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
-/// guarding against walker blind spots).
-const BodyTree = @This();
-
-bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
-/// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
-/// stood when the walk started.
-body_of: InstTable = .{},
-yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
-/// The `z_call` sites whose payload names a cancel cleanup, in the order the walk met them. A
-/// cleanup is a body like any other -- the plan gives it a label and the emission order places it
-/// -- but it is entered from the site's cancel arm and from no ordinary instruction, so it is
-/// tabled after the body the entry point reaches and named here rather than discovered by a
-/// container.
-cleanup_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-complete: bool = true,
-/// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
-/// contradict lives here: it is worded as a construct the program wrote.
-reason: Reason = .none,
-/// First failed check of the walk's own tables (sticky). Kept apart from `reason` because the two
-/// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
-/// Sema wrote, so a mismatch is a compiler bug and is worded as one.
-audit: Audit = .none,
 
 /// One walked body.
 const BodyInfo = struct {

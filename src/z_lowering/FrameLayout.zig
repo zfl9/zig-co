@@ -17,34 +17,6 @@ const SwitchCasePlan = AirWriter.SwitchCasePlan;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 
-/// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
-/// after the parameters is one of these, so the group's field count is the sum of these counts and
-/// nothing can occupy a slot without naming which decision asked for it.
-///
-/// The members answer "whose storage is this", not "what made it need the frame". Two of them --
-/// `alloc` and `register_value` -- can both be described as "does not survive a suspension on the
-/// stack", but they are different analyses with different evidence (an address-derivation closure
-/// over one local, a data-flow test over one definition and its readers), so they are different
-/// slots to the reader who is asked which rule costs what.
-///
-/// A loop switch's operand is deliberately absent: its slot is an entry-zone alloca, which is the
-/// `stack` placement and never a frame field. A member for it could only ever count zero, and a
-/// source that cannot occur is the same mistake as a placement for values that have no storage.
-pub const FrameSlotSource = enum {
-    /// A `.alloc` local the promotion decision moved out of the native stack.
-    alloc,
-    /// A `zcall` result the delivery could not keep in the caller's own location.
-    call_result,
-    /// A `@yield` resume value read after a further suspension, filled by the resume value save.
-    resume_value,
-    /// A value-carrying container (`block`/`loop`/`inline_block`) whose delivery and reads do not
-    /// share one segment.
-    value_container,
-    /// A register value whose definition and a read are separated by a suspension, so it parks in
-    /// its slot where it is defined and reloads at every read (see `SpillRecord`).
-    register_value,
-};
-
 /// Frame layout builder. A frame is a tuple whose field order is the contract every body kind
 /// shares: the program counter first, the user parameters next, then the locals (frame-resident
 /// local storage: promoted `alloc`s and the temporaries that need a home across a suspension) and
@@ -94,6 +66,34 @@ has_child: bool = false,
 // Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
 // appends must not move backwards.
 group_rank: u8 = 0,
+
+/// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
+/// after the parameters is one of these, so the group's field count is the sum of these counts and
+/// nothing can occupy a slot without naming which decision asked for it.
+///
+/// The members answer "whose storage is this", not "what made it need the frame". Two of them --
+/// `alloc` and `register_value` -- can both be described as "does not survive a suspension on the
+/// stack", but they are different analyses with different evidence (an address-derivation closure
+/// over one local, a data-flow test over one definition and its readers), so they are different
+/// slots to the reader who is asked which rule costs what.
+///
+/// A loop switch's operand is deliberately absent: its slot is an entry-zone alloca, which is the
+/// `stack` placement and never a frame field. A member for it could only ever count zero, and a
+/// source that cannot occur is the same mistake as a placement for values that have no storage.
+pub const FrameSlotSource = enum {
+    /// A `.alloc` local the promotion decision moved out of the native stack.
+    alloc,
+    /// A `zcall` result the delivery could not keep in the caller's own location.
+    call_result,
+    /// A `@yield` resume value read after a further suspension, filled by the resume value save.
+    resume_value,
+    /// A value-carrying container (`block`/`loop`/`inline_block`) whose delivery and reads do not
+    /// share one segment.
+    value_container,
+    /// A register value whose definition and a read are separated by a suspension, so it parks in
+    /// its slot where it is defined and reloads at every read (see `SpillRecord`).
+    register_value,
+};
 
 /// Field index of the program counter: the one frame field every body kind addresses directly.
 pub const pc: usize = 0;

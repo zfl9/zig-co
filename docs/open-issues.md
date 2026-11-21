@@ -19,7 +19,7 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:214` | 203 / 124 | 11 | 2 |
+| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:215` | 203 / 124 | 11 | 2 |
 
 **机理**：`lowerZFnBodyInner` 的 emission 半段已收进 `BodyEmission`，driver 仍按
 `layout`→`publish`→`expand`→`prologue`→`emit`→`verify` 的顺序调用，顺序契约不变；方法各自
@@ -60,7 +60,7 @@
   拆 splice 需要把 `site`/`head`/`frame`/两条 inst 列表装进上下文结构，随 spawn 主题再动。
 - `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:447`）：线性发射序，嵌套 1；每一步都是按序
   append，抽函数只会把顺序藏起来。
-- `SuspensionGraph.build`（`src/z_lowering/SuspensionGraph.zig:884`）：控制流边目录，12 个 arm 对应
+- `SuspensionGraph.build`（`src/z_lowering/SuspensionGraph.zig:885`）：控制流边目录，12 个 arm 对应
   tag；按 arm 拆只是把 switch 摊成 12 个一臂函数，`suspension-graph-arms` 按 arm 对表。
 
 **整文件拆分已完成**：`src/z_lowering.zig` 是 49 行门面，内部实现是 `src/z_lowering/*.zig` 的 30 个
@@ -73,7 +73,7 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 | 判词 |
 |---|---|---|---|---|---|
-| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:884` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
+| `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:885` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
 | `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:389` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
 | `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:447` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
 | `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
@@ -100,7 +100,7 @@ long-body 账 = 一处 deferred（`SlotLayout.init`）+ 十一条 no-split；`Bo
 **同一工具的 deep-nesting 读数（2026-11-20，树 `0dc779f8`；不在本条的 long-body 账内）**：
 `findNextExpansionInstRec`（`src/z_lowering/InstLoc.zig:63`，54/44，6 层）、`locateInstRec`
 （`InstLoc.zig:135`，84/76，5 层）、`splitBodyParams`（`BodyPipeline.zig:45`，29/27，5 层）、
-`assertLocalPlacements`（`EmittedBody.zig:686`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
+`assertLocalPlacements`（`EmittedBody.zig:687`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
 前两条是容器分派/递归，`splitBodyParams` 是 `else if` 链；只有 `assertLocalPlacements` 的
 body→operand→contains→pos_of→switch 是可顺手压平的小项，不排期。
 

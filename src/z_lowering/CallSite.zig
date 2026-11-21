@@ -17,6 +17,32 @@ const TaskHead = @import("./TaskHead.zig");
 const StoreContext = AirWriter.StoreContext;
 const abortCompilation = FailureChannel.abortCompilation;
 
+/// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
+/// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
+/// child frame type and the callee's user result type. A child frame is persistent and the callee
+/// re-drives through its own dispatch, so re-calling it is idempotent.
+const CallSite = @This();
+
+callee_ref: Air.Inst.Ref,
+user_args: std.ArrayListUnmanaged(CallArg),
+frame_ty: Type,
+/// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
+/// result is delivered through a slot the frame carries (see call_result_slot).
+callee_result_ty: Type,
+
+/// One call argument together with the type that gives it meaning at its site: the callee's declared
+/// parameter type, in both call-site records (`zcall` and `@spawn`). Keeping the pair in one record
+/// prevents the two parallel lists from drifting apart, and using the declared type rather than the
+/// argument's own type makes the frame-slot decision ask the question the callee's body answered.
+pub const CallArg = struct {
+    ref: Air.Inst.Ref,
+    param_ty: Type,
+};
+
+pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
+    self.user_args.deinit(gpa);
+}
+
 /// Pick the type of the shared child slot: the wider child frame wins, and equal sizes keep the
 /// earlier candidate so the choice stays independent of visit order. Alignment is not decided here --
 /// the slot declares the strictest alignment of its candidates, so a smaller frame asking for more is
@@ -151,32 +177,6 @@ pub fn decode(
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
     return site;
-}
-
-/// One call argument together with the type that gives it meaning at its site: the callee's declared
-/// parameter type, in both call-site records (`zcall` and `@spawn`). Keeping the pair in one record
-/// prevents the two parallel lists from drifting apart, and using the declared type rather than the
-/// argument's own type makes the frame-slot decision ask the question the callee's body answered.
-pub const CallArg = struct {
-    ref: Air.Inst.Ref,
-    param_ty: Type,
-};
-
-/// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
-/// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
-/// child frame type and the callee's user result type. A child frame is persistent and the callee
-/// re-drives through its own dispatch, so re-calling it is idempotent.
-const CallSite = @This();
-
-callee_ref: Air.Inst.Ref,
-user_args: std.ArrayListUnmanaged(CallArg),
-frame_ty: Type,
-/// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
-/// result is delivered through a slot the frame carries (see call_result_slot).
-callee_result_ty: Type,
-
-pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
-    self.user_args.deinit(gpa);
 }
 
 /// Write the child frame's parameter section: one store per declared runtime parameter that needs a
