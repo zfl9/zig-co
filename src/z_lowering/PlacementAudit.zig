@@ -214,7 +214,7 @@ pub fn alloc(
 /// Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
 /// frame. A dispatch-fed result is direct: the loop switch's slot is the destination the dispatch
 /// would have stored into, not storage the pass allocated for the value.
-pub fn callResult(
+fn callResult(
     pt: Zcu.PerThread,
     tables: *const PlanTables,
     layout: *const SlotLayout,
@@ -267,7 +267,7 @@ pub fn callResult(
 /// Resume-value placement: the driver writes the argument into the `.resuming` payload before
 /// dispatching, so a read in the same segment reads it in place (direct); only a read crossing a
 /// further suspension needs the frame slot the resume value save fills.
-pub fn resumeValue(
+fn resumeValue(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const PlanTables,
@@ -302,7 +302,7 @@ pub fn resumeValue(
 /// Value-container placement: a container has no direct placement; its writes and reads either
 /// share one segment (stack) or cross a suspension (frame). A container with no runtime bits is in
 /// neither: it owns no slot and its readers name the type's one value.
-pub fn valueContainer(
+fn valueContainer(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const PlanTables,
