@@ -48,7 +48,7 @@ const PlacementTally = struct {
     count: usize = 0,
     bytes: u64 = 0,
 
-    pub fn add(self: *PlacementTally, other: PlacementTally) void {
+    fn add(self: *PlacementTally, other: PlacementTally) void {
         self.count += other.count;
         self.bytes += other.bytes;
     }
@@ -67,7 +67,7 @@ const Placed = struct {
     stack: PlacementTally = .{},
     frame: PlacementTally = .{},
 
-    pub fn of(self: *Placed, placement: Placement) *PlacementTally {
+    fn of(self: *Placed, placement: Placement) *PlacementTally {
         return switch (placement) {
             .direct => &self.direct,
             .stack => &self.stack,
@@ -106,7 +106,7 @@ const FrameSourceTallies = struct {
     value_container: PlacementTally = .{},
     register_value: PlacementTally = .{},
 
-    pub fn of(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
+    fn of(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
         return switch (source) {
             .alloc => &self.alloc,
             .call_result => &self.call_result,
@@ -167,7 +167,7 @@ const Event = struct {
 /// `.alloc` locals: the only category with a native-stack placement. Neither side is a subtraction:
 /// the stack half walks the table the promotion decision filled, and the frame half is the group's
 /// own `.alloc` share, so the two have to add up to the collected locals.
-pub fn alloc(
+fn alloc(
     pt: Zcu.PerThread,
     sema: *const Sema,
     tables: *const PlanTables,
