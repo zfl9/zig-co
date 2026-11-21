@@ -989,9 +989,7 @@ def root_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDeclaratio
     no text there spells is invisible to the compiler and to every functional test, which makes it
     the same surplus an unused import is and one rule enough for both.
 
-    A name the tree spells with a leading underscore is excluded: the language has no `unused`
-    marker, so the prefix is how this tree keeps a declaration on purpose. `test` and `comptime`
-    are excluded by kind: neither binds a name that other text can spell.
+    `test` and `comptime` are excluded by kind: neither binds a name that other text can spell.
     """
     found: list[RootDeclaration] = []
     for declaration in declarations(record, raw):
@@ -999,8 +997,6 @@ def root_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDeclaratio
             continue
         name = declaration.fact.get("name")
         if not isinstance(name, str) or not IDENTIFIER.fullmatch(name):
-            continue
-        if name.startswith("_"):
             continue
         found.append(
             RootDeclaration(
@@ -1052,9 +1048,9 @@ def find_unused_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDec
     alias's right-hand side names its module inside the alias's own statement, so the module stays
     alive exactly while the alias does.
 
-    `pub` is kept unconditionally, because the consumer this file cannot see is another file;
-    `export` is the external ABI, and `extern` is a prototype some other object defines. Judging
-    any of the three here would be trading a false removal for a smaller list.
+    `pub` and `export` are kept unconditionally: the consumer the text cannot see is another file
+    or the C ABI. `extern` is not exempt -- it declares a symbol defined elsewhere, and the only
+    consumer that declaration can have is a call from this file, which the scan above already sees.
     """
     found = root_declarations(raw, record)
     spans = {item.name: (item.declaration.start, item.declaration.end) for item in found}
@@ -1067,7 +1063,7 @@ def find_unused_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDec
     kept = {
         item.name
         for item in found
-        if raw.startswith((b"pub ", b"export ", b"extern "), item.declaration.start)
+        if raw.startswith((b"pub ", b"export "), item.declaration.start)
     }
 
     dead: set[str] = set()

@@ -208,6 +208,26 @@ EOF
 expect_green unused_decls_boundary python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls \
     --root "$T/unused_decls/boundary.zig"
 
+# A prototype declares the name exactly as a body does, so it is judged like one: `extern fn
+# called() void;` with a caller is live, and the same prototype with none is dead. Reading a
+# prototype as an unclassified node would let a dead extern fall through both sides.
+cat >"$T/unused_decls/prototype.zig" <<'EOF'
+const std = @import("std");
+extern fn called() void;
+extern fn never_called() void;
+
+export fn entry() void {
+    called();
+}
+
+test "the entry point is reachable" {
+    entry();
+    _ = std;
+}
+EOF
+expect_red unused_decls_prototype_dead 'unused declaration never_called' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls --root "$T/unused_decls/prototype.zig"
+
 # 1d-bis. tidy --literal-check: a declaration that spells its type twice. The detector reads the
 # declaration and the literal from the index, so the probe is written in the multi-line spelling a
 # text match would either miss or over-reach on, and it sits beside the tree's own declarations

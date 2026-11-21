@@ -699,7 +699,12 @@ fn spanOfToken(tree: *const Ast, token: Ast.TokenIndex) Span {
 /// stripping them would be a second spelling of the same name.
 fn rootDeclarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     return switch (tree.nodeTag(node)) {
-        .fn_decl => fn_name: {
+        .fn_decl,
+        .fn_proto,
+        .fn_proto_multi,
+        .fn_proto_one,
+        .fn_proto_simple,
+        => fn_name: {
             var parameter_buffer: [1]Ast.Node.Index = undefined;
             const function = tree.fullFnProto(&parameter_buffer, node) orelse break :fn_name null;
             break :fn_name if (function.name_token) |token| tree.tokenSlice(token) else null;
@@ -715,7 +720,16 @@ fn rootDeclarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
 
 fn rootDeclarationKind(tree: *const Ast, node: Ast.Node.Index) []const u8 {
     return switch (tree.nodeTag(node)) {
-        .fn_decl => fn_kind: {
+        // A declaration and a prototype are both the same function to a consumer asking which
+        // file-scope names exist: `extern fn f() void;` declares `f` exactly as `fn f() void {}`
+        // does, and only the body differs. The prototype forms are separate AST tags, so they are
+        // named here rather than falling through to the unclassified `@tagName` arm.
+        .fn_decl,
+        .fn_proto,
+        .fn_proto_multi,
+        .fn_proto_one,
+        .fn_proto_simple,
+        => fn_kind: {
             var parameter_buffer: [1]Ast.Node.Index = undefined;
             const function = tree.fullFnProto(&parameter_buffer, node) orelse break :fn_kind "fn";
             break :fn_kind if (tree.tokenTag(function.ast.fn_token) == .keyword_zfn) "zfn" else "fn";
@@ -1243,6 +1257,7 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
         "/// Docs.\n" ++
         "pub fn run() void {}\n" ++
         "zfn drain() void {}\n" ++
+        "extern fn prototype() void;\n" ++
         "test \"a case\" {}\n" ++
         "comptime {\n" ++
         "    _ = answer;\n" ++
@@ -1255,10 +1270,13 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
     var index = try build(std.testing.allocator, &document);
     defer index.deinit(std.testing.allocator);
 
-    try std.testing.expectEqual(@as(usize, 8), index.root_declarations.items.len);
+    try std.testing.expectEqual(@as(usize, 9), index.root_declarations.items.len);
     try std.testing.expectEqual(@as(usize, 1), index.root_fields.items.len);
+    // `extern fn prototype() void;` is a prototype node, not a declaration node, and it still
+    // declares the file-scope name `prototype`. A consumer asking which names exist cannot tell the
+    // two apart, so both forms report the same kind and the same name.
     const expected_kinds = [_][]const u8{
-        "const", "const", "const", "var", "fn", "zfn", "test", "comptime",
+        "const", "const", "const", "var", "fn", "zfn", "fn", "test", "comptime",
     };
     for (index.root_declarations.items, expected_kinds) |declaration, kind| {
         try std.testing.expectEqualStrings(kind, declaration.kind);
@@ -1270,8 +1288,9 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
     try std.testing.expectEqualStrings("std", index.root_declarations.items[0].name.?);
     try std.testing.expectEqualStrings("Alias", index.root_declarations.items[1].name.?);
     try std.testing.expectEqualStrings("answer", index.root_declarations.items[2].name.?);
-    try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[6].name.?);
-    try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[7].name);
+    try std.testing.expectEqualStrings("prototype", index.root_declarations.items[6].name.?);
+    try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[7].name.?);
+    try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[8].name);
 }
 
 test "initializer facts separate a typed literal from an anonymous one" {
