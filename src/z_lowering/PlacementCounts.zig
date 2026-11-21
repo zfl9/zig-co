@@ -28,7 +28,7 @@ const log = FailureChannel.log;
 /// instruction that produced the value or reads the delivery the producer already wrote. `stack` is
 /// an entry-zone alloca the pass issues, which the entry zone reissues on every drive. `frame` is a
 /// slot in the coroutine frame, the only placement whose storage outlives the segment that filled it.
-pub const Placement = enum {
+const Placement = enum {
     direct,
     stack,
     frame,

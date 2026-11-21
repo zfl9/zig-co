@@ -33,75 +33,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
-/// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
-/// value with storage cannot take the single-value path, and a value with no storage cannot take a
-/// load.
-///
-/// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
-/// name a branch they can never reach: a call result and a resume value are handed a non-optional
-/// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
-/// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
-/// is the same defect as a placement for values that have no storage.
-const ReadSource = union(enum) {
-    /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
-    /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
-    /// loads through it and the single-value path does not apply.
-    slot: Air.Inst.Index,
-    /// No storage at all: the value is the type's one possible value, which every reader names
-    /// directly. Only a value with no runtime bits is delivered this way, and only the paths that
-    /// can hand `placeReads` no storage name an origin, because the origin is the failure's subject
-    /// when the type turns out to have neither storage nor a single value.
-    single: ZeroWidthOrigin,
-};
-
-/// Which path delivered a zero-width value to its readers.
-///
-///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
-///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
-///     drives its child or parks the task, only its value stops being storage.
-///
-/// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
-/// `needs_slot` gate, and a zero-width definition has no readers at all (see `SpillAnalysis.analyze`), so it
-/// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
-/// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
-/// slot, so they never ask this question.
-const ZeroWidthOrigin = enum {
-    container,
-    z_inst,
-
-    pub fn token(self: ZeroWidthOrigin) []const u8 {
-        return switch (self) {
-            .container => "container-reads",
-            .z_inst => "zero-width-reads",
-        };
-    }
-};
-
-/// Which redirect the prologue is performing. The value names the rewrite in the debug log and
-/// keeps the four call sites from spelling their own label.
-const RewriteContext = enum {
-    param_rewrite,
-    alloc_rewrite,
-    ret_ptr_rewrite,
-    ret_ptr_scratch,
-
-    pub fn token(self: RewriteContext) []const u8 {
-        return switch (self) {
-            .param_rewrite => "param-rewrite",
-            .alloc_rewrite => "alloc-rewrite",
-            .ret_ptr_rewrite => "ret-ptr-rewrite",
-            .ret_ptr_scratch => "ret-ptr-scratch",
-        };
-    }
-};
-
-/// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
-/// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
-/// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
-/// cleanup body id. A broken chain is an internal invariant break, not a fourth answer.
-const CleanupOwner = union(enum) { not_cleanup, body: u32 };
-
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
 const ParamCleanupGroup = struct {
@@ -488,6 +419,12 @@ fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
     });
 }
 
+/// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
+/// enters it at most once per task, so a reader there is placed at the cleanup entry rather than by
+/// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
+/// cleanup body id. A broken chain is an internal invariant break, not a fourth answer.
+const CleanupOwner = union(enum) { not_cleanup, body: u32 };
+
 /// The cleanup body that owns `body_id`, if any. A cleanup body is its own owner; a nested body
 /// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
 /// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
@@ -582,6 +519,24 @@ fn cycleContainer(self: *const BodyPrologue, user: Air.Inst.Index) Air.Inst.Inde
         @intFromEnum(user),
     });
 }
+
+/// Which redirect the prologue is performing. The value names the rewrite in the debug log and
+/// keeps the four call sites from spelling their own label.
+const RewriteContext = enum {
+    param_rewrite,
+    alloc_rewrite,
+    ret_ptr_rewrite,
+    ret_ptr_scratch,
+
+    pub fn token(self: RewriteContext) []const u8 {
+        return switch (self) {
+            .param_rewrite => "param-rewrite",
+            .alloc_rewrite => "alloc-rewrite",
+            .ret_ptr_rewrite => "ret-ptr-rewrite",
+            .ret_ptr_scratch => "ret-ptr-scratch",
+        };
+    }
+};
 
 /// Swap every use of `old` for `new` among the body's first `inst_count` instructions, then the
 /// call argument tables (a copy the emitter reads later, so it needs the same redirect). A
@@ -722,6 +677,51 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         }
     }
 }
+
+/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
+/// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
+/// value with storage cannot take the single-value path, and a value with no storage cannot take a
+/// load.
+///
+/// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
+/// name a branch they can never reach: a call result and a resume value are handed a non-optional
+/// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
+/// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
+/// is the same defect as a placement for values that have no storage.
+const ReadSource = union(enum) {
+    /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
+    /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
+    /// loads through it and the single-value path does not apply.
+    slot: Air.Inst.Index,
+    /// No storage at all: the value is the type's one possible value, which every reader names
+    /// directly. Only a value with no runtime bits is delivered this way, and only the paths that
+    /// can hand `placeReads` no storage name an origin, because the origin is the failure's subject
+    /// when the type turns out to have neither storage nor a single value.
+    single: ZeroWidthOrigin,
+};
+
+/// Which path delivered a zero-width value to its readers.
+///
+///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
+///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
+///     drives its child or parks the task, only its value stops being storage.
+///
+/// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
+/// `needs_slot` gate, and a zero-width definition has no readers at all (see `SpillAnalysis.analyze`), so it
+/// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
+/// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
+/// slot, so they never ask this question.
+const ZeroWidthOrigin = enum {
+    container,
+    z_inst,
+
+    pub fn token(self: ZeroWidthOrigin) []const u8 {
+        return switch (self) {
+            .container => "container-reads",
+            .z_inst => "zero-width-reads",
+        };
+    }
+};
 
 /// Point every reader of `def` at a fresh load of `slot_ptr`, or, when the value has no runtime
 /// bits, at the type's one possible value (`slot_ptr == null`). A load takes the read's own

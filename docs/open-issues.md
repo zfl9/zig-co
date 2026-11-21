@@ -47,7 +47,7 @@
   纯分派。
 - `LocalAddress.useRole`（`src/z_lowering/LocalAddress.zig:182`）、`Flow.classify`（`src/z_lowering/LocalAddress.zig:504`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:773`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
+- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:774`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:185`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
 - `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:150`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`src/z_lowering/Pass.zig:28`）：own 175 行里 code 只有 77 行（读数 2026-11-20），长度来自 rationale，正是仓库要求的写法。
@@ -58,7 +58,7 @@
 - `expandSpawnOne`（`src/z_lowering/TaskSpawn.zig:389`）：spawn 发射相位；decode、head/ctx/frame、
   result operand 已各自成函数，余下是 prologue coverage、回填、first drive 与 splice 的顺序契约。
   拆 splice 需要把 `site`/`head`/`frame`/两条 inst 列表装进上下文结构，随 spawn 主题再动。
-- `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:476`）：线性发射序，嵌套 1；每一步都是按序
+- `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:447`）：线性发射序，嵌套 1；每一步都是按序
   append，抽函数只会把顺序藏起来。
 - `SuspensionGraph.build`（`src/z_lowering/SuspensionGraph.zig:884`）：控制流边目录，12 个 arm 对应
   tag；按 arm 拆只是把 switch 摊成 12 个一臂函数，`suspension-graph-arms` 按 arm 对表。
@@ -75,7 +75,7 @@
 |---|---|---|---|---|---|
 | `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:884` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
 | `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:389` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
-| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:476` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
+| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:447` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
 | `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
 
 这四条不能套用同一条判据：`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`

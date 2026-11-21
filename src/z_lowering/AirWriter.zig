@@ -15,17 +15,6 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
-/// body that hands control to the case's label (the caller builds the jump first), and the source
-/// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
-/// the case's real instructions live under the label the jump names.
-pub const SwitchCasePlan = struct {
-    items: []const Air.Inst.Ref,
-    ranges: []const [2]Air.Inst.Ref,
-    body: Air.Inst.Index,
-    hint: std.builtin.BranchHint,
-};
-
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const AirWriter = @This();
@@ -237,6 +226,17 @@ pub fn appendZLabel(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
         .payload = payload,
     } } });
 }
+
+/// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
+/// body that hands control to the case's label (the caller builds the jump first), and the source
+/// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
+/// the case's real instructions live under the label the jump names.
+pub const SwitchCasePlan = struct {
+    items: []const Air.Inst.Ref,
+    ranges: []const [2]Air.Inst.Ref,
+    body: Air.Inst.Index,
+    hint: std.builtin.BranchHint,
+};
 
 /// The extra items of a switch case header, in field order. The struct has no guaranteed
 /// in-memory layout, so the fields are widened one at a time instead of reinterpreted.

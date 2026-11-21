@@ -47,36 +47,6 @@ const PendingYieldEdge = struct {
     pc_value: Air.Inst.Ref,
 };
 
-/// One case of a source switch as `collectSwitchPlan` collected it. `item_start`/`range_start`
-/// index the two flat buffers beside the case list, so the per-case record is the only place a
-/// span lives: a case's members and the slices the switch plan hands to `AirWriter` are read from
-/// the same numbers instead of from a five-way zip over parallel lists.
-const SwitchCaseSource = struct {
-    body_id: u32,
-    hint: std.builtin.BranchHint,
-    item_start: u32,
-    item_count: u32,
-    range_start: u32,
-    range_count: u32,
-};
-
-/// The read-only half of a source switch: the case list plus the two flat buffers its spans index,
-/// and the else target and hint. Collected before the emitting walk appends anything, because the
-/// case slices are borrowed from `air_extra` and an append can move them.
-const SwitchPlan = struct {
-    cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty,
-    case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
-    case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty,
-    else_body_id: u32,
-    else_hint: std.builtin.BranchHint,
-
-    fn deinit(self: *SwitchPlan, gpa: std.mem.Allocator) void {
-        self.cases.deinit(gpa);
-        self.case_items.deinit(gpa);
-        self.case_ranges.deinit(gpa);
-    }
-};
-
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
 /// handing the value to the shared result location. A shape that would need a second value
@@ -592,6 +562,36 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     }
     return;
 }
+
+/// One case of a source switch as `collectSwitchPlan` collected it. `item_start`/`range_start`
+/// index the two flat buffers beside the case list, so the per-case record is the only place a
+/// span lives: a case's members and the slices the switch plan hands to `AirWriter` are read from
+/// the same numbers instead of from a five-way zip over parallel lists.
+const SwitchCaseSource = struct {
+    body_id: u32,
+    hint: std.builtin.BranchHint,
+    item_start: u32,
+    item_count: u32,
+    range_start: u32,
+    range_count: u32,
+};
+
+/// The read-only half of a source switch: the case list plus the two flat buffers its spans index,
+/// and the else target and hint. Collected before the emitting walk appends anything, because the
+/// case slices are borrowed from `air_extra` and an append can move them.
+const SwitchPlan = struct {
+    cases: std.ArrayListUnmanaged(SwitchCaseSource) = .empty,
+    case_items: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
+    case_ranges: std.ArrayListUnmanaged([2]Air.Inst.Ref) = .empty,
+    else_body_id: u32,
+    else_hint: std.builtin.BranchHint,
+
+    fn deinit(self: *SwitchPlan, gpa: std.mem.Allocator) void {
+        self.cases.deinit(gpa);
+        self.case_items.deinit(gpa);
+        self.case_ranges.deinit(gpa);
+    }
+};
 
 /// Lay down a source switch, in the shape its re-entry needs.
 ///
