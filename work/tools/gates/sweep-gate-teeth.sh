@@ -197,6 +197,26 @@ PY
 expect_green literal_keep python3 "$TOOLS/../tidy-zig-layout.py" --literal-check \
     --root "$T/literal_keep/z_lowering"
 
+# 1d-ter. tidy --check: the normalizer itself must fail a gate on drift, not only report it. The
+# probe removes the blank line between an import alias and the first declaration; --check plans
+# the same rewrite without writing and exits 1.
+clone_lowering source_layout
+python3 - "$T/source_layout/z_lowering/AirWriter.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+anchor = "const log = FailureChannel.log;\n"
+assert text.count(anchor) == 1, "the alias anchor is gone"
+p.write_text(text.replace(anchor, anchor + "const layout_probe = 1;\n", 1))
+PY
+expect_red source_layout 'AirWriter.zig: .*layout edit' python3 "$TOOLS/../tidy-zig-layout.py" \
+    --check --root "$T/source_layout/z_lowering"
+
+# The clean tree must stay green: a checker that always fails would pass the red above.
+clone_lowering source_layout_clean
+expect_green source_layout_clean python3 "$TOOLS/../tidy-zig-layout.py" --check \
+    --root "$T/source_layout_clean/z_lowering"
+
 # 1e. test registration: a module missing from the facade test block. Its root type is never
 # created, so its tests drop out of `test-unit`; the gate derives the file set from the directory,
 # so a green here would mean the registration list is not being read.

@@ -35,7 +35,9 @@ type declared in place, a type that disagrees with the annotation, and a type ca
 
 The tool is a dry run unless `--apply` is passed. Before writing it re-indexes the rewritten bytes
 and proves that a second planning pass finds nothing to do, so a write that would not be idempotent
-fails instead of landing.
+fails instead of landing. `--check` is the gate form of that dry run: it reports every pending
+rewrite and exits 1 without writing, so drift cannot land while nobody remembers to re-run the
+tool. `--apply` and `--check` are exclusive.
 
 `--unused-imports` switches the tool to detection: it reports every top-level import or type
 alias that no reachable code references, and exits 1 when it finds one. An import used only by
@@ -43,7 +45,7 @@ another unused import is itself unused, so the check follows the import graph ra
 occurrences naively. Detection does not rewrite; `--apply` is ignored in this mode.
 
 Usage:
-    python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--tests-to-end]
+    python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--check] [--tests-to-end]
         [--blank-lines] [--literal-types] [--verbose] [--unused-imports] [--literal-check]
 
 `--literal-check` switches the literal rule to detection, the way `--unused-imports` does for
@@ -153,6 +155,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         "--apply",
         action="store_true",
         help="write the rewritten files (default: report the plan only)",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="report pending layout rewrites and exit 1 without writing",
     )
     parser.add_argument(
         "--tests-to-end",
@@ -1119,6 +1126,9 @@ def write_file(path: pathlib.Path, data: bytes) -> None:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
+    if args.check and args.apply:
+        print("tidy-zig-layout: --check and --apply are exclusive", file=sys.stderr)
+        return 2
     if args.unused_imports:
         try:
             paths = source_paths(args.root)
@@ -1211,6 +1221,12 @@ def main(argv: list[str]) -> int:
     if not changed:
         print("tidy-zig-layout: no changes")
         return 0
+    if args.check:
+        print(
+            f"tidy-zig-layout: {len(changed)} file(s), {moved_total} test block(s), "
+            f"{edit_total} layout edit(s) still pending; run with --apply"
+        )
+        return 1
     if not args.apply:
         print(
             f"tidy-zig-layout: {len(changed)} file(s), {moved_total} test block(s), "

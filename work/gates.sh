@@ -292,6 +292,10 @@ gate unused-imports python3 "$G/../tidy-zig-layout.py" --unused-imports
 # pass every case, so only a source rule keeps the preferred one in place
 # (work/tools/tidy-zig-layout.py's `--literal-check`).
 gate literal-types python3 "$G/../tidy-zig-layout.py" --literal-check
+# The layout normalizer is not a gate by itself: a dry run reports pending rewrites but exits 0.
+# --check plans the same rewrites, writes nothing, and exits 1 when any remain
+# (work/tools/tidy-zig-layout.py --check).
+gate source-layout python3 "$G/../tidy-zig-layout.py" --check
 # Test registration: the facade's test block is the only mechanism that puts the internal modules'
 # `test` declarations into `test-unit`; an unused file-scope import is never analyzed and the tests
 # disappear while every case stays green. The gate derives the internal file set and reads the
