@@ -13,6 +13,9 @@ indentation or counts braces. It makes three independent layout decisions:
     blank line, so the alias reads as the container's header;
   * inside a container, functions get the same one-line separation from their preceding field,
     member or function, while field groups stay dense;
+  * a function-local container sequence (the named types inside a returned anonymous struct) gets
+    the same one-line separation, and a local `const`/`var` directly before the `return struct`
+    that holds it gets one blank line;
   * top-level `test` blocks move to the end of the file as one trailing group, in source order,
     with their attached comments;
   * a struct or array literal carries no type of its own: `var layout: SlotLayout = .{};` rather
@@ -748,6 +751,115 @@ def plan_literal_types(
     return edits, skipped
 
 
+def plan_function_local_containers(
+    raw: bytes, record: dict[str, Any]
+) -> tuple[list[Edit], list[str]]:
+    """Separate the named containers declared inside one function body.
+
+    A generic factory returns an anonymous `struct { ... }`, so the index publishes the named
+    containers inside that literal (their parent is the anonymous literal, which it does not
+    publish) together with the function body that holds them. Grouping those containers by that
+    body gives the container rule its missing input: one blank line between consecutive children,
+    and one between a local declaration and the `return struct {` line that follows it. Only a
+    line that directly follows a `const`/`var` is rewritten; a comment or a blank line already
+    present is left alone.
+    """
+    edits: list[Edit] = []
+    skipped: list[str] = []
+    starts = line_offsets(raw)
+    containers = record["containers"]
+
+    def source_line(offset: int) -> bytes:
+        index = bisect.bisect_right(starts, offset) - 1
+        end = starts[index + 1] if index + 1 < len(starts) else len(raw)
+        return raw[starts[index]:end]
+
+    for function in record["functions"]:
+        body_start = function["body_span"]["start"]
+        body_end = function["body_span"]["end"]
+        inner = [
+            container
+            for container in containers
+            if body_start <= container["span"]["start"]
+            and container["span"]["end"] <= body_end
+        ]
+        if not inner:
+            continue
+        inner_ids = {container["id"] for container in inner}
+        roots = sorted(
+            (
+                container
+                for container in inner
+                if container.get("parent") not in inner_ids
+            ),
+            key=lambda container: container["span"]["start"],
+        )
+        for previous, current in zip(roots, roots[1:]):
+            trivia_start = attached_comment_start(raw, current["span"]["start"])
+            if trivia_start <= previous["span"]["end"]:
+                continue
+            gap = raw[previous["span"]["end"] : trivia_start]
+            replacement = gap_replacement(gap, 2)
+            if replacement is None:
+                skipped.append(
+                    f"{function['name']}: the gap between {previous['name']} and "
+                    f"{current['name']} holds prose"
+                )
+                continue
+            if replacement == gap:
+                continue
+            edits.append(
+                Edit(
+                    start=previous["span"]["end"],
+                    end=trivia_start,
+                    replacement=replacement,
+                    description=(
+                        f"one blank line between {previous['name']} and {current['name']}"
+                    ),
+                    line=raw.count(b"\n", 0, previous["span"]["end"]) + 1,
+                )
+            )
+        if not roots:
+            continue
+        first_trivia = attached_comment_start(raw, roots[0]["span"]["start"])
+        return_start = None
+        index = bisect.bisect_right(starts, first_trivia) - 1
+        for _ in range(40):
+            index -= 1
+            if index < 0:
+                break
+            line_start = starts[index]
+            if line_start < body_start:
+                break
+            text = source_line(line_start).strip()
+            if text.startswith(b"return ") and any(
+                word in text for word in (b"struct", b"union", b"enum")
+            ):
+                return_start = line_start
+                break
+        if return_start is None or return_start == 0:
+            continue
+        newline = raw.rfind(b"\n", body_start, return_start)
+        if newline < 0 or newline + 1 != return_start:
+            continue
+        previous_start = raw.rfind(b"\n", body_start, newline) + 1
+        previous_text = raw[previous_start:newline].strip()
+        if not previous_text.startswith((b"const ", b"var ")):
+            continue
+        edits.append(
+            Edit(
+                start=newline,
+                end=return_start,
+                replacement=b"\n\n",
+                description=(
+                    f"one blank line before the returned container in {function['name']}"
+                ),
+                line=raw.count(b"\n", 0, newline) + 1,
+            )
+        )
+    return edits, skipped
+
+
 def plan_blank_lines(
     raw: bytes, record: dict[str, Any]
 ) -> tuple[list[Edit], list[str]]:
@@ -755,15 +867,16 @@ def plan_blank_lines(
     root_edits, root_skipped = plan_root_blank_lines(raw, declarations_list)
     field_edits, field_skipped = plan_root_field_blank_lines(raw, record, declarations_list)
     self_edits, self_skipped = plan_self_ref_field_blank_lines(raw, record)
+    local_edits, local_skipped = plan_function_local_containers(raw, record)
     container_edits, container_skipped = plan_container_blank_lines(
         raw, record, declarations_list
     )
-    combined = root_edits + field_edits + self_edits + container_edits
+    combined = root_edits + field_edits + self_edits + local_edits + container_edits
     combined.sort(key=lambda edit: edit.start)
     for previous, current in zip(combined, combined[1:]):
         if current.start < previous.end:
             raise SourceAstError("layout: a self-reference rewrite overlaps another rewrite")
-    return combined, root_skipped + field_skipped + self_skipped + container_skipped
+    return combined, root_skipped + field_skipped + self_skipped + local_skipped + container_skipped
 
 
 def index_staged_files(staged: dict[pathlib.Path, bytes]) -> dict[pathlib.Path, dict[str, Any]]:
