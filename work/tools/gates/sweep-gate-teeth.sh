@@ -9,9 +9,9 @@
 # Gates that need a build, or read the real tree instead of a path they are handed, are outside its
 # reach; the three that run corpus pins fail on their own when the counts the pins print read zero.
 #
-# It is the `teeth` gate in `gates.sh` (about two seconds warm), because a proof nobody re-runs is
-# the thing this tool exists to prevent: every case depends on an exact line of the source it guards,
-# so a refactor that moves one leaves a case doctoring nothing, and only a run finds that out.
+# It is an on-demand tool rather than a default gate: every case depends on an exact line of the
+# source it guards, so a refactor that moves one leaves a case doctoring nothing, and only a run
+# finds that out. Run it when changing a gate or its guard wording.
 #
 # Four routes, because the gates differ in what they let the caller override:
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);

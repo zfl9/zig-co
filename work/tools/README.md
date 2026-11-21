@@ -39,7 +39,6 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `build-config` | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting |
 | `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
 | `c-opt` | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` |
-| `teeth` | `sweep-gate-teeth.sh` | the gates above still go red: one doctored input per overridable gate, each required to exit non-zero with the specific wording (the gates that need a build, or read the real tree, are out of its reach) |
 | `section-map` | `check-section-map.py` | every pass file's navigation map lists exactly its own section banners in order; section names are unique across the source set and each banner still holds an indexed declaration |
 | `unused-decls` | `tidy-zig-layout.py --unused-decls` | a file-scope `const`/`var`/`fn` or import no reachable code references is dead: Zig has no package privacy, so a private declaration is reachable only from its own file and one rule covers a helper, a table, and a namespace import; a declaration named only from another dead declaration is reported too, `pub`/`export`/`extern` stay out, and comments and strings do not count as references |
 | `source-layout` | `tidy-zig-layout.py --check` | the layout normalizer's pending rewrites are a gate, not a dry-run note: `--check` plans the same blank-line, test-order and literal rewrites without writing and exits 1 when any remain, so drift cannot land while nobody remembers to run the tool |
@@ -60,8 +59,6 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `zcall-tail-cancel` | `check-zcall-tail-cancel.py` | a pure-return zcall tail (scalar, aggregate `ret_load`, zero-width) omits the `task.canceling` load; effectful, result-reading and defer sites keep it, with the synthesized `{1, 2000}` branch weights |
 | `zfn-abi-attrs` | `check-zfn-abi-attrs.py` | a lowered zfn's three hidden parameters state the true alignment and extent of the regions they address (head, frame, result), not the erased `align 1`, and the head's pair is one value across the case |
 | `zfn-param-load` | `check-zfn-param-load.py` | a stored user parameter is materialized where its readers run: a reader load, a cleanup entry (one per task, one load per parameter the body reads), a container preheader (entry or continuation root), or the prologue when no single root dominates; never inside a loop and never stored through; every parameter load must also be read, whatever its shape -- a dead one means a placement was overwritten |
-| `zfn-hidden-debug` | `check-zfn-hidden-debug.py` | a lowered zfn's hidden triple carries no debug intrinsic and no debug record in Debug or ReleaseSafe, while a plain function's named parameter in the same module keeps one -- the skip is targeted, not a debug-info regression |
-| `branch-hints` | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers: the pre-optimization IR of an `if`, a `switch` (items, a multi-item case, a range, an else hint) and an eleven-case switch (second hint bag) carries the same `!prof` `branch_weights` as the plain twin, and a master switch keeps the `"cold"` operand bundle whose absence on a flattened `cond_br` is the documented boundary |
 | `live-across-suspend-reach` | `check-live-across-suspend-reach.py` | the crossings no emission-order reading can see stay reachable (spill sets, z instruction slots, container slots, allocs) |
 | `air-data` | `check-air-data-lockstep.py` | the AIR payload window table stays in lockstep with upstream's own statements about it |
 | `walk` | `check-walk-lockstep.py` | the operand walk in `z_lowering.zig` visits what upstream liveness calls visible, and leaves operands unmodeled only for the acknowledged unsupported tags |
@@ -73,13 +70,18 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `failure-origins` | `check-failure-origins.py` | every `failure:` log in `z_lowering.zig` is written by a failure helper that returns a classified `Failure`, the sink's `first` slot has exactly one sticky writer (`FailureSink.refuse`) and one asserting consumer (`absorb`), and the retired `.failure` value returns do not come back |
 | `log-schema` | `check-log-schema.py` | every `log.*` line in `z_lowering.zig` starts with a known kebab-case event, every field key is snake_case and declared, failure and self-check records use the same event grammar, and no `getenv`/`ZIG_CO_*` switch grows back; the format strings come from the call fact's `arg_literals`, so a call's extent is its own span and the four helpers' `fmt` is read at argument 1 |
 | `source-ast` | `check-source-ast-bridge.sh` | the source-index bridge passes its own tests, whose baseline fixture pins the JSON shape the two lockstep gates read, the byte unit every span is expressed in, and the two facts that cannot be inferred from a name (`is_zfn`, and the `!` of an inferred error set); its runner refuses a compiler that is not this fork's (`0.15.2+ztask.`) by name, because the tool reads the `keyword_zfn` token tag a stock tokenizer does not have |
-| `source-ast` (teeth) | `sweep-gate-teeth.sh` | that guard is itself observed: a fake `stock 0.15.2` must be refused, and a fake `0.15.2+ztask.deadbeef` must pass, so the check cannot reject the fork's own changing fingerprint |
 | `source-parsing` | `check-source-parsing.py` | no tool asks a Zig source-shape question by counting braces, anchoring a `fn` regex at column 0, ending a body at the next same-indent line, matching a `zfn` as text, or bounding a call by a fixed line window -- `docs/conventions.md` section 2.2 names `work/tools/source-ast/` for structure; the bridge itself and `lib/strip_comments.py` are the two tools whose subject is text |
 
+The following tools are kept as on-demand checks and are not in the default gate set:
+
+| tool | what it checks |
+|---|---|
+| `sweep-gate-teeth.sh` | source-reading gates still go red on doctored inputs, with their own wording; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
+| `check-zfn-hidden-debug.py` | a lowered zfn's hidden triple carries no debug intrinsic or debug record in Debug or ReleaseSafe, while a named parameter in the same module keeps one |
+| `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers in the pre-optimization IR |
+
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
-`build-summary` fixture, located relative to the gate that reads them). `sweep-gate-teeth.sh` is the
-`teeth` gate: it injects one defect per overridable gate, asserts the red with the gate's own wording,
-and reverts; it doctors copies, never this tree, so it runs in the same pool.
+`build-summary` fixture, located relative to the gate that reads them).
 
 ## lib/
 

@@ -355,8 +355,8 @@ IR 与运行期 Δ0；收益是 emitted body 里不再有全参 zfn call，首�
 `locals` 组只包含仍进帧的局部。相对 §2.14，整树组和 +3 B、帧数 +2 落在新增用例的量级；本项的净效果就是
 `loop-switch-placement` 的 `frame=0` / `stack=17` / `23 B`（零宽操作数不计入）。`corpus-footprint`
 的请求字节在噪声内（46.76 → 46.74），因为 loop-switch 槽原本只占小类型。head 的 dispatch 换成共享
-`switch_br` 是代码形状/编译期改动，不改帧字节；它的 IR 读数在 `tests/zfn-branch-hint.zig` 与门
-`branch-hints` 里。
+`switch_br` 是代码形状/编译期改动，不改帧字节；它的 IR 读数在 `tests/zfn-branch-hint.zig` 与手工工具
+`check-branch-hint.py` 里。
 
 ### 2.16 loop-switch 的 dispatch 作为投递目的地（2026-11-05，本机 WSL2，Debug）
 
@@ -528,7 +528,7 @@ gates **37/37**；ReleaseFast tests **656/657**（唯一 `resume-after-done-pani
 站点，所以同一对构建间的另一处改动（§2.20 的 pc 槽指针复用，只改 AIR 体积）不会进入这两份产物。
 所以本项的定性是**删掉一个无信息的调试产物**（无名变量的 home），不报成性能优化。
 
-**钉子**：门 `zfn-hidden-debug`（两例 × Debug/ReleaseSafe；对旧编译器按 3 条 `dbg.declare` 报红）；
+**钉子**：手工工具 `check-zfn-hidden-debug.py`（两例 × Debug/ReleaseSafe；对旧编译器按 3 条 `dbg.declare` 报红）；
 `tests/basic-params-yield.zig`（hidden 侧）、`tests/catch-min.zig` 的 `fallible`（正控）。本项不改 z 帧版式
 （帧字节 Δ0），改的只是编译器 Debug 构建里 lowered zfn 的栈帧。
 

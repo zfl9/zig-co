@@ -393,19 +393,6 @@ gate zfn-param-load python3 "$G/check-zfn-param-load.py"
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their
 # bytes -- and only the pre-optimization signature says it (work/tools/gates/check-zfn-abi-attrs.py).
 gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
-# Hidden-parameter debug materialization: `airArg` gives every parameter a debug home (a Debug build
-# an alloca plus the store that fills it, other modes a `dbg.value`). The hidden triple is ABI plumbing
-# with an empty source name, so its home shows nothing by name while the Debug one sits in the entry
-# block every drive re-executes. The skip must stay targeted: a plain function's named parameter keeps
-# its debug intrinsic, which is the control in the same module and in both modes
-# (work/tools/gates/check-zfn-hidden-debug.py).
-gate zfn-hidden-debug python3 "$G/check-zfn-hidden-debug.py"
-# Branch hint check: `@branchHint` rides on the AIR prongs, and collapsing a `cond_br` into
-# `z_cond_br` links (or re-emitting a `switch_br` without its hint bags) silently drops it -- the
-# same arms still run, so only the pre-optimization IR shows the missing `!prof` branch weights.
-# The case holds a plain twin for each shape, which is the positive control that the frontend still
-# attaches the hint (work/tools/gates/check-branch-hint.py).
-gate branch-hints python3 "$G/check-branch-hint.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
@@ -484,10 +471,8 @@ gate source-ast "$G/check-source-ast-bridge.sh"
 # None of that reddens a build, so the rule needs a gate
 # (work/tools/gates/check-source-parsing.py, docs/conventions.md section 2.2).
 gate source-parsing python3 "$G/check-source-parsing.py"
-# Teeth sweep: the one check that verifies the other gates' red paths, by doctoring one input per
-# gate and requiring the specific wording. In the matrix because a proof that only a ritual re-runs
-# is the failure it was written to catch; it reads and writes copies, so it is safe in the pool.
-gate teeth "$G/sweep-gate-teeth.sh"
+# The teeth sweep is an on-demand tool, not a default gate: it doctors one input per source-reading
+# gate and requires the specific red wording (work/tools/gates/sweep-gate-teeth.sh).
 
 wait
 

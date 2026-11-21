@@ -68,7 +68,7 @@
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓；`src/print_zir.zig` 另有 for 迭代器三 tag 的打印 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
-| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建调试变量 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/gates/check-dispatch-shape.py` ✓、`check-zfn-hidden-debug.py` ✓ |
+| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建调试变量 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/gates/check-dispatch-shape.py` ✓、手工 `work/tools/gates/check-zfn-hidden-debug.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | `work/tools/gates/check-c-opt-flags.sh` ✓ |
