@@ -10,9 +10,13 @@ cannot tell which half of the file is the contract.
 The verdict comes from the source index's expression facts: a declaration is named by another file
 when that file selects its identifier as a member or callee. Comments and string literals cannot
 keep a declaration public, and a call fact produced by a function declaration header is dropped (a
-definition is not a use). The audit is one-sided by construction -- a same-named member of another
-type keeps the declaration public -- so a red row is a real surplus rather than a judgement call.
-`work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
+definition is not a use). A member fact is evidence only when its receiver resolves to the
+declaration or cannot be resolved: a receiver that resolves to another declaration is not a use of
+this one: `LocalAddress.Placement` is not evidence for the same-named container in another file. Resolution covers
+file-root declarations; instance methods keep the name-only fallback because their receiver type is
+not inferred. Unresolved mentions remain evidence, so a red row is a real surplus rather than a
+judgement call. `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and
+re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration
 span but not the initializer it is bound to, so the gate reads the span the index hands it

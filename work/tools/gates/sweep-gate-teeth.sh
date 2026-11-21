@@ -1111,5 +1111,118 @@ expect_red pub_visibility_const 'pub const .surplus. is named by no other file' 
     python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_const/src/foo.zig" \
     --refs "$T/pub_visibility_const/src"
 
+# A qualified reference names the declaration its receiver points at, not every declaration with
+# the same member name. `internal.Placement` is a use of internal.zig's Placement; the same-named
+# `counts.Placement` has no caller and must be red even though the bare name appears in the tree.
+# The probe sits in a return type so the receiver span carries the function header, the shape that
+# made the old name-only audit keep both declarations alive.
+prepare pub_visibility_receiver
+mkdir -p "$T/pub_visibility_receiver/src/foo"
+cat >"$T/pub_visibility_receiver/src/foo.zig" <<'EOF'
+pub const internal = @import("foo/internal.zig");
+pub const counts = @import("foo/counts.zig");
+EOF
+cat >"$T/pub_visibility_receiver/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+const internal = facade.internal;
+const counts = facade.counts;
+EOF
+cat >"$T/pub_visibility_receiver/src/foo/internal.zig" <<'EOF'
+const internal = @This();
+
+pub const Placement = enum { direct };
+EOF
+cat >"$T/pub_visibility_receiver/src/foo/counts.zig" <<'EOF'
+pub const Placement = enum { direct };
+EOF
+cat >"$T/pub_visibility_receiver/src/foo/user.zig" <<'EOF'
+const internal = @import("./internal.zig");
+
+fn probe() internal.Placement {
+    return .direct;
+}
+EOF
+expect_red pub_visibility_receiver 'counts.zig:[0-9]+: pub container .Placement. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_receiver/src/foo.zig" \
+    --refs "$T/pub_visibility_receiver/src"
+
+# The green side: an importer that actually selects counts.Placement must keep it public. Without
+# this, a resolver that treats every qualified member as "not this declaration" would pass the red
+# case above while deleting live declarations.
+prepare pub_visibility_receiver_ok
+cp -R "$T/pub_visibility_receiver/." "$T/pub_visibility_receiver_ok/"
+cat >"$T/pub_visibility_receiver_ok/src/foo/counts_user.zig" <<'EOF'
+const counts = @import("./counts.zig");
+
+fn probeCounts() counts.Placement {
+    return .direct;
+}
+
+fn probeDirect() @import("./counts.zig").Placement {
+    return .direct;
+}
+EOF
+expect_green pub_visibility_receiver_ok python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_receiver_ok/src/foo.zig" --refs "$T/pub_visibility_receiver_ok/src"
+
+# The same distinction for root functions: `internal.callResult()` keeps internal.zig's function,
+# while surplus.zig's same-named function has no caller. The call fact's bare name must not keep it.
+prepare pub_visibility_receiver_fn
+mkdir -p "$T/pub_visibility_receiver_fn/src/foo"
+cat >"$T/pub_visibility_receiver_fn/src/foo.zig" <<'EOF'
+pub const internal = @import("foo/internal.zig");
+pub const surplus = @import("foo/surplus.zig");
+EOF
+cat >"$T/pub_visibility_receiver_fn/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+const internal = facade.internal;
+const surplus = facade.surplus;
+EOF
+cat >"$T/pub_visibility_receiver_fn/src/foo/internal.zig" <<'EOF'
+pub fn callResult() void {}
+EOF
+cat >"$T/pub_visibility_receiver_fn/src/foo/surplus.zig" <<'EOF'
+pub fn callResult() void {}
+EOF
+cat >"$T/pub_visibility_receiver_fn/src/foo/user.zig" <<'EOF'
+const internal = @import("./internal.zig");
+
+fn probe() void {
+    internal.callResult();
+}
+EOF
+expect_red pub_visibility_receiver_fn 'surplus.zig:[0-9]+: pub fn .callResult. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_receiver_fn/src/foo.zig" \
+    --refs "$T/pub_visibility_receiver_fn/src"
+
+# A public container is both a container fact and a root `const` fact. They share one `pub` token,
+# so the audit must produce one row and --apply must remove one token; the re-audit is the proof
+# that the rewrite did not leave a duplicate candidate behind.
+prepare pub_visibility_container
+mkdir -p "$T/pub_visibility_container/src/foo"
+cat >"$T/pub_visibility_container/src/foo.zig" <<'EOF'
+pub const internal = @import("foo/internal.zig");
+EOF
+cat >"$T/pub_visibility_container/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+const internal = facade.internal;
+EOF
+cat >"$T/pub_visibility_container/src/foo/internal.zig" <<'EOF'
+pub const surplus = struct {
+    value: u8,
+};
+EOF
+expect_red pub_visibility_container 'pub container .surplus. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_container/src/foo.zig" \
+    --refs "$T/pub_visibility_container/src"
+expect_green pub_visibility_container_apply python3 "$TOOLS/../audit-pub-visibility.py" \
+    --facade "$T/pub_visibility_container/src/foo.zig" --refs "$T/pub_visibility_container/src" \
+    --apply
+expect_green pub_visibility_container_clean python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_container/src/foo.zig" --refs "$T/pub_visibility_container/src"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

@@ -12,11 +12,19 @@ is dropped before counting (otherwise every `fn init(` would read as a use of ev
 `init`). Import bindings are ordinary member facts (`@import("./x.zig").Name`), so a declaration
 another file imports is named without resolving the alias.
 
+The member fact carries the receiver span, not only its name. A root declaration is externally
+named only when a member fact's receiver resolves to that declaration (or the mention cannot be
+resolved at all); a receiver that resolves to another declaration is that declaration's use, not
+this one's. This matters because a qualified spelling such as `LocalAddress.Placement` is a member
+fact named `Placement` and would otherwise keep every `Placement` in the pass public. Resolution is
+applied to file-root declarations only: instance methods have no type inference here, and an
+unresolved receiver remains evidence, so the audit still never removes a declaration it cannot
+prove unused.
+
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. A member or callee that belongs to a different type with the same name keeps it `pub`, so a
-caller removes only what the analysis proves unused; the audit never trades a false removal for a
-smaller surface. That is what makes it usable as a gate: a red row is a real surplus, not a
-judgement call.
+it. An unresolved member or callee keeps it `pub`, so a caller removes only what the analysis
+proves unused; the audit never trades a false removal for a smaller surface. That is what makes it
+usable as a gate: a red row is a real surplus, not a judgement call.
 
 The file-root alias needs its own check. The index records it as a root declaration, not as a
 container, and it records the declaration span but not the initializer, so the alias is found by
@@ -64,6 +72,18 @@ class Declaration:
     kind: str
     pub_start: int
     line: int
+    owner: tuple[str, ...] = ()
+    root: bool = True
+
+    @property
+    def identity(self) -> tuple[pathlib.Path, tuple[str, ...], str]:
+        """Return the declaration's owner-qualified identity.
+
+        A root container and its `pub const` spelling share this identity; the owner path says
+        which container a method or nested container belongs to. The receiver resolver compares
+        this value, not the bare name, so a same-named declaration elsewhere is not evidence.
+        """
+        return (self.path, self.owner, self.name)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -85,6 +105,269 @@ class Audit:
     candidates: tuple[Declaration, ...]
     root_aliases: tuple[RootAlias, ...]
     evidence: dict[tuple[pathlib.Path, str], pathlib.Path]
+
+
+@dataclasses.dataclass(frozen=True)
+class Symbol:
+    """A declaration or container visible from a file or container scope."""
+
+    path: pathlib.Path
+    owner: tuple[str, ...]
+    name: str
+    kind: str
+
+    @property
+    def identity(self) -> tuple[pathlib.Path, tuple[str, ...], str]:
+        return (self.path, self.owner, self.name)
+
+
+@dataclasses.dataclass(frozen=True)
+class Scope:
+    """A file root (`owner == ()`) or a container scope within that file."""
+
+    path: pathlib.Path
+    owner: tuple[str, ...] = ()
+
+
+@dataclasses.dataclass(frozen=True)
+class Target:
+    """What a receiver path resolves to: a scope, a declaration, or a non-pass module."""
+
+    scope: Scope | None = None
+    symbol: Symbol | None = None
+    external: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class ReceiverPath:
+    """The qualified selector before a member fact's dot.
+
+    `start` is the index in the trimmed fact text where the selector starts. It is zero for a
+    pure `<path>` or `@import("...")` receiver and nonzero when the index's broad receiver span
+    carries a function header in front of the selector (`decide(self: *Flow) LocalAddress`);
+    callers that need a whole declaration initializer require zero, while member facts use the
+    selector wherever it starts.
+    """
+
+    start: int
+    import_spec: str | None
+    parts: tuple[str, ...]
+
+
+@dataclasses.dataclass
+class FileSymbols:
+    """The per-file scope map and expression facts used to resolve member receivers.
+
+    `base` on a member fact is a span, not a parsed selector, and the index's run start can include
+    a preceding function-header `)` (`decide(self: *Flow) LocalAddress`). `parse_receiver` therefore
+    reads only the trailing selector from the fact text; the rest of this class builds the symbol
+    table those selectors resolve against.
+    """
+
+    path: pathlib.Path
+    data: bytes
+    record: dict
+    source: SourceText
+    container_paths: dict[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    function_owners: dict[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    scopes: dict[tuple[str, ...], dict[str, Symbol]] = dataclasses.field(default_factory=dict)
+    root_declarations: dict[str, dict] = dataclasses.field(default_factory=dict)
+    facts_by_name: dict[str, list[dict]] = dataclasses.field(default_factory=dict)
+    member_by_span: dict[tuple[int, int], dict] = dataclasses.field(default_factory=dict)
+    call_header_offsets: set[int] = dataclasses.field(default_factory=set)
+    bare_names: set[str] = dataclasses.field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.root_declarations = {
+            item["name"]: item
+            for item in self.record["root_declarations"]
+            if item["name"] is not None
+        }
+        self.build_containers()
+        self.build_scopes()
+        self.build_facts()
+
+    def build_containers(self) -> None:
+        containers = {item["id"]: item for item in self.record["containers"]}
+
+        def container_path(container_id: int, seen: set[int]) -> tuple[str, ...]:
+            known = self.container_paths.get(container_id)
+            if known is not None:
+                return known
+            if container_id in seen:
+                raise SourceAstError(f"container {container_id}: parent chain is cyclic")
+            item = containers[container_id]
+            parent = item.get("parent")
+            prefix = container_path(parent, seen | {container_id}) if parent in containers else ()
+            path_tuple = prefix + (item["name"],)
+            self.container_paths[container_id] = path_tuple
+            return path_tuple
+
+        for container_id in containers:
+            container_path(container_id, set())
+        for function in self.record["functions"]:
+            start, end = function["span"]["start"], function["span"]["end"]
+            owners = [
+                item
+                for item in self.record["containers"]
+                if item["span"]["start"] <= start and end <= item["span"]["end"]
+            ]
+            if not owners:
+                self.function_owners[function["id"]] = ()
+                continue
+            # A nested container is the function's owner; the path length is the nesting depth.
+            owner = max(
+                owners,
+                key=lambda item: (
+                    len(self.container_paths[item["id"]]),
+                    -(item["span"]["end"] - item["span"]["start"]),
+                ),
+            )
+            self.function_owners[function["id"]] = self.container_paths[owner["id"]]
+
+    def build_scopes(self) -> None:
+        def add(symbol: Symbol) -> None:
+            self.scopes.setdefault(symbol.owner, {})[symbol.name] = symbol
+
+        for container in self.record["containers"]:
+            path_tuple = self.container_paths[container["id"]]
+            add(Symbol(self.path, path_tuple[:-1], container["name"], "container"))
+        for function in self.record["functions"]:
+            if function.get("parent") is not None:
+                continue
+            owner = self.function_owners.get(function["id"], ())
+            add(Symbol(self.path, owner, function["name"], "fn"))
+        root_containers = {
+            container["name"]
+            for container in self.record["containers"]
+            if container.get("parent") is None
+        }
+        for item in self.record["root_declarations"]:
+            name = item["name"]
+            kind = item["kind"]
+            if kind not in ("const", "var") or name is None or item.get("is_import"):
+                continue
+            if name in root_containers:
+                continue
+            add(Symbol(self.path, (), name, kind))
+
+    def build_facts(self) -> None:
+        self.call_header_offsets = declaration_name_offsets(self.record, self.source)
+        for fact in self.record["token_facts"]:
+            if fact["kind"] not in ("member", "call"):
+                continue
+            name = self.source.slice(fact["name"])
+            self.facts_by_name.setdefault(name, []).append(fact)
+            if fact["kind"] == "member":
+                self.member_by_span[(fact["name"]["start"], fact["name"]["end"])] = fact
+                self.bare_names.add(name)
+                continue
+            if fact["name"]["start"] in self.call_header_offsets:
+                continue
+            if name and not name.startswith("@"):
+                self.bare_names.add(name)
+
+    def symbol_at(self, scope: Scope, name: str) -> Symbol | None:
+        return self.scopes.get(scope.owner, {}).get(name)
+
+    def initializer(self, item: dict) -> str:
+        text = self.source.slice(item["span"]).strip()
+        equals = text.find("=")
+        if equals < 0:
+            return ""
+        value = text[equals + 1:].strip()
+        if value.endswith(";"):
+            value = value[:-1].rstrip()
+        return value
+
+    def root_target(self, name: str, workspace: Workspace, seen: frozenset) -> Target | None:
+        item = self.root_declarations.get(name)
+        if item is not None and item.get("is_import"):
+            receiver = parse_receiver(self.initializer(item))
+            if receiver is None or receiver.start != 0 or receiver.import_spec is None:
+                return Target(external=True)
+            return self.import_target(receiver.import_spec, workspace)
+        symbol = self.symbol_at(Scope(self.path), name)
+        if symbol is None:
+            return None
+        if symbol.kind == "container":
+            return container_target(symbol)
+        if symbol.kind == "fn":
+            return Target(symbol=symbol)
+        if symbol.kind not in ("const", "var"):
+            return None
+        key = (self.path, name)
+        if key in seen:
+            return None
+        target = self.initializer_target(item, workspace, seen | {key})
+        return target if target is not None else Target(symbol=symbol)
+
+    def initializer_target(self, item: dict | None, workspace: Workspace, seen: frozenset) -> Target | None:
+        if item is None:
+            return None
+        text = self.initializer(item)
+        if "".join(text.split()) == "@This()":
+            return Target(scope=Scope(self.path))
+        receiver = parse_receiver(text)
+        if receiver is None or receiver.start != 0:
+            return None
+        return self.resolve_receiver(receiver, workspace, seen)
+
+    def import_target(self, spec: str, workspace: Workspace) -> Target:
+        resolved = resolve_import(self.path, spec)
+        if resolved is None or resolved not in workspace.files:
+            return Target(external=True)
+        return Target(scope=Scope(resolved))
+
+    def resolve_receiver(self, receiver: ReceiverPath, workspace: Workspace, seen: frozenset) -> Target | None:
+        if receiver.import_spec is not None:
+            target = self.import_target(receiver.import_spec, workspace)
+            parts = receiver.parts
+        else:
+            if not receiver.parts:
+                return None
+            target = self.root_target(receiver.parts[0], workspace, seen)
+            parts = receiver.parts[1:]
+        for part in parts:
+            if target is None or target.external:
+                return target
+            if target.scope is None:
+                return None
+            symbol = workspace.file(target.scope.path).symbol_at(target.scope, part)
+            if symbol is None:
+                return None
+            target = target_for_symbol(symbol)
+        return target
+
+    def classify_member(self, fact: dict, identity: tuple[pathlib.Path, tuple[str, ...], str], workspace: Workspace) -> str:
+        receiver = parse_receiver(self.source.slice(fact["base"]))
+        if receiver is None:
+            return "unknown"
+        target = self.resolve_receiver(receiver, workspace, frozenset())
+        if target is None:
+            return "unknown"
+        if target.external:
+            return "other"
+        if target.scope is None:
+            return "unknown"
+        other = workspace.file(target.scope.path)
+        symbol = other.symbol_at(target.scope, self.source.slice(fact["name"]))
+        if symbol is None:
+            return "unknown"
+        return "exact" if symbol.identity == identity else "other"
+
+
+@dataclasses.dataclass
+class Workspace:
+    """All indexed files; import paths resolve against this set, not against the current file."""
+
+    files: dict[pathlib.Path, FileSymbols]
+
+    def file(self, path: pathlib.Path) -> FileSymbols:
+        found = self.files.get(path)
+        if found is None:
+            raise SourceAstError(f"symbols: {path} is not part of the indexed set")
+        return found
 
 
 def function_pub_start(data: bytes, start: int) -> int | None:
@@ -114,25 +397,187 @@ def container_pub_start(data: bytes, start: int, name: str) -> int | None:
     return None if match is None else line_start + match.start()
 
 
-def declarations(path: pathlib.Path, record: dict, data: bytes) -> list[Declaration]:
-    """Return the public functions, containers, and root consts/vars a file declares."""
-    found: list[Declaration] = []
-    for field, kind, pub_start in (
-        ("functions", "fn", function_pub_start),
-        ("containers", "container", container_pub_start),
-    ):
-        for item in record[field]:
-            start = item["span"]["start"]
-            owner = pub_start(data, start) if kind == "fn" else pub_start(data, start, item["name"])
-            if owner is None:
-                continue
-            found.append(Declaration(
-                path=path,
-                name=item["name"],
-                kind=kind,
-                pub_start=owner,
-                line=data.count(b"\n", 0, start) + 1,
-            ))
+def resolve_import(path: pathlib.Path, spec: str) -> pathlib.Path | None:
+    """Resolve a path import against its file; a named module (`std`, `root`) is external.
+
+    Zig accepts a path import without the `./` prefix (`@import("foo.zig")`), so the extension is
+    the discriminator. This matches `check-import-boundaries.py`, which owns the same boundary.
+    """
+    if not spec.endswith(".zig"):
+        return None
+    return (path.parent / spec).resolve()
+
+
+def container_target(symbol: Symbol) -> Target:
+    return Target(scope=Scope(symbol.path, symbol.owner + (symbol.name,)), symbol=symbol)
+
+
+def target_for_symbol(symbol: Symbol) -> Target:
+    if symbol.kind == "container":
+        return container_target(symbol)
+    return Target(symbol=symbol)
+
+
+def is_identifier_char(char: str) -> bool:
+    return char == "_" or ("0" <= char <= "9") or ("a" <= char <= "z") or ("A" <= char <= "Z")
+
+
+def skip_space_back(text: str, position: int) -> int:
+    while position > 0 and text[position - 1] in " \t\r\n":
+        position -= 1
+    return position
+
+
+def identifier_back(text: str, end: int) -> tuple[int, str] | None:
+    """Read one Zig identifier (plain or quoted) ending at `end`."""
+    position = skip_space_back(text, end)
+    if position == 0:
+        return None
+    if text[position - 1] == '"':
+        index = position - 2
+        while index >= 0:
+            if text[index] == '"' and (index == 0 or text[index - 1] != "\\"):
+                break
+            index -= 1
+        if index < 1 or text[index - 1] != "@":
+            return None
+        return (index - 1, text[index - 1:position])
+    start = position
+    while position > 0 and is_identifier_char(text[position - 1]):
+        position -= 1
+    if position == start:
+        return None
+    if not (text[position].isalpha() or text[position] == "_"):
+        return None
+    return (position, text[position:start])
+
+
+def import_ending_at(text: str, close: int) -> tuple[str, int] | None:
+    """Parse an `@import("...")` whose closing parenthesis is at `close`."""
+    depth = 0
+    open_index = None
+    for index in range(close, -1, -1):
+        if text[index] == ")":
+            depth += 1
+        elif text[index] == "(":
+            depth -= 1
+            if depth == 0:
+                open_index = index
+                break
+    if open_index is None:
+        return None
+    marker = "@import"
+    prefix_end = skip_space_back(text, open_index)
+    if prefix_end < len(marker) or text[prefix_end - len(marker):prefix_end] != marker:
+        return None
+    if prefix_end > len(marker) and is_identifier_char(text[prefix_end - len(marker) - 1]):
+        return None
+    index = open_index + 1
+    while index < close and text[index] in " \t\r\n":
+        index += 1
+    if index >= close or text[index] != '"':
+        return None
+    index += 1
+    chars: list[str] = []
+    while index < close:
+        char = text[index]
+        if char == '"':
+            if text[index + 1:close].strip():
+                return None
+            return ("".join(chars), prefix_end - len(marker))
+        if char == "\\":
+            index += 1
+            if index >= close:
+                return None
+            escaped = text[index]
+            if escaped in ('"', "\\"):
+                chars.append(escaped)
+            else:
+                chars.append("\\")
+                chars.append(escaped)
+            index += 1
+            continue
+        chars.append(char)
+        index += 1
+    return None
+
+
+def parse_receiver(base: str) -> ReceiverPath | None:
+    """Extract the trailing selector from a member fact's receiver span.
+
+    Fact spans start where the index's run starts, which can be a function header rather than the
+    selector (`decide(self: *Flow) LocalAddress`). Reading from the end keeps the selector and
+    rejects a receiver that is a plain expression (`foo()`), whose member does not name a file or
+    container declaration. An import is recognized only when the selector ends with its `)`.
+    """
+    text = base.strip()
+    if not text:
+        return None
+    position = len(text)
+    parts: list[str] = []
+    while True:
+        identifier = identifier_back(text, position)
+        if identifier is None:
+            break
+        position, name = identifier
+        parts.append(name)
+        position = skip_space_back(text, position)
+        if position > 0 and text[position - 1] == ".":
+            position -= 1
+            continue
+        break
+    parts.reverse()
+    before = skip_space_back(text, position)
+    if before > 0 and text[before - 1] == ")":
+        imported = import_ending_at(text, before - 1)
+        if imported is not None:
+            spec, start = imported
+            return ReceiverPath(start=start, import_spec=spec, parts=tuple(parts))
+    if not parts:
+        return None
+    return ReceiverPath(start=position, import_spec=None, parts=tuple(parts))
+
+
+def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSymbols) -> list[Declaration]:
+    """Return the public functions, containers, and root consts/vars a file declares.
+
+    A `pub const X = struct { ... };` is both a root declaration and a container; the two views
+    share the same `pub` token and must produce one audit row, or `--apply` would remove the token
+    twice. The first view (the container) is kept.
+    """
+    found: dict[int, Declaration] = {}
+    for item in record["functions"]:
+        start = item["span"]["start"]
+        pub_start = function_pub_start(data, start)
+        if pub_start is None:
+            continue
+        owner = symbols.function_owners.get(item["id"], ())
+        root = item.get("parent") is None and owner == ()
+        found.setdefault(pub_start, Declaration(
+            path=path,
+            name=item["name"],
+            kind="fn",
+            pub_start=pub_start,
+            line=data.count(b"\n", 0, start) + 1,
+            owner=owner,
+            root=root,
+        ))
+    for item in record["containers"]:
+        start = item["span"]["start"]
+        pub_start = container_pub_start(data, start, item["name"])
+        if pub_start is None:
+            continue
+        owner = symbols.container_paths[item["id"]][:-1]
+        root = item.get("parent") is None
+        found.setdefault(pub_start, Declaration(
+            path=path,
+            name=item["name"],
+            kind="container",
+            pub_start=pub_start,
+            line=data.count(b"\n", 0, start) + 1,
+            owner=owner,
+            root=root,
+        ))
     for item in record["root_declarations"]:
         kind = item["kind"]
         name = item["name"]
@@ -145,14 +590,16 @@ def declarations(path: pathlib.Path, record: dict, data: bytes) -> list[Declarat
             continue
         if is_this_alias(data, start, end, name):
             continue
-        found.append(Declaration(
+        found.setdefault(start, Declaration(
             path=path,
             name=name,
             kind=kind,
             pub_start=start,
             line=data.count(b"\n", 0, start) + 1,
+            owner=(),
+            root=True,
         ))
-    return found
+    return list(found.values())
 
 
 def is_this_alias(data: bytes, start: int, end: int, name: str) -> bool:
@@ -184,20 +631,6 @@ def declaration_name_offsets(record: dict, source: SourceText) -> set[int]:
     return offsets
 
 
-def named_by_file(record: dict, source: SourceText) -> set[str]:
-    """Return the identifiers one file selects as a member or callee in an expression."""
-    names: set[str] = set()
-    own_declarations = declaration_name_offsets(record, source)
-    for fact in record["token_facts"]:
-        if fact["kind"] == "member":
-            names.add(source.slice(fact["name"]))
-        elif fact["kind"] == "call":
-            if fact["name"]["start"] in own_declarations:
-                continue
-            callee = source.slice(fact["name"])
-            if not callee.startswith("@"):
-                names.add(callee)
-    return names
 
 
 def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> list[RootAlias]:
@@ -225,6 +658,27 @@ def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> lis
     return found
 
 
+def keeps_root_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
+    """Whether a root declaration has a resolved or unresolved mention in one other file."""
+    file = workspace.file(other)
+    for fact in file.facts_by_name.get(decl.name, ()):
+        if fact["kind"] == "call":
+            if fact["name"]["start"] in file.call_header_offsets:
+                continue
+            member = file.member_by_span.get((fact["name"]["start"], fact["name"]["end"]))
+            if member is not None:
+                decision = file.classify_member(member, decl.identity, workspace)
+                if decision == "other":
+                    continue
+                return True
+            # An unqualified call has no receiver to resolve; preserve the one-sided default.
+            return True
+        decision = file.classify_member(fact, decl.identity, workspace)
+        if decision in ("exact", "unknown"):
+            return True
+    return False
+
+
 def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_REFS) -> Audit:
     """Index the pass and its referencers, then return every declaration no other file names."""
     facade = pathlib.Path(facade).resolve()
@@ -239,25 +693,39 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
     ]
     ref_paths = sorted(set(decl_paths) | set(referencers))
     records = load_files([str(path) for path in ref_paths])
-    names = {
-        path: named_by_file(records[str(path)], SourceText(path, records[str(path)]))
+    files = {
+        path: FileSymbols(
+            path=path,
+            data=path.read_bytes(),
+            record=records[str(path)],
+            source=SourceText(path, records[str(path)]),
+        )
         for path in ref_paths
     }
+    workspace = Workspace(files)
 
     candidates: list[Declaration] = []
     root_aliases: list[RootAlias] = []
     evidence: dict[tuple[pathlib.Path, str], pathlib.Path] = {}
     declaration_count = 0
     for path in decl_paths:
-        data = path.read_bytes()
-        source = SourceText(path, records[str(path)])
-        root_aliases.extend(root_aliases_in(path, records[str(path)], source))
-        for decl in declarations(path, records[str(path)], data):
+        file = files[path]
+        root_aliases.extend(root_aliases_in(path, file.record, file.source))
+        for decl in declarations(path, file.record, file.data, file):
             declaration_count += 1
+            kept_by = None
             for other in ref_paths:
-                if other != path and decl.name in names[other]:
-                    evidence[(path, decl.name)] = other
+                if other == path:
+                    continue
+                if decl.root:
+                    if keeps_root_declaration(decl, workspace, other):
+                        kept_by = other
+                        break
+                elif decl.name in files[other].bare_names:
+                    kept_by = other
                     break
+            if kept_by is not None:
+                evidence[(path, decl.name)] = kept_by
             else:
                 candidates.append(decl)
     candidates.sort(key=lambda decl: (str(decl.path), decl.line))
@@ -273,12 +741,12 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
 
 def apply(declarations_to_fix: tuple[Declaration, ...] | list[Declaration]) -> int:
     """Remove each reported `pub` token; return how many bytes the rewrite removed."""
-    by_file: dict[pathlib.Path, list[int]] = {}
+    by_file: dict[pathlib.Path, set[int]] = {}
     for decl in declarations_to_fix:
-        by_file.setdefault(decl.path, []).append(decl.pub_start)
+        by_file.setdefault(decl.path, set()).add(decl.pub_start)
     removed = 0
     for path, starts in sorted(by_file.items()):
-        removed += rewrite(path, starts)
+        removed += rewrite(path, sorted(starts))
     return removed
 
 
