@@ -133,11 +133,10 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
    四条路径共享的是**问题与词汇**，不是存储。
 
    词汇共用但类型分开，正是原先那句“共用词汇但不共用一个 enum”的落地：`LocalAddress.Placement`
-   答“storage 去哪”（答案改写每个地址 use），`Placement` 答“live range 被哪块存储覆盖”。两者
-   同名、不同容器：外层与内层各有一个 `Placement` 是允许的，代价是 `LocalAddress` 内部引用自己
-   那个必须写成 `LocalAddress.Placement` —— 不加限定 Zig 报 `ambiguous reference`。这条限定不是
-   负担而是判据：`ValuePlacement` 与 `LocalAddress.Placement` 是各自问题的具体答案，`Placement`
-   是照它们分档的词汇表，一个概念一个词，读到哪里由容器指明。
+   答“storage 去哪”（答案改写每个地址 use），`PlacementCounts.Placement` 是照它们分档的词汇表，
+   `ValuePlacement` 答“live range 被哪块存储覆盖”。三者在不同文件，外部引用由容器限定；
+   `LocalAddress` 自己内部写 `Placement` 即可——单文件时代与外层 `Placement` 的同名歧义已随拆分
+   消失。这条分层不是负担而是判据：一个概念一个词，读到哪里由容器指明。
 
    `ValuePlacement.direct` 带一个可选 `Air.Inst.Index`，指向被这次投递取代了 store 的那个
    `switch_dispatch`。这是放置答案唯一需要携带的状态，放进答案里就不必让调用方就同一个值再问

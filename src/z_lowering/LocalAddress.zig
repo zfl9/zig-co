@@ -1,4 +1,11 @@
 //! Local address decisions in the lowering pass.
+//!
+//! The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
+//! has to move into the coroutine frame, and why. Everything that answers that question lives in
+//! this namespace, because the pieces are one argument, not independent topics: a value carries an
+//! address in one of a few `State`s, one use does one thing to it (`UseRole`), and the `Flow` walks
+//! the derivation closure merging states and recording the first reason a promotion is needed.
+//! `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
 
 // Navigation map (file order; every section banner repeats the name below).
 //   Local address decisions
@@ -17,14 +24,6 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const RefReader = Operands.RefReader;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
-
-/// The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
-/// has to move into the coroutine frame, and why. Everything that answers that question lives in
-/// this namespace, because the pieces are one argument, not independent topics: a value carries an
-/// address in one of a few `State`s, one use does one thing to it (`UseRole`), and the `Flow` walks
-/// the derivation closure merging states and recording the first reason a promotion is needed.
-/// `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
-const LocalAddress = @This();
 
 /// Why a local is promoted into the coroutine frame. The reason travels with the decision so the
 /// counts can say which rule costs what: a rule that blocks nothing is free, and a rule that
@@ -726,7 +725,7 @@ const Flow = struct {
     /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
     /// reported reason otherwise. The reason is the first use by instruction index; an escape wins a
     /// tie because it moves the local into the frame without any crossing question (see `note`).
-    fn decide(self: *Flow) LocalAddress.Placement {
+    fn decide(self: *Flow) Placement {
         const reason = self.first_reason orelse return .stack;
         var fired_it = self.fired.iterator();
         while (fired_it.next()) |hidden| {
@@ -754,7 +753,7 @@ pub fn decidePlacement(
     walker: *RefReader,
     local_inst: Air.Inst.Index,
     delivery_cell: bool,
-) Zcu.SemaError!LocalAddress.Placement {
+) Zcu.SemaError!Placement {
     // `local_insts` is collected from the body tree, and a successful recording covers every member of
     // every body it collects: main, each cleanup body, and each container child. A miss means the
     // collection and the recording disagree, so fail loudly instead of framing the local for a
@@ -803,11 +802,11 @@ test "the local use role table separates pointer predicates from value predicate
     // and it is invisible to the corpus whenever a sibling payload-pointer derivation happens to
     // cover the same crossing.
     for ([_]Air.Inst.Tag{ .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .access), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .access), useRole(tag));
     }
     // The borrow contract is what lets a same-segment spawn argument keep its stack home.
     for ([_]Air.Inst.Tag{ .z_spawn, .z_resume, .z_cancel }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .borrow), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .borrow), useRole(tag));
     }
     // An observation reads the address value with no instruction for the storage. It still asks the
     // segment question: a compare in a later segment reads whatever the slot holds then, which is
@@ -827,22 +826,22 @@ test "the local use role table separates pointer predicates from value predicate
         .cmp_vector,       .cmp_vector_optimized,
         .prefetch,
     }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .observe), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .observe), useRole(tag));
     }
     // A carrier field that is not the address is not an observation: `slice_len` reads the length
     // and `get_union_tag` the tag out of the aggregate the address travels in. Neither reads the
     // bits, so neither belongs with the compares -- but the value must still be the declaring
     // segment's, so the role asks the same segment question.
     for ([_]Air.Inst.Tag{ .slice_len, .get_union_tag }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .carrier_field), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .carrier_field), useRole(tag));
     }
     // A dropped debug record reads nothing: the emitter lays no instruction down for it.
     for ([_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .silent), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .silent), useRole(tag));
     }
     // The table is total over the enum; a tag added upstream lands on the `else` (escape) branch
     // instead of being silently unclassified.
-    for (std.enums.values(Air.Inst.Tag)) |tag| _ = LocalAddress.useRole(tag);
+    for (std.enums.values(Air.Inst.Tag)) |tag| _ = useRole(tag);
 }
 
 test "the call family is an escape in the table and a borrow only at a spawn's first drive" {
@@ -857,14 +856,14 @@ test "the call family is an escape in the table and a borrow only at a spawn's f
     // be lost for that spelling; a spelling filed as `null` would reach the per-tag table, which has
     // no call arm, and abort. Both are why the family is one list in the escape group.
     for ([_]Air.Inst.Tag{ .call, .call_always_tail, .call_never_tail, .call_never_inline }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, .escape), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, .escape), useRole(tag));
     }
     // The neighbor that is easy to confuse with this family: `z_call` is the caller-side suspension
     // and escapes on its own, with no borrow-shaped site at all.
-    try std.testing.expectEqual(@as(?LocalAddress.UseRole, .escape), LocalAddress.useRole(.z_call));
+    try std.testing.expectEqual(@as(?UseRole, .escape), useRole(.z_call));
     // Every tag whose verdict depends on the tracked state answers `null` here; the per-tag table
     // owns those. This is the one shape the two halves share, so it is pinned.
     for ([_]Air.Inst.Tag{ .load, .store, .br, .ptr_add, .aggregate_init, .select }) |tag| {
-        try std.testing.expectEqual(@as(?LocalAddress.UseRole, null), LocalAddress.useRole(tag));
+        try std.testing.expectEqual(@as(?UseRole, null), useRole(tag));
     }
 }
