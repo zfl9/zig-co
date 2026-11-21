@@ -781,7 +781,11 @@ def main(argv: list[str]) -> int:
                 problems.append("extra else arm must conservatively report the operands unmodeled")
             continue
         offsets, unpinned = extra_offsets(lower_file, span)
-        if lower_file.expr.calls_named(span, "bin_pair"):
+        # The pair walk may be routed through a local function (`bin_pair` in the old shape) or the
+        # walker method it was promoted to (`applyPair`); both decode the same two Bin refs.
+        if lower_file.expr.calls_named(span, "bin_pair") or lower_file.expr.calls_named(
+            span, "applyPair"
+        ):
             offsets |= {0, 1}
         skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
         for tag in tags:
