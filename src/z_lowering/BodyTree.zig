@@ -314,18 +314,6 @@ pub fn childBodyId(self: *const BodyTree, owner: Air.Inst.Index, body_kind: Body
     return null;
 }
 
-/// Whether a body the tree tabled lists this instruction: `body_of` records one entry per
-/// visited member and nothing else. A Sema-era index missing here was superseded in place --
-/// Sema rewrites a placeholder by overwriting its slot, leaving the instruction it built for
-/// that slot unreferenced, as the `switch_dispatch` behind a `continue :label` does -- so no
-/// body carries it, it is never emitted, and its operand words are not reads at runtime.
-/// Callers before the emission order is recorded ask here; afterwards, `EmissionOrder.pos_of`
-/// answers the same question for the same bodies, plus the lowered-try stand-ins the recording put
-/// in their place.
-fn hasMember(self: *const BodyTree, inst: Air.Inst.Index) bool {
-    return self.body_of.contains(inst);
-}
-
 /// Register every body of one function: the main body, every child a walked body owns, and every
 /// cancel cleanup (which no container references, so the entry-rooted walk alone cannot reach it).
 pub fn scanBodies(
