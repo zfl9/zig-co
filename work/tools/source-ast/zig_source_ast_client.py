@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 

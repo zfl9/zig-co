@@ -12,12 +12,14 @@ when that file selects its identifier as a member or callee. Comments and string
 keep a declaration public, and a call fact produced by a function declaration header is dropped (a
 definition is not a use). A member fact is evidence only when its receiver resolves to the
 declaration or cannot be resolved: a receiver that resolves to another declaration is not a use of
-this one: `LocalAddress.Placement` is not evidence for the same-named container in another file. Resolution covers
-file-root declarations; instance methods and UFCS calls keep the name-only fallback because their
-receiver type is not inferred. Unresolved mentions remain evidence, so a red row is a real surplus
-rather than a judgement call. A nested `pub` is kept only when its owner container can leave the
-file through a public signature, field, or root alias; a generic function returning a type exposes
-its body through a public alias even though the index cannot name that container.
+this one, so `LocalAddress.Placement` is not evidence for the same-named container in another file.
+Resolution covers file-root declarations. The first parameter type decides whether a function is a
+method: a pointer or value of its own namespace keeps the name-only fallback because a method-call
+receiver such as `writer.appendInst(...)` has no inferred local type, while a static function needs a
+resolved `Namespace.name(...)`. `anytype` keeps the method fallback because method call syntax still
+type-checks. A nested `pub` is kept only when its owner container can leave the file through a public
+signature, field, or root alias; a generic function returning a type exposes its body through a
+public alias even though the index cannot name that container.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration

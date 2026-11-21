@@ -17,12 +17,14 @@ named only when a member fact's receiver resolves to that declaration (or the me
 resolved at all); a receiver that resolves to another declaration is that declaration's use, not
 this one's. This matters because a qualified spelling such as `LocalAddress.Placement` is a member
 fact named `Placement` and would otherwise keep every `Placement` in the pass public. Resolution is
-applied to file-root declarations only: instance methods have no type inference here, and an
-unresolved receiver remains evidence, so the audit still never removes a declaration it cannot
-prove unused. Zig also calls free functions through UFCS (`writer.appendInst` resolves to AirWriter's
-free function), and the index has no parameter or local type facts, so the same fallback holds for
-free functions: `allocator.alloc` keeps an unrelated free function public until a caller removes the
-token by hand.
+applied to file-root declarations only, and the index now publishes each function's first parameter
+type. A function whose first parameter is its own namespace's value or pointer is a method: Zig's method call syntax
+lets an importer write `writer.appendInst(...)` for AirWriter's file-root function, and the local's
+type is outside these facts, so an unresolved receiver keeps it public. Every other function is
+static, including one that takes no parameter; an importer must name its namespace, and that
+receiver resolves. `allocator.alloc` therefore does not keep an unrelated static `alloc` public.
+`anytype` is treated as a method because method call syntax can still rewrite `module.call(...)` to
+`call(module, ...)`.
 
 Nested declarations have no module path of their own. A `pub` inside a private container is still
 reachable when that container escapes through a public signature, field, or root declaration, so
@@ -33,9 +35,9 @@ member of a container no public declaration exposes is reported however often it
 elsewhere.
 
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. An unresolved member or callee keeps it `pub`, so a caller removes only what the analysis
-proves unused; the audit never trades a false removal for a smaller surface. That is what makes it
-usable as a gate: a red row is a real surplus, not a judgement call.
+it. An unresolved member or callee keeps a method or non-function `pub`; a static function needs a
+resolved namespace call. The audit never trades a false removal for a smaller surface, so a red
+row is a real surplus, not a judgement call.
 
 The file-root alias needs its own check. The index records it as a root declaration, not as a
 container, and it records the declaration span but not the initializer, so the alias is found by
@@ -67,6 +69,8 @@ import lowering_sources  # noqa: E402 (sibling helper, located by its own marker
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa: E402
 
+THIS_ALIAS = re.compile(rb"\b(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*@This\(\)")
+
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 DEFAULT_REFS = REPO_ROOT / "src"
 
@@ -85,6 +89,7 @@ class Declaration:
     line: int
     owner: tuple[str, ...] = ()
     root: bool = True
+    receiver_callable: bool = False
 
     @property
     def identity(self) -> tuple[pathlib.Path, tuple[str, ...], str]:
@@ -279,7 +284,14 @@ class FileSymbols:
                 self.bare_names.add(name)
 
     def symbol_at(self, scope: Scope, name: str) -> Symbol | None:
-        return self.scopes.get(scope.owner, {}).get(name)
+        found = self.scopes.get(scope.owner, {}).get(name)
+        if found is not None:
+            return found
+        if scope.owner == () and name in self.root_declarations:
+            # An imported alias has no scope symbol by construction, but the receiver resolver
+            # still needs it to reach the declaration behind `pub const name = @import(...).name`.
+            return Symbol(self.path, (), name, self.root_declarations[name]["kind"])
+        return None
 
     def initializer(self, item: dict) -> str:
         text = self.source.slice(item["span"]).strip()
@@ -365,7 +377,20 @@ class FileSymbols:
         symbol = other.symbol_at(target.scope, self.source.slice(fact["name"]))
         if symbol is None:
             return "unknown"
-        return "exact" if symbol.identity == identity else "other"
+        if symbol.identity == identity:
+            return "exact"
+        resolved = followed_symbol_target(other, symbol, workspace, frozenset())
+        if resolved.symbol is not None and resolved.symbol.identity == identity:
+            return "exact"
+        if resolved.symbol is not None and resolved.symbol.kind != "container":
+            return "other"
+        if resolved.scope is not None:
+            target = resolved
+            other = workspace.file(target.scope.path)
+            symbol = other.symbol_at(target.scope, self.source.slice(fact["name"]))
+            if symbol is not None:
+                return "exact" if symbol.identity == identity else "other"
+        return "other"
 
 
 @dataclasses.dataclass
@@ -427,6 +452,29 @@ def target_for_symbol(symbol: Symbol) -> Target:
     if symbol.kind == "container":
         return container_target(symbol)
     return Target(symbol=symbol)
+
+
+def followed_symbol_target(
+    file: FileSymbols, symbol: Symbol, workspace: Workspace, seen: frozenset
+) -> Target:
+    """Resolve a root `const` alias to the declaration it is bound to.
+
+    The facade re-exports pass declarations as `pub const name = @import("...").name`. Reading only
+    the alias's identity would call every facade re-export a use of the facade declaration and
+    discard the real declaration's evidence. Only root aliases are followed: a container-level
+    alias has no initializer fact in this index, and treating it as a scope would be a guess.
+    """
+    target = target_for_symbol(symbol)
+    if target.scope is not None or symbol.kind not in ("const", "var") or symbol.owner:
+        return target
+    item = file.root_declarations.get(symbol.name)
+    if item is None:
+        return target
+    key = (file.path, symbol.name)
+    if key in seen:
+        return target
+    followed = file.initializer_target(item, workspace, seen | {key})
+    return followed if followed is not None else target
 
 
 def is_identifier_char(char: str) -> bool:
@@ -549,6 +597,37 @@ def parse_receiver(base: str) -> ReceiverPath | None:
     return ReceiverPath(start=position, import_spec=None, parts=tuple(parts))
 
 
+def receiver_callable_function(file: FileSymbols, function: dict, owner: tuple[str, ...]) -> bool:
+    """Whether Zig's method call syntax can call this function through an instance of its own namespace.
+
+    A function is a method when its first parameter is its enclosing namespace's value or pointer:
+    `@This()` for a file root, an alias of `@This()`, or the containing container's name. Those
+    calls can be written on a local whose type the index does not infer, so the audit keeps its
+    unresolved member evidence. `anytype` is included because method call syntax can rewrite an instance call to
+    `f(instance, ...)` and still type-check. Every other first parameter makes the function static:
+    an importer must name its namespace, and that receiver resolves from the source facts.
+    """
+    if function.get("first_param_is_anytype"):
+        return True
+    span = function.get("first_param_type_span") or {}
+    if not span.get("start", 0):
+        return False
+    text = " ".join(file.source.slice(span).split())
+    while text.startswith("?"):
+        text = text[1:].lstrip()
+    while text.startswith("*"):
+        text = text[1:].lstrip()
+        if text.startswith("const "):
+            text = text[len("const "):].lstrip()
+    if not text:
+        return False
+    aliases = {match.group(1).decode("ascii") for match in THIS_ALIAS.finditer(file.data)}
+    names = {"@This()"} | aliases
+    if owner:
+        names.add(owner[-1])
+    return text in names
+
+
 def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSymbols) -> list[Declaration]:
     """Return the public functions, containers, and root consts/vars a file declares.
 
@@ -572,6 +651,7 @@ def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSym
             line=data.count(b"\n", 0, start) + 1,
             owner=owner,
             root=root,
+            receiver_callable=receiver_callable_function(symbols, item, owner),
         ))
     for item in record["containers"]:
         start = item["span"]["start"]
@@ -749,8 +829,14 @@ def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> lis
 
 
 def keeps_root_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
-    """Whether a root declaration has a resolved or unresolved mention in one other file."""
+    """Whether a root declaration has a resolved or unresolved mention in one other file.
+
+    A static function can only be named through its namespace, so an unresolved receiver does not
+    name it: `allocator.alloc` is a call to Allocator's method, not to an unrelated root `alloc`.
+    Methods keep the unresolved fallback because a local's type is outside these facts.
+    """
     file = workspace.file(other)
+    static_fn = decl.kind == "fn" and not decl.receiver_callable
     for fact in file.facts_by_name.get(decl.name, ()):
         if fact["kind"] == "call":
             if fact["name"]["start"] in file.call_header_offsets:
@@ -758,13 +844,15 @@ def keeps_root_declaration(decl: Declaration, workspace: Workspace, other: pathl
             member = file.member_by_span.get((fact["name"]["start"], fact["name"]["end"]))
             if member is not None:
                 decision = file.classify_member(member, decl.identity, workspace)
-                if decision == "other":
+                if decision == "other" or (static_fn and decision != "exact"):
                     continue
                 return True
-            # An unqualified call has no receiver to resolve; preserve the one-sided default.
-            return True
+            # An unqualified call cannot name another module's declaration either.
+            if not static_fn:
+                return True
+            continue
         decision = file.classify_member(fact, decl.identity, workspace)
-        if decision in ("exact", "unknown"):
+        if decision == "exact" or (decision == "unknown" and not static_fn):
             return True
     return False
 

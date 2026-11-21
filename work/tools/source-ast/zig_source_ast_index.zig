@@ -18,6 +18,10 @@ pub const FunctionFact = struct {
     /// The return type's span, `!` included. A declaration that states no type reports an empty
     /// span: `fn f() void` has one, an inferred `fn f()` has not.
     return_type_span: Span,
+    /// The first parameter's type span, empty when the function takes no parameter. An `anytype`
+    /// parameter has no type node, so `first_param_is_anytype` carries that case instead.
+    first_param_type_span: Span,
+    first_param_is_anytype: bool,
 };
 
 pub const SwitchCaseFact = struct {
@@ -300,6 +304,8 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             .parent = null,
             .is_zfn = tree.tokenTag(function.ast.fn_token) == .keyword_zfn,
             .return_type_span = functionReturnTypeSpan(tree, function),
+            .first_param_type_span = firstParamTypeSpan(tree, &function),
+            .first_param_is_anytype = firstParamIsAnyType(tree, &function),
         });
     }
 
@@ -835,6 +841,24 @@ fn functionReturnTypeSpan(tree: *const Ast, function: Ast.full.FnProto) Span {
     return .{ .start = start, .end = end };
 }
 
+/// Method call syntax passes the receiver as the first argument, so an `anytype` parameter accepts
+/// a receiver even though it does not name the namespace's concrete type.
+fn firstParamIsAnyType(tree: *const Ast, function: *const Ast.full.FnProto) bool {
+    var iterator = function.iterate(tree);
+    const first = iterator.next() orelse return false;
+    if (first.anytype_ellipsis3) |token| {
+        return tree.tokenTag(token) == .keyword_anytype;
+    }
+    return false;
+}
+
+fn firstParamTypeSpan(tree: *const Ast, function: *const Ast.full.FnProto) Span {
+    var iterator = function.iterate(tree);
+    const first = iterator.next() orelse return Span{ .start = 0, .end = 0 };
+    const type_expr = first.type_expr orelse return Span{ .start = 0, .end = 0 };
+    return source_ast.nodeSpan(tree, type_expr);
+}
+
 fn declarationName(tree: *const Ast, node: Ast.Node.Index) ?[]const u8 {
     var token = tree.nodeMainToken(node) + 1;
     while (token < tree.tokens.len) {
@@ -1111,6 +1135,33 @@ test "a return type span keeps the bang of an inferred error set" {
         const span = function.return_type_span;
         try std.testing.expectEqualStrings(want, document.source[span.start..span.end]);
     }
+}
+
+test "the first parameter type is a span and anytype is a flag" {
+    // `anytype` is not a type expression, so it has no node to span. Reading it from the parameter
+    // text instead would make a method-call receiver indistinguishable from an unrelated first
+    // argument.
+    const source =
+        "fn instance(self: *@This(), value: u8) void {}\n" ++
+        "fn plain(value: u8) void {}\n" ++
+        "fn generic(value: anytype) void {}\n" ++
+        "fn empty() void {}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 4), index.functions.items.len);
+    const instance_span = index.functions.items[0].first_param_type_span;
+    try std.testing.expectEqualStrings("*@This()", document.source[instance_span.start..instance_span.end]);
+    const plain_span = index.functions.items[1].first_param_type_span;
+    try std.testing.expectEqualStrings("u8", document.source[plain_span.start..plain_span.end]);
+    try std.testing.expect(index.functions.items[2].first_param_is_anytype);
+    try std.testing.expectEqual(@as(u32, 0), index.functions.items[2].first_param_type_span.start);
+    try std.testing.expect(!index.functions.items[0].first_param_is_anytype);
+    try std.testing.expectEqual(@as(u32, 0), index.functions.items[3].first_param_type_span.start);
 }
 
 test "a zfn fact is read off the source keyword" {

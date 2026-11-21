@@ -1317,5 +1317,105 @@ EOF
 expect_green pub_visibility_builder python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_builder/src/foo.zig" --refs "$T/pub_visibility_builder/src"
 
+# A static function takes no instance of its declaring namespace, so `allocator.alloc(...)` in
+# another file names the local receiver's method and must not keep an unrelated root `alloc` public.
+prepare pub_visibility_static_fn
+mkdir -p "$T/pub_visibility_static_fn/src/foo"
+cat >"$T/pub_visibility_static_fn/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_static_fn/src/foo/internal.zig" <<'EOF'
+pub fn alloc(value: u32) void {
+    _ = value;
+}
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_static_fn/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+const Allocator = struct {
+    fn alloc(self: @This(), value: u32) void {
+        _ = self;
+        _ = value;
+    }
+};
+
+fn probe() void {
+    _ = facade.named;
+    var allocator: Allocator = .{};
+    allocator.alloc(1);
+}
+EOF
+expect_red pub_visibility_static_fn 'internal.zig:[0-9]+: pub fn .alloc. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_static_fn/src/foo.zig" \
+    --refs "$T/pub_visibility_static_fn/src"
+
+# A method's first parameter is its namespace's receiver. Its call can be written on a local whose
+# type the index does not infer, so the same unresolved receiver has to keep it public.
+prepare pub_visibility_method_fn
+mkdir -p "$T/pub_visibility_method_fn/src/foo"
+cat >"$T/pub_visibility_method_fn/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_method_fn/src/foo/internal.zig" <<'EOF'
+const Module = @This();
+
+pub fn method(self: *Module, value: u32) void {
+    _ = self;
+    _ = value;
+}
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_method_fn/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+const Local = struct {
+    fn method(self: @This(), value: u32) void {
+        _ = self;
+        _ = value;
+    }
+};
+
+fn probe() void {
+    _ = facade.named;
+    var local: Local = .{};
+    local.method(1);
+}
+EOF
+expect_green pub_visibility_method_fn python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_method_fn/src/foo.zig" --refs "$T/pub_visibility_method_fn/src"
+
+# `anytype` is the one static shape method call syntax can still reach: `module.generic(1)` rewrites to
+# `generic(module, 1)` without a type mismatch, so it keeps the method-side fallback.
+prepare pub_visibility_anytype_fn
+mkdir -p "$T/pub_visibility_anytype_fn/src/foo"
+cp "$T/pub_visibility_method_fn/src/foo.zig" "$T/pub_visibility_anytype_fn/src/foo.zig"
+cat >"$T/pub_visibility_anytype_fn/src/foo/internal.zig" <<'EOF'
+const Module = @This();
+
+pub fn generic(value: anytype) void {
+    _ = value;
+}
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_anytype_fn/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+const Local = struct {
+    fn generic(self: @This(), value: u32) void {
+        _ = self;
+        _ = value;
+    }
+};
+
+fn probe() void {
+    _ = facade.named;
+    var local: Local = .{};
+    local.generic(1);
+}
+EOF
+expect_green pub_visibility_anytype_fn python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_anytype_fn/src/foo.zig" --refs "$T/pub_visibility_anytype_fn/src"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

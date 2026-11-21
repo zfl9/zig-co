@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 9;
+const SchemaVersion: u32 = 10;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -267,6 +267,12 @@ pub fn emitBatch(
 
             try output.objectField("return_type_span");
             try writeSpan(&output, function.return_type_span);
+
+            try output.objectField("first_param_type_span");
+            try writeSpan(&output, function.first_param_type_span);
+
+            try output.objectField("first_param_is_anytype");
+            try output.write(function.first_param_is_anytype);
 
             try output.objectField("is_zfn");
             try output.write(function.is_zfn);

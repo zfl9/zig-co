@@ -3,9 +3,11 @@
 
 The verdict is `work/tools/lib/pub_visibility.py`'s: a declaration is reported only when no other
 file selects its identifier as a member or callee. A member whose receiver resolves to a different
-declaration is not a use of this one; an unresolved receiver falls back to the name and keeps the
-`pub`, so the rewrite removes only what the source index proves unused. A nested `pub` needs both a
-bare name elsewhere and an owner container that a public declaration exposes. Functions, containers,
+declaration is not a use of this one. A function whose first parameter is its own namespace's value
+or pointer keeps the name-only fallback for method call syntax; a static function needs a resolved
+namespace call. An unresolved receiver therefore keeps a method public but not an unrelated static
+function. A nested `pub` needs both a bare name elsewhere and an owner container that a public
+declaration exposes. Functions, containers,
 and file-root `const`/`var` declarations are audited; the file-root `@This()` alias has its own
 check.
 `work/tools/gates/check-pub-visibility.py` runs the same analysis without the rewrite; this tool is
