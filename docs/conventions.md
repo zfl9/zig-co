@@ -156,6 +156,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `annot`／`dup`／`z-unlowered` 会，缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
   不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
+  `./work/gates.sh --quick` 只跑低成本的源码形状档（成员由 `--list --quick` 给出，汇总多一行
+  `profile: quick`），用于同一主题的迭代反馈；默认全量仍是收口/里程碑判据。改 gate 自身、profile
+  成员、核心 lowering 或上游合并时，收口必须跑默认全量，quick 不能代替。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。

@@ -371,6 +371,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 ### 1.5 门与钉子地图
 
+`work/gates.sh` 默认全量是收口判据；`--quick` 只跑低成本源码形状档，成员由 `--list --quick`
+给出。核心 lowering、上游合并、gate 自身或 profile 成员变更时，收口必须跑默认全量。
+
 | 漂移面 | 门 / 钉子 |
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |

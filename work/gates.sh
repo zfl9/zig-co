@@ -1,16 +1,16 @@
 #!/bin/bash
 # gates.sh -- the static and structural gates that judge the tree itself.
 #
-# Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...]] [logdir]
-#        ./work/gates.sh --list
+# Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...] | --quick] [logdir]
+#        ./work/gates.sh --list [--quick]
 #
 #   -jN          run N gates at a time (default: a quarter of the cores, 2 to 4; -j1 streams in
 #                order, one gate's output at a time)
-#   --only NAME  run just these gates; together with --list this is the iteration loop, and it is
-#                the only way to run part of the set -- there is no "quick" default that silently
-#                drops the expensive gates, because a gate that never runs on the way out is not a
-#                gate
-#   --list       print the gate names in declaration order and exit
+#   --only NAME  run just these gates for a single-gate iteration
+#   --quick      run the cheap source-shape profile for iteration. The default stays full: a quick
+#                run is a feedback tool, never the closing verdict, because a gate that never runs
+#                on the way out is not a gate
+#   --list       print the gate names in declaration order, or the quick members with --quick
 #   logdir       the reject transcript to read (default: work/log/run-reject)
 #
 # Why this is not one of the run-*.sh wrappers: those run a corpus and report verdicts per case,
@@ -54,6 +54,27 @@ run_link="$LOG_ROOT/run-reject"
 declared_names="$(grep -oE '^[[:space:]]*gate [A-Za-z0-9_-]+' "${BASH_SOURCE[0]}" | awk '{print $2}')"
 declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 
+# The quick profile: cheap source-shape and lockstep gates for iteration. The compile-heavy corpus
+# pins stay in the full default, which is still the closing verdict. Every name here must be a
+# declared gate, and duplicates would make the accounting count a gate twice.
+quick_names=(
+    annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
+    build-config build-summary section-map unused-decls source-layout test-registration
+    borrows view-liveness zir-lockstep spec-refs source-doc-refs import-boundaries
+    pub-visibility log-schema failure-origins air-data walk body-containers
+    suspension-graph-arms role-coverage tag-placement terminator-arms source-ast source-parsing
+)
+for name in "${quick_names[@]}"; do
+    if ! printf '%s\n' "$declared_names" | grep -qx -- "$name"; then
+        echo "ERROR: quick profile names undeclared gate '$name'" >&2
+        exit 2
+    fi
+done
+if [ "$(printf '%s\n' "${quick_names[@]}" | sort -u | wc -l)" -ne "${#quick_names[@]}" ]; then
+    echo "ERROR: quick profile repeats a gate name" >&2
+    exit 2
+fi
+
 # A small pool on purpose. The expensive gates are themselves parallel (the corpus-pin gates launch
 # several compiles), so a wide pool buys seconds and costs contention: measured on 12 cores,
 # -j3 is both the fastest and the only setting that stayed green across repeated runs, -j4 and -j6
@@ -63,6 +84,7 @@ JOBS=$(( $(nproc 2>/dev/null || echo 4) / 4 ))
 [ "$JOBS" -lt 2 ] && JOBS=2
 [ "$JOBS" -gt 4 ] && JOBS=4
 ONLY=()
+QUICK=0
 VERBOSE=""
 LIST=""
 while [ "$#" -gt 0 ]; do
@@ -72,8 +94,10 @@ while [ "$#" -gt 0 ]; do
             exit 0
             ;;
         --list)
-            printf '%s\n' "$declared_names"
-            exit 0
+            LIST=1
+            ;;
+        --quick)
+            QUICK=1
             ;;
         --only)
             shift
@@ -119,6 +143,19 @@ esac
 [ "$JOBS" -lt 1 ] && JOBS=1
 [ -d "$run_link" ] || run_link=""
 
+if [ "$QUICK" -eq 1 ] && [ "${#ONLY[@]}" -gt 0 ]; then
+    echo "ERROR: --quick and --only cannot be combined (see --help)" >&2
+    exit 2
+fi
+if [ -n "$LIST" ]; then
+    if [ "$QUICK" -eq 1 ]; then
+        printf '%s\n' "${quick_names[@]}"
+    else
+        printf '%s\n' "$declared_names"
+    fi
+    exit 0
+fi
+
 # --only names must exist: a typo would otherwise quietly run nothing and report green.
 for name in ${ONLY[@]+"${ONLY[@]}"}; do
     if ! printf '%s\n' "$declared_names" | grep -qx -- "$name"; then
@@ -127,8 +164,14 @@ for name in ${ONLY[@]+"${ONLY[@]}"}; do
     fi
 done
 selected() {
-    [ "${#ONLY[@]}" -eq 0 ] && return 0
     local name="$1" pick
+    if [ "$QUICK" -eq 1 ]; then
+        for pick in "${quick_names[@]}"; do
+            [ "$pick" = "$name" ] && return 0
+        done
+        return 1
+    fi
+    [ "${#ONLY[@]}" -eq 0 ] && return 0
     for pick in "${ONLY[@]}"; do
         [ "$pick" = "$name" ] && return 0
     done
@@ -496,11 +539,15 @@ for name in ${skips[@]+"${skips[@]}"}; do
     skip=$((skip + 1))
 done
 # Accounting invariant: every declared `gate` line either ran, was skipped, or was excluded by
-# --only. A mismatch means a gate is unreachable (left inside a branch that no longer runs) and
-# would have counted as green by never appearing. `--only` narrows the expected number rather than
-# relaxing the check, so a name that matches nothing is caught too.
+# --only or --quick. A mismatch means a gate is unreachable (left inside a branch that no longer
+# runs) and would have counted as green by never appearing. Both selectors narrow the expected
+# number rather than relaxing the check, so a name that matches nothing is caught too.
 expected="$declared_count"
-[ "${#ONLY[@]}" -gt 0 ] && expected="${#ONLY[@]}"
+if [ "${#ONLY[@]}" -gt 0 ]; then
+    expected="${#ONLY[@]}"
+elif [ "$QUICK" -eq 1 ]; then
+    expected="${#quick_names[@]}"
+fi
 if [ "$((ran + skip))" -ne "$expected" ]; then
     echo "GATES-ACCOUNTING-ERROR: $((ran + skip)) gate(s) accounted for," \
          "$expected expected of $declared_count declared in $0"
@@ -510,6 +557,7 @@ fi
 red=${#reds[@]}
 [ "$red" -gt 0 ] && echo "red: ${reds[*]}"
 echo "==== gates summary ===="
+[ "$QUICK" -eq 1 ] && echo "profile: quick"
 if [ "$filt" -gt 0 ]; then
     echo "pass=${passed} red=${red} skip=${skip} filtered=${filt} (total=${declared_count})"
 else

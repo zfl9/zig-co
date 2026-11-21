@@ -20,8 +20,9 @@ up to `.git`) rather than by counting `..` levels, so moving a file does not sil
 
 `work/gates.sh` runs these (a small pool: a quarter of the cores, 2 to 4, each with output in its own log) and reports
 one `pass/red/skip` summary with a per-gate line. `--list` prints the names, `--only name[,name...]`
-runs a subset; there is no cheap default that drops the expensive gates. A gate takes a path argument
-or none and prints its own verdict, so running one directly is the tight iteration loop.
+runs a subset, and `--quick` runs the cheap source-shape profile (`--list --quick` prints its members).
+The default stays full: quick is an iteration tool, not a closing verdict. A gate takes a path argument
+or none and prints its own verdict, so running one directly is the tightest iteration loop.
 
 | gate | tool | what it catches |
 |---|---|---|
