@@ -19,7 +19,18 @@ this one's. This matters because a qualified spelling such as `LocalAddress.Plac
 fact named `Placement` and would otherwise keep every `Placement` in the pass public. Resolution is
 applied to file-root declarations only: instance methods have no type inference here, and an
 unresolved receiver remains evidence, so the audit still never removes a declaration it cannot
-prove unused.
+prove unused. Zig also calls free functions through UFCS (`writer.appendInst` resolves to AirWriter's
+free function), and the index has no parameter or local type facts, so the same fallback holds for
+free functions: `allocator.alloc` keeps an unrelated free function public until a caller removes the
+token by hand.
+
+Nested declarations have no module path of their own. A `pub` inside a private container is still
+reachable when that container escapes through a public signature, field, or root declaration, so
+the audit first derives the containers that leave the file and keeps a nested member's bare-name
+evidence only when its owner chain is in that set. A generic function returning a type exposes its
+whole body through a public alias even though the anonymous container has no name in the index. A
+member of a container no public declaration exposes is reported however often its bare name appears
+elsewhere.
 
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
 it. An unresolved member or callee keeps it `pub`, so a caller removes only what the analysis
@@ -602,6 +613,85 @@ def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSym
     return list(found.values())
 
 
+def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int]]]:
+    """Containers and type-building functions a public declaration exposes.
+
+    The source index publishes each container's parent, each field's type text, and each function's
+    header span, so the closure follows declared types rather than guessing from bare names. A
+    generic function that returns a type produces an anonymous container with no name in the index;
+    a root `pub const RefRewriter = OperandWalker(*Sema)` exposes that function's whole body, so the
+    second result carries the spans of type builders named by root public declarations. Both sides
+    are over-approximated on purpose: a collision keeps a member public instead of hiding one an
+    importer can reach.
+    """
+    containers = {item["id"]: item for item in file.record["containers"]}
+    names = {container_id: item["name"] for container_id, item in containers.items()}
+    functions = file.record["functions"]
+    by_name = {item["name"]: item for item in functions}
+    exposed: set[str] = set()
+    exposed_spans: list[tuple[int, int]] = []
+
+    def note(text: str) -> None:
+        for name in names.values():
+            if re.search(rf"\b{re.escape(name)}\b", text):
+                exposed.add(name)
+
+    def header(function: dict) -> str:
+        return file.source.slice({
+            "start": function["span"]["start"],
+            "end": function["body_span"]["start"],
+        })
+
+    for function in functions:
+        if function_pub_start(file.data, function["span"]["start"]) is not None:
+            note(header(function))
+            return_span = function.get("return_type_span") or {}
+            if return_span.get("start", 0) and file.source.slice(return_span) == "type":
+                exposed_spans.append((function["span"]["start"], function["span"]["end"]))
+    for container in containers.values():
+        if container_pub_start(file.data, container["span"]["start"], container["name"]) is not None:
+            exposed.add(container["name"])
+    for item in file.record["root_declarations"]:
+        if item["name"] is None or item["kind"] not in ("const", "var"):
+            continue
+        start = item["span"]["start"]
+        if file.data.startswith(b"pub ", start):
+            text = file.source.slice(item["span"])
+            note(text)
+            for name, builder in by_name.items():
+                if not re.search(rf"\b{re.escape(name)}\b", text):
+                    continue
+                return_span = builder.get("return_type_span") or {}
+                body = file.source.slice({
+                    "start": builder["body_span"]["start"],
+                    "end": builder["span"]["end"],
+                })
+                returns_type = return_span.get("start", 0) and file.source.slice(return_span) == "type"
+                if returns_type or "return struct" in body:
+                    exposed_spans.append((builder["span"]["start"], builder["span"]["end"]))
+
+    while True:
+        before = len(exposed)
+        for container_id, container in containers.items():
+            name = container["name"]
+            if name in exposed:
+                continue
+            parent = container.get("parent")
+            while parent in containers:
+                if containers[parent]["name"] in exposed:
+                    exposed.add(name)
+                    break
+                parent = containers[parent].get("parent")
+        for field in file.record["fields"]:
+            if names.get(field.get("container_id")) in exposed:
+                note(field.get("type_text") or "")
+        for function in functions:
+            if any(part in exposed for part in file.function_owners.get(function["id"], ())):
+                note(header(function))
+        if len(exposed) == before:
+            return exposed, exposed_spans
+
+
 def is_this_alias(data: bytes, start: int, end: int, name: str) -> bool:
     """Whether a root declaration is the file's own `@This()` alias.
 
@@ -707,6 +797,7 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
     candidates: list[Declaration] = []
     root_aliases: list[RootAlias] = []
     evidence: dict[tuple[pathlib.Path, str], pathlib.Path] = {}
+    exposed_by_path: dict[pathlib.Path, tuple[set[str], list[tuple[int, int]]]] = {}
     declaration_count = 0
     for path in decl_paths:
         file = files[path]
@@ -721,7 +812,17 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
                     if keeps_root_declaration(decl, workspace, other):
                         kept_by = other
                         break
-                elif decl.name in files[other].bare_names:
+                    continue
+                exposure = exposed_by_path.get(path)
+                if exposure is None:
+                    exposure = exposed_containers(file)
+                    exposed_by_path[path] = exposure
+                exposed, exposed_spans = exposure
+                if not any(part in exposed for part in decl.owner) and not any(
+                    start <= decl.pub_start <= end for start, end in exposed_spans
+                ):
+                    continue
+                if decl.name in files[other].bare_names:
                     kept_by = other
                     break
             if kept_by is not None:

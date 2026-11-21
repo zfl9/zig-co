@@ -863,7 +863,7 @@ const PayloadWindow = struct {
     };
 
     /// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
-    pub fn of(tag: Air.Inst.Tag, available: usize) usize {
+    fn of(tag: Air.Inst.Tag, available: usize) usize {
         return @min(available, table[@intFromEnum(tag)]);
     }
 };

@@ -13,10 +13,12 @@ keep a declaration public, and a call fact produced by a function declaration he
 definition is not a use). A member fact is evidence only when its receiver resolves to the
 declaration or cannot be resolved: a receiver that resolves to another declaration is not a use of
 this one: `LocalAddress.Placement` is not evidence for the same-named container in another file. Resolution covers
-file-root declarations; instance methods keep the name-only fallback because their receiver type is
-not inferred. Unresolved mentions remain evidence, so a red row is a real surplus rather than a
-judgement call. `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and
-re-audits.
+file-root declarations; instance methods and UFCS calls keep the name-only fallback because their
+receiver type is not inferred. Unresolved mentions remain evidence, so a red row is a real surplus
+rather than a judgement call. A nested `pub` is kept only when its owner container can leave the
+file through a public signature, field, or root alias; a generic function returning a type exposes
+its body through a public alias even though the index cannot name that container.
+`work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration
 span but not the initializer it is bound to, so the gate reads the span the index hands it

@@ -1224,5 +1224,98 @@ expect_green pub_visibility_container_apply python3 "$TOOLS/../audit-pub-visibil
 expect_green pub_visibility_container_clean python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_container/src/foo.zig" --refs "$T/pub_visibility_container/src"
 
+# A nested declaration whose owner never leaves the file is surplus even when its bare name is
+# common elsewhere. The green side exposes the same container through a root alias, so the bare
+# name becomes evidence again.
+prepare pub_visibility_nested
+mkdir -p "$T/pub_visibility_nested/src/foo"
+cat >"$T/pub_visibility_nested/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_nested/src/foo/internal.zig" <<'EOF'
+const Hidden = struct {
+    pub fn add() void {}
+};
+
+pub fn named() void {
+    Hidden.add();
+}
+EOF
+cat >"$T/pub_visibility_nested/src/external.zig" <<'EOF'
+const Other = struct {
+    pub fn add() void {}
+};
+
+fn probe() void {
+    var other: Other = .{};
+    other.add();
+}
+EOF
+expect_red pub_visibility_nested 'internal.zig:[0-9]+: pub fn .add. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_nested/src/foo.zig" \
+    --refs "$T/pub_visibility_nested/src"
+
+prepare pub_visibility_nested_ok
+cp -R "$T/pub_visibility_nested/." "$T/pub_visibility_nested_ok/"
+cat >"$T/pub_visibility_nested_ok/src/foo/internal.zig" <<'EOF'
+const Hidden = struct {
+    pub fn add() void {}
+};
+
+pub const Exposed = Hidden;
+
+pub fn named() void {
+    Hidden.add();
+}
+EOF
+cat >"$T/pub_visibility_nested_ok/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Exposed;
+EOF
+cat >"$T/pub_visibility_nested_ok/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    const exposed = facade.Exposed;
+    exposed.add();
+}
+EOF
+expect_green pub_visibility_nested_ok python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_nested_ok/src/foo.zig" --refs "$T/pub_visibility_nested_ok/src"
+
+# A generic function returning a type builds an anonymous container the index cannot name. A root
+# public alias to that type exposes the function's whole body, so its members keep their `pub`.
+prepare pub_visibility_builder
+mkdir -p "$T/pub_visibility_builder/src/foo"
+cat >"$T/pub_visibility_builder/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Exposed;
+EOF
+cat >"$T/pub_visibility_builder/src/foo/internal.zig" <<'EOF'
+fn Builder(comptime T: type) type {
+    return struct {
+        pub fn visit() void {
+            _ = T;
+        }
+    };
+}
+
+pub const Exposed = Builder(void);
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_builder/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    const exposed = facade.Exposed;
+    exposed.visit();
+}
+EOF
+expect_green pub_visibility_builder python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder/src/foo.zig" --refs "$T/pub_visibility_builder/src"
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

@@ -618,7 +618,7 @@ const ValuePlacementDecision = struct {
     /// and the dispatch keeps only its jump. The type check keeps a result the slot cannot carry on
     /// the caller-side path, and a read that crosses a further suspension drops the entry and takes
     /// the frame slot, which gives the dispatch its store back.
-    pub fn callResult(
+    fn callResult(
         session: *PlanSession,
         tables: *const PlanTables,
         z_inst: Air.Inst.Index,
@@ -641,7 +641,7 @@ const ValuePlacementDecision = struct {
     /// entry zone when the two share a segment and the frame when a suspension separates them.
     /// It has no direct placement at all: the `br` that delivers into the container writes the slot
     /// itself, so there is always storage of the pass's involved.
-    pub fn valueContainer(
+    fn valueContainer(
         sema: *Sema,
         session: *PlanSession,
         tables: *const PlanTables,
@@ -661,7 +661,7 @@ const ValuePlacementDecision = struct {
     /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
     /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
     /// fills, because the next resume overwrites the payload.
-    pub fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
+    fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
         if (PlacementQueries.zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
         return .{ .frame = .resume_value };
     }
