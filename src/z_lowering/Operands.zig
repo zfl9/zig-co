@@ -36,14 +36,14 @@ const log = FailureChannel.log;
 /// ctx arriving with null fails loudly in visitOperand, never silently).
 fn OperandWalker(comptime SemaPtr: type) type {
     const read_only = SemaPtr == *const Sema;
+
     return struct {
         sema: SemaPtr,
-        const Self = @This();
 
         const VisitContext = union(enum) {
             find: Air.Inst.Index,
             replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
-            // Self-check assertion: verify operand reference integrity (visibility miss =
+            // self-check assertion: verify operand reference integrity (visibility miss =
             // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
             check: CheckScope,
             // Enumeration: append every operand field to the list instead of answering about one
@@ -51,6 +51,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
             // answer about here and stays false.
             collect: *std.ArrayListUnmanaged(Air.Inst.Index),
         };
+
         /// One walk's answer. `ok` is the mode's verdict: in `.check`, every operand reference is
         /// inside the visible set; in `.replace`, the requested write landed; `.find` and `.collect`
         /// answer true because they have no integrity question. `found` says the target was seen.
@@ -86,16 +87,16 @@ fn OperandWalker(comptime SemaPtr: type) type {
         };
 
         /// Mutable-address supplier for replace writes (const side prunes to null).
-        fn writableRef(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+        fn writableRef(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
             if (read_only) return null;
             return ptr;
         }
-        fn writableExtra(_: *Self, ptr: anytype) ?*Air.Inst.Ref {
+        fn writableExtra(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
             if (read_only) return null;
             return @ptrCast(ptr);
         }
         fn visitOperand(
-            walker: *Self,
+            walker: *@This(),
             value_ref: Air.Inst.Ref,
             ptr: ?*Air.Inst.Ref,
             ctx: VisitContext,
@@ -141,7 +142,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// through one entry keeps the writable-pointer convention in one place, where
         /// `writableExtra` decides whether the visit may replace in the read-only walker.
         fn visitRefRun(
-            walker: *Self,
+            walker: *@This(),
             start: usize,
             count: usize,
             ctx: VisitContext,
@@ -163,7 +164,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
-        fn memberOperands(walker: *Self, member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn memberOperands(walker: *@This(), member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
                 return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
@@ -182,17 +183,16 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return outcome;
         }
 
-        fn visitExtra(walker: *Self, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn applyPair(walker: *@This(), pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
+            const first_ptr = &walker.sema.air_extra.items[pair_idx];
+            const second_ptr = &walker.sema.air_extra.items[pair_idx + 1];
+            const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), inner_ctx);
+            const second_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), inner_ctx);
+            return first_result.merge(second_result);
+        }
+
+        fn visitExtra(walker: *@This(), tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
-            const bin_pair = struct {
-                fn applyPair(nested_walker: *Self, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
-                    const first_ptr = &nested_walker.sema.air_extra.items[pair_idx];
-                    const second_ptr = &nested_walker.sema.air_extra.items[pair_idx + 1];
-                    const first_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), nested_walker.writableExtra(first_ptr), inner_ctx);
-                    const second_result = try nested_walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), nested_walker.writableExtra(second_ptr), inner_ctx);
-                    return first_result.merge(second_result);
-                }
-            }.applyPair;
             switch (tag) {
                 // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
                 // select/mul_add).
@@ -211,10 +211,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmp_vector_optimized,
                 .z_resume,
                 .z_cancel,
-                => return bin_pair(walker, payload, ctx),
+                => return walker.applyPair(payload, ctx),
                 // vector_store_elem payload same as Bin (vector_ptr handled at the variant
                 // layer).
-                .vector_store_elem => return bin_pair(walker, payload, ctx),
+                .vector_store_elem => return walker.applyPair(payload, ctx),
                 .struct_field_ptr, .struct_field_val => {
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
@@ -297,7 +297,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
         /// see the call site's arguments asks for them here (`walk`).
-        fn visitCallArgs(walker: *Self, z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitCallArgs(walker: *@This(), z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
@@ -311,7 +311,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return walker.visitExtra(inner_tag, inner_payload, ctx);
         }
 
-        pub fn visit(walker: *Self, idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        pub fn visit(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const sema = walker.sema;
             const tags = sema.air_instructions.items(.tag);
             const datas = sema.air_instructions.items(.data);

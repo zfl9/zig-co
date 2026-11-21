@@ -595,6 +595,8 @@ release：0.15.2+ztask
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
 与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。自引用后直接进入字段块（字段组内部保持紧凑）；字段类型与字段索引常量放在自引用之前或字段块之后，不夹在二者中间，`tidy-zig-layout.py` 会为自引用与字段块之间补空行。文件同名类型（`const T = @This();` 及其字段）紧跟 imports/aliases，放在其他声明之前，读者打开文件先看到主题。文件头的类型块只留给跨函数共享的词汇；只服务一个函数及其私有 helper 的支持类型放在该函数上方，不要因为“类型都在开头”而把它推到几十行之外。
+
+不使用 `const Self = @This();`：fork 新增或改写的文件直接在类型位置写 `@This()`，`@This()` 已经足够短，且嵌套类型里再定义一个 `Self` 很容易出现内外两个同名别名。嵌套类型需要外层类型时，把 helper 收回外层容器或用显式类型名，不要靠别名穿透。上游沿用 `Self` 的文件不为此改动。
 纯过程集合同样用 PascalCase 命名，文件本身就是那个 namespace：`FailureChannel.zig`、`AirView.zig`、
 `TaskDrive.zig`、`BodyPipeline.zig` 都可直接写顶层函数，不再套 `pub const TaskDrive = struct { ... };`。文件顶层已经是
 一个 struct，`const TaskDrive = @This();` 只在该文件以 struct 为主角时使用；纯 namespace 不需要自引用。
