@@ -28,11 +28,11 @@
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
-`LocalAddress.zig`、`PlacementQueries.zig`、`PlacementAudit.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`LocalAddress.zig`、`PlacementQueries.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
-（`FailureChannel.zig`、`AirView.zig`、`TagSets.zig`、`Operands.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
+（`FailureChannel.zig`、`AirView.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
 依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 只依赖 `FailureChannel.zig`；`TagSets.zig`、
@@ -41,6 +41,7 @@
 因此它向 `Operands.zig` 取依赖来填表；`SpillAnalysis.zig` 只向 `AirView.zig`／`BodyTree.zig`／
 `EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig` 取依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
+`SpliceTables.zig` 是只依赖 `std` 与 `Air.zig` 的叶模块：prologue 写入两张 splice 表，pipeline 持有并在失败时释放，emitter 回放其中的 load/store 指令。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，
 互相 import 是同一张记录的两半，也是 pass 内唯一的文件环；Zig 的惰性分析不构成初始化环，改任一侧时
 把另一端一起读。

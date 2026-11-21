@@ -10,8 +10,6 @@
 // Navigation map (file order; every section banner repeats the name below).
 //   Placement audit
 // ==== Placement audit ====
-const std = @import("std");
-const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -570,12 +568,3 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
         groups[0].padding, groups[1].padding, groups[2].padding, groups[3].padding, tail,
     });
 }
-
-/// Loads to splice in front of a reader, keyed by the reader. A value crossing a suspension is
-/// read back where it stands, and more than one slot can deliver the same instruction, so a
-/// reader may hold several loads.
-pub const LoadsByUser = std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index));
-
-/// Slots a definition's store lands in, keyed by the definition: the emitter looks one up to
-/// rewrite a read of a spilled value through the store that already filled the slot.
-pub const StoreByDef = std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index);
