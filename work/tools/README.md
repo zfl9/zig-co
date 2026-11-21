@@ -38,7 +38,6 @@ or none and prints its own verdict, so running one directly is the tight iterati
 | `ir-verifier` | `check-ir-verifier.sh` | the LLVM verifier stays in the pipeline: `assertions_on` reads `true`, sits outside every `#if`, and gates both `VerifierPass()` sites |
 | `build-config` | `check-build-config.sh` | the build-system stance holds: the mismatched `-Ddev=llvm_only -Denable-llvm=false` pair is rejected by name, `build/stage3.args` pins `llvm_only`, and `CMakeLists.txt` still declares that setting |
 | `build-summary` | `check-build-summary-default.sh` | the fork's `zig build` default holds: a successful plain build prints `Build Summary`, `--summary failures`/`none` stay silent, and `--help` no longer calls `failures` the default |
-| `c-opt` | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), and module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0` |
 | `section-map` | `check-section-map.py` | every pass file's navigation map lists exactly its own section banners in order; section names are unique across the source set and each banner still holds an indexed declaration |
 | `unused-decls` | `tidy-zig-layout.py --unused-decls` | a file-scope `const`/`var`/`fn` or import no reachable code references is dead: Zig has no package privacy, so a private declaration is reachable only from its own file and one rule covers a helper, a table, and a namespace import; a declaration named only from another dead declaration is reported too, `pub`/`export`/`extern` stay out, and comments and strings do not count as references |
 | `source-layout` | `tidy-zig-layout.py --check` | the layout normalizer's pending rewrites are a gate, not a dry-run note: `--check` plans the same blank-line, test-order and literal rewrites without writing and exits 1 when any remain, so drift cannot land while nobody remembers to run the tool |
@@ -79,6 +78,7 @@ The following tools are kept as on-demand checks and are not in the default gate
 | `sweep-gate-teeth.sh` | source-reading gates still go red on doctored inputs, with their own wording; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
 | `check-zfn-hidden-debug.py` | a lowered zfn's hidden triple carries no debug intrinsic or debug record in Debug or ReleaseSafe, while a named parameter in the same module keeps one |
 | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers in the pre-optimization IR |
+| `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0`, and distinct spellings keep distinct object cache keys; run it after an upstream merge |
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
 `build-summary` fixture, located relative to the gate that reads them).

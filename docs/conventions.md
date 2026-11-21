@@ -269,7 +269,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   实测一次迁移：同一份守卫清单，正则版把两条 `++` 拼接的消息截成带尾空格的碎片，并把两条经 `zFnScopeTopOrFail`
   转发的消息漏在清单外——**读数差 2，而门是绿的**。
 - **`.sh` 保留给**：入口壳（`build.sh`、`run-*.sh`、`gates.sh`）、必须 `source lib/dir.sh` 的 cache/锁/TMPDIR 守卫、
-  以及“起一个进程并判退出码”的薄门（`check-c-opt-flags.sh` 这类）。这些的复杂度不在逻辑，在环境正确。
+  以及“起一个进程并判退出码”的薄检查脚本（`check-c-opt-flags.sh` 这类）。这些的复杂度不在逻辑，在环境正确。
 - 判据一句话：**要遍历数据结构的写 `.py`，要摆好环境的写 `.sh`**。`.sh` 里出现 `awk` 状态机或多个嵌套
   `while read` 校验循环，就是该迁的信号——`check-guard-coverage.sh`（282 行 awk + sed + 三段 pin 校验）
   迁成 `check-guard-coverage.py` 后，逻辑相同而清单多出 2 条真实守卫、少 2 条被截断的假消息。

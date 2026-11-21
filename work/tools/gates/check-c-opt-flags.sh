@@ -1,5 +1,5 @@
 #!/bin/bash
-# Gate: the C/C++ optimization level a request actually reaches Clang with.
+# Manual port check: the C/C++ optimization level a request actually reaches Clang with.
 #
 # Usage: ./work/tools/gates/check-c-opt-flags.sh [--zig PATH]
 #
@@ -18,8 +18,9 @@
 #     ReleaseSafe -O2, ReleaseSmall -Os, Debug -O0. This is the path `zig build` takes as well -- it
 #     passes `-OReleaseFast` to the child compilation, which arrives here through `addCCArgs`.
 #
-# `--zig` exists so the checks can be pointed at a mutated compiler; a gate whose failing shape has
-# never been seen is not yet a gate.
+# It runs on demand after an upstream merge rather than in the default gate set. `--zig` exists so
+# the checks can be pointed at a mutated compiler; a check whose failing shape has never been seen is
+# not yet evidence.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh

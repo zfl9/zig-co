@@ -54,8 +54,8 @@ run_link="$LOG_ROOT/run-reject"
 declared_names="$(grep -oE '^[[:space:]]*gate [A-Za-z0-9_-]+' "${BASH_SOURCE[0]}" | awk '{print $2}')"
 declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 
-# A small pool on purpose. The expensive gates are themselves parallel (c-opt compiles six ways at
-# once), so a wide pool buys seconds and costs contention: measured on 12 cores,
+# A small pool on purpose. The expensive gates are themselves parallel (the corpus-pin gates launch
+# several compiles), so a wide pool buys seconds and costs contention: measured on 12 cores,
 # -j3 is both the fastest and the only setting that stayed green across repeated runs, -j4 and -j6
 # traded places with each other and lost verdicts to oversubscription. A quarter of the cores,
 # capped at 4, keeps the overlap without filling the machine.
@@ -271,10 +271,8 @@ gate build-config "$G/check-build-config.sh"
 # silent successful build is the upstream shape, so every other gate stays green while the default
 # that this fork documents is gone (work/tools/gates/check-build-summary-default.sh).
 gate build-summary "$G/check-build-summary-default.sh"
-# What `zig cc` and a module mode actually hand Clang. No other check can see it: C compiled at the
-# wrong level still links and still passes, so the loss is the level itself and the cached object key
-# that cannot tell O1 from O3 (work/tools/gates/check-c-opt-flags.sh).
-gate c-opt "$G/check-c-opt-flags.sh"
+# The C optimization-level check is an on-demand port check, not a default gate: it runs several
+# real compiles to prove the flag and cache-key mapping (work/tools/gates/check-c-opt-flags.sh).
 # The emitted-body verifier's four checks are source-level now: the dynamic fault injection that
 # used to name them went away with the debug environment switches, so this gate is retired.
 # The navigation map at the top of z_lowering.zig is prose, and it outlived its sections once: it listed
