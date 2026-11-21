@@ -63,6 +63,22 @@ result_ptr: ?ResultPointer,
 loads_by_user: *LoadsByUser,
 store_by_def: *StoreByDef,
 
+/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
+/// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
+/// call chain), the frame pointer, and the result pointer.
+/// `deinit` releases only `user_param_insts`: the three hidden indices carry no allocation, so a
+/// caller may register the release before the walk assigns them.
+pub const BodyParams = struct {
+    user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    task: Air.Inst.Index,
+    frame: Air.Inst.Index,
+    result: Air.Inst.Index,
+
+    pub fn deinit(self: *BodyParams, gpa: std.mem.Allocator) void {
+        self.user_param_insts.deinit(gpa);
+    }
+};
+
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
 const ParamCleanupGroup = struct {
@@ -916,19 +932,3 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
     try self.emitted_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
     return state_ptr_inst;
 }
-
-/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
-/// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
-/// call chain), the frame pointer, and the result pointer.
-/// `deinit` releases only `user_param_insts`: the three hidden indices carry no allocation, so a
-/// caller may register the release before the walk assigns them.
-pub const BodyParams = struct {
-    user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    task: Air.Inst.Index,
-    frame: Air.Inst.Index,
-    result: Air.Inst.Index,
-
-    pub fn deinit(self: *BodyParams, gpa: std.mem.Allocator) void {
-        self.user_param_insts.deinit(gpa);
-    }
-};

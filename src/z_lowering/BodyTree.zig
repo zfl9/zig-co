@@ -52,19 +52,44 @@ reason: Reason = .none,
 /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
 audit: Audit = .none,
 
-/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
-/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
-/// failure first and both readers refuse on it, so the removal is a second line of defence rather
-/// than the answer a reader relies on.
-pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
-    const zcu = pt.zcu;
-    // The table's readers and writers all take the compiler mutex: that is the protocol every z
-    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
-    // contention today. A put can rehash, so the removal has to be inside the same discipline.
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    _ = zcu.zfn_frame_types.swapRemove(func_index);
-}
+/// One walked body.
+const BodyInfo = struct {
+    owner: ?Air.Inst.Index,
+    body_kind: BodyKind,
+    key: BodyKey,
+};
+
+const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
+
+const Reason = enum { none, nesting_limit };
+
+/// One member per table the body tree reads back, plus the flat yield count. Named after the table and
+/// the tag whose body failed to fit, because the token is what the note names.
+const Audit = enum {
+    none,
+    air_table_block,
+    air_table_cond,
+    air_table_try,
+    air_table_try_ptr,
+    air_table_inline,
+    air_table_cleanup,
+    yield_table,
+
+    /// The stable name the note carries; spelled out because `@tagName` gives underscores where
+    /// the log contract uses hyphens.
+    pub fn token(self: Audit) []const u8 {
+        return switch (self) {
+            .none => "-",
+            .air_table_block => "body-tree-air-table-block",
+            .air_table_cond => "body-tree-air-table-cond",
+            .air_table_try => "body-tree-air-table-try",
+            .air_table_try_ptr => "body-tree-air-table-try-ptr",
+            .air_table_inline => "body-tree-air-table-inline",
+            .air_table_cleanup => "body-tree-air-table-cleanup",
+            .yield_table => "body-tree-yield-table",
+        };
+    }
+};
 
 /// A table dense over AIR instruction indices. The body tree and the emission order each answer one
 /// such question per instruction ("which body is this in", "where does it stand", "did the emission
@@ -120,6 +145,20 @@ pub const InstTable = struct {
         return self.get(inst) != null;
     }
 };
+
+/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
+/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
+/// failure first and both readers refuse on it, so the removal is a second line of defence rather
+/// than the answer a reader relies on.
+pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+    const zcu = pt.zcu;
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    _ = zcu.zfn_frame_types.swapRemove(func_index);
+}
 
 /// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
 /// names it. Every placement consumer asks "which instructions read this definition" -- the spill
@@ -180,45 +219,6 @@ pub const UsersCursor = struct {
         const user = items[self.pos];
         self.pos += 1;
         return user;
-    }
-};
-
-/// One walked body.
-const BodyInfo = struct {
-    owner: ?Air.Inst.Index,
-    body_kind: BodyKind,
-    key: BodyKey,
-};
-
-const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
-
-const Reason = enum { none, nesting_limit };
-
-/// One member per table the body tree reads back, plus the flat yield count. Named after the table and
-/// the tag whose body failed to fit, because the token is what the note names.
-const Audit = enum {
-    none,
-    air_table_block,
-    air_table_cond,
-    air_table_try,
-    air_table_try_ptr,
-    air_table_inline,
-    air_table_cleanup,
-    yield_table,
-
-    /// The stable name the note carries; spelled out because `@tagName` gives underscores where
-    /// the log contract uses hyphens.
-    pub fn token(self: Audit) []const u8 {
-        return switch (self) {
-            .none => "-",
-            .air_table_block => "body-tree-air-table-block",
-            .air_table_cond => "body-tree-air-table-cond",
-            .air_table_try => "body-tree-air-table-try",
-            .air_table_try_ptr => "body-tree-air-table-try-ptr",
-            .air_table_inline => "body-tree-air-table-inline",
-            .air_table_cleanup => "body-tree-air-table-cleanup",
-            .yield_table => "body-tree-yield-table",
-        };
     }
 };
 
