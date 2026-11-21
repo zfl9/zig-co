@@ -948,7 +948,7 @@ pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool 
     errdefer gpa.free(missed_ref_flags);
     @memset(missed_ref_flags, false);
     const datas = sema.air_instructions.items(.data);
-    var walker = RefReader{ .sema = sema };
+    var walker: RefReader = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         const bytes = std.mem.asBytes(&datas[inst_idx]);

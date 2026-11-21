@@ -366,7 +366,7 @@ pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const gpa = sema.gpa;
-    var tables = PlanTables{};
+    var tables: PlanTables = .{};
     errdefer tables.deinit(gpa);
     try tables.collectSites(pt, sema, session.func_index, body_tree, session.failures);
     try tables.collectStorage(pt, sema, body_tree, session.failures);

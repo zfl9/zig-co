@@ -181,7 +181,7 @@ fn emitSequence(
         // the flow type first, so a miss would mean the front end changed that order.
         return sink.refuse(FailureChannel.decodeDriveFailure("drive-status-missing", "task_ref={d}", .{@intFromEnum(drive_inputs.task_ref)}));
     const gpa = pt.zcu.gpa;
-    var writer = AirWriter{ .sema = sema };
+    var writer: AirWriter = .{ .sema = sema };
     var sequence: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     // The list hands over to the caller on success; an allocation error before that transfer still
     // has to release it.
@@ -501,7 +501,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
     const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
     // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
-    var writer = AirWriter{ .sema = sema };
+    var writer: AirWriter = .{ .sema = sema };
     const cancel_ptr_inst = try writer.appendFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
         drive_inputs.task_ref,

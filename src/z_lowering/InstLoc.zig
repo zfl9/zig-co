@@ -424,7 +424,7 @@ fn writeSwitchBody(
 /// a growth.
 pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    var writer = AirWriter{ .sema = sema };
+    var writer: AirWriter = .{ .sema = sema };
     switch (location.body_kind) {
         .cleanup_body => {
             try writeCleanupBody(sema, bodyOwner(location), replacement);

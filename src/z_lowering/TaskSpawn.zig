@@ -293,7 +293,7 @@ const SpawnSite = struct {
         }
         if (task_init_pos >= first_call_pos) return spawnRefusal(sink, "init-call-after-callee", null); // the prologue must stay ahead of the call
         // -- copies: the only allocations below, so every refusal above left nothing behind --
-        var site = SpawnSite{
+        var site: SpawnSite = .{
             .error_union_ty = z_inst_ty,
             .task_ty = task_ty,
             .frame_ty = frame_ty,
@@ -396,7 +396,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink: 
     var site = try SpawnSite.decode(pt, sema, z_inst, sink);
     defer site.deinit(gpa);
     // -- emit time (appends; re-fetch reads, index writes) --
-    var writer = AirWriter{ .sema = sema };
+    var writer: AirWriter = .{ .sema = sema };
     var task_init_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer task_init_insts.deinit(gpa);
     var state_branch_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;

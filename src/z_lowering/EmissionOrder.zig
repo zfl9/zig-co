@@ -238,7 +238,7 @@ pub fn buildUsersIndex(
     try self.users.reset(gpa, live_count);
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
-    var walker = Operands.RefReader{ .sema = sema };
+    var walker: Operands.RefReader = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.

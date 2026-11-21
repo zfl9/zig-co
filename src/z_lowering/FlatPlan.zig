@@ -99,7 +99,7 @@ pub fn build(
     body_tree: *const BodyTree,
 ) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
-    var plan = FlatPlan{};
+    var plan: FlatPlan = .{};
     errdefer plan.deinit(gpa);
     const tags = sema.air_instructions.items(.tag);
     for (body_tree.bodies.items, 0..) |body_info, body_id| {

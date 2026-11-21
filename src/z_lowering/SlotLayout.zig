@@ -85,7 +85,7 @@ pub const ChildSlot = struct {
 
 pub fn childSlotSummary(pt: Zcu.PerThread, call_site_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite)) ChildSlot {
     const zcu = pt.zcu;
-    var child = ChildSlot{};
+    var child: ChildSlot = .{};
     var site_it = call_site_of.valueIterator();
     while (site_it.next()) |site| {
         child.ty = CallSite.widerChildFrameType(child.ty, site.frame_ty, zcu);
@@ -223,7 +223,7 @@ pub fn init(
     const tables = inputs.tables;
     const writer = inputs.writer;
     const emitted_body = inputs.emitted_body;
-    var layout = SlotLayout{};
+    var layout: SlotLayout = .{};
     errdefer layout.deinit(gpa);
     const frame = &layout.frame;
     try frame.appendPcSlot(gpa, session.plan.pc_ty);
@@ -289,10 +289,10 @@ pub fn init(
     // that cost stays a shape the compiler can reach.
     try Delivery.markCells(sema, session, tables);
     {
-        var spawn_first_calls = LocalAddress.SpawnFirstCalls{};
+        var spawn_first_calls: LocalAddress.SpawnFirstCalls = .{};
         defer spawn_first_calls.deinit(gpa);
         if (tables.local_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
-        var walker = RefReader{ .sema = sema };
+        var walker: RefReader = .{ .sema = sema };
         for (tables.local_insts.items) |inst| {
             switch (try LocalAddress.decidePlacement(
                 sema,
@@ -515,7 +515,7 @@ pub const FrameSignature = struct {
         plan: *const FlatPlan,
         spill: *const SpillRecord,
     ) Zcu.SemaError!FrameSignature {
-        var signature = FrameSignature{
+        var signature: FrameSignature = .{
             .inst_count = inst_count,
             .pc_ty = plan.pc_ty,
             .suspend_points = &.{},
@@ -572,7 +572,7 @@ pub const FrameSignature = struct {
         // named there instead.
         const sema = emission_order.sema;
         const air_len: u32 = @intCast(sema.air_instructions.len);
-        var walker = RefReader{ .sema = sema };
+        var walker: RefReader = .{ .sema = sema };
         var operands: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer operands.deinit(pt.zcu.gpa);
         var inst_idx: u32 = self.inst_count;

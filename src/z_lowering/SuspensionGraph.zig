@@ -181,7 +181,7 @@ fn initFields(
 ) !SuspensionGraph {
     const row_words = (suspension_count + 63) / 64;
     const row_count = @as(usize, node_count) * row_words;
-    var graph = SuspensionGraph{ .gpa = gpa };
+    var graph: SuspensionGraph = .{ .gpa = gpa };
     errdefer graph.deinit();
     graph.row_words = row_words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
@@ -820,7 +820,7 @@ const ReverseEdges = struct {
 
 fn buildReverseEdges(gpa: std.mem.Allocator, offsets: []const u32, succ: []const u32) !ReverseEdges {
     const node_count: usize = offsets.len - 1;
-    var reverse = ReverseEdges{};
+    var reverse: ReverseEdges = .{};
     errdefer reverse.deinit(gpa);
     reverse.pred_offsets = try gpa.alloc(u32, node_count + 1);
     @memset(reverse.pred_offsets, 0);

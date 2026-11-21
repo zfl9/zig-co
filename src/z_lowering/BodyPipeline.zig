@@ -555,7 +555,7 @@ const BodyEmission = struct {
         if (result_ptr) |ptr| try self.emitted_body.appendSlice(gpa, &ptr.insts);
         self.frame_access = frame_access;
         self.result_ptr = result_ptr;
-        var body_prologue = BodyPrologue{
+        var body_prologue: BodyPrologue = .{
             .pt = pt,
             .sema = sema,
             .gpa = gpa,
@@ -606,7 +606,7 @@ const BodyEmission = struct {
         // Recursive emission: the prologue has laid down the shared material, and the walk lays
         // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
         // anywhere leaves the AIR as it was.
-        var emitter = Emitter{
+        var emitter: Emitter = .{
             .pt = self.pt,
             .sema = self.sema,
             .gpa = gpa,
@@ -729,7 +729,7 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
         }
     }
     if (tries.items.len == 0) return;
-    var writer = AirWriter{ .sema = sema };
+    var writer: AirWriter = .{ .sema = sema };
     for (tries.items) |inst| {
         const pointer_operand = switch (AirView.tagOf(sema, inst)) {
             .try_ptr, .try_ptr_cold => true,
@@ -758,7 +758,7 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
     }
     // The stand-ins are not body members, so the shared walker is handed each candidate user
     // explicitly. A user outside every body is never emitted, and its operand is left alone.
-    var walker = RefRewriter{ .sema = sema };
+    var walker: RefRewriter = .{ .sema = sema };
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (tries.items) |inst| {
         const payload = plan.lowered_try_of.get(inst).?.payload;

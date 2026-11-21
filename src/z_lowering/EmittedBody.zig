@@ -404,7 +404,7 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 }
 
 fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
-    var blocks = Blocks{};
+    var blocks: Blocks = .{};
     errdefer blocks.deinit(self.gpa);
     blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
     const view = AirView.of(self.sema);
@@ -536,11 +536,11 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
     // its own range, so a use is answered from dominance plus block-local order, not from a
     // materialized set of definitions.
-    var walker = RefReader{ .sema = self.sema };
+    var walker: RefReader = .{ .sema = self.sema };
     for (0..block_count) |block| {
         const lo: usize = blocks.starts.items[block];
         const hi: usize = if (block + 1 < block_count) blocks.starts.items[block + 1] else self.body.len;
-        var visibility = DefinitionVisibility{
+        var visibility: DefinitionVisibility = .{
             .sema = self.sema,
             .pos_of = pos_of,
             .block_of_pos = blocks.block_of_pos,
@@ -650,7 +650,7 @@ pub fn check(
     gpa: std.mem.Allocator,
     failures: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
-    const emitted = EmittedBody{
+    const emitted: EmittedBody = .{
         .sema = sema,
         .body = body,
         .frame_base = frame_base,
@@ -693,7 +693,7 @@ pub fn assertLocalPlacements(
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
     if (layout.local_stack.count() == 0) return;
-    var walker = RefReader{ .sema = sema };
+    var walker: RefReader = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
     for (body) |inst| {

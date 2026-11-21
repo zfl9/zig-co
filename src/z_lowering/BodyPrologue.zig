@@ -284,7 +284,7 @@ const ParamReaders = struct {
         // All placements share the one field pointer; the loads differ only in where they run.
         const field_ptr = try FrameLayout.emitParamFieldPtr(prologue.pt, prologue.writer, prologue.frame_ptr_inst, arg_inst, field);
         try prologue.emitted_body.append(prologue.gpa, field_ptr);
-        var walker = RefRewriter{ .sema = prologue.sema };
+        var walker: RefRewriter = .{ .sema = prologue.sema };
 
         // The prologue load is laid down first because it has to dominate every reader it
         // serves; its readers are redirected with the others below, and the all-uses sweep that
@@ -344,7 +344,7 @@ fn rewriteParamReaders(
     entry_root: u32,
     inst_count: u32,
 ) FailureChannel.Error!void {
-    var readers = ParamReaders{};
+    var readers: ParamReaders = .{};
     defer readers.deinit(self.gpa);
     try readers.collect(self, arg_inst);
     // A parameter with no emitted reader keeps its frame slot but costs no material: the caller
@@ -572,7 +572,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             }
         }
     }
-    var walker = RefRewriter{ .sema = self.sema };
+    var walker: RefRewriter = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
@@ -672,7 +672,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
         try self.store_by_def.put(self.gpa, def, store);
-        var spill_walker = RefRewriter{ .sema = self.sema };
+        var spill_walker: RefRewriter = .{ .sema = self.sema };
         var user_cursor = self.emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
@@ -771,7 +771,7 @@ fn placeReads(
             return self.failures.refuse(FailureChannel.decodeAirFailure(origin.token()));
         },
     };
-    var walker = RefRewriter{ .sema = self.sema };
+    var walker: RefRewriter = .{ .sema = self.sema };
     var user_cursor = self.emission_order.users.usersCursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;

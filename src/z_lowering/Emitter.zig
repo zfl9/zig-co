@@ -714,7 +714,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
 /// borrowed from `air_extra`, and an append can move them; copying them here is what lets the
 /// emission below append freely. The per-case spans index the plan's two flat buffers.
 fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!SwitchPlan {
-    var plan = SwitchPlan{
+    var plan: SwitchPlan = .{
         .else_body_id = undefined,
         .else_hint = undefined,
     };

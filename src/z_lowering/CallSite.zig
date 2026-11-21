@@ -121,7 +121,7 @@ pub fn decode(
     if (user_arg_refs.len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    var site = CallSite{
+    var site: CallSite = .{
         .callee_ref = callee_ref,
         .user_args = .empty,
         .frame_ty = undefined,

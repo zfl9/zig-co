@@ -133,7 +133,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     // only.
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
-    var walker = RefReader{ .sema = sema };
+    var walker: RefReader = .{ .sema = sema };
     const missed_refs = try Operands.scanMissedRefs(sema, gpa);
     defer gpa.free(missed_refs);
     return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);

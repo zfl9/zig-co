@@ -84,7 +84,7 @@ const Placed = struct {
 
     /// Every value the event covers, whichever placement it took. The three members partition it.
     fn total(self: *const Placed) PlacementTally {
-        var sum = PlacementTally{};
+        var sum: PlacementTally = .{};
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             sum.add(self.placed(@field(Placement, field.name)));
         }
@@ -117,7 +117,7 @@ const FrameSourceTallies = struct {
 
     /// Every slot of the group, whatever asked for it.
     fn total(self: *const FrameSourceTallies) PlacementTally {
-        var sum = PlacementTally{};
+        var sum: PlacementTally = .{};
         for (self.every()) |tally| {
             sum.count += tally.count;
             sum.bytes += tally.bytes;
@@ -140,7 +140,7 @@ const FrameSources = struct {
 };
 
 fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!FrameSources {
-    var by_source = FrameSourceTallies{};
+    var by_source: FrameSourceTallies = .{};
     var largest_slot_bytes: u64 = 0;
     const frame = &layout.frame;
     const local_start = frame.localBase();
@@ -174,7 +174,7 @@ pub fn alloc(
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
     const alloc_total: usize = tables.local_insts.items.len;
-    var alloc_counts = Placed{ .frame = frame.alloc };
+    var alloc_counts: Placed = .{ .frame = frame.alloc };
     var alloc_frame_bytes: u64 = 0;
     for (tables.local_insts.items) |inst| {
         const slot_bytes = try AirView.dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
@@ -219,7 +219,7 @@ pub fn callResult(
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    var call = Placed{ .frame = frame.call_result };
+    var call: Placed = .{ .frame = frame.call_result };
     var target_it = tables.call_result_target.iterator();
     while (target_it.next()) |entry| {
         const tally = call.of(.direct);
@@ -273,7 +273,7 @@ pub fn resumeValue(
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    var resume_value = Placed{ .frame = frame.resume_value };
+    var resume_value: Placed = .{ .frame = frame.resume_value };
     for (tables.yield_slot_requests.items) |inst| {
         if (!layout.yield_direct.contains(inst)) continue;
         const tally = resume_value.of(.direct);
@@ -308,7 +308,7 @@ pub fn valueContainer(
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    var container = Placed{ .frame = frame.value_container };
+    var container: Placed = .{ .frame = frame.value_container };
     for (tables.value_containers.items) |inst| {
         if (!layout.value_container_stack.contains(inst)) continue;
         const tally = container.of(.stack);
@@ -341,7 +341,7 @@ fn loopSwitch(
     sema: *const Sema,
     layout: *const SlotLayout,
 ) Zcu.SemaError!Event {
-    var loop_switch = Placed{};
+    var loop_switch: Placed = .{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
         const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
@@ -393,7 +393,7 @@ fn loopSwitch(
 /// equal set: logging there would count one body twice.
 fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
     const register_value_total: usize = spill.total_count;
-    var register_value = Placed{ .frame = frame.register_value };
+    var register_value: Placed = .{ .frame = frame.register_value };
     alwaysAssert(
         register_value.frame.count == spill.slot_of.count(),
         "spilled values do not match the slots the spill record holds: slots={d} frame={d}",
@@ -472,7 +472,7 @@ pub fn report(
     // loop switch have no direct placement, a container has no direct one, and `register_value` has no stack
     // one, so each event's empty members add nothing. `register_value.direct` is the remainder its
     // helper computed from the spill record's two readings, so it is already a member of `placed`.
-    var locals = Placed{};
+    var locals: Placed = .{};
     inline for (.{ alloc_event.placed, call.placed, resume_value.placed, container.placed, loop_switch.placed, register_value.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
             locals.of(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));

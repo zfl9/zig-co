@@ -382,7 +382,7 @@ const Flow = struct {
         walker: *RefReader,
         local_inst: Air.Inst.Index,
     ) Zcu.SemaError!Flow {
-        var flow = Flow{
+        var flow: Flow = .{
             .sema = sema,
             .emission_order = emission_order,
             .graph = graph,
@@ -776,7 +776,7 @@ pub fn decidePlacement(
 
 test "a body entry or continuation the tables never recorded is a read failure" {
     const gpa = std.testing.allocator;
-    var order = EmissionOrder{
+    var order: EmissionOrder = .{
         .sema = undefined,
         .body_tree = undefined,
         .gpa = gpa,
