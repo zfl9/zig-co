@@ -37,6 +37,7 @@ const log = FailureChannel.log;
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
 /// suspend crossing against it), while one session plans one function and contains every segment of it.
 const PlanSession = @This();
+
 pt: Zcu.PerThread,
 sema: *Sema,
 func_index: InternPool.Index,

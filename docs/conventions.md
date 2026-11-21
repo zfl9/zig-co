@@ -593,7 +593,7 @@ release：0.15.2+ztask
 不追改，新增模块不得再制造例外。
 
 **内部文件的命名**：文件名表达它的导出面，不按序号或层名。一个文件以 struct 或大驼峰 namespace 为主角时，文件名
-与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。
+与类型名逐字相同（含大小写），文件顶层就是该类型：用 `const Foo = @This();` 自引用，字段与 decl 直接写在顶层，不再套 `pub const Foo = struct { ... };`。`src/Air/Liveness.zig`、`src/Compilation/Config.zig`、`src/Zcu/PerThread.zig` 都是这个形状；import 方写 `const Foo = @import("Foo.zig");`，不取同名成员。该自引用是文件内部的名字，**不写 `pub`**：外部 `@import("Foo.zig")` 已经拿到同一类型，`pub` 只会多出一个同名导出。它在 AST 桥里是文件根声明而不是容器，所以不由声明事实审计；`pub-visibility` 门按根声明的 span 单独拦它。自引用与字段块之间空一行（字段组内部保持紧凑），`tidy-zig-layout.py` 按这个形状改写。
 纯过程集合同样用 PascalCase 命名，文件本身就是那个 namespace：`FailureChannel.zig`、`AirView.zig`、
 `TaskDrive.zig`、`BodyPipeline.zig` 都可直接写顶层函数，不再套 `pub const TaskDrive = struct { ... };`。文件顶层已经是
 一个 struct，`const TaskDrive = @This();` 只在该文件以 struct 为主角时使用；纯 namespace 不需要自引用。

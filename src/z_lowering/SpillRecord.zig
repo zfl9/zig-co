@@ -17,6 +17,7 @@ const Type = @import("../Type.zig");
 /// `defs`/`ty_of` and the totals, and `SlotLayout.init` assigns `slot_of`. Keeping the record a
 /// leaf lets the frame, prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
+
 defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Register-value definitions with runtime bits, i.e. the ones that could ever need a slot: the
 /// denominator of the `register-value-placement` event. Not the slot count -- `slot_of.count()`

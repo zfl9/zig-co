@@ -85,6 +85,7 @@ const SwitchPlan = struct {
 /// records its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the
 /// caller decides what to do with the body -- the walk itself owns no rollback.
 const Emitter = @This();
+
 pt: Zcu.PerThread,
 sema: *Sema,
 gpa: std.mem.Allocator,

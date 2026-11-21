@@ -27,6 +27,7 @@ pub const LoweredTry = struct {
 /// continuation labels are the dispatch targets the pc already addresses, so they never move
 /// once issued; body and join labels are internal static branch targets.
 const FlatPlan = @This();
+
 body_label: std.ArrayListUnmanaged(u32) = .empty,
 cont_label: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Suspend points (`z_yield` and `z_call`) in the deterministic scan order `build` uses: body

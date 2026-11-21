@@ -46,6 +46,7 @@ pub const no_node = std.math.maxInt(u32);
 /// plan; the graph numbers it from those two tables. The container and operand-walk gates compare
 /// the descents; they do not infer it from this comment.
 const EmissionOrder = @This();
+
 sema: *const Sema,
 body_tree: *const BodyTree,
 gpa: std.mem.Allocator,

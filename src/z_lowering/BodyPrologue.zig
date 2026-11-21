@@ -140,6 +140,7 @@ const ParamRootDecision = struct {
 /// the frame is final (the frame decides which slot a value gets) and lives until the emitter reads
 /// the two maps back.
 const BodyPrologue = @This();
+
 pt: Zcu.PerThread,
 sema: *Sema,
 gpa: std.mem.Allocator,

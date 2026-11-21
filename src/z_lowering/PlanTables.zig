@@ -27,6 +27,7 @@ const DeliveryStep = Delivery.DeliveryStep;
 /// built before the frame because the frame sizes what these tables ask for, and it outlives the
 /// frame because the emitter reads it again when it places the reads.
 const PlanTables = @This();
+
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
 /// Value containers whose slot went to the entry zone: every read of one stays in the segment
 /// that produces it, so the slot need not survive a suspension.

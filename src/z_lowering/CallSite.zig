@@ -167,6 +167,7 @@ pub const CallArg = struct {
 /// child frame type and the callee's user result type. A child frame is persistent and the callee
 /// re-drives through its own dispatch, so re-calling it is idempotent.
 const CallSite = @This();
+
 callee_ref: Air.Inst.Ref,
 user_args: std.ArrayListUnmanaged(CallArg),
 frame_ty: Type,

@@ -363,6 +363,7 @@ fn writeDominatorIntervals(
 /// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
 /// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
 const EmittedBody = @This();
+
 sema: *Sema,
 body: []const Air.Inst.Index,
 frame_base: Air.Inst.Index,

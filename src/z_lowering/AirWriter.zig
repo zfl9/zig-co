@@ -29,6 +29,7 @@ pub const SwitchCasePlan = struct {
 /// AIR append writer (hook points have no Block context; operate on sema arrays
 /// directly).
 const AirWriter = @This();
+
 sema: *Sema,
 
 pub fn appendInst(writer: *AirWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {

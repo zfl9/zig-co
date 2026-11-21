@@ -116,6 +116,7 @@ pub const DriveRootSet = union(enum) { single: u32, none, multiple };
 /// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
 /// with its edge and a corpus case that flips a placement verdict.
 const SuspensionGraph = @This();
+
 gpa: std.mem.Allocator,
 /// Successor lists in compressed form: `succ[offsets[node]..offsets[node + 1]]`, zero-length for
 /// an instruction control does not leave.

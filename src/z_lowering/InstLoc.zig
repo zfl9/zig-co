@@ -21,6 +21,7 @@ const abortCompilation = FailureChannel.abortCompilation;
 /// and null only for the main body; `body_kind` says which of that owner's bodies it is, and
 /// `case_idx` which case of a switch arm.
 const InstLoc = @This();
+
 owner: ?Air.Inst.Index,
 body_kind: BodyKind,
 pos: usize,

@@ -190,6 +190,7 @@ const SlotLayoutInputs = struct {
 ///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
 ///    dispatch the placement later drops is simply one the guard was never elided for.
 const SlotLayout = @This();
+
 frame: FrameLayout = .{},
 frame_ty: Type = undefined,
 local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,

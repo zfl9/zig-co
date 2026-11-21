@@ -9,6 +9,8 @@ from indentation or counts braces. It makes two independent layout decisions:
   * every pair of top-level declarations has exactly one blank line between them, including the
     declaration's directly attached `///` or `//` comment block;
   * a declaration after the file root's field block is separated from that block;
+  * a container's self-reference (`const T = @This();`) is separated from its field block by one
+    blank line, so the alias reads as the container's header;
   * inside a container, functions get the same one-line separation from their preceding field,
     member or function, while field groups stay dense;
   * top-level `test` blocks move to the end of the file as one trailing group, in source order,
@@ -320,6 +322,7 @@ def move_tests_to_end(
 
 
 ALIAS_DECL = re.compile(rb"^(?:pub\s+)?const\s+\w+\s*=\s*\w+\.\w+\s*;?$")
+SELF_REF = re.compile(rb"^(?:pub\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*@This\(\)\s*;?$")
 
 
 def import_like(raw: bytes, declaration: Declaration) -> bool:
@@ -436,6 +439,76 @@ def plan_root_field_blank_lines(
     return edits, skipped
 
 
+def plan_self_ref_field_blank_lines(
+    raw: bytes, record: dict[str, Any]
+) -> tuple[list[Edit], list[str]]:
+    """Separate a container's `@This()` alias from the field block it introduces.
+
+    A file-root type writes its fields after `const T = @This();`, and a named nested container can
+    do the same. The field group itself stays dense, so the one blank line after the alias is what
+    keeps the alias reading as the container's header. When the first field carries an attached
+    comment block, the gap is measured from the comment so the blank line lands above the block; a
+    banner or other prose the attachment rule refuses is reported, not absorbed.
+    """
+    edits: list[Edit] = []
+    skipped: list[str] = []
+
+    def inspect(
+        decls: list[dict[str, Any]],
+        fields: list[dict[str, Any]],
+        where: str,
+    ) -> None:
+        entities: list[tuple[str, dict[str, Any]]] = [
+            ("decl", item) for item in decls
+        ] + [("field", item) for item in fields]
+        entities.sort(key=lambda entity: entity[1]["span"]["start"])
+        for index, (kind, entity) in enumerate(entities):
+            if kind != "decl":
+                continue
+            text = raw[entity["span"]["start"] : entity["span"]["end"]].strip()
+            if SELF_REF.match(text) is None:
+                continue
+            if index + 1 >= len(entities) or entities[index + 1][0] != "field":
+                continue
+            field = entities[index + 1][1]
+            field_start = field["span"]["start"]
+            trivia_start = attached_comment_start(raw, field_start)
+            if trivia_start < entity["span"]["end"]:
+                trivia_start = field_start
+            gap = raw[entity["span"]["end"] : trivia_start]
+            replacement = gap_replacement(gap, 2)
+            name = entity.get("name", "the self reference")
+            if replacement is None:
+                skipped.append(
+                    f"{where}: the gap between {name} and its field block holds prose"
+                )
+                continue
+            if replacement == gap:
+                continue
+            edits.append(
+                Edit(
+                    start=entity["span"]["end"],
+                    end=trivia_start,
+                    replacement=replacement,
+                    description=f"one blank line between {name} and its field block",
+                    line=raw.count(b"\n", 0, entity["span"]["end"]) + 1,
+                )
+            )
+
+    inspect(
+        list(record["root_declarations"]),
+        list(record.get("root_fields", ())),
+        "file root",
+    )
+    for container in record["containers"]:
+        inspect(
+            members_for_container(record, container),
+            fields_for_container(record, container),
+            container["name"],
+        )
+    return edits, skipped
+
+
 def plan_container_blank_lines(
     raw: bytes, record: dict[str, Any], declarations_list: list[Declaration]
 ) -> tuple[list[Edit], list[str]]:
@@ -516,15 +589,16 @@ def plan_blank_lines(
     declarations_list = declarations(record, raw)
     root_edits, root_skipped = plan_root_blank_lines(raw, declarations_list)
     field_edits, field_skipped = plan_root_field_blank_lines(raw, record, declarations_list)
+    self_edits, self_skipped = plan_self_ref_field_blank_lines(raw, record)
     container_edits, container_skipped = plan_container_blank_lines(
         raw, record, declarations_list
     )
-    combined = root_edits + field_edits + container_edits
+    combined = root_edits + field_edits + self_edits + container_edits
     combined.sort(key=lambda edit: edit.start)
     for previous, current in zip(combined, combined[1:]):
         if current.start < previous.end:
-            raise SourceAstError("layout: a root rewrite overlaps a container rewrite")
-    return combined, root_skipped + field_skipped + container_skipped
+            raise SourceAstError("layout: a self-reference rewrite overlaps another rewrite")
+    return combined, root_skipped + field_skipped + self_skipped + container_skipped
 
 
 def index_staged_files(staged: dict[pathlib.Path, bytes]) -> dict[pathlib.Path, dict[str, Any]]:

@@ -116,6 +116,7 @@ fn variantIndexByName(tag_type: InternPool.LoadedEnumType, ip: *const InternPool
 /// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
 /// refusing would report "not supported yet" against code that is not the one at fault.
 const TaskHead = @This();
+
 state_union_ty: Type,
 state_tag_ty: Type,
 /// The `.done` payload type: the zfn's user return type (UserRet).
