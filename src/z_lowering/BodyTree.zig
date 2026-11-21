@@ -163,15 +163,6 @@ pub const UsersCursor = struct {
 /// guarding against walker blind spots).
 const BodyTree = @This();
 
-/// One walked body.
-const BodyInfo = struct {
-    owner: ?Air.Inst.Index,
-    body_kind: BodyKind,
-    key: BodyKey,
-};
-
-const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
-
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// Which body owns each instruction the body-tree walk visited, dense over the instruction range as it
 /// stood when the walk started.
@@ -191,6 +182,15 @@ reason: Reason = .none,
 /// choose the diagnostic family: the AIR extra table and the flat `z_yield` count are things
 /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
 audit: Audit = .none,
+
+/// One walked body.
+const BodyInfo = struct {
+    owner: ?Air.Inst.Index,
+    body_kind: BodyKind,
+    key: BodyKey,
+};
+
+const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
 
 const Reason = enum { none, nesting_limit };
 

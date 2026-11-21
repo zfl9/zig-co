@@ -70,14 +70,6 @@ pub const FrameSlotSource = enum {
 /// and the child frame a callee writes into.
 const FrameLayout = @This();
 
-/// Field index of the program counter: the one frame field every body kind addresses directly.
-pub const pc: usize = 0;
-
-/// First frame field after the program counter: the parameter slots follow it in declaration
-/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
-/// A site counts slots with its own cursor, never with the declared argument position.
-const param_base: usize = 1;
-
 types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
@@ -102,6 +94,14 @@ has_child: bool = false,
 // Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
 // appends must not move backwards.
 group_rank: u8 = 0,
+
+/// Field index of the program counter: the one frame field every body kind addresses directly.
+pub const pc: usize = 0;
+
+/// First frame field after the program counter: the parameter slots follow it in declaration
+/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
+/// A site counts slots with its own cursor, never with the declared argument position.
+const param_base: usize = 1;
 
 pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
     self.types.deinit(gpa);
