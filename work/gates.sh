@@ -285,6 +285,13 @@ gate section-map python3 "$G/check-section-map.py"
 # it still compiles and the module's declarations still load. The tidy detector follows the import
 # graph, so a type alias kept alive only by another dead alias is reported too.
 gate unused-imports python3 "$G/../tidy-zig-layout.py" --unused-imports
+# A typed literal where the declaration already states the type constructs a value and stores it,
+# while the anonymous form initializes the declaration's storage field by field; a packed struct's
+# field store is one store on the first path and a read-modify-write on the second, and a field
+# initializer that reads the destination sees a different value. Both spellings compile and both
+# pass every case, so only a source rule keeps the preferred one in place
+# (work/tools/tidy-zig-layout.py's `--literal-check`).
+gate literal-types python3 "$G/../tidy-zig-layout.py" --literal-check
 # Test registration: the facade's test block is the only mechanism that puts the internal modules'
 # `test` declarations into `test-unit`; an unused file-scope import is never analyzed and the tests
 # disappear while every case stays green. The gate derives the internal file set and reads the

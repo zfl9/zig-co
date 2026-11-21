@@ -165,6 +165,38 @@ printf '\nconst unused_probe = @import("./AirWriter.zig");\n' >>"$T/unused_impor
 expect_red unused_import 'unused import unused_probe' python3 "$TOOLS/../tidy-zig-layout.py" \
     --unused-imports --root "$T/unused_import/z_lowering"
 
+# 1d-bis. tidy --literal-check: a declaration that spells its type twice. The detector reads the
+# declaration and the literal from the index, so the probe is written in the multi-line spelling a
+# text match would either miss or over-reach on, and it sits beside the tree's own declarations
+# rather than in a file of its own.
+clone_lowering literal_types
+python3 - "$T/literal_types/z_lowering/AirWriter.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+anchor = "const AirWriter = @This();\n"
+assert text.count(anchor) == 1, "the self reference is gone"
+probe = "\nconst lbl_probe: SlotLayout = SlotLayout{\n    .pc = 0,\n};\n"
+p.write_text(text.replace(anchor, anchor + probe, 1))
+PY
+expect_red literal_types 'AirWriter.zig:[0-9]+: drop the redundant SlotLayout .* lbl_probe' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --literal-check --root "$T/literal_types/z_lowering"
+
+# The boundary: an inferred array length cannot move into an annotation (the compiler rejects
+# `var x: [_]u8 = .{ ... }`), so the detector must stay green on it. Without this side the rule
+# could report every array literal in the tree and the red above would still pass.
+clone_lowering literal_keep
+python3 - "$T/literal_keep/z_lowering/AirWriter.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+anchor = "const AirWriter = @This();\n"
+assert text.count(anchor) == 1, "the self reference is gone"
+p.write_text(text.replace(anchor, anchor + "\nconst lbl_keep = [_]u32{ 1, 2 };\n", 1))
+PY
+expect_green literal_keep python3 "$TOOLS/../tidy-zig-layout.py" --literal-check \
+    --root "$T/literal_keep/z_lowering"
+
 # 1e. test registration: a module missing from the facade test block. Its root type is never
 # created, so its tests drop out of `test-unit`; the gate derives the file set from the directory,
 # so a green here would mean the registration list is not being read.
