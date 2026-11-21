@@ -51,7 +51,7 @@
   `tag-placement` 与 `walk` 钉住。
 - `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:150`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`src/z_lowering/Pass.zig:28`）：own 175 行里 code 只有 77 行（读数 2026-11-20），长度来自 rationale，正是仓库要求的写法。
-- `BodyTree.walkBody`（`src/z_lowering/BodyTree.zig:379`）：容器种类目录（`.block`/`.loop`、`.cond_br`、
+- `BodyTree.walkBody`（`src/z_lowering/BodyTree.zig:420`）：容器种类目录（`.block`/`.loop`、`.cond_br`、
   `.try`/`.try_cold`、`.try_ptr`/`.try_ptr_cold`、`.switch_br`/`.loop_switch_br`、`.dbg_inline_block`、
   `.z_call`），8 行标签就是容器种类，每个 arm 借子 body 后调 `addBody`；按 arm 拆是 8 个一臂函数。
   `body-containers` 按 arm 对表。
@@ -76,7 +76,7 @@
 | `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:885` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
 | `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:389` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
 | `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:447` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
-| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:379` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
+| `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:420` | 101 / 95 | 8 | 3 | no-split：容器种类目录 |
 
 这四条不能套用同一条判据：`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
 与 `emitChildCall` 是 spawn/zcall 的发射相位；`SuspensionGraph.build` 的 12 个 arm 是控制流边

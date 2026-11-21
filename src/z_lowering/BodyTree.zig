@@ -52,6 +52,47 @@ reason: Reason = .none,
 /// Sema wrote, so a mismatch is a compiler bug and is worded as one.
 audit: Audit = .none,
 
+/// What kind of body a body-tree entry is: the function body, a child body owned by a container, or a
+/// cancel cleanup. One enum serves the body tree, the z instruction locator and the emitter because the same
+/// fact answers all three: who owns the body, which payload shape reads it back, and where an
+/// inserted instruction belongs. A single-body container names its concrete kind
+/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a z instruction location can
+/// answer its owner body without re-reading the owner tag.
+pub const BodyKind = enum {
+    /// The function body; no container owns it.
+    main,
+    block_body,
+    loop_body,
+    then_body,
+    else_body,
+    try_body,
+    case_body,
+    switch_else_body,
+    inline_body,
+    /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
+    /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
+    cleanup_body,
+
+    /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
+    /// reach `emitChild`; any other kind is a registration mistake, not a log value.
+    pub fn containerToken(self: BodyKind) []const u8 {
+        return switch (self) {
+            .block_body => "block",
+            .loop_body => "loop",
+            .inline_body => "inline",
+            else => abortCompilation("body kind {s} has no container token", .{@tagName(self)}),
+        };
+    }
+};
+
+/// The second identifier a body's kind may need: a switch case body is keyed by its case index.
+/// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
+/// indexing another table with a number that happens to be in range.
+const BodyKey = union(enum) {
+    none,
+    case_idx: u32,
+};
+
 /// One walked body.
 const BodyInfo = struct {
     owner: ?Air.Inst.Index,
@@ -146,20 +187,6 @@ pub const InstTable = struct {
     }
 };
 
-/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
-/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
-/// failure first and both readers refuse on it, so the removal is a second line of defence rather
-/// than the answer a reader relies on.
-pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
-    const zcu = pt.zcu;
-    // The table's readers and writers all take the compiler mutex: that is the protocol every z
-    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
-    // contention today. A put can rehash, so the removal has to be inside the same discipline.
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    _ = zcu.zfn_frame_types.swapRemove(func_index);
-}
-
 /// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
 /// names it. Every placement consumer asks "which instructions read this definition" -- the spill
 /// analysis, the address-flow closure, the delivery placements (call result, value container, yield
@@ -221,6 +248,20 @@ pub const UsersCursor = struct {
         return user;
     }
 };
+
+/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
+/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
+/// failure first and both readers refuse on it, so the removal is a second line of defence rather
+/// than the answer a reader relies on.
+pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+    const zcu = pt.zcu;
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    _ = zcu.zfn_frame_types.swapRemove(func_index);
+}
 
 pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.bodies.deinit(gpa);
@@ -499,47 +540,6 @@ fn walkBody(
 /// body per suspend point, so a legal body set can hold more bodies than this cap, and every walk
 /// over it stays linear in the bodies it scans.
 pub const max_body_nesting = 1024;
-
-/// What kind of body a body-tree entry is: the function body, a child body owned by a container, or a
-/// cancel cleanup. One enum serves the body tree, the z instruction locator and the emitter because the same
-/// fact answers all three: who owns the body, which payload shape reads it back, and where an
-/// inserted instruction belongs. A single-body container names its concrete kind
-/// (`block_body`/`loop_body`/`inline_body`) rather than a catch-all, so a z instruction location can
-/// answer its owner body without re-reading the owner tag.
-pub const BodyKind = enum {
-    /// The function body; no container owns it.
-    main,
-    block_body,
-    loop_body,
-    then_body,
-    else_body,
-    try_body,
-    case_body,
-    switch_else_body,
-    inline_body,
-    /// A cancel cleanup: the members a `z_defer_cleanup` registered for one `zcall` site. Its
-    /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
-    cleanup_body,
-
-    /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
-    /// reach `emitChild`; any other kind is a registration mistake, not a log value.
-    pub fn containerToken(self: BodyKind) []const u8 {
-        return switch (self) {
-            .block_body => "block",
-            .loop_body => "loop",
-            .inline_body => "inline",
-            else => abortCompilation("body kind {s} has no container token", .{@tagName(self)}),
-        };
-    }
-};
-
-/// The second identifier a body's kind may need: a switch case body is keyed by its case index.
-/// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
-/// indexing another table with a number that happens to be in range.
-const BodyKey = union(enum) {
-    none,
-    case_idx: u32,
-};
 
 /// Live body handle for a body id; body 0 is the main body, every other body reads
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
