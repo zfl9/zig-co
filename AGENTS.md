@@ -91,6 +91,21 @@ When the two files appear to disagree, `docs/conventions.md` wins and this file 
 * **Imperative Commit Messages:**
   * Structure commit messages as: `<type>(<scope>): <short imperative description>` (e.g., `feat(auth): implement token refresh strategy`, `fix(net): resolve socket leak on sudden disconnect`).
   * The description line must complete the sentence: *"If applied, this commit will..."*
+* **Assume the working tree is shared.** Other agents and human sessions edit this checkout concurrently, and
+their work is frequently **uncommitted**. That makes `git add -A`, `git commit -a`, bare `git stash`,
+`git reset --hard`, `git checkout .` and `git clean` destructive in a way no later command can undo: they
+discard an entire in-flight session, and once git has garbage-collected the blobs `git fsck` cannot recover
+them. Commit by naming your own paths (`git add <path>...`), read `git diff --cached --stat` before every
+commit, and check `git status --short` to sort each entry into "mine" and "not mine" first. Rewriting
+unpushed commits (`--amend`, `rebase`) is fine and often correct; rewriting pushed ones never is. Full rules,
+including how to separate your hunks from someone else's inside one file, are in `docs/conventions.md` §5.1
+and §5.3.
+* **Commit as you finish, not at the end.** Work kept only in the working tree is the most fragile thing in
+the repository: one `reset --hard` or `clean` from a neighbouring session erases it for good. Land each
+change as its own commit as soon as it holds together — a one-line doc fix and a single teeth case both
+deserve their own commit — and say in the message how far it was verified rather than implying the full
+suite ran. A commit moves the work into the object store, which is the only part of the repository a
+concurrent `reset` cannot touch. See `docs/conventions.md` §5.2.
 
 ---
 
