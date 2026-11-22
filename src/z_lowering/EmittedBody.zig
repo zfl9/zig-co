@@ -26,15 +26,16 @@ const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
-/// One emitted body and the material every check below reads: the body slice, the frame base and
-/// result pointer the slot-alignment rule needs, the two shared-exit labels, the operand-walk miss
-/// flags, and the allocator. Grouping them keeps each check from carrying eight positional values.
+/// The state of one emitted-body verification: the body slice, the frame and result instructions
+/// the alignment rule reads, the two shared-exit labels, the operand-walk miss flags, and the
+/// allocator. The public entry points are static members of this root type; the private checks take
+/// a pointer to it rather than repeating the same values as positional parameters.
 const EmittedBody = @This();
 
 sema: *Sema,
 body: []const Air.Inst.Index,
-frame_base: Air.Inst.Index,
-result_ptr: ?Air.Inst.Index,
+frame_base_inst: Air.Inst.Index,
+result_ptr_inst: ?Air.Inst.Index,
 done_label: u32,
 yield_label: u32,
 missed_refs: []const bool,
@@ -401,7 +402,7 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
     try self.checkExitPair();
     var pos_of = try self.buildDefinitions();
     defer pos_of.deinit(self.gpa);
-    try self.checkAlignment();
+    try self.checkSlotAlign();
     try self.checkVisibility(&blocks, &pos_of);
 }
 
@@ -442,13 +443,18 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
     // third native return (or a return under another label) means the emitter grew a path that
     // leaves the shared pair -- exactly the shape the cancel-guard elision assumes does not exist.
     var native_ret_positions: [2]usize = undefined;
+    var native_ret_tags: [2]Air.Inst.Tag = undefined;
     var native_ret_count: usize = 0;
     var done_pos: ?usize = null;
     var yield_pos: ?usize = null;
     for (self.body, 0..) |inst, pos| {
-        switch (AirView.tagOf(self.sema, inst)) {
+        const tag = AirView.tagOf(self.sema, inst);
+        switch (tag) {
             .ret, .ret_safe, .ret_load => {
-                if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
+                if (native_ret_count < native_ret_positions.len) {
+                    native_ret_positions[native_ret_count] = pos;
+                    native_ret_tags[native_ret_count] = tag;
+                }
                 native_ret_count += 1;
             },
             .z_label => {
@@ -483,8 +489,11 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
     {
         return self.failures.refuse(FailureChannel.emittedBodyFailure(
             .exit_pair,
-            "done_label={d} yield_label={d} ret_pos={d},{d}",
-            .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
+            "done_label={d} yield_label={d} ret_pos={d},{d} ret_tags={s},{s}",
+            .{
+                done_at,                      yield_at,                     native_ret_positions[0], native_ret_positions[1],
+                @tagName(native_ret_tags[0]), @tagName(native_ret_tags[1]),
+            },
         ));
     }
 }
@@ -505,13 +514,6 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
     return pos_of;
 }
 
-fn checkAlignment(self: *const EmittedBody) FailureChannel.Error!void {
-    // The slot pointers may not claim more alignment than the frame guarantees: an aligned claim
-    // is a lie LLVM acts on, and for a `@Vector` slot it becomes an aligned move that faults as
-    // soon as the buffer lands low. The rule and its stop condition are in `checkSlotAlign`.
-    return checkSlotAlign(self.sema, self.body, self.frame_base, self.result_ptr, self.failures);
-}
-
 fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) FailureChannel.Error!void {
     const block_count: u32 = @intCast(blocks.starts.items.len);
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
@@ -519,8 +521,6 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
     // made this check quadratic in the instruction count.
     var edges: std.ArrayListUnmanaged(u32) = .empty;
     defer edges.deinit(self.gpa);
-    var dispatched: std.ArrayListUnmanaged(u32) = .empty;
-    defer dispatched.deinit(self.gpa);
     const edge_start = try self.gpa.alloc(u32, @as(usize, block_count) + 1);
     defer self.gpa.free(edge_start);
     for (0..block_count) |block| {
@@ -644,7 +644,7 @@ fn explainInvisibleOperand(
 pub fn check(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    frame_base: Air.Inst.Index,
+    frame_base_inst: Air.Inst.Index,
     result_ptr_inst: ?Air.Inst.Index,
     done_label: u32,
     yield_label: u32,
@@ -652,18 +652,18 @@ pub fn check(
     gpa: std.mem.Allocator,
     failures: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
-    const emitted: EmittedBody = .{
+    const checker: EmittedBody = .{
         .sema = sema,
         .body = body,
-        .frame_base = frame_base,
-        .result_ptr = result_ptr_inst,
+        .frame_base_inst = frame_base_inst,
+        .result_ptr_inst = result_ptr_inst,
         .done_label = done_label,
         .yield_label = yield_label,
         .missed_refs = missed_refs,
         .gpa = gpa,
         .failures = failures,
     };
-    return emitted.verify();
+    return checker.verify();
 }
 
 /// Assert the stack-local placement on the body the backend will see.
@@ -753,55 +753,46 @@ pub fn assertLocalPlacements(
     }
 }
 
-/// Every pointer the pass takes out of the frame must claim exactly the alignment the frame
-/// guarantees, and nothing more.
+/// Every frame field pointer the pass derives directly from the frame base, plus the result
+/// pointer, must claim exactly the alignment the storage guarantees, and nothing more.
 ///
 /// The layout side of the same promise is `FrameLayout.requireSlotAlign`: a slot whose declaration
 /// asks for more than its type's alignment records that on the frame tuple's field metadata, which
-/// is what lets the pointers here keep the natural type instead of encoding the demand twice.
+/// is what lets the pointers here keep the natural type instead of encoding the demand twice. An
+/// over-aligned claim is a lie LLVM acts on: for a `@Vector` slot it becomes an aligned move that
+/// faults as soon as the buffer lands low.
 ///
 /// The frame arrives as the byte slice `spawn_alloc` returned, and the result pointer a callee writes
 /// through points into its caller's frame for the same reason. The frame base cast is not checked
-/// itself, since nothing dereferences it: every field pointer taken from it is, which is how the
-/// pass reaches its slots. The arm path casts the frame again per arm and is not covered here; it
-/// takes the same pointer types from the same place. Keep the check: the allocation is requested
-/// with the alignment of both halves and the frame offset is padded up to it, so a slot pointer
+/// itself, since nothing dereferences it; every `struct_field_ptr` taken directly from it is,
+/// together with the result pointer. Pointers derived further -- the per-arm child-frame casts and
+/// anything a user `bitcast`s afterwards -- are outside this check. The pass builds the child-frame
+/// chain from the same `naturalPtrType` helper, and following arbitrary user casts would reject the
+/// alignment the source asked for on a promoted local: a `*@Vector(4, u32)` claims the vector
+/// alignment by construction (`tests/vector-value-cross.zig`). The allocation is requested with the
+/// alignment of both halves and the frame offset is padded up to it, so a direct slot pointer
 /// claiming anything the frame does not guarantee is a regression.
 ///
-/// NOTE: the walk deliberately stops at the pointers the pass itself takes from the frame base.
-/// Following it through user `bitcast`s would flag pointer types the program asked for, for locals
-/// that live in the frame: a `*@Vector(4, u32)` from a promoted local claims the vector alignment
-/// the source language promises, and that claim is true by construction -- the frame offset is
-/// padded to the frame's alignment and the allocation base carries it. So the demand is the natural
-/// type, which a byte-aligned placeholder no longer satisfies; a site that builds the placeholder
-/// fails here rather than at the first misaligned access (`tests/vector-value-cross.zig`).
-///
-/// Returns a failure like `check` when a frame-derived pointer carries the wrong
-/// alignment.
-fn checkSlotAlign(
-    sema: *Sema,
-    body: []const Air.Inst.Index,
-    frame_base: Air.Inst.Index,
-    result_ptr_inst: ?Air.Inst.Index,
-    sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!void {
+/// Returns a failure like `check` when one of those pointers carries the wrong alignment.
+fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
+    const sema = self.sema;
     const zcu = sema.pt.zcu;
     const view = AirView.of(sema);
-    for (body) |inst| {
+    for (self.body) |inst| {
         const from_frame = switch (AirView.tagOf(sema, inst)) {
             .struct_field_ptr => blk: {
                 const field = view.extraData(Air.StructField, AirView.dataOf(sema, inst).ty_pl.payload).data;
                 const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
-                break :blk base == frame_base;
+                break :blk base == self.frame_base_inst;
             },
             else => false,
         };
-        const is_result_ptr = if (result_ptr_inst) |idx| inst == idx else false;
+        const is_result_ptr = if (self.result_ptr_inst) |idx| inst == idx else false;
         if (!from_frame and !is_result_ptr) continue;
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
         const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
-            return sink.refuse(FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
+            return self.failures.refuse(FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
         }
     }
 }
@@ -865,15 +856,14 @@ pub fn assertHiddenRegionsStayTyped(
     }
 }
 
+fn dominanceHolds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
+    return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
+}
+
 test "the dominator intervals answer dominance over a diamond" {
     const gpa = std.testing.allocator;
     // The visibility test asks `enter[D] <= enter[B] and exit[B] <= exit[D]`, so the answer is checked
     // through that relation rather than through the numbering the walk happens to produce.
-    const Dom = struct {
-        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
-            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
-        }
-    };
     // 0 -> 1, 0 -> 2, 1 -> 3, 2 -> 3
     const edges = [_]u32{ 1, 2, 3, 3 };
     const edge_start = [_]u32{ 0, 2, 3, 4, 4 };
@@ -884,20 +874,17 @@ test "the dominator intervals answer dominance over a diamond" {
     for (0..4) |block| try std.testing.expect(reachable.isSet(block));
     // The entry dominates every block; neither arm dominates the join, and neither dominates the
     // other arm -- the two claims a one-pass walk over reverse postorder would also get right.
-    for (0..4) |block| try std.testing.expect(Dom.holds(&enter, &exit, 0, @intCast(block)));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 3));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 3));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 1, 2));
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
+    for (0..4) |block| try std.testing.expect(dominanceHolds(&enter, &exit, 0, @intCast(block)));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 1, 3));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 2, 3));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 1, 2));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 2, 1));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 3, 1));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 3, 2));
 }
 
 test "a back edge and a self loop leave the loop body under its header" {
     const gpa = std.testing.allocator;
-    const Dom = struct {
-        fn holds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
-            return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
-        }
-    };
     // 0 -> 1, 1 -> 2, 2 -> 1 (back edge), 2 -> 2 (self loop), 2 -> 3
     const edges = [_]u32{ 1, 2, 1, 2, 3 };
     const edge_start = [_]u32{ 0, 1, 2, 5, 5 };
@@ -906,12 +893,33 @@ test "a back edge and a self loop leave the loop body under its header" {
     var reachable = try dominatorIntervals(gpa, 4, &edges, &edge_start, &enter, &exit);
     defer reachable.deinit(gpa);
     for (0..4) |block| try std.testing.expect(reachable.isSet(block));
-    try std.testing.expect(Dom.holds(&enter, &exit, 0, 3));
+    try std.testing.expect(dominanceHolds(&enter, &exit, 0, 3));
     // The header dominates the body and everything the body reaches.
-    try std.testing.expect(Dom.holds(&enter, &exit, 1, 2));
-    try std.testing.expect(Dom.holds(&enter, &exit, 1, 3));
+    try std.testing.expect(dominanceHolds(&enter, &exit, 1, 2));
+    try std.testing.expect(dominanceHolds(&enter, &exit, 1, 3));
     // The body does not dominate the header: the entry reaches it without going through the body.
-    try std.testing.expect(!Dom.holds(&enter, &exit, 2, 1));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 2, 1));
+}
+
+test "an irreducible loop keeps both entries out of each other's dominator subtree" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1, 0 -> 2, 1 -> 2, 2 -> 1, 1 -> 3, 2 -> 4. Blocks 1 and 2 form a cycle with two
+    // entries from 0, so neither dominates the other; each still dominates the block only it
+    // reaches. The iterative idom walk has to settle this without a reducible header.
+    const edges = [_]u32{ 1, 2, 2, 3, 1, 4 };
+    const edge_start = [_]u32{ 0, 2, 4, 6, 6, 6 };
+    var enter: [5]u32 = undefined;
+    var exit: [5]u32 = undefined;
+    var reachable = try dominatorIntervals(gpa, 5, &edges, &edge_start, &enter, &exit);
+    defer reachable.deinit(gpa);
+    for (0..5) |block| try std.testing.expect(reachable.isSet(block));
+    for (0..5) |block| try std.testing.expect(dominanceHolds(&enter, &exit, 0, @intCast(block)));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 1, 2));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 2, 1));
+    try std.testing.expect(dominanceHolds(&enter, &exit, 1, 3));
+    try std.testing.expect(dominanceHolds(&enter, &exit, 2, 4));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 3, 4));
+    try std.testing.expect(!dominanceHolds(&enter, &exit, 4, 3));
 }
 
 test "an unreachable block keeps the sentinel so no interval test matches it" {
