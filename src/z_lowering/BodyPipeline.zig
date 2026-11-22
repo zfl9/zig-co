@@ -462,13 +462,14 @@ const BodyEmission = struct {
             .writer = &self.writer,
             .emitted_body = &self.emitted_body,
         });
+        // Both audits read the frame through the recorded group boundaries: `report` walks the
+        // locals group in `frameSources`, and `reportFrameBytes` slices every group's window. Check
+        // the boundaries against the slot list first, so a mis-offset fails before either report
+        // derives counts from it.
+        self.slot_layout.frame.assertLayout();
         // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
         // they are reported after it rather than between the decisions.
         try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
-        // The counts below slice the slot list by the recorded group boundaries and every frame
-        // access is derived from them, so the boundaries are checked against the list before either
-        // reads them.
-        self.slot_layout.frame.assertLayout();
         try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
     }
 
