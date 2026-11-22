@@ -14,7 +14,7 @@
 | `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 
-`return false` 的处数包含大量普通谓词（`PlacementQueries.valueContainerStaysInSegment`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`ValuePlacement.valueContainerStaysInSegment`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。

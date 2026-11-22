@@ -32,10 +32,10 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 
 | 面 | `alloc` 局部 | `zcall` 结果 | value container | `@yield` resume 值 | SSA spill |
 |---|---|---|---|---|---|
-| 判据 | `LocalAddress.Flow`（地址闭包）→ `decidePlacement` | `PlacementQueries.zInstResultStaysInSegment` | `PlacementQueries.valueContainerStaysInSegment` | **复用** `PlacementQueries.zInstResultStaysInSegment` | `SpillAnalysis.analyze` 内联 |
+| 判据 | `LocalAddress.Flow`（地址闭包）→ `decidePlacement` | `ValuePlacement.zInstResultStaysInSegment` | `ValuePlacement.valueContainerStaysInSegment` | **复用** `ValuePlacement.zInstResultStaysInSegment` | `SpillAnalysis.analyze` 内联 |
 | 最终分类器 | `classifySuspendCrossing` | 同左 | 同左（锚在投递） | 同左 | `crossesSuspend` |
-| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacementDecision.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillRecord.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
-| 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (try ValuePlacementDecision.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacementDecision.valueContainer(…))` | 同函数 `switch (ValuePlacementDecision.resumeValue(…))` | `SpillAnalysis.analyze`（集合）+ `SlotLayout.init`（分配） |
+| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacement.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillRecord.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
+| 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (ValuePlacement.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacement.valueContainer(…))` | 同函数 `switch (ValuePlacement.resumeValue(…))` | `SpillAnalysis.analyze`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillRecord`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.callResultLocation` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
 | 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
@@ -45,8 +45,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | `emitsNothing` 过滤 | 不需要（地址面） | 有 | 有 | 有（复用 zcall 判据） | 有 |
 
 行号（指纹 `fed6f1acb5…` 那一版的读数，只作取证；上表按当前树，重构后新增的类型按名字查）：`SpillRecord` `:6751`、`SuspensionGraph` `:7019`、
-`SpillAnalysis.analyze` `:8160`、`LocalAddress` `:8253`、`PlacementQueries.zInstResultStaysInSegment` `:9084`、
-`PlacementQueries.valueContainerStaysInSegment` `:9177`、`CallResultTarget` `:9574`、
+`SpillAnalysis.analyze` `:8160`、`LocalAddress` `:8253`、`ValuePlacement.zInstResultStaysInSegment` `:9084`、
+`ValuePlacement.valueContainerStaysInSegment` `:9177`、`CallResultTarget` `:9574`、
 `targetAcceptsCalleeResult` `:9612`、`callResultLocation` `:9960`、`PlanTables` `:12000`、
 `SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`PlacementAudit.report` `:12628`、
 `ReadShape` `:12831`（此后由 `ReadSource` 取代）、`emitSpills` `:13412`、`placeReads` `:13483`、
@@ -58,8 +58,8 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
   `missed_refs` 在放置前拒绝整个 body。容器另需 `EmissionOrder.branches_of` 补投递边——
   `UsersIndex` 看不见 `br → block_inst` 这条目标边，这是投递与读的语义差，不是缺陷。
 * **一条判据**：定义侧是 `classifySuspendCrossing`，读/读侧是 `classifyReadToRead`。`local`
-  （`Flow.noteCrossesSuspend`）、`z_inst`（`PlacementQueries.zInstResultStaysInSegment`）、`container`
-  （`PlacementQueries.valueContainerStaysInSegment`；无投递时退 `isSameSegment`，走读/读侧）、`spill`
+  （`Flow.noteCrossesSuspend`）、`z_inst`（`ValuePlacement.zInstResultStaysInSegment`）、`container`
+  （`ValuePlacement.valueContainerStaysInSegment`；无投递时退 `isSameSegment`，走读/读侧）、`spill`
   （`SpillAnalysis.analyze` / `emitSpills`）四个调用点；`FrameSignature.assertMatches` 在 spawn 展开后
   用同一个定义侧查询复验 off-frame 值。
 * **一套 segment 语义，两侧各自的起算规则**：定义侧 `availabilityPoint`（定义在挂起点上从续点
@@ -89,9 +89,9 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    容器被 `hasRuntimeBits` 跳过；零宽 spill 则根本进不了 `SpillRecord.defs`（`resolveValue` 折叠掉
    全部消费者 ⇒ 没有 reader ⇒ `needs_slot` 恒假）。所以 `ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`）：零宽 spill 分支已删，不变量由 `SpillAnalysis.analyze` 准入处的断言钉住。
-5. ~~**`emitsNothing` 过滤在五站点不一致**~~ —— **已落地**。`PlacementQueries.zInstResultStaysInSegment` 与
-   `PlacementQueries.valueContainerStaysInSegment` 现在也先问它，六个站点对“什么是一个 reader”给出同一个集合。
-   同一处还修掉了兜底的越权：`PlacementQueries.valueContainerStaysInSegment` 的“读之间互相比”那段注释写着
+5. ~~**`emitsNothing` 过滤在五站点不一致**~~ —— **已落地**。`ValuePlacement.zInstResultStaysInSegment` 与
+   `ValuePlacement.valueContainerStaysInSegment` 现在也先问它，六个站点对“什么是一个 reader”给出同一个集合。
+   同一处还修掉了兜底的越权：`ValuePlacement.valueContainerStaysInSegment` 的“读之间互相比”那段注释写着
    前提（容器没有投递写入），代码却没写成条件，于是在有投递的容器上也跑，并用 `reads.items[0]`
    这个任意读当锚覆盖投递的答案。加守卫后全语料逐字段 Δ0。
 6. ~~**`live-across-suspend: kind=…` 四个生产者各手写一份。**~~ —— **已落地**（`233c8e1b`）。
@@ -106,7 +106,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
    **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
    把它们抄一遍，要么把它们抽象掉，两种都比今天难读。共用的三样已经各有所有者：答案词汇
    `Placement`（六个事件按它索引 `Placed`）、帧组记账 `FrameSlotSource`（五个来源）、以及
-   “往哪放”这一个问题 `ValuePlacementDecision`（三条值路径共用）。`SpillRecord` 故意在家族之外：
+   “往哪放”这一个问题 `ValuePlacement`（三条值路径共用）。`SpillRecord` 故意在家族之外：
    它的答案是“哪些定义要停车 + 各自的槽”，不是三选一。
 
 ## 4. 判断与整理边界
@@ -126,7 +126,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
    单独加一次。帧那一半现在有**两个独立读数**（逐类之和 vs
    `FrameSlotSource` 记录的组内字段），新增的 `alwaysAssert` 把“两者相等”从注释变成检查。
    事件名与字段一个没动。
-2. **每条路径一个决策对象** —— **已落地**。`ValuePlacementDecision` 收 `callResult` /
+2. **每条路径一个构造器** —— **已落地**。`ValuePlacement` 自带 `callResult` /
    `valueContainer` / `resumeValue`，各自返回 `ValuePlacement`；`SlotLayout.init` 从“两张表的
    `contains`/`get` 组合”变成 `switch` 一个答案。决策函数只读表、不写表：调用方把答案记到那条路径自己的
    两张表里，因为 call result / container / resume value 各有自己的 alloca、槽表与 direct 标记 ——
@@ -178,8 +178,8 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 ## 5. 源码锚点
 
 * `src/z_lowering/`：`SpillRecord`、`SpillAnalysis.analyze`、`LocalAddress`（`Placement` /
-  `PromotionReason` / `Flow.decide` / `decidePlacement`）、`PlacementQueries.zInstResultStaysInSegment`、
-  `PlacementQueries.valueContainerStaysInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
+  `PromotionReason` / `Flow.decide` / `decidePlacement`）、`ValuePlacement.zInstResultStaysInSegment`、
+  `ValuePlacement.valueContainerStaysInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.callResultLocation`、`Emitter.valueContainerPtr`、
   `Emitter.loopSwitchSlot`、`Emitter.emitYieldResumeSave`、`PlanTables.collectSites` /
   `collectStorage` / `collectCallResults`、`SlotLayout.init`、`PlacementAudit.report`、`ReadSource`、

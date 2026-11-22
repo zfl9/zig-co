@@ -496,7 +496,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 
 ### 6.3 `emitsNothing` 过滤不一致
 
-`PlacementQueries.zInstResultStaysInSegment`（`:8794`）和 `PlacementQueries.valueContainerStaysInSegment`（`:8887`）没有
+`ValuePlacement.zInstResultStaysInSegment`（`:8794`）和 `ValuePlacement.valueContainerStaysInSegment`（`:8887`）没有
 跳过 `emitsNothing` 的 user；`SpillAnalysis.analyze`／`placeReads` 跳过了。一个被 emitter 丢掉的
 `dbg_var_*` 记录，如果在挂起之后读了一个 zcall 结果/容器结果，会把它判成跨挂起并多要一个 frame
 slot（然后 `placeReads` 又跳过它，load 也不会发）。这是浪费，不是错值；但它违反了“五个站点共用
