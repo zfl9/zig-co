@@ -20,15 +20,16 @@ const abortCompilation = FailureChannel.abortCompilation;
 
 /// One admitted `zcall` call-site record as the body tree sees it: the callee ref, the user arguments
 /// paired with their parameter types (the hidden trailing parameters are dropped at decode), the
-/// child frame type and the callee's user result type. A child frame is persistent and the callee
-/// re-drives through its own dispatch, so re-calling it is idempotent.
+/// child frame type and the callee's user result type. A child frame is persistent: re-driving the
+/// same site re-enters through its continuation via dispatch, without repeating the call setup.
 const CallSite = @This();
 
 callee_ref: Air.Inst.Ref,
 user_args: std.ArrayListUnmanaged(CallArg),
 frame_ty: Type,
-/// The callee's user return type (`UserRet`; void = void callee). A non-void call site's
-/// result is delivered through a slot the frame carries (see call_result_slot).
+/// The callee's user return type (`UserRet`; void = void callee). Result placement is settled
+/// later by `PlanTables`/`Delivery`; this field only carries the type identity the site was built
+/// against.
 callee_result_ty: Type,
 
 /// One call argument together with the type that gives it meaning at its site: the callee's declared
@@ -44,12 +45,12 @@ pub fn deinit(self: *CallSite, gpa: std.mem.Allocator) void {
     self.user_args.deinit(gpa);
 }
 
-/// Decode one call site's z instruction into a `CallSite` record (the callee/argument-count/frame rules the
-/// top-level scan enforces). A refusal means the decoder could not shape a site that the caller
-/// reached; it is recorded in `sink` and returns `error.ZLoweringFail`. Shared by the top-level scan
-/// and the catch-join admission so both admit exactly the
-/// same call sites. The callee-body query is the
-/// upstream read the scan already performs; miss paths append no AIR.
+/// Decode one call site's z instruction into a `CallSite` record, applying the callee,
+/// argument-count and frame rules the caller relies on. `PlanTables.collectSites` calls this once
+/// for every `.z_call` body member, including catch-join bodies; there is no separate catch-join
+/// decoder. A refusal means the decoder could not shape a site the scan reached; it is recorded in
+/// `sink` and returns `error.ZLoweringFail`. The callee-body query is the upstream read the scan
+/// already performs; miss paths append no AIR.
 pub fn decode(
     pt: Zcu.PerThread,
     sema_mut: *Sema,
@@ -60,21 +61,17 @@ pub fn decode(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const ip = &zcu.intern_pool;
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    if (tags[@intFromEnum(z_inst)] != .z_call) {
+    if (AirView.tagOf(sema, z_inst) != .z_call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    const callee_result_ty: Type = datas[@intFromEnum(z_inst)].ty_pl.ty.toType();
-    const z_call_payload = AirView.of(sema).extraData(
-        Air.ZCall,
-        datas[@intFromEnum(z_inst)].ty_pl.payload,
-    ).data;
+    const z_inst_data = AirView.dataOf(sema, z_inst);
+    const callee_result_ty: Type = z_inst_data.ty_pl.ty.toType();
+    const z_call_payload = AirView.of(sema).extraData(Air.ZCall, z_inst_data.ty_pl.payload).data;
     const inner_call_inst = z_call_payload.inner_call;
-    if (tags[@intFromEnum(inner_call_inst)] != .call) {
+    if (AirView.tagOf(sema, inner_call_inst) != .call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    const call_op = datas[@intFromEnum(inner_call_inst)].pl_op;
+    const call_op = AirView.dataOf(sema, inner_call_inst).pl_op;
     const call_payload = call_op.payload;
     const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
     if (extra_idx < TaskHead.z_hidden_param_count) {
@@ -98,10 +95,11 @@ pub fn decode(
         ),
     }) orelse return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     const interned_index = callee_value.toIntern();
-    if (ip.indexToKey(interned_index) != .func) {
+    const callee_key = ip.indexToKey(interned_index);
+    if (callee_key != .func) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    const callee_ty = Type.fromInterned(ip.indexToKey(interned_index).func.ty);
+    const callee_ty = Type.fromInterned(callee_key.func.ty);
     const callee_info = zcu.typeToFunc(callee_ty) orelse return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     if (callee_info.comptime_bits != 0) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
@@ -144,7 +142,7 @@ pub fn decode(
     // the type identity every AIR use of the call site was built against, and the delivery
     // placements keep the pre-resolution form (an inferred-error-set callee delivers through its
     // slot).
-    if (try resolveIesUnion(pt, callee_result_ty) == null) {
+    if (try TypeFacts.resolveInferredErrorSetUnion(pt, callee_result_ty) == null) {
         return sink.refuse(FailureChannel.decodeCalleeFailure("callee-ies-unresolved"));
     }
     site.frame_ty = blk: {
@@ -179,14 +177,16 @@ pub fn decode(
 ///
 /// `slot_pos` walks slots while the loop walks declared arguments: a single-valued parameter has no
 /// slot and must not shift the ones behind it.
-/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent. The
-/// spawn frame passes null because its store writes the argument tuple's field
-/// (`struct_field_val`), not a direct `alloc`: the check asks about an alloc operand, and the address
-/// travels through the tuple on that path. The emitter passes `.call_param`.
+/// `log_context` names the store in the `store-of-alloc` transcript; `null` leaves it silent.
+/// `logAllocStore` checks the stored value (`arg.ref`), not the destination pointer. Sema unpacks
+/// `@spawn` arguments from their tuple in `Sema.tupleFieldValByIndex`, so that value is a
+/// `struct_field_val` rather than an `alloc` and no context could make the log fire there; the
+/// spawn path therefore passes null. The emitter passes `.call_param` for sites whose argument can
+/// still be an `alloc`.
 pub fn appendUserParamStores(
     writer: *AirWriter,
     pt: Zcu.PerThread,
-    frame_typed: Air.Inst.Ref,
+    frame_ptr_ref: Air.Inst.Ref,
     user_args: []const CallArg,
     out: *std.ArrayListUnmanaged(Air.Inst.Index),
     log_context: ?StoreContext,
@@ -197,7 +197,7 @@ pub fn appendUserParamStores(
         if (!try TypeFacts.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
         const param_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
-            frame_typed,
+            frame_ptr_ref,
             FrameLayout.paramSlotFieldAt(slot_pos),
         );
         const param_store = try writer.appendStore(param_ptr.toRef(), arg.ref);
@@ -208,38 +208,14 @@ pub fn appendUserParamStores(
     return slot_pos;
 }
 
-/// Swap an inferred-error-set union for its resolved concrete union. Reads only the post-body memo
-/// (callers run after the owning body is analyzed). `null` means the set is still open -- the caller
-/// fails loudly rather than sizing a guess; an allocation failure propagates instead, the way
-/// `naturalPtrType` leaves it, so a report of "unresolved" keeps naming the fact it actually saw.
-pub fn resolveIesUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
-    const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    if (ty.zigTypeTag(zcu) != .error_union) return ty;
-    const set_idx = ip.errorUnionSet(ty.toIntern());
-    if (ip.indexToKey(set_idx) != .inferred_error_set_type) return ty;
-    const ies_func = zcu.funcInfo(ip.iesFuncIndex(set_idx));
-    const resolved = ies_func.resolvedErrorSetUnordered(ip);
-    if (resolved == .none) return null;
-    const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
-    return try pt.errorUnionType(Type.fromInterned(resolved), payload);
-}
-
 /// A call site copies its operands into the child frame from the plan, and the emitter reads that
 /// copy, so a rewritten operand has to reach it as well. The copy exists because the live argument
 /// slice points into `air_extra`, which the emitter itself appends to: a slice held across those
-/// appends would dangle. Only the site whose own z instruction the walk just rewrote may take
-/// `replacement`: every site places its operand reads where that site stands, so another site's
-/// read can sit past a terminator or in another arm, and storing it would leave this setup reading
-/// an operand that does not dominate it.
-pub fn relinkSiteArgs(
-    call_site_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite),
-    z_inst: Air.Inst.Index,
-    def: Air.Inst.Index,
-    replacement: Air.Inst.Ref,
-) void {
-    const site = call_site_of.getPtr(z_inst) orelse return;
-    for (site.user_args.items) |*arg| {
+/// appends would dangle. The caller selects the one site whose z instruction the walk just rewrote;
+/// another site's read can sit past a terminator or in another arm, and storing it there would leave
+/// this setup reading an operand that does not dominate it.
+pub fn relinkArg(self: *CallSite, def: Air.Inst.Index, replacement: Air.Inst.Ref) void {
+    for (self.user_args.items) |*arg| {
         const arg_inst = arg.ref.toIndexAllowNone() orelse continue;
         if (arg_inst == def) arg.ref = replacement;
     }

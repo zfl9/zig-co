@@ -77,3 +77,20 @@ pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!
         .child = pointee.toIntern(),
     });
 }
+
+/// Resolve an inferred-error-set type to its concrete error union. Reads only the post-body memo,
+/// so callers run after the owning body is analyzed. `null` means the set is still open: the caller
+/// refuses rather than sizing a guess. Allocation failures propagate, so an "unresolved" report
+/// keeps naming the fact actually observed instead of an allocation problem.
+pub fn resolveInferredErrorSetUnion(pt: Zcu.PerThread, ty: Type) std.mem.Allocator.Error!?Type {
+    const zcu = pt.zcu;
+    const ip = &zcu.intern_pool;
+    if (ty.zigTypeTag(zcu) != .error_union) return ty;
+    const set_idx = ip.errorUnionSet(ty.toIntern());
+    if (ip.indexToKey(set_idx) != .inferred_error_set_type) return ty;
+    const ies_func = zcu.funcInfo(ip.iesFuncIndex(set_idx));
+    const resolved = ies_func.resolvedErrorSetUnordered(ip);
+    if (resolved == .none) return null;
+    const payload = Type.fromInterned(ip.errorUnionPayload(ty.toIntern()));
+    return try pt.errorUnionType(Type.fromInterned(resolved), payload);
+}

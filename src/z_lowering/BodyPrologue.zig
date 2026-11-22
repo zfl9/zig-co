@@ -11,7 +11,6 @@ const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
-const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -682,7 +681,7 @@ fn redirectRead(
     const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
     if (!outcome.ok) return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
     alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
-    CallSite.relinkSiteArgs(&self.tables.call_site_of, user, def, replacement);
+    if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
     return;
 }
 

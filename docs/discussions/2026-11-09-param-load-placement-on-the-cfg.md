@@ -317,7 +317,7 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 - 一个新的根集合查询（反向 BFS 或根 bitset），只对“同 drive 环”的 reader 跑；
 - 放置侧复用 `loads_by_user[container]`，不需要新的 emitter label 钩子（前提是容器在 R 之后）；
   需要把该 param 的 cycle readers 重定向到这条共享 load，`loadRedirect`/`redirectRead`/
-  `relinkSiteArgs` 的现有路径可以承担；
+  `relinkArg` 的现有路径可以承担；
 - 多条 cycle、多个根时，按组放置；如果任一组多根，序言一条就够，其他组的 per-reader/root
   load 可以让位给序言（序言支配全部）。
 

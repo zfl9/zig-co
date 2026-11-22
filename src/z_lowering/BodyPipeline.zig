@@ -15,7 +15,6 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
-const CallSite = @import("./CallSite.zig");
 const EmittedBody = @import("./EmittedBody.zig");
 const Emitter = @import("./Emitter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -284,7 +283,7 @@ fn lowerZFnBodyInner(
         return sink.refuse(FailureChannel.decodeAirFailure("no-ret-ty")));
     // z-dialect: an inferred error set resolves at body end (this body is fully analyzed by
     // pass time); size the concrete union, and fail loudly while it is still open.
-    if (try CallSite.resolveIesUnion(pt, result_ty)) |resolved| {
+    if (try TypeFacts.resolveInferredErrorSetUnion(pt, result_ty)) |resolved| {
         result_ty = resolved;
     } else {
         return sink.refuse(FailureChannel.decodeAirFailure("plan-ies-unresolved"));
