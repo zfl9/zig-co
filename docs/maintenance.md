@@ -332,7 +332,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
   yield-before-loop、cleanup 五例；`SuspensionGraph` 的 yield/zcall/根集合单测。
-- 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`/`entry`/`placement`；
+- 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`（根集合类别）/`entry`/`placement`/`reason`；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。

@@ -287,7 +287,7 @@ def main() -> int:
             log = pins.text(case)
             if "param-root-set:" not in log:
                 sys.exit(f"{case}: no param-root-set line in the compile log")
-            if "roots=1" not in log or "entry=false" not in log:
+            if "roots=single" not in log or "entry=false" not in log:
                 sys.exit(f"{case}: the reader's drive root is not a single continuation root")
             if "placement=prologue" in log:
                 sys.exit(f"{case}: a cycle reader fell back to the prologue")

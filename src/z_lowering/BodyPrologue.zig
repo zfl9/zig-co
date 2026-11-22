@@ -25,6 +25,7 @@ const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const LoadsByUser = SpliceTables.LoadsByUser;
+const RefReader = Operands.RefReader;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
@@ -96,15 +97,45 @@ const ParamCycleGroup = struct {
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// One cycle reader's drive-root answer, kept only long enough to log it after the whole parameter
-/// has been classified: a group's placement can still fall back because another reader in the same
-/// parameter has no usable container.
+/// How many drive entries can reach one reader, as a name rather than a saturated count: the graph
+/// answers `single`, `multiple` or `none`, and never promises a number for `multiple`.
+const DriveRootKind = enum {
+    none,
+    single,
+    multiple,
+
+    pub fn token(self: DriveRootKind) []const u8 {
+        return @tagName(self);
+    }
+};
+
+/// Why one cycle reader kept or lost its preheader load. The reason travels with the decision so a
+/// fallback names the reader that caused it instead of only showing the aggregate result.
+const RootDecisionReason = enum {
+    admissible,
+    root_not_single,
+    root_inside_container,
+    root_conflict,
+
+    pub fn token(self: RootDecisionReason) []const u8 {
+        return switch (self) {
+            .admissible => "admissible",
+            .root_not_single => "root-not-single",
+            .root_inside_container => "root-inside-container",
+            .root_conflict => "root-conflict",
+        };
+    }
+};
+
+/// One cycle reader's drive-root answer and the reason it kept or lost its preheader load. Every
+/// cycle reader gets a decision, even after the parameter has fallen back, so the transcript names
+/// all of them.
 const ParamRootDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
-    roots_count: u8,
+    root_kind: DriveRootKind,
     is_entry: bool,
-    accepted: bool,
+    reason: RootDecisionReason,
 };
 
 /// One parameter's rewrite state: the seven temporary lists the collection and classification
@@ -182,6 +213,9 @@ const ParamReaders = struct {
     /// entries, falls back to the single prologue load that dominates every ordinary reader.
     /// Cleanup groups are placed separately: their body entry is the only path the cancel arm
     /// takes, and a prologue load there would be paid by every normal drive.
+    ///
+    /// Every reader gets a decision even after the parameter has fallen back, so the transcript
+    /// names all of them and why each one could not keep its preheader load.
     pub fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
         for (self.cycle_readers.items) |user| {
             const user_node = prologue.emission_order.pos_of.get(user) orelse
@@ -198,64 +232,66 @@ const ParamReaders = struct {
                     @intFromEnum(container),
                 });
             const roots: SuspensionGraph.DriveRootSet = prologue.graph.driveRootSet(entry_root, user_node);
-            const root_count: u8 = switch (roots) {
-                .single => 1,
-                .multiple => 2,
-                .none => 0,
+            const root_kind: DriveRootKind = switch (roots) {
+                .single => .single,
+                .multiple => .multiple,
+                .none => .none,
             };
             const enters_at_entry = switch (roots) {
                 .single => |root| root == entry_root,
                 else => false,
             };
+            var reason: RootDecisionReason = .admissible;
+            var root_node: u32 = 0;
+            switch (roots) {
+                .single => |root| root_node = root,
+                .multiple, .none => reason = .root_not_single,
+            }
+            // A root inside the container means a drive can resume there without running the
+            // container's own instruction; a load hung on the container would not have run.
+            if (reason == .admissible and container_node < root_node) {
+                reason = .root_inside_container;
+            }
+            if (reason == .admissible) {
+                var group_index: ?usize = null;
+                for (self.groups.items, 0..) |*group, index| {
+                    if (group.container == container) {
+                        group_index = index;
+                        break;
+                    }
+                }
+                if (group_index) |index| {
+                    // One container, one load: every reader share of it must come from the same drive
+                    // entry, or the first reader's load is not guaranteed to have run on the other
+                    // reader's path.
+                    if (self.groups.items[index].root_node != root_node) {
+                        reason = .root_conflict;
+                    }
+                } else {
+                    try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
+                    group_index = self.groups.items.len - 1;
+                }
+                if (reason == .admissible) {
+                    try self.groups.items[group_index.?].readers.append(prologue.gpa, user);
+                }
+            }
             try self.root_decisions.append(prologue.gpa, .{
                 .reader = user,
                 .container = container,
-                .roots_count = root_count,
+                .root_kind = root_kind,
                 .is_entry = enters_at_entry,
-                .accepted = false,
+                .reason = reason,
             });
-            const root_node = switch (roots) {
-                .single => |root| root,
-                .multiple, .none => {
-                    self.fallback_to_prologue = true;
-                    break;
-                },
-            };
-            // A root inside the container means a drive can resume there without running the
-            // container's own instruction; a load hung on the container would not have run.
-            if (container_node < root_node) {
-                self.fallback_to_prologue = true;
-                break;
-            }
-            var group_index: ?usize = null;
-            for (self.groups.items, 0..) |*group, index| {
-                if (group.container == container) {
-                    group_index = index;
-                    break;
-                }
-            }
-            if (group_index) |index| {
-                // One container, one load: every reader share of it must come from the same drive
-                // entry, or the first reader's load is not guaranteed to have run on the other
-                // reader's path.
-                if (self.groups.items[index].root_node != root_node) {
-                    self.fallback_to_prologue = true;
-                    break;
-                }
-            } else {
-                try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
-                group_index = self.groups.items.len - 1;
-            }
-            try self.groups.items[group_index.?].readers.append(prologue.gpa, user);
-            self.root_decisions.items[self.root_decisions.items.len - 1].accepted = true;
+            if (reason != .admissible) self.fallback_to_prologue = true;
         }
         for (self.root_decisions.items) |decision| {
-            log.debug("param-root-set: container={d} reader={d} roots={d} entry={} placement={s}", .{
+            log.debug("param-root-set: container={d} reader={d} roots={s} entry={} placement={s} reason={s}", .{
                 @intFromEnum(decision.container),
                 @intFromEnum(decision.reader),
-                decision.roots_count,
+                decision.root_kind.token(),
                 decision.is_entry,
-                if (decision.accepted and !self.fallback_to_prologue) "preheader" else "prologue",
+                if (decision.reason == .admissible and !self.fallback_to_prologue) "preheader" else "prologue",
+                decision.reason.token(),
             });
         }
         if (self.fallback_to_prologue) {
@@ -271,8 +307,8 @@ const ParamReaders = struct {
     /// Between them it would re-point the readers whose own redirect has not been written yet --
     /// cleanup groups and container preheaders both sit after the prologue -- and their
     /// `redirectRead` would then find nothing, silently leaving its load dead and reporting a
-    /// placement that did not happen. A remaining reference reaches this dominating prologue load
-    /// instead.
+    /// placement that did not happen. When the prologue load exists, a remaining reference reaches
+    /// that dominating load; otherwise `auditUses` performs the same sweep as a check only.
     fn emit(
         self: *ParamReaders,
         prologue: *BodyPrologue,
@@ -289,7 +325,8 @@ const ParamReaders = struct {
 
         // The prologue load is laid down first because it has to dominate every reader it
         // serves; its readers are redirected with the others below, and the all-uses sweep that
-        // ends this parameter runs after them (see the note there).
+        // ends this parameter runs after them (see the note there). Without it the sweep still
+        // runs, as a check only, so no parameter skips the audit.
         const prologue_load: ?Air.Inst.Index = if (self.prologue_readers.items.len != 0) blk: {
             const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
             try prologue.emitted_body.append(prologue.gpa, load);
@@ -330,6 +367,8 @@ const ParamReaders = struct {
 
         if (prologue_load) |load| {
             try prologue.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
+        } else {
+            try prologue.auditUses(inst_count, arg_inst);
         }
         return;
     }
@@ -594,6 +633,31 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
     return;
 }
 
+/// Check the body's first `inst_count` instructions for a reference `old` that every placement
+/// should have redirected. This is the check-only half of `redirectUses`: a parameter whose readers
+/// all sit in cleanup bodies or loop preheaders has no dominating prologue load to sweep a leftover
+/// into, so `ParamReaders.emit` calls this instead of leaving the audit out.
+fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
+    var reader: RefReader = .{ .sema = self.sema };
+    for (0..inst_count) |j| {
+        const user: Air.Inst.Index = @enumFromInt(j);
+        if (user == old) continue;
+        const outcome = try Operands.walk(&reader, user, .{ .find = old });
+        if (!outcome.ok) {
+            return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
+        }
+        if (outcome.found) {
+            if (Operands.dataHoldsRef(self.sema, user, old)) |word| {
+                Operands.reportMissedRef(self.sema, user, old, word);
+            }
+            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
+                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user),
+            }));
+        }
+    }
+    return;
+}
+
 /// Register a load to splice in front of `user`. A reader may already hold loads for other
 /// values, and a container owns one shared load for all readers in its cycle group, so the list
 /// is appended to rather than replaced.
@@ -646,16 +710,13 @@ fn redirectRead(
     return;
 }
 
-/// Lay down a spilled definition: its slot pointer, the store that fills it, and a load at
-/// every reader a suspension separates from the definition. The definition dominates its
-/// readers, so the store runs on every path that reaches one; the slot pointer keeps every
-/// such load valid after the suspension.
-/// Lay down the slot pointer and the definition's store for every spilled value, then point each
-/// reader that crosses a suspension at a fresh load of that slot.
+/// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
+/// it; the emitter replays that store where the definition is laid down. Each reader a suspension
+/// separates from the definition then points at a fresh load of the slot, registered where that
+/// reader is emitted.
 ///
-/// Answers `false` when the operand walk does not model a reader: the shape it cannot enumerate
-/// is a failure the caller has to report, not a failure to allocate. Every prologue step that
-/// walks answers this way.
+/// An operand walk that cannot model a reader returns `error.ZLoweringFail` through the failure
+/// sink; an allocation failure keeps travelling unchanged.
 pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
@@ -687,9 +748,12 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             // derived the set without it; `placeReads` skips the same set.
             if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
-            self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr) catch |err| {
-                log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
-                return err;
+            self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr) catch |err| switch (err) {
+                error.ZLoweringFail => {
+                    log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
+                    return err;
+                },
+                else => return err,
             };
         }
     }
@@ -740,12 +804,12 @@ const ZeroWidthOrigin = enum {
     }
 };
 
-/// Point every reader of `def` at a fresh load of `slot_ptr`, or, when the value has no runtime
-/// bits, at the type's one possible value (`slot_ptr == null`). A load takes the read's own
-/// place, so it shares the arm with its consumer and no join can route around it; only an
-/// instruction the walk lays down can dangle, and a `br` into a container is that container's
-/// delivery, not a read of its result. The unmodeled tag goes into the recorded failure so the
-/// user-visible wording can name the construct instead of the stage.
+/// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the
+/// value has no runtime bits, at the type's one possible value named by `source.single`. A load
+/// takes the read's own place, so it shares the arm with its consumer and no join can route around
+/// it; only an instruction the walk lays down can dangle, and a `br` into a container is that
+/// container's delivery, not a read of its result. The unmodeled tag goes into the recorded failure
+/// so the user-visible wording can name the construct instead of the stage.
 ///
 /// `source` decides which of the two paths this is, so neither call site can ask for a load
 /// without storage or a single value without saying where the question came from.

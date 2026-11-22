@@ -324,13 +324,13 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 测量：
 
 - Debug-only census：对每个“同 drive 环”的 reader/container 记录
-  `param-root-set: container=<id> reader=<id> roots=<n> entry=<bool> placement=<preheader|prologue>`；
+  `param-root-set: container=<id> reader=<id> roots=<single|multiple|none> entry=<bool> placement=<preheader|prologue> reason=<...>`；
   当前语料（673 例）读数 **35** 个环 reader：**17** preheader（3 个首驱根、14 个续点根）＋ **18**
   多根退序言，**10** 例命中；
 - `tests-probe/param-load-natural-loop.zig` 是首驱入口测量夹具；`tests/zfn-param-natural-loop.zig`
   是“首驱跑完循环、之后两次 resume”的正式钉子；`tests/zfn-param-yield-before-loop.zig` 是续点
   入口的正式钉子（yield 之后的循环，单根 continuation，门同时断言 `param-root-set` 的
-  `roots=1 entry=false placement=preheader`）；
+  `roots=single entry=false placement=preheader`）；
 - `bench-late-param` 是“循环每轮挂起、reader 在循环之后”的形状，不是本项；
 - 读数进 `docs/perf-baseline.md`，并与 `bench-resume` 的噪声对比。
 

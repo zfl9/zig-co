@@ -625,7 +625,7 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 | 语料 / reject / 单测 / 门 | **677/677** Debug（`zfn-param-cleanup-multi-root`、`zfn-param-cleanup-two-params` 已入语料）／**99/99**／**82/82**／**41/41**；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
 | 门 `zfn-param-load` | **15** 个 pin；每个 pin 的每条形参 load 都必须有使用者（`load_result_is_read`），死 load 即红 |
 | 多参数 cleanup | 同一 cleanup body 读两个参数：入口处 `%17 = load i32, ptr %5`、`%18 = load i32, ptr %6` 两条，各喂自己的读者，事件两行同 `body_id=1`／`first_inst=9`、不同 `param_inst`；非 cancel 的 defer 路径仍每读者一条 |
-| 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=2 … placement=prologue` 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
+| 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=multiple … placement=prologue` 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
 | 帧字节 | **Δ0**（本项只改重定向顺序；未重跑 `frame-bytes.py`，不以未测读数报通过） |
 
 **读法**：cleanup 每任务的静态成本是每个被读参数一条 load（单参数 cleanup 即一条，而不是每个
