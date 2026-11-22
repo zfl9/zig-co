@@ -187,6 +187,7 @@ FIELD_KEYS = {
     "done_label",
     "yield_label",
     "ret_pos",
+    "ret_tags",
 }
 # The failure and self-check helpers whose `fmt` argument reaches a log line. The key check has to
 # read their call sites because the log literal lives in the helper, not at the call.
