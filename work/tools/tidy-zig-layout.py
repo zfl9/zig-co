@@ -238,27 +238,49 @@ def line_start_of(starts: list[int], offset: int) -> int:
 
 
 def introducing_return_start(
-    record: dict[str, Any], function_id: int | None, child_start: int
+    record: dict[str, Any], function_id: int | None, child_span: dict[str, int]
 ) -> int | None:
-    """Return the start of the `return` whose expression holds `child_start`.
+    """Return the start of the `return` this function's container rule should measure from.
 
-    The anonymous literal itself is not a container the index publishes, but its returned
-    expression is a span, so containment answers which statement introduced the child. The owner
-    keeps two returns in different functions from being confused; the narrowest containing
-    expression wins when returns are nested. No preceding line text is read here.
+    The literal being formatted is the anonymous container a factory *returns*; the index does not
+    publish it, so the rule keys on the named containers the factory's body declares. Those reach it
+    two ways, and the answer differs for each.
+
+    A factory declares its inputs before the literal (`const Slot = struct { ... };` then
+    `return struct { ... };`), so those children sit outside the expression and the statement is the
+    first `return` after the last of them. A returned literal that also declares containers inline
+    (`return struct { const VisitContext = ...; };`) has its children *inside* the expression, so
+    containment names the statement directly and the "after the last child" rule finds nothing.
+
+    Both arms filter by the owning function, and that check carries the weight: a factory may
+    declare a helper whose body holds containers and its own `return`, both inside the factory's
+    body span, so a text scan upwards or a nearest-return-by-position search measures the helper's
+    statement. A bare `return;` is excluded because it introduces no container.
     """
-    best: dict[str, Any] | None = None
-    for statement in record["return_statements"]:
-        if statement.get("function") != function_id:
-            continue
-        expr = statement["expr_span"]
-        if not (expr["start"] <= child_start < expr["end"]):
-            continue
-        if best is None or (expr["end"] - expr["start"]) < (
-            best["expr_span"]["end"] - best["expr_span"]["start"]
-        ):
-            best = statement
-    return None if best is None else best["span"]["start"]
+    returns = [
+        statement
+        for statement in record["return_statements"]
+        if statement.get("function") == function_id
+        and statement["expr_span"]["start"] != statement["expr_span"]["end"]
+    ]
+    containing = [
+        statement
+        for statement in returns
+        if statement["expr_span"]["start"] <= child_span["start"]
+        and child_span["end"] <= statement["expr_span"]["end"]
+    ]
+    if containing:
+        best = min(
+            containing,
+            key=lambda statement: statement["expr_span"]["end"] - statement["expr_span"]["start"],
+        )
+        return best["span"]["start"]
+    following = [
+        statement["span"]["start"]
+        for statement in returns
+        if statement["span"]["start"] > child_span["end"]
+    ]
+    return min(following, default=None)
 
 
 def attached_comment_start(raw: bytes, declaration_start: int) -> int:
@@ -839,6 +861,8 @@ def plan_function_local_containers(
             ),
             key=lambda container: container["span"]["start"],
         )
+        if not roots:
+            continue
         for previous, current in zip(roots, roots[1:]):
             trivia_start = attached_comment_start(raw, current["span"]["start"])
             if trivia_start <= previous["span"]["end"]:
@@ -864,10 +888,11 @@ def plan_function_local_containers(
                     line=raw.count(b"\n", 0, previous["span"]["end"]) + 1,
                 )
             )
-        if not roots:
-            continue
+        # The child with the largest end answers both arms: it is inside the returned expression
+        # when any child is, and it is the declaration the introducing `return` has to follow.
+        outermost_child = max(roots, key=lambda container: container["span"]["end"])
         statement_start = introducing_return_start(
-            record, function["id"], roots[0]["span"]["start"]
+            record, function["id"], outermost_child["span"]
         )
         if statement_start is None:
             continue

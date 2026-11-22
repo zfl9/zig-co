@@ -340,6 +340,43 @@ PY
 expect_green source_layout_tail_ok python3 "$TOOLS/../tidy-zig-layout.py" --check -v \
     --root "$T/source_layout_tail_ok/z_lowering"
 
+# tidy --blank-lines, the returned literal's introducing statement: a helper declared *inside*
+# the factory holds containers and its own `return`, and both sit in the factory's body span. A rule
+# that chose the nearest `return` by position would measure the helper's statement and write the
+# blank line in the wrong place; one that required expression containment would find no match at all
+# (the containers are declared *before* the returned literal) and skip the function silently. The
+# probe pins both halves: the helper keeps its own gap, and the factory gets one before its return.
+prepare source_layout_nested_return
+mkdir -p "$T/source_layout_nested_return"
+cat >"$T/source_layout_nested_return/probe.zig" <<'PROBE'
+fn outer() type {
+    const Inner = struct {
+        fn build() type {
+            const Deep = struct { x: u8 };
+            return Deep;
+        }
+    };
+    _ = Inner;
+    const N = 4;
+    return struct {
+        slots: [N]u8,
+    };
+}
+PROBE
+expect_red source_layout_nested_return 'before the returned container in outer' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --check -v --root "$T/source_layout_nested_return/probe.zig"
+expect_red source_layout_nested_return_helper 'before the returned container in build' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --check -v --root "$T/source_layout_nested_return/probe.zig"
+
+# The boundary: applying the plan twice must reach a fixed point, or the gate would keep reporting
+# a file it already rewrote.
+cp "$T/source_layout_nested_return/probe.zig" "$T/source_layout_nested_return/fixed.zig"
+python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --apply \
+    --root "$T/source_layout_nested_return/fixed.zig" >/dev/null 2>&1
+expect_green source_layout_nested_return_idempotent \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/source_layout_nested_return/fixed.zig"
+
 # 1e. test registration: a module missing from the facade test block. Its root type is never
 # created, so its tests drop out of `test-unit`; the gate derives the file set from the directory,
 # so a green here would mean the registration list is not being read.
