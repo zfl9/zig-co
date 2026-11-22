@@ -134,12 +134,9 @@ pub fn lowerFnBody(
             TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
         if (record.z_spawn_count > 0) {
-            // The count is the zfn's plan-rebuild trigger; a plain body has no plan to rebuild.
-            if (TaskSpawn.expand(pt, sema, &failures)) |expanded_count| {
-                _ = expanded_count;
-            } else |err| {
-                try failures.absorb(err);
-            }
+            // The count is the zfn's plan-rebuild trigger; a plain body has no plan to rebuild, so it
+            // is discarded here and read only in `BodyEmission.expand`.
+            _ = TaskSpawn.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
     }
 
