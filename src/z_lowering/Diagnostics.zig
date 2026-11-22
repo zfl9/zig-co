@@ -15,8 +15,8 @@ const abortCompilation = FailureChannel.abortCompilation;
 
 /// The two lines every internal failure opens with: the compiler-failed wording and the note that says
 /// the program is not at fault. Neither line names the case -- the caller adds one note naming the
-/// check or the unlowered instruction, because a failure that names itself in the opening line and a
-/// names itself in a note are read (and grepped) differently.
+/// check or the unlowered instruction, because a failure that names itself in the opening line and one
+/// that names itself in a note are read (and grepped) differently.
 fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.ErrorMsg {
     const msg = try sema.errMsg(
         fn_src,
@@ -163,7 +163,7 @@ fn reportDecodeNote(
 /// keeps one is as unlowered as a body that keeps any other frontend tag. Excluding it would hide
 /// exactly the instruction the assert is about to reject; naming it first would blame a prologue
 /// artifact instead of the z instruction that failed, which is why the count covers all six while
-/// `firstUnlowered` prefers an expandable tag.
+/// `firstUnlowered` prefers a frontend instruction other than `z_task`.
 /// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
 pub fn countUnlowered(tags: []const Air.Inst.Tag) usize {
