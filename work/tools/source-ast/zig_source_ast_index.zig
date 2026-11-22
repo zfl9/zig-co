@@ -82,6 +82,20 @@ pub const ConditionalFact = struct {
     else_span: Span,
 };
 
+/// A `return` statement, split from the expression it returns.
+///
+/// `span` covers the keyword through the semicolon; `expr_span` covers only the returned
+/// expression and is empty for a bare `return`. A consumer that needs the statement introducing
+/// an anonymous result literal can read the statement's own start instead of scanning preceding
+/// lines for a word that happens to begin with `return`. `function` is the innermost function
+/// holding the statement, or null at container scope.
+pub const ReturnFact = struct {
+    id: u32,
+    function: ?u32,
+    span: Span,
+    expr_span: Span,
+};
+
 pub const FieldFact = struct {
     id: u32,
     container_id: u32,
@@ -152,6 +166,18 @@ pub const RootFieldFact = struct {
     span: Span,
 };
 
+/// One `test` declaration wherever it is written. The file's root type is what registers its
+/// file-scope tests; a test nested in a container needs that container analyzed separately and is
+/// invisible to a gate that only reads the root declaration list. Publishing the owner lets a gate
+/// require file scope without guessing it from indentation or brace depth.
+pub const TestDeclarationFact = struct {
+    id: u32,
+    /// Null only for a test written at file scope.
+    container_id: ?u32,
+    name: ?[]const u8,
+    span: Span,
+};
+
 /// One declaration whose initializer is a struct or array literal, published as the spans a
 /// rewrite needs.
 ///
@@ -198,11 +224,13 @@ pub const Index = struct {
     cases: std.ArrayList(SwitchCaseFact),
     loops: std.ArrayList(LoopFact),
     conditionals: std.ArrayList(ConditionalFact),
+    return_statements: std.ArrayList(ReturnFact),
     labels: std.ArrayList([]const u8),
     containers: std.ArrayList(ContainerFact),
     fields: std.ArrayList(FieldFact),
     members: std.ArrayList(MemberFact),
     root_declarations: std.ArrayList(RootDeclarationFact),
+    test_declarations: std.ArrayList(TestDeclarationFact),
     root_fields: std.ArrayList(RootFieldFact),
     initializers: std.ArrayList(InitializerFact),
 
@@ -213,11 +241,13 @@ pub const Index = struct {
             .cases = .empty,
             .loops = .empty,
             .conditionals = .empty,
+            .return_statements = .empty,
             .labels = .empty,
             .containers = .empty,
             .fields = .empty,
             .members = .empty,
             .root_declarations = .empty,
+            .test_declarations = .empty,
             .root_fields = .empty,
             .initializers = .empty,
         };
@@ -229,11 +259,13 @@ pub const Index = struct {
         self.cases.deinit(allocator);
         self.loops.deinit(allocator);
         self.conditionals.deinit(allocator);
+        self.return_statements.deinit(allocator);
         self.labels.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
         self.members.deinit(allocator);
         self.root_declarations.deinit(allocator);
+        self.test_declarations.deinit(allocator);
         self.root_fields.deinit(allocator);
         self.initializers.deinit(allocator);
     }
@@ -500,6 +532,42 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         conditional.id = @intCast(position);
     }
 
+    // A return is a statement the layout rules need by its own span, not by the text written in
+    // front of it: an anonymous result literal's named children are indexed, but the literal that
+    // introduces them is not, and the return expression is the span that holds them.
+    for (node_tags, 0..) |tag, raw_index| {
+        if (tag != .@"return") continue;
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const span = source_ast.nodeSpan(tree, node);
+        const returned = tree.nodeData(node).opt_node.unwrap();
+        try index.return_statements.append(allocator, .{
+            .id = @intCast(index.return_statements.items.len),
+            .function = containingFunction(
+                index.functions.items,
+                span,
+                index.functions.items.len,
+            ),
+            .span = span,
+            .expr_span = if (returned) |expression|
+                source_ast.nodeSpan(tree, expression)
+            else
+                Span{ .start = 0, .end = 0 },
+        });
+    }
+    std.mem.sort(
+        ReturnFact,
+        index.return_statements.items,
+        {},
+        struct {
+            fn lessThan(_: void, left: ReturnFact, right: ReturnFact) bool {
+                return left.span.start < right.span.start;
+            }
+        }.lessThan,
+    );
+    for (index.return_statements.items, 0..) |*statement, position| {
+        statement.id = @intCast(position);
+    }
+
     // Every top-level declaration, not only the ones another fact happens to publish. A file-scope
     // `const` is invisible to the member list by design, and an import is exactly the declaration a
     // layout rule has to recognize first. `rootDecls` is the parser's own file-scope list, so this
@@ -524,6 +592,22 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             .kind = rootDeclarationKind(tree, node),
             .span = source_ast.nodeSpan(tree, node),
             .is_import = rootDeclarationIsImport(tree, node),
+        });
+    }
+
+    // Tests are declarations too, but their owner is the registration question: a file-scope test
+    // is registered when the facade creates the module's root type, while a nested one is not.
+    // `root_declarations` already lists the file-scope ones; this list adds the owner so a gate can
+    // name the nested case instead of inferring scope from text.
+    for (node_tags, 0..) |tag, raw_index| {
+        if (tag != .test_decl) continue;
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const span = source_ast.nodeSpan(tree, node);
+        try index.test_declarations.append(allocator, .{
+            .id = @intCast(index.test_declarations.items.len),
+            .container_id = containingContainer(index.containers.items, span, index.containers.items.len),
+            .name = rootDeclarationName(tree, node),
+            .span = span,
         });
     }
 
@@ -1342,6 +1426,56 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
     try std.testing.expectEqualStrings("prototype", index.root_declarations.items[6].name.?);
     try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[7].name.?);
     try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[8].name);
+}
+
+test "test declarations publish the owner container" {
+    const source =
+        "test \"root\" {}\n" ++
+        "const Owner = struct {\n" ++
+        "    test \"nested\" {}\n" ++
+        "};\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), index.containers.items.len);
+    try std.testing.expectEqual(@as(usize, 2), index.test_declarations.items.len);
+    try std.testing.expectEqual(@as(?u32, null), index.test_declarations.items[0].container_id);
+    try std.testing.expectEqualStrings("\"root\"", index.test_declarations.items[0].name.?);
+    try std.testing.expectEqual(index.containers.items[0].id, index.test_declarations.items[1].container_id.?);
+    try std.testing.expectEqualStrings("\"nested\"", index.test_declarations.items[1].name.?);
+}
+
+test "return statements publish the returned expression" {
+    const source =
+        "fn make() type {\n" ++
+        "    return struct { a: u32 };\n" ++
+        "}\n" ++
+        "fn bare() void {\n" ++
+        "    return;\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 2), index.return_statements.items.len);
+    const returned = index.return_statements.items[0];
+    const bare = index.return_statements.items[1];
+    try std.testing.expect(returned.function != null);
+    try std.testing.expect(bare.function != null);
+    try std.testing.expect(returned.expr_span.end > returned.expr_span.start);
+    try std.testing.expect(std.mem.indexOf(
+        u8,
+        document.source[returned.expr_span.start..returned.expr_span.end],
+        "struct",
+    ) != null);
+    try std.testing.expectEqual(@as(u32, 0), bare.expr_span.end - bare.expr_span.start);
 }
 
 test "initializer facts separate a typed literal from an anonymous one" {

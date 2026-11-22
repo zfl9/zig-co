@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -159,10 +159,12 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             "switches",
             "loops",
             "conditionals",
+            "return_statements",
             "containers",
             "members",
             "fields",
             "root_declarations",
+            "test_declarations",
             "root_fields",
             "initializers",
             "token_facts",

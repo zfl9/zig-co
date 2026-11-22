@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 10;
+const SchemaVersion: u32 = 12;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -189,6 +189,27 @@ pub fn emitBatch(
 
             try output.objectField("is_import");
             try output.write(declaration.is_import);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("test_declarations");
+        try output.beginArray();
+        for (index.test_declarations.items) |test_declaration| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(test_declaration.id);
+
+            try output.objectField("container_id");
+            try writeOptionalId(&output, test_declaration.container_id);
+
+            try output.objectField("name");
+            try writeOptionalText(&output, test_declaration.name);
+
+            try output.objectField("span");
+            try writeSpan(&output, test_declaration.span);
 
             try output.endObject();
         }
@@ -386,6 +407,27 @@ pub fn emitBatch(
 
             try output.objectField("else_span");
             try writeSpan(&output, conditional.else_span);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        try output.objectField("return_statements");
+        try output.beginArray();
+        for (index.return_statements.items) |statement| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(statement.id);
+
+            try output.objectField("function");
+            try writeOptionalId(&output, statement.function);
+
+            try output.objectField("span");
+            try writeSpan(&output, statement.span);
+
+            try output.objectField("expr_span");
+            try writeSpan(&output, statement.expr_span);
 
             try output.endObject();
         }
