@@ -51,11 +51,11 @@ Usage:
         [--blank-lines] [--literal-types] [--verbose] [--unused-decls] [--literal-check]
 
 `--literal-check` switches the literal rule to detection, the way `--unused-decls` does for
-declarations: it reports the declarations still spelled with a typed literal and exits 1, so the rule can
-be enforced by a gate instead of by whoever remembers to run the rewriter. It reports only the
-rewrites the apply mode would perform, never the ones it declines for a stated reason. The rule is
-not a gate on this tree yet: turning the tree over to the anonymous spelling and adding the gate
-are one change, because a gate arrives red on the tree it lands on.
+declarations: it reports the declarations still spelled with a typed literal and exits 1. It reports
+only the rewrites the apply mode would perform, never the ones it declines for a stated reason.
+`work/gates.sh` runs it as the `literal-types` gate, so the spelling stays enforced instead of
+resting on whoever remembers to run the rewriter; `source-layout` runs `--check` the same way for
+the blank-line and test-order rules.
 
 Exit status is 0 on a successful dry run, apply or check, 1 when a detection mode finds something,
 2 on an index or layout error.
@@ -1048,9 +1048,22 @@ def find_unused_declarations(raw: bytes, record: dict[str, Any]) -> list[RootDec
     alias's right-hand side names its module inside the alias's own statement, so the module stays
     alive exactly while the alias does.
 
-    `pub` and `export` are kept unconditionally: the consumer the text cannot see is another file
-    or the C ABI. `extern` is not exempt -- it declares a symbol defined elsewhere, and the only
-    consumer that declaration can have is a call from this file, which the scan above already sees.
+    `pub` and `export` are kept unconditionally. Both are "the consumer is not text in this file",
+    but for two different reasons, and the two tools that ask must not be confused:
+
+      * `export` publishes a C ABI symbol, so its consumer is the linker and can never be a name
+        this file spells. The question here is "is this declaration used at all", and a
+        declaration whose only use is being exported is used. Removing such a declaration deletes
+        the symbol, so this detector must not report it.
+      * `pub` makes the declaration nameable from another `.zig`, which is outside this file too.
+        The `pub-visibility` gate asks a different question -- is this `pub` earned by a caller
+        somewhere -- and it deliberately does not exempt `export`, so a `pub export fn` nothing
+        elsewhere names is reported there as a surplus `pub`. `export` alone still publishes the
+        symbol, so dropping that `pub` costs no ABI.
+
+    No other keyword does either job: `extern` only says the symbol is defined elsewhere and grants
+    no visibility of its own, so `extern fn helper()` is exactly as file-private as `fn helper()`
+    until something in this file calls it.
     """
     found = root_declarations(raw, record)
     spans = {item.name: (item.declaration.start, item.declaration.end) for item in found}
