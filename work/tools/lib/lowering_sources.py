@@ -33,17 +33,12 @@ from zig_source_ast_client import SourceAstError, load_files  # noqa: E402
 FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 DIRECTORY = REPO_ROOT / "src" / "z_lowering"
 
-ENTITY_ARRAYS = (
-    "containers",
-    "fields",
-    "members",
-    "functions",
-    "switches",
-    "loops",
-    "conditionals",
-    "root_declarations",
-    "root_fields",
-)
+# Arrays the merge does not treat as entities: they hold no id, so nothing to rebase.
+NON_ENTITY_ARRAYS = frozenset({"token_facts"})
+
+# The scalar record fields a file record carries besides its arrays.
+SCALAR_FIELDS = frozenset({"path", "parse_errors", "source_length"})
+
 ID_KEYS = ("id", "parent", "container_id", "function", "switch_id")
 
 
@@ -73,6 +68,28 @@ def shift(value: Any, delta: int) -> Any:
             }
         return {key: shift(item, delta) for key, item in value.items()}
     return value
+
+
+def entity_arrays(records: dict[str, dict[str, Any]]) -> tuple[str, ...]:
+    """Return the fact arrays the merge rebases, derived from what the bridge actually publishes.
+
+    A file record is its scalar fields plus its arrays, and every array but the ones in
+    `NON_ENTITY_ARRAYS` holds facts that carry an id or a span. Deriving the set is what keeps a
+    new fact from being silently left out: the previous version listed the arrays by hand, and
+    `return_statements`/`test_declarations`/`initializers` were absent from the merged record for
+    as long as they have existed.
+    """
+    names: set[str] = set()
+    for record in records.values():
+        for name, value in record.items():
+            if name in SCALAR_FIELDS or name in NON_ENTITY_ARRAYS:
+                continue
+            if not isinstance(value, list):
+                raise SourceAstError(
+                    f"source AST record field {name!r} is neither a scalar nor an array"
+                )
+            names.add(name)
+    return tuple(sorted(names))
 
 
 def max_identifier(items: list[dict], key: str = "id") -> int:
@@ -178,7 +195,13 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
         "parse_errors": 0,
         "source_length": offset,
     }
-    bases = {name: 0 for name in ENTITY_ARRAYS}
+    # The entity arrays are whatever the bridge published minus the two known exceptions, so a
+    # fact added to the bridge is merged without an edit here. Every one of them is rebased by
+    # `id` (its own namespace), `function` (the `functions` array), `container_id` (the
+    # `containers` array) or a span; `identifier_namespace` owns that mapping and fails loudly on a
+    # key it has not been taught.
+    entity_names = entity_arrays(records)
+    bases = {name: 0 for name in entity_names}
     field_index = 0
     for path in paths:
         record = records[str(path)]
@@ -187,7 +210,7 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
         start = origins[[item[2] for item in origins].index(path)][0]
         file_bases = dict(bases)
 
-        for name in ENTITY_ARRAYS:
+        for name in entity_names:
             # Rebase the whole item, not a list of known span keys: a fact the bridge adds later
             # carries its spans under a name this module has never heard of, and a key whitelist
             # would leave those offsets file-local while reporting them as merged offsets. That is
@@ -202,11 +225,13 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
             merged.setdefault(name, []).extend(items)
             bases[name] += max_identifier(record[name]) + 1
 
+        # `field_start` above indexes the concatenated `fields` array, so it moves by the fields of
+        # every file before this one rather than by a span rebase.
         field_index += len(record["fields"])
         facts = [shift(fact, start) for fact in record["token_facts"]]
         merged.setdefault("token_facts", []).extend(facts)
 
-    for name in (*ENTITY_ARRAYS, "token_facts"):
+    for name in (*entity_names, "token_facts"):
         merged.setdefault(name, [])
     source = MergedSourceText(paths[0], b"".join(raw_parts), origins)
     return LoweringSourceSet(merged, source)

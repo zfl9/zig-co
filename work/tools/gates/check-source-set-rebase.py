@@ -37,9 +37,9 @@ from zig_source_ast_client import SourceAstError, load_files  # noqa: E402
 
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 
-# The arrays `lowering_sources` rebases. `token_facts` is rebased the same way but holds no ids, so
-# it is included for the span check and skipped by the identifier part.
-ENTITY_ARRAYS = lowering_sources.ENTITY_ARRAYS
+# `token_facts` is rebased the same way as the entity arrays but holds no ids, so it is checked for
+# spans only. The entity list itself is derived from the records on every run rather than imported,
+# because a list this gate inherited could be wrong for the same reason the merge's list was.
 FACT_ARRAYS = ("token_facts",)
 
 
@@ -97,7 +97,7 @@ def main(argv: list[str]) -> int:
         begin = delta
         end = delta + len(record and path.read_bytes()) + 1
 
-        for name in (*ENTITY_ARRAYS, *FACT_ARRAYS):
+        for name in (*lowering_sources.entity_arrays(records), *FACT_ARRAYS):
             merged_items = [
                 item
                 for item in source_set.record.get(name, ())
