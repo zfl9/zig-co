@@ -223,9 +223,9 @@ pub fn appendOptionalPayload(
     } } });
 }
 
-// z-dialect: z_label pure labeling (void result; id carried by the ZLabel payload).
-pub fn appendZLabel(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
-    const payload = try writer.sema.addExtra(Air.ZLabel{ .id = id });
+// z-dialect: z_label pure labeling (void result; the label number lives in the ZLabel payload).
+pub fn appendZLabel(writer: *AirWriter, label: u32) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.sema.addExtra(Air.ZLabel{ .id = label });
     return writer.appendInst(.{ .tag = .z_label, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = payload,
@@ -329,10 +329,10 @@ pub fn appendSwitchBr(
     } } });
 }
 
-// z-dialect: append z_br (static direct jump; void result; id carried by the ZBr
-// payload).
-pub fn appendZBr(writer: *AirWriter, id: u32) Zcu.SemaError!Air.Inst.Index {
-    const payload = try writer.sema.addExtra(Air.ZBr{ .id = id });
+// z-dialect: append z_br (static direct jump; void result; the label number lives in the
+// ZBr payload).
+pub fn appendZBr(writer: *AirWriter, label: u32) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.sema.addExtra(Air.ZBr{ .id = label });
     return writer.appendInst(.{ .tag = .z_br, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = payload,
