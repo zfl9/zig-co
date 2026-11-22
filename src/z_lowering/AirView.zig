@@ -139,8 +139,11 @@ pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// `writeBodyAt` states the same rule for the replacement bodies it re-points.
 pub fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaError!u32 {
     const gpa = sema.gpa;
-    const payload = try sema.addExtra(Air.Block{ .body_len = @intCast(members.len) });
-    try sema.air_extra.ensureUnusedCapacity(gpa, members.len);
+    // Reserve the header and its members together: a second growth would move a slice a caller
+    // took from `air_extra` before this call.
+    const payload_words = @typeInfo(Air.Block).@"struct".fields.len + members.len;
+    try sema.air_extra.ensureUnusedCapacity(gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = @intCast(members.len) });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
     return payload;
 }

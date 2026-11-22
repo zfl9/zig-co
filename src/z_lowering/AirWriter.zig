@@ -84,7 +84,9 @@ pub fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu
     const zcu = writer.sema.pt.zcu;
     const pointee = AirView.of(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
     if (!pointee.hasRuntimeBits(zcu)) {
-        abortCompilation("z lowering pass built a store through a zero-width pointee", .{});
+        abortCompilation("z lowering pass built a store through a zero-width pointee: lhs={d} pointee={d}", .{
+            @intFromEnum(lhs), @intFromEnum(pointee.toIntern()),
+        });
     }
     return writer.appendInst(.{ .tag = .store, .data = .{ .bin_op = .{
         .lhs = lhs,
@@ -103,8 +105,11 @@ pub fn appendCall(
     args: []const Air.Inst.Ref,
 ) Zcu.SemaError!Air.Inst.Index {
     const sema = writer.sema;
-    const call_payload = try sema.addExtra(Air.Call{ .args_len = @intCast(args.len) });
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, args.len);
+    // Reserve the header and its trailing refs together: a second growth would move any slice a
+    // caller took from `air_extra` before this call.
+    const payload_words = @typeInfo(Air.Call).@"struct".fields.len + args.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const call_payload = sema.addExtraAssumeCapacity(Air.Call{ .args_len = @intCast(args.len) });
     for (args) |arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(arg));
     return writer.appendInst(.{ .tag = .call, .data = .{ .pl_op = .{
         .operand = callee,
@@ -164,7 +169,7 @@ pub fn appendSub(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.S
     } } });
 }
 
-pub fn appendOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+pub fn appendBitOr(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
     return writer.appendInst(.{ .tag = .bit_or, .data = .{ .bin_op = .{
         .lhs = lhs,
         .rhs = rhs,
@@ -247,10 +252,28 @@ fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"stru
     return items;
 }
 
+/// Count every word the one-reservation switch payload writes. A lost range word would shift
+/// every later case, so the reservation and the writer share this one count.
+fn switchPayloadWordCount(cases: []const SwitchCasePlan) usize {
+    const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
+    const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
+    var words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
+    for (cases) |case| {
+        words += case_header_len + case.items.len + case.ranges.len * 2 + 1;
+    }
+    return words;
+}
+
+/// Bit position of one prong hint inside its `u32` bag. The else prong follows the cases, so its
+/// index can start a new bag when the case count is an exact multiple of the bag size.
+fn switchHintShift(index: usize) u5 {
+    return @intCast(Air.SwitchBr.hint_bits * (index % Air.SwitchBr.hints_per_bag));
+}
+
 /// Pack one prong hint into the ten-per-word bags `Air.SwitchBr.getHint` reads: three bits per
 /// prong, first prong in the low bits.
 fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void {
-    const shift: u5 = @intCast(Air.SwitchBr.hint_bits * (index % Air.SwitchBr.hints_per_bag));
+    const shift = switchHintShift(index);
     words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
 }
 
@@ -272,12 +295,8 @@ pub fn appendSwitchBr(
     else_hint: std.builtin.BranchHint,
 ) Zcu.SemaError!Air.Inst.Index {
     const sema = writer.sema;
-    const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
+    const payload_words = switchPayloadWordCount(cases);
     const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
-    var payload_words = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
-    for (cases) |case| {
-        payload_words += case_header_len + case.items.len + case.ranges.len * 2 + 1;
-    }
     const first_word = sema.air_extra.items.len;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
     const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
@@ -350,12 +369,14 @@ pub fn appendCondBr(
     else_body: []const Air.Inst.Index,
 ) Zcu.SemaError!Air.Inst.Index {
     const sema = writer.sema;
-    const payload = try sema.addExtra(Air.CondBr{
+    // One reservation covers the header and both bodies for the same reason as `appendCall`.
+    const payload_words = @typeInfo(Air.CondBr).@"struct".fields.len + then_body.len + else_body.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.CondBr{
         .then_body_len = @intCast(then_body.len),
         .else_body_len = @intCast(else_body.len),
         .branch_hints = .{},
     });
-    try sema.air_extra.ensureUnusedCapacity(sema.gpa, then_body.len + else_body.len);
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_body));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
     return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
@@ -397,4 +418,29 @@ pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void
     log.debug("store-of-alloc: context={s} inst={d} air_len={d}", .{
         context.token(), @intFromEnum(idx), sema.air_instructions.len,
     });
+}
+
+test "switch payload word count pins each case span" {
+    const one_range = [_][2]Air.Inst.Ref{.{ .none, .none }};
+    const two_ranges = [_][2]Air.Inst.Ref{ .{ .none, .none }, .{ .none, .none } };
+    const body: Air.Inst.Index = @enumFromInt(0);
+    const cases = [_]SwitchCasePlan{
+        .{ .items = &.{}, .ranges = &.{}, .body = body, .hint = .none },
+        .{ .items = &.{.none}, .ranges = &one_range, .body = body, .hint = .none },
+        .{ .items = &.{ .none, .none }, .ranges = &two_ranges, .body = body, .hint = .none },
+    };
+    // Header (2) + one hint bag + else body (1) + case words (4 + 7 + 10).
+    try std.testing.expectEqual(@as(usize, 25), switchPayloadWordCount(&cases));
+}
+
+test "switch hint bags include the else prong" {
+    try std.testing.expectEqual(@as(u5, 0), switchHintShift(0));
+    try std.testing.expectEqual(@as(u5, 27), switchHintShift(9));
+    try std.testing.expectEqual(@as(u5, 0), switchHintShift(10));
+    try std.testing.expectEqual(@as(u5, 0), switchHintShift(20));
+    var cases: [20]SwitchCasePlan = undefined;
+    for (&cases) |*case| case.* = .{ .items = &.{}, .ranges = &.{}, .body = @enumFromInt(0), .hint = .none };
+    try std.testing.expectEqual(@as(usize, 40), switchPayloadWordCount(cases[0..9]));
+    try std.testing.expectEqual(@as(usize, 45), switchPayloadWordCount(cases[0..10]));
+    try std.testing.expectEqual(@as(usize, 86), switchPayloadWordCount(cases[0..20]));
 }

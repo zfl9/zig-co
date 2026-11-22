@@ -400,7 +400,7 @@ fn emitDriveCalleeOperands(
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
     );
     try out.append(gpa, align_minus_one_inst);
-    const aligned_size_inst = try writer.appendOr(
+    const aligned_size_inst = try writer.appendBitOr(
         Air.internedToRef((try pt.intValue(usize_ty, head_size - 1)).toIntern()),
         align_minus_one_inst.toRef(),
     );
