@@ -443,19 +443,26 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
     // third native return (or a return under another label) means the emitter grew a path that
     // leaves the shared pair -- exactly the shape the cancel-guard elision assumes does not exist.
     var native_ret_positions: [2]usize = undefined;
-    var native_ret_tags: [2]Air.Inst.Tag = undefined;
     var native_ret_count: usize = 0;
     var done_pos: ?usize = null;
     var yield_pos: ?usize = null;
     for (self.body, 0..) |inst, pos| {
         const tag = AirView.tagOf(self.sema, inst);
         switch (tag) {
-            .ret, .ret_safe, .ret_load => {
-                if (native_ret_count < native_ret_positions.len) {
-                    native_ret_positions[native_ret_count] = pos;
-                    native_ret_tags[native_ret_count] = tag;
-                }
+            .ret => {
+                if (native_ret_count < native_ret_positions.len) native_ret_positions[native_ret_count] = pos;
                 native_ret_count += 1;
+            },
+            // The terminal tail uses `AirWriter.appendRet`, whose only spelling is `.ret`. A source
+            // return that still carries one of these tags was rewritten to `z_br done` before
+            // emission, so finding one here is the same mis-emission as a third return. Refuse on
+            // sight instead of counting a tag the exit pair can never accept.
+            .ret_safe, .ret_load => {
+                return self.failures.refuse(FailureChannel.emittedBodyFailure(
+                    .exit_pair,
+                    "native_ret={d} ret_pos={d} ret_tag={s}",
+                    .{ native_ret_count, pos, @tagName(tag) },
+                ));
             },
             .z_label => {
                 const id = view.extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
@@ -482,18 +489,11 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
             .{ done_at, yield_at, self.body.len },
         ));
     }
-    if (native_ret_positions[0] != done_at + 1 or
-        AirView.tagOf(self.sema, self.body[done_at + 1]) != .ret or
-        native_ret_positions[1] != yield_at + 1 or
-        AirView.tagOf(self.sema, self.body[yield_at + 1]) != .ret)
-    {
+    if (native_ret_positions[0] != done_at + 1 or native_ret_positions[1] != yield_at + 1) {
         return self.failures.refuse(FailureChannel.emittedBodyFailure(
             .exit_pair,
-            "done_label={d} yield_label={d} ret_pos={d},{d} ret_tags={s},{s}",
-            .{
-                done_at,                      yield_at,                     native_ret_positions[0], native_ret_positions[1],
-                @tagName(native_ret_tags[0]), @tagName(native_ret_tags[1]),
-            },
+            "done_label={d} yield_label={d} ret_pos={d},{d}",
+            .{ done_at, yield_at, native_ret_positions[0], native_ret_positions[1] },
         ));
     }
 }
