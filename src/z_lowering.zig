@@ -26,6 +26,7 @@ test {
     _ = @import("z_lowering/FlatPlan.zig");
     _ = @import("z_lowering/FrameLayout.zig");
     _ = @import("z_lowering/InstLoc.zig");
+    _ = @import("z_lowering/InstTable.zig");
     _ = @import("z_lowering/LocalAddress.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
     _ = @import("z_lowering/PlanSession.zig");
@@ -48,4 +49,5 @@ test {
     _ = @import("z_lowering/TaskDrive.zig");
     _ = @import("z_lowering/TaskSpawn.zig");
     _ = @import("z_lowering/TypeFacts.zig");
+    _ = @import("z_lowering/UsersIndex.zig");
 }

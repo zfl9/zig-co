@@ -24,7 +24,8 @@
 `import-boundaries` 禁止外部直接 import 内部文件。
 
 内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、`TypeFacts.zig`（共享类型事实与类型派生值）、
-`Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
+`Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
+`InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
@@ -36,10 +37,11 @@
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
 依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 与 `TypeFacts.zig` 只依赖 `FailureChannel.zig` 及上游；`TagSets.zig`、
-`SpillRecord.zig` 也是叶；`Operands.zig` 只向 `AirView.zig`／`BodyTree.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
-`BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引，
-因此它向 `Operands.zig` 取依赖来填表；`SpillAnalysis.zig` 只向 `AirView.zig`／`BodyTree.zig`／
-`EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig` 取依赖。
+`SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig` 也是叶（后两者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
+`Operands.zig` 只向 `AirView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
+`BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
+因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
+`EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig`／`UsersIndex.zig` 取依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 `SpliceTables.zig` 是只依赖 `std` 与 `Air.zig` 的叶模块：prologue 写入两张 splice 表，pipeline 持有并在失败时释放，emitter 回放其中的 load/store 指令。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，

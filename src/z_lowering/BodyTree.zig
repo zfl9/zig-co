@@ -11,6 +11,7 @@ const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstTable = @import("./InstTable.zig");
 const BodyRef = AirView.BodyRef;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -131,127 +132,6 @@ const Audit = enum {
     }
 };
 
-/// A table dense over AIR instruction indices. The body tree and the emission order each answer one
-/// such question per instruction ("which body is this in", "where does it stand", "did the emission
-/// order record it"), and the spill pair loop asks the same questions once per pair: a hash lookup per
-/// question was the pass's dominant cost on wide bodies, an array index is not. `unset` records what
-/// the maps recorded by absence -- an index no walk reached, either a superseded Sema instruction or
-/// a stand-in appended after the table was filled -- and a query past the filled range answers the
-/// same way, so callers need no bounds check of their own.
-pub const InstTable = struct {
-    pub const unset = std.math.maxInt(u32);
-
-    values: std.ArrayListUnmanaged(u32) = .empty,
-
-    pub fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
-        self.values.deinit(gpa);
-    }
-
-    /// Sizes the table for `count` instructions and clears every entry. Callers size it once the
-    /// instruction range they will record is settled; only the setters below write inside that
-    /// range.
-    pub fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
-        try self.values.resize(gpa, count);
-        @memset(self.values.items, unset);
-    }
-
-    pub fn set(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
-        const index = @intFromEnum(inst);
-        // Recording an index the table was not sized for means the fill ran before the AIR stopped
-        // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
-        self.values.items[index] = value;
-    }
-
-    /// Record the value for an index that has none. `body_of` is filled that way: a body lists its
-    /// own members and no two bodies list the same instruction, which is what lets the redefinition
-    /// barrier read `body_of(def) == body_id` as "this body lists the definition". A second claimant
-    /// would make those two spellings disagree, so it fails here instead of settling by last write.
-    fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
-        const index = @intFromEnum(inst);
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
-        const previous = self.values.items[index];
-        alwaysAssert(previous == unset, "instruction table entry claimed twice: index={d} previous={d} new={d}", .{ index, previous, value });
-        self.values.items[index] = value;
-    }
-
-    pub fn get(self: *const InstTable, inst: Air.Inst.Index) ?u32 {
-        const index = @intFromEnum(inst);
-        if (index >= self.values.items.len) return null;
-        const value = self.values.items[index];
-        return if (value == unset) null else value;
-    }
-
-    pub fn contains(self: *const InstTable, inst: Air.Inst.Index) bool {
-        return self.get(inst) != null;
-    }
-};
-
-/// Reverse edges of the operand walk: for each instruction, the instructions whose operand list
-/// names it. Every placement consumer asks "which instructions read this definition" -- the spill
-/// analysis, the address-flow closure, the delivery placements (call result, value container, yield
-/// value), the parameter prologue's readers, and `emitSpills` -- and one build answers all of them.
-/// The walk is the one those callers used, so an operand it does not report yields no edge --
-/// `buildUsersIndex` is where that reach is checked. The call-result delivery policy is one of those
-/// consumers (`collectCallResults`), so no placement path scans the body per definition any more.
-pub const UsersIndex = struct {
-    lists: std.ArrayListUnmanaged(std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
-
-    pub fn deinit(self: *UsersIndex, gpa: std.mem.Allocator) void {
-        for (self.lists.items) |*list| list.deinit(gpa);
-        self.lists.deinit(gpa);
-    }
-
-    /// Sizes the table for `count` instructions and clears every list. The index is built once, so
-    /// the lists start empty. A query past the range answers "no users", like `InstTable.get`: the
-    /// emitter appends instructions after the build; a write past it is an internal error, like
-    /// `InstTable.set`, because a dropped reverse edge would be indistinguishable from no user.
-    pub fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
-        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished: previous={d} count={d}", .{ self.lists.items.len, count });
-        try self.lists.resize(gpa, count);
-        for (self.lists.items) |*list| list.* = .empty;
-    }
-
-    pub fn add(
-        self: *UsersIndex,
-        gpa: std.mem.Allocator,
-        def: Air.Inst.Index,
-        user: Air.Inst.Index,
-    ) Zcu.SemaError!void {
-        const index = @intFromEnum(def);
-        alwaysAssert(index < self.lists.items.len, "users index definition out of range: def={d} user={d} len={d}", .{
-            index, @intFromEnum(user), self.lists.items.len,
-        });
-        try self.lists.items[index].append(gpa, user);
-    }
-
-    /// Iterate one definition's users. The lists are not appended to after the build, but the handle
-    /// is the same funnel `BodyRef` is: it stores the definition and every step re-reads the live
-    /// table, so a slice of it is never held (and the checker that enforces that funnel sees one
-    /// shape for both).
-    pub fn usersCursor(self: *const UsersIndex, def: Air.Inst.Index) UsersCursor {
-        return .{ .index = self, .def = def, .pos = 0 };
-    }
-};
-
-/// Offset-based iteration cursor: the loop form of `UsersIndex.usersCursor`. `next` re-reads the
-/// table and hands out one index per call, so an append to any list cannot dangle the iteration.
-pub const UsersCursor = struct {
-    index: *const UsersIndex,
-    def: Air.Inst.Index,
-    pos: usize,
-
-    pub fn next(self: *UsersCursor) ?Air.Inst.Index {
-        const def_index = @intFromEnum(self.def);
-        if (def_index >= self.index.lists.items.len) return null;
-        const items = self.index.lists.items[def_index].items;
-        if (self.pos >= items.len) return null;
-        const user = items[self.pos];
-        self.pos += 1;
-        return user;
-    }
-};
-
 pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.bodies.deinit(gpa);
     self.body_of.deinit(gpa);
@@ -272,6 +152,20 @@ fn downgradeAudit(self: *BodyTree, audit: Audit) void {
     self.complete = false;
 }
 
+/// Start a fresh walk on this tree. The allocation is reused in place because `PlanSession` owns
+/// the tree and rebuilds it after a spawn expansion; clearing every scan-owned field here keeps a
+/// second scan from inheriting bodies, yield sites, cleanup sites, or a stale downgrade. `deinit`
+/// cannot do this: it leaves the ArrayLists undefined, so a later `deinit` would be unsafe.
+fn resetForScan(self: *BodyTree, gpa: std.mem.Allocator, inst_count: u32) Zcu.SemaError!void {
+    self.bodies.clearRetainingCapacity();
+    self.yield_sites.clearRetainingCapacity();
+    self.cleanup_sites.clearRetainingCapacity();
+    self.complete = true;
+    self.reason = .none;
+    self.audit = .none;
+    try self.body_of.reset(gpa, inst_count);
+}
+
 /// Body-level bounds guard (start+len stays inside total).
 fn fits(total: usize, start: usize, len: u32) bool {
     const body_len: usize = len;
@@ -289,8 +183,8 @@ fn suspendInLoopBody(self: *const BodyTree) bool {
 }
 
 /// Body id of the child an instruction owns in `body_kind`, keyed by `key` when the kind carries
-/// one (`BodyKey.none` for every kind that owns a single body). The scan is linear because a
-/// the body tree holds one entry per body and a caller looks up a handful of them; an index would have
+/// one (`BodyKey.none` for every kind that owns a single body). The scan is linear because the
+/// body tree holds one entry per body and a caller looks up a handful of them; an index would have
 /// to be rebuilt whenever `addBody` appends, which is the more expensive thing to keep correct.
 pub fn childBodyId(self: *const BodyTree, owner: Air.Inst.Index, body_kind: BodyKind, key: BodyKey) ?u32 {
     for (self.bodies.items, 0..) |info, body_id| {
@@ -311,7 +205,7 @@ pub fn scanBodies(
     main_body: []const Air.Inst.Index,
 ) Zcu.SemaError!void {
     const gpa = sema.gpa;
-    try self.body_of.reset(gpa, @intCast(sema.air_instructions.len));
+    try self.resetForScan(gpa, @intCast(sema.air_instructions.len));
     try self.bodies.append(gpa, .{
         .owner = null,
         .body_kind = .main,
@@ -683,4 +577,33 @@ test "the body tree blames shapes and audits its own tables, with a distinct tok
     }
     // The six AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
     try std.testing.expectEqual(@as(usize, 7), count);
+}
+
+// Rescanning a tree is what happens after a spawn expansion, and a stale downgrade would refuse a
+// body the second walk accepted. Pin that every scan-owned field is cleared while the table storage
+// stays reusable.
+test "resetForScan clears every scan-owned field" {
+    const gpa = std.testing.allocator;
+    var tree: BodyTree = .{};
+    defer tree.deinit(gpa);
+    try tree.bodies.append(gpa, .{ .owner = null, .body_kind = .main, .key = .none });
+    try tree.yield_sites.append(gpa, .{ .inst = @enumFromInt(0), .body = 0 });
+    try tree.cleanup_sites.append(gpa, @enumFromInt(1));
+    try tree.body_of.reset(gpa, 1);
+    tree.body_of.set(@enumFromInt(0), 0);
+    tree.complete = false;
+    tree.reason = .nesting_limit;
+    tree.audit = .yield_table;
+
+    try tree.resetForScan(gpa, 2);
+
+    try std.testing.expectEqual(@as(usize, 0), tree.bodies.items.len);
+    try std.testing.expectEqual(@as(usize, 0), tree.yield_sites.items.len);
+    try std.testing.expectEqual(@as(usize, 0), tree.cleanup_sites.items.len);
+    try std.testing.expect(tree.complete);
+    try std.testing.expectEqual(Reason.none, tree.reason);
+    try std.testing.expectEqual(Audit.none, tree.audit);
+    try std.testing.expectEqual(@as(usize, 2), tree.body_of.values.items.len);
+    try std.testing.expect(tree.body_of.get(@enumFromInt(0)) == null);
+    try std.testing.expect(tree.body_of.get(@enumFromInt(1)) == null);
 }

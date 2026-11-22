@@ -7,12 +7,12 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
-const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
+const UsersIndex = @import("./UsersIndex.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Analyze the emission order and derive the spill set. The reverse-edge index is already built
@@ -63,7 +63,7 @@ pub fn analyze(
             total_bytes += try def_ty.abiSizeSema(pt);
         }
         needs_slot = false;
-        var user_cursor: BodyTree.UsersCursor = emission_order.users.usersCursor(def);
+        var user_cursor: UsersIndex.Cursor = emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The users index holds laid-down users only (it skips the rest), so a read outside the walk

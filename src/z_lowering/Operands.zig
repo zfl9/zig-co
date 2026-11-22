@@ -9,9 +9,8 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
-const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
-const InstTable = BodyTree.InstTable;
+const InstTable = @import("./InstTable.zig");
 const TagSets = @import("./TagSets.zig");
 const log = FailureChannel.log;
 

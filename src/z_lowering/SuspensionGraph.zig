@@ -12,8 +12,8 @@ const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstTable = @import("./InstTable.zig");
 const BodyKind = BodyTree.BodyKind;
-const InstTable = BodyTree.InstTable;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
