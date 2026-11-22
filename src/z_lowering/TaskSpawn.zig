@@ -33,12 +33,15 @@ const log = FailureChannel.log;
 /// failure reason), never handed to the backend's unlowered backstop. The first refusal is the one
 /// returned: a later refusal must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
-/// publishing the frame its sites size themselves from.
-pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink) FailureChannel.Error!void {
+/// publishing the frame its sites size themselves from. The result counts the sites that were
+/// expanded, which is the zfn's plan-rebuild trigger: an instruction-count side effect is not the
+/// contract, and a future in-place rewrite must not silently skip the rebuild.
+pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink) FailureChannel.Error!u32 {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
+    var expanded_count: u32 = 0;
     const expansion_kind: InstLoc.ExpansionKind = .spawn;
     while (true) {
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
@@ -53,9 +56,13 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         // instructions left unlowered -- and the tag `Diagnostics.firstUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
         expandSpawnOne(pt, sema, z_inst, sink) catch |err| switch (err) {
-            error.ZLoweringFail => try failed_expansions.put(gpa, z_inst, {}),
+            error.ZLoweringFail => {
+                try failed_expansions.put(gpa, z_inst, {});
+                continue;
+            },
             else => |transport| return transport,
         };
+        expanded_count += 1;
     }
     // The remaining sites were still expanded, but this call refused at least one, and the caller
     // may not go on to lay the body down as if the expansion had succeeded. The reason stays in the
@@ -63,6 +70,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
     // own set, so a reason an earlier step recorded cannot make an expansion that refused nothing
     // report one.
     if (failed_expansions.count() != 0) return error.ZLoweringFail;
+    return expanded_count;
 }
 
 /// Refuse a spawn z instruction, naming the origin in the debug log and returning the tag that

@@ -108,9 +108,9 @@ fn assertParamSlotSequence(
             @intFromEnum(func_index),
         });
     }
-    const declared_user_params = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - TaskHead.z_hidden_param_count];
+    const user_param_types = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - TaskHead.z_hidden_param_count];
     var slot_pos: usize = 0;
-    for (declared_user_params) |param_ty| {
+    for (user_param_types) |param_ty| {
         if (!try TypeFacts.paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
         if (slot_pos >= arg_insts.len) {
             abortCompilation("zfn body {d} has no slot for declared parameter {d}", .{
@@ -242,13 +242,15 @@ fn lowerZFnBodyInner(
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    // Snapshots the instruction slice, so the first instruction append invalidates it. Growth starts
-    // at `lowerTries`; from there on this binding is only good for reads that go through the live
-    // `extra` pointer (`getMainBody`), and every instruction read takes a fresh `of(sema)`.
+    // `of` copies both AIR handles (instruction slice and extra list), so an append to either table
+    // invalidates this view. Its only read happens before the first growth (`main_owned` below);
+    // every later body read takes a fresh `of(sema)` or goes by index.
     const view = AirView.of(sema);
-    // The body length before this pass appends anything: an AIR index at or past it names
-    // material this pass built, which is what tells a missed redirect from a late one.
+    // The table lengths before this pass appends anything: an AIR index at or past the instruction
+    // length names material this pass built, and either length changing below the read-only half
+    // would dangle the view and every body slice copied from it.
     const entry_air_len = sema.air_instructions.len;
+    const entry_extra_len = sema.air_extra.items.len;
     log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(func_index), entry_air_len });
 
     // ---- Plan layer (read-only) ----
@@ -314,14 +316,15 @@ fn lowerZFnBodyInner(
     // the plan from the emission order makes the criterion data flow rather than shape, so a scalar
     // and an aggregate take the same path. Runs before the frame, because the slots it asks for are
     // part of the layout.
-    // The read-only half ends here, and that is pinned rather than stated: an instruction appended
-    // above this line would invalidate the body list copied at the top, the capture-time `view` and
-    // every table built over Sema-era indices, and the damage would surface as a dangling slice
-    // rather than as a wrong answer. The try stand-ins are the first growth on purpose.
-    if (sema.air_instructions.len != entry_air_len) {
-        abortCompilation("plan layer appended instructions before the first growth: entry={d} now={d}", .{
-            entry_air_len, sema.air_instructions.len,
-        });
+    // The read-only half ends here, and that is pinned rather than stated: an append to either AIR
+    // table above this line would invalidate the body list copied at the top, the capture-time
+    // `view` and every table built over Sema-era indices, and the damage would surface as a dangling
+    // slice rather than as a wrong answer. The try stand-ins are the first growth on purpose.
+    if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
+        abortCompilation(
+            "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
+            .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
+        );
     }
     try lowerTries(&session);
     try PlanSession.buildEmissionOrder(&session);
@@ -493,15 +496,19 @@ const BodyEmission = struct {
     }
 
     /// Expand every spawn site after the frame is published and before the walk lays the body
-    /// down. Expansion appends instructions and splices them into bodies, so the plan is rebuilt
-    /// when anything was expanded, and `FrameSignature` proves the rebuild still asks for the
-    /// published layout instead of assuming it.
+    /// down. The expansion reports how many sites it changed; that count, not an instruction-count
+    /// side effect, is what triggers the plan rebuild. `FrameSignature` proves the rebuilt plan
+    /// still asks for the published layout instead of assuming it. The tag scan is only an early
+    /// exit for the common spawn-free body.
     fn expand(self: *BodyEmission) FailureChannel.Error!void {
-        var spawn_site_count: u32 = 0;
+        var has_spawn_site = false;
         for (self.sema.air_instructions.items(.tag)) |tag| {
-            if (tag == .z_spawn) spawn_site_count += 1;
+            if (tag == .z_spawn) {
+                has_spawn_site = true;
+                break;
+            }
         }
-        if (spawn_site_count == 0) return;
+        if (!has_spawn_site) return;
         var signature = try FrameSignature.capture(
             self.gpa,
             @intCast(self.sema.air_instructions.len),
@@ -509,8 +516,8 @@ const BodyEmission = struct {
             &self.session.spill,
         );
         defer signature.deinit(self.gpa);
-        try TaskSpawn.expand(self.pt, self.sema, self.failures);
-        if (self.sema.air_instructions.len != signature.inst_count) {
+        const expanded_count = try TaskSpawn.expand(self.pt, self.sema, self.failures);
+        if (expanded_count != 0) {
             var carried_tries = self.session.plan.lowered_try_of;
             defer carried_tries.deinit(self.gpa);
             self.session.plan.lowered_try_of = .empty;
