@@ -15,6 +15,7 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstLoc = @import("./InstLoc.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const DriveStatusIndex = TaskHead.DriveStatusIndex;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const TaskStateIndex = TaskHead.TaskStateIndex;
@@ -192,7 +193,7 @@ fn emitSequence(
     const drive_call_inst = try emitDriveCall(&writer, pt, &sequence, drive_inputs, operands);
     // Dispatch on what the drive returned: a Sema native-if, where both arms branch to the block
     // that closes the sequence and `emitTerminalSequence` owns the arm shapes.
-    const drive_yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
     const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -264,7 +265,7 @@ fn emitDriveGuard(
         .operand = guard_state_value.toRef(),
     } } });
     try out.append(gpa, guard_tag_inst);
-    const yielded_tag = try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
+    const yielded_tag = try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.yielded);
     const guard_is_yielded = try writer.appendCmpEq(guard_tag_inst.toRef(), yielded_tag);
     try out.append(gpa, guard_is_yielded);
     const guard_block = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
@@ -317,11 +318,11 @@ fn emitDriveResumeStore(
     // Measure before creating anything: a size failure is not a shape mismatch, it propagates and
     // aborts the pass, and the AIR should not be left holding half a store when the measurement
     // itself cannot complete.
-    const arg_size_site: AirView.AbiSizeSite = .drive_arg;
-    const need_arg_payload = (try AirView.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
+    const arg_size_site: TaskHead.AbiSizeSite = .drive_arg;
+    const need_arg_payload = (try TaskHead.abiSizeOrFail(pt, arg_size_site, arg_ty)) != 0;
     const resume_state_inst = try writer.appendSetUnionTag(
         state_ptr_inst.toRef(),
-        try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
+        try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.resuming),
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
@@ -394,7 +395,7 @@ fn emitDriveCalleeOperands(
     // across appends). The handle is a task pointer (the allocation base); the size the derivation
     // needs is the head struct's.
     const task_ty = AirView.of(sema).typeOf(drive_inputs.task_ref, ip).childType(zcu);
-    const head_size = try AirView.abiSizeOrFail(pt, .drive_head, task_ty);
+    const head_size = try TaskHead.abiSizeOrFail(pt, .drive_head, task_ty);
     const align_minus_one_inst = try writer.appendSub(
         alloc_align_value_inst.toRef(),
         Air.internedToRef((try pt.intValue(usize_ty, 1)).toIntern()),
@@ -527,7 +528,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
     // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try AirView.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.state,
     );
@@ -539,8 +540,8 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
         .ty = Air.internedToRef(drive_inputs.state_tag_ty.toIntern()),
         .operand = state_value_inst.toRef(),
     } } });
-    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
-    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try AirView.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
+    const is_done_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.done));
+    const is_canceled_inst = try writer.appendCmpEq(state_tag_inst.toRef(), try TypeFacts.enumFieldRef(pt, drive_inputs.state_tag_ty, TaskStateIndex.canceled));
     const is_terminal_inst = try writer.appendBoolOr(is_done_inst.toRef(), is_canceled_inst.toRef());
     const gate_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,

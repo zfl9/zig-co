@@ -1,4 +1,4 @@
-//! AIR view, body reader, and shared type/ABI helpers in the lowering pass.
+//! AIR view and body reader in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
 //   AIR view and body reader
@@ -6,12 +6,10 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
-const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
-const log = FailureChannel.log;
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
@@ -41,50 +39,6 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
         .struct_field_ptr_index_3 => .{ .base = data.ty_op.operand, .field_idx = 3, .ptr_ty = data.ty_op.ty },
         else => null,
     };
-}
-
-/// The one value a type has, or null when it has more than one possible value. This is
-/// `Sema.typeHasOnePossibleValue` wrapped for the pass: the model gives `void`, zero-width
-/// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
-/// `unreachable`.
-///
-/// `Type.hasRuntimeBits` answers the same question for a type that can carry a runtime value -- its
-/// doc names the two reasons it can be false, comptime-only and one possible value -- and most
-/// sites ask that cheaper predicate. The answers diverge only for comptime-only types (`type`,
-/// `comptime_int`), which have neither a runtime size nor a single value; Sema keeps them out of
-/// runtime positions (a parameter must be declared `comptime`, an argument whose type is
-/// comptime-only is instantiated as a comptime argument, and `Sema.failIfUserRetComptimeOnly`
-/// refuses the declaration), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
-/// still asks this function rather than `hasRuntimeBits`: the callee's `.arg` sequence is built from
-/// `Sema.typeHasOnePossibleValue` itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot
-/// count has to answer the identical question or it writes into the wrong fields.
-pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
-    const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
-        // A comptime exit cannot be raised for a resolved type: this pass runs on the runtime body
-        // (`PerThread.analyzeFnBodyInner`), and every way into a z body refuses a comptime block
-        // before the callee is analyzed -- `zcall`, `@spawn`, `@resume`, `@cancel` and `@yield`
-        // each refuse one, and an ordinary call to a zfn is refused at the call site (all pinned in
-        // `tests-reject/rej-*-in-comptime.zig`). A comptime frame cannot therefore be the parent of
-        // a lowered body, and a program cannot reach this: the message names the broken invariant
-        // instead of reporting a rejection.
-        error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
-            "asked for a single value inside a comptime frame: z bodies are lowered from the runtime body only",
-            .{},
-        ),
-        else => |e| return e,
-    };
-    return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
-}
-
-/// Whether a declared parameter needs a frame slot. This has to be the question
-/// `Zcu.PerThread.analyzeFnBodyInner` answers when it decides whether to emit an `.arg`, because the
-/// callee's frame parameter section is exactly the `.arg` sequence: a site that answers differently
-/// writes its arguments into the wrong fields, and a `void` or `u0` store into a frame is not even
-/// representable. Single-valued parameters (`void`, `struct {}`, `[0]T`, a one-variant enum/union,
-/// and any generic instantiation of those) are bound to their one value in the callee's body, so
-/// they have no slot.
-pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
-    return (try singleValueRef(sema, ty)) == null;
 }
 
 /// Read-only AIR view over the live Sema tables. Views rebuild on every call: appends may
@@ -276,48 +230,6 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
     };
 }
 
-/// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
-/// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
-/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
-/// proves the two drive statuses -- so a reorder fails at the head, not here.
-pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) !Air.Inst.Ref {
-    return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());
-}
-
-/// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
-/// error, not a shape failure, so it has its own event and never enters the `failure:`
-/// family; the enum keeps the five call sites from inventing a sixth spelling.
-pub const AbiSizeSite = enum {
-    drive_arg,
-    drive_head,
-    spawn_head,
-    spawn_frame,
-    spawn_ctx,
-
-    pub fn token(self: AbiSizeSite) []const u8 {
-        return switch (self) {
-            .drive_arg => "drive-arg-size",
-            .drive_head => "drive-head-size",
-            .spawn_head => "spawn-head-size",
-            .spawn_frame => "spawn-frame-size",
-            .spawn_ctx => "spawn-ctx-size",
-        };
-    }
-};
-
-/// Size of `ty` for this instantiation, or the failure that prevented measuring it.
-///
-/// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
-/// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
-/// swallowing it would let the body's analysis finish on top of a failed dependency. The site
-/// names what was being measured; nothing else differs between callers.
-pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.SemaError!u64 {
-    return ty.abiSizeSema(pt) catch |err| {
-        log.debug("abi-size-fail: {s} err={s}", .{ size_site.token(), @errorName(err) });
-        return err;
-    };
-}
-
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
 /// container tags listed below have children here: a switch's case and else bodies are expanded by
 /// the callers, which walk each prong body and ask this function about the instructions inside it.
@@ -389,18 +301,4 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
         else => {},
     }
     return children;
-}
-
-/// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
-/// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
-/// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
-/// aligned address. Promising less than the
-/// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
-/// byte-aligned pointer as unaligned -- so `check` rejects any frame-derived pointer that
-/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
-/// access.
-pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
-    return pt.ptrType(.{
-        .child = pointee.toIntern(),
-    });
 }

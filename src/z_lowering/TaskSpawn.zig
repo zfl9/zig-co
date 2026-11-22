@@ -18,6 +18,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstLoc = @import("./InstLoc.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const CallArg = CallSite.CallArg;
 const DriveStatusIndex = TaskHead.DriveStatusIndex;
 const Failure = FailureChannel.Failure;
@@ -178,7 +179,7 @@ const SpawnSite = struct {
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
         // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
         // this pass runs on the runtime body, and every way into a z body refuses a comptime block
-        // before the callee is analyzed (`AirView.singleValueRef` states the same premise), so the
+        // before the callee is analyzed (`TypeFacts.singleValueRef` states the same premise), so the
         // message names the broken invariant instead of inventing a refusal.
         const callee_value = (sema.resolveValue(inner_call_op.operand) catch |err| switch (err) {
             error.AnalysisFail => return spawnRefusal(sink, "callee-unresolved", null),
@@ -212,8 +213,8 @@ const SpawnSite = struct {
         // Measure the task head (Task + state union; resolveFields failure propagates; a broken
         // head = a systemic error reported loudly).
         try task_ty.resolveFields(pt);
-        const head_size = try AirView.abiSizeOrFail(pt, .spawn_head, task_ty);
-        const frame_size = try AirView.abiSizeOrFail(pt, .spawn_frame, frame_ty);
+        const head_size = try TaskHead.abiSizeOrFail(pt, .spawn_head, task_ty);
+        const frame_size = try TaskHead.abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
         // through a `*Task` that claims the task's natural alignment, so the allocation is requested
         // with the alignment both halves need. Neither half dominates: a task head aligns to its
@@ -462,7 +463,7 @@ fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink: 
         if (zcu.z_drive_status_ty == .none) return spawnRefusal(sink, "drive-status-type-missing", null);
         break :blk Type.fromInterned(zcu.z_drive_status_ty);
     };
-    const drive_yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
@@ -569,7 +570,7 @@ fn emitSpawnHead(
     const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
-    const spawning_tag = try AirView.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
+    const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
     // allocation, which is where the head starts.
     const base_inst = try writer.appendSliceElemPtr(
@@ -654,9 +655,9 @@ fn emitSpawnCtx(
     if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
-    const ctx_size = try AirView.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
+    const ctx_size = try TaskHead.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
     const ctx_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
         TaskHeadLayout.ctx,
     );
@@ -734,7 +735,7 @@ fn emitSpawnFrame(
     );
     try out.append(gpa, frame_typed_ptr_inst);
     const pc_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try AirView.naturalPtrType(pt, child_pc_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, child_pc_ty)).toIntern()),
         frame_typed_ptr_inst.toRef(),
         FrameLayout.pc,
     );

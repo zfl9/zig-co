@@ -47,4 +47,5 @@ test {
     _ = @import("z_lowering/Pass.zig");
     _ = @import("z_lowering/TaskDrive.zig");
     _ = @import("z_lowering/TaskSpawn.zig");
+    _ = @import("z_lowering/TypeFacts.zig");
 }

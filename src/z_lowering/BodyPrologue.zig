@@ -23,6 +23,7 @@ const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const LoadsByUser = SpliceTables.LoadsByUser;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
@@ -375,7 +376,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         // send its uses at, and the body lays the `alloc` down itself.
         if (self.layout.local_stack.contains(local_inst)) continue;
         const slot_ptr = try self.writer.appendStructFieldPtr(
-            Air.internedToRef((try AirView.naturalPtrType(
+            Air.internedToRef((try TypeFacts.naturalPtrType(
                 self.pt,
                 AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu),
             )).toIntern()),
@@ -664,7 +665,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // runtime bits before admitting one, and `SlotLayout.init` reserves a slot for each.
         const slot = self.spill.slot_of.get(def).?;
         const slot_ptr = try self.writer.appendStructFieldPtr(
-            Air.internedToRef((try AirView.naturalPtrType(self.pt, def_ty)).toIntern()),
+            Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
             slot,
         );
@@ -764,7 +765,7 @@ fn placeReads(
 ) FailureChannel.Error!void {
     const single: ?Air.Inst.Ref = switch (source) {
         .slot => null,
-        .single => |origin| (try AirView.singleValueRef(self.sema, def_ty)) orelse {
+        .single => |origin| (try TypeFacts.singleValueRef(self.sema, def_ty)) orelse {
             // No runtime bits and no single value: a comptime-only type (`type`,
             // `comptime_int`), which Sema keeps out of runtime values (see `singleValueRef`).
             // Refusing here keeps the pass from parking a value its readers could not name.
@@ -816,7 +817,7 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
         }
         const slot_ptr = if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| alloc_inst else blk: {
             const field_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try AirView.naturalPtrType(self.pt, container_ty)).toIntern()),
+                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
                 self.tables.value_container_slot.get(block_inst).?,
             );
@@ -844,7 +845,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
                     abortCompilation("dispatch delivery without a loop-switch slot", .{});
             }
             const field_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try AirView.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
+                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
                 self.tables.call_result_slot.get(z_inst).?,
             );
@@ -865,7 +866,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
     for (self.tables.yield_slot_requests.items) |inst| {
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
-        const yield_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, yield_ty)).toIntern());
+        const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
         const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
             const payload_ptr = try self.writer.appendStructFieldPtr(
                 yield_ptr_ty_ref,

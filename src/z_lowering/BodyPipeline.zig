@@ -29,6 +29,7 @@ const SpliceTables = @import("./SpliceTables.zig");
 const TaskDrive = @import("./TaskDrive.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
 const BodyParams = BodyPrologue.BodyParams;
@@ -110,7 +111,7 @@ fn assertParamSlotSequence(
     const declared_user_params = fn_info.param_types.get(ip)[0 .. fn_info.param_types.len - TaskHead.z_hidden_param_count];
     var slot_pos: usize = 0;
     for (declared_user_params) |param_ty| {
-        if (!try AirView.paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
+        if (!try TypeFacts.paramNeedsSlot(sema, Type.fromInterned(param_ty))) continue;
         if (slot_pos >= arg_insts.len) {
             abortCompilation("zfn body {d} has no slot for declared parameter {d}", .{
                 @intFromEnum(func_index), slot_pos,
@@ -529,7 +530,7 @@ const BodyEmission = struct {
         const sema = self.sema;
         const gpa = self.gpa;
         const frame_ty = self.slot_layout.frame_ty;
-        const frame_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, frame_ty)).toIntern());
+        const frame_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, frame_ty)).toIntern());
         // User `.arg` instructions stay in the emitted body even though the lowered ABI has no LLVM
         // parameter for them: the backend's `airArg` advances its parameter ordinal per AIR `.arg` and
         // answers `undef` for the leading user ones. Dropping them would shift the hidden triple onto

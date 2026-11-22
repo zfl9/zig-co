@@ -1,0 +1,79 @@
+//! Shared type facts and type-derived values in the lowering pass.
+//!
+//! These helpers answer Sema type questions and build the type-derived AIR refs or pointer types the
+//! lowering pass needs. They read no AIR, so they live apart from `AirView.zig`.
+
+const std = @import("std");
+const Air = @import("../Air.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const Zcu = @import("../Zcu.zig");
+
+const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
+
+/// The one value a type has, or null when it has more than one possible value. This is
+/// `Sema.typeHasOnePossibleValue` wrapped for the pass: the model gives `void`, zero-width
+/// aggregates, one-variant enums/unions and an empty enum a single value, and `noreturn` the value
+/// `unreachable`.
+///
+/// `Type.hasRuntimeBits` answers the same question for a type that can carry a runtime value -- its
+/// doc names the two reasons it can be false, comptime-only and one possible value -- and most
+/// sites ask that cheaper predicate. The answers diverge only for comptime-only types (`type`,
+/// `comptime_int`), which have neither a runtime size nor a single value; Sema keeps them out of
+/// runtime positions (a parameter must be declared `comptime`, an argument whose type is
+/// comptime-only is instantiated as a comptime argument, and `Sema.failIfUserRetComptimeOnly`
+/// refuses the declaration), so every value that reaches the pass sees the two agree. `paramNeedsSlot`
+/// still asks this function rather than `hasRuntimeBits`: the callee's `.arg` sequence is built from
+/// `Sema.typeHasOnePossibleValue` itself (`Zcu.PerThread.analyzeFnBodyInner`), so the caller's slot
+/// count has to answer the identical question or it writes into the wrong fields.
+pub fn singleValueRef(sema: *Sema, ty: Type) Zcu.SemaError!?Air.Inst.Ref {
+    const one_possible_value = sema.typeHasOnePossibleValue(ty) catch |err| switch (err) {
+        // A comptime exit cannot be raised for a resolved type: this pass runs on the runtime body
+        // (`PerThread.analyzeFnBodyInner`), and every way into a z body refuses a comptime block
+        // before the callee is analyzed -- `zcall`, `@spawn`, `@resume`, `@cancel` and `@yield`
+        // each refuse one, and an ordinary call to a zfn is refused at the call site (all pinned in
+        // `tests-reject/rej-*-in-comptime.zig`). A comptime frame cannot therefore be the parent of
+        // a lowered body, and a program cannot reach this: the message names the broken invariant
+        // instead of reporting a rejection.
+        error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
+            "asked for a single value inside a comptime frame: z bodies are lowered from the runtime body only",
+            .{},
+        ),
+        else => |e| return e,
+    };
+    return if (one_possible_value) |value| Air.internedToRef(value.toIntern()) else null;
+}
+
+/// Whether a declared parameter needs a frame slot. This has to be the question
+/// `Zcu.PerThread.analyzeFnBodyInner` answers when it decides whether to emit an `.arg`, because the
+/// callee's frame parameter section is exactly the `.arg` sequence: a site that answers differently
+/// writes its arguments into the wrong fields, and a `void` or `u0` store into a frame is not even
+/// representable. Single-valued parameters (`void`, `struct {}`, `[0]T`, a one-variant enum/union,
+/// and any generic instantiation of those) are bound to their one value in the callee's body, so
+/// they have no slot.
+pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
+    return (try singleValueRef(sema, ty)) == null;
+}
+
+/// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
+/// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
+/// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
+/// proves the two drive statuses -- so a reorder fails at the head, not here.
+pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) !Air.Inst.Ref {
+    return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());
+}
+
+/// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
+/// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
+/// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
+/// aligned address. Promising less than the
+/// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
+/// byte-aligned pointer as unaligned -- so `check` rejects any frame-derived pointer that
+/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
+/// access.
+pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
+    return pt.ptrType(.{
+        .child = pointee.toIntern(),
+    });
+}

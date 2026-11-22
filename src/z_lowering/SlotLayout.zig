@@ -26,6 +26,7 @@ const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const CallResultTarget = Delivery.CallResultTarget;
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const RefReader = Operands.RefReader;
@@ -258,7 +259,7 @@ pub fn init(
         if (!operand_ty.hasRuntimeBits(zcu)) continue;
         layout.loop_switch_operand_count += 1;
         layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
-        const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, operand_ty));
+        const alloc_inst = try writer.appendAlloc(try TypeFacts.naturalPtrType(pt, operand_ty));
         try emitted_body.append(gpa, alloc_inst);
         try layout.loop_switch_stack.put(gpa, inst, alloc_inst);
     }
@@ -275,7 +276,7 @@ pub fn init(
             if (!container_ty.hasRuntimeBits(zcu)) continue;
             switch (try ValuePlacement.valueContainer(sema, session, tables, inst)) {
                 .stack => {
-                    const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, container_ty));
+                    const alloc_inst = try writer.appendAlloc(try TypeFacts.naturalPtrType(pt, container_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.value_container_stack.put(gpa, inst, alloc_inst);
                 },
@@ -375,7 +376,7 @@ pub fn init(
                 },
                 .stack => {
                     const site = tables.call_site_of.get(z_inst).?;
-                    const alloc_inst = try writer.appendAlloc(try AirView.naturalPtrType(pt, site.callee_result_ty));
+                    const alloc_inst = try writer.appendAlloc(try TypeFacts.naturalPtrType(pt, site.callee_result_ty));
                     try emitted_body.append(gpa, alloc_inst);
                     try layout.call_result_stack.put(gpa, z_inst, alloc_inst);
                 },

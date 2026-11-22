@@ -18,6 +18,7 @@ const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const DefinitionVisibility = Operands.DefinitionVisibility;
 const Failure = FailureChannel.Failure;
 const InstTable = BodyTree.InstTable;
@@ -797,7 +798,7 @@ fn checkSlotAlign(
         const is_result_ptr = if (result_ptr_inst) |idx| inst == idx else false;
         if (!from_frame and !is_result_ptr) continue;
         const ty = view.typeOfIndex(inst, &zcu.intern_pool);
-        const want = try AirView.naturalPtrType(sema.pt, ty.childType(zcu));
+        const want = try TypeFacts.naturalPtrType(sema.pt, ty.childType(zcu));
         if (ty.toIntern() != want.toIntern()) {
             return sink.refuse(FailureChannel.emittedBodyFailure(.slot_align, "use_tag={s}", .{@tagName(AirView.tagOf(sema, inst))}));
         }

@@ -23,19 +23,19 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图、body 读取与共享类型/ABI helper）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
 `LocalAddress.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
-`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
+`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
-（`FailureChannel.zig`、`AirView.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
+（`FailureChannel.zig`、`AirView.zig`、`TypeFacts.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
-依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 只依赖 `FailureChannel.zig`；`TagSets.zig`、
+依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 与 `TypeFacts.zig` 只依赖 `FailureChannel.zig` 及上游；`TagSets.zig`、
 `SpillRecord.zig` 也是叶；`Operands.zig` 只向 `AirView.zig`／`BodyTree.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引，
 因此它向 `Operands.zig` 取依赖来填表；`SpillAnalysis.zig` 只向 `AirView.zig`／`BodyTree.zig`／

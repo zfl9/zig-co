@@ -13,7 +13,9 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
+const log = FailureChannel.log;
 
 /// The Task head as the pass addresses it. Nothing is trusted by position: every reserved field
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
@@ -78,6 +80,40 @@ pub const TaskHeadLayout = struct {
     /// `SpawnSite` refuses a larger one at the @spawn point instead of narrowing with `@intCast`.
     pub const max_alloc_align: u64 = 1 << 15;
 };
+
+/// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure
+/// error, not a shape failure, so it has its own event and never enters the `failure:`
+/// family; the enum keeps the five call sites from inventing a sixth spelling.
+pub const AbiSizeSite = enum {
+    drive_arg,
+    drive_head,
+    spawn_head,
+    spawn_frame,
+    spawn_ctx,
+
+    pub fn token(self: AbiSizeSite) []const u8 {
+        return switch (self) {
+            .drive_arg => "drive-arg-size",
+            .drive_head => "drive-head-size",
+            .spawn_head => "spawn-head-size",
+            .spawn_frame => "spawn-frame-size",
+            .spawn_ctx => "spawn-ctx-size",
+        };
+    }
+};
+
+/// Size of `ty` for this instantiation, or the failure that prevented measuring it.
+///
+/// A size failure is not a shape mismatch, so it must not be degraded to a refusal: `OutOfMemory`
+/// has to surface as itself, and an `AnalysisFail` means the error is already reported, so
+/// swallowing it would let the body's analysis finish on top of a failed dependency. The site
+/// names what was being measured; nothing else differs between callers.
+pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.SemaError!u64 {
+    return ty.abiSizeSema(pt) catch |err| {
+        log.debug("abi-size-fail: {s} err={s}", .{ size_site.token(), @errorName(err) });
+        return err;
+    };
+}
 
 /// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
 /// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
@@ -256,9 +292,9 @@ pub const BaseRefs = struct {
         const opt_anyopaque_ty = try pt.optionalType(anyopaque_ptr_ty.toIntern());
         return .{
             .pc_ty = pc_ty,
-            .pc_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, pc_ty)).toIntern()),
-            .yielded_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
-            .done_ref = try AirView.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
+            .pc_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, pc_ty)).toIntern()),
+            .yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded),
+            .done_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.done),
             .anyopaque_ptr_ty_ref = Air.internedToRef(anyopaque_ptr_ty.toIntern()),
             .opt_anyopaque_ty_ref = Air.internedToRef(opt_anyopaque_ty.toIntern()),
             .null_opt_anyopaque_ref = Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern()),
@@ -377,7 +413,7 @@ fn appendTerminalHook(
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
         const ctx_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
+            Air.internedToRef((try TypeFacts.naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
             TaskHeadLayout.ctx,
         );
@@ -454,7 +490,7 @@ pub fn emitTerminalSequence(
 ) Zcu.SemaError!void {
     const yielded_state_inst = try writer.appendSetUnionTag(
         sequence.state_ptr_inst.toRef(),
-        try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
+        try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.yielded),
     );
     const yield_br_inst = try writer.appendBr(sequence.outer_block_inst, .void_value);
     // Outer done arm: the canceling check nests one block deep, the spawn route stores
@@ -484,11 +520,11 @@ pub fn emitTerminalSequence(
         );
         const canceled_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
         );
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         // Nested native if: drive done -> (canceling ? canceled : done). Both then/else br
         // to join.
@@ -508,7 +544,7 @@ pub fn emitTerminalSequence(
     } else {
         const done_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
-            try AirView.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
+            try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.done),
         );
         try outer_else.append(sema.gpa, done_state_inst);
     }

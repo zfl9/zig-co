@@ -22,6 +22,7 @@ const SlotLayout = @import("./SlotLayout.zig");
 const SpliceTables = @import("./SpliceTables.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const BaseRefs = TaskHead.BaseRefs;
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
@@ -166,7 +167,7 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
     if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
     const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
     const container_ty = AirView.dataOf(self.sema, container_inst).ty_pl.ty.toType();
-    const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, container_ty)).toIntern());
+    const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern());
     const field_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
     return .{ .ptr_inst = field_ptr, .needs_append = true };
 }
@@ -191,7 +192,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
     if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
     if (self.tables.call_result_slot.get(z_inst)) |slot| {
-        const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
+        const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
         return slot_ptr.toRef();
@@ -299,7 +300,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
                 abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
             const local_ty = AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
             const slot_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try AirView.naturalPtrType(self.pt, local_ty)).toIntern()),
+                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, local_ty)).toIntern()),
                 self.frame_access.frame_ptr_inst.toRef(),
                 slot,
             );
@@ -417,7 +418,7 @@ fn emitYieldResumeSave(
         task_ptr.toRef(),
         TaskHeadLayout.state,
     );
-    const yield_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, yield_ty)).toIntern());
+    const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
     // The resuming payload is the state union's resuming variant; the head check that every
     // lowered body runs proves the constant still names it.
     const payload_ptr = try self.writer.appendStructFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
@@ -451,15 +452,15 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-cont"));
     const child_slot_ty = self.child_slot_ty orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-child"));
-    const child_mut_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, child_slot_ty)).toIntern());
-    const child_mut_site_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.frame_ty)).toIntern());
+    const child_mut_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, child_slot_ty)).toIntern());
+    const child_mut_site_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.frame_ty)).toIntern());
     const setup_begin = self.emitted_body.items.len;
     const setup_child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
     // The callee's frame, so the pc slot width comes from the callee's own layout.
     const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
     const setup_child_pc_ptr = try self.writer.appendStructFieldPtr(
-        Air.internedToRef((try AirView.naturalPtrType(self.pt, child_pc_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, child_pc_ty)).toIntern()),
         setup_child_typed.toRef(),
         FrameLayout.pc,
     );
@@ -636,7 +637,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
     const has_items = switch_plan.case_items.items.len != 0 or switch_plan.case_ranges.items.len != 0;
     var folded_case_body: ?u32 = null;
     if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
-        if ((try AirView.singleValueRef(self.sema, operand_ty)) != null) {
+        if ((try TypeFacts.singleValueRef(self.sema, operand_ty)) != null) {
             // First match wins, and every case that carries an item or a range matches.
             for (switch_plan.cases.items) |case| {
                 if (case.item_count == 0 and case.range_count == 0) continue;

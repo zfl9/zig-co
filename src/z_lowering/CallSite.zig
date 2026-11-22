@@ -14,6 +14,7 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const TaskHead = @import("./TaskHead.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const StoreContext = AirWriter.StoreContext;
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -86,7 +87,7 @@ pub fn decode(
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
     // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
     // this pass runs on the runtime body, and every way into a z body refuses a comptime block
-    // before the callee is analyzed (`AirView.singleValueRef` states the same premise), so the
+    // before the callee is analyzed (`TypeFacts.singleValueRef` states the same premise), so the
     // message names the broken invariant instead of inventing a refusal.
     const callee_value = (sema_mut.resolveValue(callee_ref) catch |err| switch (err) {
         error.AnalysisFail => return sink.refuse(FailureChannel.decodeAirFailure("decode")),
@@ -193,9 +194,9 @@ pub fn appendUserParamStores(
     const gpa = pt.zcu.gpa;
     var slot_pos: usize = 0;
     for (user_args) |arg| {
-        if (!try AirView.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
+        if (!try TypeFacts.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
         const param_ptr = try writer.appendStructFieldPtr(
-            Air.internedToRef((try AirView.naturalPtrType(pt, arg.param_ty)).toIntern()),
+            Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg.param_ty)).toIntern()),
             frame_typed,
             FrameLayout.paramSlotFieldAt(slot_pos),
         );
