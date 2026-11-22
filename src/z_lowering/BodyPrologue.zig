@@ -29,8 +29,7 @@ const RefReader = Operands.RefReader;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
-const TaskHeadLayout = TaskHead.TaskHeadLayout;
-const TaskStateIndex = TaskHead.TaskStateIndex;
+const ZFnParams = TaskHead.ZFnParams;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -59,27 +58,11 @@ layout: *const SlotLayout,
 spill: *SpillRecord,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
-params: BodyParams,
+params: ZFnParams,
 frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
 loads_by_user: *LoadsByUser,
 store_by_def: *StoreByDef,
-
-/// A zfn body's parameters in the order the zfn ABI lays them down: the user's own first, then the
-/// three hidden ones -- the task pointer (the allocation base/head, the same for every frame in the
-/// call chain), the frame pointer, and the result pointer.
-/// `deinit` releases only `user_param_insts`: the three hidden indices carry no allocation, so a
-/// caller may register the release before the walk assigns them.
-pub const BodyParams = struct {
-    user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    task: Air.Inst.Index,
-    frame: Air.Inst.Index,
-    result: Air.Inst.Index,
-
-    pub fn deinit(self: *BodyParams, gpa: std.mem.Allocator) void {
-        self.user_param_insts.deinit(gpa);
-    }
-};
 
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
 /// its first member serves every reader, including readers inside loops the cleanup contains.
@@ -932,10 +915,10 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
         const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
-            const payload_ptr = try self.writer.appendStructFieldPtr(
+            const payload_ptr = try TaskHead.emitResumingPayloadPtr(
+                self.writer,
+                direct_state_ptr.?,
                 yield_ptr_ty_ref,
-                direct_state_ptr.?.toRef(),
-                TaskStateIndex.resuming,
             );
             try self.emitted_body.append(self.gpa, payload_ptr);
             break :payload_slot payload_ptr;
@@ -983,17 +966,12 @@ pub fn placeZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// the payload instead of going through a frame slot (the resume value save fills that slot).
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
     if (self.layout.yield_direct.count() == 0) return null;
-    const task_ty = self.tables.task_ty.?;
-    const task_ptr = try self.writer.appendBitcast(
-        Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
+    const access = try TaskHead.emitStateAccess(
+        self.pt,
+        self.writer,
+        self.tables.task_ty.?,
         task_arg.toRef(),
     );
-    const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
-    const state_ptr_inst = try self.writer.appendStructFieldPtr(
-        Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
-        task_ptr.toRef(),
-        TaskHeadLayout.state,
-    );
-    try self.emitted_body.appendSlice(self.gpa, &.{ task_ptr, state_ptr_inst });
-    return state_ptr_inst;
+    try self.emitted_body.appendSlice(self.gpa, &access.insts());
+    return access.state_ptr_inst;
 }

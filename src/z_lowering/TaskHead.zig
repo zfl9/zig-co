@@ -41,6 +41,23 @@ entry_ty: Type,
 /// (pinning :usize would only move conversions to u32 sites, needing heavier @intCast).
 pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 
+/// A zfn body's parameters in the order the ABI lays them down: the user's own first, then the
+/// three hidden ones -- task (the allocation base, shared by every frame in the call chain), frame,
+/// and result. The record belongs with the ABI it describes: `BodyPipeline` builds and validates
+/// the split, and the prologue consumes it.
+/// `deinit` releases `user_param_insts`: the hidden indices carry no allocation, so a caller may
+/// register the release before the split assigns them.
+pub const ZFnParams = struct {
+    user_param_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    task: Air.Inst.Index,
+    frame: Air.Inst.Index,
+    result: Air.Inst.Index,
+
+    pub fn deinit(self: *ZFnParams, gpa: std.mem.Allocator) void {
+        self.user_param_insts.deinit(gpa);
+    }
+};
+
 /// z-dialect layout facts for the Task head: `lib/std/ztask.zig` declares Task{ ctx (initialized at
 /// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
 /// canceling }. The field indices are declaration indices, and `TaskHead.resolve` below proves that
@@ -303,6 +320,48 @@ pub const BaseRefs = struct {
         };
     }
 };
+
+/// The two instructions that turn the erased task argument into the state pointer. Both the
+/// prologue's direct resume reads and the emitter's resume-value save need them, so the head owns
+/// the derivation: the cast target and the field index are ABI facts `resolve` proves.
+const StateAccess = struct {
+    task_ptr_inst: Air.Inst.Index,
+    state_ptr_inst: Air.Inst.Index,
+
+    pub fn insts(self: StateAccess) [2]Air.Inst.Index {
+        return .{ self.task_ptr_inst, self.state_ptr_inst };
+    }
+};
+
+/// Derive the task pointer and the state field pointer from the hidden task argument.
+pub fn emitStateAccess(
+    pt: Zcu.PerThread,
+    writer: *AirWriter,
+    task_ty: Type,
+    task_arg_ref: Air.Inst.Ref,
+) Zcu.SemaError!StateAccess {
+    const task_ptr_inst = try writer.appendBitcast(
+        Air.internedToRef((try pt.singleMutPtrType(task_ty)).toIntern()),
+        task_arg_ref,
+    );
+    const state_ty = task_ty.fieldType(TaskHeadLayout.state, pt.zcu);
+    const state_ptr_inst = try writer.appendStructFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(state_ty)).toIntern()),
+        task_ptr_inst.toRef(),
+        TaskHeadLayout.state,
+    );
+    return .{ .task_ptr_inst = task_ptr_inst, .state_ptr_inst = state_ptr_inst };
+}
+
+/// Point at the `.resuming` payload through a state pointer. The field index is the ABI index
+/// `resolve` proved by name; callers may reuse one state pointer across several resume values.
+pub fn emitResumingPayloadPtr(
+    writer: *AirWriter,
+    state_ptr_inst: Air.Inst.Index,
+    value_ptr_ty_ref: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendStructFieldPtr(value_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
+}
 
 /// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
 /// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.

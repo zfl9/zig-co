@@ -34,7 +34,6 @@ const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const SwitchCasePlan = AirWriter.SwitchCasePlan;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
-const TaskStateIndex = TaskHead.TaskStateIndex;
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
@@ -408,20 +407,9 @@ fn emitYieldResumeSave(
     const task_ty = self.tables.task_ty orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-yield-task"));
     const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
-    const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
-    const task_ptr = try self.writer.appendBitcast(
-        Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
-        self.task_arg_ref,
-    );
-    const state_ptr_inst = try self.writer.appendStructFieldPtr(
-        Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
-        task_ptr.toRef(),
-        TaskHeadLayout.state,
-    );
+    const access = try TaskHead.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
     const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-    // The resuming payload is the state union's resuming variant; the head check that every
-    // lowered body runs proves the constant still names it.
-    const payload_ptr = try self.writer.appendStructFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
+    const payload_ptr = try TaskHead.emitResumingPayloadPtr(&self.writer, access.state_ptr_inst, yield_ptr_ty_ref);
     const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
     const slot_ptr = try self.writer.appendStructFieldPtr(
         yield_ptr_ty_ref,
@@ -430,7 +418,7 @@ fn emitYieldResumeSave(
     );
     const slot_store = try self.writer.appendStore(slot_ptr.toRef(), payload_load.toRef());
     try self.emitted_body.appendSlice(self.gpa, &.{
-        task_ptr, state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
+        access.task_ptr_inst, access.state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
     });
     return;
 }

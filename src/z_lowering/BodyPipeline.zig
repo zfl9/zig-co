@@ -32,7 +32,7 @@ const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
-const BodyParams = BodyPrologue.BodyParams;
+const ZFnParams = TaskHead.ZFnParams;
 const FrameSignature = SlotLayout.FrameSignature;
 const LoadsByUser = SpliceTables.LoadsByUser;
 const RefRewriter = Operands.RefRewriter;
@@ -50,7 +50,7 @@ fn splitBodyParams(
     main: []const Air.Inst.Index,
     gpa: std.mem.Allocator,
     sink: *FailureChannel.FailureSink,
-) FailureChannel.Error!BodyParams {
+) FailureChannel.Error!ZFnParams {
     var arg_count: u32 = 0;
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) == .arg) arg_count += 1;
@@ -61,7 +61,7 @@ fn splitBodyParams(
     const user_count = arg_count - TaskHead.z_hidden_param_count;
     // The walk below assigns the three hidden indices; `deinit` releases only the user list, so
     // registering the release before they are set cannot read the undefined fields.
-    var params: BodyParams = .{ .task = undefined, .frame = undefined, .result = undefined };
+    var params: ZFnParams = .{ .task = undefined, .frame = undefined, .result = undefined };
     errdefer params.deinit(gpa);
     var seen: u32 = 0;
     for (main) |inst| {
@@ -376,7 +376,7 @@ const BodyEmissionInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    params: *const BodyParams,
+    params: *const ZFnParams,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
@@ -397,7 +397,7 @@ const BodyEmission = struct {
     session: *PlanSession,
     tables: *PlanTables,
     main: []const Air.Inst.Index,
-    params: *const BodyParams,
+    params: *const ZFnParams,
     drive_status_ty: Type,
     result_ty: Type,
     result_has_bits: bool,
