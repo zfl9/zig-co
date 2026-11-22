@@ -25,7 +25,7 @@ const abortCompilation = FailureChannel.abortCompilation;
 /// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
 /// is the only length shrink in the pass, and any handle that ever did cross it trips
 /// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
-/// globals are dropped explicitly by the caller (dropFrameKeys).
+/// globals are dropped explicitly by the pipeline's rollback helper (`dropFrameKeys`).
 /// extra fully copied (including hidden-operand backfills and other in-place overwrite
 /// entries; the main_block entry listed, restored together). That copy is also what a rewritten
 /// cancel cleanup rides on: its range lives in the owning `z_call`'s payload, below this length,

@@ -154,9 +154,9 @@ pub fn decode(
             break :blk Type.fromInterned(frame_ty);
         // Reached only when the callee published nothing, which `ensureFuncBodyUpToDate` above has
         // already reduced to two cases: a re-entrant callee (a ring, which Sema rejects) or a failed
-        // one (whose key `dropFrameKeys` removed). Both leave the compilation failing before this
-        // refusal can reach a user, and the instance key is the only one a frame is published
-        // under, so no second lookup could answer for another body.
+        // one (whose key the pipeline's `dropFrameKeys` removed). Both leave the compilation
+        // failing before this refusal can reach a user, and the instance key is the only one a
+        // frame is published under, so no second lookup could answer for another body.
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     };
     // The argument list is filled last because nothing before this point reads it; if a refusal or

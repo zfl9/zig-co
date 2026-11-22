@@ -444,3 +444,15 @@ test "switch hint bags include the else prong" {
     try std.testing.expectEqual(@as(usize, 45), switchPayloadWordCount(cases[0..10]));
     try std.testing.expectEqual(@as(usize, 86), switchPayloadWordCount(cases[0..20]));
 }
+
+// The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
+// end's writer: a wrong count moves every word that follows it, so the point where a second bag
+// starts has to be a stated number. The corpus's widest switch does not reach it;
+// `tests/zfn-branch-hint.zig` carries the end-to-end pin on the packed bits themselves.
+test "AIR switch hint bags hold ten prongs and cover the else prong" {
+    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(0));
+    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(9));
+    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(10));
+    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(19));
+    try std.testing.expectEqual(@as(u32, 3), Air.SwitchBr.hintBagCount(20));
+}

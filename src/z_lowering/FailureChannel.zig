@@ -145,7 +145,7 @@ pub const Failure = union(enum) {
             /// `dominance` and `slot_align` are the commit gate's; `missed_ref` is the operand walk's
             /// verdict on this instruction and can also be raised while the users index is built and
             /// while the prologue rewrites a use.
-            pub const EmittedBodyViolation = enum {
+            const EmittedBodyViolation = enum {
                 duplicate,
                 label_id_duplicate,
                 missed_ref,
@@ -407,4 +407,113 @@ pub fn logLoweredAirViolation(
 ) Failure.Internal.Check.LoweredAirViolation {
     log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
     return violation;
+}
+
+// The failure model has two top-level classes; the payloads below them choose wording and debug
+// labels, not another result class. Pin the class of every member so moving one across the split is
+// a test change, not a silent reclassification. `Shape` is exhaustive over the constructs a source
+// change can remove, and `Internal` over what the compiler owes for its own work: a check it reached
+// (`check`), a read that did not hold (`decode`), and the unlowered evidence (`unlowered_z_inst`).
+test "the failure model keeps shapes and internal failures on their own side" {
+    const shapes = [_]Failure{
+        .{ .shape = .nesting_limit },
+        .{ .shape = .{ .instruction = .wasm_memory_size } },
+        .{ .shape = .{ .spawn = .{ .frame_too_large = .{ .allocation_size = 8, .frame_size = 4, .max_size = std.math.maxInt(u32) } } } },
+        .{ .shape = .{ .spawn = .{ .alignment_too_large = .{ .alignment = 65536, .max_alignment = 32768 } } } },
+    };
+    for (shapes) |failure| try std.testing.expectEqualStrings("shape", failure.debugTag());
+    const internal = [_]Failure{
+        .{ .internal = .{ .check = .{ .emitted_body = .duplicate } } },
+        .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
+        .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
+        .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
+        .{ .internal = .{ .check = .{ .lowered_air = .unlowered_z_inst } } },
+        .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
+        .{ .internal = .{ .check = .{ .body_tree_audit = "body-tree-yield-table" } } },
+        .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
+        .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
+        .{ .internal = .{ .decode = .{ .spawn = "first-call-not-a-call" } } },
+        .{ .internal = .{ .decode = .{ .drive = "drive-inst-loc" } } },
+        .{ .internal = .{ .unlowered_z_inst = .arg } },
+    };
+    for (internal) |failure| try std.testing.expectEqualStrings("internal", failure.debugTag());
+    // A failed read keeps its origin as the debug detail, so the transcript names the step that
+    // could not read rather than only the member that carries it.
+    try std.testing.expectEqualStrings(
+        "body-walk-br-join",
+        (Failure{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } }).debugDetail(),
+    );
+    // The two head-field limits keep their own transcript tokens: a reader can tell a size
+    // refusal from an alignment refusal without decoding the wording.
+    try std.testing.expectEqualStrings(
+        "frame-too-large",
+        (Failure{ .shape = .{ .spawn = .{ .frame_too_large = .{
+            .allocation_size = 8,
+            .frame_size = 4,
+            .max_size = std.math.maxInt(u32),
+        } } } }).debugDetail(),
+    );
+    try std.testing.expectEqualStrings(
+        "alignment-too-large",
+        (Failure{ .shape = .{ .spawn = .{ .alignment_too_large = .{
+            .alignment = 65536,
+            .max_alignment = 32768,
+        } } } }).debugDetail(),
+    );
+}
+
+// The ICE note prints the token the `self-check:` line recorded, so the two must be one string per
+// invariant: a member whose token repeats another, loses the family prefix, or never reaches the
+// note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
+// because a program cannot make the pass reach any of them.
+//
+// One token is deliberately outside the `lowered-` family: `unlowered-z-inst` names an instruction
+// state, and prefixing it would spell `lowered-unlowered-...`. The exception is pinned rather than
+// assumed, so a later rename has to decide it again.
+test "every lowered AIR invariant has its own family token" {
+    const violations = comptime std.enums.values(Failure.Internal.Check.LoweredAirViolation);
+    var tokens: [violations.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (violations) |violation| {
+        const token = violation.token();
+        if (violation == .unlowered_z_inst) {
+            try std.testing.expectEqualStrings("unlowered-z-inst", token);
+        } else {
+            try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
+        }
+        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
+        try std.testing.expectEqualStrings(
+            token,
+            (Failure{ .internal = .{ .check = .{ .lowered_air = violation } } }).debugDetail(),
+        );
+        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
+        tokens[count] = token;
+        count += 1;
+    }
+    // The eight refusals of `check`/`checkEmitOrder`.
+    try std.testing.expectEqual(@as(usize, 8), count);
+}
+
+// The commit gate's verdicts reach the user through the same token the `failure:` line records:
+// `emittedBodyFailure` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
+// `debugDetail()` carries it into the failure transcript. Pinning the set keeps a member from
+// being added with a spelling no line contains.
+test "every emitted-body verdict has its own family token" {
+    const violations = comptime std.enums.values(Failure.Internal.Check.EmittedBodyViolation);
+    var tokens: [violations.len][]const u8 = undefined;
+    var count: usize = 0;
+    for (violations) |violation| {
+        const token = violation.token();
+        try std.testing.expect(std.mem.startsWith(u8, token, "emit-verify-"));
+        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
+        try std.testing.expectEqualStrings(
+            token,
+            (Failure{ .internal = .{ .check = .{ .emitted_body = violation } } }).debugDetail(),
+        );
+        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
+        tokens[count] = token;
+        count += 1;
+    }
+    // The six verdicts of the emission-stage checks.
+    try std.testing.expectEqual(@as(usize, 6), count);
 }

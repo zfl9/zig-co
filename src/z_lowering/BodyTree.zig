@@ -12,24 +12,23 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const BodyRef = AirView.BodyRef;
-const Failure = FailureChannel.Failure;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
 /// Body tree - the recursive walk over the bodies Sema laid down (observes only, never decides;
-/// emission changes zero behavior). Runs before all gates and any AIR append (REJECT bodies covered
-/// too), taking Sema's original bodies as input (zero appends while the tree is built, extra slice
-/// borrows stable; every record is an index, naturally immune to reallocation). Outputs body
-/// membership and the suspend point table, which `buildEmissionOrder` lays out as `order` and its
-/// control-flow graph; `suspendInLoopBody` answers the lexical loop question that
-/// cross-checks it. Unknown shapes always yield complete=false (loud, never skipping functions); OOM
-/// propagates upward. Trust layering: body-level slices hand-guarded (fits); switch internals reuse
-/// upstream battle-tested iterators (unwrapSwitch/CaseIterator, isomorphic with print+Liveness);
-/// cond trailing confirmed via Sema emission as an Index table (zirCondBr appends
-/// instructions.items []Index; Air.zig's Ref note is loose wording), read directly as
-/// Index; flat self-audit at the end (any z_yield slipping the net means incomplete,
-/// guarding against walker blind spots).
+/// emission changes zero behavior). Runs before any AIR append, taking Sema's original bodies as
+/// input: the walk records offsets and indices, never native body slices, so later appends cannot
+/// dangle a handle. Outputs body membership and the yield-site table; `EmissionOrder` derives its
+/// suspend points separately from the recorded `.z_yield` and `.z_call` instructions.
+///
+/// `complete` goes false only for the three conditions this walk can name: nesting past
+/// `max_body_nesting`, an AIR extra range that does not fit, or a flat `z_yield` the walk failed to
+/// table. A container tag missing from this walk is caught by the walk/emit lockstep check, not by
+/// `complete`. OOM propagates upward. Body ranges are hand-guarded with `fits`; switch internals use
+/// AIR's `unwrapSwitch`/`CaseIterator`, whose payload windows are shared with the AIR reader; a
+/// trailing `cond_br` is read as the `[]Index` Sema actually emits. The flat yield audit at the end
+/// turns a walker blind spot into a downgrade rather than a silent plan.
 const BodyTree = @This();
 
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
@@ -100,7 +99,7 @@ const BodyInfo = struct {
     key: BodyKey,
 };
 
-const YieldSite = struct { inst: Air.Inst.Index, body: u32, pos: u32 };
+const YieldSite = struct { inst: Air.Inst.Index, body: u32 };
 
 const Reason = enum { none, nesting_limit };
 
@@ -160,7 +159,7 @@ pub const InstTable = struct {
         const index = @intFromEnum(inst);
         // Recording an index the table was not sized for means the fill ran before the AIR stopped
         // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range", .{});
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
         self.values.items[index] = value;
     }
 
@@ -170,8 +169,9 @@ pub const InstTable = struct {
     /// would make those two spellings disagree, so it fails here instead of settling by last write.
     fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
         const index = @intFromEnum(inst);
-        alwaysAssert(index < self.values.items.len, "instruction table index out of range", .{});
-        alwaysAssert(self.values.items[index] == unset, "instruction table entry claimed twice", .{});
+        alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
+        const previous = self.values.items[index];
+        alwaysAssert(previous == unset, "instruction table entry claimed twice: index={d} previous={d} new={d}", .{ index, previous, value });
         self.values.items[index] = value;
     }
 
@@ -203,10 +203,11 @@ pub const UsersIndex = struct {
     }
 
     /// Sizes the table for `count` instructions and clears every list. The index is built once, so
-    /// the lists start empty; a query past the range answers "no users", the same rule and the same
-    /// reason as `InstTable`: the emitter appends instructions after the build.
+    /// the lists start empty. A query past the range answers "no users", like `InstTable.get`: the
+    /// emitter appends instructions after the build; a write past it is an internal error, like
+    /// `InstTable.set`, because a dropped reverse edge would be indistinguishable from no user.
     pub fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
-        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished", .{});
+        alwaysAssert(self.lists.items.len == 0, "users index reset before its previous build finished: previous={d} count={d}", .{ self.lists.items.len, count });
         try self.lists.resize(gpa, count);
         for (self.lists.items) |*list| list.* = .empty;
     }
@@ -218,7 +219,9 @@ pub const UsersIndex = struct {
         user: Air.Inst.Index,
     ) Zcu.SemaError!void {
         const index = @intFromEnum(def);
-        if (index >= self.lists.items.len) return;
+        alwaysAssert(index < self.lists.items.len, "users index definition out of range: def={d} user={d} len={d}", .{
+            index, @intFromEnum(user), self.lists.items.len,
+        });
         try self.lists.items[index].append(gpa, user);
     }
 
@@ -249,20 +252,6 @@ pub const UsersCursor = struct {
     }
 };
 
-/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
-/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
-/// failure first and both readers refuse on it, so the removal is a second line of defence rather
-/// than the answer a reader relies on.
-pub fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
-    const zcu = pt.zcu;
-    // The table's readers and writers all take the compiler mutex: that is the protocol every z
-    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
-    // contention today. A put can rehash, so the removal has to be inside the same discipline.
-    zcu.comp.mutex.lock();
-    defer zcu.comp.mutex.unlock();
-    _ = zcu.zfn_frame_types.swapRemove(func_index);
-}
-
 pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.bodies.deinit(gpa);
     self.body_of.deinit(gpa);
@@ -289,10 +278,9 @@ fn fits(total: usize, start: usize, len: u32) bool {
     return start <= total and body_len <= total - start;
 }
 
-/// Any suspend landing directly inside a loop body (loop structure-gate input; in-arm
-// suspends - then/else/block - taken over by the existing splice, loops merely
-/// their ancestors, never constituting direct-hang rejection; the walk only
-/// records, never decides).
+/// Observation recorded in the `body-tree:` line: a yield whose immediate owner is a loop body.
+/// It drives no lowering decision; in-arm suspends and loops as ancestors are both handled by the
+/// emission order and placement rules, not by a loop-specific refusal.
 fn suspendInLoopBody(self: *const BodyTree) bool {
     for (self.yield_sites.items) |yield_site| {
         if (self.bodies.items[yield_site.body].body_kind == .loop_body) return true;
@@ -393,9 +381,11 @@ fn addBody(
         // Parent-first numbering is this function's own promise: the owner is a member of the
         // body that is already tabled, so its id is smaller. A ReleaseFast build that let the
         // order slip would pair a body with an unrelated parent instead of reporting the mistake.
-        const parent = self.body_of.get(owner_inst) orelse
-            abortCompilation("body tree owner is not in a walked body", .{});
-        alwaysAssert(parent < body_id, "body tree ids are not parent-first", .{});
+        const parent = self.body_of.get(owner_inst) orelse abortCompilation(
+            "body tree owner is not in a walked body: owner={d}",
+            .{@intFromEnum(owner_inst)},
+        );
+        alwaysAssert(parent < body_id, "body tree ids are not parent-first: parent={d} body={d}", .{ parent, body_id });
     }
     try self.bodies.append(gpa, .{
         .owner = owner,
@@ -422,13 +412,12 @@ fn walkBody(
     const datas = sema.air_instructions.items(.data);
     const extra = sema.air_extra.items;
     const view = AirView.of(sema);
-    for (body, 0..) |inst, pos| {
+    for (body) |inst| {
         self.body_of.setOnce(inst, body_id);
         const tag = tags[@intFromEnum(inst)];
         if (tag == .z_yield) try self.yield_sites.append(gpa, .{
             .inst = inst,
             .body = body_id,
-            .pos = @intCast(pos),
         });
         switch (tag) {
             .block, .loop => {
@@ -515,9 +504,10 @@ fn walkBody(
 
 /// Container nesting the pass admits below a function's main body. Shared by every walker that
 /// reads or rewrites a body: a tighter cap reads the emitter's own shapes as missing and refuses
-/// them, while deeper bodies refuse through the body tree's `.nesting_limit` downgrade. One nested runtime
-/// construct costs two levels (its `then` and `else` bodies), so the cap admits half as many source
-/// levels: 1024 admits about 512 nested `if`s, and a shape at 520 source levels is refused cleanly.
+/// them, while deeper bodies refuse through the body tree's `.nesting_limit` downgrade. A source
+/// construct adds one level along any path through it: a `cond_br` registers its `then` and `else`
+/// bodies at the same depth, so N nested `if`s reach depth N. The cap therefore admits about 1024
+/// nested `if`s; a deeper shape is refused cleanly.
 ///
 /// It bounds work, not the stack: the frontend's own recursion is the practical ceiling for source
 /// nesting (400 levels analyze, a few thousand exhaust AstGen), and nothing that deep reaches this
@@ -640,7 +630,9 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
                 const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
                 return AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
             }
-            return abortCompilation("try_body owned by a non-try instruction", .{});
+            return abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
+                @intFromEnum(owner), @tagName(owner_tag),
+            });
         },
         .inline_body => {
             const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
@@ -649,7 +641,7 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
         .case_body => {
             const case_idx = switch (info.key) {
                 .case_idx => |case_idx| case_idx,
-                else => abortCompilation("switch case body without a case index", .{}),
+                else => abortCompilation("switch case body without a case index: body={d}", .{body_id}),
             };
             return switchArmOf(sema, owner, case_idx);
         },
@@ -663,129 +655,11 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
 /// across later appends, and every read re-checks it against the live table.
 pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
     const z_call_payload = AirView.of(sema).extraData(Air.ZCall, AirView.dataOf(sema, owner).ty_pl.payload).data;
-    if (z_call_payload.cleanup_len == 0) abortCompilation("cleanup body without a recorded range", .{});
+    if (z_call_payload.cleanup_len == 0) abortCompilation(
+        "cleanup body without a recorded range: owner={d}",
+        .{@intFromEnum(owner)},
+    );
     return AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
-}
-
-// The failure model has two top-level classes; the payloads below them choose wording and debug
-// labels, not another result class. Pin the class of every member so moving one across the split is
-// a test change, not a silent reclassification. `Shape` is exhaustive over the constructs a source
-// change can remove, and `Internal` over what the compiler owes for its own work: a check it reached
-// (`check`), a read that did not hold (`decode`), and the unlowered evidence (`unlowered_z_inst`).
-test "the failure model keeps shapes and internal failures on their own side" {
-    const shapes = [_]Failure{
-        .{ .shape = .nesting_limit },
-        .{ .shape = .{ .instruction = .wasm_memory_size } },
-        .{ .shape = .{ .spawn = .{ .frame_too_large = .{ .allocation_size = 8, .frame_size = 4, .max_size = std.math.maxInt(u32) } } } },
-        .{ .shape = .{ .spawn = .{ .alignment_too_large = .{ .alignment = 65536, .max_alignment = 32768 } } } },
-    };
-    for (shapes) |failure| try std.testing.expectEqualStrings("shape", failure.debugTag());
-    const internal = [_]Failure{
-        .{ .internal = .{ .check = .{ .emitted_body = .duplicate } } },
-        .{ .internal = .{ .check = .{ .emitted_body = .missed_ref } } },
-        .{ .internal = .{ .check = .{ .emitted_body = .dominance } } },
-        .{ .internal = .{ .check = .{ .emitted_body = .slot_align } } },
-        .{ .internal = .{ .check = .{ .lowered_air = .unlowered_z_inst } } },
-        .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
-        .{ .internal = .{ .check = .{ .body_tree_audit = Audit.yield_table.token() } } },
-        .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
-        .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
-        .{ .internal = .{ .decode = .{ .spawn = "first-call-not-a-call" } } },
-        .{ .internal = .{ .decode = .{ .drive = "drive-inst-loc" } } },
-        .{ .internal = .{ .unlowered_z_inst = .arg } },
-    };
-    for (internal) |failure| try std.testing.expectEqualStrings("internal", failure.debugTag());
-    // A failed read keeps its origin as the debug detail, so the transcript names the step that
-    // could not read rather than only the member that carries it.
-    try std.testing.expectEqualStrings(
-        "body-walk-br-join",
-        (Failure{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } }).debugDetail(),
-    );
-    // The two head-field limits keep their own transcript tokens: a reader can tell a size
-    // refusal from an alignment refusal without decoding the wording.
-    try std.testing.expectEqualStrings(
-        "frame-too-large",
-        (Failure{ .shape = .{ .spawn = .{ .frame_too_large = .{
-            .allocation_size = 8,
-            .frame_size = 4,
-            .max_size = std.math.maxInt(u32),
-        } } } }).debugDetail(),
-    );
-    try std.testing.expectEqualStrings(
-        "alignment-too-large",
-        (Failure{ .shape = .{ .spawn = .{ .alignment_too_large = .{
-            .alignment = 65536,
-            .max_alignment = 32768,
-        } } } }).debugDetail(),
-    );
-}
-
-// The ICE note prints the token the `self-check:` line recorded, so the two must be one string per
-// invariant: a member whose token repeats another, loses the family prefix, or never reaches the
-// note would leave a reader grepping a word no line contains. Pinned here rather than in a fixture
-// because a program cannot make the pass reach any of them.
-//
-// One token is deliberately outside the `lowered-` family: `unlowered-z-inst` names an instruction
-// state, and prefixing it would spell `lowered-unlowered-...`. The exception is pinned rather than
-// assumed, so a later rename has to decide it again.
-test "every lowered AIR invariant has its own family token" {
-    const violations = comptime std.enums.values(Failure.Internal.Check.LoweredAirViolation);
-    var tokens: [violations.len][]const u8 = undefined;
-    var count: usize = 0;
-    for (violations) |violation| {
-        const token = violation.token();
-        if (violation == .unlowered_z_inst) {
-            try std.testing.expectEqualStrings("unlowered-z-inst", token);
-        } else {
-            try std.testing.expect(std.mem.startsWith(u8, token, "lowered-"));
-        }
-        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
-        try std.testing.expectEqualStrings(
-            token,
-            (Failure{ .internal = .{ .check = .{ .lowered_air = violation } } }).debugDetail(),
-        );
-        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
-        tokens[count] = token;
-        count += 1;
-    }
-    // The eight refusals of `check`/`checkEmitOrder`.
-    try std.testing.expectEqual(@as(usize, 8), count);
-}
-
-// The commit gate's verdicts reach the user through the same token the `failure:` line records:
-// `emittedBodyFailure` logs `token()`, `reportInternalFailure` prints it in the ICE note, and
-// `debugDetail()` carries it into the failure transcript. Pinning the set keeps a member from
-// being added with a spelling no line contains.
-test "every emitted-body verdict has its own family token" {
-    const violations = comptime std.enums.values(Failure.Internal.Check.EmittedBodyViolation);
-    var tokens: [violations.len][]const u8 = undefined;
-    var count: usize = 0;
-    for (violations) |violation| {
-        const token = violation.token();
-        try std.testing.expect(std.mem.startsWith(u8, token, "emit-verify-"));
-        try std.testing.expect(std.mem.indexOfScalar(u8, token, '_') == null);
-        try std.testing.expectEqualStrings(
-            token,
-            (Failure{ .internal = .{ .check = .{ .emitted_body = violation } } }).debugDetail(),
-        );
-        for (tokens[0..count]) |seen| try std.testing.expect(!std.mem.eql(u8, seen, token));
-        tokens[count] = token;
-        count += 1;
-    }
-    // The six verdicts of the emission-stage checks.
-    try std.testing.expectEqual(@as(usize, 6), count);
-}
-
-// The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
-// end's writer: a wrong count moves every word that follows it, so the point where a second bag
-// starts has to be a stated number. The corpus's widest switch does not reach it;
-// `tests/zfn-branch-hint.zig` carries the end-to-end pin on the packed bits themselves.
-test "switch hint bags hold ten prongs and cover the else prong" {
-    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(0));
-    try std.testing.expectEqual(@as(u32, 1), Air.SwitchBr.hintBagCount(9));
-    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(10));
-    try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(19));
-    try std.testing.expectEqual(@as(u32, 3), Air.SwitchBr.hintBagCount(20));
 }
 
 // The tables the body tree reads back are Sema's, so a mismatch is a compiler bug: splitting the

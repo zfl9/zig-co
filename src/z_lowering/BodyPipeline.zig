@@ -41,6 +41,20 @@ const StoreByDef = SpliceTables.StoreByDef;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
+/// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
+/// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
+/// failure first and both readers refuse on it, so the removal is a second line of defence rather
+/// than the answer a reader relies on.
+fn dropFrameKeys(pt: Zcu.PerThread, func_index: InternPool.Index) void {
+    const zcu = pt.zcu;
+    // The table's readers and writers all take the compiler mutex: that is the protocol every z
+    // table follows, and analysis runs every job on `PerThread.Id.main`, so the lock has no
+    // contention today. A put can rehash, so the removal has to be inside the same discipline.
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    _ = zcu.zfn_frame_types.swapRemove(func_index);
+}
+
 /// Split the body's `.arg` instructions at the hidden-parameter boundary. A body with fewer than the
 /// three hidden parameters cannot be lowered: the ABI always passes them, so the count is a
 /// structural precondition of the zfn calling convention rather than a shape to support.
@@ -183,7 +197,7 @@ pub fn lowerZFnBody(
             // keeps travelling and does not restore, exactly as the `try` this replaced did.
             try sink.absorb(err);
             snapshot.restore(sema);
-            BodyTree.dropFrameKeys(pt, func_index);
+            dropFrameKeys(pt, func_index);
             return error.ZLoweringFail;
         };
     }
@@ -192,13 +206,13 @@ pub fn lowerZFnBody(
         // travelling, exactly as the `try` this replaced did: an OOM return does not restore.
         try sink.absorb(err);
         snapshot.restore(sema);
-        BodyTree.dropFrameKeys(pt, func_index);
+        dropFrameKeys(pt, func_index);
         return error.ZLoweringFail;
     };
     if (try AirChecks.checkLowered(sema)) |violation| {
         log.debug("rollback: func={d}", .{@intFromEnum(func_index)});
         snapshot.restore(sema);
-        BodyTree.dropFrameKeys(pt, func_index);
+        dropFrameKeys(pt, func_index);
         return sink.refuse(.{ .internal = .{ .check = .{ .lowered_air = violation } } });
     }
 }
