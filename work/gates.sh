@@ -326,8 +326,12 @@ gate section-map python3 "$G/check-section-map.py"
 # test: it still compiles and its own body still loads. Zig has no package privacy, so a private
 # declaration is reachable only from its own file -- the same surplus for a helper, a table, and a
 # namespace import, which is why one detector covers all three. It iterates to a fixed point, so a
-# declaration named only from another dead declaration is reported as well, and `pub`/`export`/
-# `extern` stay out because their consumer is outside this file or this object.
+# declaration named only from another dead declaration is reported as well. `extern` grants no
+# visibility of its own -- it only says the symbol is defined elsewhere -- so such a declaration is
+# judged like any other name this file must call. `export` is exempt for a different reason: its
+# consumer is the linker, so "no name in this file" is not evidence of being unused. That is a
+# different question from the `pub-visibility` gate's, which does not exempt `export` and reports a
+# `pub export fn` nothing elsewhere names as a surplus `pub`.
 gate unused-decls python3 "$G/../tidy-zig-layout.py" --unused-decls
 # A typed literal where the declaration already states the type constructs a value and stores it,
 # while the anonymous form initializes the declaration's storage field by field; a packed struct's
