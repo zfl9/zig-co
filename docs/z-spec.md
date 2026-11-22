@@ -680,8 +680,8 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 - **2026-09-04 R4（result 指针模型，Frame 消除 result 字段）**：
   - lowered zfn 恒 3 ABI 参数 `(task, frame, result: ?*T)`；result 指针由**发起者**提供
   - spawn/resume：传 &task.state.done payload 槽（@Task() 固定类型，零 frame 布局依赖）
-  - zcall：传该站点的结果位置（`CallResultTarget`：`.result` 结果指针 / `.store` 目的地 /
-    `.container` 值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），三个目标变体里只有 `.result` 是“caller 的槽”
+  - zcall：传该站点的结果位置（三个 `CallResultTarget` 变体：`.result` 结果指针 / `.store` 目的地 /
+    `.container` 值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），四处结果位置里只有 `.result` 是“caller 的槽”
   - callee 最终 return → 一次投递到该位置；无 result 传 null 跳过 store
   - **无悬空证明**：callee 只在最终 return（终止信号，单次执行）写 result；挂起期间
     从不写。写与读发生在同一次 resume 的同一同步调用链内（caller 在 label 处重新

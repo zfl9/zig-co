@@ -396,6 +396,11 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
 /// preserve the baseline; the reason travels in `sink`. The split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
 /// writes go by index).
+///
+/// A successful expansion always appends at least the task head, so a non-zero count from
+/// `expand` is also "the AIR grew". `BodyEmission.expand` relies on that when it decides whether
+/// to rebuild the plan; keep the two facts together if this ever starts rewriting in place, and
+/// change the trigger to something the rebuild actually needs rather than assuming it.
 fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;

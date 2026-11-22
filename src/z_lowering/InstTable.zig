@@ -3,7 +3,7 @@
 //! A table dense over `Air.Inst.Index` answers one question per instruction: which body owns it,
 //! where it stands in emission order, or whether the order recorded it. The pass asks that question
 //! once per pair in the spill loop, so a hash lookup per question was its dominant cost on wide
-//! bodies; array indexing is not. `UNSET` records what a map records by absence: an index no walk
+//! bodies; array indexing is not. `no_value` records what a map records by absence: an index no walk
 //! reached, either a superseded Sema instruction or a stand-in appended after the table was filled.
 //! A query past the filled range answers the same way, so callers need no bounds check of their own.
 
@@ -20,7 +20,10 @@ const InstTable = @This();
 
 values: std.ArrayListUnmanaged(u32) = .empty,
 
-const UNSET = std.math.maxInt(u32);
+/// The value that means "this index has no entry". `std.math.maxInt(u32)` cannot collide with a
+/// real body id or emission position, and the `no_` prefix names what the slot holds rather than
+/// what was done to it (`EmissionOrder.no_node`, `EmittedBody.no_block`).
+const no_value = std.math.maxInt(u32);
 
 pub fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
     self.values.deinit(gpa);
@@ -30,7 +33,7 @@ pub fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
 /// instruction range they will record is settled; only the setters below write inside that range.
 pub fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
     try self.values.resize(gpa, count);
-    @memset(self.values.items, UNSET);
+    @memset(self.values.items, no_value);
 }
 
 pub fn set(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
@@ -49,7 +52,7 @@ pub fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
     const index = @intFromEnum(inst);
     alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
     const previous = self.values.items[index];
-    alwaysAssert(previous == UNSET, "instruction table entry claimed twice: index={d} previous={d} new={d}", .{ index, previous, value });
+    alwaysAssert(previous == no_value, "instruction table entry claimed twice: index={d} previous={d} new={d}", .{ index, previous, value });
     self.values.items[index] = value;
 }
 
@@ -57,7 +60,7 @@ pub fn get(self: *const InstTable, inst: Air.Inst.Index) ?u32 {
     const index = @intFromEnum(inst);
     if (index >= self.values.items.len) return null;
     const value = self.values.items[index];
-    return if (value == UNSET) null else value;
+    return if (value == no_value) null else value;
 }
 
 pub fn contains(self: *const InstTable, inst: Air.Inst.Index) bool {

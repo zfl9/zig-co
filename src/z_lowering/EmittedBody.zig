@@ -140,9 +140,11 @@ fn appendBranchTarget(
     try out.append(gpa, target);
 }
 
-/// The sentinel for a block index the analysis has not assigned: an immediate dominator or an
-/// interval endpoint. `std.math.maxInt(u32)` cannot collide with a real block index.
-const unset_block: u32 = std.math.maxInt(u32);
+/// Block index that names no block: an immediate dominator the analysis has not assigned yet, or
+/// an interval endpoint no reachable block owns. `std.math.maxInt(u32)` cannot collide with a real
+/// block index, and the `no_` prefix says what it is rather than what was done to the slot
+/// (`EmissionOrder.no_node` is the same shape for node ids).
+const no_block: u32 = std.math.maxInt(u32);
 
 /// The reverse postorder of the blocks the entry reaches: `post[0..len]` is the postorder the DFS
 /// produced, and reading it backwards is the order the dominator walk wants.
@@ -187,8 +189,8 @@ fn dominatorIntervals(
     exit: []u32,
 ) !std.DynamicBitSetUnmanaged {
     const count: usize = block_count;
-    @memset(enter, unset_block);
-    @memset(exit, unset_block);
+    @memset(enter, no_block);
+    @memset(exit, no_block);
     var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, count);
     errdefer reachable.deinit(gpa);
     var order = try dfsPostorder(gpa, count, edges, edge_start, &reachable);
@@ -270,7 +272,7 @@ fn buildPredecessors(
 }
 
 /// Compute each block's immediate dominator, indexed by block. The entry dominates itself;
-/// unreachable blocks keep `unset_block`.
+/// unreachable blocks keep `no_block`.
 fn computeImmediateDominators(
     gpa: std.mem.Allocator,
     count: usize,
@@ -279,7 +281,7 @@ fn computeImmediateDominators(
 ) ![]u32 {
     const idom = try gpa.alloc(u32, count);
     errdefer gpa.free(idom);
-    @memset(idom, unset_block);
+    @memset(idom, no_block);
     idom[0] = 0;
     const rpo_index = try gpa.alloc(u32, count);
     defer gpa.free(rpo_index);
@@ -293,18 +295,18 @@ fn computeImmediateDominators(
         while (at > 0) {
             at -= 1;
             const block = order.post[at];
-            var new_idom = unset_block;
+            var new_idom = no_block;
             for (preds.list[preds.start[block]..preds.start[block + 1]]) |pred| {
                 // A back edge into the block names no path the other predecessors do not already
                 // name, and the dominator it would read is the one being computed here.
                 if (pred == block) continue;
-                if (idom[pred] == unset_block) continue;
-                new_idom = if (new_idom == unset_block)
+                if (idom[pred] == no_block) continue;
+                new_idom = if (new_idom == no_block)
                     pred
                 else
                     intersectDominators(pred, new_idom, idom, rpo_index);
             }
-            if (new_idom == unset_block) continue;
+            if (new_idom == no_block) continue;
             if (idom[block] == new_idom) continue;
             idom[block] = new_idom;
             settled = false;
@@ -339,7 +341,7 @@ fn writeDominatorIntervals(
     defer gpa.free(child_start);
     @memset(child_start, 0);
     for (1..count) |block| {
-        if (idom[block] == unset_block) continue;
+        if (idom[block] == no_block) continue;
         child_start[idom[block] + 1] += 1;
     }
     for (1..count + 1) |at| child_start[at] += child_start[at - 1];
@@ -349,7 +351,7 @@ fn writeDominatorIntervals(
     defer gpa.free(cursor);
     @memcpy(cursor, child_start[0..count]);
     for (1..count) |block| {
-        if (idom[block] == unset_block) continue;
+        if (idom[block] == no_block) continue;
         children[cursor[idom[block]]] = @intCast(block);
         cursor[idom[block]] += 1;
     }
