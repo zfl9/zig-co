@@ -231,6 +231,36 @@ def line_offsets(raw: bytes) -> list[int]:
     return offsets
 
 
+def line_start_of(starts: list[int], offset: int) -> int:
+    """Return the byte offset of the line start that holds `offset`."""
+    index = bisect.bisect_right(starts, offset) - 1
+    return starts[index] if index >= 0 else starts[0]
+
+
+def introducing_return_start(
+    record: dict[str, Any], function_id: int | None, child_start: int
+) -> int | None:
+    """Return the start of the `return` whose expression holds `child_start`.
+
+    The anonymous literal itself is not a container the index publishes, but its returned
+    expression is a span, so containment answers which statement introduced the child. The owner
+    keeps two returns in different functions from being confused; the narrowest containing
+    expression wins when returns are nested. No preceding line text is read here.
+    """
+    best: dict[str, Any] | None = None
+    for statement in record["return_statements"]:
+        if statement.get("function") != function_id:
+            continue
+        expr = statement["expr_span"]
+        if not (expr["start"] <= child_start < expr["end"]):
+            continue
+        if best is None or (expr["end"] - expr["start"]) < (
+            best["expr_span"]["end"] - best["expr_span"]["start"]
+        ):
+            best = statement
+    return None if best is None else best["span"]["start"]
+
+
 def attached_comment_start(raw: bytes, declaration_start: int) -> int:
     """Return the first byte of the comment block written directly above a declaration.
 
@@ -779,7 +809,8 @@ def plan_function_local_containers(
     containers inside that literal (their parent is the anonymous literal, which it does not
     publish) together with the function body that holds them. Grouping those containers by that
     body gives the container rule its missing input: one blank line between consecutive children,
-    and one between a local declaration and the `return struct {` line that follows it. Only a
+    and one between a local declaration and the `return struct {` line that follows it. The
+    introducing statement comes from the indexed return fact, not from preceding line text. Only a
     line that directly follows a `const`/`var` is rewritten; a comment or a blank line already
     present is left alone.
     """
@@ -787,11 +818,6 @@ def plan_function_local_containers(
     skipped: list[str] = []
     starts = line_offsets(raw)
     containers = record["containers"]
-
-    def source_line(offset: int) -> bytes:
-        index = bisect.bisect_right(starts, offset) - 1
-        end = starts[index + 1] if index + 1 < len(starts) else len(raw)
-        return raw[starts[index]:end]
 
     for function in record["functions"]:
         body_start = function["body_span"]["start"]
@@ -840,24 +866,12 @@ def plan_function_local_containers(
             )
         if not roots:
             continue
-        first_trivia = attached_comment_start(raw, roots[0]["span"]["start"])
-        return_start = None
-        index = bisect.bisect_right(starts, first_trivia) - 1
-        for _ in range(40):
-            index -= 1
-            if index < 0:
-                break
-            line_start = starts[index]
-            if line_start < body_start:
-                break
-            text = source_line(line_start).strip()
-            if text.startswith(b"return ") and any(
-                word in text for word in (b"struct", b"union", b"enum")
-            ):
-                return_start = line_start
-                break
-        if return_start is None or return_start == 0:
+        statement_start = introducing_return_start(
+            record, function["id"], roots[0]["span"]["start"]
+        )
+        if statement_start is None:
             continue
+        return_start = line_start_of(starts, statement_start)
         newline = raw.rfind(b"\n", body_start, return_start)
         if newline < 0 or newline + 1 != return_start:
             continue
