@@ -63,6 +63,62 @@ pub const AirSnapshot = struct {
     }
 };
 
+/// One queued body and the nesting depth at which it was reached. Depth travels with the body so
+/// the collection pass can refuse a malformed cyclic self-description instead of appending the same
+/// range until it runs out of memory. Width stays unbounded: an entry dispatch legally carries one
+/// arm per suspend point, so a width cap would refuse real programs.
+const BodyWorkItem = struct {
+    body: []const Air.Inst.Index,
+    depth: u32,
+};
+
+/// Return the shared nesting-cap violation when `depth` exceeds what the body tree admits. The
+/// collection pass and the emission-order walk ask the same question, so they cannot drift into
+/// accepting a cycle one of them would refuse.
+fn checkBodyDepth(depth: u32) ?Failure.Internal.Check.LoweredAirViolation {
+    if (depth > BodyTree.max_body_nesting) {
+        return FailureChannel.logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, BodyTree.max_body_nesting });
+    }
+    return null;
+}
+
+/// Queue one child body under the shared nesting cap. The depth check lives here rather than at
+/// each call site so a body reached through a switch case, a switch default or a fixed container
+/// cannot slip past it.
+fn enqueueBody(
+    gpa: std.mem.Allocator,
+    bodies: *std.ArrayListUnmanaged(BodyWorkItem),
+    body: []const Air.Inst.Index,
+    depth: u32,
+) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+    if (checkBodyDepth(depth)) |violation| return violation;
+    try bodies.append(gpa, .{ .body = body, .depth = depth });
+    return null;
+}
+
+/// The `main_block` header decoded without trusting any of its words. Every offset is widened to
+/// `usize` before addition, so a corrupt length fails as a violation instead of wrapping a `u32`
+/// and slicing past the live array.
+const MainBodyDecode = union(enum) {
+    body: []const Air.Inst.Index,
+    main_slot_absent,
+    payload_offset_absent: u32,
+    body_len_overrun: struct { main_idx: u32, body_len: u32 },
+};
+
+fn decodeMainBody(extra: []const u32) MainBodyDecode {
+    const main_slot = @intFromEnum(Air.ExtraIndex.main_block);
+    if (main_slot >= extra.len) return .main_slot_absent;
+    const main_idx = extra[main_slot];
+    const payload_start = @as(usize, main_idx) + 1;
+    if (payload_start >= extra.len) return .{ .payload_offset_absent = main_idx };
+    const body_len = extra[main_idx];
+    if (payload_start + @as(usize, body_len) > extra.len) {
+        return .{ .body_len_overrun = .{ .main_idx = main_idx, .body_len = body_len } };
+    }
+    return .{ .body = @ptrCast(extra[payload_start..][0..body_len]) };
+}
+
 /// Success-path check of the whole lowered AIR: (1) reference integrity (every operand ref of
 /// reachable bodies lands on constants/args/body definitions - orphan references caught on the
 /// spot); (2) zero unlowered z instruction in reachable bodies. Dominance/SSA fine checks belong
@@ -73,28 +129,35 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra_items = sema.air_extra.items;
-    const main_idx = extra_items[@intFromEnum(Air.ExtraIndex.main_block)];
-    if (main_idx + 1 >= extra_items.len) {
-        return FailureChannel.logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} air_len={d}", .{ main_idx, extra_items.len });
-    }
-    const main_len: u32 = extra_items[main_idx];
-    if (main_idx + 1 + main_len > extra_items.len) {
-        return FailureChannel.logLoweredAirViolation(.main_body_unreadable, "payload_offset={d} body_len={d} air_len={d}", .{
-            main_idx, main_len, extra_items.len,
-        });
-    }
-    const main_body: []const Air.Inst.Index = @ptrCast(extra_items[main_idx + 1 ..][0..main_len]);
-    var bodies: std.ArrayListUnmanaged([]const Air.Inst.Index) = .empty;
+    const main_body = switch (decodeMainBody(extra_items)) {
+        .body => |body| body,
+        .main_slot_absent => return FailureChannel.logLoweredAirViolation(
+            .main_body_unreadable,
+            "air_len={d}",
+            .{extra_items.len},
+        ),
+        .payload_offset_absent => |main_idx| return FailureChannel.logLoweredAirViolation(
+            .main_body_unreadable,
+            "payload_offset={d} air_len={d}",
+            .{ main_idx, extra_items.len },
+        ),
+        .body_len_overrun => |overrun| return FailureChannel.logLoweredAirViolation(
+            .main_body_unreadable,
+            "payload_offset={d} body_len={d} air_len={d}",
+            .{ overrun.main_idx, overrun.body_len, extra_items.len },
+        ),
+    };
+    var bodies: std.ArrayListUnmanaged(BodyWorkItem) = .empty;
     defer bodies.deinit(gpa);
-    try bodies.append(gpa, main_body);
+    if (try enqueueBody(gpa, &bodies, main_body, 0)) |violation| return violation;
     var body_idx: usize = 0;
-    // BFS worklist: bodies grows inside the loop, so the length is re-read every round (a
-    // for-range would snapshot the initial length). Nothing bounds how many bodies it collects:
-    // bodies nest, so each one is appended once and the walk stays linear in the AIR it scans.
-    // A width bound here would be a shape check in disguise -- an emitted entry dispatch carries
-    // one arm per suspend point, so a body with thousands of suspend points, all legal, would be refused.
+    // Worklist: bodies grows inside the loop, so the length is re-read every round (a for-range
+    // would snapshot the initial length). Width stays unbounded because an entry dispatch carries
+    // one arm per suspend point; depth is capped by `enqueueBody` so a cyclic self-description
+    // cannot append the same range forever.
     while (body_idx < bodies.items.len) : (body_idx += 1) {
-        for (bodies.items[body_idx]) |inst| {
+        const queued = bodies.items[body_idx];
+        for (queued.body) |inst| {
             if (@intFromEnum(inst) >= tags.len) {
                 return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
@@ -106,9 +169,9 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
                 const unwrapped_switch = switch_view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
                 while (case_iter.next()) |switch_case| {
-                    try bodies.append(gpa, switch_case.body);
+                    if (try enqueueBody(gpa, &bodies, switch_case.body, queued.depth + 1)) |violation| return violation;
                 }
-                try bodies.append(gpa, case_iter.elseBody());
+                if (try enqueueBody(gpa, &bodies, case_iter.elseBody(), queued.depth + 1)) |violation| return violation;
                 continue;
             }
             const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
@@ -118,14 +181,14 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             );
             for (children.bodies) |maybe_child| {
                 const child = maybe_child orelse continue;
-                try bodies.append(gpa, child.get());
+                if (try enqueueBody(gpa, &bodies, child.get(), queued.depth + 1)) |violation| return violation;
             }
         }
     }
     var defined: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer defined.deinit(gpa);
-    for (bodies.items) |body| {
-        for (body) |inst| try defined.put(gpa, inst, {});
+    for (bodies.items) |queued| {
+        for (queued.body) |inst| try defined.put(gpa, inst, {});
     }
     // Emission-order DFS (order check: use-before-def in flat zones never reaches the
     // verifier, dying straight in codegen; legal AIR always defines first, violations
@@ -169,12 +232,10 @@ fn checkEmitOrder(
     missed_refs: []const bool,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
-    // Same nesting limit as the z instruction DFS and the emitter's walker: a tighter cap here refuses
-    // shapes the emitter is willing to lay down, which reads as a membership gap rather than the
-    // shape check this is meant to be.
-    if (depth > BodyTree.max_body_nesting) {
-        return FailureChannel.logLoweredAirViolation(.nesting_beyond_cap, "depth={d} cap={d}", .{ depth, BodyTree.max_body_nesting });
-    }
+    // Same nesting limit as the collection pass, the z instruction DFS and the emitter's walker:
+    // a tighter cap here refuses shapes the emitter is willing to lay down, which reads as a
+    // membership gap rather than the shape check this is meant to be.
+    if (checkBodyDepth(depth)) |violation| return violation;
     const tags = sema.air_instructions.items(.tag);
     const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
@@ -321,4 +382,61 @@ fn assertBodyShape(
             assertBodyShape(sema, child.get(), depth + 1);
         }
     }
+}
+
+test "decodeMainBody widens corrupt header words before slicing" {
+    const main_slot = @intFromEnum(Air.ExtraIndex.main_block);
+    var extra: [8]u32 = .{0} ** 8;
+    extra[main_slot] = 3;
+    extra[3] = 2;
+    extra[4] = @intFromEnum(@as(Air.Inst.Index, @enumFromInt(11)));
+    extra[5] = @intFromEnum(@as(Air.Inst.Index, @enumFromInt(12)));
+    switch (decodeMainBody(&extra)) {
+        .body => |body| {
+            try std.testing.expectEqual(@as(usize, 2), body.len);
+            try std.testing.expectEqual(@as(u32, 11), @intFromEnum(body[0]));
+            try std.testing.expectEqual(@as(u32, 12), @intFromEnum(body[1]));
+        },
+        else => return error.UnexpectedMainBodyDecode,
+    }
+
+    const empty: []const u32 = &.{};
+    switch (decodeMainBody(empty)) {
+        .main_slot_absent => {},
+        else => return error.UnexpectedMainBodyDecode,
+    }
+
+    var past_end: [4]u32 = .{0} ** 4;
+    past_end[main_slot] = 99;
+    switch (decodeMainBody(&past_end)) {
+        .payload_offset_absent => |main_idx| try std.testing.expectEqual(@as(u32, 99), main_idx),
+        else => return error.UnexpectedMainBodyDecode,
+    }
+
+    var overrun: [4]u32 = .{0} ** 4;
+    overrun[main_slot] = 1;
+    overrun[1] = std.math.maxInt(u32);
+    switch (decodeMainBody(&overrun)) {
+        .body_len_overrun => |reported| {
+            try std.testing.expectEqual(@as(u32, 1), reported.main_idx);
+            try std.testing.expectEqual(std.math.maxInt(u32), reported.body_len);
+        },
+        else => return error.UnexpectedMainBodyDecode,
+    }
+}
+
+test "body collection shares the nesting cap with the emission-order walk" {
+    const cap: u32 = @intCast(BodyTree.max_body_nesting);
+    try std.testing.expect(checkBodyDepth(cap) == null);
+    try std.testing.expect(checkBodyDepth(cap + 1) != null);
+
+    var bodies: std.ArrayListUnmanaged(BodyWorkItem) = .empty;
+    defer bodies.deinit(std.testing.allocator);
+    const beyond = try enqueueBody(std.testing.allocator, &bodies, &.{}, cap + 1);
+    try std.testing.expect(beyond != null);
+    try std.testing.expectEqual(@as(usize, 0), bodies.items.len);
+
+    const accepted = try enqueueBody(std.testing.allocator, &bodies, &.{}, 0);
+    try std.testing.expect(accepted == null);
+    try std.testing.expectEqual(@as(usize, 1), bodies.items.len);
 }
