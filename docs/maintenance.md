@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图、body 读取与共享类型/ABI helper）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树、body 读取与 users 索引）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、

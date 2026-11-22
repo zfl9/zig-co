@@ -1,4 +1,4 @@
-//! AIR view and body reader in the lowering pass.
+//! AIR view, body reader, and shared type/ABI helpers in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
 //   AIR view and body reader
@@ -116,13 +116,16 @@ pub fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
 
 /// Store a fresh extra payload offset into a container inst. The payload field depends on the
 /// tag (ty_pl for block/loop/inlined bodies, pl_op for the operand/body tags) - one place encoding
-/// that mapping, so a container cannot be rewritable in one walk and unhandled in another.
+/// that mapping, so a container cannot be rewritable in one walk and unhandled in another. The
+/// switch is the set of containers this pass rewrites, not every tag that owns an extra payload;
+/// adding a rewrite site is what adds a row here.
 pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
     const data_ptr = dataPtrOf(sema, inst);
-    switch (tagOf(sema, inst)) {
+    const tag = tagOf(sema, inst);
+    switch (tag) {
         .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
         .cond_br, .@"try", .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
-        else => abortCompilation("payload-carrying container tag only", .{}),
+        else => abortCompilation("setPayload on non-rewritable container tag: {s}", .{@tagName(tag)}),
     }
 }
 
@@ -147,6 +150,11 @@ pub fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaErr
 /// lengths cannot drift from the members they name.
 pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Inst.Index) Zcu.SemaError!void {
     setPayload(sema, owner, try appendBodyWords(sema, members));
+}
+
+/// Check a window against a live table length without overflowing the addition.
+fn windowFits(total: usize, start: usize, len: usize) bool {
+    return start <= total and len <= total - start;
 }
 
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.
@@ -236,6 +244,8 @@ pub const BodyCursor = struct {
 
 /// Borrow a body as an offset handle (see BodyRef). end/len are values, immune to realloc.
 pub fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
+    if (end > std.math.maxInt(u32))
+        abortCompilation("body offset outside u32 range: end={d}", .{end});
     return .{ .sema = sema, .off = @intCast(end), .len = len, .extra_len = sema.air_extra.items.len };
 }
 
@@ -250,12 +260,14 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
     const start = @intFromPtr(body.ptr);
     // Saturating: underflow must reach the abortCompilation below, not trap here.
     const byte_off = start -| base;
-    if (start < base or byte_off % @sizeOf(u32) != 0 or
-        byte_off / @sizeOf(u32) + body.len > items.len)
+    const off = byte_off / @sizeOf(u32);
+    if (start < base or byte_off % @sizeOf(u32) != 0 or !windowFits(items.len, off, body.len))
         abortCompilation("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
+    if (off > std.math.maxInt(u32) or body.len > std.math.maxInt(u32))
+        abortCompilation("body slice outside u32 range: off={d} len={d}", .{ off, body.len });
     return .{
         .sema = sema,
-        .off = @intCast(byte_off / @sizeOf(u32)),
+        .off = @intCast(off),
         .len = @intCast(body.len),
         .extra_len = items.len,
     };
@@ -312,6 +324,10 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
 /// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
 /// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
 /// records only the offset and length; the ranges were bounds-checked above.
+///
+/// Payload arithmetic is done in `usize` before any `extra` read. The offset stored in an AIR
+/// instruction is `u32`, but the additions that locate a trailing body are not: doing them in
+/// `u32` could wrap in a safety-off build and turn a bad shape into a valid-looking window.
 const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
 
 pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
@@ -323,45 +339,49 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
     var children: ChildBodies = .{};
     switch (tags[inst_idx]) {
         .block, .loop => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload >= extra_len) return null;
+            const payload: usize = datas[inst_idx].ty_pl.payload;
+            if (!windowFits(extra_len, payload, 1)) return null;
             const body_len: u32 = extra_items[payload];
-            if (payload + 1 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+            const body_start = payload + 1;
+            if (!windowFits(extra_len, body_start, body_len)) return null;
+            children.bodies[0] = borrowBody(sema, body_start, body_len);
         },
         .dbg_inline_block => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload + 1 >= extra_len) return null;
+            const payload: usize = datas[inst_idx].ty_pl.payload;
+            if (!windowFits(extra_len, payload, 2)) return null;
             const body_len: u32 = extra_items[payload + 1]; // {func, body_len}
-            if (payload + 2 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+            const body_start = payload + 2;
+            if (!windowFits(extra_len, body_start, body_len)) return null;
+            children.bodies[0] = borrowBody(sema, body_start, body_len);
         },
         .cond_br => {
-            const payload = datas[inst_idx].pl_op.payload;
-            const view = of(sema);
-            const cond_extra = view.extraData(Air.CondBr, payload);
-            if (cond_extra.end + cond_extra.data.then_body_len + cond_extra.data.else_body_len > extra_len)
-                return null;
-            children.bodies[0] = borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            children.bodies[1] = borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
+            const payload: usize = datas[inst_idx].pl_op.payload;
+            const header_len: usize = @typeInfo(Air.CondBr).@"struct".fields.len;
+            if (!windowFits(extra_len, payload, header_len)) return null;
+            const cond_extra = of(sema).extraData(Air.CondBr, payload);
+            const then_len: usize = cond_extra.data.then_body_len;
+            const else_len: usize = cond_extra.data.else_body_len;
+            const body_start = cond_extra.end;
+            if (!windowFits(extra_len, body_start, then_len)) return null;
+            if (!windowFits(extra_len, body_start + then_len, else_len)) return null;
+            children.bodies[0] = borrowBody(sema, body_start, @intCast(then_len));
+            children.bodies[1] = borrowBody(sema, body_start + then_len, @intCast(else_len));
         },
         .@"try", .try_cold => {
-            const payload = datas[inst_idx].pl_op.payload;
-            if (payload >= extra_len) return null;
+            const payload: usize = datas[inst_idx].pl_op.payload;
+            if (!windowFits(extra_len, payload, 1)) return null;
             const body_len: u32 = extra_items[payload]; // Try{body_len}
-            if (payload + 1 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 1, body_len);
+            const body_start = payload + 1;
+            if (!windowFits(extra_len, body_start, body_len)) return null;
+            children.bodies[0] = borrowBody(sema, body_start, body_len);
         },
         .try_ptr, .try_ptr_cold => {
-            const payload = datas[inst_idx].ty_pl.payload;
-            if (payload + 1 >= extra_len) return null;
+            const payload: usize = datas[inst_idx].ty_pl.payload;
+            if (!windowFits(extra_len, payload, 2)) return null;
             const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
-            if (payload + 2 + body_len > extra_len) return null;
-            children.bodies[0] = borrowBody(sema, payload + 2, body_len);
+            const body_start = payload + 2;
+            if (!windowFits(extra_len, body_start, body_len)) return null;
+            children.bodies[0] = borrowBody(sema, body_start, body_len);
         },
         else => {},
     }
