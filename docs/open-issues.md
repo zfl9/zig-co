@@ -197,10 +197,10 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `6873e6d81d5dbd676106cc7a1a4557132f2c19cc9ade5ac18e44aefcd6084d6d`
+指纹 `6f89c7c5bde101cdd3f55a10a6f7ce0089f46e8345778932b4ec8123333b5499`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-22，Debug，批量）：`./work/build.sh` **BUILD OK**；
+本指纹上的读数（2026-11-23，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
 `./work/run-unit.sh` **101/101**（`z_lowering` 过滤 **52/52**）；
 `./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
