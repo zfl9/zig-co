@@ -72,7 +72,7 @@ fn reportShapeFailure(
         .instruction => |tag| sema.errMsg(
             fn_src,
             "z lowering pass could not lower this function: {s}",
-            .{walkUnsupportedNote(tag)},
+            .{walkUnsupportedWording(tag)},
         ),
         .spawn => |limit| switch (limit) {
             .frame_too_large => |info| sema.errMsg(
@@ -199,8 +199,9 @@ pub fn firstUnlowered(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
 /// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
 /// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
 /// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
-/// an unlowered tag are `.decode.air`.
-fn walkUnsupportedNote(tag: Air.Inst.Tag) []const u8 {
+/// an unlowered tag are `.decode.air`. The text is the whole primary message for a `shape.instruction`
+/// refusal, not a secondary `errNote`.
+fn walkUnsupportedWording(tag: Air.Inst.Tag) []const u8 {
     // The target is not the constraint: Sema admits these instructions only on the target that owns
     // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
     // and the pass has no lowering for them. Saying "only available on the wasm target" here would

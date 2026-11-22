@@ -126,10 +126,10 @@ def message_argument(helper):
 STRING_PARAMETER = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(?:comptime\s+)?\[\]const u8")
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# `walkUnsupportedNote` is the decision record for which AIR tags the pass acknowledges as
-# unsupported: it returns the note text, and the instruction refusal prints it. A case pins the
+# `walkUnsupportedWording` is the decision record for which AIR tags the pass acknowledges as
+# unsupported: it returns the wording, and the instruction refusal prints it. A case pins the
 # refusal, so every string in its table is a guard even though no failing helper names it.
-UNSUPPORTED_NOTE_FN = "walkUnsupportedNote"
+UNSUPPORTED_WORDING_FN = "walkUnsupportedWording"
 
 Z_SURFACES = (
     "zfn",
@@ -242,8 +242,8 @@ def forwarding_helpers(path, record, source):
     return found
 
 
-def unsupported_notes(record, source):
-    """Return [(site, text)] for the notes `walkUnsupportedNote` can return.
+def unsupported_wording(record, source):
+    """Return [(site, text)] for the wording `walkUnsupportedWording` can return.
 
     The table is a `return switch (tag)` whose arms are one string each, so the function has no
     calls for the fact layer to report: its messages reach a case through the instruction refusal
@@ -251,7 +251,7 @@ def unsupported_notes(record, source):
     index gives, rather than from a guess at where the body ends.
     """
     function = next(
-        (item for item in record["functions"] if item["name"] == UNSUPPORTED_NOTE_FN), None
+        (item for item in record["functions"] if item["name"] == UNSUPPORTED_WORDING_FN), None
     )
     if function is None:
         return []
@@ -297,7 +297,7 @@ def guard_inventory(records, sources):
     for path, record in records.items():
         if Path(path).name != LOWERING_FILE:
             continue
-        for site, message in unsupported_notes(record, sources[path]):
+        for site, message in unsupported_wording(record, sources[path]):
             if not is_z_surface(message):
                 continue
             found.setdefault(message, f"{path}:{site.rsplit(':', 1)[1]}")

@@ -60,7 +60,7 @@ Four checks:
       Tags the walk does not model (its else) must be exactly the acknowledged
       unsupported set: deliberate refusals plus upstream-empty stragglers.
       Anything else is a new tag or a drift. The unsupported wording
-      (`walkUnsupportedNote`) must name exactly that set, so covering a tag or
+      (`walkUnsupportedWording`) must name exactly that set, so covering a tag or
       leaving a new one unmodeled is one decision, not two.
 """
 
@@ -413,7 +413,7 @@ def unsupported_wording_tags(lower_file):
     coverage cannot drift apart silently.
     """
     tags = set()
-    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkUnsupportedNote"):
+    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkUnsupportedWording"):
         if not is_else:
             tags.update(prong_tags)
     return tags

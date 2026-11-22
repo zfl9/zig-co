@@ -75,7 +75,7 @@ pub const Failure = union(enum) {
         /// The body-tree walk stopped at the control-flow nesting cap.
         nesting_limit,
         /// An instruction the operand walk does not model and the pass acknowledges as unsupported
-        /// in a zfn body, worded by `walkUnsupportedNote`. The unsupported set is the four builtins
+        /// in a zfn body, worded by `walkUnsupportedWording`. The unsupported set is the four builtins
         /// only (`check-walk-lockstep.py` holds the wording table equal to the acknowledged set), so
         /// a tag without a wording is a walk-coverage miss and fails loudly in that function rather
         /// than reaching a user as a shape.

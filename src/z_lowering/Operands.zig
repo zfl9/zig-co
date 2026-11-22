@@ -641,7 +641,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // suspend, so the shape stays rejected; a matching body without a shuffle runs fine.
                 // Uncovered: no arm claims this tag, so the walk cannot say which of its words are
                 // references. The rewrite walks read that as "cannot rewrite" and refuse the
-                // function, recording the tag as a shape failure whose wording `walkUnsupportedNote`
+                // function, recording the tag as a shape failure whose wording `walkUnsupportedWording`
                 // owns; the walk lockstep gate keeps this set equal to the acknowledged unsupported
                 // set, so a tag that arrives here without a wording fails loudly there.
                 // Skipping the function is the baseline-safe direction; coverage grows with probes.

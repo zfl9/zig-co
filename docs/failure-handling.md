@@ -51,7 +51,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 
 | | 能带回 `Failure`（回滚 + 定位诊断） | 带不回（panic） |
 |---|---|---|
-| 用户能改 | `shape`：`nesting_limit` / `instruction` / `spawn.*` | 不存在：形状必须能措辞（如 `walkUnsupportedNote` 的四个 tag，封闭集由门 `walk` 守着） |
+| 用户能改 | `shape`：`nesting_limit` / `instruction` / `spawn.*` | 不存在：形状必须能措辞（如 `walkUnsupportedWording` 的四个 tag，封闭集由门 `walk` 守着） |
 | 用户改不了 | `internal.check` / `internal.decode` / `internal.unlowered_z_inst` | `abortCompilation` / `alwaysAssert` |
 
 `Failure` 顶层只有两个类：`shape` 是用户能改的形状，`internal` 是编译器自己的产出没过检查。
@@ -84,7 +84,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 写一个新检查时按顺序问，前一个答“是”就停：
 
 1. 用户能改源码避开吗？能 → `shape`，并且必须有一个能措辞的成员（如 `shape.instruction` 的
-   `walkUnsupportedNote`：四个 tag 是封闭集，门 `walk` 守着）。
+   `walkUnsupportedWording`：四个 tag 是封闭集，门 `walk` 守着）。
 2. 这个调用点能返回 `Failure` 吗（error union、能到 body 边界）？不能（纯 `u32` helper、`orelse`
    值位置）→ 先判断 helper 签名能不能抬；抬不动才 `alwaysAssert`/`abortCompilation`。
 3. 能返回，但返回路径会泄漏或留下半套状态吗？拒绝走的是 `error.ZLoweringFail`，所以 `errdefer`
