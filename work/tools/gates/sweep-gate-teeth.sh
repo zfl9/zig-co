@@ -557,6 +557,28 @@ PY
 expect_red instloc 'findNextExpansionInstRec.*z_' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/instloc/z_lowering.zig"
 
+# 4c. body containers: the emission-order walk drops a container arm. The compiler cannot catch this
+# one either -- the fallback refuses only tags TagSets still names, and `block` stays there -- so the
+# gate has to name the missing descent.
+clone_lowering order_recording
+python3 - "$T/order_recording/z_lowering/EmissionOrder.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = """            .block => {
+                try self.recordMember(body_id, inst, &previous);
+                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .child_body;
+                if (try self.recordBody(child)) |reason| return reason;
+            },"""
+assert t.count(old) == 1
+new = """            .block => {
+                try self.recordMember(body_id, inst, &previous);
+                _ = self.body_tree.childBodyId(inst, .block_body, .none);
+            },"""
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red order_recording 'recordBody does not descend into: block' python3 "$TOOLS/check-body-container-lockstep.py" \
+    --file "$T/order_recording/z_lowering.zig"
+
 # 5. tag placement: a tag declared non-register with no arm of its own.
 clone_lowering tagplace
 python3 - "$T/tagplace/z_lowering/TagSets.zig" <<'PY'

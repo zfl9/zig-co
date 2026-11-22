@@ -5,7 +5,7 @@
 //! analysis, the address-flow closure, the delivery placements (call result, value container, yield
 //! value), the parameter prologue's readers, and `emitSpills` -- and one build answers all of them.
 //! The walk is the one those callers used, so an operand it does not report yields no edge;
-//! `EmissionOrder.buildUsersIndex` is where that reach is checked. The call-result delivery policy
+//! `EmissionOrder.build` is where that reach is checked. The call-result delivery policy
 //! is one of those consumers (`collectCallResults`), so no placement path scans the body per
 //! definition any more. The index belongs here as a type; `EmissionOrder` owns the one instance it
 //! builds and every consumer borrows through its cursor.

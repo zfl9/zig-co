@@ -2,28 +2,31 @@
 """Keep the body-container enumerations and the InstLoc locators in step.
 
 `childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
-down for, and `TagSets.container` is the list the emitter's fallback arm reads to refuse a container it
-did not lay down. They are the same set seen from three ends, and the three failures are not
-symmetric. Adding a container to `emitBody` alone makes the order check skip a body the emitter lays
-down -- the check gets weaker and nothing says so. Adding one to `childrenOf` alone makes the
-emitter treat a container as a leaf, which drops the body's instructions and fails the emitted-body
-walk loudly. Adding one to `TagSets.container` alone is the quietest of the three: the fallback arm is
-what refuses a container the switch above did not name, so a container missing from the list gets
-passed through to the backend as if it were a leaf instruction, and nothing in the pass notices.
+down for, `EmissionOrder.recordBody` says which ones the emission order descends into, and
+`TagSets.container` is the list the emitter's fallback arm reads to refuse a container it did not
+lay down. They are the same set seen from four ends, and the failures are not symmetric. Adding a
+container to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
+`recordBody` alone gives the graph emission nodes and positions for a body the emitter never emits.
+Adding one to `childrenOf` alone makes the emitter treat a container as a leaf, which drops the
+body's instructions and fails the emitted-body walk loudly. Adding one to `TagSets.container` alone
+is the quietest: the fallback arm is what refuses a container the switch above did not name, so a
+container missing from the list gets passed through to the backend as if it were a leaf instruction.
 
-So the rule is one set in three places: `TagSets.container`, `childrenOf`'s arms plus the two
-switch tags its callers expand specially, and the tags whose `emitBody` arm expands a body. An arm
-counts as body-expanding when its body calls `emitChild`, `emitBody` or `emitSwitch`, or hands the
-work to a helper that does; that is what separates a container from `repeat`, whose arm names a loop
-body but appends a branch.
+So the rule is one set in four places: `TagSets.container`, `childrenOf`'s arms plus the two switch
+tags its callers expand specially, the tags whose `emitBody` arm expands a body, and the tags whose
+`recordBody` arm recurses into a child. An `emitBody` arm counts as body-expanding when it calls
+`emitChild`, `emitBody` or `emitSwitch`, or hands the work to a helper that does. A `recordBody` arm
+counts when it calls `recordBody` itself. Both rules separate a container from `repeat`, whose arm
+names a loop body but appends a branch, and from `z_yield`/`z_call`, which record a suspend point
+without owning a body.
 
-Every one of those three is read from the source index: the arms are the switch cases the parser
+Every one of those four is read from the source index: the arms are the switch cases the parser
 saw, not lines beginning with a dot, and `TagSets.container` is the array literal inside the member
 declaration the index publishes. Counting braces per line cannot answer either question -- the
 pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a multi-line literal
 whose elements a line scan cannot separate from the dotted paths around it.
 
-The two InstLoc walkers are a fourth consumer, not a fourth source of the set. They descend
+The two InstLoc walkers are a fifth consumer, not a fifth source of the set. They descend
 `Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new container there the way it
 catches a missing arm in an exhaustive switch. They must reach
 `(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) | {z_call}`: try bodies are not
@@ -55,6 +58,8 @@ EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
 # because a switch holds one body per case and `childrenOf`'s two slots cannot.
 SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
+# The order-recording walk whose switch arms are read alongside `childrenOf` and `emitBody`.
+RECORD_WALK = "recordBody"
 # The two InstLoc walks that locate bodies before the plan exists. They descend Air.Inst.Tag with
 # if/else chains rather than a switch, so the compiler cannot catch a new container for them.
 INST_LOC_WALKS = ("findNextExpansionInstRec", "locateInstRec")
@@ -195,6 +200,16 @@ def expands(record, source, body):
     return False
 
 
+def records_body(body: str) -> bool:
+    """Whether one `recordBody` arm recurses into a child body.
+
+    The switch is exhaustive, so the arms that lay down a suspend point or a leaf value name no
+    child. A container that reaches the fallback is refused by `TagSets.isContainer`, so it cannot
+    look body-expanding here either.
+    """
+    return "self.recordBody(" in body
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--file", default=str(REPO_ROOT / "src/z_lowering.zig"), type=Path)
@@ -229,6 +244,11 @@ def main() -> int:
         if expands(record, source, body):
             emits |= tags
 
+    recorded: set[str] = set()
+    for tags, body in arms_for(record, source, RECORD_WALK, "AirView.tagOf(self.sema, inst)"):
+        if records_body(body):
+            recorded |= tags
+
     only_checks = sorted(checks - emits)
     only_emits = sorted(emits - checks)
     if only_checks or only_emits:
@@ -236,6 +256,14 @@ def main() -> int:
             print("childrenOf checks bodies emitBody never expands: %s" % ", ".join(only_checks))
         if only_emits:
             print("emitBody expands bodies childrenOf never walks into: %s" % ", ".join(only_emits))
+        return 1
+    only_unrecorded = sorted(checks - recorded)
+    only_recorded = sorted(recorded - checks)
+    if only_unrecorded or only_recorded:
+        if only_unrecorded:
+            print("recordBody does not descend into: %s" % ", ".join(only_unrecorded))
+        if only_recorded:
+            print("recordBody descends into tags childrenOf never walks into: %s" % ", ".join(only_recorded))
         return 1
     absent = sorted(checks - listed)
     extra = sorted(listed - checks)
@@ -256,7 +284,7 @@ def main() -> int:
             if extra:
                 print("%s reaches beyond the body set: %s" % (name, ", ".join(extra)))
             return 1
-    print("body containers agree in all three places: %s" % " ".join(sorted(checks)))
+    print("body containers agree in all four places: %s" % " ".join(sorted(checks)))
     print("InstLoc locators reach: %s" % " ".join(sorted(expected)))
     return 0
 

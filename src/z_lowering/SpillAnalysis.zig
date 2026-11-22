@@ -16,7 +16,7 @@ const UsersIndex = @import("./UsersIndex.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Analyze the emission order and derive the spill set. The reverse-edge index is already built
-/// (`EmissionOrder.buildUsersIndex`): its walk and refusal checks run for every body, including one
+/// (`EmissionOrder.build`): its walk and refusal checks run for every body, including one
 /// with no suspend point, because the placement passes read the same table. A failure names a shape
 /// the shared slot machinery cannot carry, so the caller reports it instead of laying down a body
 /// that reads a value its resume edge does not define.

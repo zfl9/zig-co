@@ -166,54 +166,23 @@ pub fn build(
     }
 }
 
-/// Build the emission order, its reverse-edge index, and the spill record. The order tables are
-/// sized here, once the lowering tries have appended every stand-in they will: the recording only
-/// covers body members, all of them Sema-era indices, and a query for an instruction appended after
-/// this point is a query about something no recording saw.
+/// Build the emission order and the graph/spill layers on top of it. `EmissionOrder.build` owns the
+/// order's table sizing, body walks and user index; this step only adds the state the session owns.
+/// It must run after lowering tries appended their stand-ins: the recording only covers body members,
+/// all of them Sema-era indices, and a query for an instruction appended later answers absence.
 pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
-    const plan = &session.plan;
     const emission_order = &session.emission_order;
     const spill = &session.spill;
     const gpa = pt.zcu.gpa;
-    const order_inst_count: u32 = @intCast(sema.air_instructions.len);
-    try emission_order.pos_of.reset(gpa, order_inst_count);
-    try emission_order.next_in_body.reset(gpa, order_inst_count);
-    try emission_order.stand_in_body_of.reset(gpa, order_inst_count);
-    emission_order.body_of_node.clearRetainingCapacity();
-    try emission_order.first_of.resize(gpa, body_tree.bodies.items.len);
-    @memset(emission_order.first_of.items, EmissionOrder.no_node);
-    try emission_order.recorded_bodies.resize(gpa, body_tree.bodies.items.len);
-    @memset(emission_order.recorded_bodies.items, false);
-    if (!try emission_order.recordBody(0)) {
-        return session.failures.refuse(FailureChannel.decodeAirFailure("emission-order"));
-    }
-    // A cleanup body is not reachable from the entry body, so it needs an explicit walk. That walk
-    // is what records its members at all -- the graph reads a cleanup body as an island entered from
-    // the cancel arm, past every suspend point, which is where that arm runs -- and what lets the
-    // whole-AIR rewrites treat the cleanup as an ordinary consumer of a call result. Without it a
-    // cleanup reading the zcall result kept the z instruction operand, which nothing defines, and
-    // the emitted-body check refused the body. The bodies come from the body tree (the cleanups the
-    // entry-body walk could not reach), not from a site list: `walk` memoizes, so a container inside
-    // a cleanup already visited by an earlier iteration is not recorded twice.
-    for (body_tree.bodies.items, 0..) |info, body_id| {
-        if (info.body_kind != .cleanup_body) continue;
-        if (!try emission_order.recordBody(@intCast(body_id))) {
-            return session.failures.refuse(FailureChannel.decodeAirFailure("emission-order-cleanup"));
-        }
-    }
-    emission_order.recordStandInBodies();
+    try emission_order.build(session.plan.missed_refs, session.failures);
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
     session.graph.deinit();
     session.graph = try SuspensionGraph.build(gpa, sema, body_tree, emission_order, session.failures);
-    // The reverse-edge index belongs to the order, and the placement passes read it (the spill
-    // analysis below, the delivery placements, the prologue and `emitSpills`), so it is filled for
-    // every body -- including one with no suspend point, where the spill analysis returns early.
-    try emission_order.buildUsersIndex(plan.missed_refs, session.failures);
     try SpillAnalysis.analyze(pt, sema, emission_order, &session.graph, spill, session.failures);
 }
 
