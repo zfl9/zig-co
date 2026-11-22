@@ -42,6 +42,8 @@
 `BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
 因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
 `EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig`／`UsersIndex.zig` 取依赖。
+`InstTable.zig` 的两个查看方是 `SuspensionGraph.zig`（`pos_of` 的节点位置）与 `EmittedBody.zig`（提交门的定义可见性），
+两者都只读不建表，所以它们不因此获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 `SpliceTables.zig` 是只依赖 `std` 与 `Air.zig` 的叶模块：prologue 写入两张 splice 表，pipeline 持有并在失败时释放，emitter 回放其中的 load/store 指令。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，
