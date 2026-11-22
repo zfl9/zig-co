@@ -438,24 +438,15 @@ fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
 }
 
 /// The body a reader is emitted in. A lowered-try stand-in is not a body member, so its owner is
-/// found by reversing `plan.lowered_try_of`. Callers take readers from `UsersIndex` and drop the
-/// shapes the emitter skips, so every remaining reader is one of these two; a miss means the
-/// body tree, the emission order and the index disagree.
+/// read from the order's stand-in table. Callers take readers from `UsersIndex` and drop the shapes
+/// the emitter skips, so every remaining reader is one of these two; a miss means the body tree,
+/// the emission order and the index disagree.
 fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
-    const body_tree = self.emission_order.body_tree;
-    if (body_tree.body_of.get(user)) |body_id| return body_id;
-    var try_it = self.emission_order.lowered_try_of.iterator();
-    while (try_it.next()) |entry| {
-        if (entry.value_ptr.flag == user or entry.value_ptr.payload == user) {
-            return body_tree.body_of.get(entry.key_ptr.*) orelse
-                abortCompilation("a lowered try stand-in has no owning body: inst={d}", .{
-                    @intFromEnum(entry.key_ptr.*),
-                });
-        }
-    }
-    abortCompilation("a parameter reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
-        @intFromEnum(user),
-    });
+    if (self.emission_order.body_tree.body_of.get(user)) |body_id| return body_id;
+    return self.emission_order.stand_in_body_of.get(user) orelse
+        abortCompilation("a parameter reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
+            @intFromEnum(user),
+        });
 }
 
 /// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
@@ -619,22 +610,24 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 /// Check the body's first `inst_count` instructions for a reference `old` that every placement
 /// should have redirected. This is the check-only half of `redirectUses`: a parameter whose readers
 /// all sit in cleanup bodies or loop preheaders has no dominating prologue load to sweep a leftover
-/// into, so `ParamReaders.emit` calls this instead of leaving the audit out.
+/// into, so `ParamReaders.emit` calls this instead of leaving the audit out. Records the emitter
+/// drops and stores the callee already filled carry refs on purpose, so the same membership and
+/// `readerIsEmitted` gates as collection decide which instructions owe a redirect.
 fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
     var reader: RefReader = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
+        // The users index only carries instructions the emission order recorded; an instruction
+        // outside every walked body is never emitted and owes no redirect here.
+        if (!self.emission_order.pos_of.contains(user) or !self.readerIsEmitted(user)) continue;
         const outcome = try Operands.walk(&reader, user, .{ .find = old });
         if (!outcome.ok) {
             return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (outcome.found) {
-            if (Operands.dataHoldsRef(self.sema, user, old)) |word| {
-                Operands.reportMissedRef(self.sema, user, old, word);
-            }
-            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
-                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user),
+            return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{
+                @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user), @intFromEnum(old),
             }));
         }
     }

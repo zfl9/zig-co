@@ -101,8 +101,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
   InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
-- `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 要记录 stand-in 所属的 body；`recordBody` 必须
-  下降到 emitter 会下降的每一个子体。
+- `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
+  `stand_in_body_of` 给按指令查询的同一答案；`recordBody` 必须下降到 emitter 会下降的每一个子体。
 - `SuspensionGraph.build`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。`check-suspension-graph-arms.py` 从上游
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：

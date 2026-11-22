@@ -17,6 +17,7 @@ const TagSets = @import("./TagSets.zig");
 const InstTable = BodyTree.InstTable;
 const LoweredTry = FlatPlan.LoweredTry;
 const UsersIndex = BodyTree.UsersIndex;
+const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
@@ -77,6 +78,10 @@ next_in_body: InstTable = .{},
 /// but are not its members, so `body_tree.body_of` answers nothing for them and the graph needs
 /// its own record.
 body_of_node: std.ArrayListUnmanaged(u32) = .empty,
+/// The same answer keyed by the stand-in instruction itself. The graph asks by node id; the
+/// prologue starts from a reader instruction and needs the body without scanning every lowered
+/// try. The plan owns the try pairs, so `recordStandInBodies` fills this once per rebuild.
+stand_in_body_of: InstTable = .{},
 /// Whether `recordBody` already recorded a body. The cleanup walk starts from the first cleanup body and
 /// covers everything after it, which includes the bodies its recursive walk already entered, so
 /// without this guard one body's members are recorded once per covering walk.
@@ -98,6 +103,7 @@ pub fn deinit(self: *EmissionOrder) void {
     self.first_of.deinit(self.gpa);
     self.next_in_body.deinit(self.gpa);
     self.body_of_node.deinit(self.gpa);
+    self.stand_in_body_of.deinit(self.gpa);
     self.recorded_bodies.deinit(self.gpa);
 }
 
@@ -212,6 +218,22 @@ pub fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!bool {
         }
     }
     return true;
+}
+
+/// Map each lowered-try stand-in to the body that owns the original try. The body tree was built
+/// before `lowerTries` appended the stand-ins, so `body_tree.body_of` cannot answer for them; the
+/// try pair names the original instruction, whose body is already known. Filling the table once
+/// lets the prologue ask a direct question instead of walking every try for every reader.
+pub fn recordStandInBodies(self: *EmissionOrder) void {
+    var try_it = self.lowered_try_of.iterator();
+    while (try_it.next()) |entry| {
+        const body_id = self.body_tree.body_of.get(entry.key_ptr.*) orelse
+            abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        for ([_]Air.Inst.Index{ entry.value_ptr.flag, entry.value_ptr.payload }) |stand_in| {
+            alwaysAssert(!self.stand_in_body_of.contains(stand_in), "a lowered-try stand-in was claimed twice", .{});
+            self.stand_in_body_of.set(stand_in, body_id);
+        }
+    }
 }
 
 /// Fill `users` with the reverse edges of the recorded order, one operand walk per instruction.

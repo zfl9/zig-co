@@ -181,6 +181,7 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
     const order_inst_count: u32 = @intCast(sema.air_instructions.len);
     try emission_order.pos_of.reset(gpa, order_inst_count);
     try emission_order.next_in_body.reset(gpa, order_inst_count);
+    try emission_order.stand_in_body_of.reset(gpa, order_inst_count);
     emission_order.body_of_node.clearRetainingCapacity();
     try emission_order.first_of.resize(gpa, body_tree.bodies.items.len);
     @memset(emission_order.first_of.items, EmissionOrder.no_node);
@@ -203,6 +204,7 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
             return session.failures.refuse(FailureChannel.decodeAirFailure("emission-order-cleanup"));
         }
     }
+    emission_order.recordStandInBodies();
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
     // on the tables the recording filled and ahead of its first consumer.
