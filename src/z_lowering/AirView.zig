@@ -20,7 +20,7 @@ const log = FailureChannel.log;
 /// field-pointer type read and the no-task-access audit from disagreeing about which word is which.
 pub const FieldPtr = struct {
     base: Air.Inst.Ref,
-    field: u32,
+    field_idx: u32,
     ptr_ty: Air.Inst.Ref,
 };
 
@@ -28,17 +28,17 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     const data = dataOf(sema, inst);
     return switch (tagOf(sema, inst)) {
         .struct_field_ptr => blk: {
-            const field = of(sema).extraData(Air.StructField, data.ty_pl.payload).data;
+            const struct_field = of(sema).extraData(Air.StructField, data.ty_pl.payload).data;
             break :blk .{
-                .base = field.struct_operand,
-                .field = field.field_index,
+                .base = struct_field.struct_operand,
+                .field_idx = struct_field.field_index,
                 .ptr_ty = data.ty_pl.ty,
             };
         },
-        .struct_field_ptr_index_0 => .{ .base = data.ty_op.operand, .field = 0, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_1 => .{ .base = data.ty_op.operand, .field = 1, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_2 => .{ .base = data.ty_op.operand, .field = 2, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_3 => .{ .base = data.ty_op.operand, .field = 3, .ptr_ty = data.ty_op.ty },
+        .struct_field_ptr_index_0 => .{ .base = data.ty_op.operand, .field_idx = 0, .ptr_ty = data.ty_op.ty },
+        .struct_field_ptr_index_1 => .{ .base = data.ty_op.operand, .field_idx = 1, .ptr_ty = data.ty_op.ty },
+        .struct_field_ptr_index_2 => .{ .base = data.ty_op.operand, .field_idx = 2, .ptr_ty = data.ty_op.ty },
+        .struct_field_ptr_index_3 => .{ .base = data.ty_op.operand, .field_idx = 3, .ptr_ty = data.ty_op.ty },
         else => null,
     };
 }
@@ -280,8 +280,8 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
 /// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
 /// proves the two drive statuses -- so a reorder fails at the head, not here.
-pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field: u32) !Air.Inst.Ref {
-    return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field)).toIntern());
+pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) !Air.Inst.Ref {
+    return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());
 }
 
 /// The measurement a failing `abiSizeOrFail` was making. A size failure is an infrastructure

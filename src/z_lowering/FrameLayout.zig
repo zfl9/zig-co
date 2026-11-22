@@ -453,7 +453,7 @@ pub fn findPrologueStoreTarget(
         const store_target_inst = store_target.toIndex() orelse continue;
         const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse continue;
         if (field_ptr.base.toIndex() != base.toIndex()) continue;
-        if (@as(usize, field_ptr.field) == field) return store_target;
+        if (@as(usize, field_ptr.field_idx) == field) return store_target;
     }
     return null;
 }

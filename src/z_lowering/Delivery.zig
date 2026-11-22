@@ -337,7 +337,7 @@ fn compileDeliveryPlace(
         const base = try compileDeliveryPlace(sema, tables, user_params, field_ptr.base) orelse return null;
         try tables.delivery_steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,
-            .field = field_ptr.field,
+            .field = field_ptr.field_idx,
         } });
         return base;
     }
