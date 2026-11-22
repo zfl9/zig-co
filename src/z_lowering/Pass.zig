@@ -89,12 +89,13 @@ pub fn lowerFnBody(
     //
     // A zfn body expands its drives inside `BodyPipeline.lowerZFnBody`, under the snapshot that
     // owns the whole body: a drive refusal restores the rewrite, and the frame, plan and emission
-    // that follow are covered by the same snapshot, so no half-expanded body leaks. Its spawn sites stay inside the zfn lowering, between layout
-    // and emission: a site sizes the spawned task's allocation from the target frame and types its
-    // prologue from it, so it can only run once every frame it reads is published -- its own (a
-    // worker spawning its own type) and its partner's (a mutual pair, where each member publishes
-    // before expanding). The Pass therefore expands only plain bodies here; a zfn body's drives
-    // and spawns are both part of its transaction.
+    // that follow are covered by the same snapshot, so no half-expanded body leaks. Its spawn sites
+    // stay inside the zfn lowering, between layout and emission: a site sizes the spawned task's
+    // allocation from the target frame and types its prologue from it, so it can only run once
+    // every frame it reads is published -- its own (a worker spawning its own type) and its
+    // partner's (a mutual pair, where each member publishes before expanding). The Pass therefore
+    // expands only plain bodies here; a zfn body's drives and spawns are both part of its
+    // transaction.
     //
     // The zfn lowering registers the frame type and lays the body down with its prologue, entry
     // dispatch and terminal tail, which is also where `@task()` becomes a read of the hidden task

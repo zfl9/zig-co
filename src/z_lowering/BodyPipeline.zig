@@ -154,8 +154,8 @@ fn lowerZTaskInst(
 /// it. The snapshot opens before the drive expansion, so a drive refusal restores the rewrite; the
 /// frame, plan and emission that follow are covered by the same snapshot. The frame keys are
 /// dropped too, because publication happens mid-plan -- before a spawn expansion and a plan rebuild
-/// that can still fail -- so a failed path may have registered one. The entry's rule is "failure means nothing registered", and this line
-/// is what makes it true wherever the path ends.
+/// that can still fail -- so a failed path may have registered one. The entry's rule is "failure
+/// means nothing registered", and this line is what makes it true wherever the path ends.
 pub fn lowerZFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,

@@ -208,9 +208,11 @@ EOF
 expect_green unused_decls_boundary python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls \
     --root "$T/unused_decls/boundary.zig"
 
-# A prototype declares the name exactly as a body does, so it is judged like one: `extern fn
-# called() void;` with a caller is live, and the same prototype with none is dead. Reading a
-# prototype as an unclassified node would let a dead extern fall through both sides.
+# A prototype declares the file-scope name exactly as a body does, so it is judged like one:
+# `extern fn called() void;` with a caller is live, and the same prototype with none is dead.
+# `extern` grants no visibility of its own, so such a declaration is file-private just like
+# `fn called() void {}`; reading a prototype as an unclassified node would let a dead one fall
+# through both sides unchecked.
 cat >"$T/unused_decls/prototype.zig" <<'EOF'
 const std = @import("std");
 extern fn called() void;
@@ -227,6 +229,30 @@ test "the entry point is reachable" {
 EOF
 expect_red unused_decls_prototype_dead 'unused declaration never_called' \
     python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls --root "$T/unused_decls/prototype.zig"
+
+# The boundary on the same rule: `pub` and `export` are both exempt, but for different reasons.
+# `pub` is Zig's file-scope visibility, so the declaration can be named from another `.zig`; the
+# consumer of an `export` is the linker, so "no name in this file spells it" is not evidence of
+# being unused. `extern` grants no visibility at all and is therefore judged like any other name --
+# `pub_extern` above is what keeps it alive here.
+cat >"$T/unused_decls/visibility.zig" <<'EOF'
+const std = @import("std");
+pub extern fn pub_extern() void;
+export fn exported() void;
+export fn exported_but_never_called() void;
+
+fn live() void {
+    pub_extern();
+    exported();
+}
+
+test "the entry point is reachable" {
+    live();
+    _ = std;
+}
+EOF
+expect_green unused_decls_visibility python3 "$TOOLS/../tidy-zig-layout.py" --unused-decls \
+    --root "$T/unused_decls/visibility.zig"
 
 # 1d-bis. tidy --literal-check: a declaration that spells its type twice. The detector reads the
 # declaration and the literal from the index, so the probe is written in the multi-line spelling a
@@ -1416,6 +1442,44 @@ fn probe() void {
 EOF
 expect_green pub_visibility_anytype_fn python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_anytype_fn/src/foo.zig" --refs "$T/pub_visibility_anytype_fn/src"
+
+# `export` publishes a C ABI symbol on its own, so the `pub` of a `pub export fn` that no other file
+# names is a surplus: removing it costs no ABI. This gate asks whether the `pub` is earned, so it
+# must report the pair while leaving the bare `export` beside it alone -- the two keywords answer
+# different questions, and `--unused-decls` keeps its own exemption for `export` because there the
+# question is whether the declaration is used at all.
+prepare pub_visibility_pub_export
+mkdir -p "$T/pub_visibility_pub_export/src/foo"
+cat >"$T/pub_visibility_pub_export/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_pub_export/src/foo/internal.zig" <<'EOF'
+pub export fn surplus_pub() void {}
+export fn abi_only() void {}
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_pub_export/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    facade.named();
+}
+EOF
+expect_red pub_visibility_pub_export 'internal.zig:[0-9]+: pub fn .surplus_pub. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_pub_export/src/foo.zig" \
+    --refs "$T/pub_visibility_pub_export/src"
+
+# The same file must not report the bare `export fn` beside it: an ABI symbol is not a `pub`, and
+# `--apply` here would delete the declaration instead of a keyword. Only one row may be red.
+if grep -qE 'internal.zig:[0-9]+: pub fn .abi_only.' \
+    "$T/pub_visibility_pub_export.out" 2>/dev/null; then
+    echo "SWEEP FAIL pub_visibility_pub_export_abi: reported a bare export as a surplus pub"
+    fail=$((fail + 1))
+else
+    echo "SWEEP PASS pub_visibility_pub_export_abi: bare export left alone"
+    pass=$((pass + 1))
+fi
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))
