@@ -350,6 +350,11 @@ gate source-layout python3 "$G/../tidy-zig-layout.py" --check
 # test block's `@import` calls from the source index, so a new module without a registration line is
 # red instead of a smaller unit count nobody compares (work/tools/gates/check-test-registration.py).
 gate test-registration python3 "$G/check-test-registration.py"
+# A registered module still loses a test written inside a container: the facade creates the module's
+# root type, never that container's. The source index publishes each test's owner, so this gate
+# requires file scope and checks that the root views agree
+# (work/tools/gates/check-test-scopes.py).
+gate test-scope python3 "$G/check-test-scopes.py"
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.

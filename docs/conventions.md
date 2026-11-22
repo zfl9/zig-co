@@ -186,6 +186,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   （只跑关心的用例用 `-Dtest-filter=<子串>`）。
 - **何时必跑**：凡改动编译器源码（`src/`、`lib/std/`）—— 与“全量语料的唯一正当理由”同策；
   **不进 `gates.sh` 关闸**（单测只在源码改动时才有意义，避免拉长关闸）。
+- **作用域铁律**：lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）里的 `test` 块必须写在文件根作用域，不能塞进 `struct`／`union` 等嵌套容器。门面 test 块创建的是模块的根类型，嵌套容器未必被分析，测试会静默掉出 `test-unit` 而没有任何用例变红。`test-scope` 门按 source-ast 的 owner 事实判红；`test-registration` 只管模块 import，两者缺一不可。
 - **单测的定位（与语料互补，不是替代）**：语料只能回答“**运行结果对不对**” —— 它看不见“**layering 决定对不对**”
   （用例可以照旧绿，而结构已静默 UB）；单测拿来钉：**纯逻辑 + 边界形状**（空组 / rank 不回退 /
   “哪些指令算写者”）。反之，AIR 遍历 / 发射 / 运行期语义仍归语料管。
@@ -208,6 +209,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tools/tidy-zig-layout.py --unused-decls`（门 `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
 | 问某条声明是否还用 typed literal 写（`var layout = SlotLayout{};` 而非 `var layout: SlotLayout = .{};`） | `python3 work/tools/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
 | 问内部模块的单测是否仍会被 `test-unit` 注册 | 门 `test-registration`（`python3 work/tools/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从门面 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
+| 问 lowering pass 源码里的 `test` 是否都写在文件根作用域 | 门 `test-scope`（`python3 work/tools/gates/check-test-scopes.py`）：每条 test 的 owner 来自 `source-ast` 的 `test_declarations`（`null` 即文件根），并与 `root_declarations` 的 test 视图对账；嵌套即红。`test-registration` 管模块 import，本门管声明作用域，不能互相替代 |
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
