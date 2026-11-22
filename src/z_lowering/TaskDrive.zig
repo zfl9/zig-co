@@ -52,7 +52,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         const is_cancel = AirView.tagOf(sema, z_inst) == .z_cancel;
         // A site that refuses is marked and skipped, not propagated: a plain body has no snapshot
         // to roll back, so the sites behind it still have to expand, or the set of z instructions
-        // left unlowered -- and the tag `Diagnostics.firstUnlowered` names -- would change with the
+        // left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would change with the
         // refusal order. The reason is already sticky in the sink, so this round only has to avoid
         // selecting the same site again.
         const expanded = if (is_cancel)

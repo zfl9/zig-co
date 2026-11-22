@@ -514,7 +514,7 @@ pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: 
         .try_body => {
             // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
             // the owner tag (closed set - both register in walkBody above). Anything else
-            // is our own registration bug, fail loud (firstUnlowered precedent).
+            // is our own registration bug, fail loud (as the unlowered report does).
             const owner_tag = AirView.tagOf(sema, owner);
             if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
                 const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);

@@ -157,7 +157,8 @@ pub fn lowerFnBody(
     // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
     // only), and a failure restores the pristine body, where table presence equals reachability.
     const lowered = record.is_lowered;
-    const unlowered_count = Diagnostics.countUnlowered(sema.air_instructions.items(.tag));
+    const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
+    const unlowered_count = unlowered.count;
     // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
     // path that ran failed and rolled the body back to one that never carried any (every z
     // construct sat in a branch Sema pruned). The first report names the unlowered instruction;
@@ -185,7 +186,7 @@ pub fn lowerFnBody(
             // An unlowered instruction names itself; a body the failure rolled back has none, so the
             // declaration is the subject instead.
             const unlowered_tag: ?Air.Inst.Tag = if (not_lowered_with_z_inst)
-                Diagnostics.firstUnlowered(sema.air_instructions.items(.tag)) orelse
+                unlowered.first orelse
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;

@@ -53,7 +53,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         const z_inst = target orelse break;
         // A refusing site is marked and skipped rather than propagated at once: a plain body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
-        // instructions left unlowered -- and the tag `Diagnostics.firstUnlowered` names -- would
+        // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
         expandSpawnOne(pt, sema, z_inst, sink) catch |err| switch (err) {
             error.ZLoweringFail => {

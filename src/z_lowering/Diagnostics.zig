@@ -155,42 +155,40 @@ fn reportDecodeNote(
     try sema.errNote(fn_src, msg, "could not read {s} (`{s}`)", .{ subject, decode.detail() });
 }
 
-/// Count the unlowered z instructions the exit check reports -- the tags `Air.isZFrontendTag` names,
-/// which are also the ones the success-path assert rejects and the backend's backstop reports.
+/// The exit check's answer about unlowered z instructions in one body: how many frontend tags
+/// survived, and which one the report should name. One scan produces both, so the count and the
+/// named tag cannot drift apart if `Air.isZFrontendTag` changes.
 ///
 /// `z_task` counts too. It is value-shaped, but nothing lowers it on the way out: the emitter
 /// rewrites it, and the backend reports an unlowered instruction instead of guessing, so a body that
 /// keeps one is as unlowered as a body that keeps any other frontend tag. Excluding it would hide
-/// exactly the instruction the assert is about to reject; naming it first would blame a prologue
-/// artifact instead of the z instruction that failed, which is why the count covers all six while
-/// `firstUnlowered` prefers a frontend instruction other than `z_task`.
+/// exactly the instruction the assert is about to reject. It is named only when no other frontend
+/// instruction survived: it is a prologue artifact the emitter rewrites, and `@task()` usually stands
+/// earlier in the body than the z instruction that failed, so naming it first would blame the wrong
+/// construct.
 /// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
 /// leaves *for* codegen.
-pub fn countUnlowered(tags: []const Air.Inst.Tag) usize {
-    var count: usize = 0;
-    for (tags) |tag| {
-        if (Air.isZFrontendTag(tag)) count += 1;
-    }
-    return count;
-}
+pub const UnloweredScan = struct {
+    count: usize,
+    /// First frontend instruction other than `z_task`, or the first `z_task` when nothing else
+    /// survived. A non-zero `count` always yields a tag.
+    first: ?Air.Inst.Tag,
+};
 
-/// First unlowered z instruction for the error report, over the same predicate as `countUnlowered`
-/// (so a non-zero count always names a tag; the `orelse` at the call site is a tripwire against a
-/// future second scan drifting away). `z_task` is named only when nothing else is left: it is a
-/// prologue artifact the emitter rewrites, and `@task()` usually stands earlier in the body than the
-/// z instruction that failed, so naming it first would blame the wrong construct.
-pub fn firstUnlowered(tags: []const Air.Inst.Tag) ?Air.Inst.Tag {
+pub fn scanUnlowered(tags: []const Air.Inst.Tag) UnloweredScan {
+    var count: usize = 0;
     var task_only: ?Air.Inst.Tag = null;
+    var first: ?Air.Inst.Tag = null;
     for (tags) |tag| {
         if (!Air.isZFrontendTag(tag)) continue;
-        switch (tag) {
-            .z_task => {
-                if (task_only == null) task_only = tag;
-            },
-            else => return tag,
+        count += 1;
+        if (tag == .z_task) {
+            if (task_only == null) task_only = tag;
+        } else if (first == null) {
+            first = tag;
         }
     }
-    return task_only;
+    return .{ .count = count, .first = first orelse task_only };
 }
 
 /// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
@@ -217,14 +215,15 @@ fn walkUnsupportedWording(tag: Air.Inst.Tag) []const u8 {
 // nothing lowers it on the way out, so a scan that stopped at the five source-spelled z instructions
 // would leave a kept `z_task` unnamed. The inserted labels are the mirror case -- they are what the
 // pass leaves for codegen, so counting them would make every lowered body look unlowered. When a
-// prologue artifact and an expandable z instruction both survive, the expandable one is the subject.
+// prologue artifact and a frontend z instruction both survive, the frontend one is the subject.
 test "the unlowered report counts and names every z instruction, and leaves the inserted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
-    try std.testing.expectEqual(@as(usize, 2), countUnlowered(&tags));
-    try std.testing.expectEqual(Air.Inst.Tag.z_call, firstUnlowered(&tags).?);
+    const scan = scanUnlowered(&tags);
+    try std.testing.expectEqual(@as(usize, 2), scan.count);
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, scan.first.?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task, firstUnlowered(&prologue_only).?);
-    try std.testing.expectEqual(null, firstUnlowered(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }));
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, scanUnlowered(&prologue_only).first.?);
+    try std.testing.expectEqual(null, scanUnlowered(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }).first);
 }
 
 // The unlowered question has one answer, asked from three places (this file's reporter, its success-path
