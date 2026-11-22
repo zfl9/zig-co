@@ -67,7 +67,7 @@ pub const AirSnapshot = struct {
 /// the collection pass can refuse a malformed cyclic self-description instead of appending the same
 /// range until it runs out of memory. Width stays unbounded: an entry dispatch legally carries one
 /// arm per suspend point, so a width cap would refuse real programs.
-const BodyWorkItem = struct {
+const QueuedBody = struct {
     body: []const Air.Inst.Index,
     depth: u32,
 };
@@ -87,7 +87,7 @@ fn checkBodyDepth(depth: u32) ?Failure.Internal.Check.LoweredAirViolation {
 /// cannot slip past it.
 fn enqueueBody(
     gpa: std.mem.Allocator,
-    bodies: *std.ArrayListUnmanaged(BodyWorkItem),
+    bodies: *std.ArrayListUnmanaged(QueuedBody),
     body: []const Air.Inst.Index,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
@@ -101,17 +101,17 @@ fn enqueueBody(
 /// and slicing past the live array.
 const MainBodyDecode = union(enum) {
     body: []const Air.Inst.Index,
-    main_slot_absent,
-    payload_offset_absent: u32,
+    main_header_absent,
+    payload_offset_out_of_range: u32,
     body_len_overrun: struct { main_idx: u32, body_len: u32 },
 };
 
 fn decodeMainBody(extra: []const u32) MainBodyDecode {
-    const main_slot = @intFromEnum(Air.ExtraIndex.main_block);
-    if (main_slot >= extra.len) return .main_slot_absent;
-    const main_idx = extra[main_slot];
+    const header_index = @intFromEnum(Air.ExtraIndex.main_block);
+    if (header_index >= extra.len) return .main_header_absent;
+    const main_idx = extra[header_index];
     const payload_start = @as(usize, main_idx) + 1;
-    if (payload_start >= extra.len) return .{ .payload_offset_absent = main_idx };
+    if (payload_start >= extra.len) return .{ .payload_offset_out_of_range = main_idx };
     const body_len = extra[main_idx];
     if (payload_start + @as(usize, body_len) > extra.len) {
         return .{ .body_len_overrun = .{ .main_idx = main_idx, .body_len = body_len } };
@@ -131,12 +131,12 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     const extra_items = sema.air_extra.items;
     const main_body = switch (decodeMainBody(extra_items)) {
         .body => |body| body,
-        .main_slot_absent => return FailureChannel.logLoweredAirViolation(
+        .main_header_absent => return FailureChannel.logLoweredAirViolation(
             .main_body_unreadable,
             "air_len={d}",
             .{extra_items.len},
         ),
-        .payload_offset_absent => |main_idx| return FailureChannel.logLoweredAirViolation(
+        .payload_offset_out_of_range => |main_idx| return FailureChannel.logLoweredAirViolation(
             .main_body_unreadable,
             "payload_offset={d} air_len={d}",
             .{ main_idx, extra_items.len },
@@ -147,7 +147,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             .{ overrun.main_idx, overrun.body_len, extra_items.len },
         ),
     };
-    var bodies: std.ArrayListUnmanaged(BodyWorkItem) = .empty;
+    var bodies: std.ArrayListUnmanaged(QueuedBody) = .empty;
     defer bodies.deinit(gpa);
     if (try enqueueBody(gpa, &bodies, main_body, 0)) |violation| return violation;
     var body_idx: usize = 0;
@@ -185,10 +185,10 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             }
         }
     }
-    var defined: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
-    defer defined.deinit(gpa);
+    var body_members: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer body_members.deinit(gpa);
     for (bodies.items) |queued| {
-        for (queued.body) |inst| try defined.put(gpa, inst, {});
+        for (queued.body) |inst| try body_members.put(gpa, inst, {});
     }
     // Emission-order DFS (order check: use-before-def in flat zones never reaches the
     // verifier, dying straight in codegen; legal AIR always defines first, violations
@@ -197,9 +197,9 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
     var walker: RefReader = .{ .sema = sema };
-    const missed_refs = try Operands.scanMissedRefs(sema, gpa);
-    defer gpa.free(missed_refs);
-    return checkEmitOrder(sema, main_body, &defined, &seen, &walker, missed_refs, 0);
+    const missed_ref_flags = try Operands.scanMissedRefs(sema, gpa);
+    defer gpa.free(missed_ref_flags);
+    return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_ref_flags, 0);
 }
 
 /// Tags whose target is a body index rather than an operand: `br` and `switch_dispatch` name the
@@ -220,16 +220,16 @@ fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
 /// come first; always holds for legal AIR).
 /// seen monotonically never cleared (terminators/labels don't clear: emitting needs only
 /// computed values to not crash; true dominance violations go to the verifier).
-/// Structural references (`isStructuralRefTag`) check only full-set members (non-values, no null
-/// risk). A non-null answer tells the caller to refuse the body, which is why the name says
-/// `check` rather than `assert` (see `alwaysAssert`).
+/// Structural references (`isStructuralRefTag`) check only membership in the collected body set
+/// (non-values, no null risk). A non-null answer tells the caller to refuse the body, which is why
+/// the name says `check` rather than `assert` (see `alwaysAssert`).
 fn checkEmitOrder(
     sema: *Sema,
     body: []const Air.Inst.Index,
-    full: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    body_members: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     walker: *RefReader,
-    missed_refs: []const bool,
+    missed_ref_flags: []const bool,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
     // Same nesting limit as the collection pass, the z instruction DFS and the emitter's walker:
@@ -249,7 +249,7 @@ fn checkEmitOrder(
         }
         if (isStructuralRefTag(tag)) {
             const target = structuralRefTarget(datas[inst_idx], tag);
-            if (!full.contains(target)) {
+            if (!body_members.contains(target)) {
                 return FailureChannel.logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),
                 });
@@ -257,7 +257,7 @@ fn checkEmitOrder(
         }
         // A flagged instruction names an operand the walk does not report, so this order check runs
         // on a short operand list and can pass a shape it cannot see.
-        if (inst_idx < missed_refs.len and missed_refs[inst_idx]) {
+        if (inst_idx < missed_ref_flags.len and missed_ref_flags[inst_idx]) {
             return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
@@ -276,11 +276,11 @@ fn checkEmitOrder(
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
             while (case_iter.next()) |switch_case| {
-                if (try checkEmitOrder(sema, switch_case.body, full, seen, walker, missed_refs, depth + 1)) |violation| {
+                if (try checkEmitOrder(sema, switch_case.body, body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
                     return violation;
                 }
             }
-            if (try checkEmitOrder(sema, case_iter.elseBody(), full, seen, walker, missed_refs, depth + 1)) |violation| {
+            if (try checkEmitOrder(sema, case_iter.elseBody(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
                 return violation;
             }
             continue;
@@ -292,7 +292,7 @@ fn checkEmitOrder(
         );
         for (children.bodies) |maybe_child| {
             const child = maybe_child orelse continue;
-            if (try checkEmitOrder(sema, child.get(), full, seen, walker, missed_refs, depth + 1)) |violation| {
+            if (try checkEmitOrder(sema, child.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
                 return violation;
             }
         }
@@ -385,9 +385,9 @@ fn assertBodyShape(
 }
 
 test "decodeMainBody widens corrupt header words before slicing" {
-    const main_slot = @intFromEnum(Air.ExtraIndex.main_block);
+    const header_index = @intFromEnum(Air.ExtraIndex.main_block);
     var extra: [8]u32 = .{0} ** 8;
-    extra[main_slot] = 3;
+    extra[header_index] = 3;
     extra[3] = 2;
     extra[4] = @intFromEnum(@as(Air.Inst.Index, @enumFromInt(11)));
     extra[5] = @intFromEnum(@as(Air.Inst.Index, @enumFromInt(12)));
@@ -402,19 +402,19 @@ test "decodeMainBody widens corrupt header words before slicing" {
 
     const empty: []const u32 = &.{};
     switch (decodeMainBody(empty)) {
-        .main_slot_absent => {},
+        .main_header_absent => {},
         else => return error.UnexpectedMainBodyDecode,
     }
 
     var past_end: [4]u32 = .{0} ** 4;
-    past_end[main_slot] = 99;
+    past_end[header_index] = 99;
     switch (decodeMainBody(&past_end)) {
-        .payload_offset_absent => |main_idx| try std.testing.expectEqual(@as(u32, 99), main_idx),
+        .payload_offset_out_of_range => |main_idx| try std.testing.expectEqual(@as(u32, 99), main_idx),
         else => return error.UnexpectedMainBodyDecode,
     }
 
     var overrun: [4]u32 = .{0} ** 4;
-    overrun[main_slot] = 1;
+    overrun[header_index] = 1;
     overrun[1] = std.math.maxInt(u32);
     switch (decodeMainBody(&overrun)) {
         .body_len_overrun => |reported| {
@@ -430,7 +430,7 @@ test "body collection shares the nesting cap with the emission-order walk" {
     try std.testing.expect(checkBodyDepth(cap) == null);
     try std.testing.expect(checkBodyDepth(cap + 1) != null);
 
-    var bodies: std.ArrayListUnmanaged(BodyWorkItem) = .empty;
+    var bodies: std.ArrayListUnmanaged(QueuedBody) = .empty;
     defer bodies.deinit(std.testing.allocator);
     const beyond = try enqueueBody(std.testing.allocator, &bodies, &.{}, cap + 1);
     try std.testing.expect(beyond != null);
