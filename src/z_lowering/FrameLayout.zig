@@ -295,7 +295,7 @@ pub fn emitFrameAccess(
     pc_ptr_ty_ref: Air.Inst.Ref,
 ) Zcu.SemaError!FrameAccess {
     const frame_ptr_inst = try writer.appendBitcast(frame_ptr_ty_ref, frame_arg_ref);
-    const pc_ptr_inst = try writer.appendFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), FrameLayout.pc);
+    const pc_ptr_inst = try writer.appendStructFieldPtr(pc_ptr_ty_ref, frame_ptr_inst.toRef(), FrameLayout.pc);
     return .{ .frame_ptr_inst = frame_ptr_inst, .pc_ptr_inst = pc_ptr_inst };
 }
 
@@ -310,7 +310,7 @@ pub fn emitParamFieldPtr(
 ) Zcu.SemaError!Air.Inst.Index {
     const arg_ty = AirView.dataOf(writer.sema, arg_inst).arg.ty.toType();
     const arg_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(pt, arg_ty)).toIntern());
-    return writer.appendFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
+    return writer.appendStructFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
 }
 
 /// A load of one frame parameter through its field pointer. The slot holds the argument's own type,

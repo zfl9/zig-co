@@ -580,10 +580,10 @@ fn emitSpawnHead(
     try out.append(gpa, base_inst);
     const task_inst = try writer.appendBitcast(task_ptr_ty_ref, base_inst.toRef());
     try out.append(gpa, task_inst);
-    const cancel_ptr_inst = try writer.appendFieldPtr(bool_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.canceling);
+    const cancel_ptr_inst = try writer.appendStructFieldPtr(bool_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.canceling);
     const cancel_store_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_false);
     try out.appendSlice(gpa, &.{ cancel_ptr_inst, cancel_store_inst });
-    const state_ptr_inst = try writer.appendFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.state);
+    const state_ptr_inst = try writer.appendStructFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.state);
     const spawning_state_inst = try writer.appendSetUnionTag(state_ptr_inst.toRef(), spawning_tag);
     try out.appendSlice(gpa, &.{ state_ptr_inst, spawning_state_inst });
     // Drive entry: erase the lowered zfn address into the task head. The drive build (`@resume` and
@@ -592,7 +592,7 @@ fn emitSpawnHead(
     // the same signature). Type and field offset come from the task type itself, so the layout stays
     // defined in one place.
     const entry_ty = site.task_ty.fieldType(TaskHeadLayout.entry, zcu);
-    const entry_ptr_inst = try writer.appendFieldPtr(
+    const entry_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
         task_inst.toRef(),
         TaskHeadLayout.entry,
@@ -611,14 +611,14 @@ fn emitSpawnHead(
         u32_ty,
         @as(u32, @intCast(site.frame_start + site.frame_size)),
     )).toIntern());
-    const alloc_align_ptr_inst = try writer.appendFieldPtr(
+    const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         u16_ptr_ty_ref,
         task_inst.toRef(),
         TaskHeadLayout.alloc_align,
     );
     const alloc_align_store_inst = try writer.appendStore(alloc_align_ptr_inst.toRef(), alloc_align_u16_ref);
     try out.appendSlice(gpa, &.{ alloc_align_ptr_inst, alloc_align_store_inst });
-    const alloc_size_ptr_inst = try writer.appendFieldPtr(
+    const alloc_size_ptr_inst = try writer.appendStructFieldPtr(
         u32_ptr_ty_ref,
         task_inst.toRef(),
         TaskHeadLayout.alloc_size,
@@ -655,7 +655,7 @@ fn emitSpawnCtx(
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
     const ctx_size = try AirView.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);
-    const ctx_ptr_inst = try writer.appendFieldPtr(
+    const ctx_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
         task.toRef(),
         TaskHeadLayout.ctx,
@@ -733,7 +733,7 @@ fn emitSpawnFrame(
         frame_erased_ptr_inst.toRef(),
     );
     try out.append(gpa, frame_typed_ptr_inst);
-    const pc_ptr_inst = try writer.appendFieldPtr(
+    const pc_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try AirView.naturalPtrType(pt, child_pc_ty)).toIntern()),
         frame_typed_ptr_inst.toRef(),
         FrameLayout.pc,
@@ -778,7 +778,7 @@ fn emitSpawnResultOperand(
     if (!site.callee_result_ty.hasRuntimeBits(pt.zcu)) {
         return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     }
-    const result_ptr_inst = try writer.appendFieldPtr(
+    const result_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(site.callee_result_ty)).toIntern()),
         state_ptr_inst.toRef(),
         TaskStateIndex.done,

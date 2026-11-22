@@ -194,7 +194,7 @@ pub fn appendUserParamStores(
     var slot_pos: usize = 0;
     for (user_args) |arg| {
         if (!try AirView.paramNeedsSlot(writer.sema, arg.param_ty)) continue;
-        const param_ptr = try writer.appendFieldPtr(
+        const param_ptr = try writer.appendStructFieldPtr(
             Air.internedToRef((try AirView.naturalPtrType(pt, arg.param_ty)).toIntern()),
             frame_typed,
             FrameLayout.paramSlotFieldAt(slot_pos),

@@ -248,7 +248,7 @@ fn emitDriveGuard(
     // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
     // is still guarded.
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
-    const state_ptr_inst = try writer.appendFieldPtr(
+    const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.state,
@@ -325,7 +325,7 @@ fn emitDriveResumeStore(
     );
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
-    const payload_ptr_inst = try writer.appendFieldPtr(
+    const payload_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
         state_ptr_inst.toRef(),
         TaskStateIndex.resuming,
@@ -372,7 +372,7 @@ fn emitDriveCalleeOperands(
         .child = .u8_type,
         .flags = .{ .size = .many },
     })).toIntern());
-    const alloc_align_ptr_inst = try writer.appendFieldPtr(
+    const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.alloc_align,
@@ -426,7 +426,7 @@ fn emitDriveCalleeOperands(
     const result_ref: Air.Inst.Ref = if (!drive_inputs.result_ty.hasRuntimeBits(zcu))
         Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
     else blk: {
-        const result_ptr_inst = try writer.appendFieldPtr(
+        const result_ptr_inst = try writer.appendStructFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(drive_inputs.result_ty)).toIntern()),
             state_ptr_inst.toRef(),
             TaskStateIndex.done,
@@ -459,7 +459,7 @@ fn emitDriveCall(
 ) Zcu.SemaError!Air.Inst.Index {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    const entry_ptr_inst = try writer.appendFieldPtr(
+    const entry_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(drive_inputs.entry_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.entry,
@@ -502,7 +502,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
     // cancel flag bit (Task.canceling: bool).
     const bool_ty = Type.fromInterned(.bool_type);
     var writer: AirWriter = .{ .sema = sema };
-    const cancel_ptr_inst = try writer.appendFieldPtr(
+    const cancel_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.canceling,
@@ -526,7 +526,7 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
     // task is driver-visible, so that is the one arm that sets the flag and drives; the transient
     // states are unreachable from a driver (the drive is synchronous, see emitSequence) and
     // fall through to the drive guard, which reports them as the misuse they are.
-    const state_ptr_inst = try writer.appendFieldPtr(
+    const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try AirView.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.state,

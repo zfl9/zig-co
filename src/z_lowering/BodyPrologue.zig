@@ -374,7 +374,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at, and the body lays the `alloc` down itself.
         if (self.layout.local_stack.contains(local_inst)) continue;
-        const slot_ptr = try self.writer.appendFieldPtr(
+        const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try AirView.naturalPtrType(
                 self.pt,
                 AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu),
@@ -663,7 +663,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` asserts the type has
         // runtime bits before admitting one, and `SlotLayout.init` reserves a slot for each.
         const slot = self.spill.slot_of.get(def).?;
-        const slot_ptr = try self.writer.appendFieldPtr(
+        const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try AirView.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
             slot,
@@ -815,7 +815,7 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             continue;
         }
         const slot_ptr = if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| alloc_inst else blk: {
-            const field_ptr = try self.writer.appendFieldPtr(
+            const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try AirView.naturalPtrType(self.pt, container_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
                 self.tables.value_container_slot.get(block_inst).?,
@@ -843,7 +843,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
                 break :blk self.layout.loop_switch_stack.get(switch_inst) orelse
                     abortCompilation("dispatch delivery without a loop-switch slot", .{});
             }
-            const field_ptr = try self.writer.appendFieldPtr(
+            const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try AirView.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
                 self.tables.call_result_slot.get(z_inst).?,
@@ -867,7 +867,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, yield_ty)).toIntern());
         const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
-            const payload_ptr = try self.writer.appendFieldPtr(
+            const payload_ptr = try self.writer.appendStructFieldPtr(
                 yield_ptr_ty_ref,
                 direct_state_ptr.?.toRef(),
                 TaskStateIndex.resuming,
@@ -875,7 +875,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             try self.emitted_body.append(self.gpa, payload_ptr);
             break :payload_slot payload_ptr;
         } else frame_slot: {
-            const field_ptr = try self.writer.appendFieldPtr(
+            const field_ptr = try self.writer.appendStructFieldPtr(
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
                 self.tables.yield_slot.get(inst).?,
@@ -924,7 +924,7 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
         task_arg.toRef(),
     );
     const state_ty = task_ty.fieldType(TaskHeadLayout.state, self.pt.zcu);
-    const state_ptr_inst = try self.writer.appendFieldPtr(
+    const state_ptr_inst = try self.writer.appendStructFieldPtr(
         Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
         task_ptr.toRef(),
         TaskHeadLayout.state,

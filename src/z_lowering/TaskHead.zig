@@ -49,7 +49,7 @@ pub const z_hidden_param_count = std.zig.AstGen.z_hidden_param_count;
 /// The indices are `usize` because that is the type of the field tables they are looked up in
 /// (`Type.fieldType`, `structFieldCount`, union payload indices). Only the AIR side channel is
 /// narrower (its extra array holds u32 words, and instruction indices and refs are u32), so the one
-/// cast happens where that word is written (`appendFieldPtr`).
+/// cast happens where that word is written (`appendStructFieldPtr`).
 ///
 /// This is a namespace rather than constants on `TaskHead` itself: `TaskHead.resolve` and the
 /// spawn expansion keep locals named `entry`, `state`, `alloc_align`, `alloc_size` and `canceling`,
@@ -102,7 +102,7 @@ pub const TaskStateIndex = struct {
 /// list is indexed in declaration order, which is exactly what `struct_field_ptr` carries. The
 /// scan neither interns a name nor builds the name map - lowering stays a reader. The index is a
 /// `usize` because that is the type the field tables are indexed with; the narrower AIR word is
-/// cast where it is written (`appendFieldPtr`).
+/// cast where it is written (`appendStructFieldPtr`).
 fn structFieldIndexByName(
     struct_type: InternPool.LoadedStructType,
     ip: *const InternPool,
@@ -376,7 +376,7 @@ fn appendTerminalHook(
     out_insts: *[2]Air.Inst.Index,
 ) Zcu.SemaError!usize {
     if (hook_ref) |callee| {
-        const ctx_ptr_inst = try writer.appendFieldPtr(
+        const ctx_ptr_inst = try writer.appendStructFieldPtr(
             Air.internedToRef((try AirView.naturalPtrType(pt, ctx_ty)).toIntern()),
             task_ref,
             TaskHeadLayout.ctx,
@@ -473,7 +473,7 @@ pub fn emitTerminalSequence(
         // completion -> .done. The cancel flag is the task's canceling field, isomorphic
         // with the flag expandCancelOne reads.
         const bool_ty = Type.fromInterned(.bool_type);
-        const cancel_ptr_inst = try writer.appendFieldPtr(
+        const cancel_ptr_inst = try writer.appendStructFieldPtr(
             Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
             sequence.task_ref,
             TaskHeadLayout.canceling,

@@ -29,7 +29,7 @@ pub fn appendInst(writer: *AirWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Ind
     return idx;
 }
 
-pub fn appendFieldPtr(
+pub fn appendStructFieldPtr(
     writer: *AirWriter,
     ty: Air.Inst.Ref,
     base: Air.Inst.Ref,

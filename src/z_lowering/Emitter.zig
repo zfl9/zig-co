@@ -167,7 +167,7 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
     const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
     const container_ty = AirView.dataOf(self.sema, container_inst).ty_pl.ty.toType();
     const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, container_ty)).toIntern());
-    const field_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
+    const field_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
     return .{ .ptr_inst = field_ptr, .needs_append = true };
 }
 
@@ -192,7 +192,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
     if (self.tables.call_result_slot.get(z_inst)) |slot| {
         const ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
-        const slot_ptr = try self.writer.appendFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
+        const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
         return slot_ptr.toRef();
     }
@@ -249,7 +249,7 @@ fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.I
         const step = self.tables.delivery_steps.items[place.step_pos + step_idx];
         value = switch (step) {
             .field_ptr => |projection| blk: {
-                const projection_inst = try self.writer.appendFieldPtr(
+                const projection_inst = try self.writer.appendStructFieldPtr(
                     projection.ptr_ty,
                     value,
                     projection.field,
@@ -298,7 +298,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
             const slot = self.tables.local_slot.get(local_inst) orelse
                 abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
             const local_ty = AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
-            const slot_ptr = try self.writer.appendFieldPtr(
+            const slot_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try AirView.naturalPtrType(self.pt, local_ty)).toIntern()),
                 self.frame_access.frame_ptr_inst.toRef(),
                 slot,
@@ -369,7 +369,7 @@ fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Fail
     const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
     const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
-    const cancel_ptr = try self.writer.appendFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), TaskHeadLayout.canceling);
+    const cancel_ptr = try self.writer.appendStructFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), TaskHeadLayout.canceling);
     const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
     try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
     const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
@@ -412,7 +412,7 @@ fn emitYieldResumeSave(
         Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern()),
         self.task_arg_ref,
     );
-    const state_ptr_inst = try self.writer.appendFieldPtr(
+    const state_ptr_inst = try self.writer.appendStructFieldPtr(
         Air.internedToRef((try self.pt.singleMutPtrType(state_ty)).toIntern()),
         task_ptr.toRef(),
         TaskHeadLayout.state,
@@ -420,9 +420,9 @@ fn emitYieldResumeSave(
     const yield_ptr_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, yield_ty)).toIntern());
     // The resuming payload is the state union's resuming variant; the head check that every
     // lowered body runs proves the constant still names it.
-    const payload_ptr = try self.writer.appendFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
+    const payload_ptr = try self.writer.appendStructFieldPtr(yield_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
     const payload_load = try self.writer.appendLoad(Air.internedToRef(yield_ty.toIntern()), payload_ptr.toRef());
-    const slot_ptr = try self.writer.appendFieldPtr(
+    const slot_ptr = try self.writer.appendStructFieldPtr(
         yield_ptr_ty_ref,
         self.frame_access.frame_ptr_inst.toRef(),
         slot,
@@ -454,11 +454,11 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     const child_mut_ty_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, child_slot_ty)).toIntern());
     const child_mut_site_ref = Air.internedToRef((try AirView.naturalPtrType(self.pt, site.frame_ty)).toIntern());
     const setup_begin = self.emitted_body.items.len;
-    const setup_child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+    const setup_child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const setup_child_typed = try self.writer.appendBitcast(child_mut_site_ref, setup_child_ptr.toRef());
     // The callee's frame, so the pc slot width comes from the callee's own layout.
     const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, self.pt.zcu);
-    const setup_child_pc_ptr = try self.writer.appendFieldPtr(
+    const setup_child_pc_ptr = try self.writer.appendStructFieldPtr(
         Air.internedToRef((try AirView.naturalPtrType(self.pt, child_pc_ty)).toIntern()),
         setup_child_typed.toRef(),
         FrameLayout.pc,
@@ -485,7 +485,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     // The dynamic edge enters at the continuation, so the child frame pointer is derived
     // again on this side of the label instead of borrowing the setup's value.
     try self.emitLabel(continuation_label);
-    const child_ptr = try self.writer.appendFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
+    const child_ptr = try self.writer.appendStructFieldPtr(child_mut_ty_ref, self.frame_access.frame_ptr_inst.toRef(), self.child_slot);
     const child_typed = try self.writer.appendBitcast(child_mut_site_ref, child_ptr.toRef());
     const child_arg = try self.writer.appendBitcast(self.base_refs.anyopaque_ptr_ty_ref, child_typed.toRef());
     const result_location = try self.callResultLocation(z_inst);
