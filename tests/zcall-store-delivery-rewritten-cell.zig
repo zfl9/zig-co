@@ -6,7 +6,7 @@
 // either read would depend on which write ran last, which is the aliasing question the rule refuses
 // to answer; `compileDeliveryPlace` therefore declines the load and both sites pay the entry-zone
 // slot. The frame placement of the cell itself is unrelated: it is promoted for its own reads, and
-// the admission still asks `deliveryCellOf` rather than the placement.
+// the admission still asks `admittedCellOf` rather than the placement.
 //
 // Contrast `tests/zcall-store-delivery-derived-param-field.zig` and `...-derived-index.zig`, the same
 // load-bottomed destinations whose cells have exactly one write. Without this case a rule that

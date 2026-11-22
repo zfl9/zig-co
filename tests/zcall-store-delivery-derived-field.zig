@@ -2,7 +2,7 @@
 //
 // The destination is `&s.x`: a field projection off an `alloc` the frame took. The projection stands
 // where the source wrote it, but its base is storage the entry zone names on every drive, so the
-// delivery derives the place again after the continuation label (`storeDestinationOrigin` answers
+// delivery derives the place again after the continuation label (`compileStoreDestination` answers
 // `.rederived`) and hands the callee that address: `direct=1 stack=0`.
 //
 // The array spelling is `tests/zcall-store-delivery-derived-index.zig`; it stays on the caller-side

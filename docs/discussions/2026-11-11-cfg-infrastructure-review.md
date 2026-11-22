@@ -39,7 +39,7 @@ GCC/Clang/LLVM 那种可复用的 CFG 基础设施。第 7 节逐项对照。
 
 1. 修 `.store` 直投的目标指针问题：只有目标在 continuation 之后仍然可用时才允许直投，否则退回
    caller-side result slot，并补 `p.*`／`arr[i]`／`s.x` 三类值断言用例。——**已落地**，
-   判据是 `storeDestinationOrigin`（§2.4）；三类形状转正为
+   判据是 `compileStoreDestination`（§2.4）；三类形状转正为
    `tests/zcall-store-delivery-{param-target,derived-index,derived-field}.zig`。
 2. 给 `SuspensionGraph.build` 加一张 tag → 边规则的机械表/门，禁止新控制流 tag 落进默认
    `fallThrough`；条件允许时加发射后边集同构断言。——**门已落地**（`suspension-graph-arms`，§4.1）；
@@ -125,7 +125,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 
 ### 2.4 修法
 
-**落地的是下面第一种（fail-closed 的最小修法）**，判据在 `storeDestinationOrigin`，
+**落地的是下面第一种（fail-closed 的最小修法）**，判据在 `compileStoreDestination`，
 在 `SlotLayout` 决定完局部提升之后按站点判一次：目的地址必须在 resume 之后能取到。
 当时满足它的是帧里那个 `alloc`（序言派生的 field pointer）和链接期固定的常量地址；
 形参后来走的是本文“更激进的修法”里的第二条——投放点重读 param 槽（`DeliveryRoot.param`），
@@ -137,11 +137,11 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 **这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果
 （`call_result_target` 的保留／撤回、`store_filled` 的写入）在同一个对象里出去，所以“问了判决却没
 填标记”或“填了标记却没撤回条目”不再是两条可以分开写错的语句。顺序不是靠注释维系的：
-`storeDestinationOrigin` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
+`compileStoreDestination` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
 在此之前问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化
 丢失。`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
-并解释了第 5 步为何可以晚于 `collectCallTails`：`.dispatch` 在 `callTailShape` 两种状态下都答
-`null`，所以一个随后被投递放置撤回的 dispatch 站点只是“没被省 guard”。
+并解释了第 5 步为何可以晚于 `collectCallTails`：dispatch 站点从来不是 `call_result_target` 条目，
+`callTailShape` 对它恒答 `null`，所以一个随后被投递放置撤回的 dispatch 站点只是“没被省 guard”。
 
 **最小、符合本仓 fail-closed 纪律的修法：**
 
@@ -149,7 +149,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 > 否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 callee 写 frame slot，
 > store 在 resume 之后读 frame slot。
 >
-> 落地时这句话变成了一个比“prologue-stable”更宽的判据（`storeDestinationOrigin`）：
+> 落地时这句话变成了一个比“prologue-stable”更宽的判据（`compileStoreDestination`）：
 > 要求的不是“由序言派生”，而是“目的地能在 continuation 上取到”。`.operand` 是帧提升的
 > `alloc`（由序言派生的 field pointer 代表）；前端 interned 成常量的地址（全局存储、匿名声明存储，
 > 以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）走 `.rederived` 的 `held` 根，因为它们
@@ -371,8 +371,8 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 同类风险（**代码审读，未逐一复现**）值得一并排查：
 
 - `callResultLocation` 的 `.store` 分支是本次确认的漏点；
-- `.container`、`.result`、`.dispatch` 的目标是 prologue/entry-zone 材料，通常稳定，但改
-  `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
+- `.container`、`.result` 的目标和 `dispatch_delivery` 的 loop-switch 槽是 prologue/entry-zone 材料，
+  通常稳定，但改 `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
 - `z_spawn` 的 first-call user args 走普通 `.call` 的 users 边（首驱 call 是 body member）；
   `SpawnFirstCalls` 只把该 call 认成 borrow，`assertLocalPlacements` 在最终体上复验
   spawn 展开后的栈籍 use。任何“展开后不再重扫/不再复验”的改动都会重新打开这个口子；
@@ -488,7 +488,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 里被读。把一个 per-instruction 的代码生成事实当成 per-operand 的读事实，就是 §2 那个阻断级问题
 的直接原因。
 
-现行形式：`store_filled` 只在投放点能取到目的地址（`storeDestinationOrigin`）时填，所以它覆盖
+现行形式：`store_filled` 只在投放点能取到目的地址（`compileStoreDestination`）时填，所以它覆盖
 的 store 只可能是“目的地由序言派生（`.operand`），或由投放点按步骤重发（`.rederived`，含常量根、
 `param` 根与它们的投影、cast）”那一类；目的地址退化的
 形状保留 store，lhs 于是走普通 spill／参数重定向。三个站点对它的过滤因此不再有语义差：
@@ -805,7 +805,7 @@ failure: emit-verify-dominance use_tag=bitcast block=6
 3. ~~`docs/open-issues.md` 的“`readerIsEmitted` 跳过 `store_filled`：它们不是会执行的 reader”
    需要按 operand 拆分~~——已回写：`docs/maintenance.md` §1.3 现在写着 `store_filled` 只说明那条
    store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，
-   并以 `storeDestinationOrigin` 为例。三处值断言钉子已转正进 `tests/`。
+   并以 `compileStoreDestination` 为例。三处值断言钉子已转正进 `tests/`。
    （原先并列在这里的“某份讨论档说 `SpillAnalysis.analyze` 看不到 `store_filled`”随那份档一起删除：
    说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`SpillAnalysis.analyze` 只是没有拿到
    `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）

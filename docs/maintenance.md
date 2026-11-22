@@ -46,7 +46,8 @@
 `SpliceTables.zig` 是只依赖 `std` 与 `Air.zig` 的叶模块：prologue 写入两张 splice 表，pipeline 持有并在失败时释放，emitter 回放其中的 load/store 指令。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，
 互相 import 是同一张记录的两半，也是 pass 内唯一的文件环；Zig 的惰性分析不构成初始化环，改任一侧时
-把另一端一起读。
+把另一端一起读。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定
+只读已落定的投递表和 body 序列，不属于投递准入面。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -147,7 +148,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   （例如 `Emitter.callResultLocation` 在 call site 的 continuation label **之后**读一个 store 的目的指针），
   索引与放置判据都会按较早的位置回答，于是跨挂起判据答 `.none`、定义也不被 spill。
   这类形状要么改成在指令自己的位置读（delivery 在 continuation 上重新取目的地址），
-  要么在 admit 时加一条可判定的前置条件并在注释里写明（`storeDestinationOrigin`）。
+  要么在 admit 时加一条可判定的前置条件并在注释里写明（`compileStoreDestination`）。
   现在候选答案按“地址在投放点怎么取得”分三支：
   * `.operand`：帧提升的 `alloc` 走“序言已经替我做了”这一支——`rewriteStorage` 把每条使用改到
     入口区派生的 slot 指针，而那指针支配每条 continuation，所以 store 自己的操作数就是本 drive 的地址；

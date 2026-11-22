@@ -2,7 +2,7 @@
 // callee writes the frame slot the caller later reads. Expect: 42.
 //
 // The delivery is admitted only when it can name the destination after the continuation label (see
-// `storeDestinationOrigin` in `z_lowering.zig`), so this case is the one that keeps the
+// `compileStoreDestination` in `z_lowering.zig`), so this case is the one that keeps the
 // frame-`alloc` arm of that question alive. The constant-address arm is
 // `tests/zcall-store-delivery-global-target.zig`, and the parameter arm is
 // `tests/zcall-store-delivery-param-target.zig`.
@@ -21,7 +21,7 @@
 //     %13 = call fastcc i1 @idx(ptr %0, ptr %1, ptr %12, ptr %5)
 //
 // The other spellings of the same delivery carry exact-count pins in `check-placement-reach.py`.
-// `storeDestinationOrigin` answers them in two more ways: a parameter's `.arg`
+// `compileStoreDestination` answers them in two more ways: a parameter's `.arg`
 // (`zcall-store-delivery-param-target.zig`) is re-read from its frame slot, and a place the pass can
 // derive again (a field projection off a promoted local, a `threadlocal` global's `runtime_nav_ptr`)
 // is re-emitted after the label. The shapes that keep the caller-side slot are the ones whose place

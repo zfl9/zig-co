@@ -423,8 +423,8 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的四种交付目标与类型/volatile
-  检查。
+- `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的三种目标与类型/volatile
+  检查；dispatch 另记在 `PlanTables.dispatch_delivery`。
 - `LocalAddress.decidePlacement` / `LocalAddress.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `ValuePlacement.valueContainerStaysInSegment` / `ValuePlacement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

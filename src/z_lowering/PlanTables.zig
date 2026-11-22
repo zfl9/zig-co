@@ -37,8 +37,8 @@ value_container_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// it, so a miss only forbids a call-site body.
 task_ty: ?Type = null,
 /// Call sites whose single delivery shape carries the callee's write itself (`direct`): the
-/// function result location, a container's own slot, a store's destination, or the slot of the
-/// loop switch a dispatch re-enters.
+/// function result location, a container's own slot, or a store's destination. A dispatch-fed
+/// result is recorded in `dispatch_delivery` instead; it is a placement, not a target entry.
 call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) = .empty,
 /// Instructions whose store the callee's write already fills: a `store` of the call result (the
 /// child wrote that destination) and a `switch_dispatch` whose next operand is the result (the
@@ -221,6 +221,7 @@ pub fn collectCallResults(
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
         var target: ?CallResultTarget = null;
+        var dispatch: ?Air.Inst.Index = null;
         var uses: u32 = 0;
         var all_reads: u32 = 0;
         var user_cursor = emission_order.users.usersCursor(z_inst.*);
@@ -240,39 +241,137 @@ pub fn collectCallResults(
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             uses += 1;
-            target = switch (consumer) {
-                .container => .{ .container = AirView.dataOf(sema, user).br.block_inst },
-                .ret => .result,
+            switch (consumer) {
+                .container => target = .{ .container = AirView.dataOf(sema, user).br.block_inst },
+                .ret => target = .result,
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
-                .store => .{ .store = .{ .store_inst = user, .destination_origin = .undecided } },
-                .dispatch => .{ .dispatch = user },
-            };
+                .store => target = .{ .store = .{ .store_inst = user, .destination_origin = .undecided } },
+                // A dispatch is a placement, not a `CallResultTarget`: its slot is settled with
+                // the other placements, and ordinary readers of the result read that same slot.
+                .dispatch => dispatch = user,
+            }
         }
-        // The direct write below serves exactly one consumer, so it stands only when the
+        // The direct writes below serve exactly one consumer, so they stand only when the
         // delivery shape is the *only* laid-down read: another consumer would keep reading the
         // z instruction itself, which nothing lays down.
         if (uses == 1) {
-            const resolved = target.?;
             // A dispatch-fed result lands in the switch's slot even when ordinary reads of
             // it exist -- the safety check on a dispatch operand is one -- because those
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
-            if (resolved == .dispatch and
-                Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty))
-            {
-                try self.dispatch_delivery.put(gpa, z_inst.*, resolved.dispatch);
-                try self.call_result_slot_requests.append(gpa, z_inst.*);
-                continue;
-            }
-            // A shape the direct write cannot serve drops to the slot below.
-            if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
-                try self.call_result_target.put(gpa, z_inst.*, resolved);
-                continue;
+            if (dispatch) |dispatch_inst| {
+                if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
+                    try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
+                    try self.call_result_slot_requests.append(gpa, z_inst.*);
+                    continue;
+                }
+            } else {
+                const resolved = target.?;
+                // A shape the direct write cannot serve drops to the slot below.
+                if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                    try self.call_result_target.put(gpa, z_inst.*, resolved);
+                    continue;
+                }
             }
         }
         try self.call_result_slot_requests.append(gpa, z_inst.*);
     }
+}
+
+/// The continuation shape that makes a call site's cancel guard redundant.
+const CallTailShape = union(enum) {
+    /// A `ret`/`ret_safe` names the call site directly and delivers a result with runtime bits.
+    direct_return,
+    /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
+    /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
+    zero_width_direct_return,
+    /// The call result's only consumer is this store, which the callee fills itself, followed by a
+    /// `ret_load`. The store carries no code (`store_filled`) and the load is the emitter's
+    /// nothing-to-do arm, so the tail is the same exit jump as a direct return.
+    store_then_ret_load: Air.Inst.Index,
+};
+
+/// The way a call site's result reaches the function exit without the caller running any code,
+/// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
+/// `call_result_target` (there is no location to deliver), so it is named by its own table. A
+/// dispatch-fed result is a placement rather than a stored target, so it never has a pure tail.
+fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
+    if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
+    const target = tables.call_result_target.get(site) orelse return null;
+    return switch (target) {
+        .result => .direct_return,
+        .store => |delivery| if (tables.store_filled.contains(delivery.store_inst))
+            .{ .store_then_ret_load = delivery.store_inst }
+        else
+            null,
+        .container => null,
+    };
+}
+
+/// Whether the members after a call site, in the body that holds it, reach the function exit
+/// without running anything the caller would have to cut on a cancel. The scan skips members the
+/// emitter lays down no code for and accepts exactly the forms `CallTailShape` names. Anything
+/// else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native trap, or
+/// running off the body's end into a join -- is not a pure return and keeps the guard.
+fn callContinuationIsPureReturn(
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+    site: Air.Inst.Index,
+    shape: CallTailShape,
+) bool {
+    const body_id = body_tree.body_of.get(site) orelse return false;
+    const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
+    var cursor = body.cursor();
+    var found = false;
+    while (cursor.next()) |member| {
+        if (member == site) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) return false;
+    var rest = body.range(cursor.pos, body.len);
+    var store_seen = false;
+    while (rest.next()) |member| {
+        switch (AirView.tagOf(sema, member)) {
+            // Records the emitter carries but lays no code down for, plus the storage markers it
+            // never reads as values. They neither observe nor change anything on this path.
+            .arg,
+            .ret_ptr,
+            .dbg_stmt,
+            .dbg_empty_stmt,
+            .dbg_var_val,
+            .dbg_var_ptr,
+            .dbg_arg_inline,
+            => {},
+            .store, .store_safe => switch (shape) {
+                .store_then_ret_load => |want| {
+                    if (store_seen or member != want) return false;
+                    store_seen = true;
+                },
+                .direct_return, .zero_width_direct_return => return false,
+            },
+            .ret, .ret_safe => switch (shape) {
+                .direct_return, .zero_width_direct_return => {
+                    // The return must name the site itself, including a zero-width result: a return
+                    // of some other value would deliver that value on the skipped path instead of
+                    // running the site's pure exit, which is a tail the guard still has to cut.
+                    const operand = AirView.dataOf(sema, member).un_op;
+                    const operand_inst = operand.toIndexAllowNone() orelse return false;
+                    return operand_inst == site;
+                },
+                .store_then_ret_load => return false,
+            },
+            .ret_load => switch (shape) {
+                .direct_return => return false,
+                .zero_width_direct_return => return true,
+                .store_then_ret_load => return store_seen,
+            },
+            else => return false,
+        }
+    }
+    return false;
 }
 
 /// Mark the call sites whose cancel guard is redundant. The decision reads the finalized
@@ -282,11 +381,11 @@ pub fn collectCallResults(
 /// layout instead of beside the table collection.
 ///
 /// Two tables are still candidates when this runs and neither changes an answer here. A
-/// `dispatch_delivery` entry the delivery placement later drops still reads as `.dispatch` in
-/// `callTailShape`, and that arm answers `null` in both states, so the site simply keeps its
-/// guard; `call_result_slot_requests` gains the entry in the same step and the shape is still not
-/// a pure return. A store target is the other way around: it is settled before this runs, so the
-/// admitted and rejected cases are distinguished here rather than assumed.
+/// `dispatch_delivery` entry the delivery placement later drops is not a `call_result_target`
+/// entry at all, so `callTailShape` answers null whether the entry survives or not; the site keeps
+/// its guard, and `call_result_slot_requests` gains the entry in the same step. A store target is
+/// the other way around: it is settled before this runs, so the admitted and rejected cases are
+/// distinguished here rather than assumed.
 ///
 /// The admitted shapes are deliberately narrow. A guard is skipped only when the continuation
 /// runs no caller code at all: the site's result is either returned directly or written by the
@@ -307,8 +406,8 @@ pub fn collectCallTails(
         // A site with a cleanup child always keeps its guard: the cleanup is the thing the guard
         // exists to run.
         if (body_tree.childBodyId(site, .cleanup_body, .none) != null) continue;
-        const shape = Delivery.callTailShape(self, site) orelse continue;
-        if (!Delivery.callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
+        const shape = callTailShape(self, site) orelse continue;
+        if (!callContinuationIsPureReturn(sema, body_tree, site, shape)) continue;
         try self.cancel_guard_elided.put(gpa, site, {});
     }
 }
@@ -371,4 +470,37 @@ pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
     try tables.collectSites(pt, sema, session.func_index, body_tree, session.failures);
     try tables.collectStorage(pt, sema, body_tree, session.failures);
     return tables;
+}
+
+test "call tail shape reads only settled delivery state" {
+    const gpa = std.testing.allocator;
+    var tables: PlanTables = .{};
+    defer tables.deinit(gpa);
+    const site: Air.Inst.Index = @enumFromInt(7);
+    const store: Air.Inst.Index = @enumFromInt(9);
+
+    try std.testing.expect(callTailShape(&tables, site) == null);
+
+    try tables.call_result_target.put(gpa, site, .result);
+    const direct = callTailShape(&tables, site).?;
+    try std.testing.expectEqual(CallTailShape.direct_return, std.meta.activeTag(direct));
+
+    try tables.call_result_target.put(gpa, site, .{ .store = .{
+        .store_inst = store,
+        .destination_origin = .undecided,
+    } });
+    try std.testing.expect(callTailShape(&tables, site) == null);
+
+    try tables.store_filled.put(gpa, store, {});
+    const through_store = callTailShape(&tables, site).?;
+    try std.testing.expectEqual(CallTailShape.store_then_ret_load, std.meta.activeTag(through_store));
+    try std.testing.expectEqual(store, through_store.store_then_ret_load);
+
+    try tables.call_result_target.put(gpa, site, .{ .container = @enumFromInt(11) });
+    try std.testing.expect(callTailShape(&tables, site) == null);
+
+    const zero_width_site: Air.Inst.Index = @enumFromInt(13);
+    try tables.zero_width_calls.put(gpa, zero_width_site, {});
+    const zero_width = callTailShape(&tables, zero_width_site).?;
+    try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 }

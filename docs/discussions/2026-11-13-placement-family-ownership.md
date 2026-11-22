@@ -40,7 +40,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.callResultLocation` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
 | 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
 | 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 进不了 `defs`：`resolveValue` 折叠掉全部消费者 ⇒ 无 reader ⇒ `needs_slot` 恒假，越界由准入断言抓；`total` 只数有运行期位的定义 |
-| `direct` 有无 | 无 | 有（`CallResultTarget` 四种投递形状 + `dispatch`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
+| `direct` 有无 | 无 | 有（`CallResultTarget` 三种目标 + `dispatch_delivery`） | 无 | 有（`.resuming` payload） | 无（没槽的值不构成放置） |
 | 失败通道 | `abortCompilation`（ICE，未落盘/缺状态） | `decodeAirFailure("call-site")` 一族 | `abortCompilation("container slot in neither…")` | `decodeAirFailure("yield-*")` 一族 | `decodeAirFailure("spill-type")` |
 | `emitsNothing` 过滤 | 不需要（地址面） | 有 | 有 | 有（复用 zcall 判据） | 有 |
 

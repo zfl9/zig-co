@@ -52,8 +52,8 @@ const log = FailureChannel.log;
 ///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
 ///    policy where the tables it reads are still only candidates;
 /// 5. the delivery placement, which decides the loop-switch entries that step 4 deliberately does not
-///    see: `callTailShape` answers `null` for a `.dispatch` target either way, so a site whose
-///    dispatch the placement later drops is simply one the guard was never elided for.
+///    see: a dispatch-fed result is not a `call_result_target` entry at all, so `callTailShape`
+///    answers null whether the dispatch survives or not and the guard was never elided for it.
 const SlotLayout = @This();
 
 frame: FrameLayout = .{},
@@ -112,7 +112,7 @@ pub const ChildSlot = struct {
 /// The two answers live together because they are one decision: the direct entry and the
 /// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
 ///
-/// The order is the other half, and it cannot be left to a comment. `storeDestinationOrigin`
+/// The order is the other half, and it cannot be left to a comment. `compileStoreDestination`
 /// reads `PlanTables.local_slot`, which `SlotLayout.init`'s local loop fills; asked before that loop
 /// it reads an empty table and answers null for every site. That answer is *sound* -- every store
 /// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
@@ -146,8 +146,8 @@ const StoreDeliveryAdmission = struct {
     /// rather than a filter for tidiness: `.result` and `.container` name the function result
     /// location and a container's own slot, both of which the prologue redirects like any other
     /// operand, so the delivery reads them on the resumed side by construction and only the store
-    /// shape ever asks the lifetime question. `.dispatch` is not recorded here at all -- it lands in
-    /// `dispatch_delivery` (see `CallResultTarget`).
+    /// shape ever asks the lifetime question. A `switch_dispatch` is not a target at all -- it lands
+    /// in `dispatch_delivery` (see `PlanTables.collectCallResults`).
     fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
         self.assertLocalsPlaced();
         const gpa = self.sema.gpa;
@@ -164,7 +164,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const origin = try Delivery.storeDestinationOrigin(
+            const origin = try Delivery.compileStoreDestination(
                 self.sema,
                 tables,
                 self.user_params,
@@ -335,7 +335,7 @@ pub fn init(
         }
     }
     // The store-side delivery admission: a store the callee is going to fill directly has to name
-    // a destination the delivery can derive at the delivery point (see `storeDestinationOrigin`),
+    // a destination the delivery can derive at the delivery point (see `compileStoreDestination`),
     // and that place is compiled into steps here. The question cannot be asked where the shape is
     // recorded -- `collectCallResults` runs before the promotion decision, so no `local_slot`
     // exists yet -- which is why the object is built here, after the loop above and before

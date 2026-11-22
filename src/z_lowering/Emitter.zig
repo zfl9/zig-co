@@ -227,9 +227,6 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             // instead of the one the first drive parked (see `DeliveryPlace`).
             .rederived => |place| try self.replayDeliveryPlace(place),
         },
-        // Never recorded here: a dispatch-fed result is tabled in `dispatch_delivery`, which
-        // resolves the switch's slot above and drops the dispatch's store.
-        .dispatch => abortCompilation("dispatch target outside the dispatch delivery table", .{}),
     };
 }
 

@@ -128,7 +128,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
   已经把它编成 `bitcast(param_slot)`；目的地变成 `field_ptr(bitcast(param_slot), 场)`，两步，零帧槽。
 * `[]u32` 那一例，形参的值是 ABI 写进形参槽的 16 B 切片聚合，不是一条可重发的指针步骤。要省掉临时量
   的槽，就得让读回判据接受**形参槽**作为单元（序言写一次、此后只读，稳定性比“单写单元”更强），
-  即 `bitcast(param_slot)` + `load` + `slice_elem_ptr`。这条分支现在没有：`deliveryCellOf` 只认
+  即 `bitcast(param_slot)` + `load` + `slice_elem_ptr`。这条分支现在没有：`admittedCellOf` 只认
   `local_slot` 里的 `.alloc`，形参槽不在 `local_slot`。
 
 **边界（这条判据真正的难点，不是“取右值”这一步）**：重放写者等于假定右值在写点与读点之间不变，
@@ -138,8 +138,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 就退回读回判据，也就是现在的路径。
 
 **若做，改动面**：`compileDeliveryPlace` 的 `.load` 分支先试“写者的右值 place + 受限根集合”（指针
-那例），再试“单元是形参槽”（切片那例，`deliveryCellOf` 增加形参槽分支），最后才走现在的
-`deliveryCellOf`；`markCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
+那例），再试“单元是形参槽”（切片那例，`admittedCellOf` 增加形参槽分支），最后才走现在的
+`admittedCellOf`；`markCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
 三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
 
 **若做的验收**：`derived-index` 与 `bump_plain` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数

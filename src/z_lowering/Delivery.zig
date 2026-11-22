@@ -11,7 +11,6 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
-const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const PlanSession = @import("./PlanSession.zig");
@@ -20,23 +19,18 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Where a call result value lands when it has exactly one consumer and that consumer is a
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
-/// that block's own frame slot, a store names its destination directly, and a `switch_dispatch`
-/// names the loop switch's own slot. Every other consumer shape (and every multi-consumer call site)
-/// takes the caller-side slot instead.
+/// that block's own frame slot, or a store names its destination directly. Every other consumer
+/// shape (and every multi-consumer call site) takes the caller-side slot instead. A
+/// `switch_dispatch` is not a target here: its slot is recorded in `PlanTables.dispatch_delivery`
+/// and settled with the other placements (see `PlanTables.collectCallResults`).
 pub const CallResultTarget = union(enum) {
     result,
     container: Air.Inst.Index,
     /// The single consumer is a store of the result, so the store steps aside for the callee's own
     /// write. `collectCallResults` records the shape as a candidate; the layout's admission accepts
     /// it only when the delivery can name that destination on the resumed side (see
-    /// `storeDestinationOrigin`), and drops the entry for the caller-side slot otherwise.
+    /// `compileStoreDestination`), and drops the entry for the caller-side slot otherwise.
     store: StoreDelivery,
-    /// The single delivery shape is the `switch_dispatch` a `continue :label <value>` emits: the
-    /// store that re-dispatch would make is the callee's write, so the loop switch's own slot holds
-    /// the result and the dispatch keeps only its jump. The site lands in `PlanTables.dispatch_delivery`
-    /// rather than in `call_result_target`, because a dispatch-fed result may also have ordinary
-    /// readers, which read that same slot (see `SlotLayout`).
-    dispatch: Air.Inst.Index,
 };
 
 /// The origin of a store delivery's destination: which way the address is obtained after the call
@@ -103,7 +97,7 @@ pub const DeliveryRoot = union(enum) {
 ///
 /// Not every step is pointer arithmetic: a destination may be read out of a cell first (`load`) or
 /// viewed as an element of a slice (`slice_elem_ptr`). Both are still pure over storage the drive
-/// already names -- a load only when the admission proved the cell stable (see `deliveryCellOf`),
+/// already names -- a load only when the admission proved the cell stable (see `admittedCellOf`),
 /// and an element view only when its index is comptime, since a runtime index is a value the first
 /// drive computed.
 pub const DeliveryStep = union(enum) {
@@ -177,7 +171,7 @@ pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
 ///
 /// This is the type side of the admission. The lifetime side is separate and cannot be answered
 /// here: the delivery reads the destination *after* the continuation label, so the address has to
-/// hold a value on the resumed side too. See `storeDestinationOrigin`.
+/// hold a value on the resumed side too. See `compileStoreDestination`.
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = AirView.of(sema);
@@ -268,7 +262,9 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 ///
 /// Read the tables this asks about through the admission that settles them, not directly: the
 /// answer is only meaningful once the frame has taken its locals and named its parameter slots.
-pub fn storeDestinationOrigin(
+/// The function appends to `tables.delivery_steps` on success and leaves the list unchanged on a
+/// refusal, so call it once per candidate store from the layout admission that owns the table.
+pub fn compileStoreDestination(
     sema: *const Sema,
     tables: *PlanTables,
     user_params: []const Air.Inst.Index,
@@ -317,7 +313,7 @@ pub fn storeDestinationOrigin(
 ///
 /// The walk is leaf first: the deepest operand decides the root, and each projection or cast appends
 /// its step on the way back out, so the list is already in emission order. It runs before
-/// `rewriteStorage`, which is the reason a list exists at all (see `storeDestinationOrigin`): a leaf
+/// `rewriteStorage`, which is the reason a list exists at all (see `compileStoreDestination`): a leaf
 /// is recorded as the source wrote it -- an `.arg`, an `alloc` -- and never as the spelling the
 /// rewrite replaces it with.
 fn compileDeliveryPlace(
@@ -329,8 +325,8 @@ fn compileDeliveryPlace(
     const dest_inst = ref.toIndexAllowNone() orelse {
         // No instruction lays this pointer down, so the `Ref` is a constant the frontend interned:
         // `toInternedAllowNone` is the only other encoding it has.
-        const interned = ref.toInternedAllowNone() orelse return null;
-        if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned)) return null;
+        const interned_idx = ref.toInternedAllowNone() orelse return null;
+        if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned_idx)) return null;
         return DeliveryRoot{ .held = ref };
     };
     if (AirView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
@@ -358,7 +354,7 @@ fn compileDeliveryPlace(
         // any other place, so a cast over the cell replays before the read.
         .load => blk: {
             const load = AirView.dataOf(sema, dest_inst).ty_op;
-            _ = deliveryCellOf(sema, tables, load.operand) orelse return null;
+            _ = admittedCellOf(sema, tables, load.operand) orelse return null;
             const base = try compileDeliveryPlace(sema, tables, user_params, load.operand) orelse
                 return null;
             try tables.delivery_steps.append(sema.gpa, .{ .load = load.ty });
@@ -395,18 +391,18 @@ fn compileDeliveryPlace(
 /// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
 /// runs once, before the frame is laid out (`markCells`), and answers two things at once:
 /// the cell has one write the main body runs before any suspension, and no use hands its address to
-/// anything that could write it. The frame slot is the other half -- `storeDestinationOrigin`
+/// anything that could write it. The frame slot is the other half -- `compileStoreDestination`
 /// requires the cell in `local_slot`, because a stack cell's bytes belong to the drive that issued
 /// the alloca.
-fn deliveryCellOf(
+fn admittedCellOf(
     sema: *const Sema,
     tables: *const PlanTables,
     ref: Air.Inst.Ref,
 ) ?Air.Inst.Index {
     const inst = ref.toIndexAllowNone() orelse return null;
-    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return deliveryCellOf(sema, tables, field_ptr.base);
+    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return admittedCellOf(sema, tables, field_ptr.base);
     return switch (AirView.tagOf(sema, inst)) {
-        .bitcast => deliveryCellOf(sema, tables, AirView.dataOf(sema, inst).ty_op.operand),
+        .bitcast => admittedCellOf(sema, tables, AirView.dataOf(sema, inst).ty_op.operand),
         .alloc => if (tables.local_slot.contains(inst) and tables.delivery_cells.contains(inst))
             inst
         else
@@ -419,11 +415,11 @@ fn deliveryCellOf(
 /// replays; null when the pointer bottoms out in anything else. The question is structural -- it
 /// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
 /// layout decide whether the cell qualifies.
-fn loadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
+fn structuralLoadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
     const inst = ref.toIndexAllowNone() orelse return null;
-    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return loadCellOf(sema, field_ptr.base);
+    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return structuralLoadCellOf(sema, field_ptr.base);
     return switch (AirView.tagOf(sema, inst)) {
-        .bitcast => loadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand),
+        .bitcast => structuralLoadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand),
         .alloc => inst,
         else => null,
     };
@@ -522,7 +518,7 @@ fn singleWrittenCell(
 ///
 /// The walk mirrors `compileDeliveryPlace`'s structural cases and stops at anything else: a mark
 /// only says "the admission can reach this cell", and the admission still proves the cell stable
-/// (`deliveryCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
+/// (`admittedCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
 /// steps the compiler accepts rather than a looser shape.
 pub fn markCells(
     sema: *const Sema,
@@ -557,7 +553,7 @@ fn markDeliveryCellsOf(
             try markDeliveryCellsOf(sema, session, tables, bin.lhs);
         },
         .load => {
-            const cell = loadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand) orelse return;
+            const cell = structuralLoadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand) orelse return;
             if (!try singleWrittenCell(sema, session, cell)) return;
             try tables.delivery_cells.put(sema.gpa, cell, {});
         },
@@ -567,8 +563,8 @@ fn markDeliveryCellsOf(
 
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of
 /// `compileDeliveryPlace`, and the guard the whole place decision rests on.
-fn internedLocationSurvivesResume(ip: *const InternPool, interned: InternPool.Index) bool {
-    return switch (ip.indexToKey(interned)) {
+fn internedLocationSurvivesResume(ip: *const InternPool, interned_idx: InternPool.Index) bool {
+    return switch (ip.indexToKey(interned_idx)) {
         .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
         else => false,
     };
@@ -600,8 +596,8 @@ fn constAddressSurvivesResume(ip: *const InternPool, base: InternPool.Key.Ptr.Ba
 
 /// The same question for a base that names another interned pointer, which the payload projections
 /// need: they store the inner pointer by value rather than by `BaseAddr`.
-fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_index: InternPool.Index) bool {
-    return switch (ip.indexToKey(ptr_index)) {
+fn constAddressSurvivesResumeInterned(ip: *const InternPool, ptr_idx: InternPool.Index) bool {
+    return switch (ip.indexToKey(ptr_idx)) {
         .ptr => |ptr| constAddressSurvivesResume(ip, ptr.base_addr),
         else => false,
     };
@@ -619,13 +615,13 @@ fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool
     };
 }
 
-/// Whether a single consumer may take the callee's own write instead of the caller-side slot.
-/// The callee writes through the ABI's `*anyopaque` result pointer, so the destination has to
-/// carry exactly the callee's result type. AIR types every operand, which already proves the
-/// match for the `ret` and `br` shapes, and the store check proves its own case; the loop switch
-/// names the type it dispatches on, and that is the slot the callee writes. Naming the destination
+/// Whether a stored call-result target may take the callee's own write instead of the caller-side
+/// slot. The callee writes through the ABI's `*anyopaque` result pointer, so the destination has to
+/// carry exactly the callee's result type. AIR types every operand, which already proves the match
+/// for the `ret` and `br` shapes, and the store check proves its own case. Naming the destination
 /// here keeps any mismatch on the slot path rather than writing a wrong type into a location the
-/// caller owns.
+/// caller owns. A `switch_dispatch` is not a stored target; `dispatchAcceptsCalleeResult` answers
+/// its type question.
 pub fn targetAcceptsCalleeResult(
     pt: Zcu.PerThread,
     sema: *const Sema,
@@ -638,118 +634,36 @@ pub fn targetAcceptsCalleeResult(
         .container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             callee_result_ty.toIntern(),
         .store => |delivery| storeAcceptsCalleeResult(pt, sema, delivery.store_inst, callee_result_ty),
-        .dispatch => |dispatch_inst| blk: {
-            const switch_inst = AirView.dataOf(sema, dispatch_inst).br.block_inst;
-            const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, switch_inst).pl_op.operand, &pt.zcu.intern_pool);
-            break :blk operand_ty.toIntern() == callee_result_ty.toIntern();
-        },
     };
 }
 
-/// The continuation shape that makes a call site's cancel guard redundant.
-const CallTailShape = union(enum) {
-    /// A `ret`/`ret_safe` names the call site directly and delivers a result with runtime bits.
-    direct_return,
-    /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
-    /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
-    zero_width_direct_return,
-    /// The call result's only consumer is this store, which the callee fills itself, followed by a
-    /// `ret_load`. The store carries no code (`PlanTables.store_filled`) and the load is the
-    /// emitter's nothing-to-do arm, so the tail is the same exit jump as a direct return.
-    store_then_ret_load: Air.Inst.Index,
-};
-
-/// The way a call site's result reaches the function exit without the caller running any code,
-/// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
-/// `call_result_target` (there is no location to deliver), so it is named by its own table.
-pub fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
-    if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
-    const target = tables.call_result_target.get(site) orelse return null;
-    return switch (target) {
-        .result => .direct_return,
-        .store => |delivery| if (tables.store_filled.contains(delivery.store_inst))
-            .{ .store_then_ret_load = delivery.store_inst }
-        else
-            null,
-        .container, .dispatch => null,
-    };
-}
-
-/// Whether the members after a call site, in the body that holds it, reach the function exit
-/// without running anything the caller would have to cut on a cancel. The scan skips members the
-/// emitter lays down no code for and accepts exactly the forms `CallTailShape` names. Anything
-/// else -- a store, an alloc, a call, arithmetic, a container, a suspend point, a native trap, or
-/// running off the body's end into a join -- is not a pure return and keeps the guard.
-pub fn callContinuationIsPureReturn(
+/// Whether a `switch_dispatch` consumer's loop-switch slot can carry the callee's result. The slot
+/// names the type the switch dispatches on, and that is the value the callee writes. Keeping this
+/// separate from `targetAcceptsCalleeResult` is what lets `CallResultTarget` name only locations the
+/// emitter resolves from its entries; a dispatch site is recorded in `PlanTables.dispatch_delivery`.
+pub fn dispatchAcceptsCalleeResult(
+    pt: Zcu.PerThread,
     sema: *const Sema,
-    body_tree: *const BodyTree,
-    site: Air.Inst.Index,
-    shape: CallTailShape,
+    dispatch_inst: Air.Inst.Index,
+    callee_result_ty: Type,
 ) bool {
-    const body_id = body_tree.body_of.get(site) orelse return false;
-    const body = BodyTree.bodyRefById(sema, body_tree, body_id) orelse return false;
-    var cursor = body.cursor();
-    var found = false;
-    while (cursor.next()) |member| {
-        if (member == site) {
-            found = true;
-            break;
-        }
-    }
-    if (!found) return false;
-    var rest = body.range(cursor.pos, body.len);
-    var store_seen = false;
-    while (rest.next()) |member| {
-        switch (AirView.tagOf(sema, member)) {
-            // Records the emitter carries but lays no code down for, plus the storage markers it
-            // never reads as values. They neither observe nor change anything on this path.
-            .arg,
-            .ret_ptr,
-            .dbg_stmt,
-            .dbg_empty_stmt,
-            .dbg_var_val,
-            .dbg_var_ptr,
-            .dbg_arg_inline,
-            => {},
-            .store, .store_safe => switch (shape) {
-                .store_then_ret_load => |want| {
-                    if (store_seen or member != want) return false;
-                    store_seen = true;
-                },
-                .direct_return, .zero_width_direct_return => return false,
-            },
-            .ret, .ret_safe => switch (shape) {
-                .direct_return, .zero_width_direct_return => {
-                    // The return must name the site itself, including a zero-width result: a return
-                    // of some other value would deliver that value on the skipped path instead of
-                    // running the site's pure exit, which is a tail the guard still has to cut.
-                    const operand = AirView.dataOf(sema, member).un_op;
-                    const operand_inst = operand.toIndexAllowNone() orelse return false;
-                    return operand_inst == site;
-                },
-                .store_then_ret_load => return false,
-            },
-            .ret_load => switch (shape) {
-                .direct_return => return false,
-                .zero_width_direct_return => return true,
-                .store_then_ret_load => return store_seen,
-            },
-            else => return false,
-        }
-    }
-    return false;
+    const switch_inst = AirView.dataOf(sema, dispatch_inst).br.block_inst;
+    const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
+    const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
+    return operand_ty.toIntern() == callee_result_ty.toIntern();
 }
 
-test "a result-location store is not a result consumer" {
-    // The predicate below reads `bin_op.lhs`, and a `.ret_ptr` instruction carries the
-    // pointer-producing `ty` payload instead. The store it would describe writes the caller's result
-    // location, which `emitRet` delivers into itself, so no question about a delivery destination is
-    // ever about that instruction.
-    try std.testing.expectEqual(@as(?ResultConsumer, null), resultConsumerOf(.ret_ptr));
-    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store).?);
-    try std.testing.expectEqual(ResultConsumer.store, resultConsumerOf(.store_safe).?);
-    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret).?);
-    try std.testing.expectEqual(ResultConsumer.ret, resultConsumerOf(.ret_safe).?);
-    try std.testing.expectEqual(ResultConsumer.container, resultConsumerOf(.br).?);
-    try std.testing.expectEqual(ResultConsumer.dispatch, resultConsumerOf(.switch_dispatch).?);
+test "result consumer mapping stays closed under AIR tags" {
+    // The predicate reads operand payloads by tag, so a tag added upstream that is not a delivery
+    // consumer must keep answering null rather than aliasing one of the four shapes.
+    inline for (std.meta.tags(Air.Inst.Tag)) |tag| {
+        const expected: ?ResultConsumer = switch (tag) {
+            .br => .container,
+            .ret, .ret_safe => .ret,
+            .store, .store_safe => .store,
+            .switch_dispatch => .dispatch,
+            else => null,
+        };
+        try std.testing.expectEqual(expected, resultConsumerOf(tag));
+    }
 }

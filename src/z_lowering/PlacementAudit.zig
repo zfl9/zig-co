@@ -237,8 +237,8 @@ fn callResult(
         tally.count += 1;
         tally.bytes += try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
     }
-    // A dispatch-fed result sits in `call_result_target` for neither placement: it is a delivery
-    // shape, so the direct half counts it and the request list holds it too.
+    // A dispatch-fed result has no `call_result_target` entry: the direct half counts it through
+    // `dispatch_delivery`, and the request list holds it too.
     const call_total = tables.call_result_target.count() + tables.call_result_slot_requests.items.len;
     alwaysAssert(
         call_total == call.total().count,
