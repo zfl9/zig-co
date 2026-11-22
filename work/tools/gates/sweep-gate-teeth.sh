@@ -354,6 +354,40 @@ PY
 expect_red test_registration 'z_lowering/AirWriter.zig is not imported by the facade test block' \
     python3 "$TOOLS/check-test-registration.py" --facade "$T/test_registration/z_lowering.zig"
 
+# 1b-bis. source-set-rebase: the merge hands a gate a span that was never shifted. The defect this
+# gate exists for was exactly this shape -- a newer bridge fact kept its file-local offsets while
+# every reader treated them as offsets into the concatenation -- so the tooth regresses the merge
+# itself rather than doctoring a fixture: it puts the old key whitelist back and requires the gate
+# to name the unshifted field.
+prepare source_set_rebase
+mkdir -p "$T/source_set_rebase/lib" "$T/source_set_rebase/gates"
+cp "$TOOLS/../lib/lowering_sources.py" "$T/source_set_rebase/lib/"
+cp "$TOOLS/check-source-set-rebase.py" "$T/source_set_rebase/gates/"
+python3 - "$T/source_set_rebase/lib/lowering_sources.py" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = """            items = [shift(item, start) for item in record[name]]
+            rebase_identifiers(items, file_bases, name)
+            if name == "containers":
+                for item in items:
+                    item["field_start"] += field_index"""
+new = """            items = [{**item} for item in record[name]]
+            rebase_identifiers(items, file_bases, name)
+            for item in items:
+                for key in ("span", "body_span", "return_type_span", "type_span", "condition_span", "else_span"):
+                    if key in item:
+                        item[key] = shift(item[key], start)
+                if name == "switches":
+                    item["cases"] = [shift(case, start) for case in item.get("cases", ())]
+                if name == "containers":
+                    item["field_start"] += field_index"""
+assert t.count(old) == 1, "the whole-item rebase anchor moved"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red source_set_rebase 'first_param_type_span is .*expected' \
+    env PYTHONPATH="$T/source_set_rebase/lib:$TOOLS/../source-ast:$TOOLS/../lib" \
+    python3 "$T/source_set_rebase/gates/check-source-set-rebase.py"
+
 # 1c. check-borrow-lifetimes: a map iterator used after the map is mutated. The loop condition is
 # the textual last use, but it runs again after the body, so a rehash in the body is the hazard.
 clone_lowering borrow_map

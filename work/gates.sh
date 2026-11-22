@@ -59,8 +59,8 @@ declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 # declared gate, and duplicates would make the accounting count a gate twice.
 quick_names=(
     annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
-    build-config build-summary section-map unused-decls source-layout test-registration
-    borrows view-liveness zir-lockstep spec-refs source-doc-refs import-boundaries
+    build-config build-summary section-map unused-decls source-layout test-registration test-scope
+    source-set-rebase borrows view-liveness zir-lockstep spec-refs source-doc-refs import-boundaries
     pub-visibility log-schema failure-origins air-data walk body-containers
     suspension-graph-arms role-coverage tag-placement terminator-arms source-ast source-parsing
 )
@@ -355,6 +355,14 @@ gate test-registration python3 "$G/check-test-registration.py"
 # requires file scope and checks that the root views agree
 # (work/tools/gates/check-test-scopes.py).
 gate test-scope python3 "$G/check-test-scopes.py"
+# `lowering_sources` merges the facade and every internal module into one span-indexed record, and
+# it has to know which fields hold spans. A key whitelist is the failure mode: the bridge gained
+# `first_param_type_span` and the whitelist kept naming the old fields, so 458 functions carried
+# file-local offsets that every reader treated as merged offsets. Nothing failed loudly because no
+# consumer happened to read that fact from the merged record. The gate derives the span fields from
+# the bridge's own output, so a fact added later is covered the first time it runs
+# (work/tools/gates/check-source-set-rebase.py).
+gate source-set-rebase python3 "$G/check-source-set-rebase.py"
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
 # answer; it is the gate that keeps a body slice from being bound across an append.
