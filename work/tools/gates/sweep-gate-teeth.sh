@@ -306,6 +306,40 @@ clone_lowering source_layout_clean
 expect_green source_layout_clean python3 "$TOOLS/../tidy-zig-layout.py" --check \
     --root "$T/source_layout_clean/z_lowering"
 
+# The gap between a local declaration and the literal a function returns is located from the
+# indexed `return` statement that holds the children, not by reading the text above them. The probe
+# keeps the header right above the declarations and puts fifty fields between it and the first named
+# child, so an implementation that searched preceding lines with a fixed reach would never arrive and
+# would report the defect as a clean file. Both sides are pinned: a reach that fails silently reads
+# exactly like a passing check.
+clone_lowering source_layout_tail
+python3 - "$T/source_layout_tail/z_lowering/Operands.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+anchor = "    const read_only = SemaPtr == *const Sema;\n\n    return struct {\n"
+assert text.count(anchor) == 1, "the returned-literal gap is gone"
+fields = "".join(f"        field_{i}: u32 = {i},\n" for i in range(50))
+p.write_text(text.replace(anchor, "    const read_only = SemaPtr == *const Sema;\n    return struct {\n" + fields, 1))
+PY
+expect_red source_layout_tail 'line [0-9]+: one blank line before the returned container' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --check -v --root "$T/source_layout_tail/z_lowering"
+
+# The boundary: the same literal with its gap in place stays green, so the red above is the missing
+# blank line and not the fifty fields the probe adds.
+clone_lowering source_layout_tail_ok
+python3 - "$T/source_layout_tail_ok/z_lowering/Operands.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+text = p.read_text()
+anchor = "    const read_only = SemaPtr == *const Sema;\n\n    return struct {\n"
+assert text.count(anchor) == 1, "the returned-literal gap is gone"
+fields = "".join(f"        field_{i}: u32 = {i},\n" for i in range(50))
+p.write_text(text.replace(anchor, anchor + fields, 1))
+PY
+expect_green source_layout_tail_ok python3 "$TOOLS/../tidy-zig-layout.py" --check -v \
+    --root "$T/source_layout_tail_ok/z_lowering"
+
 # 1e. test registration: a module missing from the facade test block. Its root type is never
 # created, so its tests drop out of `test-unit`; the gate derives the file set from the directory,
 # so a green here would mean the registration list is not being read.
