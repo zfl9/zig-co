@@ -194,6 +194,18 @@ fn collectSites(
     }
 }
 
+/// The consumer shape a call result's single read forms, when that shape is one the callee can
+/// write instead of the caller. The two arms differ in *who settles them*, not in what they are:
+/// a `.target` is a `CallResultTarget` the emitter resolves from its own entry, while a
+/// `.dispatch` is a placement recorded in `dispatch_delivery` and settled with the other
+/// placements (its loop-switch slot is shared with ordinary reads of the same result). Keeping
+/// them in one union is what makes "exactly one shape stands" a type fact rather than an
+/// invariant two optionals have to agree on.
+const DirectShape = union(enum) {
+    target: CallResultTarget,
+    dispatch: Air.Inst.Index,
+};
+
 /// Settle each call result's delivery: when exactly one delivery shape reads the result, the
 /// callee writes that consumer's own location; every other site asks for a caller-side slot -- an
 /// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
@@ -220,8 +232,15 @@ pub fn collectCallResults(
         // A result with no runtime bits took the value path in `collectSites`; it has no
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
-        var target: ?CallResultTarget = null;
-        var dispatch: ?Air.Inst.Index = null;
+        // The delivery shape of the site's *last* laid-down read. Only the `uses == 1` branch
+        // below reads it, and there exactly one consumer matched, so each iteration simply
+        // replaces the record -- the loop cannot leave two shapes standing.
+        //
+        // The two arms are one slot rather than two optionals because the phase split below is
+        // what differs, not the shape: a `CallResultTarget` is resolved by the emitter from its
+        // entry, while a dispatch is a placement settled with the other placements. Two optionals
+        // would have spelled "exactly one of these is set" as a fact the reader has to infer.
+        var delivery: ?DirectShape = null;
         var uses: u32 = 0;
         var all_reads: u32 = 0;
         var user_cursor = emission_order.users.usersCursor(z_inst.*);
@@ -241,16 +260,16 @@ pub fn collectCallResults(
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             uses += 1;
-            switch (consumer) {
-                .container => target = .{ .container = AirView.dataOf(sema, user).br.block_inst },
-                .ret => target = .result,
+            delivery = switch (consumer) {
+                .container => .{ .target = .{ .container = AirView.dataOf(sema, user).br.block_inst } },
+                .ret => .{ .target = .result },
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
-                .store => target = .{ .store = .{ .store_inst = user, .destination_origin = .undecided } },
+                .store => .{ .target = .{ .store = .{ .store_inst = user, .destination_origin = .undecided } } },
                 // A dispatch is a placement, not a `CallResultTarget`: its slot is settled with
                 // the other placements, and ordinary readers of the result read that same slot.
-                .dispatch => dispatch = user,
-            }
+                .dispatch => .{ .dispatch = user },
+            };
         }
         // The direct writes below serve exactly one consumer, so they stand only when the
         // delivery shape is the *only* laid-down read: another consumer would keep reading the
@@ -260,19 +279,21 @@ pub fn collectCallResults(
             // it exist -- the safety check on a dispatch operand is one -- because those
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
-            if (dispatch) |dispatch_inst| {
-                if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
-                    try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
-                    try self.call_result_slot_requests.append(gpa, z_inst.*);
-                    continue;
-                }
-            } else {
-                const resolved = target.?;
-                // A shape the direct write cannot serve drops to the slot below.
-                if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
-                    try self.call_result_target.put(gpa, z_inst.*, resolved);
-                    continue;
-                }
+            switch (delivery.?) {
+                .dispatch => |dispatch_inst| {
+                    if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
+                        try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
+                        try self.call_result_slot_requests.append(gpa, z_inst.*);
+                        continue;
+                    }
+                },
+                .target => |resolved| {
+                    // A shape the direct write cannot serve drops to the slot below.
+                    if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                        try self.call_result_target.put(gpa, z_inst.*, resolved);
+                        continue;
+                    }
+                },
             }
         }
         try self.call_result_slot_requests.append(gpa, z_inst.*);
