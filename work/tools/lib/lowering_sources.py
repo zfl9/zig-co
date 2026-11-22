@@ -188,15 +188,16 @@ def load(facade: pathlib.Path = FACADE) -> LoweringSourceSet:
         file_bases = dict(bases)
 
         for name in ENTITY_ARRAYS:
-            items = [{**item} for item in record[name]]
+            # Rebase the whole item, not a list of known span keys: a fact the bridge adds later
+            # carries its spans under a name this module has never heard of, and a key whitelist
+            # would leave those offsets file-local while reporting them as merged offsets. That is
+            # the failure this replaces -- `first_param_type_span` (schema 10) was added to the
+            # bridge and never to the list, so 458 functions carried unshifted spans that every
+            # consumer still read as absolute.
+            items = [shift(item, start) for item in record[name]]
             rebase_identifiers(items, file_bases, name)
-            for item in items:
-                for key in ("span", "body_span", "return_type_span", "type_span", "condition_span", "else_span"):
-                    if key in item:
-                        item[key] = shift(item[key], start)
-                if name == "switches":
-                    item["cases"] = [shift(case, start) for case in item.get("cases", ())]
-                if name == "containers":
+            if name == "containers":
+                for item in items:
                     item["field_start"] += field_index
             merged.setdefault(name, []).extend(items)
             bases[name] += max_identifier(record[name]) + 1
