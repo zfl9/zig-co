@@ -124,7 +124,8 @@ const SpawnSite = struct {
     /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
     /// frame is measured. This is `Air.ZSpawn.allocation` decoded, and the `alloc_*` prefix is the
     /// task head's own word for the shape (`alloc_align` is a field name `TaskHead.resolve` proves),
-    /// so the family stays spelled the way the ABI spells it.
+    /// so the family stays spelled the way the ABI spells it. It never means the `.alloc`
+    /// instruction, which no spawn expansion appends.
     alloc_ref: Air.Inst.Ref,
     alloc_call_payload: u32,
     /// The context construction Sema decided on: either a value to store (`.none` function), or the
@@ -261,9 +262,9 @@ const SpawnSite = struct {
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.
-        const alloc_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-ref-not-an-index", null);
-        if (AirView.tagOf(sema, alloc_inst) != .unwrap_errunion_payload) return spawnRefusal(sink, "alloc-not-unwrapped", null);
-        const alloc_call_ref = AirView.dataOf(sema, alloc_inst).ty_op.operand;
+        const alloc_unwrap_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-ref-not-an-index", null);
+        if (AirView.tagOf(sema, alloc_unwrap_inst) != .unwrap_errunion_payload) return spawnRefusal(sink, "alloc-not-unwrapped", null);
+        const alloc_call_ref = AirView.dataOf(sema, alloc_unwrap_inst).ty_op.operand;
         const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-call-ref-not-an-index", null);
         if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(sink, "alloc-call-not-a-call", null);
         const alloc_call_payload = AirView.dataOf(sema, alloc_call_inst).pl_op.payload;
@@ -273,7 +274,7 @@ const SpawnSite = struct {
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent).
-        const alloc_loc = InstLoc.locateBody(sema, alloc_inst) orelse return spawnRefusal(sink, "alloc-not-located", null);
+        const alloc_loc = InstLoc.locateBody(sema, alloc_unwrap_inst) orelse return spawnRefusal(sink, "alloc-not-located", null);
         const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal(sink, "inner-not-located", null);
         const inst_loc = InstLoc.locateBody(sema, z_inst) orelse return spawnRefusal(sink, "z-inst-not-located", null);
         if (!InstLoc.sameBody(alloc_loc, inner_loc) or !InstLoc.sameBody(inner_loc, inst_loc)) {
