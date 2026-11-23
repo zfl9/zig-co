@@ -572,7 +572,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
-  users 索引，`SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`
+  users 索引，`EmissionOrder.SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`
   布局锁步、AIR 门与正反钉。
 - 新增 access / derive tag：`classify` 的显式分类、正反钉；读不懂时保持 `escape`。
 - 改 carrier / cell：保持 carrier 的安全方向；扩成字段位图时未知/动态/超宽必须饱和；cell 只跟

@@ -140,7 +140,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `UsersIndex` / 操作数走查：新原语的隐藏操作数要么进入 `UsersIndex`，要么有专用扫描并在函数
   注释里写明为什么索引看不见它。前例是 `Air.ZSpawn` 的首驱 `.call`：它**是** body member（`expandSpawnOne`
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
-  `SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
+  `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
 - 放置消费者优先读索引：`SlotLayout.Placement.zInstResultStaysInSegment` 与 `SlotLayout.Placement.valueContainerStaysInSegment` 的读侧用
   `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
@@ -220,10 +220,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `AllocStorage.useRole` 是唯一的判决表：一次 use 只有一个 `AllocStorage.UseRole` 成员，不是一组可以
   互相矛盾的 bool。它返回 `?AllocStorage.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
   由 `AllocStorage.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
-  表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape。
+  表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape；两张表的 tag 集合由
+  `role-coverage` 门直接对账，不能只靠运行期 ICE 发现缺臂。
 - **call 族的判决属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`）。表里
   四个 `.call*` tag 一律 `.escape`（只有 tag 时唯一安全的答案），`Flow.classify` 在查表**之前**用
-  `AllocStorage.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertAllocPlacements` 因此在最终体上只读
+  `EmissionOrder.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertAllocPlacements` 因此在最终体上只读
   表就能拒整个 call 族：展开已把所有首驱换成擦除入口调用，留在体里的 call 都是普通调用。这条
   成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
   钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。
@@ -264,7 +265,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 `AllocStorage.PromotionReason` 有三条：`crosses_suspend`、`address_escape`、`delivery_cell`。
 `delivery_cell` 的“使用”不是源码里的一条读：它是投放点重放的那条 `load`（见 §1.2.3），所以由
 `decidePlacement` 在分配单元自己身上 `.note`，而不是由 `Flow` 的用户走查发现；`crosses_suspend` 与
-`address_escape` 仍然只由 `Flow` 的用户走查产生。漏参考与读不懂的操作数不是 reason：
+`address_escape` 仍然只由 `Flow` 的用户走查产生。主理由按严重度选取：`address_escape` >
+`crosses_suspend` > `delivery_cell`，其余已触发的理由进 `alloc-promotion-also`，所以合成投放访问
+不会盖住真实逃逸。漏参考与读不懂的操作数不是 reason：
 `buildUsersIndex` 在放置前就拒绝整个 body（`emit-verify-missed-ref` / `operand-walk`）。
 `alloc` 或它的使用不在发射序里也不是 reason：那是 body 收集与走查不一致的内部不变量，
 `abortCompilation` 报 ICE。理由与词表由 `log-schema` 的 `PROMOTION_REASONS` 锁定：enum 成员、

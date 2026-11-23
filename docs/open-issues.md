@@ -45,7 +45,7 @@
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
-- `AllocStorage.useRole`（`src/z_lowering/AllocStorage.zig:180`）、`Flow.classify`（`src/z_lowering/AllocStorage.zig:502`）：tag 角色目录；`else => .escape`
+- `AllocStorage.useRole`（`src/z_lowering/AllocStorage.zig:181`）、`Flow.classify`（`src/z_lowering/AllocStorage.zig:461`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
 - `Emitter.emitBody`（`src/z_lowering/Emitter.zig:760`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:193`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。

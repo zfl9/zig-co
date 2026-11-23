@@ -95,7 +95,7 @@ const State = enum {
 `fn useRole(tag: Air.Inst.Tag) ?AllocStorage.UseRole`：`null` 恰好表示"判决取决于被跟踪值的
 状态"，只有这些 tag 才落到 `classify` 里按状态与操作数位置精化的逐 tag 表。call 族的判决属于
 **site** 而不属于 tag：表里四个 `.call*` 一律 `.escape`（只有 tag 时唯一安全的答案），`classify`
-在查表之前用 `AllocStorage.SpawnFirstCalls` 把 `@spawn` 首驱判成 `.borrow`。逐 tag 表对同一个
+在查表之前用 `EmissionOrder.SpawnFirstCalls` 把 `@spawn` 首驱判成 `.borrow`。逐 tag 表对同一个
 需要状态的 tag 没有答案（缺 arm）是内部不变量，`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
 `noteCrossesSuspend`（`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteCrossesSuspend` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `AllocStorage.joinState` 合并，
@@ -130,7 +130,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 
 `@spawn` 首驱 inner call 的实参表在 `users` 索引里：inner call 是 body member（`expandSpawnOne`
 用 `locateBody` 定位它，要求 `alloc < first call < z instruction`），且放置发生在 `TaskSpawn.expand`
-之前，所以它的实参就是索引边。`SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
+之前，所以它的实参就是索引边。`EmissionOrder.SpawnFirstCalls` 只记“哪些 `.call` 是首驱”，让 `classify` 把它的
 实参归为 borrow 而不是普通调用的 escape；`allocator`、`allocation`、`ctx_value`、`init_args`
 以及 `@resume`/`@cancel` 的 `lhs`/`rhs` 都在 `z_spawn`/`z_resume`/`z_cancel` 自己的操作数里，走
 同一条 use 分类。
@@ -148,7 +148,7 @@ expansion 只重建 plan 层的表（`session.reset()` 加 `FrameSignature` 对�
 （callee 解析、参数强制、arity 检查）照常工作，再由 expansion 把它擦成 `(task, frame, result)`；
 `Air.ZSpawn.first_call` 的注释写的正是这个形状。专用 tag 是瞬态的（expansion 之后不许存在），
 于是每处“这是不是一次调用”的判断要么当 `.call` 处理，要么挂一个永不执行的臂，而这类判断还要
-进 `isZFrontendTag` 那一组闭集，维护成本按 tag 数计。`SpawnFirstCalls` 编码的是位置而不是拼写，
+进 `isZFrontendTag` 那一组闭集，维护成本按 tag 数计。`EmissionOrder.SpawnFirstCalls` 编码的是位置而不是拼写，
 它是 carrier call 与“某次首驱”的唯一连接键。
 
 `z_call` 不需要对应事实，因为两件事同时成立：实参是它自己的操作数，且正确答案就是 `escape` ——
@@ -295,7 +295,7 @@ return got;                                  // return the copy, not x
 ```
 
 `&x` 经 `aggregate_init` → `struct_field_val` 进入 inner call 的实参表；这张表就是 users 索引
-里的普通 `.call` 边，`SpawnFirstCalls` 只用来把该 `.call` 认成首驱。sink 是首驱 `.call`，要求它和
+里的普通 `.call` 边，`EmissionOrder.SpawnFirstCalls` 只用来把该 `.call` 认成首驱。sink 是首驱 `.call`，要求它和
 `x` 同 segment 且不被回边携带。满足时 `x` 可以留栈；新 task 在后续 segment 再读该指针是 spec 的
 UB，编译器不写断言，也不延长任何被指向对象的寿命。
 
@@ -345,10 +345,11 @@ while (round < 4) : (round += 1) {
 
 保持变体逻辑集中在 `src/z_lowering/`，不新增上游文件、不改 `FrameLayout`：
 
-* `AllocStorage.Flow`：状态表、worklist、`fired` 与
-  `first_reason`，以及 `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
-  `AllocStorage.useRole` 的角色表与 `AllocStorage.joinState` 的显式合并各自独立，spawn 首驱集合由共享的
-  `SpawnFirstCalls` 解码一次传入。
+* `AllocStorage.Flow`：状态表、worklist 与 `fired_reasons`，以及
+  `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
+  `AllocStorage.useRole` 的角色表与 `AllocStorage.joinState` 的显式合并各自独立，spawn 首驱集合由
+  `EmissionOrder.SpawnFirstCalls` 从发射序解码一次传入。`decide` 按严重度选主理由：
+  `address_escape` > `crosses_suspend` > `delivery_cell`，所以合成投放访问不会盖住真实逃逸。
 * `AllocStorage.decidePlacement`：由 `AllocStorage.Flow` 给出 `AllocStorage.Placement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
   剩下的由下面的帧循环分配 `alloc_frame`。
@@ -394,7 +395,7 @@ while (round < 4) : (round += 1) {
 | 风险 | 对策 |
 |---|---|
 | 漏掉一条 access 路径，导致栈局部跨挂起被写/读 | 分类表 fallback 一律 escape；`users` 索引完整性由 `buildUsersIndex` 保证；未知 tag 不猜安全 |
-| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`SpawnFirstCalls` 只把该 `.call` 认成 borrow |
+| `@spawn` 首驱实参的归属 | 首驱 `.call` 是 body member，实参走 users 索引；`EmissionOrder.SpawnFirstCalls` 只把该 `.call` 认成 borrow |
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
 | atomic/asm 本身就能存指针 | 整体 escape |
@@ -416,7 +417,8 @@ while (round < 4) : (round += 1) {
 
 * `src/z_lowering/`：`AllocStorage.decidePlacement`、`AllocStorage.Placement`、`AllocStorage.Flow`
   （`AllocStorage.State`、`AllocStorage.useRole`、`AllocStorage.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
-  `trackedOperandState`）、`SpawnFirstCalls`、`assertAllocPlacements`、`AllocStorage.PromotionReason`、
+  `trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、`EmissionOrder.collectSpawnFirstCalls`、
+  `assertAllocPlacements`、`AllocStorage.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

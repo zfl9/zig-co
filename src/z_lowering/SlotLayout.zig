@@ -302,20 +302,19 @@ pub fn init(
     // that cost stays a shape the compiler can reach.
     try Delivery.markCells(sema, session, tables);
     {
-        var spawn_first_calls: AllocStorage.SpawnFirstCalls = .{};
+        var spawn_first_calls = try session.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
-        if (tables.alloc_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
         var walker: RefReader = .{ .sema = sema };
         for (tables.alloc_insts.items) |inst| {
-            switch (try AllocStorage.decidePlacement(
-                sema,
-                &session.emission_order,
-                &session.graph,
-                &spawn_first_calls,
-                &walker,
-                inst,
-                tables.delivery_cells.contains(inst),
-            )) {
+            switch (try AllocStorage.decidePlacement(.{
+                .sema = sema,
+                .emission_order = &session.emission_order,
+                .graph = &session.graph,
+                .spawn_first_calls = &spawn_first_calls,
+                .walker = &walker,
+                .alloc_inst = inst,
+                .delivery_cell = tables.delivery_cells.contains(inst),
+            })) {
                 .stack => try layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {
                     log.debug("alloc-promotion: reason={s}", .{@tagName(reason)});

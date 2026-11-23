@@ -717,7 +717,7 @@ pub fn assertAllocPlacements(
                 // call, whose operands are the task, the frame and the result location. So a call
                 // left in this body is an ordinary one, and the table's answer covers it.
                 const tag = AirView.tagOf(sema, inst);
-                if (AllocStorage.escapesByTag(tag)) abortCompilation(
+                if (AllocStorage.escapesByTagAlone(tag)) abortCompilation(
                     "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );

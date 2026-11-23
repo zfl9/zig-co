@@ -51,7 +51,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 读取 | `Operands` | 叶子 | 操作数走查（find/replace/check/collect） |
 | 读取 | `BodyTree` | 叶子 | 体树扫描（纯读） |
 | 记录 | `FlatPlan` | 读取 | 标签、挂起点、续点编号 |
-| 记录 | `EmissionOrder` | 读取 ＋ `Operands`/`UsersIndex` | 发射序、成员链、users 索引、`branches_of` |
+| 记录 | `EmissionOrder` | 读取 ＋ `Operands`/`UsersIndex` | 发射序、成员链、users 索引、`branches_of`、spawn 首驱集合 |
 | 记录 | `SuspensionGraph` | 记录 | 发射序 CFG ＋ 挂起位集 ＋ 四态分类 |
 | 记录 | `SpillAnalysis` | 记录 ＋ `SpillRecord` | 跨挂起寄存器值集合 |
 | 布局 | `FrameLayout` | 叶子 | 帧版式数据结构与序言发射原语 |
@@ -301,7 +301,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | 容器枚举三处（`TagSets.container` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
 | 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | arm 与 `payload` 逐 tag 对表 |
 | AIR 载荷窗口表（`PayloadWindow`）漂移 | `air-data` | doc 表 ＋ walker arm ＋ writer site 三方 |
-| 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增 |
+| 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `zfn-param-load` | 五种 pin，每条 load 都必须被读 |
@@ -320,7 +320,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 6.1 单测的定位
 
-45 个 `test` 块（`SuspensionGraph` 11、`FrameLayout` 5、`Operands` 4、`EmittedBody` 4、`AllocStorage` 3、
+48 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 4、`AllocStorage` 4、
 `FailureChannel` 3、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
 "哪些指令算写者"），不代替语料：AIR 遍历/发射/运行期语义仍归 `run-tests`/`run-reject` 管
 （`conventions.md` §2.1）。所以 review 看到"这个新分支没有单测"时，先问它是不是一条运行期语义。
@@ -404,15 +404,16 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：走查、判据。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
 - **第一处**：模块 doc 与 `build` 的 doc。
 
-#### `EmissionOrder.zig`（375 行，3 pub）
+#### `EmissionOrder.zig`（413 行，5 pub）
 - **职责**：`order`（发射序）、`first_of`/`next_in_body`（成员链跨子体）、`body_of_node`/
   `stand_in_body_of`、`suspend_points`、`branches_of`、`users`（唯一实例），以及 `buildUsersIndex`
-  的两道拒绝（`ok = false` 与 `missed_refs`）。
+  的两道拒绝（`ok = false` 与 `missed_refs`）；`SpawnFirstCalls` 也由这份发射序解码，避免 spawn
+  载荷结构在放置层与装配层各有一份解码。
 - **不做**：判定哪个值跨挂起（`SpillAnalysis`）、哪条边存在（`SuspensionGraph`）。
 - **牵动**：`body-containers`、`walk`、`live-across-suspend-reach`。
 - **第一处**：`recordBody` 的 `switch`——它必须与 `Emitter.emitBody` 下降同一组 tag。
 
-#### `SuspensionGraph.zig`（1391 行，11 pub，11 test）
+#### `SuspensionGraph.zig`（1412 行，10 pub，12 test）
 - **职责**：发射序 CFG（`offsets`/`succ`/`pred`）、挂起位集（`can_reach_suspend`/`cut_rows`）、
   `classifySuspendCrossing`/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
   `hasCycleWithinDrive`/`driveRootSet`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
@@ -479,12 +480,14 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：决定哪个值占哪个槽（`SlotLayout`）。
 - **第一处**：`appendLocalSlot` 的签名（它带 `FrameSlotSource`，那是"为什么在这个组里"的唯一记录）。
 
-#### `AllocStorage.zig`（869 行，3 pub，3 test）
+#### `AllocStorage.zig`（872 行，2 pub，4 test）
 - **职责**：一个 `.alloc` 局部的全部判据：`State`（值携带地址的形状）、`UseRole`（一次 use 的判决）、
   `Flow`（派生闭包走查 ＋ 状态合并）、`Placement`/`PromotionReason`。
-- **注意导出面**：文件里只有三个 `pub`（`escapesByTag`、`SpawnFirstCalls`、`decidePlacement`），
-  其余类型（`State`/`UseRole`/`Placement`/`PromotionReason`/`Flow`）都是文件私有——它们是**同一个
-  论证的内部词汇**，外部的问法只有一个："这个局部放在哪、为什么"（`decidePlacement`）。
+- **注意导出面**：文件里只有两个 `pub`（`escapesByTagAlone`、`decidePlacement`），其余类型与
+  输入结构（`State`/`UseRole`/`Placement`/`PromotionReason`/`Flow`/`DecisionInput`）都是文件私有——
+  它们是**同一个论证的内部词汇**，外部的问法只有一个："这个局部放在哪、为什么"（`decidePlacement`）。
+  spawn 首驱集合由 `EmissionOrder.collectSpawnFirstCalls` 提供，不在本文件解码。主理由按严重度
+  `address_escape` > `crosses_suspend` > `delivery_cell` 选取，其余理由进 `alloc-promotion-also`。
 - **不做**：值级 spill、投递。
 - **牵动**：`role-coverage`、`alloc-storage-reach`、`log-schema` 的 `PROMOTION_REASONS`。
 - **第一处**：`useRole` 的 tag 表（判决的第一个权威）与 `Flow.classify` 的逐 tag 表

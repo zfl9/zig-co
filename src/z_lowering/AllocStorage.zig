@@ -16,7 +16,6 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
-const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
@@ -170,13 +169,15 @@ fn joinState(a: State, b: State) ?State {
 /// and the fail-closed answer is the safe one: an ordinary call hands the address to a holder the
 /// closure cannot follow. The one call that is not an escape -- a `@spawn`'s first drive, which
 /// borrows its arguments for that synchronous drive -- is decided by `Flow.classify` from
-/// `SpawnFirstCalls` *before* this table is consulted, because the fact that makes it a borrow is
-/// the site, not the spelling.
+/// `EmissionOrder.SpawnFirstCalls` *before* this table is consulted, because the fact that makes it
+/// a borrow is the site, not the spelling.
 ///
 /// The value forms of the pointer predicates (`is_null`, `is_non_null`, `is_err`, `is_non_err`)
 /// take the tag in a register and are `observe`; their pointer forms belong to `access`, as above.
 ///
-/// A tag this table has not been taught falls through to `escape`.
+/// A tag this table has not been taught falls through to `escape`. The arm returning `null` and
+/// `Flow.classify`'s arms are two halves of one table; role coverage reconciles them so a missing
+/// detail arm is red before it can become an ICE.
 fn useRole(tag: Air.Inst.Tag) ?UseRole {
     return switch (tag) {
         // Pointer predicates: the operand is a pointer, and the tag is read through it.
@@ -317,68 +318,34 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
 /// assertion asks exactly this: the expansion has already replaced every spawn first drive, so a
 /// call left in the emitted body is an ordinary one, and the table's own answer is the whole
 /// verdict. A tag whose verdict needs the tracked state answers `null` here and is not an escape.
-pub fn escapesByTag(tag: Air.Inst.Tag) bool {
+pub fn escapesByTagAlone(tag: Air.Inst.Tag) bool {
     const role = useRole(tag) orelse return false;
     return role == .escape;
 }
 
-/// The first-drive call of every `z_spawn` in the emission order. A spawn site's user arguments
-/// are operands of the `.call` Sema emitted as the first drive, and that call is a body member
-/// until `expand` replaces it (which happens after the placement), so the users index already
-/// reports them. This set is what lets `classify` tell a drive argument -- valid for the synchronous
-/// drive, so only the segment test applies -- from an ordinary call argument, which escapes.
-pub const SpawnFirstCalls = struct {
-    calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-
-    pub fn collect(self: *SpawnFirstCalls, sema: *Sema, emission_order: *const EmissionOrder) Zcu.SemaError!void {
-        const gpa = sema.gpa;
-        const tags = sema.air_instructions.items(.tag);
-        const datas = sema.air_instructions.items(.data);
-        for (emission_order.order.items) |inst| {
-            if (tags[@intFromEnum(inst)] != .z_spawn) continue;
-            const spawn = AirView.of(sema).extraData(
-                Air.ZSpawn,
-                datas[@intFromEnum(inst)].ty_pl.payload,
-            ).data;
-            const first_call = spawn.first_call.toIndexAllowNone() orelse continue;
-            try self.calls.put(gpa, first_call, {});
-        }
-    }
-
-    pub fn deinit(self: *SpawnFirstCalls, gpa: std.mem.Allocator) void {
-        self.calls.deinit(gpa);
-    }
-
-    pub fn contains(self: *const SpawnFirstCalls, inst: Air.Inst.Index) bool {
-        return self.calls.contains(inst);
-    }
-};
-
 /// Walk the address derivations of one local and decide whether every storage access stays in the
 /// local's segment. The closure is a worklist over the reverse-edge index; a value is queued when it
 /// first becomes tracked, and a use is classified against the tracked operand that reached it. The
-/// spawn first-call set is decoded once and shared by every local's flow.
+/// spawn first-call set comes from the emission order and is shared by every local's flow.
 /// Unknown shapes and every role the table cannot name fall back to `escape`: this analysis can only
 /// cost frame bytes, never leave a stack address a later segment can read.
 const Flow = struct {
     sema: *Sema,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    spawn_first_calls: *const SpawnFirstCalls,
+    spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
     walker: *RefReader,
     alloc_inst: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, State) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    fired: std.EnumSet(PromotionReason) = .initEmpty(),
-    first_reason: ?PromotionReason = null,
-    first_use: ?u32 = null,
+    fired_reasons: std.EnumSet(PromotionReason) = .initEmpty(),
 
-    pub fn init(
+    fn init(
         sema: *Sema,
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
-        spawn_first_calls: *const SpawnFirstCalls,
+        spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
         walker: *RefReader,
         alloc_inst: Air.Inst.Index,
     ) Zcu.SemaError!Flow {
@@ -390,31 +357,23 @@ const Flow = struct {
             .walker = walker,
             .alloc_inst = alloc_inst,
         };
+        errdefer flow.deinit();
         try flow.states.put(sema.gpa, alloc_inst, .address);
         try flow.worklist.append(sema.gpa, alloc_inst);
         return flow;
     }
 
-    pub fn deinit(self: *Flow) void {
+    fn deinit(self: *Flow) void {
         self.states.deinit(self.sema.gpa);
         self.worklist.deinit(self.sema.gpa);
         self.collected.deinit(self.sema.gpa);
     }
 
-    /// Record one rule hit. The reported reason is the first use by instruction index; an escape
-    /// wins a tie because it moves the local into the frame without any crossing question.
-    fn note(self: *Flow, reason: PromotionReason, use_inst: Air.Inst.Index) void {
-        self.fired.insert(reason);
-        const use_index: u32 = @intFromEnum(use_inst);
-        const replace = if (self.first_use) |first| blk: {
-            if (use_index < first) break :blk true;
-            if (use_index > first) break :blk false;
-            break :blk self.first_reason != .address_escape and reason == .address_escape;
-        } else true;
-        if (replace) {
-            self.first_reason = reason;
-            self.first_use = use_index;
-        }
+    /// Record one rule hit. The primary reason is chosen by severity in `decide`: an escape
+    /// outranks a crossing, which outranks a delivery cell, because a holder that can read the
+    /// address later is the strongest statement about why the storage has to outlive the drive.
+    fn note(self: *Flow, reason: PromotionReason) void {
+        self.fired_reasons.insert(reason);
     }
 
     /// Note the `crosses_suspend` verdict for one storage access, when the graph separates the use
@@ -432,10 +391,10 @@ const Flow = struct {
             });
         }
         if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.alloc_inst, use_inst))
-            self.note(.crosses_suspend, use_inst);
+            self.note(.crosses_suspend);
     }
 
-    pub fn merge(self: *Flow, result: Air.Inst.Index, state: State) Zcu.SemaError!void {
+    fn merge(self: *Flow, result: Air.Inst.Index, state: State) Zcu.SemaError!void {
         if (self.states.get(result)) |existing| {
             const joined = joinState(existing, state) orelse {
                 // The paths disagree in a way the lattice cannot represent, so the value may be read
@@ -446,7 +405,7 @@ const Flow = struct {
                 log.debug("alloc-state-join: inst={d} existing={s} incoming={s}", .{
                     @intFromEnum(result), @tagName(existing), @tagName(state),
                 });
-                self.note(.address_escape, result);
+                self.note(.address_escape);
                 return;
             };
             if (joined == existing) return;
@@ -499,7 +458,7 @@ const Flow = struct {
     ///
     /// A new arm needs a same-segment pin and a cross-segment pin: an arm that reads the wrong
     /// operand can invert the direction while both the corpus and the counts stay green.
-    pub fn classify(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!UseRole {
+    fn classify(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!UseRole {
         const tag = AirView.tagOf(self.sema, user);
         // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
         // after its state was recorded, so a miss means this analysis lost its own table. The old
@@ -510,7 +469,7 @@ const Flow = struct {
             .{ @intFromEnum(tracked), @intFromEnum(user) },
         );
         // The site before the tag: a spawn's first drive borrows the addresses its user arguments
-        // hold for exactly that drive, and `SpawnFirstCalls` holds the call instructions that are
+        // hold for exactly that drive, and `EmissionOrder.SpawnFirstCalls` holds the calls that are
         // one. Every other call keeps the table's `escape`.
         if (self.spawn_first_calls.contains(user)) return .borrow;
         if (useRole(tag)) |role| return role;
@@ -558,13 +517,10 @@ const Flow = struct {
             .memset, .memset_safe, .memcpy, .memmove => {
                 const bin = AirView.dataOf(self.sema, user).bin_op;
                 if (refIs(bin.lhs, tracked) or refIs(bin.rhs, tracked)) {
-                    // `classify` runs once per tracked instruction, so when both operands are tracked
-                    // the lhs answer below does not hide the rhs: the source value's own flow
-                    // classifies this instruction again with the source as `tracked`, and that call
-                    // is the one that can report the byte copy's escape.
-                    //
-                    // The destination is an access. `memset`'s rhs is a value, and a pointer
-                    // hidden in that value is being written into memory, which is an escape.
+                    // `classify` runs once per tracked operand, so both operands of a copy get the
+                    // same question: a byte copy reads or writes the storage each pointer names,
+                    // which is an access for both. `memset`'s rhs is a value instead; a pointer
+                    // hidden in it is being written into memory, so that role escapes.
                     if (tag == .memset or tag == .memset_safe) {
                         if (refIs(bin.rhs, tracked)) return .escape;
                         return .access;
@@ -703,7 +659,7 @@ const Flow = struct {
                     .silent => {},
                     // A holder the closure cannot follow frames the local without asking the
                     // segment question: the address is where the holder will look for it.
-                    .escape => self.note(.address_escape, user),
+                    .escape => self.note(.address_escape),
                     // These four read something the declaring segment produced -- the storage
                     // behind the address, the address bits, or a sibling field of the aggregate
                     // that carries it -- so all four ask the segment question. A borrow asks it
@@ -722,12 +678,21 @@ const Flow = struct {
         }
     }
 
-    /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the first
-    /// reported reason otherwise. The reason is the first use by instruction index; an escape wins a
-    /// tie because it moves the local into the frame without any crossing question (see `note`).
+    /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the most
+    /// severe reason otherwise. Severity is the reporting order escape > crossing > delivery, so a
+    /// real escape is never hidden behind a synthetic delivery access just because the delivery is
+    /// noted at the allocation instruction.
     fn decide(self: *Flow) Placement {
-        const reason = self.first_reason orelse return .stack;
-        var fired_it = self.fired.iterator();
+        const primary: ?PromotionReason = if (self.fired_reasons.contains(.address_escape))
+            .address_escape
+        else if (self.fired_reasons.contains(.crosses_suspend))
+            .crosses_suspend
+        else if (self.fired_reasons.contains(.delivery_cell))
+            .delivery_cell
+        else
+            null;
+        const reason = primary orelse return .stack;
+        var fired_it = self.fired_reasons.iterator();
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
             log.debug("alloc-promotion-also: inst={d} reason={s} also_reason={s}", .{
@@ -738,6 +703,18 @@ const Flow = struct {
     }
 };
 
+/// Inputs to one placement decision. The closure only needs read-only views of the plan and the
+/// sweep, so they travel together as one request instead of a positional argument list.
+const DecisionInput = struct {
+    sema: *Sema,
+    emission_order: *const EmissionOrder,
+    graph: *SuspensionGraph,
+    spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
+    walker: *RefReader,
+    alloc_inst: Air.Inst.Index,
+    delivery_cell: bool,
+};
+
 /// Place a local: `.stack` when the address-flow closure finds no reason to promote it, `.frame`
 /// with the reason otherwise.
 ///
@@ -745,54 +722,76 @@ const Flow = struct {
 /// share one segment with the storage the allocation establishes, and every other role either derives
 /// another address/carrier or escapes to a holder the analysis cannot follow. A missed promotion
 /// leaves a stack address a resumed segment can read, so the classification table fails closed.
-pub fn decidePlacement(
-    sema: *Sema,
-    emission_order: *const EmissionOrder,
-    graph: *SuspensionGraph,
-    spawn_first_calls: *const SpawnFirstCalls,
-    walker: *RefReader,
-    alloc_inst: Air.Inst.Index,
-    delivery_cell: bool,
-) Zcu.SemaError!Placement {
+pub fn decidePlacement(input: DecisionInput) Zcu.SemaError!Placement {
     // `alloc_insts` is collected from the body tree, and a successful recording covers every member of
     // every body it collects: main, each cleanup body, and each container child. A miss means the
     // collection and the recording disagree, so fail loudly instead of framing the local for a
     // reason the analysis cannot name.
-    if (!emission_order.pos_of.contains(alloc_inst)) {
+    if (!input.emission_order.pos_of.contains(input.alloc_inst)) {
         abortCompilation("an alloc collected from a body is outside the emission order: inst={d}", .{
-            @intFromEnum(alloc_inst),
+            @intFromEnum(input.alloc_inst),
         });
     }
-    var flow = try Flow.init(sema, emission_order, graph, spawn_first_calls, walker, alloc_inst);
+    var flow = try Flow.init(
+        input.sema,
+        input.emission_order,
+        input.graph,
+        input.spawn_first_calls,
+        input.walker,
+        input.alloc_inst,
+    );
     defer flow.deinit();
     // The delivery re-reads this cell after the continuation label, which is an access the
     // source does not have: a suspended read that a resumed segment performs, exactly the shape
-    // the crossing rule exists for. Noting it at the allocation makes it the first reason, and
-    // that is right -- without the delivery there would be no reason at all.
-    if (delivery_cell) flow.note(.delivery_cell, alloc_inst);
+    // the crossing rule exists for. It is noted at the allocation because the source has no use
+    // to attach it to; `decide` ranks it below a real escape or crossing found by the walk.
+    if (input.delivery_cell) flow.note(.delivery_cell);
     try flow.solve();
     return flow.decide();
 }
 
-test "a body entry or continuation the tables never recorded is a read failure" {
-    const gpa = std.testing.allocator;
-    var order: EmissionOrder = .{
+test "state joins keep the address edge and refuse cells that cannot be combined" {
+    try std.testing.expectEqual(@as(?State, .address), joinState(.address, .address));
+    try std.testing.expectEqual(@as(?State, .carrier), joinState(.address, .carrier));
+    try std.testing.expectEqual(@as(?State, .carrier), joinState(.carrier, .address));
+    try std.testing.expectEqual(@as(?State, .carrier), joinState(.carrier, .carrier));
+    try std.testing.expectEqual(@as(?State, .cell_address), joinState(.cell_address, .cell_address));
+    try std.testing.expectEqual(@as(?State, .cell_carrier), joinState(.cell_carrier, .cell_carrier));
+    try std.testing.expectEqual(@as(?State, null), joinState(.cell_address, .address));
+    try std.testing.expectEqual(@as(?State, null), joinState(.cell_address, .carrier));
+    try std.testing.expectEqual(@as(?State, null), joinState(.cell_address, .cell_carrier));
+    try std.testing.expectEqual(@as(?State, null), joinState(.cell_carrier, .address));
+    try std.testing.expectEqual(@as(?State, null), joinState(.cell_carrier, .cell_address));
+
+    try std.testing.expectEqual(State.address, derivedPointer(.address));
+    try std.testing.expectEqual(State.address, derivedPointer(.carrier));
+    try std.testing.expectEqual(State.cell_address, derivedPointer(.cell_address));
+    try std.testing.expectEqual(State.cell_carrier, derivedPointer(.cell_carrier));
+    try std.testing.expectEqual(@as(?State, .cell_address), cellContent(.address));
+    try std.testing.expectEqual(@as(?State, .cell_carrier), cellContent(.carrier));
+    try std.testing.expectEqual(@as(?State, null), cellContent(.cell_address));
+    try std.testing.expectEqual(@as(?State, null), cellContent(.cell_carrier));
+}
+
+test "the primary promotion reason follows rule severity" {
+    var flow: Flow = .{
         .sema = undefined,
-        .body_tree = undefined,
-        .gpa = gpa,
-        .lowered_try_of = undefined,
+        .emission_order = undefined,
+        .graph = undefined,
+        .spawn_first_calls = undefined,
+        .walker = undefined,
+        .alloc_inst = @enumFromInt(0),
     };
-    defer order.deinit();
-    try order.first_of.appendSlice(gpa, &.{ 0, EmissionOrder.no_node });
-    try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
-    try std.testing.expectEqual(@as(?u32, 0), SuspensionGraph.bodyEntry(&order, 0));
-    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.bodyEntry(&order, 1));
-    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.bodyEntry(&order, 2));
-    var body_tree: BodyTree = .{};
-    defer body_tree.deinit(gpa);
-    try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
-    try std.testing.expectEqual(@as(?u32, null), SuspensionGraph.fallOffBody(undefined, &body_tree, &order, 0));
-    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), SuspensionGraph.fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_node));
+    try std.testing.expectEqual(Placement.stack, flow.decide());
+
+    flow.note(.delivery_cell);
+    try std.testing.expectEqual(Placement{ .frame = .delivery_cell }, flow.decide());
+
+    flow.note(.crosses_suspend);
+    try std.testing.expectEqual(Placement{ .frame = .crosses_suspend }, flow.decide());
+
+    flow.note(.address_escape);
+    try std.testing.expectEqual(Placement{ .frame = .address_escape }, flow.decide());
 }
 
 test "the local use role table separates pointer predicates from value predicates" {
@@ -849,7 +848,7 @@ test "the call family is an escape in the table and a borrow only at a spawn's f
     // holder the closure cannot follow, while a `@spawn`'s first drive borrows it for that drive.
     // The table therefore answers `escape` for the whole family -- the fail-closed answer, and the
     // one the post-emission assertion reads without needing a site -- and `Flow.classify` answers
-    // `borrow` for a call `SpawnFirstCalls` names before the table is consulted.
+    // `borrow` for a call `EmissionOrder.SpawnFirstCalls` names before the table is consulted.
     //
     // Two failure modes are worth naming. A call spelling added upstream and filed nowhere lands on
     // the `else` arm, which is also `escape`, so the assertion stays sound but the borrow site would
@@ -865,5 +864,9 @@ test "the call family is an escape in the table and a borrow only at a spawn's f
     // owns those. This is the one shape the two halves share, so it is pinned.
     for ([_]Air.Inst.Tag{ .load, .store, .br, .ptr_add, .aggregate_init, .select }) |tag| {
         try std.testing.expectEqual(@as(?UseRole, null), useRole(tag));
+        try std.testing.expect(!escapesByTagAlone(tag));
+    }
+    for ([_]Air.Inst.Tag{ .call, .z_call, .ret, .assembly }) |tag| {
+        try std.testing.expect(escapesByTagAlone(tag));
     }
 }

@@ -32,6 +32,12 @@ The reason codes are the only vocabulary the file accepts, so an entry cannot be
 An `escape` entry may also be taught to `useRole`'s escape arm instead; the line then has to leave
 this file in the same change, which is the ratchet doing its job.
 
+The union above is not enough for the two halves of the tag decision. A tag can stay in
+`useRole`'s `null` arm while its detail arm in `Flow.classify` is deleted; the tag is still in the
+classified union, so the gate stays green until a corpus reaches the missing arm and hits the ICE.
+The gate therefore also compares the `null` arm's tag set with `Flow.classify`'s arms directly and
+refuses either direction of drift.
+
 Usage:
     python3 work/tools/gates/check-role-coverage.py [--file src/z_lowering.zig] [--air src/Air.zig]
                                                    [--allowlist PATH]
@@ -98,12 +104,13 @@ def one_function(record, name, container):
     return functions[0]
 
 
-def tag_set(record, source, name, container, all_tags):
+def tag_set(record, source, name, container, all_tags, target=None):
     """Return the tags the function's `switch (tag)` arms name.
 
     A nested switch on the same identifier answers another question (a tracked state), and the
     outermost one is the table. Every label must be an `Air.Inst.Tag`, so a typo cannot read as a
-    tag the walker covers.
+    tag the walker covers. A `target` restricts the answer to arms whose expression collapses to
+    that text, which is how the `null` half of `useRole` is read without guessing line windows.
     """
     function = one_function(record, name, container)
     switches = [
@@ -116,7 +123,10 @@ def tag_set(record, source, name, container, all_tags):
     if len(switches) != 1:
         raise SourceAstError(f"{name}: expected one top-level switch on `{CONDITION}`, found {len(switches)}")
     tags = {
-        normalized(label) for case in switches[0]["cases"] for label in case["labels"]
+        normalized(label)
+        for case in switches[0]["cases"]
+        if target is None or source.collapsed(case["target_span"]) == target
+        for label in case["labels"]
     }
     unknown = tags - all_tags
     if unknown:
@@ -166,6 +176,8 @@ def main() -> int:
         classified = set()
         for table in TABLES:
             classified |= tag_set(record, source, *table, all_tags)
+        state_dependent = tag_set(record, source, "useRole", None, all_tags, target="null")
+        detail = tag_set(record, source, "classify", "Flow", all_tags)
         allowlist = allowlist_entries(args.allowlist)
     except SourceAstError as error:
         print(f"FAIL: {error}")
@@ -185,9 +197,20 @@ def main() -> int:
         print("the baseline only shrinks: drop the line, or restore the classification it stood for")
         return 1
 
+    missing_detail = sorted(state_dependent - detail)
+    extra_detail = sorted(detail - state_dependent)
+    if missing_detail:
+        print("state-dependent tags with no `Flow.classify` detail arm: %s" % ", ".join(missing_detail))
+        print("the role table sends them to the state table, where a missing arm is an ICE")
+        return 1
+    if extra_detail:
+        print("detail arms for tags `useRole` already decides by tag alone: %s" % ", ".join(extra_detail))
+        print("remove the unreachable arm, or move the tag into `useRole`'s `null` group")
+        return 1
+
     print(
-        "role coverage: %d walked, %d classified, %d allowlisted (of %d upstream tags)"
-        % (len(reference), len(classified), len(gap), len(all_tags))
+        "role coverage: %d walked, %d classified, %d state-dependent, %d allowlisted (of %d upstream tags)"
+        % (len(reference), len(classified), len(state_dependent), len(gap), len(all_tags))
     )
     if classified - reference:
         print(

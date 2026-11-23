@@ -42,6 +42,11 @@ const log = FailureChannel.log;
 /// plan; the graph numbers it from those two tables. The container gate reads this switch's arms
 /// together with `childrenOf`, `emitBody` and `TagSets.container`, and the operand-walk gate checks
 /// the user index this order builds; neither infers the descent from this comment.
+///
+/// The spawn first-call set is derived from this order as well: a spawn's arguments are operands
+/// of the ordinary call Sema left in the body, and that call stays a member until expansion replaces
+/// it. Deriving the set here keeps the spawn payload decoder in the assembly layer from being
+/// duplicated in the placement layer.
 const EmissionOrder = @This();
 
 sema: *const Sema,
@@ -92,6 +97,39 @@ recorded_bodies: std.ArrayListUnmanaged(bool) = .empty,
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
 /// can store one id per node without a second representation of "absent".
 pub const no_node = std.math.maxInt(u32);
+
+/// The `.call` Sema emitted as the first drive of each recorded `z_spawn`. The set is what tells
+/// alloc storage that a use of a local address in one of these calls is a synchronous borrow
+/// rather than an ordinary call escape.
+pub const SpawnFirstCalls = struct {
+    calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+
+    pub fn deinit(self: *SpawnFirstCalls, gpa: std.mem.Allocator) void {
+        self.calls.deinit(gpa);
+    }
+
+    pub fn contains(self: *const SpawnFirstCalls, inst: Air.Inst.Index) bool {
+        return self.calls.contains(inst);
+    }
+};
+
+/// Decode the spawn payloads the order walked. A spawn whose first call cannot be named yields no
+/// entry here; expansion later refuses that site, so the placement stays conservative rather than
+/// pretending to know a drive that will not happen.
+pub fn collectSpawnFirstCalls(self: *const EmissionOrder) Zcu.SemaError!SpawnFirstCalls {
+    var set: SpawnFirstCalls = .{};
+    errdefer set.deinit(self.gpa);
+    const tags = self.sema.air_instructions.items(.tag);
+    const datas = self.sema.air_instructions.items(.data);
+    for (self.order.items) |inst| {
+        if (tags[@intFromEnum(inst)] != .z_spawn) continue;
+        const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+        const first_call = AirView.of(self.sema).extraData(Air.ZSpawn, payload).data.first_call;
+        const call_inst = first_call.toIndexAllowNone() orelse continue;
+        try set.calls.put(self.gpa, call_inst, {});
+    }
+    return set;
+}
 
 pub fn deinit(self: *EmissionOrder) void {
     const gpa = self.gpa;

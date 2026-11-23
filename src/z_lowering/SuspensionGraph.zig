@@ -755,7 +755,7 @@ fn fallThrough(
 /// cleanup bodies are entered from outside the control flow (the prologue and the cancel arm), so
 /// their end goes nowhere. Every other body belongs to a container and continues at that container's
 /// join.
-pub fn fallOffBody(
+fn fallOffBody(
     sema: *const Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
@@ -1388,4 +1388,25 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
             }
         }
     }
+}
+
+test "a body entry or continuation the tables never recorded is a read failure" {
+    const gpa = std.testing.allocator;
+    var order: EmissionOrder = .{
+        .sema = undefined,
+        .body_tree = undefined,
+        .gpa = gpa,
+        .lowered_try_of = undefined,
+    };
+    defer order.deinit();
+    try order.first_of.appendSlice(gpa, &.{ 0, EmissionOrder.no_node });
+    try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
+    try std.testing.expectEqual(@as(?u32, 0), bodyEntry(&order, 0));
+    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 1));
+    try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 2));
+    var body_tree: BodyTree = .{};
+    defer body_tree.deinit(gpa);
+    try body_tree.bodies.append(gpa, .{ .owner = null, .body_kind = .block_body, .key = .none });
+    try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
+    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_node));
 }

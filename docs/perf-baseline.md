@@ -917,7 +917,8 @@ const …”）。
 （见上表第二行）；更省槽的写法是重放**写者**的右值 place 而不是读回单元，但它只覆盖“右值本身是
 place”的形状，本规则要覆盖任意单写值，边界写在 `maintenance.md` §1.2.3。`delivery_cell` 作为
 `PromotionReason` 的一员被记入日志（`alloc-promotion: reason=delivery_cell`），它的生产者是
-`decidePlacement` 里的 `.note(.delivery_cell, alloc)`，不是任何一条源码使用；注释里写明这一点，
+`decidePlacement` 里的 `.note(.delivery_cell)`，不是任何一条源码使用；`decide` 按严重度选主理由，
+真实逃逸或跨挂起会盖过这个合成理由，其余理由进 `alloc-promotion-also`，注释里写明这一点，
 `check-log-schema.py` 的词汇表也同步。
 
 ### 2.34 单写单元的挂起前提与运行期索引反向对照（2026-11-16，本机，Debug）

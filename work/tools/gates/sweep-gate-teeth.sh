@@ -489,13 +489,13 @@ expect_green borrow_map_else python3 "$TOOLS/check-borrow-lifetimes.py" \
 # 1g. check-borrow-lifetimes: a growth hidden behind a `//` inside a string literal. The purity model
 # decides whether a scope is audited at all, so a growth this scan cannot see turns a dangerous scope
 # into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
-# looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.
+# looked at. `escapesByTagAlone` is pure, so making it grow has to move the impure count by exactly one.
 clone_lowering borrow_slash
 python3 - "$T/borrow_slash/z_lowering/AllocStorage.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-anchor = 'fn escapesByTag(tag: Air.Inst.Tag) bool {'
-assert t.count(anchor) == 1, "the escapesByTag anchor moved"
+anchor = 'fn escapesByTagAlone(tag: Air.Inst.Tag) bool {'
+assert t.count(anchor) == 1, "the escapesByTagAlone anchor moved"
 brace = t.index('{', t.index(')', t.index(anchor)))
 growth = '\n    log.debug("a // b", .{}); try self.writer.append(.nop, .{});\n'
 p.write_text(t[:brace + 1] + growth + t[brace + 1:])

@@ -492,7 +492,9 @@ gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
 # promoted into the frame, the program still passes, and nothing moves except a placement count nobody
 # diffs per tag. The gate reconciles the gap with `role-coverage-allowlist.txt` in both directions, so
 # a new tag is red until it is taught a role or listed with a reason, and a line whose gap closed is
-# red until it leaves (work/tools/gates/check-role-coverage.py).
+# red until it leaves. The gate also compares `useRole`'s `null` arm directly with `Flow.classify`'s
+# arms, so a deleted detail arm is red before a corpus reaches the ICE
+# (work/tools/gates/check-role-coverage.py).
 gate role-coverage python3 "$G/check-role-coverage.py"
 # Tag placement: `emitBody`'s arms and the tag tables above it, both ways. Every tag the pass says it
 # will not keep in a register must be answered by an arm; and every arm must have a reason -- the tag
