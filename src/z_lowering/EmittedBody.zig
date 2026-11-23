@@ -454,9 +454,10 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
                 native_ret_count += 1;
             },
             // The terminal tail uses `AirWriter.appendRet`, whose only spelling is `.ret`. A source
-            // return that still carries one of these tags was rewritten to `z_br done` before
-            // emission, so finding one here is the same mis-emission as a third return. Refuse on
-            // sight instead of counting a tag the exit pair can never accept.
+            // return never reaches this body: `emitRet` consumes all three spellings and lays a
+            // `z_br done` down in their place, so one surviving here means the walk carried a return
+            // verbatim -- the same mis-emission as a third return. Refuse on sight instead of
+            // counting a tag the exit pair can never accept.
             .ret_safe, .ret_load => {
                 return self.failures.refuse(FailureChannel.emittedBodyFailure(
                     .exit_pair,
