@@ -91,7 +91,7 @@ stand_in_body_of: InstTable = .{},
 /// Whether the recording already entered a body. The cleanup walk starts from the first cleanup body
 /// and covers everything after it, which includes the bodies its recursive walk already entered, so
 /// without this guard one body's members are recorded once per covering walk.
-recorded_bodies: std.ArrayListUnmanaged(bool) = .empty,
+entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
@@ -144,7 +144,7 @@ pub fn deinit(self: *EmissionOrder) void {
     self.next_in_body.deinit(gpa);
     self.body_of_node.deinit(gpa);
     self.stand_in_body_of.deinit(gpa);
-    self.recorded_bodies.deinit(gpa);
+    self.entered_bodies.deinit(gpa);
     // Leave the object reusable: `prepare` clears what it owns, but a deinit that leaves dangling
     // ArrayLists would make the next `users.reset` read lengths from freed memory.
     self.order = .empty;
@@ -156,17 +156,40 @@ pub fn deinit(self: *EmissionOrder) void {
     self.next_in_body = .{};
     self.body_of_node = .empty;
     self.stand_in_body_of = .{};
-    self.recorded_bodies = .empty;
+    self.entered_bodies = .empty;
 }
 
-/// Why one body could not be recorded. The caller names the reason with the body id it asked for,
-/// so the refusal points at the read that failed instead of only at the recording as a whole.
-const RecordReason = enum {
-    body_members,
-    child_body,
-    lowered_try,
-    container,
+/// Why one body could not be recorded. The failure travels from the body that found it, so a
+/// nested child is not reported as the body that started the walk. `inst` names the instruction
+/// whose child or stand-in could not be read; a body whose own range was missing has none.
+const RecordFailure = struct {
+    body_id: u32,
+    inst: ?Air.Inst.Index = null,
+    reason: Reason,
+
+    const Reason = enum {
+        body_members,
+        child_body,
+        lowered_try,
+        unhandled_container,
+    };
 };
+
+/// Record the same failure class through either walk, keeping the origin that names the walk.
+fn refuseRecord(
+    sink: *FailureChannel.FailureSink,
+    comptime origin: []const u8,
+    failure: RecordFailure,
+) FailureChannel.Error {
+    if (failure.inst) |inst| {
+        return sink.refuse(FailureChannel.decodeAirFailureFmt(origin, "body_id={d} reason={s} inst={d}", .{
+            failure.body_id, @tagName(failure.reason), @intFromEnum(inst),
+        }));
+    }
+    return sink.refuse(FailureChannel.decodeAirFailureFmt(origin, "body_id={d} reason={s}", .{
+        failure.body_id, @tagName(failure.reason),
+    }));
+}
 
 /// Size every table this module owns, record every body the plan holds, and fill the reverse-edge
 /// index. Sizing and step order live here instead of in the session because adding a table must not
@@ -178,25 +201,26 @@ pub fn build(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     try self.prepare();
-    if (try self.recordBody(0)) |reason| {
-        return sink.refuse(FailureChannel.decodeAirFailureFmt("emission-order", "body_id=0 reason={s}", .{
-            @tagName(reason),
-        }));
+    if (try self.recordBody(0)) |failure| {
+        return refuseRecord(sink, "emission-order", failure);
     }
     // A cleanup body is not reachable from the entry body, so it needs an explicit walk. Without
     // it a cleanup reading the zcall result kept the z instruction operand, which nothing defines,
     // and the emitted-body check refused the body. The bodies come from the body tree rather than a
-    // site list: the memo guard keeps a container first entered by another walk from being recorded
-    // again here.
+    // site list: the entered-body guard keeps a container first entered by another walk from being
+    // recorded again here.
     for (self.body_tree.bodies.items, 0..) |info, body_id| {
         if (info.body_kind != .cleanup_body) continue;
-        if (try self.recordBody(@intCast(body_id))) |reason| {
-            return sink.refuse(FailureChannel.decodeAirFailureFmt("emission-order-cleanup", "body_id={d} reason={s}", .{
-                body_id, @tagName(reason),
-            }));
+        if (try self.recordBody(@intCast(body_id))) |failure| {
+            return refuseRecord(sink, "emission-order-cleanup", failure);
         }
     }
     self.recordStandInBodies();
+    alwaysAssert(
+        self.body_of_node.items.len == self.order.items.len,
+        "emission order node and owner tables disagree: nodes={d} owners={d}",
+        .{ self.order.items.len, self.body_of_node.items.len },
+    );
     try self.buildUsersIndex(missed_refs, sink);
 }
 
@@ -223,12 +247,14 @@ fn prepare(self: *EmissionOrder) Zcu.SemaError!void {
     self.body_of_node.clearRetainingCapacity();
     try self.first_of.resize(gpa, self.body_tree.bodies.items.len);
     @memset(self.first_of.items, no_node);
-    try self.recorded_bodies.resize(gpa, self.body_tree.bodies.items.len);
-    @memset(self.recorded_bodies.items, false);
+    try self.entered_bodies.resize(gpa, self.body_tree.bodies.items.len);
+    @memset(self.entered_bodies.items, false);
 }
 
 fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
-    self.pos_of.set(inst, @intCast(self.order.items.len));
+    // A second claimant would put two nodes in `order` while `pos_of` kept only the last one,
+    // leaving the graph to walk positions the instruction no longer names.
+    self.pos_of.setOnce(inst, @intCast(self.order.items.len));
     try self.order.append(self.gpa, inst);
     if (AirView.tagOf(self.sema, inst) == .br) {
         const target = AirView.dataOf(self.sema, inst).br.block_inst;
@@ -251,7 +277,9 @@ fn recordMember(
 ) Zcu.SemaError!void {
     const node: u32 = @intCast(self.order.items.len);
     try self.record(inst);
-    if (previous.*) |before| self.next_in_body.set(before, node);
+    // A member has at most one successor in its own body; a second link would make the chain
+    // depend on which covering walk arrived last.
+    if (previous.*) |before| self.next_in_body.setOnce(before, node);
     alwaysAssert(body_id < self.first_of.items.len, "the emission order recorded into an unknown body", .{});
     if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
     try self.body_of_node.append(self.gpa, body_id);
@@ -259,19 +287,21 @@ fn recordMember(
 }
 
 /// Record one body's members in emission order, descending into the children the emitter descends
-/// into. `recorded_bodies` memoizes the descent: the cleanup walk covers bodies an earlier walk
-/// already entered, and the guard is what keeps one body's members from being recorded twice.
-/// Null means this body and its children were recorded. A reason names the read that failed: the
-/// body's own member range, a container's missing child id, a try without lowered stand-ins, or a
-/// container that reached the fallback (a tag the switch does not know how to descend into). The
-/// caller names that reason with the body id it asked for.
-fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordReason {
-    alwaysAssert(body_id < self.recorded_bodies.items.len, "emission order entered an unknown body: body={d} len={d}", .{
-        body_id, self.recorded_bodies.items.len,
+/// into. `entered_bodies` records entry, not completion: the cleanup walk covers bodies an earlier
+/// walk already entered, so the guard keeps one body's members from being recorded twice. A failed
+/// recording is not retried -- `build` returns on the first failure -- so the flag is never read
+/// after an incomplete descent. Null means this body and its children were recorded. A failure
+/// carries the body that found it and, when the read came from an instruction, that instruction.
+fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
+    alwaysAssert(body_id < self.entered_bodies.items.len, "emission order entered an unknown body: body={d} len={d}", .{
+        body_id, self.entered_bodies.items.len,
     });
-    if (self.recorded_bodies.items[body_id]) return null;
-    self.recorded_bodies.items[body_id] = true;
-    const members = BodyTree.bodyRefById(self.sema, self.body_tree, body_id) orelse return .body_members;
+    if (self.entered_bodies.items[body_id]) return null;
+    self.entered_bodies.items[body_id] = true;
+    const members = BodyTree.bodyRefById(self.sema, self.body_tree, body_id) orelse return .{
+        .body_id = body_id,
+        .reason = .body_members,
+    };
     // The member chain of this body, carried across the recursion so a container's successor is
     // the member that follows it rather than the first instruction of the body it owns.
     var previous: ?Air.Inst.Index = null;
@@ -288,27 +318,47 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordReason {
             },
             .block => {
                 try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .child_body;
-                if (try self.recordBody(child)) |reason| return reason;
+                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(child)) |failure| return failure;
             },
             .dbg_inline_block => {
                 // An inlined call is a block whose body carries the inline debug scope: lay
                 // the body down here and let it hand control back through the same join.
                 try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .inline_body, .none) orelse return .child_body;
-                if (try self.recordBody(child)) |reason| return reason;
+                const child = self.body_tree.childBodyId(inst, .inline_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(child)) |failure| return failure;
             },
             .loop => {
                 try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .loop_body, .none) orelse return .child_body;
-                if (try self.recordBody(child)) |reason| return reason;
+                const child = self.body_tree.childBodyId(inst, .loop_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(child)) |failure| return failure;
             },
             .cond_br => {
                 try self.recordMember(body_id, inst, &previous);
-                const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse return .child_body;
-                const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse return .child_body;
-                if (try self.recordBody(then_id)) |reason| return reason;
-                if (try self.recordBody(else_id)) |reason| return reason;
+                const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(then_id)) |failure| return failure;
+                if (try self.recordBody(else_id)) |failure| return failure;
             },
             .switch_br, .loop_switch_br => {
                 try self.recordMember(body_id, inst, &previous);
@@ -320,24 +370,44 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordReason {
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
-                    const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse return .child_body;
-                    if (try self.recordBody(case_body)) |reason| return reason;
+                    const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse return .{
+                        .body_id = body_id,
+                        .inst = inst,
+                        .reason = .child_body,
+                    };
+                    if (try self.recordBody(case_body)) |failure| return failure;
                 }
-                const else_body = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse return .child_body;
-                if (try self.recordBody(else_body)) |reason| return reason;
+                const else_body = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(else_body)) |failure| return failure;
             },
             .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                 // The instruction was taken apart, so what gets recorded is the pair that stands
                 // in its place; the error path is a body like any other and the
                 // suspend points inside it are recorded in emission order like any other.
-                const lowered = self.lowered_try_of.get(inst) orelse return .lowered_try;
+                const lowered = self.lowered_try_of.get(inst) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .lowered_try,
+                };
                 try self.recordMember(body_id, lowered.flag, &previous);
                 try self.recordMember(body_id, lowered.payload, &previous);
-                const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return .child_body;
-                if (try self.recordBody(child)) |reason| return reason;
+                const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(child)) |failure| return failure;
             },
             else => {
-                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) return .container;
+                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .unhandled_container,
+                };
                 try self.recordMember(body_id, inst, &previous);
             },
         }

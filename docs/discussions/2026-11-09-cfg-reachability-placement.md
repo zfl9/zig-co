@@ -175,7 +175,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
    为假。落地后这一条被剪枝顺带解决了：绕回**定义**的路径本来就不送旧值，而 loop switch 的操作数
    定义在 head 之外，dispatch 回路也不经过它——`loop-switch-stack-placement` 的
    `loop-switch-placement: frame=0` 就是这一条的钉子。影子节点因此没有进代码。
-5. **cleanup 体只走查一次**（`recorded_bodies` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
+5. **cleanup 体只走查一次**（`entered_bodies` 表）。见 §4.1 第 4 条——那是实现期撞出来的，不是设计期想到的。
 
 ### 3.5 为什么不选另外三种架构
 

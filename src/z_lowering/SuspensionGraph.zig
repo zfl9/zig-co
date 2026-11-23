@@ -727,11 +727,11 @@ fn appendEdge(edges: *std.ArrayListUnmanaged(u32), gpa: std.mem.Allocator, node:
 /// not be read; the caller names the step that asked for it.
 pub fn bodyEntry(emission_order: *const EmissionOrder, body_id: u32) ?u32 {
     if (body_id == EmissionOrder.no_node) return EmissionOrder.no_node;
-    if (body_id >= emission_order.first_of.items.len or body_id >= emission_order.recorded_bodies.items.len) return null;
-    // `first_of` and `recorded_bodies` are sized and filled by the same recording. A body in the table
+    if (body_id >= emission_order.first_of.items.len or body_id >= emission_order.entered_bodies.items.len) return null;
+    // `first_of` and `entered_bodies` are sized and filled by the same recording. A body in the table
     // the recording never visited leaves its `first_of` slot at `no_node`, which would read as an empty
     // body; the two tables disagreeing is a body-tree/recording drift, not a legal shape.
-    if (!emission_order.recorded_bodies.items[body_id]) return null;
+    if (!emission_order.entered_bodies.items[body_id]) return null;
     return emission_order.first_of.items[body_id];
 }
 
@@ -1400,7 +1400,7 @@ test "a body entry or continuation the tables never recorded is a read failure" 
     };
     defer order.deinit();
     try order.first_of.appendSlice(gpa, &.{ 0, EmissionOrder.no_node });
-    try order.recorded_bodies.appendSlice(gpa, &.{ true, false });
+    try order.entered_bodies.appendSlice(gpa, &.{ true, false });
     try std.testing.expectEqual(@as(?u32, 0), bodyEntry(&order, 0));
     try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 1));
     try std.testing.expectEqual(@as(?u32, null), bodyEntry(&order, 2));
