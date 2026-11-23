@@ -501,14 +501,10 @@ fn expandCancelOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink:
     const gpa = pt.zcu.gpa;
     const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
     // cancel flag bit (Task.canceling: bool).
-    const bool_ty = Type.fromInterned(.bool_type);
     var writer: AirWriter = .{ .sema = sema };
-    const cancel_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-        drive_inputs.task_ref,
-        TaskHeadLayout.canceling,
-    );
-    const is_canceling_inst = try writer.appendLoad(Air.internedToRef(bool_ty.toIntern()), cancel_ptr_inst.toRef());
+    const cancel = try TaskHead.emitCancelAccess(pt, &writer, drive_inputs.task_ref);
+    const cancel_ptr_inst = cancel.ptr_inst;
+    const is_canceling_inst = cancel.load_inst;
     const store_true_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_true);
     var sequence = try emitSequence(pt, sema, &drive_inputs, sink);
     defer sequence.deinit(gpa);

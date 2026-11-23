@@ -577,11 +577,9 @@ fn emitSpawnHead(
     const u16_ty = Type.fromInterned(.u16_type);
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
-    const bool_ty = Type.fromInterned(.bool_type);
     const u8_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
     const u16_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern());
     const u32_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    const bool_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern());
     const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
     const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
@@ -595,7 +593,7 @@ fn emitSpawnHead(
     try out.append(gpa, base_inst);
     const task_inst = try writer.appendBitcast(task_ptr_ty_ref, base_inst.toRef());
     try out.append(gpa, task_inst);
-    const cancel_ptr_inst = try writer.appendStructFieldPtr(bool_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.canceling);
+    const cancel_ptr_inst = try TaskHead.emitCancelPtr(pt, writer, task_inst.toRef());
     const cancel_store_inst = try writer.appendStore(cancel_ptr_inst.toRef(), .bool_false);
     try out.appendSlice(gpa, &.{ cancel_ptr_inst, cancel_store_inst });
     const state_ptr_inst = try writer.appendStructFieldPtr(state_ptr_ty_ref, task_inst.toRef(), TaskHeadLayout.state);

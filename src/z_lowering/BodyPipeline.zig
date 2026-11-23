@@ -652,20 +652,12 @@ const BodyEmission = struct {
             .store_by_def = &self.store_by_def,
             .loads_by_user = &self.loads_by_user,
         };
-        defer emitter.loop_switch_head.deinit(gpa);
-        defer emitter.pending_yield_edges.deinit(gpa);
+        defer emitter.deinit();
         try emitter.emitBody(0, null);
-        // Yield/done exit pair: done carries the delivered result; yield hands control back to the driver.
-        // It goes down before the yielded edges so a body that runs off its end falls through into the
-        // done label, as the body walk documents, rather than into the first call-site edge block.
-        try emitter.emitted_body.appendSlice(gpa, &.{
-            try self.writer.appendZLabel(self.session.plan.label_count),
-            try self.writer.appendRet(self.base_refs.done_ref),
-            try self.writer.appendZLabel(self.session.plan.label_count + 1),
-            try self.writer.appendRet(self.base_refs.yielded_ref),
-        });
-        try emitter.flushYieldEdges();
-        self.cleanup_bodies_spliced = emitter.cleanup_bodies_spliced;
+        // The exit pair and the per-site yielded edges are emitted together: their order is an
+        // emitter invariant, not a sequence this driver has to keep in sync.
+        try emitter.emitExitTail();
+        self.cleanup_bodies_spliced = emitter.cleanupBodiesSpliced();
     }
 
     /// Check the finished body before the pass commits, so a structural mistake fails and names

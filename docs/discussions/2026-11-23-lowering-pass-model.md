@@ -519,10 +519,11 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   放置之后，`maintenance.md` §1.2.8）。
 - **第一处**：`rewriteStorage` 的 doc（它列出四态放置：reader 旁 / cleanup entry / 容器 preheader / 序言）。
 
-#### `Emitter.zig`（1117 行，2 pub）
+#### `Emitter.zig`（1148 行，5 pub）
 - **职责**：体走查（`emitBody`）＋ 每个 tag 的专属臂：`emitChildCall`（zcall 站点的完整相位）、
-  `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`、`flushYieldEdges`、
-  `replayDeliveryPlace`。
+  `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`、`replayDeliveryPlace`。
+  出口尾由 `emitExitTail` 统一追加：done/yield 出口对先于每个站点的 yielded 边，边的 flush 已收回私有。
+  `deinit` 释放本文件创建的两张表，`cleanupBodiesSpliced` 是给装配层的计数读数。
 - **不做**：决定放置（问表）。
 - **牵动**：`tag-placement`、`terminator-arms`、`body-containers`（`emitBody` 是四个枚举之一）、
   `dispatch-shape`、`zcall-{frame-transfer,pc-store,tail-cancel}`。
@@ -578,10 +579,11 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **牵动**：`run-tests.sh spawn`、`perf-baseline.md` §2.13、`FrameSignature` 的重建证明。
 - **第一处**：`expandSpawnOne` 的相位注释——它是 spawn 的全部顺序。
 
-#### `TaskHead.zig`（630 行，14 pub）
+#### `TaskHead.zig`（657 行，16 pub）
 - **职责**：task ABI：`TaskHeadLayout` 常量、`resolve`（按**字段名**解析并证明 state 变体序）、
-  `abiSizeOrFail`、`BaseRefs`、`emitStateAccess`/`emitResumingPayloadPtr`、`emitTerminalSequence`、
-  `publishedDriveStatusType`。
+  `abiSizeOrFail`、`BaseRefs`、`emitStateAccess`/`emitResumingPayloadPtr`、
+  `emitCancelPtr`/`emitCancelAccess`（`Task.canceling` 的指针与 load 的唯一派生处，spawn/drive/zcall guard/终态四处共用）、
+  `emitTerminalSequence`、`publishedDriveStatusType`。
 - **不做**：spawn 与 drive 的相位。
 - **第一处**：`resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
 

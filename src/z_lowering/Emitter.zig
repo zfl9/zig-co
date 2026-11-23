@@ -37,12 +37,13 @@ const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
-/// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, and `br`/`ret`
-/// handing the value to the shared result location. A shape that would need a second value
-/// slot, rematerialization, a loop back-edge or an error-union container is refused; the caller
-/// rolls the body back untouched and fails the compilation with the refusal named. Every step
-/// records its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the
-/// caller decides what to do with the body -- the walk itself owns no rollback.
+/// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, loops
+/// and lowered `try` containers rebuilt from their labels, and `br`/`ret` handing the value to
+/// the shared result location. A shape needing a second value slot, rematerialization, an
+/// unplanned container, or a call result as a branch/switch operand is refused; the caller rolls
+/// the body back untouched and fails the compilation with the refusal named. Every step records
+/// its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the caller
+/// decides what to do with the body -- the walk itself owns no rollback.
 const Emitter = @This();
 
 pt: Zcu.PerThread,
@@ -111,15 +112,32 @@ const PendingYieldEdge = struct {
     pc_value: Air.Inst.Ref,
 };
 
+/// Release the maps this emission owns. The emitted body and the plan tables belong to the
+/// caller; the loop-switch labels and the pending edges have no owner outside this struct.
+pub fn deinit(self: *Emitter) void {
+    self.loop_switch_head.deinit(self.gpa);
+    self.pending_yield_edges.deinit(self.gpa);
+}
+
+/// Number of cancel cleanup bodies spliced onto their sites. Read after `emitExitTail`: the
+/// walk is the only writer, and the caller uses the total for the wiring contract.
+pub fn cleanupBodiesSpliced(self: *const Emitter) u32 {
+    return self.cleanup_bodies_spliced;
+}
+
 fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
     return BodyTree.bodyRefById(self.sema, self.body_tree, body_id);
 }
 
-/// Append an instruction together with the reads the cross-suspend analysis placed for it.
-/// The member hook in `emitBody` does this while walking a body; a stand-in the lowering
-/// created is not a member, so its reads have to travel with it.
-fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+/// Lay down the cross-suspend reads that belong where an instruction is used. A stand-in the
+/// lowering created is not a body member, so `appendWithReads` has to call this for it too.
+fn emitLoadsFor(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
     if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+}
+
+/// Append an instruction together with the reads the cross-suspend analysis placed for it.
+fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+    try self.emitLoadsFor(inst);
     try self.emitted_body.append(self.gpa, inst);
 }
 
@@ -127,12 +145,25 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
 }
 
+/// Close the flat body with its two native returns and the per-site yielded edges. The exit
+/// pair goes down first so a body that runs off its end falls through into the done label rather
+/// than into an edge block. Keeping both steps in one call makes that order a property of the
+/// emitter instead of a sequence the caller has to remember.
+pub fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
+    try self.emitted_body.appendSlice(self.gpa, &.{
+        try self.writer.appendZLabel(self.done_label),
+        try self.writer.appendRet(self.base_refs.done_ref),
+        try self.writer.appendZLabel(self.yield_label),
+        try self.writer.appendRet(self.base_refs.yielded_ref),
+    });
+    try self.flushYieldEdges();
+}
+
 /// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
-/// yield exit. Flushing after the exit pair, rather than beside each site, keeps the done path
-/// contiguous and makes the function body's documented fall-through land on the done label. The
-/// edge blocks are reachable only from their call-site branches, so their position behind the
-/// two native returns changes no reachability.
-pub fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
+/// yield exit. The edge blocks are reachable only from their call-site branches, so their
+/// position behind the two native returns changes no reachability. Only `emitExitTail` calls
+/// this, after the exit pair.
+fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
     for (self.pending_yield_edges.items) |edge| {
         try self.emitLabel(edge.label);
         try self.emitted_body.append(self.gpa, try self.writer.appendStore(
@@ -360,15 +391,13 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 /// The cancel prong is marked `.unlikely`, not `.cold`: `airZCondBr` drops `.cold` to no
 /// weights for a flattened branch (a cold marker would have to sit on a shared target block,
 /// which is not cold), while `.unlikely` reaches the backend as branch weights.
-fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) FailureChannel.Error!void {
-    const task_ty = self.tables.task_ty orelse abortCompilation("cancel guard without a task type", .{});
-    const bool_ty_ref = Air.internedToRef(.bool_type);
-    const bool_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern());
+/// `task_ty` comes from the site's caller, which reports a missing task type once for every
+/// read of that plan entry rather than once per guard.
+fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, cont_label: u32) FailureChannel.Error!void {
     const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
-    const cancel_ptr = try self.writer.appendStructFieldPtr(bool_ptr_ty_ref, task_cast.toRef(), TaskHeadLayout.canceling);
-    const cancel_load = try self.writer.appendLoad(bool_ty_ref, cancel_ptr.toRef());
-    try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel_ptr, cancel_load });
+    const cancel = try TaskHead.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
+    try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel.ptr_inst, cancel.load_inst });
     const cleanup_body = self.body_tree.childBodyId(z_inst, .cleanup_body, .none);
     const cancel_label = if (cleanup_body) |body_id|
         self.plan.body_label.items[body_id]
@@ -376,7 +405,7 @@ fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Fail
         self.done_label;
     const cancel_hints: Air.ZCondBr.BranchHints = .{ .then_prong = .unlikely, .else_prong = .likely };
     try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
-        cancel_load.toRef(),
+        cancel.load_inst.toRef(),
         cancel_label,
         cont_label,
         cancel_hints,
@@ -398,11 +427,10 @@ fn emitCancelGuard(self: *Emitter, z_inst: Air.Inst.Index, cont_label: u32) Fail
 /// at all, because the payload is where it already stands.
 fn emitYieldResumeSave(
     self: *Emitter,
+    task_ty: Type,
     inst: Air.Inst.Index,
     slot: u32,
-) FailureChannel.Error!void {
-    const task_ty = self.tables.task_ty orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-yield-task"));
+) Zcu.SemaError!void {
     const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
     const access = try TaskHead.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
     const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
@@ -420,19 +448,25 @@ fn emitYieldResumeSave(
     return;
 }
 
-/// Cut one call site: first entry zeroes the child's pc slot and writes the parameters, the
-/// continuation label is the dynamic resume target, and the call either suspends the task
-/// (yielded) or falls into the done tail. The callee writes the shared result location, so
-/// the z instruction needs no load on this side.
 /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
 /// index the entry dispatch switches on.
 fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref {
     return Air.internedToRef((try self.pt.intValue(self.base_refs.pc_ty, suspend_ordinal + 1)).toIntern());
 }
 
+/// Cut one zcall site into four pieces: first-drive setup (child frame, pc zero, parameters),
+/// the continuation label the resume edge enters, the three-pointer call and its status test,
+/// and the cancel guard on the done side. The callee writes the call result at the location
+/// `callResultLocation` resolved, so this side never loads it; a result with no bits is handed
+/// a null pointer.
 fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) FailureChannel.Error!void {
     const site = self.tables.call_site_of.get(z_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-site"));
+    // `collectSites` already refused a call site without a task type; this is the emitter's
+    // re-read of the same plan entry, so it reports the same failed read instead of panicking
+    // on a state the plan called unreadable. One read serves the entry type and the cancel guard.
+    const task_ty = self.tables.task_ty orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("task-ty"));
     const continuation_label = self.plan.cont_label.get(z_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-cont"));
     const child_slot_ty = self.child_slot_ty orelse
@@ -495,11 +529,6 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     // there, so a value defined on the first-drive path does not dominate it, while the callee
     // reference is an interned constant. With opaque pointers the cast folds away, so the LLVM
     // call is unchanged.
-    // `collectSites` already refused a call site without a task type; this is the emitter's
-    // re-read of the same plan entry, so it reports the same failed read instead of panicking
-    // on a state the plan called unreadable.
-    const task_ty = self.tables.task_ty orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("task-ty"));
     const entry_ty = task_ty.fieldType(TaskHeadLayout.entry, self.pt.zcu);
     const erased_callee = try self.writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
@@ -515,7 +544,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-suspend-ordinal"));
     // The resume ordinal is a per-site constant, so the shared yield exit cannot hold it: AIR
     // has no phi, and a frame slot would leave the store on the done path. The edge block is
-    // laid down after the body walk (`flushYieldEdges`), behind the exit pair, where it keeps
+    // laid down after the body walk (`emitExitTail`), behind the exit pair, where it keeps
     // the done path's fallthrough and leaves the exit pair as the body's only native returns.
     const yield_edge_label = self.next_label;
     self.next_label += 1;
@@ -544,7 +573,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     ));
     if (!elide_guard) {
         try self.emitLabel(guard_label);
-        try self.emitCancelGuard(z_inst, after_label);
+        try self.emitCancelGuard(task_ty, z_inst, after_label);
     }
     return;
 }
@@ -646,12 +675,8 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
             const head = try self.writer.appendStore(slot_ptr.toRef(), switch_operand);
             try self.emitted_body.append(self.gpa, head);
             try self.emitLabel(head_label);
-            const slot_ty = AirView.of(self.sema).typeOf(
-                switch_operand,
-                &self.pt.zcu.intern_pool,
-            );
             const loaded = try self.writer.appendLoad(
-                Air.internedToRef(slot_ty.toIntern()),
+                Air.internedToRef(operand_ty.toIntern()),
                 slot_ptr.toRef(),
             );
             try self.emitted_body.append(self.gpa, loaded);
@@ -767,7 +792,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
     while (members_cursor.next()) |inst| {
         // A cross-suspend value is read back right where it is used: the load stands in the
         // same body as the use, which no arm or join can route around.
-        if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+        try self.emitLoadsFor(inst);
         const inst_tag = AirView.tagOf(self.sema, inst);
         switch (inst_tag) {
             .arg => {},
@@ -851,13 +876,15 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                 // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
                 // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                 // refusal list, and the check names the ones it finds missing.
-                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) {
+                if (TagSets.isContainer(inst_tag)) {
                     return self.failures.refuse(FailureChannel.decodeAirFailureFmt(
                         "body-walk-container",
                         "tag={s}",
-                        .{@tagName(AirView.tagOf(self.sema, inst))},
+                        .{@tagName(inst_tag)},
                     ));
                 }
+                // Keep this selector distinct from the dispatch's `inst_tag`: the body-container
+                // lockstep check finds the dispatch by that exact condition text.
                 switch (AirView.tagOf(self.sema, inst)) {
                     .trap, .unreach => {
                         // A terminator with no successor: lay the instruction itself down
@@ -880,7 +907,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                         return self.failures.refuse(FailureChannel.decodeAirFailureFmt(
                             "body-walk-tag",
                             "tag={s}",
-                            .{@tagName(AirView.tagOf(self.sema, inst))},
+                            .{@tagName(inst_tag)},
                         ));
                     },
                     else => {
@@ -995,7 +1022,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const pc_store = try self.writer.appendStore(self.frame_access.pc_ptr_inst.toRef(), pc_value);
     // The constant needs no instruction of its own, exactly as the entry store does not: the
     // store carries it as an operand ref.
-    try self.emitted_body.appendSlice(self.gpa, &.{pc_store});
+    try self.emitted_body.append(self.gpa, pc_store);
     // The park path leaves the body; the values a later segment reads are read where they are
     // used, on either path.
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.yield_label));
@@ -1003,7 +1030,11 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
     if (self.tables.yield_frame.get(inst)) |slot| {
-        try self.emitYieldResumeSave(inst, slot);
+        // `collectStorage` refused a framed yield without a task type, so this re-read
+        // reports the same failure instead of a second, differently named one.
+        const task_ty = self.tables.task_ty orelse
+            return self.failures.refuse(FailureChannel.decodeAirFailure("yield-task-ty"));
+        try self.emitYieldResumeSave(task_ty, inst, slot);
     }
     return;
 }

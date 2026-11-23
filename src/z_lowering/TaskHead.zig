@@ -363,6 +363,40 @@ pub fn emitResumingPayloadPtr(
     return writer.appendStructFieldPtr(value_ptr_ty_ref, state_ptr_inst.toRef(), TaskStateIndex.resuming);
 }
 
+const CancelAccess = struct {
+    ptr_inst: Air.Inst.Index,
+    load_inst: Air.Inst.Index,
+};
+
+/// Derive the `Task.canceling` pointer from a task reference of the declared task type. Every
+/// reader of the flag shares this derivation, so the ABI index and the pointer type have one
+/// spelling; `resolve` proves both the field name and its bool type.
+pub fn emitCancelPtr(
+    pt: Zcu.PerThread,
+    writer: *AirWriter,
+    task_ref: Air.Inst.Ref,
+) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendStructFieldPtr(
+        Air.internedToRef((try pt.singleMutPtrType(Type.fromInterned(.bool_type))).toIntern()),
+        task_ref,
+        TaskHeadLayout.canceling,
+    );
+}
+
+/// Derive the cancel pointer and load its value in one place. Callers that only write the flag
+/// use `emitCancelPtr` instead, so no unnecessary load enters the IR.
+pub fn emitCancelAccess(
+    pt: Zcu.PerThread,
+    writer: *AirWriter,
+    task_ref: Air.Inst.Ref,
+) Zcu.SemaError!CancelAccess {
+    const ptr_inst = try emitCancelPtr(pt, writer, task_ref);
+    return .{
+        .ptr_inst = ptr_inst,
+        .load_inst = try writer.appendLoad(Air.internedToRef(.bool_type), ptr_inst.toRef()),
+    };
+}
+
 /// DriveStatus type Sema resolved for this compilation (lazily cached, mutex-guarded read).
 /// Null = no zfn has asked for it yet; every reader gates on that null before deriving base refs.
 pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
@@ -565,18 +599,11 @@ pub fn emitTerminalSequence(
         // @cancel = set-bit + @resume, all state switching inside
         // @resume - when the lowered zfn returns .done check task.canceling: true = driven by a
         // cancel request (rollback or cooperative finale) -> .canceled; false = natural
-        // completion -> .done. The cancel flag is the task's canceling field, isomorphic
-        // with the flag expandCancelOne reads.
-        const bool_ty = Type.fromInterned(.bool_type);
-        const cancel_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(bool_ty)).toIntern()),
-            sequence.task_ref,
-            TaskHeadLayout.canceling,
-        );
-        const is_canceling_inst = try writer.appendLoad(
-            Air.internedToRef(bool_ty.toIntern()),
-            cancel_ptr_inst.toRef(),
-        );
+        // completion -> .done. The cancel flag is the task's canceling field, read through the
+        // same ABI primitive as the flag expandCancelOne reads.
+        const cancel = try emitCancelAccess(pt, writer, sequence.task_ref);
+        const cancel_ptr_inst = cancel.ptr_inst;
+        const is_canceling_inst = cancel.load_inst;
         const canceled_state_inst = try writer.appendSetUnionTag(
             sequence.state_ptr_inst.toRef(),
             try TypeFacts.enumFieldRef(pt, state_tag_ty, TaskStateIndex.canceled),
