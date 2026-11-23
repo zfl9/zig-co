@@ -29,10 +29,10 @@ fn beginInternalError(sema: *Sema, fn_src: Zcu.LazySrcLoc) Zcu.SemaError!*Zcu.Er
 
 /// Report a failure at the function's source. `first_failure` is the first failure the lowering
 /// recorded (the body boundary's `FailureSink.first`, read here under this name because no owner
-/// says which failure is meant); `unlowered_tag` is the evidence a plain function left behind when
-/// no failure was recorded. At least one must supply the report; a recorded failure wins, because an unlowered
-/// instruction is fallback evidence and cannot explain why the body failed. A report with neither is
-/// a contract break, not a user error.
+/// says which failure is meant); `unlowered_tag` is the fallback evidence of an unlowered frontend
+/// instruction and is used only when no failure was recorded. At least one must supply the report:
+/// a recorded failure wins, because an unlowered instruction cannot explain why the body failed.
+/// A report with neither is a contract break, not a user error.
 ///
 /// The shape and internal families never share wording: a shape names the construct the user wrote,
 /// while an internal check says the compiler failed and keeps its check name in a note where the
@@ -159,36 +159,36 @@ fn reportDecodeNote(
 /// survived, and which one the report should name. One scan produces both, so the count and the
 /// named tag cannot drift apart if `Air.isZFrontendTag` changes.
 ///
-/// `z_task` counts too. It is value-shaped, but nothing lowers it on the way out: the emitter
-/// rewrites it, and the backend reports an unlowered instruction instead of guessing, so a body that
-/// keeps one is as unlowered as a body that keeps any other frontend tag. Excluding it would hide
-/// exactly the instruction the assert is about to reject. It is named only when no other frontend
-/// instruction survived: it is a prologue artifact the emitter rewrites, and `@task()` usually stands
-/// earlier in the body than the z instruction that failed, so naming it first would blame the wrong
-/// construct.
-/// The inserted `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass
-/// leaves *for* codegen.
+/// `z_task` counts too. It is value-shaped, and `BodyPipeline.lowerZTaskInst` rewrites it to a read
+/// of the hidden task parameter; a body that still carries one failed before or without that
+/// rewrite, so excluding it would hide the instruction the success-path assert rejects. The report
+/// names another surviving frontend tag first, because those tags name the constructs whose
+/// expansion the body needed, while a leftover `z_task` is only the value-shaped rewrite that did
+/// not happen. `z_task` is named only when nothing else survived. The inserted
+/// `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass leaves
+/// *for* codegen.
 pub const UnloweredScan = struct {
     count: usize,
-    /// First frontend instruction other than `z_task`, or the first `z_task` when nothing else
-    /// survived. A non-zero `count` always yields a tag.
-    first: ?Air.Inst.Tag,
+    /// The tag the report names as its subject: the first frontend instruction other than
+    /// `z_task`, or the first `z_task` when nothing else survived. A non-zero `count` always
+    /// yields a tag.
+    subject_tag: ?Air.Inst.Tag,
 };
 
 pub fn scanUnlowered(tags: []const Air.Inst.Tag) UnloweredScan {
     var count: usize = 0;
     var task_only: ?Air.Inst.Tag = null;
-    var first: ?Air.Inst.Tag = null;
+    var subject_tag: ?Air.Inst.Tag = null;
     for (tags) |tag| {
         if (!Air.isZFrontendTag(tag)) continue;
         count += 1;
         if (tag == .z_task) {
             if (task_only == null) task_only = tag;
-        } else if (first == null) {
-            first = tag;
+        } else if (subject_tag == null) {
+            subject_tag = tag;
         }
     }
-    return .{ .count = count, .first = first orelse task_only };
+    return .{ .count = count, .subject_tag = subject_tag orelse task_only };
 }
 
 /// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
@@ -211,19 +211,20 @@ fn walkUnsupportedWording(tag: Air.Inst.Tag) []const u8 {
     };
 }
 
-// The reporter has to see what the success-path assert rejects: `z_task` is value-shaped, but
-// nothing lowers it on the way out, so a scan that stopped at the five source-spelled z instructions
+// The reporter has to see what the success-path assert rejects: `z_task` is value-shaped and
+// rewritten by `BodyPipeline.lowerZTaskInst`, so a scan that stopped at the five control-flow tags
 // would leave a kept `z_task` unnamed. The inserted labels are the mirror case -- they are what the
-// pass leaves for codegen, so counting them would make every lowered body look unlowered. When a
-// prologue artifact and a frontend z instruction both survive, the frontend one is the subject.
+// pass leaves for codegen, so counting them would make every lowered body look unlowered. When both
+// a leftover `z_task` and another frontend tag survive, the other tag is the subject because it
+// names the construct whose expansion the body needed.
 test "the unlowered report counts and names every z instruction, and leaves the inserted labels alone" {
     const tags = [_]Air.Inst.Tag{ .arg, .z_task, .z_label, .ret, .z_call };
     const scan = scanUnlowered(&tags);
     try std.testing.expectEqual(@as(usize, 2), scan.count);
-    try std.testing.expectEqual(Air.Inst.Tag.z_call, scan.first.?);
+    try std.testing.expectEqual(Air.Inst.Tag.z_call, scan.subject_tag.?);
     const prologue_only = [_]Air.Inst.Tag{ .arg, .z_task };
-    try std.testing.expectEqual(Air.Inst.Tag.z_task, scanUnlowered(&prologue_only).first.?);
-    try std.testing.expectEqual(null, scanUnlowered(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }).first);
+    try std.testing.expectEqual(Air.Inst.Tag.z_task, scanUnlowered(&prologue_only).subject_tag.?);
+    try std.testing.expectEqual(null, scanUnlowered(&[_]Air.Inst.Tag{ .arg, .z_label, .z_cond_br }).subject_tag);
 }
 
 // The unlowered question has one answer, asked from three places (this file's reporter, its success-path

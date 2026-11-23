@@ -186,7 +186,7 @@ pub fn lowerFnBody(
             // An unlowered instruction names itself; a body the failure rolled back has none, so the
             // declaration is the subject instead.
             const unlowered_tag: ?Air.Inst.Tag = if (not_lowered_with_z_inst)
-                unlowered.first orelse
+                unlowered.subject_tag orelse
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;
