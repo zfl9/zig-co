@@ -3039,7 +3039,8 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     try sema.flushExports();
 
-    // z-dialect lowering hook (walks the body and records the z instructions without rewriting the AIR).
+    // z-dialect lowering hook (expands z instructions and rewrites AIR: zfn bodies in a snapshot-backed
+    // transaction, plain bodies in place).
     // sema is live, the AIR is finalized and Liveness has not started; failures take the standard
     // AnalysisFail channel. The function source travels with the hook so an unlowered z instruction
     // can be reported where it lives instead of leaking to the backend.
