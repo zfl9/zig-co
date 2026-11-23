@@ -274,7 +274,7 @@ pub fn init(
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
             // handing it zero-width storage.
             if (!container_ty.hasRuntimeBits(zcu)) continue;
-            switch (try ValuePlacement.valueContainer(sema, session, tables, inst)) {
+            switch (try Placement.valueContainer(sema, session, tables, inst)) {
                 .stack => {
                     const alloc_inst = try writer.appendAlloc(try TypeFacts.naturalPtrType(pt, container_ty));
                     try emitted_body.append(gpa, alloc_inst);
@@ -367,7 +367,7 @@ pub fn init(
     // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
     {
         for (tables.call_result_frame_requests.items) |z_inst| {
-            switch (ValuePlacement.callResult(session, tables, z_inst)) {
+            switch (Placement.callResult(session, tables, z_inst)) {
                 .direct => |dispatch_inst| {
                     // The child's write is the store the dispatch would have made.
                     const dispatch = dispatch_inst orelse
@@ -402,7 +402,7 @@ pub fn init(
     {
         for (tables.yield_frame_requests.items) |inst| {
             const yield_ty = AirView.dataOf(sema, inst).ty_op.ty.toType();
-            switch (ValuePlacement.resumeValue(session, inst)) {
+            switch (Placement.resumeValue(session, inst)) {
                 .direct => try layout.yield_direct.put(gpa, inst, {}),
                 .frame => |source| {
                     const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), source);
@@ -578,16 +578,13 @@ pub const FrameSignature = struct {
 /// that one also carries the reason a promotion happened, and is never `direct`, because an `alloc`
 /// has storage by definition.
 ///
-/// Every path's answer is one of `Placement`'s three buckets, so the buckets and the two concrete
-/// answers share the word: `Placement` is the vocabulary the tallies are indexed by, and
-/// `ValuePlacement` / `AllocStorage.Placement` are the answers a path produces, each carrying what
-/// its own question needs -- an `alloc` the reason, a value the dispatch whose store its delivery
-/// replaces. The concrete types stay distinct because the questions do: an `alloc` asks "where does
-/// this storage live", and its answer decides how every use of the address is rewritten; a value
-/// asks "which storage covers this live range", and its answer decides where one definition is read
-/// from. Sharing a name across the two containers is deliberate; a bare `Placement` is the buckets,
-/// and the `alloc` answer has to be written `AllocStorage.Placement` even inside that container, so
-/// the compiler names which one a site means.
+/// The three arms are the buckets every placement tally is indexed by (`PlacementAudit.Placement`),
+/// and each concrete answer carries what its own question needs -- an `alloc` the reason, a value
+/// the dispatch whose store its delivery replaces. The concrete types stay distinct because the
+/// questions do: an `alloc` asks "where does this storage live", and its answer decides how every
+/// use of the address is rewritten; a value asks "which storage covers this live range", and its
+/// answer decides where one definition is read from. Each is private to its own file and carries
+/// the bare name `Placement` there, so the file, not a prefix, says which question was answered.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads
 /// what the producer already wrote. The optional payload names the `switch_dispatch` whose own store
@@ -606,7 +603,7 @@ pub const FrameSignature = struct {
 /// unconditionally stack-placed (see `loop-switch-placement`), and a spilled definition is the
 /// `SpillRecord`'s answer rather than a question asked here; giving either an empty constructor
 /// would say "this path decides" where it does not.
-const ValuePlacement = union(enum) {
+const Placement = union(enum) {
     direct: ?Air.Inst.Index,
     stack,
     frame: FrameSlotSource,
@@ -624,7 +621,7 @@ const ValuePlacement = union(enum) {
         session: *PlanSession,
         tables: *const PlanTables,
         z_inst: Air.Inst.Index,
-    ) ValuePlacement {
+    ) Placement {
         if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
             if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
                 return .{ .direct = dispatch_inst };
@@ -648,7 +645,7 @@ const ValuePlacement = union(enum) {
         session: *PlanSession,
         tables: *const PlanTables,
         container_inst: Air.Inst.Index,
-    ) Zcu.SemaError!ValuePlacement {
+    ) Zcu.SemaError!Placement {
         if (try valueContainerStaysInSegment(
             sema,
             &session.emission_order,
@@ -663,7 +660,7 @@ const ValuePlacement = union(enum) {
     /// dispatches, so a read in that segment reads the payload in place and needs no storage of the
     /// pass's. Only a read that crosses a further suspension needs the slot the resume value save
     /// fills, because the next resume overwrites the payload.
-    fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) ValuePlacement {
+    fn resumeValue(session: *PlanSession, inst: Air.Inst.Index) Placement {
         if (zInstResultStaysInSegment(&session.emission_order, &session.graph, inst)) return .{ .direct = null };
         return .{ .frame = .resume_value };
     }
@@ -815,31 +812,31 @@ test "a br names a container through its target or its operand, and nothing else
     const container: Air.Inst.Index = @enumFromInt(7);
     const other: Air.Inst.Index = @enumFromInt(9);
     // The delivery: the branch targets the container, so it writes the container's slot.
-    try std.testing.expect(ValuePlacement.brNamesContainer(
+    try std.testing.expect(Placement.brNamesContainer(
         .br,
         .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
         container,
     ));
     // A branch carrying the container's value reads it.
-    try std.testing.expect(ValuePlacement.brNamesContainer(
+    try std.testing.expect(Placement.brNamesContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
         container,
     ));
     // An unrelated branch must not count: counting it would promote the slot into the frame.
-    try std.testing.expect(!ValuePlacement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
         container,
     ));
     // A comptime operand carries no index to compare.
-    try std.testing.expect(!ValuePlacement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = .none } },
         container,
     ));
     // Only branches are considered at all.
-    try std.testing.expect(!ValuePlacement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesContainer(
         .block,
         .{ .br = .{ .block_inst = container, .operand = .none } },
         container,

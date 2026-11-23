@@ -177,7 +177,7 @@ review 时最容易犯的错，是把两个相邻但不同的问题当成一个�
 |---|---|---|---|
 | `AllocStorage.decidePlacement` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
 | `SpillAnalysis.analyze` | 一个**寄存器值**是否跨挂起 | `SpillRecord.defs` | `locals` 组的槽（`FrameSlotSource.register_value`） |
-| `ValuePlacement.*`（`SlotLayout`） | 一个**值**（call result / container / yield resume）的消费者在哪 | `direct` / `stack` / `frame` | 三个各自的栈表或 `locals` 组 |
+| `SlotLayout.Placement.*`（`SlotLayout`） | 一个**值**（call result / container / yield resume）的消费者在哪 | `direct` / `stack` / `frame` | 三个各自的栈表或 `locals` 组 |
 
 三条判据都读 `SuspensionGraph`，但**都不互推**：局部进帧不叫 spill，值级 spill 不是一种 placement 取值，
 container 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`conventions.md` §8.1 的"locals / slot /
@@ -459,7 +459,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）＋ `StoreDeliveryAdmission`
   （"表可用之后才能构造"的实体）。
-- **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`ValuePlacement` 产出，这里只把判决变成槽）。
+- **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的七个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
   `Delivery.markCells` ＋ 局部提升 → `StoreDeliveryAdmission.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
