@@ -817,7 +817,26 @@ fn emitSpawnResultOperand(
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
 pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
     return switch (AirView.tagOf(sema, inst)) {
-        .struct_field_ptr, .store, .load, .bitcast, .intcast, .cmp_eq, .call, .wrap_optional, .set_union_tag, .get_union_tag, .ptr_add, .slice_elem_ptr, .add, .sub, .bit_or, .cond_br, .br, .unreach, .dbg_empty_stmt => true,
+        .struct_field_ptr,
+        .store,
+        .load,
+        .bitcast,
+        .intcast,
+        .cmp_eq,
+        .call,
+        .wrap_optional,
+        .set_union_tag,
+        .get_union_tag,
+        .ptr_add,
+        .slice_elem_ptr,
+        .add,
+        .sub,
+        .bit_or,
+        .cond_br,
+        .br,
+        .unreach,
+        .dbg_empty_stmt,
+        => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.
         .block => AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type,
