@@ -262,7 +262,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 词法
 
-- 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`local-promotion:`、
+- 事件头是行首第一个 token，小写 kebab-case，后接 `:`（`frame-bytes:`、`alloc-promotion:`、
   `verify-operand:`、`failure:`、`spawn-refusal:`）。没有例外。
 - 失败与自检事件在冒号后先给一个 **subject**：`failure: decode`、`spawn-refusal: frame-too-large`、
   `spawn-refusal: alignment-too-large`、`abi-size-fail: drive-arg-size err=...`、
@@ -274,7 +274,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （枚举的默认格式是成员名）。
 - 值用 tag 名（`@tagName`，snake_case）或 origin/context token（kebab-case）；自由文本只允许作为
   最后一个字段的值（`plan-audit-fail` 的 `reason=`、`unlowered` 的 `failure_detail=`），且字段名要说明
-  它是文本。`reason=` 也用于 `@tagName` 的 token（`body-tree`、`local-promotion`），不要一律当文本解析。
+  它是文本。`reason=` 也用于 `@tagName` 的 token（`body-tree`、`alloc-promotion`），不要一律当文本解析。
 - 数据流字段用 `def`/`use` 命名：`def_pos`、`def_block`、`use_inst`、`use_tag`、`use_pos`。代码和注释里
   的 `user` 仍表示 AIR 使用指令（`UsersIndex`、`user` 参数），不进入日志字段；日志不写 `user=`。
 
@@ -408,7 +408,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置本身就能读出，不必再记一行。
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
-- `local-promotion: reason=...` / `local-promotion-also: inst=... reason=... also_reason=...` /
+- `alloc-promotion: reason=...` / `alloc-promotion-also: inst=... reason=... also_reason=...` /
   `alloc-placement: total=... stack=... frame=...` /
   `store-of-alloc: context=... inst=... air_len=...` —— 提升、跨挂起判定、按需放置三种分析要 grep 的分类行
   （机制判据与实测读数见 `docs/z-spec.md` §3.1、`docs/maintenance.md` §1.2.7 与 `docs/perf-baseline.md`，
@@ -419,7 +419,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `address_escape`；`log-schema` 的 `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
-- `local-state-join: inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
+- `alloc-state-join: inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
   `LocalAddress.State`、且显式 `LocalAddress.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
   状态）时的记录：值可能两种形状都成立，局部必须进帧，放置理由仍是 `address_escape`，而事件
   点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `LocalAddress.State`

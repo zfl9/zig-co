@@ -318,7 +318,7 @@ pub fn init(
             )) {
                 .stack => try layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {
-                    log.debug("local-promotion: reason={s}", .{@tagName(reason)});
+                    log.debug("alloc-promotion: reason={s}", .{@tagName(reason)});
                     const alloc_ty = AirView.dataOf(sema, inst).ty;
                     const alloc_value_ty = alloc_ty.childType(zcu);
                     // A zero-width local keeps its slot even though no value is ever written through it: the

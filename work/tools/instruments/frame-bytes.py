@@ -34,7 +34,7 @@ PADDING_RE = re.compile(
 )
 PADDING_PARTS = (*GROUPS, "tail")
 LIVE_ACROSS_SUSPEND_RE = re.compile(r"live-across-suspend: kind=(\w+)")
-PROMOTION_RE = re.compile(r"local-promotion: reason=(\w+)")
+PROMOTION_RE = re.compile(r"alloc-promotion: reason=(\w+)")
 # Register-value placement. A definition whose readers all share its segment keeps `direct` (the
 # consumer reads the instruction that produced it); only the ones the reachability test separates
 # from a read take a frame slot.

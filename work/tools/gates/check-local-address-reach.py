@@ -119,30 +119,30 @@ def main() -> int:
     # The reason and event lines are what make the loop and escape pins distinguishable from a
     # crossing that happens to produce the same counts.
     loop_text = pins.text("local-derived-address-loop-carried")
-    if "local-promotion: reason=crosses_suspend" not in loop_text:
+    if "alloc-promotion: reason=crosses_suspend" not in loop_text:
         faults.append("local-derived-address-loop-carried: crosses_suspend reason not reached")
     if "live-across-suspend: kind=local" not in loop_text:
         faults.append("local-derived-address-loop-carried: no crossing the loop carries back")
     cross_text = pins.text("local-derived-address-cross-segment")
-    if "local-promotion: reason=crosses_suspend" not in cross_text:
+    if "alloc-promotion: reason=crosses_suspend" not in cross_text:
         faults.append("local-derived-address-cross-segment: crosses_suspend reason not reached")
     if "live-across-suspend: kind=local" in cross_text:
         faults.append("local-derived-address-cross-segment: crossing reported as loop-carried")
-    if "local-promotion: reason=address_escape" not in pins.text("local-call-return-address"):
+    if "alloc-promotion: reason=address_escape" not in pins.text("local-call-return-address"):
         faults.append("local-call-return-address: address_escape reason not reached")
-    if "local-promotion: reason=crosses_suspend" not in pins.text("local-drive-arg-cross-segment"):
+    if "alloc-promotion: reason=crosses_suspend" not in pins.text("local-drive-arg-cross-segment"):
         faults.append("local-drive-arg-cross-segment: crosses_suspend reason not reached")
     br_text = pins.text("local-br-block-result")
-    if "local-promotion: reason=crosses_suspend" not in br_text:
+    if "alloc-promotion: reason=crosses_suspend" not in br_text:
         faults.append("local-br-block-result: crosses_suspend reason not reached")
     if "live-across-suspend: kind=local" not in br_text:
         faults.append("local-br-block-result: no crossing the loop carries back")
     if "address_escape" in br_text:
         faults.append("local-br-block-result: a block result is still read as an escape")
     obs_text = pins.text("local-observe-cross-suspend")
-    if obs_text.count("local-promotion: reason=crosses_suspend") != 5:
+    if obs_text.count("alloc-promotion: reason=crosses_suspend") != 5:
         faults.append("local-observe-cross-suspend: a crossing read is not reported as crosses_suspend")
-    if obs_text.count("local-promotion: reason=address_escape") != 1:
+    if obs_text.count("alloc-promotion: reason=address_escape") != 1:
         faults.append("local-observe-cross-suspend: the union payload escape is not reported as address_escape")
     if faults:
         sys.exit("local address placement broken: " + "; ".join(faults))

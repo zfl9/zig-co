@@ -443,7 +443,7 @@ const Flow = struct {
                 // reason stays `address_escape` (the log schema's closed vocabulary); this event
                 // names the states that disagreed, so a real publication and a join that fell back
                 // are distinguishable in the transcript.
-                log.debug("local-state-join: inst={d} existing={s} incoming={s}", .{
+                log.debug("alloc-state-join: inst={d} existing={s} incoming={s}", .{
                     @intFromEnum(result), @tagName(existing), @tagName(state),
                 });
                 self.note(.address_escape, result);
@@ -730,7 +730,7 @@ const Flow = struct {
         var fired_it = self.fired.iterator();
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
-            log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
+            log.debug("alloc-promotion-also: inst={d} reason={s} also_reason={s}", .{
                 @intFromEnum(self.alloc_inst), @tagName(reason), @tagName(hidden),
             });
         }

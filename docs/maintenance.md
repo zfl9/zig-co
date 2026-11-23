@@ -208,7 +208,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - **观察类的三种拼写要齐全**：`cmp_*` 的严格与 `_optimized` 是**不同的 AIR tag**
   （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同的 tag
   （`cmp_vector`／`cmp_vector_optimized`），四种组合都落在 `observe`。漏一种就会被 `else`
-  归为 `escape`：程序仍然正确（fail-closed 进帧），但 `local-promotion: reason=` 会把一次跨段
+  归为 `escape`：程序仍然正确（fail-closed 进帧），但 `alloc-promotion: reason=` 会把一次跨段
   观察错记成逃逸，污染 `frame-bytes.py` 的理由分布。
 - **`observe`、`carrier_field` 与 `silent` 三者不要合并**：`observe` 读的是地址**值**（比较、
   指针值形式谓词、`@prefetch`），`carrier_field` 读的是承载地址的聚合里**另一个字段**
@@ -228,7 +228,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
   钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。
 - `LocalAddress.State` 的合并：显式 `LocalAddress.joinState`；cell 与任何非 cell 是冲突，冲突记
-  `address_escape` 并用 `local-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
+  `address_escape` 并用 `alloc-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
 - 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
   随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
@@ -276,7 +276,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `store-of-alloc` 的 `context` 是闭集（`StoreContext`）；spawn 参数槽不是其中一员：它的存入值是
   参数元组的 `struct_field_val`，不是 `alloc` 本身，检查没有可报的地址。加新 context 前先确认插入点
   存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
-- `local-promotion:` / `local-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
+- `alloc-promotion:` / `alloc-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifySuspendCrossing == .back_edge`）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
 - 新 helper 若自己的 `fmt` 写成 `log.debug("<event>: {s} " ++ fmt, ...)`，把 helper 名加进

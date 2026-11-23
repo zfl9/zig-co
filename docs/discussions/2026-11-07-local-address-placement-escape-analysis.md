@@ -100,7 +100,7 @@ const State = enum {
 `noteCrossesSuspend`（`SuspensionGraph.classifySuspendCrossing`），对
 `derive` 调 `noteCrossesSuspend` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `LocalAddress.joinState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
-`address_escape`（放置理由的词表不变），并由 `local-state-join` 事件点名实际原因。
+`address_escape`（放置理由的词表不变），并由 `alloc-state-join` 事件点名实际原因。
 表里未列出的 tag 一律 `escape`，不猜安全。`tracked` 的状态缺失（`states.get(tracked)`）是分析
 丢了自己的表，`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `{}` 回退
 把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
@@ -166,7 +166,7 @@ expansion 只重建 plan 层的表（`session.reset()` 加 `FrameSignature` 对�
 （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同 tag
 （`cmp_vector`／`cmp_vector_optimized`），四种组合都读地址位。漏掉 `_optimized` 或 `cmp_vector`
 不会让程序错（`else => escape` 会进帧），但会把一次跨段观察记成 `address_escape`，让
-`local-promotion: reason=` 的读数撒谎。
+`alloc-promotion: reason=` 的读数撒谎。
 
 ### carrier_field
 
@@ -366,7 +366,7 @@ while (round < 4) : (round += 1) {
 ## 测试与门
 
 门 `work/tools/gates/check-local-address-reach.py` 跑下列用例，按 `alloc-placement` 的
-精确计数断言 `stack` / `frame` 仍被命中，并断言 `local-promotion: reason=crosses_suspend`
+精确计数断言 `stack` / `frame` 仍被命中，并断言 `alloc-promotion: reason=crosses_suspend`
 与 `address_escape` 都可达：
 
 * `tests/local-loop-exit-not-carried.zig`：循环在挂起后退出，环不携带任何访问；
