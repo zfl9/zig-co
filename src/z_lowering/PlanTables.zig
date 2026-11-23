@@ -62,9 +62,21 @@ dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .e
 /// callee writes it and every consumer reads it.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
-/// so the body has to lay their `alloc` down for the storage to have a definition.
+/// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote: this list is
+/// collected from the body member tables before the frame is laid out. A `.alloc` this pass
+/// appends (`AirWriter.appendAlloc`: a container slot, a call-result slot, a loop-switch operand,
+/// a `ret_ptr` scratch) is never here: it is issued after `collectStorage` runs and is not a
+/// body member.
+///
+/// The promotion decision partitions exactly this list: `alloc_stack` keeps the ones that stay on
+/// the stack, `alloc_frame` the ones promoted into the frame. An appended alloc is recorded under
+/// `SlotLayout`'s per-path stack maps instead (`loop_switch_stack`, `value_container_stack`,
+/// `call_result_stack`, `yield_direct`), keyed by the instruction that asked for it, so a
+/// `contains` answering false here means "this decision does not cover it" rather than "it stayed
+/// on the stack".
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
+/// `alloc_stack` was never a promotion subject; see `alloc_insts` for the boundary.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
