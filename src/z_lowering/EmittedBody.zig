@@ -26,10 +26,12 @@ const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
-/// The state of one emitted-body verification: the body slice, the frame and result instructions
-/// the alignment rule reads, the two shared-exit labels, the operand-walk miss flags, and the
-/// allocator. The public entry points are static members of this root type; the private checks take
-/// a pointer to it rather than repeating the same values as positional parameters.
+/// The state of the rollback-capable `check` verification: the body slice, the frame and result
+/// instructions the alignment rule reads, the two shared-exit labels, the operand-walk miss flags,
+/// and the allocator. The private checks it calls take a pointer to it rather than repeating those
+/// values as positional parameters. The two `assert*` entry points are namespace-level invariant
+/// checks over the same body slice: they abort on internal contradictions and carry no `FailureSink`,
+/// so they deliberately do not instantiate this type.
 const EmittedBody = @This();
 
 sema: *Sema,
@@ -396,7 +398,8 @@ const Blocks = struct {
 };
 
 fn verify(self: *const EmittedBody) FailureChannel.Error!void {
-    if (self.body.len == 0) return;
+    // An empty body is a malformed emitted body, not a fast path: it has to reach `checkExitPair`
+    // and be refused with `native_ret=0` instead of passing the commit gate silently.
     var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
     try self.checkExitPair();
@@ -539,6 +542,8 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
     // its own range, so a use is answered from dominance plus block-local order, not from a
     // materialized set of definitions.
+    // Use the same operand definition as `assertAllocPlacements`: `visit` alone would skip the
+    // argument table of a surviving `z_call`, making the two post-emission checks disagree.
     var walker: RefReader = .{ .sema = self.sema };
     for (0..block_count) |block| {
         const lo: usize = blocks.starts.items[block];
@@ -565,7 +570,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
                 }));
             }
             visibility.at_pos = @intCast(pos);
-            const result = try walker.visit(inst, .{ .check = .{ .visibility = &visibility } });
+            const result = try Operands.walk(&walker, inst, .{ .check = .{ .visibility = &visibility } });
             if (!result.ok) {
                 const failure = try self.explainInvisibleOperand(&walker, &visibility, pos_of, blocks, block, pos, inst);
                 return self.failures.refuse(failure);
@@ -590,13 +595,17 @@ fn explainInvisibleOperand(
     pos: usize,
     inst: Air.Inst.Index,
 ) !Failure {
-    var invisible = false;
+    const InvisibleEvidence = struct {
+        inst: Air.Inst.Index,
+        def_pos: u32,
+        def_block: u32,
+    };
+    var evidence: ?InvisibleEvidence = null;
     for (0..self.sema.air_instructions.len) |candidate_usize| {
         const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
         if (visibility.contains(candidate)) continue;
-        const hit = try walker.visit(inst, .{ .find = candidate });
+        const hit = try Operands.walk(walker, inst, .{ .find = candidate });
         if (!hit.found) continue;
-        invisible = true;
         log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{
             candidate_usize, @tagName(AirView.tagOf(self.sema, candidate)), @tagName(AirView.tagOf(self.sema, inst)), pos,
         });
@@ -619,14 +628,18 @@ fn explainInvisibleOperand(
         const def = pos_of.get(candidate);
         const def_pos: u32 = def orelse @intCast(self.body.len);
         const def_block: u32 = if (def) |at| blocks.block_of_pos[at] else std.math.maxInt(u32);
+        evidence = .{ .inst = candidate, .def_pos = def_pos, .def_block = def_block };
         log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
             def_pos, pos, def_block, block,
         });
         break;
     }
-    if (invisible) {
-        return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} block={d}", .{
-            @tagName(AirView.tagOf(self.sema, inst)), block,
+    if (evidence) |found| {
+        return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
+            "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
+            @tagName(AirView.tagOf(self.sema, inst)), pos, block,
+            @intFromEnum(found.inst), @tagName(AirView.tagOf(self.sema, found.inst)),
+            found.def_pos, found.def_block,
         });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
@@ -812,19 +825,20 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
 ///
 /// This check enforces the second fact on the emitted body: a store whose destination's element type
 /// is the head, the state union, or the frame aborts here instead of reaching the backend as an
-/// over-wide claim. Two boundaries are deliberate. Only the tags the pass itself emits are walked: a
-/// typed bulk copy (`@memcpy` over a laundered `[]@Task()`) is user-reachable and would turn this
-/// tripwire into an internal abort on someone else's program, while a byte-level copy through a
-/// `[*]u8` carries no typed region to recognize -- such programs are already outside the runtime's
-/// contract, and no type-level gate can follow a laundered pointer. A user *store* to either region
-/// needs no coverage here for the same reason it needs none elsewhere: the frontend refuses it by
-/// type (`cannot assign to the whole @Task()`), whatever the pointer was cast from.
+/// over-wide claim. Two boundaries are deliberate. The walk looks at every store and recognizes only
+/// destinations whose element type names a whole hidden region; it does not ask which instruction
+/// emitted the store. A typed bulk copy (`@memcpy` over a laundered `[]@Task()`) is user-reachable
+/// and would turn this tripwire into an internal abort on someone else's program, while a byte-level
+/// copy through a `[*]u8` carries no typed region to recognize -- such programs are already outside
+/// the runtime's contract, and no type-level gate can follow a laundered pointer. A user *store* to
+/// either region needs no coverage here for the same reason it needs none elsewhere: the frontend
+/// refuses it by type (`cannot assign to the whole @Task()`), whatever the pointer was cast from.
 pub fn assertHiddenRegionsStayTyped(
     sema: *Sema,
     body: []const Air.Inst.Index,
     task_ty: ?Type,
     frame_ty: Type,
-) Zcu.SemaError!void {
+) void {
     const zcu = sema.pt.zcu;
     const ip = &zcu.intern_pool;
     const view = AirView.of(sema);

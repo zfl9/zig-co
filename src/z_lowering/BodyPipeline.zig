@@ -700,7 +700,7 @@ const BodyEmission = struct {
         // The ABI's hidden-parameter promises (the backend states each region's alignment and extent)
         // hold only while no access spans two regions; the rule and its two supporting facts are on the
         // check itself.
-        try EmittedBody.assertHiddenRegionsStayTyped(sema, self.emitted_body.items, self.tables.task_ty, frame_ty);
+        EmittedBody.assertHiddenRegionsStayTyped(sema, self.emitted_body.items, self.tables.task_ty, frame_ty);
         try self.writer.setMainBody(self.emitted_body.items);
         log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
             @intFromEnum(self.func_index), self.session.plan.body_label.items.len, self.session.plan.suspend_points.items.len,
