@@ -74,12 +74,16 @@ call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// result has no runtime bits, is recorded in no map at all: its only reference is the redirect
 /// that sends the `ret_ptr`'s uses at the scratch (`BodyPrologue.rewriteStorage`).
 ///
-/// The second is Sema's placeholder for a generic call's comptime-only argument
-/// (`instantiateGenericCall`): when the argument is neither comptime-known nor inlined, Sema
-/// appends a `.alloc` of the argument's type so that later parameters can refer to it, and that
+/// The second is Sema's placeholder for a generic call's runtime argument
+/// (`instantiateGenericCall`): when a parameter is neither comptime nor inlined, Sema appends a
+/// `.alloc` carrying the argument's type so that later parameters can refer to it, and that
 /// instruction sits in no block at all. A body's members are a slice borrowed from its owner's
 /// `air_extra` range, so neither kind is reached by the tables walked here. `decidePlacement`
 /// asserts as much: an instruction outside the emission order aborts rather than being framed.
+///
+/// The argument is a runtime one. A comptime-only argument (a `type`, say) takes the other
+/// branch: `param_is_comptime` covers it and it goes into the generic instantiation map directly,
+/// so no placeholder is appended and this case does not arise.
 ///
 /// The `alloc_*` spelling in `TaskSpawn` is a different subject and is not this family: there it
 /// names the task's own heap allocation (`alloc_ref`, `alloc_align`, `alloc_size`), which the ABI
