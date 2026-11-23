@@ -62,18 +62,26 @@ dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .e
 /// callee writes it and every consumer reads it.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-/// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote: this list is
-/// collected from the body member tables before the frame is laid out. A `.alloc` this pass
-/// appends (`AirWriter.appendAlloc`: a container slot, a call-result slot, a loop-switch operand,
-/// a `ret_ptr` scratch) is never here: it is issued after `collectStorage` runs and is not a
-/// body member.
+/// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
+/// list is collected from the body member tables before the frame is laid out. Two kinds of
+/// `.alloc` are never here, both because they belong to no body.
+///
+/// The first is the one this pass appends (`AirWriter.appendAlloc`: a container slot, a
+/// call-result slot, a loop-switch operand, a `ret_ptr` scratch). It is issued after
+/// `collectStorage` runs, and it is recorded under `SlotLayout`'s per-path stack maps instead
+/// (`loop_switch_stack`, `value_container_stack`, `call_result_stack`, `yield_direct`), keyed by
+/// the instruction that asked for it.
+///
+/// The second is Sema's placeholder for a generic call's comptime-only argument
+/// (`instantiateGenericCall`): when the argument is neither comptime-known nor inlined, Sema
+/// appends a `.alloc` of the argument's type so that later parameters can refer to it, and that
+/// instruction sits in no block at all. A body's members are a slice borrowed from its owner's
+/// `air_extra` range, so neither kind is reached by the tables walked here. `decidePlacement`
+/// asserts as much: an instruction outside the emission order aborts rather than being framed.
 ///
 /// The promotion decision partitions exactly this list: `alloc_stack` keeps the ones that stay on
-/// the stack, `alloc_frame` the ones promoted into the frame. An appended alloc is recorded under
-/// `SlotLayout`'s per-path stack maps instead (`loop_switch_stack`, `value_container_stack`,
-/// `call_result_stack`, `yield_direct`), keyed by the instruction that asked for it, so a
-/// `contains` answering false here means "this decision does not cover it" rather than "it stayed
-/// on the stack".
+/// the stack, `alloc_frame` the ones promoted into the frame. A `contains` answering false here
+/// therefore means "this decision does not cover it" rather than "it stayed on the stack".
 alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
 /// `alloc_stack` was never a promotion subject; see `alloc_insts` for the boundary.
