@@ -1,7 +1,7 @@
 # lowering pass 整体建模（review 用的阅读地图）
 
-> 记录日期 2026-11-23；对照树 `bb9e3cc4`（水线指纹 `6f89c7c5…`，见 `docs/open-issues.md` §2）。
-> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,384 行。
+> 记录日期 2026-11-23；结构读数取自树 `cf8ed7dc`（源码指纹 `5b836ec0…`），行为水线见 `docs/open-issues.md`。
+> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,434 行。
 > 地位：**只作参考、不作判据**。语义权威是 `z-spec.md`，维护面契约是 `maintenance.md` §1，
 > 失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。本文只回答一件事：
 > **一个文件在被 review 之前，读它的人该先知道什么**——它服务流水线的哪一段、上游是谁、
@@ -202,7 +202,7 @@ promotion / spill / placement"五行就是这张表。
 | 每个槽为什么存在 | `FrameSlotSource`（五成员，组内字段数 = 五者之和） |
 
 `FrameLayout` 有 22 个 `pub`（大半是 `append*Slot` 家族与序言发射原语），是本 pass 最大的导出面；
-`SlotLayout` 只有 4 个 `pub`，但 `init` 是整棵树最长的函数（203 行 / 124 code / 11 标签行）。
+`SlotLayout` 只有 4 个 `pub`，但 `init` 把四个独立的布局决策串成一条有序路径（203 行 / 124 code / 11 标签行）。
 `pub-visibility` 门是按"别的文件叫过这个名字吗"判的，所以 `FrameLayout` 的高导出面是**真的跨文件使用**，
 不是余量。
 
@@ -239,8 +239,9 @@ review 时的三个具体形状：
 
 ### 4.2 谁能活过 body 边界
 
-`PlanSession` 持有 `body_tree/plan/emission_order/spill/graph`；`BodyEmission` **借用**它们，只拥有
-`slot_layout/emitted_body/writer/loads_by_user/store_by_def`。这条分工的理由写在
+`PlanSession` 持有 `body_tree/plan/emission_order/spill/graph`；`BodyEmission` **借用**它们，拥有本半段的
+`slot_layout/emitted_body/writer`、序言/发射状态（`base_refs`/`child_ty`/`frame_access`/`result_ptr`）
+和两张 splice 表 `loads_by_user`/`store_by_def`。这条分工的理由写在
 `BodyEmission` 的字段注释里：`BodyEmissionInputs` 的 `defer` 必须比 `BodyEmission.deinit` 活得久。
 
 `zfn_frame_types` 是唯一跨函数存活的 map，**按实例键**（不是模板键）。回滚时 `dropFrameKeys` 负责删，
@@ -248,7 +249,7 @@ review 时的三个具体形状：
 
 ### 4.3 snapshot 的边界
 
-`AirSnapshot.capture` 只拷 `instructions` 表 ＋ `extra` 的**前缀长度**（外加 main_block 的 `extra` 头）。
+`AirSnapshot.capture` 拷完整的 `instructions` tag/data 两列与整个 `air_extra`（包括 `main_block` 头和已被原位回填的载荷）。
 它不碰 `zfn_frame_types`（由 `dropFrameKeys` 删）、不碰 `zcu.failed_analysis`。
 所以"restore 之后一切复原"这句话**只对 AIR 表成立**。
 
@@ -385,7 +386,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **上游**：`AirView`/`InstTable`/`TagSets`。
 - **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
 - **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。
-- **第一处**：`visit` 是一个 217 行 / 226 标签行的 tag 目录，**按 arm 读**，不要顺序读。
+- **第一处**：`visit` 是一个 338 行 / 266 code / 226 标签行 / 25 个 arm 的 tag 目录，**按 arm 读**，不要顺序读。
 
 #### `BodyTree.zig`（609 行，11 pub，2 test）
 - **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）、`yield_sites`、
@@ -411,7 +412,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **牵动**：`body-containers`、`walk`、`live-across-suspend-reach`。
 - **第一处**：`recordBody` 的 `switch`——它必须与 `Emitter.emitBody` 下降同一组 tag。
 
-#### `SuspensionGraph.zig`（1390 行，11 pub，11 test）
+#### `SuspensionGraph.zig`（1391 行，11 pub，11 test）
 - **职责**：发射序 CFG（`offsets`/`succ`/`pred`）、挂起位集（`can_reach_suspend`/`cut_rows`）、
   `classifySuspendCrossing`/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
   `hasCycleWithinDrive`/`driveRootSet`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
@@ -441,7 +442,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：帧、发射。
 - **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。
 
-#### `PlanTables.zig`（527 行，4 pub，1 test）
+#### `PlanTables.zig`（558 行，4 pub，1 test）
 - **职责**：站点与投递策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （唯一消费者 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
   `collectStorage`。
@@ -460,12 +461,12 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **第一处**：`CallResultTarget` 与 `DeliveryPlace` 的两段 doc；`compileStoreDestination` 的
   "三条候选答案"长注释。
 
-#### `SlotLayout.zig`（847 行，4 pub，1 test）
+#### `SlotLayout.zig`（844 行，4 pub，1 test）
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）＋ `StoreDeliveryAdmission`
   （"表可用之后才能构造"的实体）。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
-- **第一处**：`init` 的七个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
+- **第一处**：`init` 的十一个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
   `Delivery.markCells` ＋ 局部提升 → `StoreDeliveryAdmission.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
@@ -531,7 +532,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 装配层
 
-#### `EmittedBody.zig`（943 行，3 pub，4 test）
+#### `EmittedBody.zig`（944 行，3 pub，4 test）
 - **职责**：提交前的三道自检：`check`（成员重复、`z_label` id 重复、未建模 operand、
   支配、槽对齐、出口对）、`assertAllocPlacements`（放置判据在最终体上的重放）、
   `assertHiddenRegionsStayTyped`（ABI 三区间不被跨区访问）。内部还带一套 dominator 区间
@@ -565,8 +566,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：zcall（那是 `Emitter.emitChildCall`）。
 - **第一处**：`emitDriveGuard` 的 doc——门卫合成与否只看函数级 optimizeMode。
 
-#### `TaskSpawn.zig`（850 行，2 pub）
-- **职责**：`@spawn` 展开：`SpawnSite.decode`（31 条 guard 拒绝）、`expandSpawnOne`（head/ctx/frame/
+#### `TaskSpawn.zig`（870 行，2 pub）
+- **职责**：`@spawn` 展开：`SpawnSite.decode`（30 条 guard 拒绝）、`expandSpawnOne`（head/ctx/frame/
   result/首驱/splice）、`emitSpawnResultOperand`、`assertSpawnHeadFieldsWritten`。
 - **不做**：帧版式（问 `SlotLayout` 已发布的类型）。
 - **牵动**：`run-tests.sh spawn`、`perf-baseline.md` §2.13、`FrameSignature` 的重建证明。
@@ -648,12 +649,12 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertLowered` 能看见悬垂索引 |
 | `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 六方法 | 以为 `lowerTries` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
-| `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 31 条 guard 是不可拆的坏味道 |
+| `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
 | `TaskHead.zig` | `resolve`（按字段名、不信声明位置） | 以为它可以读 `@Task()` 的字段索引 |
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `SlotLayout.zig` | `init` 的七个块（顺序是契约）＋ `FrameSignature` | 以为 `StoreDeliveryAdmission` 是多余包装 |
+| `SlotLayout.zig` | `init` 的十一个块（顺序是契约）＋ `FrameSignature` | 以为 `StoreDeliveryAdmission` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的九条对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
