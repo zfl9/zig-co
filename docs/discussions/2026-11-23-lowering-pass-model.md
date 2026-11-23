@@ -55,14 +55,17 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 记录 | `SuspensionGraph` | 记录 | 发射序 CFG ＋ 挂起位集 ＋ 四态分类 |
 | 记录 | `SpillAnalysis` | 记录 ＋ `SpillRecord` | 跨挂起寄存器值集合 |
 | 布局 | `FrameLayout` | 叶子 | 帧版式数据结构与序言发射原语 |
+| 布局 | `CallSite` | 叶子 ＋ `FrameLayout`/`TaskHead`/`TypeFacts` | 一个 `.z_call` 的解码结果（实参配对、`frame_ty`、`callee_result_ty`）与子帧形参区的唯一写者 |
 | 布局 | `PlanTables` | 记录 ＋ `CallSite`/`Delivery` | 站点、投递策略、投递步骤 |
 | 布局 | `Delivery` | 布局（与 `PlanTables` 双向） | 投递准入（place 编译成步骤） |
 | 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费 |
-| 布局 | `AllocStorage` | 记录 | 局部地址判决（独立命名空间） |
+| 布局 | `AllocStorage` | 记录 | `alloc` 存储判决（独立命名空间） |
 | 布局 | `PlanSession` | 记录 ＋ `FlatPlan` | 把上面几步合成"一次规划" |
-| 发射 | `BodyPrologue` | 布局 | 序言重写（形参/local/结果/容器/挂起值） |
+| 发射 | `BodyPrologue` | 布局 | 序言重写（形参/`alloc`/结果/容器/挂起值） |
 | 发射 | `Emitter` | 布局 | 平坦走查（体、调用点、开关、出口） |
 | 发射 | `AirWriter` | 叶子 | AIR append 原语工厂（`SpliceTables` 同层，只提供两张表） |
+| 装配 | `EmittedBody` | 记录 ＋ 布局 | 提交前的三道自检（成员/支配/槽对齐/出口对、放置重放、ABI 三区间） |
+| 装配 | `PlacementAudit` | 布局 | 七个放置事件（六个值族 ＋ `locals-placement`）与 `FrameLayout.local_sources` 的两半对账 |
 | 装配 | `BodyPipeline` | 发射 | 一条 zfn 体的驱动：snapshot ＋ 九相位 |
 | 装配 | `TaskDrive` | 读取 | 普通函数：`@resume`/`@cancel` 就地展开 |
 | 装配 | `TaskSpawn` | 记录 | 两种体：`@spawn` 展开 |
@@ -94,8 +97,10 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 
 ## 2. 流水线：九个相位与它们的顺序契约
 
-`BodyPipeline.lowerZFnBodyInner` 顶部的注释就是这份顺序声明本身，下面只是把它的九个 bullet 与
-实际调用点对齐。review 时对照它读调用点，而不是读自己的直觉：
+`BodyPipeline.lowerZFnBodyInner` 顶部的注释写的是这套顺序本身，下表是它的展开而不是另立一套：
+注释的 `layout` 一条在这里分成 emission order / delivery policy / layout 三行（三者的前置条件不同），
+注释最后的 prologue / emission / verification 三条在这里并作一行（调用点相邻）。review 时对照它
+读调用点，而不是读自己的直觉：
 
 | 相位（代码里的名字） | 调用 | 为什么必须在这一步 | 移动它会发生什么 |
 |---|---|---|---|
@@ -184,9 +189,9 @@ container 没有 `direct`（投递进容器的 `br` 写的就是槽本身）。`
 promotion / spill / placement"五行就是这张表。
 
 `Delivery` 是第四件事：它判**一个 store 的目的地能不能在投放点重新派生**（`DeliveryPlace` = 根 ＋ 步骤
-列表）。它既不是放置也不是投递策略，是"place 在哪个 drive 派生"。三个根集合
-（`held`/`local`/`param`/`nav`）就是这条规则的边界；`local`/`nav` 根的写者不能重放（见
-`open-issues.md` 的投放点读回条目）。
+列表）。它既不是放置也不是投递策略，是"place 在哪个 drive 派生"。四个根
+（`held`/`local`/`param`/`nav`）就是这条规则的边界；`local`/`nav` 根的**写者**不能重放（重放的
+是地点的派生与读回，见 `open-issues.md` 的投放点读回条目）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout
 
@@ -484,6 +489,19 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **第一处**：`useRole` 的 tag 表（判决的第一个权威）与 `Flow.classify` 的逐 tag 表
   （只补 `null`）。**两张表不是同一个问题**：前者按 tag，后者按状态。
 
+#### `PlacementAudit.zig`（570 行，2 pub）
+- **职责**：放置的账：`report` 跑六个值族的事件（`alloc`／`call-result`／`resume-value`／
+  `value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
+  两半对账是它自己的断言——每个事件的 placements 划分它所覆盖的值，帧那一半必须与
+  `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
+  两条（组分解与组间空隙），是诊断而不是判据。
+- **不做**：判决（放置由 `AllocStorage`／`SlotLayout.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
+  它只把已定的结论变成可读的计数，断言是它自己的证据链（两半不一致就不出数）。
+- **牵动**：`log-schema`（`<kind>-placement:` 七条与两条帧事件）、`placement-reach` 与
+  `frame-bytes.py`（读这些计数）、`FrameLayout.local_sources` 的五个来源。
+- **第一处**：模块 doc 与 `report` 的两条 `alwaysAssert`（"两半一致时计数才是证据"就是它们）；
+  再看 `alloc` 与 `locals-placement` 的形：一个是取值族，一个是帧组，不是同一把尺子。
+
 ### 发射层
 
 #### `BodyPrologue.zig`（969 行，6 pub）
@@ -596,7 +614,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
 4. **失败通道的四件事**：`Failure` 的类、`refuse` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
-5. **日志词汇**：41 处 `log.*`，**35 个事件族**（`check-log-schema.py` 的 `EVENTS` 与
+5. **日志词汇**：41 处 `log.debug` 与 1 处 `log.err`，**35 个事件族**（`check-log-schema.py` 的 `EVENTS` 与
    `failure-handling.md` 的「诊断」段必须与它相等；`FIELD_KEYS` 80 个键）。放置家族是七个
    （`alloc-placement`/`call-result-placement`/`locals-placement`/`register-value-placement`/
    `value-container-placement`/`resume-value-placement`/`loop-switch-placement`），每个都是
