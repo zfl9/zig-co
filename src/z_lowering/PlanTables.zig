@@ -66,11 +66,13 @@ call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
 /// `.alloc` are never here, both because they belong to no body.
 ///
-/// The first is the one this pass appends (`AirWriter.appendAlloc`: a container slot, a
-/// call-result slot, a loop-switch operand, a `ret_ptr` scratch). It is issued after
-/// `collectStorage` runs, and it is recorded under `SlotLayout`'s per-path stack maps instead
-/// (`loop_switch_stack`, `value_container_stack`, `call_result_stack`, `yield_direct`), keyed by
-/// the instruction that asked for it.
+/// The first is the one this pass appends (`AirWriter.appendAlloc`). It is issued after
+/// `collectStorage` runs, and three of those appends are recorded under `SlotLayout`'s per-path
+/// stack maps, keyed by the instruction that asked for them: a container slot under
+/// `value_container_stack`, a call-result slot under `call_result_stack`, a loop-switch operand
+/// under `loop_switch_stack`. The fourth, the `ret_ptr` scratch the prologue issues when the
+/// result has no runtime bits, is recorded in no map at all: its only reference is the redirect
+/// that sends the `ret_ptr`'s uses at the scratch (`BodyPrologue.rewriteStorage`).
 ///
 /// The second is Sema's placeholder for a generic call's comptime-only argument
 /// (`instantiateGenericCall`): when the argument is neither comptime-known nor inlined, Sema
@@ -78,6 +80,11 @@ call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// instruction sits in no block at all. A body's members are a slice borrowed from its owner's
 /// `air_extra` range, so neither kind is reached by the tables walked here. `decidePlacement`
 /// asserts as much: an instruction outside the emission order aborts rather than being framed.
+///
+/// The `alloc_*` spelling in `TaskSpawn` is a different subject and is not this family: there it
+/// names the task's own heap allocation (`alloc_ref`, `alloc_align`, `alloc_size`), which the ABI
+/// spells that way; no spawn expansion appends an `.alloc` instruction at all
+/// (`TaskSpawn.isExpansionInst` refuses the tag).
 ///
 /// The promotion decision partitions exactly this list: `alloc_stack` keeps the ones that stay on
 /// the stack, `alloc_frame` the ones promoted into the frame. A `contains` answering false here
