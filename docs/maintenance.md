@@ -29,7 +29,7 @@
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
-`LocalAddress.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
+`AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
@@ -59,7 +59,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
    `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `SuspensionGraph.build` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
-3. **放置分类看见了吗？** `LocalAddress.Flow.classify` 给一个地址 use 一个 `LocalAddress.UseRole`：
+3. **放置分类看见了吗？** `AllocStorage.Flow.classify` 给一个地址 use 一个 `AllocStorage.UseRole`：
    access、borrow、observe、carrier_field、silent、derive 或 escape。`else => escape` 只保证“看见了但读不懂”的 use 安全；如果 `UsersIndex`、
    专用扫描或图根本没看见这个 use，fallback 不会触发，结果是真实的漏提。
 
@@ -113,7 +113,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
   未知 helper 直接红，派生 container 集必须等于 `TagSets.container`，图的臂必须恰好是
   （container − lowered try）+ branch + terminator + 两个挂起点，且每个 tag 只能被一条臂回答。
-- 新增携带 Ref 操作数的 tag 时再看两张角色表：`LocalAddress.useRole` 与 `Flow.classify`。两表都不
+- 新增携带 Ref 操作数的 tag 时再看两张角色表：`AllocStorage.useRole` 与 `Flow.classify`。两表都不
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`
   把“`OperandWalker.visit` 覆盖而两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账，
   新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
@@ -185,7 +185,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `StoreDestinationOrigin.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
   有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 callee。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
-  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `LocalAddress.Flow` 会把它当未知。
+  的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
@@ -194,16 +194,16 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 #### 1.2.4 新增 access / observe / carrier_field / derive AIR tag
 
-`LocalAddress.useRole` 的判决表是分类的第一权威；`LocalAddress.Flow.classify` 的逐 tag 表只补
+`AllocStorage.useRole` 的判决表是分类的第一权威；`AllocStorage.Flow.classify` 的逐 tag 表只补
 `null`（判决依赖状态的 tag），其 `else` 是 ICE。新增 tag 时先把它放进表里
 （`access`／`borrow`／`observe`／`carrier_field`／`silent`／`escape`／`null`），再决定它是否需要
 逐 tag 的细节：
 
 必须同步：
 
-- `LocalAddress.useRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
+- `AllocStorage.useRole`：明确该 tag 的角色。**指针形式与值形式分开**：比如 `is_null_ptr` 读操作数指向的
   tag，是 access；`is_null` 读寄存器里的值，是 observe。把两者混在一张表里是漏提升的
-  经典来源（`local-address-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
+  经典来源（`alloc-storage-reach` 的语料可能被兄弟 payload-pointer 指令掩盖，所以行为钉不一定
   能发现）。
 - **观察类的三种拼写要齐全**：`cmp_*` 的严格与 `_optimized` 是**不同的 AIR tag**
   （`Air.Inst.Tag.fromCmpOp` 按 float mode 选，与操作数类型无关），标量与向量也是不同的 tag
@@ -217,29 +217,29 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   调试记录），没有任何读取点。三条合并成一条“ignore”会让“挂起后 `p == &x`”这类合法程序静默
   留栈或报 `emit-verify-dominance` ICE；把 `carrier_field` 并进 `observe` 则会让规则声称读了
   地址的位，而它读的是长度或 tag。
-- `LocalAddress.useRole` 是唯一的判决表：一次 use 只有一个 `LocalAddress.UseRole` 成员，不是一组可以
-  互相矛盾的 bool。它返回 `?LocalAddress.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
-  由 `LocalAddress.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
+- `AllocStorage.useRole` 是唯一的判决表：一次 use 只有一个 `AllocStorage.UseRole` 成员，不是一组可以
+  互相矛盾的 bool。它返回 `?AllocStorage.UseRole`，`null` 恰好表示"判决取决于被跟踪值的状态"，
+  由 `AllocStorage.Flow.classify` 的逐 tag 表回答（状态、目标操作数与状态相关的 escape）。逐 tag
   表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape。
 - **call 族的判决属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`）。表里
   四个 `.call*` tag 一律 `.escape`（只有 tag 时唯一安全的答案），`Flow.classify` 在查表**之前**用
-  `LocalAddress.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertAllocPlacements` 因此在最终体上只读
+  `AllocStorage.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertAllocPlacements` 因此在最终体上只读
   表就能拒整个 call 族：展开已把所有首驱换成擦除入口调用，留在体里的 call 都是普通调用。这条
   成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
   钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。
-- `LocalAddress.State` 的合并：显式 `LocalAddress.joinState`；cell 与任何非 cell 是冲突，冲突记
+- `AllocStorage.State` 的合并：显式 `AllocStorage.joinState`；cell 与任何非 cell 是冲突，冲突记
   `address_escape` 并用 `alloc-state-join` 事件点名。新状态若有“任意字段”语义，必须吸收其它
   状态而不是随机取一个。
-- 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-local-address-reach.py` 的精确计数
+- 正反钉：一条同 segment 用例保持栈籍，一条跨挂起用例进帧；`check-alloc-storage-reach.py` 的精确计数
   随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
-  `local-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
+  `alloc-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
 - 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
   否则 `classify` 看到的是别的字节。
 
 #### 1.2.5 改 carrier / cell
 
-`LocalAddress.State` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
+`AllocStorage.State` 的 carrier 是一位状态，不是字段位图；cell 只跟直接 `alloc` 的一层内容。
 
 必须同步：
 
@@ -247,7 +247,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 若扩成字段位图，未知字段、动态字段与超宽字段必须饱和到“整值逃逸”，不能只标记已知位。
 - cell 只跟“存进直接 `alloc`、再从同一 cell 读回”这一层；`memcpy` / `memmove`、二级 cell、
   把 cell 地址再发布出去，保持 `escape`。
-- 测试：`local-derived-address-cross-segment` 的两个 cell 形状是正控；新增 cell 形状必须同时有
+- 测试：`alloc-derived-address-cross-segment` 的两个 cell 形状是正控；新增 cell 形状必须同时有
   “同 segment 留栈”和“跨 segment 进帧”两侧。
 
 #### 1.2.6 改 integer roundtrip
@@ -257,11 +257,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 - 改动这条路径后，先看当前构建下 `@ptrFromInt` 是否多出 `bit_and`；
 - 不要断言 Debug 与 ReleaseFast 的放置结果一致——检查构建可能把直接往返变成“丢了来源”的整数运算；
-- 需要固定行为时，用 `check-local-address-reach.py` 的计数钉，不要用跨模式逐字节比较。
+- 需要固定行为时，用 `check-alloc-storage-reach.py` 的计数钉，不要用跨模式逐字节比较。
 
 #### 1.2.7 改 reason / log
 
-`LocalAddress.PromotionReason` 有三条：`crosses_suspend`、`address_escape`、`delivery_cell`。
+`AllocStorage.PromotionReason` 有三条：`crosses_suspend`、`address_escape`、`delivery_cell`。
 `delivery_cell` 的“使用”不是源码里的一条读：它是投放点重放的那条 `load`（见 §1.2.3），所以由
 `decidePlacement` 在分配单元自己身上 `.note`，而不是由 `Flow` 的用户走查发现；`crosses_suspend` 与
 `address_escape` 仍然只由 `Flow` 的用户走查产生。漏参考与读不懂的操作数不是 reason：
@@ -384,8 +384,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
 | 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py` |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
-| 新挂起点/边漏接 | `local-address-reach`、`live-across-suspend-reach` 的精确计数；`local-*` 钉子 |
-| 地址分类方向写反 | `check-local-address-reach.py` 的正反例与 `address_escape` 断言 |
+| 新挂起点/边漏接 | `alloc-storage-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
+| 地址分类方向写反 | `check-alloc-storage-reach.py` 的正反例与 `address_escape` 断言 |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |

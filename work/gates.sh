@@ -412,12 +412,12 @@ gate pub-visibility python3 "$G/check-pub-visibility.py"
 # visible in the byte counts -- without this gate the stack and direct placements could disappear
 # with every other check green.
 gate placement-reach python3 "$G/check-placement-reach.py"
-# Local address placement check: derived-address reads and drive arguments are the two shapes the
+# Alloc storage placement check: derived-address reads and drive arguments are the two shapes the
 # on-demand closure decides. A same-segment derivation must stay on the stack, a cross-segment or
 # ordinary-call escape must move to the frame, and a loop back edge must report loop_carried. The
 # value assertions in the pins cannot see placement, so the counts are the observable
-# (work/tools/gates/check-local-address-reach.py).
-gate local-address-reach python3 "$G/check-local-address-reach.py"
+# (work/tools/gates/check-alloc-storage-reach.py).
+gate alloc-storage-reach python3 "$G/check-alloc-storage-reach.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
@@ -486,7 +486,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # (container - lowered try) + branch + terminator + the two suspend tags
 # (work/tools/gates/check-suspension-graph-arms.py).
 gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
-# Role coverage: the operand walk and the two local-address tables answer different questions about
+# Role coverage: the operand walk and the two AllocStorage tables answer different questions about
 # the same tag set. `OperandWalker.visit` is kept in step with upstream by the `walk` gate, but a tag
 # present there and absent from `useRole`/`Flow.classify` falls through to `.escape`: the local is
 # promoted into the frame, the program still passes, and nothing moves except a placement count nobody

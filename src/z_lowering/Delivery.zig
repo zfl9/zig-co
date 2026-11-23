@@ -442,7 +442,7 @@ fn structuralLoadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
 ///
 /// The users walk fails closed: a tag it has not been taught refuses the cell, because accepting one
 /// would leave a way for a later write to change the value between the source's read and the
-/// delivery's. It is not `LocalAddress`'s flow: that asks where the storage lives and answers from
+/// delivery's. It is not `AllocStorage`'s flow: that asks where the storage lives and answers from
 /// the roles of the same users, while this asks whether the contents ever change. Neither question
 /// is the other's input.
 fn singleWrittenCell(
@@ -513,7 +513,7 @@ fn singleWrittenCell(
 
 /// Mark the cells a store delivery reads back after the label, so the alloc loop keeps their bytes
 /// in the frame. Without the mark such a cell has no reason to be promoted: its source reads all
-/// fit in one segment, so `LocalAddress` answers `.stack`, and the replay would read the first
+/// fit in one segment, so `AllocStorage` answers `.stack`, and the replay would read the first
 /// drive's stack.
 ///
 /// The walk mirrors `compileDeliveryPlace`'s structural cases and stops at anything else: a mark

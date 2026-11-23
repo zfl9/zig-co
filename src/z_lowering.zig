@@ -27,7 +27,7 @@ test {
     _ = @import("z_lowering/FrameLayout.zig");
     _ = @import("z_lowering/InstLoc.zig");
     _ = @import("z_lowering/InstTable.zig");
-    _ = @import("z_lowering/LocalAddress.zig");
+    _ = @import("z_lowering/AllocStorage.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
     _ = @import("z_lowering/PlanSession.zig");
     _ = @import("z_lowering/PlanTables.zig");

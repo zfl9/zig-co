@@ -58,7 +58,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 布局 | `PlanTables` | 记录 ＋ `CallSite`/`Delivery` | 站点、投递策略、投递步骤 |
 | 布局 | `Delivery` | 布局（与 `PlanTables` 双向） | 投递准入（place 编译成步骤） |
 | 布局 | `SlotLayout` | 布局 | 帧版式 ＋ 五张栈表 ＋ 放置判决的消费 |
-| 布局 | `LocalAddress` | 记录 | 局部地址判决（独立命名空间） |
+| 布局 | `AllocStorage` | 记录 | 局部地址判决（独立命名空间） |
 | 布局 | `PlanSession` | 记录 ＋ `FlatPlan` | 把上面几步合成"一次规划" |
 | 发射 | `BodyPrologue` | 布局 | 序言重写（形参/local/结果/容器/挂起值） |
 | 发射 | `Emitter` | 布局 | 平坦走查（体、调用点、开关、出口） |
@@ -169,13 +169,13 @@ review 时最容易犯的错，是把两个相邻但不同的问题当成一个�
 `unknown` 是唯一的保守答案，且**算作跨挂起**。图答不出来（一侧不在图里、挂起点没有 emitter 写过的续点）
 时不要试图补一个近似——补出来的近似只会把"看起来同 segment，实际跨挂起"留在后面。
 
-### 3.3 放置判据的三层：LocalAddress / SlotLayout / Delivery
+### 3.3 放置判据的三层：AllocStorage / SlotLayout / Delivery
 
 放置（placement）在代码里有三个**互不重叠**的判决对象，名字相近但范围不同：
 
 | 对象 | 判什么 | 输出 | 落在哪 |
 |---|---|---|---|
-| `LocalAddress.decidePlacement` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
+| `AllocStorage.decidePlacement` | 一个 `.alloc` 局部的**存储**能否留栈 | `Placement{stack,frame}` + `PromotionReason` | `locals` 组的槽（`FrameSlotSource.alloc`） |
 | `SpillAnalysis.analyze` | 一个**寄存器值**是否跨挂起 | `SpillRecord.defs` | `locals` 组的槽（`FrameSlotSource.register_value`） |
 | `ValuePlacement.*`（`SlotLayout`） | 一个**值**（call result / container / yield resume）的消费者在哪 | `direct` / `stack` / `frame` | 三个各自的栈表或 `locals` 组 |
 
@@ -263,7 +263,7 @@ review 时的三个具体形状：
 
 ### 5.2 `else => .escape` / `else => {}` / `return false`
 
-`LocalAddress.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
+`AllocStorage.useRole` 的 `else => .escape` 是 **fail-closed**：读不懂的 use 让局部进帧，
 代价是帧字节，不是错码（`maintenance.md` §1.1）。同名形状的 `TagSets.non_register` 那条
 `else` 才是 fail-open 面，由 `check-tag-placement.py` 与 `check-role-coverage.py` 双向对账。
 `return false` 有 41 处（`Delivery` 16、`PlanTables` 6、`SlotLayout` 5、`Operands` 4），绝大多数是
@@ -300,7 +300,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
 | 形参 load 落点 | `zfn-param-load` | 五种 pin，每条 load 都必须被读 |
 | 直投 store 目的地 | `placement-reach` | 十六例精确计数（含两例反向对照） |
-| 局部地址闭包 | `local-address-reach` | 正反例 ＋ `address_escape` 断言 |
+| alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
 | 源码注释指向 `discussions/` | `source-doc-refs` | 源码注释必须自足 |
@@ -314,7 +314,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 6.1 单测的定位
 
-45 个 `test` 块（`SuspensionGraph` 11、`FrameLayout` 5、`Operands` 4、`EmittedBody` 4、`LocalAddress` 3、
+45 个 `test` 块（`SuspensionGraph` 11、`FrameLayout` 5、`Operands` 4、`EmittedBody` 4、`AllocStorage` 3、
 `FailureChannel` 3、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
 "哪些指令算写者"），不代替语料：AIR 遍历/发射/运行期语义仍归 `run-tests`/`run-reject` 管
 （`conventions.md` §2.1）。所以 review 看到"这个新分支没有单测"时，先问它是不是一条运行期语义。
@@ -378,7 +378,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   find/replace/check/collect）、`scanMissedRefs`、`dataHoldsRef`。还包括发射后的定义可见性判据
   （`DefinitionVisibility`）。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
-- **不做**：决定一个 use 意味着什么（那是 `LocalAddress`）。
+- **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
 - **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。
 - **第一处**：`visit` 是一个 217 行 / 226 标签行的 tag 目录，**按 arm 读**，不要顺序读。
 
@@ -459,7 +459,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）＋ `StoreDeliveryAdmission`
   （"表可用之后才能构造"的实体）。
-- **不做**：判决理由（`LocalAddress`/`SpillAnalysis`/`ValuePlacement` 产出，这里只把判决变成槽）。
+- **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`ValuePlacement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的七个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
   `Delivery.markCells` ＋ 局部提升 → `StoreDeliveryAdmission.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
@@ -473,14 +473,14 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：决定哪个值占哪个槽（`SlotLayout`）。
 - **第一处**：`appendLocalSlot` 的签名（它带 `FrameSlotSource`，那是"为什么在这个组里"的唯一记录）。
 
-#### `LocalAddress.zig`（869 行，3 pub，3 test）
+#### `AllocStorage.zig`（869 行，3 pub，3 test）
 - **职责**：一个 `.alloc` 局部的全部判据：`State`（值携带地址的形状）、`UseRole`（一次 use 的判决）、
   `Flow`（派生闭包走查 ＋ 状态合并）、`Placement`/`PromotionReason`。
 - **注意导出面**：文件里只有三个 `pub`（`escapesByTag`、`SpawnFirstCalls`、`decidePlacement`），
   其余类型（`State`/`UseRole`/`Placement`/`PromotionReason`/`Flow`）都是文件私有——它们是**同一个
   论证的内部词汇**，外部的问法只有一个："这个局部放在哪、为什么"（`decidePlacement`）。
 - **不做**：值级 spill、投递。
-- **牵动**：`role-coverage`、`local-address-reach`、`log-schema` 的 `PROMOTION_REASONS`。
+- **牵动**：`role-coverage`、`alloc-storage-reach`、`log-schema` 的 `PROMOTION_REASONS`。
 - **第一处**：`useRole` 的 tag 表（判决的第一个权威）与 `Flow.classify` 的逐 tag 表
   （只补 `null`）。**两张表不是同一个问题**：前者按 tag，后者按状态。
 
@@ -589,8 +589,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 1. **tag 集合的四个副本**：`TagSets.container` / `AirView.childrenOf` / `Emitter.emitBody` /
    `EmissionOrder.recordBody`。漏一处，后果按 `check-body-container-lockstep.py` 的 doc 分四档，
    最安静的一档是把 container 当叶子透传给后端。
-2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `LocalAddress.useRole`
-   （一次 use 的角色）/ `LocalAddress.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
+2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `AllocStorage.useRole`
+   （一次 use 的角色）/ `AllocStorage.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
    缺 arm 是 abort 而不是 escape。
 3. **`payload` 窗口的两个副本**：`Operands.PayloadWindow`（narrow / code_cited）与 walker 的 arm。
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
@@ -636,7 +636,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
 | `SlotLayout.zig` | `init` 的七个块（顺序是契约）＋ `FrameSignature` | 以为 `StoreDeliveryAdmission` 是多余包装 |
-| `LocalAddress.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
+| `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的九条对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
 | `Delivery.zig` | `compileStoreDestination` 的三条候选答案 | 以为 `.rederived` 是优化而非语义 |
@@ -666,7 +666,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - 「`else => .escape` 是漏写」——见 §5.2。
 - 「`SlotLayout.init` 太长，应该拆」——已登记 deferred（`open-issues.md`），判词是"四个决策彼此独立，
   顺手改到它时再拆"。
-- 「`Operands.visit` / `LocalAddress.useRole` / `Flow.classify` / `SuspensionGraph.build` / `BodyTree.walkBody` /
+- 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` / `BodyTree.walkBody` /
   `expandSpawnOne` / `Emitter.emitChildCall` 太长」——十一条 no-split 判词，理由随行（`open-issues.md`）。
 - 「这里没有单测」——先确认它不是运行期语义（§6.1）。
 - 「`Delivery` 与 `PlanTables` 互相 import 是环」——已被裁定为同一张记录的两半（§1）。

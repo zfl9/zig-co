@@ -8,8 +8,8 @@ token from the glossary, discards the ones that are not code anchors (retired de
 slice labels, R_-prefixed resume notation), and checks the rest against the declarations the pass
 sources actually make.
 
-A dotted token is checked as a path, not by its last segment. `LocalAddress.useRole` has to name a
-`useRole` declared inside `LocalAddress`, so moving a declaration into a namespace without updating
+A dotted token is checked as a path, not by its last segment. `AllocStorage.useRole` has to name a
+`useRole` declared inside `AllocStorage`, so moving a declaration into a namespace without updating
 the anchor is reported. The path is resolved against the source index the AST bridge emits: it
 publishes every container with its parent, and every declaration written directly in a container
 body, so a declaration's dotted path is read rather than guessed. A function's local is not one of

@@ -3,7 +3,7 @@
 
 `OperandWalker.visit` is the pass's own operand walk. The `walk` gate keeps it in step with
 upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same change. Two tables
-then answer what the walk means for a tracked local address: `LocalAddress.useRole` answers the role
+then answer what the walk means for a tracked local address: `AllocStorage.useRole` answers the role
 when the tag alone decides it, and `Flow.classify` answers the site-dependent half (a `load`, a
 `store`, a call). A tag in neither table falls through `useRole`'s `else => .escape`.
 

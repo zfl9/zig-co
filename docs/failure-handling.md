@@ -420,9 +420,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。
 - `alloc-state-join: inst=... existing=... incoming=...` —— 同一条值在两条路径上带来不同
-  `LocalAddress.State`、且显式 `LocalAddress.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
+  `AllocStorage.State`、且显式 `AllocStorage.joinState` 无法表示合并（cell 与任何非 cell、或两个不同 cell
   状态）时的记录：值可能两种形状都成立，局部必须进帧，放置理由仍是 `address_escape`，而事件
-  点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `LocalAddress.State`
+  点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `AllocStorage.State`
   的成员名。
 
 ### 细节追踪

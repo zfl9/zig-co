@@ -18,7 +18,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const LocalAddress = @import("./LocalAddress.zig");
+const AllocStorage = @import("./AllocStorage.zig");
 const Operands = @import("./Operands.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -302,12 +302,12 @@ pub fn init(
     // that cost stays a shape the compiler can reach.
     try Delivery.markCells(sema, session, tables);
     {
-        var spawn_first_calls: LocalAddress.SpawnFirstCalls = .{};
+        var spawn_first_calls: AllocStorage.SpawnFirstCalls = .{};
         defer spawn_first_calls.deinit(gpa);
         if (tables.alloc_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
         var walker: RefReader = .{ .sema = sema };
         for (tables.alloc_insts.items) |inst| {
-            switch (try LocalAddress.decidePlacement(
+            switch (try AllocStorage.decidePlacement(
                 sema,
                 &session.emission_order,
                 &session.graph,
@@ -574,19 +574,19 @@ pub const FrameSignature = struct {
 
 /// Where a value path puts a value it has to place. The three value paths return it -- call result,
 /// value container and resume value -- so "two maps, who contains whom" becomes one expression at
-/// the call site. An `alloc` local answers the same question through `LocalAddress.Placement`: that
-/// one also carries the reason a promotion happened, and is never `direct`, because a local has
-/// storage by definition.
+/// the call site. An `alloc` instruction answers the same question through `AllocStorage.Placement`:
+/// that one also carries the reason a promotion happened, and is never `direct`, because an `alloc`
+/// has storage by definition.
 ///
 /// Every path's answer is one of `Placement`'s three buckets, so the buckets and the two concrete
 /// answers share the word: `Placement` is the vocabulary the tallies are indexed by, and
-/// `ValuePlacement` / `LocalAddress.Placement` are the answers a path produces, each carrying what
+/// `ValuePlacement` / `AllocStorage.Placement` are the answers a path produces, each carrying what
 /// its own question needs -- an `alloc` the reason, a value the dispatch whose store its delivery
 /// replaces. The concrete types stay distinct because the questions do: an `alloc` asks "where does
 /// this storage live", and its answer decides how every use of the address is rewritten; a value
 /// asks "which storage covers this live range", and its answer decides where one definition is read
 /// from. Sharing a name across the two containers is deliberate; a bare `Placement` is the buckets,
-/// and the local answer has to be written `LocalAddress.Placement` even inside that container, so
+/// and the `alloc` answer has to be written `AllocStorage.Placement` even inside that container, so
 /// the compiler names which one a site means.
 ///
 /// `direct` is the answer that says the value needs no storage of the pass's: the consumer reads

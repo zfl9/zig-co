@@ -1,6 +1,6 @@
 // A local whose address is only *observed* across a suspension still needs a frame home.
 //
-// `LocalAddress.useRole` separates an access (the storage the address names is read or written) from an
+// `AllocStorage.useRole` separates an access (the storage the address names is read or written) from an
 // observation (the address bits are compared, tested or prefetched) and from a carrier-field read
 // (a slice's length, a union's tag -- a sibling field of the aggregate that carries the address).
 // None of the last two touches the storage the address names, which is why they are not accesses --

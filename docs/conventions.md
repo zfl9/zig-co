@@ -773,8 +773,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`LocalAddress.decidePlacement`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（五个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
-| `alloc` 局部进帧 | `promotion`（`LocalAddress.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`AllocStorage.decidePlacement`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（五个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
+| `alloc` 局部进帧 | `promotion`（`AllocStorage.PromotionReason`、`alloc-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
 | 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |

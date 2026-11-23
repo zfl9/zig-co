@@ -1,7 +1,7 @@
 # 跨挂起 CFG 基础设施复核：判据、隐藏 use 与成熟编译器对照
 
 > 记录日期 2026-11-11；对象是 `src/z_lowering/` 的 `EmissionOrder`、`SuspensionGraph`、
-> `classifySuspendCrossing`、`driveRootSet`、`LocalAddress.Flow`，以及五个消费“跨挂起”判据的放置站点。
+> `classifySuspendCrossing`、`driveRootSet`、`AllocStorage.Flow`，以及五个消费“跨挂起”判据的放置站点。
 > 本文是复核记录与设计参考，**不作判据**；语义权威是 `docs/z-spec.md`，现行机制在源码注释，
 > 纪律与命名在 `docs/conventions.md`，当前待办在 `docs/open-issues.md`。
 >
@@ -271,7 +271,7 @@ return self.classifyReadToRead(pos_of, a, b) == .none or
 分隔；只留 `a->b` 会拒绝这种反向布局（精度损失）。只留一个方向不会把分隔的读误判成同段——读/读
 查询在方向内是保守的；代价是漏掉反向同段的读。在该水线的 678 个用例上给这个分支加计数后发现，
 每一对读的判决都是 `false`，也就是说 `true` 路径**目前没有语料覆盖**；分别只留 `a->b`、只留
-`b->a` 重建门，全语料 `local-address-reach` 的 `total`／`stack`／`frame` 一字未动。所以这是
+`b->a` 重建门，全语料 `alloc-storage-reach` 的 `total`／`stack`／`frame` 一字未动。所以这是
 契约要求的方向，不是语料要求的方向。
 
 这段“语料观测不到差别”要写在这里，因为它正是后来人删掉一半的理由：一个没有用例区分、也没

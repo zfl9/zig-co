@@ -1,4 +1,4 @@
-# Tags `OperandWalker.visit` covers while neither `LocalAddress.useRole` nor `Flow.classify`
+# Tags `OperandWalker.visit` covers while neither `AllocStorage.useRole` nor `Flow.classify`
 # names them, one per line, as "<tag> # <reason>".
 #
 # Each entry is a decision, not a debt: the tag falls through `useRole`'s `else => .escape`, so a

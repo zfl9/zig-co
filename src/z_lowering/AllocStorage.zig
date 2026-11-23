@@ -1,4 +1,4 @@
-//! Local address decisions in the lowering pass.
+//! Alloc storage decisions in the lowering pass.
 //!
 //! The layout analysis of one `.alloc` local: whether its storage may stay on the native stack or
 //! has to move into the coroutine frame, and why. Everything that answers that question lives in
@@ -8,8 +8,8 @@
 //! `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Local address decisions
-// ==== Local address decisions ====
+//   Alloc storage decisions
+// ==== Alloc storage decisions ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

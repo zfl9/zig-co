@@ -15,7 +15,7 @@ another file imports is named without resolving the alias.
 The member fact carries the receiver span, not only its name. A root declaration is externally
 named only when a member fact's receiver resolves to that declaration (or the mention cannot be
 resolved at all); a receiver that resolves to another declaration is that declaration's use, not
-this one's. This matters because a qualified spelling such as `LocalAddress.Placement` is a member
+this one's. This matters because a qualified spelling such as `AllocStorage.Placement` is a member
 fact named `Placement` and would otherwise keep every `Placement` in the pass public. Resolution is
 applied to file-root declarations only, and the index now publishes each function's first parameter
 type. A function whose first parameter is its own namespace's value or pointer is a method: Zig's method call syntax
@@ -160,7 +160,7 @@ class ReceiverPath:
 
     `start` is the index in the trimmed fact text where the selector starts. It is zero for a
     pure `<path>` or `@import("...")` receiver and nonzero when the index's broad receiver span
-    carries a function header in front of the selector (`decide(self: *Flow) LocalAddress`);
+    carries a function header in front of the selector (`decide(self: *Flow) AllocStorage`);
     callers that need a whole declaration initializer require zero, while member facts use the
     selector wherever it starts.
     """
@@ -175,7 +175,7 @@ class FileSymbols:
     """The per-file scope map and expression facts used to resolve member receivers.
 
     `base` on a member fact is a span, not a parsed selector, and the index's run start can include
-    a preceding function-header `)` (`decide(self: *Flow) LocalAddress`). `parse_receiver` therefore
+    a preceding function-header `)` (`decide(self: *Flow) AllocStorage`). `parse_receiver` therefore
     reads only the trailing selector from the fact text; the rest of this class builds the symbol
     table those selectors resolve against.
     """
@@ -565,7 +565,7 @@ def parse_receiver(base: str) -> ReceiverPath | None:
     """Extract the trailing selector from a member fact's receiver span.
 
     Fact spans start where the index's run starts, which can be a function header rather than the
-    selector (`decide(self: *Flow) LocalAddress`). Reading from the end keeps the selector and
+    selector (`decide(self: *Flow) AllocStorage`). Reading from the end keeps the selector and
     rejects a receiver that is a plain expression (`foo()`), whose member does not name a file or
     container declaration. An import is recognized only when the selector ends with its `)`.
     """

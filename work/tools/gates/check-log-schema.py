@@ -8,7 +8,7 @@ event header or the field spelling changes per author, so this gate pins the lex
   * every `log.debug`/`log.err` line starts with a known kebab-case event and a colon;
   * the failure and self-check events put one kebab subject (or `{s}` placeholder) after the colon;
   * every field key is lower snake_case and comes from the declared vocabulary;
-  * the promotion vocabulary is closed: `LocalAddress.PromotionReason` members, the `.note` producers and
+  * the promotion vocabulary is closed: `AllocStorage.PromotionReason` members, the `.note` producers and
     `PROMOTION_REASONS` are one set;
   * the debug environment switches stay gone: no `getenv` and no `ZIG_CO_*` in the pass.
 
@@ -88,7 +88,7 @@ SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
 PROMOTION_REASONS = {"crosses_suspend", "address_escape", "delivery_cell"}
-# The enum now owns `LocalAddress.zig`: the file is that type, so the declaration is file-root.
+# The enum now owns `AllocStorage.zig`: the file is that type, so the declaration is file-root.
 # Anchoring on `PromotionReason` would match a decoy added earlier, so the pattern still requires the
 # `enum` body and its `};`; the member scan stays inside that body.
 PROMOTION_ENUM = re.compile(r"const PromotionReason = enum \{(.*?)\n\};", re.S)
@@ -345,14 +345,14 @@ def check_promotion_reasons(text, problems):
     """
     match = PROMOTION_ENUM.search(text)
     if match is None:
-        problems.append("`LocalAddress.PromotionReason` enum not found; the promotion vocabulary cannot be checked")
+        problems.append("`AllocStorage.PromotionReason` enum not found; the promotion vocabulary cannot be checked")
         return 0
     members = set(PROMOTION_MEMBER.findall(match.group(1)))
     producers = set(PROMOTION_PRODUCER.findall(text))
     for name in sorted(members - producers):
         problems.append(f"promotion reason `{name}` is declared but no `.note` call produces it")
     for name in sorted(producers - members):
-        problems.append(f"promotion reason `{name}` is produced but not declared in `LocalAddress.PromotionReason`")
+        problems.append(f"promotion reason `{name}` is produced but not declared in `AllocStorage.PromotionReason`")
     for name in sorted(members ^ PROMOTION_REASONS):
         problems.append(f"promotion reason `{name}` is not in `PROMOTION_REASONS`")
     return len(members)

@@ -12,7 +12,7 @@
 
 ## 0. 结论
 
-`LocalAddress` 那种收拢目前只有 `alloc` 局部一条做到了：它有自己的 `Placement` union 与
+`AllocStorage` 那种收拢目前只有 `alloc` 局部一条做到了：它有自己的 `Placement` union 与
 `PromotionReason` 闭集，`SlotLayout` 用一个穷尽 `switch` 消费它。**其余四条（`zcall` 结果、
 value container、`@yield` resume 值、SSA spill）共享的分类器是一条，但共享的“决策答案”不是**：
 它们的答案是散在 `PlanTables`、`SlotLayout`、`SpillRecord` 三个 struct 里的八张表的
@@ -32,9 +32,9 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 
 | 面 | `alloc` 局部 | `zcall` 结果 | value container | `@yield` resume 值 | SSA spill |
 |---|---|---|---|---|---|
-| 判据 | `LocalAddress.Flow`（地址闭包）→ `decidePlacement` | `ValuePlacement.zInstResultStaysInSegment` | `ValuePlacement.valueContainerStaysInSegment` | **复用** `ValuePlacement.zInstResultStaysInSegment` | `SpillAnalysis.analyze` 内联 |
+| 判据 | `AllocStorage.Flow`（地址闭包）→ `decidePlacement` | `ValuePlacement.zInstResultStaysInSegment` | `ValuePlacement.valueContainerStaysInSegment` | **复用** `ValuePlacement.zInstResultStaysInSegment` | `SpillAnalysis.analyze` 内联 |
 | 最终分类器 | `classifySuspendCrossing` | 同左 | 同左（锚在投递） | 同左 | `crossesSuspend` |
-| 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacement.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillRecord.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
+| 决策答案 | `AllocStorage.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacement.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillRecord.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
 | 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (ValuePlacement.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacement.valueContainer(…))` | 同函数 `switch (ValuePlacement.resumeValue(…))` | `SpillAnalysis.analyze`（集合）+ `SlotLayout.init`（分配） |
 | 表的所有者 | `SlotLayout.alloc_stack` + `PlanTables.alloc_frame` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillRecord`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.callResultLocation` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
@@ -45,7 +45,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | `emitsNothing` 过滤 | 不需要（地址面） | 有 | 有 | 有（复用 zcall 判据） | 有 |
 
 行号（指纹 `fed6f1acb5…` 那一版的读数，只作取证；上表按当前树，重构后新增的类型按名字查）：`SpillRecord` `:6751`、`SuspensionGraph` `:7019`、
-`SpillAnalysis.analyze` `:8160`、`LocalAddress` `:8253`、`ValuePlacement.zInstResultStaysInSegment` `:9084`、
+`SpillAnalysis.analyze` `:8160`、`AllocStorage` `:8253`、`ValuePlacement.zInstResultStaysInSegment` `:9084`、
 `ValuePlacement.valueContainerStaysInSegment` `:9177`、`CallResultTarget` `:9574`、
 `targetAcceptsCalleeResult` `:9612`、`callResultLocation` `:9960`、`PlanTables` `:12000`、
 `SlotLayout` `:12342`（`init` 的放置段 `:12395–12521`）、`PlacementAudit.report` `:12628`、
@@ -73,7 +73,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 ## 3. 实质不统一的地方
 
 1. **“最小存储”这个判据在五处各写一遍，只有一处有名字。** `alloc` 得到
-   `LocalAddress.Placement`；其余四条得到的是“两张表谁 `contains` 谁”。`locals-placement`
+   `AllocStorage.Placement`；其余四条得到的是“两张表谁 `contains` 谁”。`locals-placement`
    的聚合（`PlacementAudit.report`）因此成了这五类放置的唯一权威表达——它用约两百行
    `if/else` 累加字节，改一条规则必须同时改那里的分支。
 2. **决策散在 `SlotLayout.init` 的三段匿名块里。** loop-switch、容器、alloc、投递、yield 依次
@@ -100,7 +100,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 7. ~~**`ReadShape` 枚举泄漏了同一份家族清单的一部分。**~~ —— **已落地**（`3bc669c8`）。`ReadShape`
    已由 `ReadSource` 取代：它按类型区分“有槽 / 无槽”，`ZeroWidthOrigin` 只剩两个来源
    （`container` / `z_inst`，token `container-reads` / `zero-width-reads`）。
-8. ~~**全仓没有一处类型表达“这五条是一个家族”。**~~ —— **已裁定：不需要**。`LocalAddress` 是
+8. ~~**全仓没有一处类型表达“这五条是一个家族”。**~~ —— **已裁定：不需要**。`AllocStorage` 是
    alloc 专属命名空间，`SpillRecord` 是独立的 leaf 记录（`SpillAnalysis.analyze`），
    `CallResultTarget` 在 `Delivery`（`callResultLocation` 旁）、`SlotLayout` 在后部，这个分布保留。理由是 §4.2 那条：五条共享的是
    **问题与词汇**，不是存储 —— 五条各有自己的锚点（下一节开头列了这四条），一个共同所有者要么
@@ -132,10 +132,10 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
    两张表里，因为 call result / container / resume value 各有自己的 alloca、槽表与 direct 标记 ——
    四条路径共享的是**问题与词汇**，不是存储。
 
-   词汇共用但类型分开，正是原先那句“共用词汇但不共用一个 enum”的落地：`LocalAddress.Placement`
+   词汇共用但类型分开，正是原先那句“共用词汇但不共用一个 enum”的落地：`AllocStorage.Placement`
    答“storage 去哪”（答案改写每个地址 use），`PlacementAudit.Placement` 是照它们分档的词汇表，
    `ValuePlacement` 答“live range 被哪块存储覆盖”。三者在不同文件，外部引用由容器限定；
-   `LocalAddress` 自己内部写 `Placement` 即可——单文件时代与外层 `Placement` 的同名歧义已随拆分
+   `AllocStorage` 自己内部写 `Placement` 即可——单文件时代与外层 `Placement` 的同名歧义已随拆分
    消失。这条分层不是负担而是判据：一个概念一个词，读到哪里由容器指明。
 
    `ValuePlacement.direct` 带一个可选 `Air.Inst.Index`，指向被这次投递取代了 store 的那个
@@ -177,7 +177,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
 
 ## 5. 源码锚点
 
-* `src/z_lowering/`：`SpillRecord`、`SpillAnalysis.analyze`、`LocalAddress`（`Placement` /
+* `src/z_lowering/`：`SpillRecord`、`SpillAnalysis.analyze`、`AllocStorage`（`Placement` /
   `PromotionReason` / `Flow.decide` / `decidePlacement`）、`ValuePlacement.zInstResultStaysInSegment`、
   `ValuePlacement.valueContainerStaysInSegment`、`CallResultTarget`、`storeAcceptsCalleeResult`、
   `targetAcceptsCalleeResult`、`Emitter.callResultLocation`、`Emitter.valueContainerPtr`、

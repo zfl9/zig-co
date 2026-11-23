@@ -1,7 +1,7 @@
 # 放置判据：CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
-> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`LocalAddress.Flow`，以及
+> `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`AllocStorage.Flow`，以及
 > 五个消费「跨挂起」判据的站点。本文是设计记录，只作参考、**不作判据**；语义权威是
 > `docs/z-spec.md`（现行规则都在这里与源码注释），已评估、不做的方向在
 > `docs/closed-issues.md`，纪律与命名在 `docs/conventions.md`，当前待办见 `docs/open-issues.md`。
@@ -34,7 +34,7 @@
 同一近似的已知缺陷（全部偏保守，即错的方向是多付帧字节，不是错值）：
 
 1. 循环里 `use(obj); @yield(); break;` —— 挂起后没有回到下一次 use 的路径，仍判回边携带。
-   这是当初 `open-issues.md` 登记的症状，现在由 `tests/local-loop-exit-not-carried.zig` 钉住。
+   这是当初 `open-issues.md` 登记的症状，现在由 `tests/alloc-loop-exit-not-carried.zig` 钉住。
 2. 子 body 里的 `store` 不算屏障：旧子句只扫读所在 body 的直接成员，而段号无法证明「这条写支配
    这条读」。代码把这一点钉成响亮失败而不是默默放宽；图上的「绕回定义的路径」才是今天的答案。
 3. 同一 natural loop 里的任意挂起点都算「读之前的挂起」，不问从它出发是否可达该读。
@@ -241,7 +241,7 @@ classifySuspendCrossing(d, u) =
 | 值级 spill（`SpillAnalysis.analyze` / `emitSpills`） | 定义指令 | user 表里的读 | 两处必须同一判定，否则漏改一条读 |
 | z 指令槽（`ValuePlacement.zInstResultStaysInSegment`） | `zcall` / `@yield` | 直接操作数里的读 | z 指令本身是挂起点，可用点是续点 |
 | 容器槽（`ValuePlacement.valueContainerStaysInSegment`） | **投递**（`br` 或 `zcall` 续点） | 消费者 | 投递之间不互比：它们的臂互斥，只有一条执行 |
-| alloc 局部（`LocalAddress.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
+| alloc 局部（`AllocStorage.Flow.noteCrossesSuspend`） | `alloc` | 派生出的存储访问 | 地址闭包（层 2）不变 |
 | resume 值 | `@yield` | 直接操作数里的读 | 与 z 指令槽同一个函数 |
 
 投递面锚在投递上而不是容器指令上：容器指令是“站在 body 前面”的头部，它从不写槽；而**读**做锚
@@ -268,7 +268,7 @@ cleanup 体的那次重复记录。
 
 ## 5. 层 2 的现状与封闭世界
 
-`LocalAddress.Flow` 的 `classify` 把地址的每种角色分成三类动作：`access`（存储访问）、
+`AllocStorage.Flow` 的 `classify` 把地址的每种角色分成三类动作：`access`（存储访问）、
 `borrow`（`@spawn`/`@resume`/`@cancel` 的全部操作数）、`escape`。前两类过层 1，第三类
 无条件进帧。问题在于 `escape` 这一列混着两种性质完全不同的东西：
 
@@ -311,7 +311,7 @@ tracked .address --br--> block_inst 成为 .carrier
 
 - 收益上限：`address_escape` 42 行 / 36 例（657 例语料，`perf-baseline.md` §2.19）。
 - 风险：错误方向是**悬垂栈地址**，比多付 4 字节严重一个数量级。因此这一步带值敏感钉子
-  （`tests/local-call-return-address.zig` 是 `address_escape` 的正控），`local-address-reach`
+  （`tests/alloc-call-return-address.zig` 是 `address_escape` 的正控），`alloc-storage-reach`
   门的精确计数随改随更。
 - 这一步**不依赖 CFG**，可以独立于 §4 落地。
 
@@ -358,7 +358,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 **节点 1 验收读数**（指纹 `b913b356…`，Debug）：`run-tests` **661/661**、`run-reject` **98/98**、
 `run-unit` **76/76**、`gates` **40/40**、ReleaseSafe **661/661**、ReleaseFast **660/661**
-（唯一 `resume-after-done-panics` 是 safety-only 用例，与水线一致）；`tests-probe/local-loop-exit-not-carried.zig`
+（唯一 `resume-after-done-panics` 是 safety-only 用例，与水线一致）；`tests-probe/alloc-loop-exit-not-carried.zig`
 通过。
 
 **语料级对照读数**（同一构建，`ZIG_CO_ZFLAGS="--debug-log z_lowering"` 全量）：`segment-decisions`
@@ -387,22 +387,22 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 2：五条路径统一到新判据（完成）
 
-5. `LocalAddress.decidePlacement` / `ValuePlacement.zInstResultStaysInSegment` / `ValuePlacement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
+5. `AllocStorage.decidePlacement` / `ValuePlacement.zInstResultStaysInSegment` / `ValuePlacement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
    **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifySuspendCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
-6. `LocalAddress.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
+6. `AllocStorage.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
    不在发射序里是内部不变量（abort）。
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
-   外围工具（`check-live-across-suspend-reach.py`、`check-local-address-reach.py`、`frame-bytes.py`、
+   外围工具（`check-live-across-suspend-reach.py`、`check-alloc-storage-reach.py`、`frame-bytes.py`、
    `log-schema`）已改；`perf-baseline.md` 的历史读数不重写，新读数见 §11。
 7. 支配自检没有单独进 pass：见 §4.3 末——`checkEmitOrder` 已经在做，而且真报了错（§4.1 第 4 条）。
 
 **验收读数**（见 §11）：`run-tests` 661/661，`alloc-placement` 只有 1 个局部换到栈、没有反向；
 `frame_bytes` 组和 12,511 → 12,384；`spills` 的 `frame` 232 → 217。新增钉子
-`tests/local-loop-exit-not-carried.zig` 由 `check-local-address-reach.py` 精确计数。
+`tests/alloc-loop-exit-not-carried.zig` 由 `check-alloc-storage-reach.py` 精确计数。
 
 ### 节点 3：B 类 escape 建模（层 2）—— 已落地，预估被证伪
 
@@ -416,9 +416,9 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    - 两个 try 指令在 `lowerTries` 之后就不是 body 成员了（body 里躺的是 flag／payload 替身），
      `buildUsersIndex` 只收录 `pos_of` 命中的指令 ⇒ 它们永远不会以“user”的身份出现；地址流经
      替身，照常被判。若哪天出现新的发射形状落到这两条臂上，闭合是唯一安全答案。
-10. ✓ 门与钉子：`check-local-address-reach.py` 加 `local-br-block-result`，精确计数
+10. ✓ 门与钉子：`check-alloc-storage-reach.py` 加 `alloc-br-block-result`，精确计数
     `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（块结果不再算
-    发布）。钉子 `tests/local-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
+    发布）。钉子 `tests/alloc-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
     读全在挂起之前 ⇒ 留栈（值断言 23）、读写在挂起之前而回边把它带到挂起之后 ⇒ 进帧且报
     `live-across-suspend: kind=local`（值断言 2）。
 
@@ -496,7 +496,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 | # | 组件 | 结论 |
 |---|---|---|
 | 1 | CFG 可达性（层 1） | **取代**静态段号判据与 `loop_carried`；`EmissionOrder` 的 `pos_of` 与 body tree 保留 |
-| 2 | `LocalAddress.Flow` 地址闭包（`LocalAddress.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
+| 2 | `AllocStorage.Flow` 地址闭包（`AllocStorage.State` 状态机 + 派生边） | **保留**，基本不改：它服务层 2 的地址面，与活跃性叠加而非替代；改动只在 `noteCrossesSuspend` 的段子句换成层 1 的裁决 |
 | 3 | `alloc` 的 escape 收窄 | **只收窄 B 类**（`br`/dispatch/try 的 CFG 边投递），A 类保持 fail-closed |
 
 一个近似、五个所有者收敛成「一张 def-use 图 + 一条共存判据 + 一个捕获上界」。
@@ -536,7 +536,7 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 `spill` 那一行（`loop-switch-stack-placement` 的 `anchor=13`）在节点 1 的影子对照里两侧都判 frame，
 所以它的放置没有变——变的是它现在会打一行日志。
 
-上表两列都含 661 例。新钉 `tests/local-loop-exit-not-carried.zig` 加进来之后（**662 例**）是：
+上表两列都含 661 例。新钉 `tests/alloc-loop-exit-not-carried.zig` 加进来之后（**662 例**）是：
 650 例有帧 / 1,144 帧、组和 **12,406 B**、均帧 14.0；`alloc-placement` total=500 stack=**97**
 frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 
@@ -547,7 +547,7 @@ frame=**403**（新钉自己的 6 个局部里 2 个留栈、4 个进帧）。
 | 量 | 块结果算逃逸 | 块结果是派生 |
 |---|---|---|
 | 帧组和 | 12,430 B | **12,426 B**（−4） |
-| 逐例差异 | — | 只有 `local-br-block-result`：36 → 32 B |
+| 逐例差异 | — | 只有 `alloc-br-block-result`：36 → 32 B |
 | `locals` 放置 frame | 509 | **508** |
 
 其余 662 例逐例 Δ0 —— 与逃逸普查一致：语料里 `br` 一次都没当过逃逸，「42 行／36 例」的预估

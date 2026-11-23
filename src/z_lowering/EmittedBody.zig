@@ -13,7 +13,7 @@ const AirView = @import("./AirView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
-const LocalAddress = @import("./LocalAddress.zig");
+const AllocStorage = @import("./AllocStorage.zig");
 const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -716,7 +716,7 @@ pub fn assertAllocPlacements(
                 // call, whose operands are the task, the frame and the result location. So a call
                 // left in this body is an ordinary one, and the table's answer covers it.
                 const tag = AirView.tagOf(sema, inst);
-                if (LocalAddress.escapesByTag(tag)) abortCompilation(
+                if (AllocStorage.escapesByTag(tag)) abortCompilation(
                     "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );

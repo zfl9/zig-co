@@ -491,7 +491,7 @@ expect_green borrow_map_else python3 "$TOOLS/check-borrow-lifetimes.py" \
 # into a pure one -- the rules then skip it and the gate reports a clean sweep over code it never
 # looked at. `escapesByTag` is pure, so making it grow has to move the impure count by exactly one.
 clone_lowering borrow_slash
-python3 - "$T/borrow_slash/z_lowering/LocalAddress.zig" <<'PY'
+python3 - "$T/borrow_slash/z_lowering/AllocStorage.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 anchor = 'fn escapesByTag(tag: Air.Inst.Tag) bool {'
@@ -930,10 +930,10 @@ PY
 expect_red log_schema_doc 'in EVENTS but not documented' python3 "$TOOLS/check-log-schema.py" --doc "$T/log_schema_doc/failure-handling.md"
 
 # 25d. log schema promotion vocabulary: a reason the file-owned enum does not know. A member the
-# counts never print is a dead rule in the schema, so adding one to `LocalAddress.zig` must make the
+# counts never print is a dead rule in the schema, so adding one to `AllocStorage.zig` must make the
 # gate report the drift instead of trusting the closed vocabulary.
 clone_lowering log_schema_promotion
-python3 - "$T/log_schema_promotion/z_lowering/LocalAddress.zig" <<'PY'
+python3 - "$T/log_schema_promotion/z_lowering/AllocStorage.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 start = t.index('const PromotionReason = enum {')
@@ -1140,7 +1140,7 @@ expect_red graph_arm_table 'TagSets.container and upstream' \
 # fallthrough answers `.escape` -- a silent promotion of every local whose address reaches the tag,
 # which no case's verdict can see. The report has to name the tag and the allowlist it belongs in.
 clone_lowering role_missing
-python3 - "$T/role_missing/z_lowering/LocalAddress.zig" <<'PY'
+python3 - "$T/role_missing/z_lowering/AllocStorage.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "        .is_null_ptr, .is_non_null_ptr, .is_err_ptr, .is_non_err_ptr => .access,"
