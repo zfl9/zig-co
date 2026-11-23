@@ -770,13 +770,6 @@ const ReadSource = union(enum) {
 const ZeroWidthOrigin = enum {
     container,
     z_inst,
-
-    pub fn token(self: ZeroWidthOrigin) []const u8 {
-        return switch (self) {
-            .container => "container-reads",
-            .z_inst => "zero-width-reads",
-        };
-    }
 };
 
 /// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the
@@ -808,7 +801,12 @@ fn placeReads(
             // No runtime bits and no single value: a comptime-only type (`type`,
             // `comptime_int`), which Sema keeps out of runtime values (see `singleValueRef`).
             // Refusing here keeps the pass from parking a value its readers could not name.
-            return self.failures.refuse(FailureChannel.decodeAirFailure(origin.token()));
+            // Pick the literal here: the enum value is runtime, but both tokens are static and the
+            // origin helper takes a comptime token so its log record and Failure cannot drift.
+            return switch (origin) {
+                .container => self.failures.refuse(FailureChannel.decodeAirFailure("container-reads")),
+                .z_inst => self.failures.refuse(FailureChannel.decodeAirFailure("zero-width-reads")),
+            };
         },
     };
     var walker: RefRewriter = .{ .sema = self.sema };

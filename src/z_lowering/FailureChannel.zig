@@ -1,4 +1,12 @@
 //! Failure channel in the lowering pass.
+//!
+//! Owns the failure vocabulary (`Failure`, `Error`), the body's first-failure ledger
+//! (`FailureSink`), the always-on assertion primitives, and the origin helpers that write one
+//! debug record and return the classified reason from the same place.
+//!
+//! It does not word the user diagnostic (`Diagnostics`), roll back AIR (`AirChecks`), or decide a
+//! spawn refusal (`TaskSpawn`). Those modules consume the vocabulary here; the leaf owns only what
+//! every layer needs to report and transport a failure.
 
 // Navigation map (file order; every section banner repeats the name below).
 //   Failure channel
@@ -9,11 +17,11 @@ const Zcu = @import("../Zcu.zig");
 
 pub const log = std.log.scoped(.z_lowering);
 
-// Memory layout pin: the @ptrCast sites in this file reinterpret between u32 (AIR extra
-// storage) and Index/Ref. Both enums are u32-tagged (4 bytes, align 4) by construction;
-// this pins that assumption at compile time so a future tag-type change fails loudly
-// here instead of silently corrupting extra traffic. The array sizes cover the [2]Ref
-// payloads that cross the same casts; equal element size alone would not pin them.
+// Memory layout pin: AIR extra stores u32 words, and the pass reinterprets those words as
+// Inst.Index/Inst.Ref slices at its cast sites. Both enums are u32-tagged (4 bytes, align 4)
+// by construction; pin that assumption at compile time in the leaf every reader imports so a
+// future tag-type change fails loudly here instead of silently corrupting extra traffic. The
+// array sizes pin the two-element payload shapes as well; equal element size alone would not.
 comptime {
     debugAssert(@sizeOf(Air.Inst.Index) == 4);
     debugAssert(@sizeOf(Air.Inst.Ref) == 4);
@@ -38,12 +46,14 @@ pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 /// `why` carries the facts that make the failure readable, exactly as `abortCompilation` does: an
 /// invariant stated as "placed={d} collected={d}" answers the first question a reader of the crash
 /// asks -- which two numbers disagreed -- without a second run under a debugger. `args` is `anytype`
-/// so the no-argument call sites stay `alwaysAssert(ok, "...")` with an empty tuple, the same
+/// so a no-argument call site spells the empty tuple: `alwaysAssert(ok, "...", .{})`, the same
 /// signature `abortCompilation` already has.
 ///
-/// Naming: `alwaysAssert`/`debugAssert` are the assertion primitives; higher-level helpers may
-/// keep the `assert*` prefix (`assertBodyShape`, `assertMatches`). `assert*` says "this
-/// must hold or the compiler is broken"; `check*` says "decide, and the caller answers with a failure on a no".
+/// Naming: `abortCompilation` and `alwaysAssert` are the exported assertion primitives, and
+/// higher-level helpers may keep the `assert*` prefix (`assertBodyShape`, `assertMatches`).
+/// `debugAssert` is the file-local alias described below, not part of that export surface until a
+/// pass module has a real caller. `assert*` says "this must hold or the compiler is broken";
+/// `check*` says "decide, and the caller answers with a failure on a no".
 pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
     if (!ok) abortCompilation(why, args);
 }
@@ -51,7 +61,9 @@ pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
 /// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
 /// path and a release build still has an always-on guard for the same invariant; compile-time
 /// blocks may also use it because no runtime code is produced. It deliberately does not route
-/// through `abortCompilation`: routing it there would make it always-on.
+/// through `abortCompilation`: routing it there would make it always-on. It stays file-local while
+/// no pass module calls it: `pub-visibility` rejects an export without an external caller, so the
+/// alias becomes a public primitive together with the first real call site.
 const debugAssert = std.debug.assert;
 
 /// Why the pass gave up on a body. The top-level split is **who can fix it**: a shape failure names
@@ -192,9 +204,9 @@ pub const Failure = union(enum) {
                 dangling_or_out_of_order_use,
 
                 /// The word this violation is recorded and reported under. The `lowered-` prefix
-                /// marks the family (`emit-verify-*`, `body-tree-*`) while the rest is the invariant's
-                /// own name, so a reader greps one string in the `self-check:` line, the ICE note
-                /// and `failure_detail=` and finds all three.
+                /// marks this family, alongside the `emit-verify-*` and `body-tree-*` families, while
+                /// the rest is the invariant's own name, so a reader greps one string in the
+                /// `self-check:` line, the ICE note and `failure_detail=` and finds all three.
                 pub fn token(self: LoweredAirViolation) []const u8 {
                     return switch (self) {
                         .main_body_unreadable => "lowered-main-body-unreadable",
@@ -342,7 +354,7 @@ pub const FailureSink = struct {
 /// keeps the origin for the debug transcript, the failure carries it as debug detail while `Failure`
 /// chooses the wording, and one writer per channel keeps the two from drifting apart
 /// (`check-failure-origins.py` checks that shape).
-pub fn decodeAirFailure(origin: []const u8) Failure {
+pub fn decodeAirFailure(comptime origin: []const u8) Failure {
     log.debug("failure: {s}", .{origin});
     return .{ .internal = .{ .decode = .{ .air = origin } } };
 }
@@ -362,7 +374,7 @@ pub fn decodeAirFailureFmt(
 /// Record that the callee a `zcall` names could not be read. Sema checked that callee and emitted
 /// the call, so a step that cannot get to its body or its inferred error set has misread what it
 /// was handed -- `.decode.callee`, not a shape the program could avoid.
-pub fn decodeCalleeFailure(origin: []const u8) Failure {
+pub fn decodeCalleeFailure(comptime origin: []const u8) Failure {
     log.debug("failure: {s}", .{origin});
     return .{ .internal = .{ .decode = .{ .callee = origin } } };
 }
@@ -516,4 +528,29 @@ test "every emitted-body verdict has its own family token" {
     }
     // The six verdicts of the emission-stage checks.
     try std.testing.expectEqual(@as(usize, 6), count);
+}
+
+// The sink is the only stateful contract here. Expansion loops refuse at several sites and keep
+// walking, so a later refusal must not replace the one the boundary reports, and `absorb` must stop
+// only the tag whose reason the sink already holds.
+test "failure sink keeps the first failure and absorbs only the lowering tag" {
+    var sink: FailureSink = .{};
+    const first: Failure = .{ .internal = .{ .decode = .{ .air = "first-origin" } } };
+    const later: Failure = .{ .shape = .nesting_limit };
+
+    const first_refusal: Error!void = sink.refuse(first);
+    const later_refusal: Error!void = sink.refuse(later);
+    try std.testing.expectError(error.ZLoweringFail, first_refusal);
+    try std.testing.expectError(error.ZLoweringFail, later_refusal);
+
+    try std.testing.expect(sink.first != null);
+    const kept = sink.first.?;
+    try std.testing.expectEqualStrings("internal", kept.debugTag());
+    try std.testing.expectEqualStrings("first-origin", kept.debugDetail());
+
+    try sink.absorb(error.ZLoweringFail);
+    try std.testing.expectEqualStrings("first-origin", sink.first.?.debugDetail());
+
+    try std.testing.expectError(error.OutOfMemory, sink.absorb(error.OutOfMemory));
+    try std.testing.expectError(error.AnalysisFail, sink.absorb(error.AnalysisFail));
 }
