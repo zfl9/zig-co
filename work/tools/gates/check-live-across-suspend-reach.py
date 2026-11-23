@@ -59,7 +59,7 @@ CASES = (
     "loop-switch-stack-placement",
 )
 RUN_ROOT = "work/log/gate-live-across-suspend-reach"
-COUNT_KINDS = ("z_inst", "container", "register_value", "local")
+COUNT_KINDS = ("z_inst", "container", "register_value", "alloc")
 CROSSES_REASON = "crosses_suspend"
 SUSPEND_LINE = re.compile(r"live-across-suspend: kind=(\w+) ")
 PROMOTION_LINE = re.compile(r"alloc-promotion: reason=(\w+)")

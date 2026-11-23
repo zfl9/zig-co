@@ -28,8 +28,8 @@ pub fn main() !void {
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = try rt.state.done;
     if (got != 42) {
-        std.debug.print("FAIL alloc-free-cross: got {d} want 42\n", .{got});
+        std.debug.print("FAIL allocator-alloc-free-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok alloc-free-cross: {d}\n", .{got});
+    std.debug.print("ok allocator-alloc-free-cross: {d}\n", .{got});
 }

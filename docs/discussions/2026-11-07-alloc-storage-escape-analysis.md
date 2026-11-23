@@ -1,8 +1,8 @@
-# 局部放置：地址流与逃逸判据
+# alloc 存储：地址流与逃逸判据
 
 本文解释 `AllocStorage.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
-回归钉在 `tests/local-{derived-address,drive-arg}-*.zig` 与门 `alloc-storage-reach`；跨挂起可达性本身
+回归钉在 `tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-storage-reach`；跨挂起可达性本身
 （`SuspensionGraph.classifySuspendCrossing`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
 本文只讲地址流这一半。
 
@@ -376,7 +376,7 @@ while (round < 4) : (round += 1) {
 * `tests/alloc-derived-address-cross-segment.zig`：同形状的访问落在 `@yield` 之后，`frame`
   （含两个用户 cell 形状）；
 * `tests/alloc-derived-address-loop-carried.zig`：派生访问被回边带到挂起点之后，`frame`，
-  并打 `live-across-suspend: kind=local`；
+  并打 `live-across-suspend: kind=alloc`；
 * `tests/alloc-drive-arg-same-segment.zig`：`@spawn(..., .{&x})`，新 task 只在本次 drive 内读；
   `stack`；
 * `tests/alloc-drive-arg-cross-segment.zig`：`x` 在 `@yield` 前声明、spawn 在之后；

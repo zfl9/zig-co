@@ -455,7 +455,7 @@ GPA/Debug 的数字不是协程开销：163 B/任务、21.9 µs/任务是 safety
 
 语料里影响很小（locals 进帧 556/964），但新程序里的“临时大 buffer”在旧判据下会直接变成每任务
 内存。旧读数与验收保留在 `perf-baseline.md` §2.19 与
-`docs/discussions/2026-11-07-local-address-placement-escape-analysis.md`；当时建议的
+`docs/discussions/2026-11-07-alloc-storage-escape-analysis.md`；当时建议的
 workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指针/slice。
 
 ### 6.6 头预算的钉子只覆盖 `void` 配置

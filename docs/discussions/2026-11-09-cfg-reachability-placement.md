@@ -273,7 +273,7 @@ cleanup 体的那次重复记录。
 无条件进帧。问题在于 `escape` 这一列混着两种性质完全不同的东西：
 
 > 记录时的三种动作。此后 `observe`、`carrier_field`、`silent`、`derived` 各自成档，角色表共七态
-> （机制见 `2026-11-07-local-address-placement-escape-analysis.md`）；这一节的分类问题与结论不变。
+> （机制见 `2026-11-07-alloc-storage-escape-analysis.md`）；这一节的分类问题与结论不变。
 
 | 类别 | 成员 | 性质 | 可收窄？ |
 |---|---|---|---|
@@ -420,7 +420,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
     `total=4 stack=1 frame=3`，并额外断言该例**不得**出现 `address_escape`（块结果不再算
     发布）。钉子 `tests/alloc-br-block-result.zig` 三个 zfn：读在挂起之后 ⇒ 进帧（值断言 17）、
     读全在挂起之前 ⇒ 留栈（值断言 23）、读写在挂起之前而回边把它带到挂起之后 ⇒ 进帧且报
-    `live-across-suspend: kind=local`（值断言 2）。
+    `live-across-suspend: kind=alloc`（值断言 2）。
 
 **预估被证伪的过程**（这条记在这里，因为它是“只降不升”纪律的一个实例）：计划里写的是
 “B 类缺口 42 行／36 例”，那是 `address_escape` 的**全部**读数，不是那四个 tag 的。加一行

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Pin the on-demand local placement reached by the derived-address and drive-argument shapes.
+"""Pin the on-demand `.alloc` storage placement reached by the derived-address and drive-argument
+shapes.
 
-The local promotion rule is an optimization: a local left in the frame still runs, so the value
+The `alloc` promotion rule is an optimization: an `.alloc` left in the frame still runs, so the value
 assertions in the corpus cannot distinguish a working closure from one that stopped recognizing a
 safe derivation. These pins make the placement counts the observable. The same-segment case must keep
 every local on the stack, the cross-segment and ordinary-call cases must move theirs into the frame,
@@ -10,7 +11,7 @@ pointer value crossed a suspension first.
 
 The reason lines separate the shapes the counts cannot: `alloc-derived-address-loop-carried` is
 reached by a suspension the loop carries back around the read, which the lowering names in a
-`live-across-suspend: kind=local` line, while `alloc-derived-address-cross-segment` is reached by a
+`live-across-suspend: kind=alloc` line, while `alloc-derived-address-cross-segment` is reached by a
 suspension written between the two and reports no such line. Both end in the same promotion reason
 (`crosses_suspend`), so the event is what tells a loop-carried crossing from an ordinary one.
 
@@ -121,12 +122,12 @@ def main() -> int:
     loop_text = pins.text("alloc-derived-address-loop-carried")
     if "alloc-promotion: reason=crosses_suspend" not in loop_text:
         faults.append("alloc-derived-address-loop-carried: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=local" not in loop_text:
+    if "live-across-suspend: kind=alloc" not in loop_text:
         faults.append("alloc-derived-address-loop-carried: no crossing the loop carries back")
     cross_text = pins.text("alloc-derived-address-cross-segment")
     if "alloc-promotion: reason=crosses_suspend" not in cross_text:
         faults.append("alloc-derived-address-cross-segment: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=local" in cross_text:
+    if "live-across-suspend: kind=alloc" in cross_text:
         faults.append("alloc-derived-address-cross-segment: crossing reported as loop-carried")
     if "alloc-promotion: reason=address_escape" not in pins.text("alloc-call-return-address"):
         faults.append("alloc-call-return-address: address_escape reason not reached")
@@ -135,7 +136,7 @@ def main() -> int:
     br_text = pins.text("alloc-br-block-result")
     if "alloc-promotion: reason=crosses_suspend" not in br_text:
         faults.append("alloc-br-block-result: crosses_suspend reason not reached")
-    if "live-across-suspend: kind=local" not in br_text:
+    if "live-across-suspend: kind=alloc" not in br_text:
         faults.append("alloc-br-block-result: no crossing the loop carries back")
     if "address_escape" in br_text:
         faults.append("alloc-br-block-result: a block result is still read as an escape")

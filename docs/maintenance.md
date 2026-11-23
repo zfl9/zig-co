@@ -349,7 +349,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 | 旧条目 | 状态 | 现行规则 |
 |---|---|---|
-| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=local` 区分 |
+| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=alloc` 区分 |
 | `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
 | `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
 | `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |

@@ -1063,13 +1063,14 @@ pub fn build(
 /// producer that invented a name would print a line the gate counts under no key, and the count it
 /// was meant to contribute would vanish from a total that still looked complete.
 ///
-/// The member answers "which path kept this value alive", not "what storage did it get": `local` is
-/// an address the promotion decision followed, `z_inst` a call result, `container` a value container's
-/// slot, and `register_value` a spilled definition. All four are the same observation -- a read a
-/// position comparison calls same-segment but a loop carries around to execute after a suspension --
-/// so they share one helper (`liveAcrossSuspend`) and differ only in the name they print.
+/// The member answers "which path kept this value alive", not "what storage did it get": `alloc` is
+/// a `.alloc` storage's address the promotion decision followed, `z_inst` a call result, `container`
+/// a value container's slot, and `register_value` a spilled definition. All four are the same
+/// observation -- a read a position comparison calls same-segment but a loop carries around to
+/// execute after a suspension -- so they share one helper (`liveAcrossSuspend`) and differ only in
+/// the name they print.
 pub const LiveAcrossSuspendKind = enum {
-    local,
+    alloc,
     z_inst,
     container,
     register_value,

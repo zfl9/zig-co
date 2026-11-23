@@ -431,7 +431,7 @@ const Flow = struct {
                 @intFromEnum(use_inst),
             });
         }
-        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.alloc_inst, use_inst))
+        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.alloc_inst, use_inst))
             self.note(.crosses_suspend, use_inst);
     }
 

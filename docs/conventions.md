@@ -835,7 +835,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `_idx` | 偏移/序号/InternPool 索引/循环下标 | `case_idx`、`inst_idx`、`param_idx` |
 | `_label` | 标签号 | `then_label`、`continuation_label` |
 | `_slot` | 单个帧/存储槽（版式单元） | `child_slot`、`param slot`、`appendLocalSlot` |
+| `_stack` | 放置的栈档（集合；或映射到入口区 alloca 的指令） | `alloc_stack`；`call_result_stack`、`value_container_stack`、`loop_switch_stack` |
 | `_frame` | 放置的帧档（值是槽号） | `alloc_frame`、`call_result_frame`、`value_container_frame`、`yield_frame` |
+| `_direct` | 放置的就地档（集合；值不占存储，读者就地读产生它的指令） | `yield_direct` |
 | `_pos` | 指令列表中的位置 | `first_call_pos`、`slot_pos` |
 | `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |
 | `_body` | body 种类/编号 | `then_body`、`body_id` |
