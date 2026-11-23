@@ -401,8 +401,11 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 #### `FlatPlan.zig`（145 行，3 pub，1 test）
 - **职责**：纯数据计划：每个体一个入口标签（体 0 = 标签 0）、每个容器一个 join 标签
   （`after_label`）、每个挂起点一个续点标签（`cont_label`）与稠密序号（`suspend_ordinal`）、
-  `pc_ty` 自适应、`lowered_try_of`。
-- **不做**：走查、判据。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
+  `pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属（`lowered_try_of`），以及
+  与计划同寿命的操作数审计记录（`missed_refs`，由 `build` 自己扫描）与缺口原因（`audit_reason`）。
+  重建时 `build` 通过参数接管已有的替身表，不重新发现替身。
+- **不做**：控制流走查、发射序和放置判据。唯一的审计扫描只产出 `missed_refs`，不回答任何
+  放置问题。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
 - **第一处**：模块 doc 与 `build` 的 doc。
 
 #### `EmissionOrder.zig`（413 行，5 pub）
@@ -669,7 +672,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
 | `SuspensionGraph.zig` | 模块 doc ＋ `build` 的 12 臂目录 | 以为 `forward` 与 `back_edge` 可以合并 |
 | `SpillAnalysis.zig` | `analyze` 的候选过滤 | 以为它会分配槽 |
-| `FlatPlan.zig` | 模块 doc（标签是名字不是位置） | 以为扫描顺序需要等于发射顺序 |
+| `FlatPlan.zig` | 模块 doc（四组记录：标签 / ordinal+pc / provenance / audit） | 以为 `missed_refs` 是外部临时量，或扫描顺序需要等于发射顺序 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
 | `Operands.zig` | `visit` 按 arm 读 ＋ `PayloadWindow` | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `writeBodyAt` | 以为 `try_body` 会被定位/写回 |

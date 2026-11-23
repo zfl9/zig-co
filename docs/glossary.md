@@ -73,9 +73,9 @@
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；**resume block** = resume block head（续点 label）＋ 把跨挂起态还原为帧内可读态，随后是调用点自己的 call 或 yield 的继续 | `emitBody` |
 | resume block（续点块） | 恢复点的前半段（**代码段视角**）：resume block head（续点 label）+ 把跨挂起态还原为帧内可读态（child frame 指针/值重派生；yield 的 resume 值由 resume value save 从 `.resuming` payload 装入帧槽）。与 **materialize（物化）** 是**同一张 `yield_frame` 表的两个视角**——**materialize（物化）** 是**规划视角**（哪些值需要进槽），**resume block** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitChildCall` / `emitYieldResumeSave` |
-| dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N−1、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 lowered zfn 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 与用户 `switch`（master `switch_br`）外**全静态** `z_br`/`z_cond_br` | `appendSwitchBr` 调用点 |
-| pc | 帧首槽（`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目）。`zcall` 只在 yielded 边的 site-local 块写，done 路不写 | `FrameLayout.pc` / `suspend_ordinal` / `resumePcRef` / `appendSwitchBr` / `flushYieldEdges` |
-| dispatch 表 | 派发 switch 的目标 label 表 = [0, resume 1..N, yield, done] | `lowerZFnBodyInner` 表装配 |
+| dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N（0 = 入口，1..N = N 个挂起点的续点）、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 lowered zfn 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 与用户 `switch`（master `switch_br`）外**全静态** `z_br`/`z_cond_br` | `appendSwitchBr` 调用点 |
+| pc | 帧首槽（宽度由 `FlatPlan.pc_ty` 按挂起点数自适应取 `u8`/`u16`/`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目）。`zcall` 只在 yielded 边的 site-local 块写，done 路不写 | `FrameLayout.pc` / `FlatPlan.pc_ty` / `suspend_ordinal` / `resumePcRef` / `appendSwitchBr` / `flushYieldEdges` |
+| dispatch 表 | 派发 switch 的目标 label 表 = [入口 label 0, 第 1..N 个挂起点的续点 label]；`done`/`yield` 是出口 tail 的静态标签，不进派发 case | `BodyEmission.emit` / `FlatPlan.cont_label` |
 | setup 段 | 每个调用点首次进入段 | `emitChildCall` |
 | materialize（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 resume block 的“装入帧槽”反向）的映射 | `PlanTables.yield_frame` |
 

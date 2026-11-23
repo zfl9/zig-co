@@ -80,8 +80,9 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `PlanSession.build`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`；
-  `checkPlan` 会核对三张表的计数与每个续点标签。
+- `FlatPlan.build`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`，
+  并生成与计划同寿命的 `plan.missed_refs`；重建时通过参数接管已有替身表。`PlanSession.checkPlan`
+  会先读 `plan.audit_reason`，再核对三张表的计数与每个续点标签。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
   还要给出它的续点如何从 `plan.cont_label` 取到。
 - `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起

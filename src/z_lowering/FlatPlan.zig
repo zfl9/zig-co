@@ -11,13 +11,20 @@ const Zcu = @import("../Zcu.zig");
 
 const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
+const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 
-/// Label assignment over the flat body tree. A plan is pure data: one entry label per body
-/// (body 0 sits at the pc base, label 0), one join label per container (the position right
-/// after the container in its parent body), and one continuation label per suspend point. The
-/// continuation labels are the dispatch targets the pc already addresses, so they never move
-/// once issued; body and join labels are internal static branch targets.
+/// Flat plan of one lowered zfn body: labels, resume coordinates and the plan-era audit record.
+///
+/// Labels are names, not positions. Body entries start at label 0, every container owns a join
+/// label, and every suspend point owns a continuation label that the pc's dense dispatch already
+/// addresses; body and join labels stay internal static branch targets. The scan in `build` follows
+/// body-tree order, not emission order, and nothing here depends on the two matching.
+///
+/// The rest travels with the same rebuild epoch: `suspend_ordinal` and `pc_ty` turn a continuation
+/// into a compact resume value, `loop_body_of` and `lowered_try_of` keep body and try provenance,
+/// `missed_refs` records the operand walk's blind spots in the AIR this plan describes, and
+/// `audit_reason` names a body the scan could not read back.
 const FlatPlan = @This();
 
 body_label: std.ArrayListUnmanaged(u32) = .empty,
@@ -48,14 +55,15 @@ loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 lowered_try_of: std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry) = .empty,
 /// One past the highest label issued; labels are dense over [0, label_count).
 label_count: u32 = 1,
+/// Why this scan could not read back a tabled body. The label for that body was already issued,
+/// so numbering stays total; without this field a caller could mistake the result for a complete
+/// plan. `checkPlan` reports it before asking any other audit question.
+audit_reason: ?[]const u8 = null,
 /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
 /// instruction's operand list is short and a verification built on the walk cannot be trusted.
-/// Filled by `scanMissedRefs`, consulted by the assert/check families.
-///
-/// The flags cover the AIR as it stood when the plan was audited, and nothing after it: the site
-/// syntheses and the whole emission append past the end of this slice, so a consumer's
-/// `inst_idx < missed_refs.len` half is that exemption, not a bounds check. It is sound by
-/// construction rather than by accident -- those instructions are built by `AirWriter`, which
+/// `build` scans the plan-era AIR once for these flags; later appends lie past the end of the slice.
+/// A consumer's `inst_idx < missed_refs.len` half is that exemption, not a bounds check. It is sound
+/// by construction rather than by accident -- appended instructions are built by `AirWriter`, which
 /// lays down each tag's canonical payload -- so a miss there could only be a writer bug, the one
 /// class of miss this tripwire cannot cover.
 missed_refs: []bool = &.{},
@@ -89,14 +97,21 @@ fn pcSlotType(suspend_point_count: usize) Type {
     return Type.fromInterned(.u32_type);
 }
 
-/// Assign labels and suspend-point ordinals by scanning the body tree in body id order. The scan is
-/// deterministic but it is not emission order, and the plan does not need it to be: a label is a
-/// unique name handed to the emitter, never a position, and what the rest of the pass consumes is
-/// the count -- labels dense over [0, label_count) with none spare, because the emitter reserves
-/// the three labels directly above `label_count` for its done, yield and next blocks.
+/// Assign labels and suspend-point ordinals by scanning the body tree in body id order, then record
+/// the operand walk's blind spots in the same AIR. The scan is deterministic but it is not emission
+/// order, and the plan does not need it to be: a label is a unique name handed to the emitter, never
+/// a position, and what the rest of the pass consumes is the count -- labels dense over
+/// [0, label_count) with none spare, because the emitter reserves the three labels directly above
+/// `label_count` for its done, yield and next blocks.
+///
+/// `carried_tries` is the lowered-try provenance of a plan rebuilt after spawn expansion: those
+/// stand-ins are already in the AIR, so the caller moves the table here instead of rediscovering it.
+/// Ownership transfers before any later fallible step, so both a returned plan and an `errdefer`
+/// release exactly one copy.
 pub fn build(
-    sema: *const Sema,
+    sema: *Sema,
     body_tree: *const BodyTree,
+    carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
 ) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan: FlatPlan = .{};
@@ -112,13 +127,16 @@ pub fn build(
         // The main body carries no owner, so its members come from the view directly; every
         // other body reads back through its owner's payload. No appends happen in this walk,
         // so the borrowed slices stay stable. A body whose members cannot be read back is a
-        // body-tree registration bug: this loop has no failure channel, so it skips, and
-        // `checkPlan` rejects any plan built this way rather than shipping an incomplete site
-        // table.
+        // body-tree registration bug: label numbering stays total and `audit_reason` carries the
+        // gap to the caller, which refuses the plan instead of shipping an incomplete site table.
         const members = if (body_id == 0)
             AirView.of(sema).getMainBody()
-        else
-            (BodyTree.bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse continue).get();
+        else if (BodyTree.bodyRefFromOwner(sema, body_tree, @intCast(body_id))) |body_ref|
+            body_ref.get()
+        else {
+            plan.audit_reason = "tabled body without readable members";
+            continue;
+        };
         for (members) |inst| {
             const tag = tags[@intFromEnum(inst)];
             if (TagSets.isContainer(tag)) {
@@ -132,7 +150,12 @@ pub fn build(
             plan.label_count += 1;
         }
     }
+    if (carried_tries) |carried| {
+        plan.lowered_try_of = carried.*;
+        carried.* = .empty;
+    }
     plan.pc_ty = pcSlotType(plan.suspend_points.items.len);
+    plan.missed_refs = try Operands.scanMissedRefs(sema, gpa);
     return plan;
 }
 

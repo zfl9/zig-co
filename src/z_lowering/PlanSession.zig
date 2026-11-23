@@ -14,7 +14,6 @@ const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
-const Operands = @import("./Operands.zig");
 const SpillAnalysis = @import("./SpillAnalysis.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -127,7 +126,7 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 /// Build the body tree and the flat plan over the body as it stands, then audit the plan. Both are
 /// pure data over the current AIR, which is why the emitter can run this again after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
-/// already in the AIR), and the caller carries `session.plan.lowered_try_of` across the rebuild.
+/// already in the AIR), and the caller hands their table to `FlatPlan.build` across the rebuild.
 pub fn build(
     session: *PlanSession,
     /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
@@ -154,12 +153,7 @@ pub fn build(
             return session.failures.refuse(.{ .shape = shape });
         }
     }
-    plan.* = try FlatPlan.build(sema, body_tree);
-    if (carried_tries) |carried| {
-        plan.lowered_try_of = carried.*;
-        carried.* = .empty;
-    }
-    plan.missed_refs = try Operands.scanMissedRefs(sema, session.allocator());
+    plan.* = try FlatPlan.build(sema, body_tree, carried_tries);
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return session.failures.refuse(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
@@ -196,6 +190,7 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
     const plan = &session.plan;
     const body_tree = &session.body_tree;
     if (!body_tree.complete) return "body-tree walk downgraded";
+    if (plan.audit_reason) |reason| return reason;
     if (plan.body_label.items.len != body_tree.bodies.items.len) return "body label count mismatch";
     if (plan.cont_label.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
     if (plan.suspend_ordinal.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
