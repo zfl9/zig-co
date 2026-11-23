@@ -32,7 +32,7 @@ call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
 /// Value containers whose slot went to the entry zone: every read of one stays in the segment
 /// that produces it, so the slot need not survive a suspension.
 value_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-value_container_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+value_container_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
 /// it, so a miss only forbids a call-site body.
 task_ty: ?Type = null,
@@ -60,23 +60,23 @@ delivery_cells: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a call result lands in when no single delivery shape can carry it; the
 /// callee writes it and every consumer reads it.
-call_result_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-call_result_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Locals the promotion decision left on the stack: the prologue assigns them no frame slot,
 /// so the body has to lay their `alloc` down for the storage to have a definition.
-local_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-local_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
 /// resume value save, and a call whose result has none needs no delivery location. So both take
 /// the value path instead -- every reader names the type's one value (see `placeZeroWidthReads`).
 zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
-yield_slot_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+yield_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a yield's resume value lands in. Only a read that crosses a further suspension
 /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
 /// is what outlives it.
-yield_slot: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+yield_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Call sites whose done path is a pure return and whose site has no live plain defer. The
 /// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
 /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
@@ -90,21 +90,21 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     }
     self.call_site_of.deinit(gpa);
     self.value_containers.deinit(gpa);
-    self.value_container_slot.deinit(gpa);
+    self.value_container_frame.deinit(gpa);
     self.call_result_target.deinit(gpa);
     self.store_filled.deinit(gpa);
     self.delivery_steps.deinit(gpa);
     self.delivery_cells.deinit(gpa);
     self.dispatch_delivery.deinit(gpa);
-    self.call_result_slot.deinit(gpa);
-    self.call_result_slot_requests.deinit(gpa);
-    self.local_insts.deinit(gpa);
-    self.local_slot.deinit(gpa);
+    self.call_result_frame.deinit(gpa);
+    self.call_result_frame_requests.deinit(gpa);
+    self.alloc_insts.deinit(gpa);
+    self.alloc_frame.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
     self.zero_width_yields.deinit(gpa);
     self.zero_width_calls.deinit(gpa);
-    self.yield_slot_requests.deinit(gpa);
-    self.yield_slot.deinit(gpa);
+    self.yield_frame_requests.deinit(gpa);
+    self.yield_frame.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
 }
 
@@ -283,7 +283,7 @@ pub fn collectCallResults(
                 .dispatch => |dispatch_inst| {
                     if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
                         try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
-                        try self.call_result_slot_requests.append(gpa, z_inst.*);
+                        try self.call_result_frame_requests.append(gpa, z_inst.*);
                         continue;
                     }
                 },
@@ -296,7 +296,7 @@ pub fn collectCallResults(
                 },
             }
         }
-        try self.call_result_slot_requests.append(gpa, z_inst.*);
+        try self.call_result_frame_requests.append(gpa, z_inst.*);
     }
 }
 
@@ -404,7 +404,7 @@ fn callContinuationIsPureReturn(
 /// Two tables are still candidates when this runs and neither changes an answer here. A
 /// `dispatch_delivery` entry the delivery placement later drops is not a `call_result_target`
 /// entry at all, so `callTailShape` answers null whether the entry survives or not; the site keeps
-/// its guard, and `call_result_slot_requests` gains the entry in the same step. A store target is
+/// its guard, and `call_result_frame_requests` gains the entry in the same step. A store target is
 /// the other way around: it is settled before this runs, so the admitted and rejected cases are
 /// distinguished here rather than assumed.
 ///
@@ -451,11 +451,11 @@ fn collectStorage(
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             switch (AirView.tagOf(sema, inst)) {
-                .alloc => try self.local_insts.append(gpa, inst),
+                .alloc => try self.alloc_insts.append(gpa, inst),
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
                     if (AirView.dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
-                        try self.yield_slot_requests.append(gpa, inst);
+                        try self.yield_frame_requests.append(gpa, inst);
                     } else {
                         try self.zero_width_yields.put(gpa, inst, {});
                     }
@@ -467,7 +467,7 @@ fn collectStorage(
     // A valued yield reads the `.resuming` payload out of the task state, so its body needs the
     // same real Task layout the cancel guard reads; without the registry entry there is no field
     // to read.
-    if (self.yield_slot_requests.items.len != 0 and self.task_ty == null) {
+    if (self.yield_frame_requests.items.len != 0 and self.task_ty == null) {
         return sink.refuse(FailureChannel.decodeAirFailure("yield-task-ty"));
     }
 }

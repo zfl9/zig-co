@@ -164,7 +164,7 @@ const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
 /// both is an invariant break.
 fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
     if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
-    const slot = self.tables.value_container_slot.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
+    const slot = self.tables.value_container_frame.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
     const container_ty = AirView.dataOf(self.sema, container_inst).ty_pl.ty.toType();
     const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern());
     const field_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
@@ -190,7 +190,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
         abortCompilation("call delivery pointer without a call-site record", .{});
     if (!site.callee_result_ty.hasRuntimeBits(self.pt.zcu)) return null;
     if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| return alloc_inst.toRef();
-    if (self.tables.call_result_slot.get(z_inst)) |slot| {
+    if (self.tables.call_result_frame.get(z_inst)) |slot| {
         const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, site.callee_result_ty)).toIntern());
         const slot_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
         try self.emitted_body.append(self.gpa, slot_ptr);
@@ -291,12 +291,12 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         .held => |ref| ref,
         // A promoted local: the same field pointer the prologue derives for the local's slot, so
         // the address is this drive's frame field and not the first drive's stack slot.
-        .local => |local_inst| blk: {
-            const slot = self.tables.local_slot.get(local_inst) orelse
-                abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(local_inst)});
-            const local_ty = AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu);
+        .local => |alloc_inst| blk: {
+            const slot = self.tables.alloc_frame.get(alloc_inst) orelse
+                abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(alloc_inst)});
+            const alloc_value_ty = AirView.dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu);
             const slot_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, local_ty)).toIntern()),
+                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, alloc_value_ty)).toIntern()),
                 self.frame_access.frame_ptr_inst.toRef(),
                 slot,
             );
@@ -785,7 +785,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
             // the promotion decision left on the stack is the exception: nothing else defines
             // its storage, so its `alloc` is laid down here, where its uses run.
             .alloc => {
-                if (self.layout.local_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
+                if (self.layout.alloc_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
             },
             .ret_ptr => {},
             .block => {
@@ -985,7 +985,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-yield-cont"));
     // A valued yield is claimed by one of its two placements; a zero-width one is claimed by
     // neither and needs no lowering at all.
-    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_slot.contains(inst);
+    const has_slot = self.layout.yield_direct.contains(inst) or self.tables.yield_frame.contains(inst);
     if (!has_slot and !self.tables.zero_width_yields.contains(inst)) {
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-yield-value"));
     }
@@ -1002,7 +1002,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitLabel(continuation_label);
     // Only a frame slot is filled here: a directly placed value is read where the driver left
     // it, so there is nothing to save.
-    if (self.tables.yield_slot.get(inst)) |slot| {
+    if (self.tables.yield_frame.get(inst)) |slot| {
         try self.emitYieldResumeSave(inst, slot);
     }
     return;

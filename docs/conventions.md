@@ -773,13 +773,13 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 值容器（block/loop/inline 的统一词） | `container`（`value_container*`） | 用 `block` 兼指非真 block |
 | z 方言的 AIR 指令 | `z instruction`；代码局部量用 `z_inst` | 用 `pseudo` 指 fork 的具体 z 指令；`pseudo` 只留给上游/汇编伪操作与历史记录 |
 | 未展开的 z 指令 | 集合 = `frontend z tag`（`Air.isZFrontendTag`）；实例 = `unlowered z instruction` | 用 `z instruction` 概括 inserted `z_label`/`z_br` |
-| `.alloc` 指令与栈档 | `local`（`local_insts`、`local_stack`、`LocalAddress.decidePlacement`） | 用 `local` 兼指“局部变量的两个归宿”（哪个归宿要说清） |
+| `.alloc` 指令 | `alloc`（`alloc_insts`、`alloc_stack`、`alloc_frame`、`LocalAddress.decidePlacement`） | 用 `local`／`locals` 指它：`locals` 是帧里的组（五个 `FrameSlotSource` 之和），`.alloc` 只是其中一个成员 |
 | `alloc` 局部进帧 | `promotion`（`LocalAddress.PromotionReason`、`local-promotion:`） | `demote`（本仓退役；LLVM 里它是 register→stack）；也不与值级 `spill` 混用 |
 | 跨挂起值经帧槽传递 | `spill`（`SpillAnalysis.analyze`、`SpillRecord`；一个寄存器值跨挂起停车）。协程 lowering 的原义，与 LLVM `coro.outside.frame` / GCC `coroutines.cc` 同源 | 把它当成一种 `placement` 取值（没槽的值不构成放置）；`ssa`（AIR 不是 SSA） |
 | 寄存器值放置 | `register-value-placement:`（`total` / `direct` / `frame` / `*_bytes`；`direct` = 读者直接读产生它的指令，`frame` = 跨挂起停车在 `locals` 槽；没有 `stack`，与 `resume-value-placement` 同形）；分母是**有运行期位**的寄存器值定义 | `register-values`（比率形不是放置形，家族里其余五个都叫 `-placement`）；用 `spilled` 当档名（它是动作，档名要说放哪） |
-| 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `local_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
+| 帧内局部存储组 | `locals`（帧组名、`appendLocalSlot`；含 promotion 进来的 `var`、编译器生成的局部与被 spill 的寄存器值） | 与保住栈籍的 `alloc_stack` 混为一谈；另设 `spills` 帧组（同一类存储按“为什么进帧”分组，而版本是放置的属性不是版式的属性） |
 | 帧槽的来源 | `FrameSlotSource`（`alloc` / `call_result` / `resume_value` / `value_container` / `register_value`；一个槽一个来源，组内字段数 = 五者之和） | `Kind`／`Reason`（成员答的是“谁的存储”，不是“判据是什么”；判据名只有 `crosses_suspend`）；`loop_switch`（它的槽是 entry-zone alloca，即 `stack` 放置，永不进帧 ⇒ 放进来只会恒为 0） |
-| 帧内存储槽 | `slot`（`local_slot`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
+| 帧内存储槽 | `slot`（`alloc_frame`、`spill`、`child_slot`、`param slot`） | 用 `slot` 指出参（出参叫 `out`） |
 | 值在生产者与消费者之间放在哪 | `placement`（`<kind>-placement:`、`PlacementAudit.report`；取值 `direct` / `stack` / `frame`，每类值只拥有其子集；日志总数 `total`、放置计数 `direct` / `stack` / `frame`、字节 `*_bytes`；源码变量仍按 §8.3 用 `*_count`） | `tier`（等级词，且本仓曾指按需提升）、`ladder`（隐喻）、`off_frame`（不是放置）；`location` 只指放置解析出的地址 |
 | 值存活的执行段 | `segment`（发射序 CFG 上不穿挂起点的一段执行；`SuspendCrossing.none` 就是“读与定义同段”） | `run`（已退役：太泛，且与 `run-*.sh` 和普通动词冲突）；`segment number`（退役的线性近似，`seg_of`） |
 | def 与 use 之间的挂起关系 | `SuspendCrossing`（`classifySuspendCrossing` 的四态：`none` / `forward` / `back_edge` / `unknown`；`none` 是保住栈籍的那一档，也是 spec 的“同 segment”）；同一对指令两问时不叫 `crossesSuspendBothWays`，叫 `isSameSegment`（对称二元关系，用 `is*` 而非动词族，`true` 就是“可留栈”） | `Separation`（与 separation logic 撞名，且把一次分类说成分析对象）、`separatedBySuspend`（同一概念的第二拼法）、`noSegmentHoldsBoth`／`bothWays`（把对称关系说成状态描述，且暗示 `or`，与实现的合取相反）、`AcrossSuspend`／`LiveAcrossSuspend`（介词短语不是名词，喂不出四态；`across` 是上游谓词位，`live` 会假指 liveness） |
@@ -834,7 +834,8 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `_inst` | `Air.Inst.Index`（指令值） | `pc_ptr_inst`、`store_target_inst` |
 | `_idx` | 偏移/序号/InternPool 索引/循环下标 | `case_idx`、`inst_idx`、`param_idx` |
 | `_label` | 标签号 | `then_label`、`continuation_label` |
-| `_slot` | 帧/存储槽 | `local_slot`、`child_slot`、`yield_slot` |
+| `_slot` | 单个帧/存储槽（版式单元） | `child_slot`、`param slot`、`appendLocalSlot` |
+| `_frame` | 放置的帧档（值是槽号） | `alloc_frame`、`call_result_frame`、`value_container_frame`、`yield_frame` |
 | `_pos` | 指令列表中的位置 | `first_call_pos`、`slot_pos` |
 | `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |
 | `_body` | body 种类/编号 | `then_body`、`body_id` |

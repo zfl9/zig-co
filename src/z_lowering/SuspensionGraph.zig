@@ -112,7 +112,7 @@ scratch_cut_node: u32 = EmissionOrder.no_node,
 ///
 /// This is the placement family's entry point, not a general graph query. The event is part of the
 /// measurement of why a value left the stack, so a consumer that is not placing a value -- the
-/// `assertLocalPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
+/// `assertAllocPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
 /// `classifyReadToRead`, because a read is not a definition and is not shifted to the continuation.
 /// Recording the event in either place would count one decision twice.
 pub fn liveAcrossSuspend(
@@ -402,7 +402,7 @@ fn classifyFromStart(
 /// not execute with the value, so the definition needs a frame slot.
 ///
 /// This is the pure form of the question: no event, no placement decision, `unknown` counted as a
-/// crossing. It serves the consumers that must stay silent -- the audit in `assertLocalPlacements`
+/// crossing. It serves the consumers that must stay silent -- the audit in `assertAllocPlacements`
 /// and the spill admission in `SpillAnalysis.analyze`. A placement path asks `liveAcrossSuspend` instead:
 /// the same question, plus the record of why the value left the stack. The read-to-read comparison
 /// has its own form (`classifyReadToRead`); a read is not a definition and must not be shifted to

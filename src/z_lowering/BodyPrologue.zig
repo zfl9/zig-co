@@ -392,20 +392,20 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
         try self.rewriteParamReaders(arg_inst, slot_pos, entry_root, inst_count);
     }
-    for (self.tables.local_insts.items) |local_inst| {
+    for (self.tables.alloc_insts.items) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at, and the body lays the `alloc` down itself.
-        if (self.layout.local_stack.contains(local_inst)) continue;
+        if (self.layout.alloc_stack.contains(alloc_inst)) continue;
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(
                 self.pt,
-                AirView.dataOf(self.sema, local_inst).ty.childType(self.pt.zcu),
+                AirView.dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu),
             )).toIntern()),
             self.frame_ptr_inst.toRef(),
-            self.tables.local_slot.get(local_inst).?,
+            self.tables.alloc_frame.get(alloc_inst).?,
         );
         try self.emitted_body.append(self.gpa, slot_ptr);
-        try self.redirectUses(inst_count, local_inst, slot_ptr.toRef(), .alloc_rewrite);
+        try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), .alloc_rewrite);
     }
     // A return pointer names the caller's result location. A body whose result has no runtime
     // bits has no such location (`result_ptr` is null), but its `ret_ptr` still needs a defined
@@ -858,7 +858,7 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
-                self.tables.value_container_slot.get(block_inst).?,
+                self.tables.value_container_frame.get(block_inst).?,
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
@@ -871,7 +871,7 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// A call result lands in the caller-side slot the frame reserved for it, in the alloca that
 /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
-    for (self.tables.call_result_slot_requests.items) |z_inst| {
+    for (self.tables.call_result_frame_requests.items) |z_inst| {
         const site = self.tables.call_site_of.get(z_inst).?;
         const callee_result_ty = site.callee_result_ty;
         const slot_ptr: Air.Inst.Index = blk: {
@@ -886,7 +886,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
-                self.tables.call_result_slot.get(z_inst).?,
+                self.tables.call_result_frame.get(z_inst).?,
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
@@ -903,7 +903,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// down once per yield.
 pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
-    for (self.tables.yield_slot_requests.items) |inst| {
+    for (self.tables.yield_frame_requests.items) |inst| {
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
         const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
@@ -918,7 +918,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             const field_ptr = try self.writer.appendStructFieldPtr(
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
-                self.tables.yield_slot.get(inst).?,
+                self.tables.yield_frame.get(inst).?,
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :frame_slot field_ptr;

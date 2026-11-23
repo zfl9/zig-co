@@ -281,7 +281,7 @@ cleanup 体的那次重复记录。
 | **B 建模缺口** | `.br` 的 operand、`.switch_dispatch`、`.loop_switch_br`、`.try_ptr` / `.try_ptr_cold` | 值只是经过一条 CFG 边，两侧都在同一个 walk 里 | 是，且不需要 CFG（见 §6） |
 
 「封闭世界」这条直觉真正成立的范围是 B 类，加上一条已经成立的事实：`alloc` 在栈籍路径上
-留在自己的发射位置（`lowerZFnBodyInner` 对 `local_stack` 成员 `continue`，body 照原样落下 `alloc`），
+留在自己的发射位置（`lowerZFnBodyInner` 对 `alloc_stack` 成员 `continue`，body 照原样落下 `alloc`），
 而 `buildAlloca` 把所有 alloca 放在入口块——**栈籍存储的寿命等于一次 drive，不会更长也不会更短**。
 于是层 2 可以改写成一句可判定的条件：
 

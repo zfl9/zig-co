@@ -104,8 +104,8 @@ long-body 账 = 一处 deferred（`SlotLayout.init`）+ 十一条 no-split；`Bo
 **同一工具的 deep-nesting 读数（2026-11-20，树 `0dc779f8`；不在本条的 long-body 账内）**：
 `findNextExpansionInstRec`（`src/z_lowering/InstLoc.zig:64`，54/44，6 层）、`locateInstRec`
 （`src/z_lowering/InstLoc.zig:136`，84/76，5 层）、`splitBodyParams`（`src/z_lowering/BodyPipeline.zig:61`，29/27，5 层）、
-`assertLocalPlacements`（`EmittedBody.zig:687`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
-前两条是容器分派/递归，`splitBodyParams` 是 `else if` 链；只有 `assertLocalPlacements` 的
+`assertAllocPlacements`（`EmittedBody.zig:687`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
+前两条是容器分派/递归，`splitBodyParams` 是 `else if` 链；只有 `assertAllocPlacements` 的
 body→operand→contains→pos_of→switch 是可顺手压平的小项，不排期。
 
 **验收**：重建 stage3 后，`perf-baseline.md` 的帧／指令读数与 §2 水线相等（指纹会变），
@@ -133,7 +133,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 * `[]u32` 那一例，形参的值是 ABI 写进形参槽的 16 B 切片聚合，不是一条可重发的指针步骤。要省掉临时量
   的槽，就得让读回判据接受**形参槽**作为单元（序言写一次、此后只读，稳定性比“单写单元”更强），
   即 `bitcast(param_slot)` + `load` + `slice_elem_ptr`。这条分支现在没有：`admittedCellOf` 只认
-  `local_slot` 里的 `.alloc`，形参槽不在 `local_slot`。
+  `alloc_frame` 里的 `.alloc`，形参槽不在 `alloc_frame`。
 
 **边界（这条判据真正的难点，不是“取右值”这一步）**：重放写者等于假定右值在写点与读点之间不变，
 而单元里的那份是**拷贝**，拷贝天然抗改写。因此写者重放只能接“值不可变”的根：`held`（interned 常量

@@ -137,7 +137,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 **这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果
 （`call_result_target` 的保留／撤回、`store_filled` 的写入）在同一个对象里出去，所以“问了判决却没
 填标记”或“填了标记却没撤回条目”不再是两条可以分开写错的语句。顺序不是靠注释维系的：
-`compileStoreDestination` 读的 `local_slot` 由局部循环填，而该对象只在那个循环之后构造，
+`compileStoreDestination` 读的 `alloc_frame` 由局部循环填，而该对象只在那个循环之后构造，
 在此之前问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化
 丢失。`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
 并解释了第 5 步为何可以晚于 `collectCallTails`：dispatch 站点从来不是 `call_result_target` 条目，
@@ -146,7 +146,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 **最小、符合本仓 fail-closed 纪律的修法：**
 
 > 只有目标指针在 **continuation 之后仍指向同一个存储**时，才允许 `.store` direct delivery；
-> 否则退回 `call_result_slot`（caller-side frame slot），保留 store，让 callee 写 frame slot，
+> 否则退回 `call_result_frame`（caller-side frame slot），保留 store，让 callee 写 frame slot，
 > store 在 resume 之后读 frame slot。
 >
 > 落地时这句话变成了一个比“prologue-stable”更宽的判据（`compileStoreDestination`）：
@@ -374,7 +374,7 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 - `.container`、`.result` 的目标和 `dispatch_delivery` 的 loop-switch 槽是 prologue/entry-zone 材料，
   通常稳定，但改 `valueContainerPtr`／`loopSwitchSlot` 的发射位置时要重新核对；
 - `z_spawn` 的 first-call user args 走普通 `.call` 的 users 边（首驱 call 是 body member）；
-  `SpawnFirstCalls` 只把该 call 认成 borrow，`assertLocalPlacements` 在最终体上复验
+  `SpawnFirstCalls` 只把该 call 认成 borrow，`assertAllocPlacements` 在最终体上复验
   spawn 展开后的栈籍 use。任何“展开后不再重扫/不再复验”的改动都会重新打开这个口子；
 - `dbg_arg_inline` 的 operand 仍然被 walker 读取，但 emitter 不落指令；这是“visible but not
   emitted”的另一类，当前由 `readsNothing`／`emitsNothing` 两问分开处理。

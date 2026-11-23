@@ -689,7 +689,7 @@ const BodyEmission = struct {
         // The placement was decided before the spawn prologue and the emitter's appends existed; this
         // is the same invariant asserted again on the body the backend will see. `try` belongs to the
         // operand walk's allocation failure, not to the assertion.
-        try EmittedBody.assertLocalPlacements(
+        try EmittedBody.assertAllocPlacements(
             sema,
             self.emitted_body.items,
             &self.slot_layout,

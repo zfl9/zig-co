@@ -105,7 +105,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 丢了自己的表，`abortCompilation` 报 ICE：这条路径上没有任何“缺了就保守”的方向可取，旧的 `{}` 回退
 把未记录的地址读当作不 access、不 escape，恰好是漏掉一次真实访问而把它留在栈上。
 
-放置决策之后、发射体落成之后还有一次 `assertLocalPlacements` 复验：决策发生在 `TaskSpawn.expand` 与
+放置决策之后、发射体落成之后还有一次 `assertAllocPlacements` 复验：决策发生在 `TaskSpawn.expand` 与
 发射器自身 append 之前，而两者都可能用一条 `classify` 没见过的指令去命名栈籍 `alloc`；最终体上的
 图节点复用同一个 segment 查询，非节点（发射器 append）只允许是“把地址**值**写进别处”的 store。
 这与 Clang `CoroFrame` 在最终 IR 上做 spill 分析同向：属性在产物上验证，而不是在变换前的中间
@@ -350,9 +350,9 @@ while (round < 4) : (round += 1) {
   `LocalAddress.useRole` 的角色表与 `LocalAddress.joinState` 的显式合并各自独立，spawn 首驱集合由共享的
   `SpawnFirstCalls` 解码一次传入。
 * `LocalAddress.decidePlacement`：由 `LocalAddress.Flow` 给出 `LocalAddress.Placement`（`.stack` 留栈，
-  `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `local_stack`，
-  剩下的由下面的帧循环分配 `local_slot`。
-* `assertLocalPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
+  `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
+  剩下的由下面的帧循环分配 `alloc_frame`。
+* `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
   `classifySuspendCrossing`，非节点的发射器 append 只允许是写地址值的 store。
 * `SuspensionGraph.classifySuspendCrossing`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
   `SpillAnalysis.analyze`：值级 spill 的同一套 segment 判据。
@@ -416,7 +416,7 @@ while (round < 4) : (round += 1) {
 
 * `src/z_lowering/`：`LocalAddress.decidePlacement`、`LocalAddress.Placement`、`LocalAddress.Flow`
   （`LocalAddress.State`、`LocalAddress.useRole`、`LocalAddress.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
-  `trackedOperandState`）、`SpawnFirstCalls`、`assertLocalPlacements`、`LocalAddress.PromotionReason`、
+  `trackedOperandState`）、`SpawnFirstCalls`、`assertAllocPlacements`、`LocalAddress.PromotionReason`、
   `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、

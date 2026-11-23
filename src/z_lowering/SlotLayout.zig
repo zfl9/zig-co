@@ -44,9 +44,9 @@ const log = FailureChannel.log;
 /// from, and each step names what would go wrong if it ran earlier:
 ///
 /// 1. the container and loop-switch placements, which own their own `alloc`s;
-/// 2. the local for loop, which fills `local_slot` -- nothing may compile a delivery destination
+/// 2. the alloc for loop, which fills `alloc_frame` -- nothing may compile a delivery destination
 ///    before this, because the `alloc` leaf of a place reads this table;
-/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `local_slot` outside the
+/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `alloc_frame` outside the
 ///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
 /// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
 ///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
@@ -58,7 +58,7 @@ const SlotLayout = @This();
 
 frame: FrameLayout = .{},
 frame_ty: Type = undefined,
-local_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
+alloc_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 call_result_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 value_container_stack: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Entry-zone allocas holding a loop switch's operand. The head stores the initial operand and
@@ -113,21 +113,21 @@ pub const ChildSlot = struct {
 /// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
 ///
 /// The order is the other half, and it cannot be left to a comment. `compileStoreDestination`
-/// reads `PlanTables.local_slot`, which `SlotLayout.init`'s local loop fills; asked before that loop
+/// reads `PlanTables.alloc_frame`, which `SlotLayout.init`'s alloc loop fills; asked before that loop
 /// it reads an empty table and answers null for every site. That answer is *sound* -- every store
 /// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
 /// appears, and the only trace is a `direct=0` that reads exactly like "the rule refused this shape".
 /// A lost optimization that no check can see is the failure mode this object exists to remove, so it
-/// refuses to run until the locals are placed (see `assertLocalsPlaced`) instead of trusting its own
+/// refuses to run until the allocs are placed (see `assertAllocPlaced`) instead of trusting its own
 /// call site. Compiling a destination's steps has the same obligation for the other input it needs:
 /// the frame's parameter order, which the ABI collects before this runs (`user_params`).
 const StoreDeliveryAdmission = struct {
     tables: *PlanTables,
     sema: *const Sema,
-    /// The placements the local loop above produced. Read only by `assertLocalsPlaced`, which is what
+    /// The placements the alloc loop above produced. Read only by `assertAllocPlaced`, which is what
     /// makes passing it an obligation rather than a convenience: the admission needs both halves to
     /// tell "the loop has run" from "the loop has not run yet".
-    local_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// The declared runtime parameters, in the frame's parameter order. The admission names one of
     /// them as a destination leaf and reads the frame field that order gives it, so an admission
     /// without the list could only refuse every parameter place. A slice: the list belongs to the
@@ -138,7 +138,7 @@ const StoreDeliveryAdmission = struct {
     /// `call_result_target`, records the destination's origin -- compiling the place into
     /// `PlanTables.delivery_steps` when the delivery derives it again -- and gains a `store_filled`
     /// marker for the store itself, because the callee wrote that destination and the emitter lays no
-    /// store down. A dropped site loses the entry and joins `call_result_slot_requests`: the store
+    /// store down. A dropped site loses the entry and joins `call_result_frame_requests`: the store
     /// keeps its place, the caller-side slot carries the value, and the destination is spilled and
     /// redirected like any other operand.
     ///
@@ -149,7 +149,7 @@ const StoreDeliveryAdmission = struct {
     /// shape ever asks the lifetime question. A `switch_dispatch` is not a target at all -- it lands
     /// in `dispatch_delivery` (see `PlanTables.collectCallResults`).
     fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
-        self.assertLocalsPlaced();
+        self.assertAllocPlaced();
         const gpa = self.sema.gpa;
         const tables = self.tables;
         // The keys to drop are collected before any is removed: the loop below iterates
@@ -186,25 +186,25 @@ const StoreDeliveryAdmission = struct {
         }
         for (demoted.items) |z_inst| {
             _ = tables.call_result_target.remove(z_inst);
-            try tables.call_result_slot_requests.append(gpa, z_inst);
+            try tables.call_result_frame_requests.append(gpa, z_inst);
         }
     }
 
-    /// Refuse to settle while the local loop still owes placements. Every collected `alloc` ends that
-    /// loop either in `local_stack` or in `local_slot`, so the two counts summing to `local_insts` is
+    /// Refuse to settle while the alloc loop still owes placements. Every collected `alloc` ends that
+    /// loop either in `alloc_stack` or in `alloc_frame`, so the two counts summing to `alloc_insts` is
     /// the exact statement "the loop has run to completion" -- and its failure is the only observable
     /// the misordering leaves. Asking it here rather than at the end is what makes it a precondition:
     /// the pass below would otherwise answer null for every destination and settle quietly.
     ///
-    /// `local_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
+    /// `alloc_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
     /// is a function with no locals rather than an unfinished collection: the check passes there
     /// because there is nothing to misorder.
-    fn assertLocalsPlaced(self: StoreDeliveryAdmission) void {
-        const placed = self.tables.local_slot.count() + self.local_stack.count();
+    fn assertAllocPlaced(self: StoreDeliveryAdmission) void {
+        const placed = self.tables.alloc_frame.count() + self.alloc_stack.count();
         alwaysAssert(
-            placed == self.tables.local_insts.items.len,
+            placed == self.tables.alloc_insts.items.len,
             "store delivery settled before the local placements were final: placed={d} collected={d}",
-            .{ placed, self.tables.local_insts.items.len },
+            .{ placed, self.tables.alloc_insts.items.len },
         );
     }
 };
@@ -282,7 +282,7 @@ pub fn init(
                 },
                 .frame => |source| {
                     const slot = try frame.appendLocalSlot(gpa, container_ty.toIntern(), source);
-                    try tables.value_container_slot.put(gpa, inst, slot);
+                    try tables.value_container_frame.put(gpa, inst, slot);
                 },
                 .direct => abortCompilation("a container reported a direct placement", .{}),
             }
@@ -304,9 +304,9 @@ pub fn init(
     {
         var spawn_first_calls: LocalAddress.SpawnFirstCalls = .{};
         defer spawn_first_calls.deinit(gpa);
-        if (tables.local_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
+        if (tables.alloc_insts.items.len != 0) try spawn_first_calls.collect(sema, &session.emission_order);
         var walker: RefReader = .{ .sema = sema };
-        for (tables.local_insts.items) |inst| {
+        for (tables.alloc_insts.items) |inst| {
             switch (try LocalAddress.decidePlacement(
                 sema,
                 &session.emission_order,
@@ -316,20 +316,20 @@ pub fn init(
                 inst,
                 tables.delivery_cells.contains(inst),
             )) {
-                .stack => try layout.local_stack.put(gpa, inst, {}),
+                .stack => try layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {
                     log.debug("local-promotion: reason={s}", .{@tagName(reason)});
                     const alloc_ty = AirView.dataOf(sema, inst).ty;
-                    const local_ty = alloc_ty.childType(zcu);
+                    const alloc_value_ty = alloc_ty.childType(zcu);
                     // A zero-width local keeps its slot even though no value is ever written through it: the
                     // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
                     // suspend), and a field of a zero-width type has an offset without occupying bytes.
-                    const slot = try frame.appendLocalSlot(gpa, local_ty.toIntern(), .alloc);
+                    const slot = try frame.appendLocalSlot(gpa, alloc_value_ty.toIntern(), .alloc);
                     // `var x: T align(N)` records N on the allocation's pointer type, and a stack slot
                     // would honor it. The frame is that storage now, so the declaration travels with the
                     // slot.
-                    frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), local_ty.abiAlignment(zcu));
-                    try tables.local_slot.put(gpa, inst, slot);
+                    frame.requireSlotAlign(slot, alloc_ty.ptrAlignment(zcu), alloc_value_ty.abiAlignment(zcu));
+                    try tables.alloc_frame.put(gpa, inst, slot);
                 },
             }
         }
@@ -337,13 +337,13 @@ pub fn init(
     // The store-side delivery admission: a store the callee is going to fill directly has to name
     // a destination the delivery can derive at the delivery point (see `compileStoreDestination`),
     // and that place is compiled into steps here. The question cannot be asked where the shape is
-    // recorded -- `collectCallResults` runs before the promotion decision, so no `local_slot`
+    // recorded -- `collectCallResults` runs before the promotion decision, so no `alloc_frame`
     // exists yet -- which is why the object is built here, after the loop above and before
     // anything reads `store_filled`.
     try (StoreDeliveryAdmission{
         .tables = tables,
         .sema = sema,
-        .local_stack = &layout.local_stack,
+        .alloc_stack = &layout.alloc_stack,
         .user_params = inputs.user_params,
     }).settleStoreDeliveries();
     // The cancel-guard decision reads what the admission just settled -- a site whose store the
@@ -366,7 +366,7 @@ pub fn init(
     // that crosses a further suspension drops the entry and takes the frame slot below, which
     // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
     {
-        for (tables.call_result_slot_requests.items) |z_inst| {
+        for (tables.call_result_frame_requests.items) |z_inst| {
             switch (ValuePlacement.callResult(session, tables, z_inst)) {
                 .direct => |dispatch_inst| {
                     // The child's write is the store the dispatch would have made.
@@ -389,7 +389,7 @@ pub fn init(
                     _ = tables.dispatch_delivery.remove(z_inst);
                     const site = tables.call_site_of.get(z_inst).?;
                     const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
-                    try tables.call_result_slot.put(gpa, z_inst, slot);
+                    try tables.call_result_frame.put(gpa, z_inst, slot);
                 },
             }
         }
@@ -400,13 +400,13 @@ pub fn init(
     // all: there the payload is the slot. A read that crosses a further suspension reads a slot
     // in the frame that the resume value save fills, because only a save outlives the payload.
     {
-        for (tables.yield_slot_requests.items) |inst| {
+        for (tables.yield_frame_requests.items) |inst| {
             const yield_ty = AirView.dataOf(sema, inst).ty_op.ty.toType();
             switch (ValuePlacement.resumeValue(session, inst)) {
                 .direct => try layout.yield_direct.put(gpa, inst, {}),
                 .frame => |source| {
                     const slot = try frame.appendLocalSlot(gpa, yield_ty.toIntern(), source);
-                    try tables.yield_slot.put(gpa, inst, slot);
+                    try tables.yield_frame.put(gpa, inst, slot);
                 },
                 .stack => abortCompilation("a resume value reported a stack placement", .{}),
             }
@@ -435,7 +435,7 @@ pub fn init(
 
 pub fn deinit(self: *SlotLayout, gpa: std.mem.Allocator) void {
     self.frame.deinit(gpa);
-    self.local_stack.deinit(gpa);
+    self.alloc_stack.deinit(gpa);
     self.call_result_stack.deinit(gpa);
     self.value_container_stack.deinit(gpa);
     self.loop_switch_stack.deinit(gpa);
@@ -556,7 +556,7 @@ pub const FrameSignature = struct {
             // says the operand is laid down at all, so a superseded index on either side is skipped.
             if (!emission_order.pos_of.contains(inst)) continue;
             for (operands.items) |operand| {
-                const outside_frame = layout.local_stack.contains(operand) or
+                const outside_frame = layout.alloc_stack.contains(operand) or
                     layout.call_result_stack.contains(operand) or
                     layout.value_container_stack.contains(operand) or
                     layout.yield_direct.contains(operand);
@@ -685,8 +685,8 @@ const ValuePlacement = union(enum) {
         graph: *SuspensionGraph,
         z_inst: Air.Inst.Index,
     ) bool {
-        // Both callers hand in an instruction their own body-tree scans produced (`call_result_slot_requests`
-        // and `yield_slot_requests`), and a successful recording covers every member of every body it
+        // Both callers hand in an instruction their own body-tree scans produced (`call_result_frame_requests`
+        // and `yield_frame_requests`), and a successful recording covers every member of every body it
         // collects. A miss is therefore the collection and the recording disagreeing, not a shape: answering
         // `false` would put the value in a frame slot the correct answer may not need, and would leave the
         // inconsistency that produced it silently in place.

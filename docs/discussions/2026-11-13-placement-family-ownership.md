@@ -36,7 +36,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 | 最终分类器 | `classifySuspendCrossing` | 同左 | 同左（锚在投递） | 同左 | `crossesSuspend` |
 | 决策答案 | `LocalAddress.Placement`（union）+ `PromotionReason`（闭集） | `ValuePlacement`（union `direct` / `stack` / `frame`），来自 `ValuePlacement.callResult` | 同左，来自 `valueContainer`（`.direct` 那支是 ICE） | 同左，来自 `resumeValue` | `SpillRecord.defs` / `slot_of` / `ty_of`（无决策函数：答案就是计划本身） |
 | 决策写在 | `SlotLayout.init` 一段匿名块（`switch (decidePlacement)`） | 同函数 `switch (ValuePlacement.callResult(…))`，两支各写自己的表 | 同函数 `switch (try ValuePlacement.valueContainer(…))` | 同函数 `switch (ValuePlacement.resumeValue(…))` | `SpillAnalysis.analyze`（集合）+ `SlotLayout.init`（分配） |
-| 表的所有者 | `SlotLayout.local_stack` + `PlanTables.local_slot` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillRecord`（两张都在会话里） |
+| 表的所有者 | `SlotLayout.alloc_stack` + `PlanTables.alloc_frame` | `SlotLayout`（stack）+ `PlanTables`（frame/target/dispatch/store_filled） | `SlotLayout`（stack）+ `PlanTables`（frame） | `SlotLayout`（direct）+ `PlanTables`（frame） | `SpillRecord`（两张都在会话里） |
 | 发射侧 | `Emitter.emitBody` 的 `contains` 跳过 + `rewriteStorage` 排序言重定向 | `Emitter.callResultLocation` + `placeCallResultReads` | `Emitter.valueContainerPtr` + `placeContainerReads` | `emitYield` / `emitYieldResumeSave` / `placeYieldReads` / `payloadStatePointer` | `BodyPrologue.emitSpills`（store-at-def + load-at-use） |
 | 计数事件 | `alloc-placement` | `call-result-placement` | `value-container-placement` | `resume-value-placement` | `register-value-placement` |
 | 零宽规则 | **例外**：零宽仍占帧槽（地址可观察） | 无运行期位 → `zero_width_calls`，另走值路径 | 无运行期位 → 不进容器列表 | 无运行期位 → `zero_width_yields` | 进不了 `defs`：`resolveValue` 折叠掉全部消费者 ⇒ 无 reader ⇒ `needs_slot` 恒假，越界由准入断言抓；`total` 只数有运行期位的定义 |
@@ -65,7 +65,7 @@ value container、`@yield` resume 值、SSA spill）共享的分类器是一条�
 * **一套 segment 语义，两侧各自的起算规则**：定义侧 `availabilityPoint`（定义在挂起点上从续点
   起活）、`own_suspend_bit`（自己那次挂起不算）、`cut_rows`（绕回定义的路径不送旧值）；读/读侧
   从读本身起算，不剪回边、不扣自身 suspend bit（读不产生新值）。
-* **一个审计**：`assertLocalPlacements`（栈籍局部的最终体复验）。
+* **一个审计**：`assertAllocPlacements`（栈籍局部的最终体复验）。
 
 `docs/maintenance.md` §1.3 与旧讨论档里“五条路径共用一条判据”在**分类器**这一层成立；
 前置的 reader 过滤从来不在它的射程内。
@@ -185,7 +185,7 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
   `collectStorage` / `collectCallResults`、`SlotLayout.init`、`PlacementAudit.report`、`ReadSource`、
   `BodyPrologue.emitSpills` / `placeReads` / `placeContainerReads` / `placeCallResultReads` /
   `placeYieldReads` / `placeZeroWidthReads` / `payloadStatePointer`、
-  `FrameSignature.assertMatches`、`assertLocalPlacements`。
+  `FrameSignature.assertMatches`、`assertAllocPlacements`。
 * `docs/z-spec.md` §3.1（按需提升判据与帧版式不变量）。
 * `docs/discussions/2026-11-04-placement-family.md`（家族分类、计数等式、零宽边界）；
   `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4（判据）；

@@ -223,7 +223,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   表对同一个需要状态的 tag 没有答案（缺 arm）会 abort，不是回退成 escape。
 - **call 族的判决属于 site 而不属于 tag**：普通调用逃逸，`@spawn` 首驱只同步借用（`borrow`）。表里
   四个 `.call*` tag 一律 `.escape`（只有 tag 时唯一安全的答案），`Flow.classify` 在查表**之前**用
-  `LocalAddress.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertLocalPlacements` 因此在最终体上只读
+  `LocalAddress.SpawnFirstCalls` 把首驱判成 `.borrow`。`assertAllocPlacements` 因此在最终体上只读
   表就能拒整个 call 族：展开已把所有首驱换成擦除入口调用，留在体里的 call 都是普通调用。这条
   成立性由单测 `the call family is an escape in the table and a borrow only at a spawn's first drive`
   钉住（整族必须是 `.escape`，状态相关的 tag 必须是 `null`）。

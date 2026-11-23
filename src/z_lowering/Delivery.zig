@@ -276,7 +276,7 @@ pub fn compileStoreDestination(
             // The prologue's own derivation: the store's operand is the slot pointer the entry zone
             // emits, so the delivery needs no steps (see the doc's first answer).
             .alloc => {
-                if (!tables.local_slot.contains(dest_inst)) return null;
+                if (!tables.alloc_frame.contains(dest_inst)) return null;
                 return StoreDestinationOrigin{ .operand = {} };
             },
             // A hidden `.arg` names the drive's raw frame, task or result pointer, which no source
@@ -376,7 +376,7 @@ fn compileDeliveryPlace(
         // A promoted local: the frame holds the storage, and `rewriteStorage` derives the same slot
         // pointer in the entry zone. A local the promotion decision left on the stack is refused:
         // its `alloc` is the first drive's stack address.
-        .alloc => if (tables.local_slot.contains(dest_inst)) DeliveryRoot{ .local = dest_inst } else null,
+        .alloc => if (tables.alloc_frame.contains(dest_inst)) DeliveryRoot{ .local = dest_inst } else null,
         // A parameter is a leaf either way: a user parameter's value is frame storage the call setup
         // wrote, and the hidden triple are real drive arguments. Which of the two it is decides how
         // the step is replayed, not whether the place has a leaf.
@@ -392,7 +392,7 @@ fn compileDeliveryPlace(
 /// runs once, before the frame is laid out (`markCells`), and answers two things at once:
 /// the cell has one write the main body runs before any suspension, and no use hands its address to
 /// anything that could write it. The frame slot is the other half -- `compileStoreDestination`
-/// requires the cell in `local_slot`, because a stack cell's bytes belong to the drive that issued
+/// requires the cell in `alloc_frame`, because a stack cell's bytes belong to the drive that issued
 /// the alloca.
 fn admittedCellOf(
     sema: *const Sema,
@@ -403,7 +403,7 @@ fn admittedCellOf(
     if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return admittedCellOf(sema, tables, field_ptr.base);
     return switch (AirView.tagOf(sema, inst)) {
         .bitcast => admittedCellOf(sema, tables, AirView.dataOf(sema, inst).ty_op.operand),
-        .alloc => if (tables.local_slot.contains(inst) and tables.delivery_cells.contains(inst))
+        .alloc => if (tables.alloc_frame.contains(inst) and tables.delivery_cells.contains(inst))
             inst
         else
             null,
@@ -511,7 +511,7 @@ fn singleWrittenCell(
     return true;
 }
 
-/// Mark the cells a store delivery reads back after the label, so the local loop keeps their bytes
+/// Mark the cells a store delivery reads back after the label, so the alloc loop keeps their bytes
 /// in the frame. Without the mark such a cell has no reason to be promoted: its source reads all
 /// fit in one segment, so `LocalAddress` answers `.stack`, and the replay would read the first
 /// drive's stack.

@@ -366,7 +366,7 @@ const Flow = struct {
     graph: *SuspensionGraph,
     spawn_first_calls: *const SpawnFirstCalls,
     walker: *RefReader,
-    local_inst: Air.Inst.Index,
+    alloc_inst: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, State) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -380,7 +380,7 @@ const Flow = struct {
         graph: *SuspensionGraph,
         spawn_first_calls: *const SpawnFirstCalls,
         walker: *RefReader,
-        local_inst: Air.Inst.Index,
+        alloc_inst: Air.Inst.Index,
     ) Zcu.SemaError!Flow {
         var flow: Flow = .{
             .sema = sema,
@@ -388,10 +388,10 @@ const Flow = struct {
             .graph = graph,
             .spawn_first_calls = spawn_first_calls,
             .walker = walker,
-            .local_inst = local_inst,
+            .alloc_inst = alloc_inst,
         };
-        try flow.states.put(sema.gpa, local_inst, .address);
-        try flow.worklist.append(sema.gpa, local_inst);
+        try flow.states.put(sema.gpa, alloc_inst, .address);
+        try flow.worklist.append(sema.gpa, alloc_inst);
         return flow;
     }
 
@@ -431,7 +431,7 @@ const Flow = struct {
                 @intFromEnum(use_inst),
             });
         }
-        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.local_inst, use_inst))
+        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .local, self.alloc_inst, use_inst))
             self.note(.crosses_suspend, use_inst);
     }
 
@@ -550,7 +550,7 @@ const Flow = struct {
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (!refIs(bin.rhs, tracked)) return .silent;
                 const dest = bin.lhs.toIndexAllowNone() orelse return .escape;
-                if (dest == self.local_inst) return .escape;
+                if (dest == self.alloc_inst) return .escape;
                 if (AirView.tagOf(self.sema, dest) != .alloc) return .escape;
                 const content = cellContent(tracked_state) orelse return .escape;
                 return .{ .derive = .{ .state = content, .target = dest } };
@@ -731,7 +731,7 @@ const Flow = struct {
         while (fired_it.next()) |hidden| {
             if (hidden == reason) continue;
             log.debug("local-promotion-also: inst={d} reason={s} also_reason={s}", .{
-                @intFromEnum(self.local_inst), @tagName(reason), @tagName(hidden),
+                @intFromEnum(self.alloc_inst), @tagName(reason), @tagName(hidden),
             });
         }
         return .{ .frame = reason };
@@ -751,25 +751,25 @@ pub fn decidePlacement(
     graph: *SuspensionGraph,
     spawn_first_calls: *const SpawnFirstCalls,
     walker: *RefReader,
-    local_inst: Air.Inst.Index,
+    alloc_inst: Air.Inst.Index,
     delivery_cell: bool,
 ) Zcu.SemaError!Placement {
-    // `local_insts` is collected from the body tree, and a successful recording covers every member of
+    // `alloc_insts` is collected from the body tree, and a successful recording covers every member of
     // every body it collects: main, each cleanup body, and each container child. A miss means the
     // collection and the recording disagree, so fail loudly instead of framing the local for a
     // reason the analysis cannot name.
-    if (!emission_order.pos_of.contains(local_inst)) {
+    if (!emission_order.pos_of.contains(alloc_inst)) {
         abortCompilation("an alloc collected from a body is outside the emission order: inst={d}", .{
-            @intFromEnum(local_inst),
+            @intFromEnum(alloc_inst),
         });
     }
-    var flow = try Flow.init(sema, emission_order, graph, spawn_first_calls, walker, local_inst);
+    var flow = try Flow.init(sema, emission_order, graph, spawn_first_calls, walker, alloc_inst);
     defer flow.deinit();
     // The delivery re-reads this cell after the continuation label, which is an access the
     // source does not have: a suspended read that a resumed segment performs, exactly the shape
     // the crossing rule exists for. Noting it at the allocation makes it the first reason, and
     // that is right -- without the delivery there would be no reason at all.
-    if (delivery_cell) flow.note(.delivery_cell, local_inst);
+    if (delivery_cell) flow.note(.delivery_cell, alloc_inst);
     try flow.solve();
     return flow.decide();
 }

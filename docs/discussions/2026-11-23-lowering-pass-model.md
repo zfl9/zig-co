@@ -456,7 +456,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   "三条候选答案"长注释。
 
 #### `SlotLayout.zig`（847 行，4 pub，1 test）
-- **职责**：帧版式 ＋ 五张栈表（`local_stack`/`call_result_stack`/`value_container_stack`/
+- **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
   `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）＋ `StoreDeliveryAdmission`
   （"表可用之后才能构造"的实体）。
 - **不做**：判决理由（`LocalAddress`/`SpillAnalysis`/`ValuePlacement` 产出，这里只把判决变成槽）。
@@ -464,7 +464,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `Delivery.markCells` ＋ 局部提升 → `StoreDeliveryAdmission.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
-  call-result 放置必须排在局部提升之后（`local_slot` 那时才有）。
+  call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。
 
 #### `FrameLayout.zig`（599 行，22 pub，5 test）
 - **职责**：帧的数据结构（`types/values/aligns/local_sources`、组起点、秩）、`assertLayout`、
@@ -515,7 +515,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `EmittedBody.zig`（943 行，3 pub，4 test）
 - **职责**：提交前的三道自检：`check`（成员重复、`z_label` id 重复、未建模 operand、
-  支配、槽对齐、出口对）、`assertLocalPlacements`（放置判据在最终体上的重放）、
+  支配、槽对齐、出口对）、`assertAllocPlacements`（放置判据在最终体上的重放）、
   `assertHiddenRegionsStayTyped`（ABI 三区间不被跨区访问）。内部还带一套 dominator 区间
   （`dominatorIntervals`/`dfsPostorder`/`buildPredecessors`/`computeImmediateDominators`）与四个单测。
 - **不做**：它是**验证者**，不改 AIR。发现的违规以 `Failure.Internal.Check` 返回（`check`）
@@ -523,7 +523,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **牵动**：`failure-origins`（每条 verdict 有自己的族 token）、`air-data`、`live-across-suspend-reach`。
 - **第一处**：`check` 的参数表——它把"要证明什么"列成了参数（frame ptr、result ptr、两个出口 label、
   `missed_refs`），读这张表就知道这个验证器覆盖什么、**不覆盖什么**（SSA/支配细项归 LLVM verifier）。
-- **易误判**：`assertLocalPlacements` 的 5 层嵌套是可顺手压平的小项（已登记在 `open-issues.md`
+- **易误判**：`assertAllocPlacements` 的 5 层嵌套是可顺手压平的小项（已登记在 `open-issues.md`
   的 deep-nesting 读数里），但它不是缺陷；也不要把它当成"放置判据在这里重算"——它只重放。
 
 #### `Pass.zig`（212 行，1 pub）

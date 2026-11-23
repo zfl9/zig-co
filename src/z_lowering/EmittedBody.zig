@@ -686,7 +686,7 @@ pub fn check(
 /// entered by the drive dispatch, not by the suspended block, so the `alloc`'s block cannot dominate
 /// it. This assertion does not rely on that property -- it asks the placement's own criterion -- so a
 /// change to how the emitter exposes a continuation cannot silently drop the guard.
-pub fn assertLocalPlacements(
+pub fn assertAllocPlacements(
     sema: *Sema,
     body: []const Air.Inst.Index,
     layout: *const SlotLayout,
@@ -694,7 +694,7 @@ pub fn assertLocalPlacements(
     graph: *SuspensionGraph,
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    if (layout.local_stack.count() == 0) return;
+    if (layout.alloc_stack.count() == 0) return;
     var walker: RefReader = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
@@ -706,7 +706,7 @@ pub fn assertLocalPlacements(
             .{@tagName(AirView.tagOf(sema, inst))},
         );
         for (collected.items) |operand| {
-            if (!layout.local_stack.contains(operand)) continue;
+            if (!layout.alloc_stack.contains(operand)) continue;
             if (emission_order.pos_of.contains(inst)) {
                 // An escaping use has no same-segment exception: the holder can read the address
                 // after this drive, whatever segment the use itself runs in. The question is asked
@@ -717,11 +717,11 @@ pub fn assertLocalPlacements(
                 // left in this body is an ordinary one, and the table's answer covers it.
                 const tag = AirView.tagOf(sema, inst);
                 if (LocalAddress.escapesByTag(tag)) abortCompilation(
-                    "a stack local is used by an escaping tag: local_inst={d} use={d} tag={s}",
+                    "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );
                 if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) abortCompilation(
-                    "a stack local is used in a later segment: local_inst={d} use={d} tag={s}",
+                    "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
                 );
                 continue;
@@ -734,18 +734,18 @@ pub fn assertLocalPlacements(
                     // check cannot classify (it has no graph node), so it is refused here too.
                     if (bin.lhs.toIndexAllowNone()) |lhs| {
                         if (lhs == operand) abortCompilation(
-                            "a stack local's storage is a pass-appended store target: local_inst={d} store={d}",
+                            "a stack local's storage is a pass-appended store target: alloc_inst={d} store={d}",
                             .{ @intFromEnum(operand), @intFromEnum(inst) },
                         );
                     }
                     if (bin.rhs.toIndexAllowNone() == operand) continue;
                     abortCompilation(
-                        "a stack local is a pass-appended store operand but not its value: local_inst={d} store={d}",
+                        "a stack local is a pass-appended store operand but not its value: alloc_inst={d} store={d}",
                         .{ @intFromEnum(operand), @intFromEnum(inst) },
                     );
                 },
                 else => abortCompilation(
-                    "a stack local is used by a pass-appended tag: local_inst={d} use={d} tag={s}",
+                    "a stack local is used by a pass-appended tag: alloc_inst={d} use={d} tag={s}",
                     .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)) },
                 ),
             }

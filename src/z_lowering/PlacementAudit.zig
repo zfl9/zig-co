@@ -172,12 +172,12 @@ fn alloc(
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    const alloc_total: usize = tables.local_insts.items.len;
+    const alloc_total: usize = tables.alloc_insts.items.len;
     var alloc_counts: Placed = .{ .frame = frame.alloc };
     var alloc_frame_bytes: u64 = 0;
-    for (tables.local_insts.items) |inst| {
+    for (tables.alloc_insts.items) |inst| {
         const slot_bytes = try AirView.dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
-        if (layout.local_stack.contains(inst)) {
+        if (layout.alloc_stack.contains(inst)) {
             const tally = alloc_counts.of(.stack);
             tally.count += 1;
             tally.bytes += slot_bytes;
@@ -231,7 +231,7 @@ fn callResult(
         tally.count += 1;
         tally.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
     }
-    for (tables.call_result_slot_requests.items) |z_inst| {
+    for (tables.call_result_frame_requests.items) |z_inst| {
         if (!layout.call_result_stack.contains(z_inst)) continue;
         const tally = call.of(.stack);
         tally.count += 1;
@@ -239,7 +239,7 @@ fn callResult(
     }
     // A dispatch-fed result has no `call_result_target` entry: the direct half counts it through
     // `dispatch_delivery`, and the request list holds it too.
-    const call_total = tables.call_result_target.count() + tables.call_result_slot_requests.items.len;
+    const call_total = tables.call_result_target.count() + tables.call_result_frame_requests.items.len;
     alwaysAssert(
         call_total == call.total().count,
         "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
@@ -273,13 +273,13 @@ fn resumeValue(
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
     var resume_value: Placed = .{ .frame = frame.resume_value };
-    for (tables.yield_slot_requests.items) |inst| {
+    for (tables.yield_frame_requests.items) |inst| {
         if (!layout.yield_direct.contains(inst)) continue;
         const tally = resume_value.of(.direct);
         tally.count += 1;
         tally.bytes += try AirView.dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
     }
-    const resume_total = tables.yield_slot_requests.items.len;
+    const resume_total = tables.yield_frame_requests.items.len;
     alwaysAssert(
         resume_total == resume_value.total().count,
         "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",
