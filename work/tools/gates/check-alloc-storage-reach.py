@@ -146,7 +146,7 @@ def main() -> int:
     if obs_text.count("alloc-promotion: reason=address_escape") != 1:
         faults.append("alloc-observe-cross-suspend: the union payload escape is not reported as address_escape")
     if faults:
-        sys.exit("local address placement broken: " + "; ".join(faults))
+        sys.exit("alloc storage placement broken: " + "; ".join(faults))
     return 0
 
 

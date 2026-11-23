@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
-"""Require every tag the operand walker handles to be classified for local addresses.
+"""Require every tag the operand walker handles to be classified for alloc storage.
 
 `OperandWalker.visit` is the pass's own operand walk. The `walk` gate keeps it in step with
 upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same change. Two tables
-then answer what the walk means for a tracked local address: `AllocStorage.useRole` answers the role
-when the tag alone decides it, and `Flow.classify` answers the site-dependent half (a `load`, a
-`store`, a call). A tag in neither table falls through `useRole`'s `else => .escape`.
+then answer what the walk means for an address tracked from an `.alloc`: `AllocStorage.useRole`
+answers the role when the tag alone decides it, and `Flow.classify` answers the site-dependent half
+(a `load`, a `store`, a call). A tag in neither table falls through `useRole`'s `else => .escape`.
 
-That fallthrough is the fail-closed direction on purpose -- the local is promoted into the frame even
-though nothing escaped it -- so a miss costs frame bytes and never a wrong load. It is also silent:
-no test changes verdict, and the only reading that moves is a placement count nobody diffs per tag.
-A new pointer-shaped instruction therefore keeps its local on the stack by default and nothing says
-the decision was never made.
+That fallthrough is the fail-closed direction on purpose -- the alloc's storage is promoted into the
+frame even though nothing escaped it -- so a miss costs frame bytes and never a wrong load. It is
+also silent: no test changes verdict, and the only reading that moves is a placement count nobody
+diffs per tag.
+A new pointer-shaped instruction therefore keeps the tracked alloc's storage on the stack by default
+and nothing says the decision was never made.
 
 So the gate reconciles the gap against a reviewed allowlist and refuses both directions:
 
   * a tag `visit` covers while neither table names it is red, unless it is listed with a reason --
-    the moment to decide whether the tag can carry a local address at all;
+    the moment to decide whether the tag can carry an address derived from an alloc at all;
   * an allowlisted tag that the gap no longer contains is red, because the baseline only shrinks: a
     tag taught a role, or removed from `visit`, leaves a line that reads as a live decision.
 
@@ -176,7 +177,7 @@ def main() -> int:
 
     if missing:
         print("tags the operand walker covers with no role and no allowlist line: %s" % ", ".join(missing))
-        print("each one falls through `useRole`'s `else` to `.escape`, which moves its local into the frame")
+        print("each one falls through `useRole`'s `else` to `.escape`, which moves the tracked alloc's storage into the frame")
         print("teach it a role in `useRole` or `Flow.classify`, or list it in %s with a reason" % args.allowlist.name)
         return 1
     if stale:

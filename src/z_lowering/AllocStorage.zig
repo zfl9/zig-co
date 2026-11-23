@@ -427,7 +427,7 @@ const Flow = struct {
         // body collection and the recording disagree, which is an internal invariant break, not a shape
         // whose storage should be promoted.
         if (!self.emission_order.pos_of.contains(use_inst)) {
-            abortCompilation("local address flow saw a use outside the emission order: inst={d}", .{
+            abortCompilation("alloc storage flow saw a use outside the emission order: inst={d}", .{
                 @intFromEnum(use_inst),
             });
         }
@@ -506,7 +506,7 @@ const Flow = struct {
         // fallback answered "this use neither accesses nor escapes" -- and an unrecorded address read
         // was then left on the stack, which a resume reads as the previous segment's storage.
         const tracked_state = self.states.get(tracked) orelse abortCompilation(
-            "local address flow lost the state of a tracked use: inst={d} use_inst={d}",
+            "alloc storage flow lost the state of a tracked use: inst={d} use_inst={d}",
             .{ @intFromEnum(tracked), @intFromEnum(user) },
         );
         // The site before the tag: a spawn's first drive borrows the addresses its user arguments
@@ -684,7 +684,7 @@ const Flow = struct {
             // `useRole` returned `null` for this tag, so the per-tag table owes it an answer: a
             // miss means the two tables disagree, which is an internal break, not a shape. A tag
             // `useRole` has not been taught is `escape` there and never gets here.
-            else => abortCompilation("local address flow has no detail for a derived tag: tag={s}", .{
+            else => abortCompilation("alloc storage flow has no detail for a derived tag: tag={s}", .{
                 @tagName(tag),
             }),
         }
