@@ -225,6 +225,26 @@ fn collectSites(
     }
 }
 
+/// The consumer shape that reads a call result. A `br` into a value container names the block, a
+/// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
+/// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
+/// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
+/// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
+/// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
+const ResultConsumer = enum { container, ret, store, dispatch };
+
+/// Which consumer shape a tag forms, if any: the single answer the collection asks -- which operand
+/// names the result, and what the delivery target is.
+fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
+    return switch (tag) {
+        .br => .container,
+        .ret, .ret_safe => .ret,
+        .store, .store_safe => .store,
+        .switch_dispatch => .dispatch,
+        else => null,
+    };
+}
+
 /// The consumer shape a call result's single read forms, when that shape is one the callee can
 /// write instead of the caller. The two arms differ in *who settles them*, not in what they are:
 /// a `.target` is a `CallResultTarget` the emitter resolves from its own entry, while a
@@ -280,7 +300,7 @@ pub fn collectCallResults(
             // user the index reports counts once, whatever its operand list repeats.
             if (TagSets.readsNothing(AirView.tagOf(sema, user))) continue;
             all_reads += 1;
-            const consumer: Delivery.ResultConsumer = Delivery.resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
+            const consumer: ResultConsumer = resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
             const operand_ref: Air.Inst.Ref = switch (consumer) {
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.
@@ -555,4 +575,19 @@ test "call tail shape reads only settled delivery state" {
     try tables.zero_width_calls.put(gpa, zero_width_site, {});
     const zero_width = callTailShape(&tables, zero_width_site).?;
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
+}
+
+test "result consumer mapping stays closed under AIR tags" {
+    // The predicate reads operand payloads by tag, so a tag added upstream that is not a delivery
+    // consumer must keep answering null rather than aliasing one of the four shapes.
+    inline for (std.meta.tags(Air.Inst.Tag)) |tag| {
+        const expected: ?ResultConsumer = switch (tag) {
+            .br => .container,
+            .ret, .ret_safe => .ret,
+            .store, .store_safe => .store,
+            .switch_dispatch => .dispatch,
+            else => null,
+        };
+        try std.testing.expectEqual(expected, resultConsumerOf(tag));
+    }
 }

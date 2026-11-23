@@ -134,12 +134,13 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 `collectCallResults` 的猜测；`collectCallTails` 随之移到放置之后，否则它会给一个已经退回 slot 的站点
 省掉 cancel guard。
 
-**这两步现在由 `StoreDeliveryAdmission` 承载**：判决与它的两个后果
-（`call_result_target` 的保留／撤回、`store_filled` 的写入）在同一个对象里出去，所以“问了判决却没
+**这两步现在由 `Delivery.settleStoreDeliveries` 承载**：判决与它的两个后果
+（`call_result_target` 的保留／撤回、`store_filled` 的写入）在表的 owner 内一起出去，所以“问了判决却没
 填标记”或“填了标记却没撤回条目”不再是两条可以分开写错的语句。顺序不是靠注释维系的：
-`compileStoreDestination` 读的 `alloc_frame` 由局部循环填，而该对象只在那个循环之后构造，
-在此之前问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化
-丢失。`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
+`compileStoreDestination` 读的 `alloc_frame` 由局部循环填，而这个唯一公开入口先检查相位再构造
+内部对象 `StoreDeliveryAdmission`；调用方已经不能绕开入口直接问步骤编译器。旧写法在循环之前
+问它只会读到空表并给每个站点答 `false`——方向安全，但是一条没人能从下游发现的无损优化丢失。
+`SlotLayout` 的文档注释把整条依赖链（容器／局部／准入／cancel tail／投递放置）逐条写明，
 并解释了第 5 步为何可以晚于 `collectCallTails`：dispatch 站点从来不是 `call_result_target` 条目，
 `callTailShape` 对它恒答 `null`，所以一个随后被投递放置撤回的 dispatch 站点只是“没被省 guard”。
 

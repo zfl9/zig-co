@@ -77,7 +77,8 @@ pub const DeliveryPlace = struct {
 pub const DeliveryRoot = union(enum) {
     /// The value itself, with no instruction to emit: a hidden `.arg` this drive receives (the frame
     /// pointer a slot pointer is projected off) or an interned constant address. Neither is rewritten,
-    /// and neither depends on which drive or thread asks.
+    /// and neither depends on which drive or thread asks. "Held" means already in hand here, never a
+    /// value saved across a suspension.
     held: Air.Inst.Ref,
     /// A promoted local's storage. The prologue derives the same field pointer for the local's slot, so
     /// the replay names the slot the prologue fills; a local the promotion decision kept on the stack
@@ -141,26 +142,6 @@ fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index)
 /// A store-shaped call-result target: the store whose destination the callee fills, and the origin of
 /// that destination.
 const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
-
-/// The consumer shape that reads a call result. A `br` into a value container names the block, a
-/// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
-/// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
-/// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
-/// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
-/// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-pub const ResultConsumer = enum { container, ret, store, dispatch };
-
-/// Which consumer shape a tag forms, if any: the single answer both halves of the recording ask --
-/// which operand names the result, and what the delivery target is.
-pub fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
-    return switch (tag) {
-        .br => .container,
-        .ret, .ret_safe => .ret,
-        .store, .store_safe => .store,
-        .switch_dispatch => .dispatch,
-        else => null,
-    };
-}
 
 /// Whether a call result may land in a store's destination instead of through that store.
 /// The callee writes at its `ret`, which is where the store would have written, so the two agree
@@ -260,11 +241,90 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// skips the instruction (the tag is in `TagSets.non_register`) and `emitRet` delivers into the
 /// caller's result pointer itself.
 ///
-/// Read the tables this asks about through the admission that settles them, not directly: the
-/// answer is only meaningful once the frame has taken its locals and named its parameter slots.
-/// The function appends to `tables.delivery_steps` on success and leaves the list unchanged on a
-/// refusal, so call it once per candidate store from the layout admission that owns the table.
-pub fn compileStoreDestination(
+/// The store-delivery admission, private to the module that owns the step table. `compileStoreDestination`
+/// appends to `PlanTables.delivery_steps`, so exposing it would let a caller skip the phase check below
+/// and lose every direct delivery silently: reading an unfinished `alloc_frame` answers null for all
+/// sites, and `direct=0` looks exactly like a refused shape. Only `settleStoreDeliveries` constructs
+/// this object, after the alloc loop has placed every local.
+const StoreDeliveryAdmission = struct {
+    tables: *PlanTables,
+    sema: *const Sema,
+    /// The placements the alloc loop produced. Passed in so the phase check can tell a finished loop
+    /// from an empty table instead of trusting the caller's order.
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Declared runtime parameters in frame order; a destination leaf names one of their slots.
+    user_params: []const Air.Inst.Index,
+
+    /// Admit or drop every store-shaped target. An admitted site keeps its entry, records the
+    /// destination's origin -- compiling the place into steps when the delivery derives it again --
+    /// and gains a `store_filled` marker; a dropped site loses the entry and asks for a caller-side
+    /// slot. The answer and the marker are one decision, so the emitter cannot act on a store the
+    /// admission did not mark, or skip one it did.
+    fn settle(self: StoreDeliveryAdmission) Zcu.SemaError!void {
+        const gpa = self.sema.gpa;
+        const tables = self.tables;
+        // Keys to drop are collected first: the loop iterates the table it would mutate.
+        var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer demoted.deinit(gpa);
+        var target_it = tables.call_result_target.iterator();
+        while (target_it.next()) |entry| {
+            const store_inst = switch (entry.value_ptr.*) {
+                .store => |delivery| delivery.store_inst,
+                else => continue,
+            };
+            const origin = try compileStoreDestination(self.sema, tables, self.user_params, store_inst);
+            const destination_origin = origin orelse {
+                try demoted.append(gpa, entry.key_ptr.*);
+                continue;
+            };
+            entry.value_ptr.* = .{ .store = .{
+                .store_inst = store_inst,
+                .destination_origin = destination_origin,
+            } };
+            try tables.store_filled.put(gpa, store_inst, {});
+        }
+        for (demoted.items) |z_inst| {
+            _ = tables.call_result_target.remove(z_inst);
+            try tables.call_result_frame_requests.append(gpa, z_inst);
+        }
+    }
+
+    /// Every collected `alloc` ends the layout loop in either map, so the two counts summing to
+    /// `alloc_insts` is the observable that the loop ran. An empty list is a function with no locals,
+    /// not an unfinished collection.
+    fn assertAllocPlaced(self: StoreDeliveryAdmission) void {
+        const placed = self.tables.alloc_frame.count() + self.alloc_stack.count();
+        alwaysAssert(
+            placed == self.tables.alloc_insts.items.len,
+            "store delivery settled before the local placements were final: placed={d} collected={d}",
+            .{ placed, self.tables.alloc_insts.items.len },
+        );
+    }
+};
+
+/// Settle store-shaped call-result targets once local placement is final. The phase check lives here,
+/// beside the step table's owner, so a caller cannot reach `compileStoreDestination` before the frame
+/// has named its slots and turn a phase mistake into a lost optimization.
+pub fn settleStoreDeliveries(
+    sema: *const Sema,
+    tables: *PlanTables,
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    user_params: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const admission: StoreDeliveryAdmission = .{
+        .tables = tables,
+        .sema = sema,
+        .alloc_stack = alloc_stack,
+        .user_params = user_params,
+    };
+    admission.assertAllocPlaced();
+    try admission.settle();
+}
+
+/// The step compiler behind `settleStoreDeliveries`. It appends to `tables.delivery_steps` on success
+/// and leaves the list unchanged on a refusal; its only caller owns the admission that proves the
+/// phase has run.
+fn compileStoreDestination(
     sema: *const Sema,
     tables: *PlanTables,
     user_params: []const Air.Inst.Index,
@@ -295,8 +355,8 @@ pub fn compileStoreDestination(
     const root = compiled orelse {
         alwaysAssert(
             tables.delivery_steps.items.len == step_pos,
-            "a refused delivery place left {d} step(s) behind",
-            .{tables.delivery_steps.items.len - step_pos},
+            "a refused delivery place left steps behind: len={d} expected={d}",
+            .{ tables.delivery_steps.items.len, step_pos },
         );
         return null;
     };
@@ -389,7 +449,7 @@ fn compileDeliveryPlace(
 }
 
 /// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
-/// runs once, before the frame is laid out (`markCells`), and answers two things at once:
+/// runs once, before the frame is laid out (`markDeliveryCells`), and answers two things at once:
 /// the cell has one write the main body runs before any suspension, and no use hands its address to
 /// anything that could write it. The frame slot is the other half -- `compileStoreDestination`
 /// requires the cell in `alloc_frame`, because a stack cell's bytes belong to the drive that issued
@@ -448,6 +508,7 @@ fn structuralLoadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
 fn singleWrittenCell(
     sema: *const Sema,
     session: *const PlanSession,
+    tables: *const PlanTables,
     cell: Air.Inst.Index,
 ) Zcu.SemaError!bool {
     const emission_order = &session.emission_order;
@@ -471,7 +532,20 @@ fn singleWrittenCell(
                 // comparison is against the cell itself, not the value being walked, so a partial
                 // write cannot pass as the full one.
                 .store, .store_safe => {
-                    if (AirView.dataOf(sema, user).bin_op.lhs.toIndexAllowNone() != cell) return false;
+                    const stored = AirView.dataOf(sema, user).bin_op;
+                    if (stored.lhs.toIndexAllowNone() != cell) return false;
+                    // A store the child fills is not a write this drive runs: the callee writes the
+                    // cell at its own continuation. The position checks below already rule that out
+                    // once a later read exists; state it here so the proof does not rest on that
+                    // indirect argument.
+                    if (stored.rhs.toIndexAllowNone()) |producer| {
+                        if (tables.call_result_target.get(producer)) |target| {
+                            switch (target) {
+                                .store => |delivery| if (delivery.store_inst == user) return false,
+                                else => {},
+                            }
+                        }
+                    }
                     if (write != null) return false;
                     write = user;
                 },
@@ -520,11 +594,18 @@ fn singleWrittenCell(
 /// only says "the admission can reach this cell", and the admission still proves the cell stable
 /// (`admittedCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
 /// steps the compiler accepts rather than a looser shape.
-pub fn markCells(
+pub fn markDeliveryCells(
     sema: *const Sema,
     session: *const PlanSession,
     tables: *PlanTables,
 ) Zcu.SemaError!void {
+    // The marks feed the promotion decision: after `alloc_frame` is populated that decision is
+    // already made, and a late call would leave marks no slot was reserved for.
+    alwaysAssert(
+        tables.alloc_frame.count() == 0 and tables.delivery_cells.count() == 0,
+        "delivery cells marked after local placement: marked={d} framed={d}",
+        .{ tables.delivery_cells.count(), tables.alloc_frame.count() },
+    );
     var target_it = tables.call_result_target.iterator();
     while (target_it.next()) |entry| {
         const store_inst = switch (entry.value_ptr.*) {
@@ -554,7 +635,7 @@ fn markDeliveryCellsOf(
         },
         .load => {
             const cell = structuralLoadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand) orelse return;
-            if (!try singleWrittenCell(sema, session, cell)) return;
+            if (!try singleWrittenCell(sema, session, tables, cell)) return;
             try tables.delivery_cells.put(sema.gpa, cell, {});
         },
         else => {},
@@ -651,19 +732,4 @@ pub fn dispatchAcceptsCalleeResult(
     const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
     const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
     return operand_ty.toIntern() == callee_result_ty.toIntern();
-}
-
-test "result consumer mapping stays closed under AIR tags" {
-    // The predicate reads operand payloads by tag, so a tag added upstream that is not a delivery
-    // consumer must keep answering null rather than aliasing one of the four shapes.
-    inline for (std.meta.tags(Air.Inst.Tag)) |tag| {
-        const expected: ?ResultConsumer = switch (tag) {
-            .br => .container,
-            .ret, .ret_safe => .ret,
-            .store, .store_safe => .store,
-            .switch_dispatch => .dispatch,
-            else => null,
-        };
-        try std.testing.expectEqual(expected, resultConsumerOf(tag));
-    }
 }

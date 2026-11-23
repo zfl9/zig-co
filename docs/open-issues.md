@@ -143,7 +143,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **若做，改动面**：`compileDeliveryPlace` 的 `.load` 分支先试“写者的右值 place + 受限根集合”（指针
 那例），再试“单元是形参槽”（切片那例，`admittedCellOf` 增加形参槽分支），最后才走现在的
-`admittedCellOf`；`markCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
+`admittedCellOf`；`markDeliveryCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
 三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
 
 **若做的验收**：`derived-index` 与 `bump_plain` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数

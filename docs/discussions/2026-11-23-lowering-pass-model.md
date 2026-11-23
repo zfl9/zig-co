@@ -287,8 +287,9 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 ### 5.4 顺序敏感的"缓存空表"形状
 
 直接读一张还没填的表**不会失败**：它读到空表、答 `null`（方向安全），于是丢掉的只是那条优化，
-而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`StoreDeliveryAdmission` 的存在就是这个教训：
-判据依赖更晚才填的表时，把它绑进一个**只在那张表可用之后才能构造**的对象，而不是把顺序写成注释。
+而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`Delivery.settleStoreDeliveries` 的存在就是这个教训：
+判据依赖更晚才填的表时，把相位检查放进**表的 owner**，并把会写表的步骤编译器收成私有，
+而不是把顺序写成注释，也不是把断言留给外部调用点。
 
 ---
 
@@ -443,32 +444,33 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：帧、发射。
 - **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。
 
-#### `PlanTables.zig`（558 行，4 pub，1 test）
+#### `PlanTables.zig`（593 行，4 pub，2 test）
 - **职责**：站点与投递策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （唯一消费者 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
-  `collectStorage`。
+  `collectStorage`，以及消费形状表 `ResultConsumer`/`resultConsumerOf`（哪个操作数带结果、落到哪种目标）。
 - **注意两个时机**：`collectCallResults` 排在相位 5（要 users 索引），`collectCallTails` 排在
   `SlotLayout.init` 的尾部（要已落定的 store 目的地）。**它们不在一起跑**，这是本文件最容易读错的地方。
 - **不做**：把投递步骤发射出去（`Emitter.replayDeliveryPlace`）。
 - **牵动**：`placement-reach`、`zcall-tail-cancel`、`delivery_steps`/`store_filled` 的正确性。
 - **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
 
-#### `Delivery.zig`（669 行，10 pub，1 test）
+#### `Delivery.zig`（735 行，8 pub，0 test）
 - **职责**：投递准入：`CallResultTarget`（联合三变体 ＋ dispatch 那档在 `PlanTables`）、
-  `DeliveryPlace`（根 ＋ 步骤）、`compileStoreDestination`/`compileDeliveryPlace`、
-  `singleWrittenCell`、`markCells`、`targetAcceptsCalleeResult`/`dispatchAcceptsCalleeResult`。
-- **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）。
+  `DeliveryPlace`（根 ＋ 步骤）、公开入口 `settleStoreDeliveries`（内部私有的
+  `compileStoreDestination`/`compileDeliveryPlace`）与 `markDeliveryCells`、`singleWrittenCell`、
+  `targetAcceptsCalleeResult`/`dispatchAcceptsCalleeResult`。
+- **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）；记录消费形状（`PlanTables.collectCallResults`）。
 - **牵动**：`placement-reach` 的十六例、`perf-baseline.md` §2.33/§2.34 的读数。
 - **第一处**：`CallResultTarget` 与 `DeliveryPlace` 的两段 doc；`compileStoreDestination` 的
   "三条候选答案"长注释。
 
-#### `SlotLayout.zig`（844 行，4 pub，1 test）
+#### `SlotLayout.zig`（734 行，4 pub，1 test）
 - **职责**：帧版式 ＋ 五张栈表（`alloc_stack`/`call_result_stack`/`value_container_stack`/
-  `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）＋ `StoreDeliveryAdmission`
-  （"表可用之后才能构造"的实体）。
+  `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）；投递准入只调用
+  `Delivery` 的公开入口，不拥有它的对象。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的十一个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
-  `Delivery.markCells` ＋ 局部提升 → `StoreDeliveryAdmission.settleStoreDeliveries` →
+  `Delivery.markDeliveryCells` ＋ 局部提升 → `Delivery.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
   call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。
@@ -657,7 +659,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `SlotLayout.zig` | `init` 的十一个块（顺序是契约）＋ `FrameSignature` | 以为 `StoreDeliveryAdmission` 是多余包装 |
+| `SlotLayout.zig` | `init` 的十一个块（顺序是契约）＋ `FrameSignature` | 以为 `Delivery.settleStoreDeliveries` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的九条对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |

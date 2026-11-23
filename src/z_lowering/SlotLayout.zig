@@ -46,8 +46,8 @@ const log = FailureChannel.log;
 /// 1. the container and loop-switch placements, which own their own `alloc`s;
 /// 2. the alloc for loop, which fills `alloc_frame` -- nothing may compile a delivery destination
 ///    before this, because the `alloc` leaf of a place reads this table;
-/// 3. `StoreDeliveryAdmission.settleStoreDeliveries`, the only reader of `alloc_frame` outside the
-///    prologue, and the only writer of `store_filled`, whose members it admits one site at a time;
+/// 3. `Delivery.settleStoreDeliveries`, the only reader of `alloc_frame` outside the prologue and
+///    the only writer of `store_filled`, whose phase check lives beside the step table it fills;
 /// 4. `collectCallTails`, which reads `store_filled` (an admitted store is a pure-return tail, a store
 ///    that fell back to the slot is not) and therefore has to follow step 3, not run beside the
 ///    policy where the tables it reads are still only candidates;
@@ -104,108 +104,6 @@ pub const ChildSlot = struct {
             child.alignment = child.alignment.max(site.frame_ty.abiAlignment(zcu));
         }
         return child;
-    }
-};
-
-/// The call-result targets whose store the callee's write replaces, settled once the frame is final.
-///
-/// The two answers live together because they are one decision: the direct entry and the
-/// `store_filled` marker come out of the same pass over the sites, so they cannot drift apart.
-///
-/// The order is the other half, and it cannot be left to a comment. `compileStoreDestination`
-/// reads `PlanTables.alloc_frame`, which `SlotLayout.init`'s alloc loop fills; asked before that loop
-/// it reads an empty table and answers null for every site. That answer is *sound* -- every store
-/// stays and every value takes the caller-side slot -- so nothing downstream fails, no diagnostic
-/// appears, and the only trace is a `direct=0` that reads exactly like "the rule refused this shape".
-/// A lost optimization that no check can see is the failure mode this object exists to remove, so it
-/// refuses to run until the allocs are placed (see `assertAllocPlaced`) instead of trusting its own
-/// call site. Compiling a destination's steps has the same obligation for the other input it needs:
-/// the frame's parameter order, which the ABI collects before this runs (`user_params`).
-const StoreDeliveryAdmission = struct {
-    tables: *PlanTables,
-    sema: *const Sema,
-    /// The placements the alloc loop above produced. Read only by `assertAllocPlaced`, which is what
-    /// makes passing it an obligation rather than a convenience: the admission needs both halves to
-    /// tell "the loop has run" from "the loop has not run yet".
-    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    /// The declared runtime parameters, in the frame's parameter order. The admission names one of
-    /// them as a destination leaf and reads the frame field that order gives it, so an admission
-    /// without the list could only refuse every parameter place. A slice: the list belongs to the
-    /// caller's `splitBodyParams` and is never appended to after it is built.
-    user_params: []const Air.Inst.Index,
-
-    /// Admit or drop every store-shaped call-result target. An admitted site keeps its entry in
-    /// `call_result_target`, records the destination's origin -- compiling the place into
-    /// `PlanTables.delivery_steps` when the delivery derives it again -- and gains a `store_filled`
-    /// marker for the store itself, because the callee wrote that destination and the emitter lays no
-    /// store down. A dropped site loses the entry and joins `call_result_frame_requests`: the store
-    /// keeps its place, the caller-side slot carries the value, and the destination is spilled and
-    /// redirected like any other operand.
-    ///
-    /// The table holds targets this pass leaves alone, and the `.store` arm is the reason to read it
-    /// rather than a filter for tidiness: `.result` and `.container` name the function result
-    /// location and a container's own slot, both of which the prologue redirects like any other
-    /// operand, so the delivery reads them on the resumed side by construction and only the store
-    /// shape ever asks the lifetime question. A `switch_dispatch` is not a target at all -- it lands
-    /// in `dispatch_delivery` (see `PlanTables.collectCallResults`).
-    fn settleStoreDeliveries(self: StoreDeliveryAdmission) Zcu.SemaError!void {
-        self.assertAllocPlaced();
-        const gpa = self.sema.gpa;
-        const tables = self.tables;
-        // The keys to drop are collected before any is removed: the loop below iterates
-        // `call_result_target` through an iterator into that same table, so removing an entry inside
-        // the loop would invalidate the iterator it is walking. Nothing here depends on `store_filled`
-        // being a second map; the deferral is the price of mutating the map under iteration at all.
-        var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer demoted.deinit(gpa);
-        var target_it = tables.call_result_target.iterator();
-        while (target_it.next()) |entry| {
-            const store_inst = switch (entry.value_ptr.*) {
-                .store => |delivery| delivery.store_inst,
-                else => continue,
-            };
-            const origin = try Delivery.compileStoreDestination(
-                self.sema,
-                tables,
-                self.user_params,
-                store_inst,
-            );
-            const destination_origin = origin orelse {
-                try demoted.append(gpa, entry.key_ptr.*);
-                continue;
-            };
-            // The answer and the marker are one decision: the emitter reads the destination's origin
-            // out of this entry, so it cannot act on a store the admission did not mark, and it cannot
-            // skip one the admission did.
-            entry.value_ptr.* = .{ .store = .{
-                .store_inst = store_inst,
-                .destination_origin = destination_origin,
-            } };
-            // The child's write replaces this store, so the emitter lays none down.
-            try tables.store_filled.put(gpa, store_inst, {});
-        }
-        for (demoted.items) |z_inst| {
-            _ = tables.call_result_target.remove(z_inst);
-            try tables.call_result_frame_requests.append(gpa, z_inst);
-        }
-    }
-
-    /// Refuse to settle while the alloc loop still owes placements. Every collected `alloc` ends that
-    /// loop either in `alloc_stack` or in `alloc_frame`, so the two counts summing to `alloc_insts` is
-    /// the exact statement "the loop has run to completion" -- and its failure is the only observable
-    /// the misordering leaves. Asking it here rather than at the end is what makes it a precondition:
-    /// the pass below would otherwise answer null for every destination and settle quietly.
-    ///
-    /// `alloc_insts` is populated by `collectStorage`, which runs before the layout, so an empty list
-    /// is a function with no locals rather than an unfinished collection: the check passes there
-    /// because there is nothing to misorder.
-    fn assertAllocPlaced(self: StoreDeliveryAdmission) void {
-        const placed = self.tables.alloc_frame.count() + self.alloc_stack.count();
-        alwaysAssert(
-            placed == self.tables.alloc_insts.items.len,
-            "store delivery settled before the local placements were final: placed={d} collected={d}",
-            .{ placed, self.tables.alloc_insts.items.len },
-        );
     }
 };
 
@@ -300,7 +198,7 @@ pub fn init(
     // has a crossing even though every source read fits one segment. A mark the admission then
     // refuses costs one frame slot; the walk follows exactly the steps the compiler accepts so
     // that cost stays a shape the compiler can reach.
-    try Delivery.markCells(sema, session, tables);
+    try Delivery.markDeliveryCells(sema, session, tables);
     {
         var spawn_first_calls = try session.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
@@ -333,18 +231,11 @@ pub fn init(
             }
         }
     }
-    // The store-side delivery admission: a store the callee is going to fill directly has to name
-    // a destination the delivery can derive at the delivery point (see `compileStoreDestination`),
-    // and that place is compiled into steps here. The question cannot be asked where the shape is
-    // recorded -- `collectCallResults` runs before the promotion decision, so no `alloc_frame`
-    // exists yet -- which is why the object is built here, after the loop above and before
-    // anything reads `store_filled`.
-    try (StoreDeliveryAdmission{
-        .tables = tables,
-        .sema = sema,
-        .alloc_stack = &layout.alloc_stack,
-        .user_params = inputs.user_params,
-    }).settleStoreDeliveries();
+    // The store-side delivery admission: a store the callee fills must name a destination the
+    // delivery can derive after the label, and that place is compiled into steps here. The phase
+    // check lives in `Delivery`, beside the step table, so this call cannot quietly read an empty
+    // `alloc_frame` and lose every direct delivery.
+    try Delivery.settleStoreDeliveries(sema, tables, &layout.alloc_stack, inputs.user_params);
     // The cancel-guard decision reads what the admission just settled -- a site whose store the
     // callee fills has a pure-return tail, and a site that fell back to the slot does not -- so it
     // follows it rather than running beside the policy. It appends nothing to the AIR, so placing
