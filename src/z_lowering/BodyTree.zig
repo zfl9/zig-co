@@ -307,7 +307,7 @@ fn walkBody(
     const extra = sema.air_extra.items;
     const view = AirView.of(sema);
     for (body) |inst| {
-        self.body_of.setOnce(inst, body_id);
+        self.body_of.setOnce(inst, body_id, "body_of");
         const tag = tags[@intFromEnum(inst)];
         if (tag == .z_yield) try self.yield_sites.append(gpa, .{
             .inst = inst,

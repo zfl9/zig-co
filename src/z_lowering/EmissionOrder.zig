@@ -99,8 +99,8 @@ entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
 pub const no_node = std.math.maxInt(u32);
 
 /// The `.call` Sema emitted as the first drive of each recorded `z_spawn`. The set is what tells
-/// alloc storage that a use of a local address in one of these calls is a synchronous borrow
-/// rather than an ordinary call escape.
+/// alloc storage that a use of an address derived from a tracked `.alloc` in one of these calls is
+/// a synchronous borrow rather than an ordinary call escape.
 pub const SpawnFirstCalls = struct {
     calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 
@@ -254,7 +254,7 @@ fn prepare(self: *EmissionOrder) Zcu.SemaError!void {
 fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
     // A second claimant would put two nodes in `order` while `pos_of` kept only the last one,
     // leaving the graph to walk positions the instruction no longer names.
-    self.pos_of.setOnce(inst, @intCast(self.order.items.len));
+    self.pos_of.setOnce(inst, @intCast(self.order.items.len), "pos_of");
     try self.order.append(self.gpa, inst);
     if (AirView.tagOf(self.sema, inst) == .br) {
         const target = AirView.dataOf(self.sema, inst).br.block_inst;
@@ -279,7 +279,7 @@ fn recordMember(
     try self.record(inst);
     // A member has at most one successor in its own body; a second link would make the chain
     // depend on which covering walk arrived last.
-    if (previous.*) |before| self.next_in_body.setOnce(before, node);
+    if (previous.*) |before| self.next_in_body.setOnce(before, node, "next_in_body");
     alwaysAssert(body_id < self.first_of.items.len, "the emission order recorded into an unknown body", .{});
     if (self.first_of.items[body_id] == no_node) self.first_of.items[body_id] = node;
     try self.body_of_node.append(self.gpa, body_id);

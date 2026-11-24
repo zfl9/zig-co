@@ -44,15 +44,17 @@ pub fn set(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
     self.values.items[index] = value;
 }
 
-/// Record the value for an index that has none. `body_of` is filled that way: a body lists its own
-/// members and no two bodies list the same instruction, which is what lets the redefinition barrier
-/// read `body_of(def) == body_id` as "this body lists the definition". A second claimant would make
-/// those two spellings disagree, so it fails here instead of settling by last write.
-pub fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
+/// Record the value for an index that has none. The tables that answer "this index has exactly one
+/// claimant" are filled this way, and each passes its own name: `body_of` (a body lists its own
+/// members, and no two bodies list the same instruction), `pos_of` (one emission position per
+/// instruction) and `next_in_body` (one successor inside a body). A second claimant would make two
+/// spellings of the same relation disagree, so it fails here instead of settling by last write;
+/// `table` is what the message names, because "some table" is not a place a reader can inspect.
+pub fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32, comptime table: []const u8) void {
     const index = @intFromEnum(inst);
-    alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
+    alwaysAssert(index < self.values.items.len, "instruction table index out of range: table={s} index={d} len={d}", .{ table, index, self.values.items.len });
     const previous = self.values.items[index];
-    alwaysAssert(previous == no_value, "instruction table entry claimed twice: index={d} previous={d} new={d}", .{ index, previous, value });
+    alwaysAssert(previous == no_value, "instruction table entry claimed twice: table={s} index={d} previous={d} new={d}", .{ table, index, previous, value });
     self.values.items[index] = value;
 }
 
