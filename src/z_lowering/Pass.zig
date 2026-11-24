@@ -3,6 +3,7 @@
 // Navigation map (file order; every section banner repeats the name below).
 //   Pass entry
 // ==== Pass entry ====
+const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
@@ -19,10 +20,52 @@ const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
-/// Lower one function body, plain or zfn. An unlowered z instruction at exit is reported here, at
-/// the function source: a fresh Sema error when the compilation has no recorded error yet, a log
-/// line otherwise (a second error would only double-report an already-failing compile). The backend
-/// z instruction arms stay as the anti-miscompile backstop only.
+/// State of this call's body: the tag counts the entry scan read, and whether the zfn layout path
+/// committed. A body may carry none of the counted tags (every z construct sat in a branch Sema
+/// pruned) and still exit cleanly.
+const FnLoweringRecord = struct {
+    z_yield_count: u32 = 0,
+    z_call_count: u32 = 0,
+    z_spawn_count: u32 = 0,
+    z_resume_count: u32 = 0,
+    z_cancel_count: u32 = 0,
+    z_task_count: u32 = 0,
+    /// The zfn body was laid down and proved clean: frame registered, no live z instruction
+    /// left. Plain functions leave this false because they have no zfn frame to commit; their
+    /// success is carried by the absence of a recorded failure and surviving frontend tags.
+    is_zfn_lowered: bool = false,
+};
+
+/// The exit decision in one place. A recorded failure is authoritative: a zfn rollback can restore
+/// a body with no frontend z instruction left, so tag presence alone would lose the reason. A
+/// surviving frontend z instruction is reportable unless a successful zfn lowering owns the body:
+/// `AirChecks.checkLowered` already proved its reachable bodies clean, so a leftover there is an
+/// unreachable orphan the backend never visits. Plain bodies never orphan, and their expansions
+/// keep a refused instruction in place; reporting on the recorded failure also covers a future
+/// rewrite that removes it.
+const ExitVerdict = struct {
+    needs_report: bool,
+    uses_unlowered_tag: bool,
+};
+
+fn classifyExit(
+    is_zfn: bool,
+    is_zfn_lowered: bool,
+    unlowered_count: usize,
+    has_failure: bool,
+) ExitVerdict {
+    const live_z_unlowered = unlowered_count != 0 and !(is_zfn and is_zfn_lowered);
+    return .{
+        .needs_report = has_failure or live_z_unlowered,
+        .uses_unlowered_tag = live_z_unlowered,
+    };
+}
+
+/// Lower one function body, plain or zfn. The exit reports a recorded failure or a live unlowered
+/// frontend z instruction at the function source: a fresh Sema error when no earlier analysis error
+/// is recorded, otherwise a debug line and a transitive failure, so an already-failing compilation
+/// gets no second diagnostic. The backend z instruction arms stay as the anti-miscompile backstop
+/// only.
 pub fn lowerFnBody(
     pt: Zcu.PerThread,
     func_index: InternPool.Index,
@@ -45,18 +88,21 @@ pub fn lowerFnBody(
         abortCompilation("zfn body lowered before Sema validated its context type", .{});
     }
 
-    var record: FnLoweringRecord = .{ .is_zfn = is_zfn };
+    var record: FnLoweringRecord = .{};
     // The body's failure ledger. The expansions, the plan walk and the emitter record their
-    // refusals into it and return `error.ZLoweringFail`; this boundary reports `first` once the
-    // body has been rolled back or left unlowered.
+    // refusals into it and return `error.ZLoweringFail`; `first` wins because several sites can
+    // refuse before this boundary runs, and a recorded failure alone is enough to reject the body.
     var failures: FailureChannel.FailureSink = .{};
     // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
     // caller and empties them on return, so scanning the whole table is scanning the body. That is
-    // what makes the per-body counters below -- and the two `abortCompilation` calls that read
-    // them -- correct; the premise lives in a different file, which is why it is stated here rather
-    // than assumed.
+    // what makes the per-body counters and the mixed-construct check below correct; the premise
+    // lives in a different file, which is why it is stated here rather than assumed.
+    var z_inst_count: u32 = 0;
     const tags = sema.air_instructions.items(.tag);
     for (tags) |tag| {
+        // The total follows the one frontend-tag predicate; the per-tag counters below only name
+        // the debug fields and the construct-specific dispatch guards.
+        if (Air.isZFrontendTag(tag)) z_inst_count += 1;
         switch (tag) {
             .z_yield => record.z_yield_count += 1,
             .z_call => record.z_call_count += 1,
@@ -73,8 +119,6 @@ pub fn lowerFnBody(
         alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body", .{});
     }
 
-    const z_inst_count = record.z_yield_count + record.z_call_count + record.z_spawn_count +
-        record.z_resume_count + record.z_cancel_count + record.z_task_count;
     log.debug("z-inst-counts: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_spawn={d} z_resume={d} z_cancel={d} z_task={d}", .{
         @intFromEnum(func_index), is_zfn,                z_inst_count,
         record.z_yield_count,     record.z_call_count,   record.z_spawn_count,
@@ -85,7 +129,8 @@ pub fn lowerFnBody(
     // families here, in place: drive and spawn share no z instruction, the rewrites are append-only
     // (value and index references stay stable), and each inner loop consumes one z instruction per
     // round, so the order is not a dependency and they converge with no cap. A z instruction that
-    // cannot be expanded stays in the AIR and the exit check below reports it.
+    // cannot be expanded stays in the AIR, and its recorded failure reaches the exit check even if
+    // a later rewrite removes the instruction.
     //
     // A zfn body expands its drives inside `BodyPipeline.lowerZFnBody`, under the snapshot that
     // owns the whole body: a drive refusal restores the rewrite, and the frame, plan and emission
@@ -119,17 +164,17 @@ pub fn lowerFnBody(
     if (is_zfn) {
         // The wrapper owns the body's snapshot: it opens before drive expansion and closes after
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
-        // and drops the frame keys. The Pass only records whether the body was lowered;
+        // and drops the frame keys. The Pass only records whether this zfn body was laid down;
         // it never rolls a zfn back here.
         if (BodyPipeline.lowerZFnBody(pt, func_index, sema, &failures)) |_| {
-            record.is_lowered = true;
+            record.is_zfn_lowered = true;
         } else |err| {
             try failures.absorb(err);
         }
     } else {
         // A plain body has no frame and no snapshot: both expansions rewrite it in place. Drive
         // and spawn touch disjoint z instructions, so their order is not a dependency; a refusal
-        // leaves the z instruction for the exit check below.
+        // leaves the z instruction and its recorded reason for the exit check below.
         if (record.z_resume_count > 0 or record.z_cancel_count > 0) {
             TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
@@ -146,35 +191,22 @@ pub fn lowerFnBody(
     // only to count z instruction tags, which cannot see a dangling index.
     AirChecks.assertLowered(sema);
 
-    // Unlowered z instructions have nowhere else to go: the backend arms exist only to stop a
-    // miscompile, so the pass reports them here, at the function source. A clean compilation gets a
-    // fresh error;
-    // a compilation that is already failing gets a bare `error.AnalysisFail` with no second
-    // diagnostic, which the caller records as a transitive failure and keeps out of codegen (a
-    // second error would only double-report).
-    // A lowering path that succeeded may orphan the z instructions it replaced (dead code the backend
-    // never visits; check already proved the reachable bodies clean), so only a body that was
-    // not lowered can hand a live z instruction over. Plain functions never orphan (in-place expansion
-    // only), and a failure restores the pristine body, where table presence equals reachability.
-    const lowered = record.is_lowered;
+    // A recorded failure reaches the report even when rollback left no z instruction to name. A
+    // surviving frontend z instruction reaches it only when no successful zfn lowering owns the
+    // body: checkLowered already proved the reachable bodies of a lowered zfn clean, so a leftover
+    // there is an unreachable orphan the backend never visits. Plain bodies never orphan; a failure
+    // restores or leaves the pristine body, where table presence equals reachability.
     const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
     const unlowered_count = unlowered.count;
-    // A body that was not lowered reaches this check two ways: it kept a z instruction, or the
-    // path that ran failed and rolled the body back to one that never carried any (every z
-    // construct sat in a branch Sema pruned). The first report names the unlowered instruction;
-    // the second has nothing to point at, so it names the failure -- without it the declaration
-    // would fail here silently and surface later from whatever touched the function first.
-    const not_lowered_with_z_inst = unlowered_count != 0 and (!is_zfn or !lowered);
-    const not_lowered_without_z_inst = unlowered_count == 0 and is_zfn and !lowered and failures.first != null;
-    if (not_lowered_with_z_inst or not_lowered_without_z_inst) {
+    const verdict = classifyExit(is_zfn, record.is_zfn_lowered, unlowered_count, failures.first != null);
+    if (verdict.needs_report) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const failure_tag: []const u8 = if (failures.first) |failure| failure.debugTag() else "-";
             const failure_detail: []const u8 = if (failures.first) |failure| failure.debugDetail() else "-";
             // A condition line, not a failure signal: this branch is taken because a *user* error is
             // already recorded (`failed_analysis` holds Sema's diagnostics), and the user is about to
             // read that error. A second, compiler-flavoured line next to their typo reads like a bug
-            // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem,
-            // and a line meant to be always-on would need a gate of its own instead.
+            // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem.
             log.debug(
                 "unlowered: func={d} z_insts={d} failure_class={s} failure_detail={s}",
                 .{ @intFromEnum(func_index), unlowered_count, failure_tag, failure_detail },
@@ -183,9 +215,9 @@ pub fn lowerFnBody(
             // (no `failed_analysis` entry) and never queues it for codegen.
             return error.AnalysisFail;
         } else {
-            // An unlowered instruction names itself; a body the failure rolled back has none, so the
-            // declaration is the subject instead.
-            const unlowered_tag: ?Air.Inst.Tag = if (not_lowered_with_z_inst)
+            // An unlowered instruction names itself; a failure with no surviving instruction names
+            // the declaration instead.
+            const unlowered_tag: ?Air.Inst.Tag = if (verdict.uses_unlowered_tag)
                 unlowered.subject_tag orelse
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
@@ -195,18 +227,30 @@ pub fn lowerFnBody(
     }
 }
 
-/// One lowering record per analyzed function: the z instruction counts the pass reads, and
-/// whether the body was laid down. A body may carry none of the counted tags (every z construct sat
-/// in a branch Sema pruned) and still be lowered.
-const FnLoweringRecord = struct {
-    is_zfn: bool,
-    z_yield_count: u32 = 0,
-    z_call_count: u32 = 0,
-    z_spawn_count: u32 = 0,
-    z_resume_count: u32 = 0,
-    z_cancel_count: u32 = 0,
-    z_task_count: u32 = 0,
-    /// The zfn body was laid down and proved clean: frame registered, no live z instruction
-    /// left. The exit check reports a body that is not; plain functions never set it.
-    is_lowered: bool = false,
-};
+// The verdict is pure: pin the two independent reasons to report and the case that must stay quiet.
+// A lowered zfn with an unreachable orphan is the one shape where a surviving tag is not evidence.
+test "the exit reports every recorded failure and only live unlowered z instructions" {
+    const clean_plain = classifyExit(false, false, 0, false);
+    try std.testing.expect(!clean_plain.needs_report);
+    try std.testing.expect(!clean_plain.uses_unlowered_tag);
+
+    const plain_tag = classifyExit(false, false, 2, false);
+    try std.testing.expect(plain_tag.needs_report);
+    try std.testing.expect(plain_tag.uses_unlowered_tag);
+
+    const plain_failure = classifyExit(false, false, 0, true);
+    try std.testing.expect(plain_failure.needs_report);
+    try std.testing.expect(!plain_failure.uses_unlowered_tag);
+
+    const zfn_tag = classifyExit(true, false, 1, false);
+    try std.testing.expect(zfn_tag.needs_report);
+    try std.testing.expect(zfn_tag.uses_unlowered_tag);
+
+    const rolled_back_zfn = classifyExit(true, false, 0, true);
+    try std.testing.expect(rolled_back_zfn.needs_report);
+    try std.testing.expect(!rolled_back_zfn.uses_unlowered_tag);
+
+    const lowered_zfn_orphan = classifyExit(true, true, 1, false);
+    try std.testing.expect(!lowered_zfn_orphan.needs_report);
+    try std.testing.expect(!lowered_zfn_orphan.uses_unlowered_tag);
+}
