@@ -190,6 +190,10 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 | `emittedBodyFailure` | `internal.check.emitted_body{violation}` | 发射期对正在成形的体的六项裁决：`duplicate`（指令重放）／`label_id_duplicate`（两条 `z_label` 共用 id）／`dominance`／`slot_align`／`exit_pair`（共享出口为 done/yield 后的两条 `ret`）来自提交门（`EmittedBody.check` 对发射器交出的平坦体跑一次，就在它成为 AIR main block 之前），`missed_ref` 也可能来自用户索引与前导重写 |
 | `spawnRefusal` | `shape.spawn{frame_too_large\|alignment_too_large}` 或 `internal.decode.spawn{origin}` | `@spawn` 展开拒绝；唯一 helper 写 `spawn-refusal: <origin>`，把 `Failure` 交给 `sink.refuse` 并返回 tag；带尺寸或对齐的那两档才进 shape |
 
+上表的 `origin` 形参全部是 `comptime`（`decodeAirFailure`、`decodeAirFailureFmt`、`decodeCalleeFailure`、
+`instructionFailure`、`decodeDriveFailure`、`spawnRefusal`）：日志记录与 `Failure` 载荷取自同一个静态
+串，运行时拼出的 origin 编译不过。`emittedBodyFailure` 不接 origin，它的 token 来自 `violation`。
+
 `decodeAirFailure` 的 origin 可以是阶段级：`decode` 的多个守卫都记 `decode`，可观测性
 按 decoder 阶段而非单个守卫；这不改变失败分类，报文仍是 `.decode.air`。
 

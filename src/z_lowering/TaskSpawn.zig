@@ -87,7 +87,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
 /// the first failure, so a later refusal cannot overwrite the diagnostic.
 inline fn spawnRefusal(
     sink: *FailureChannel.FailureSink,
-    origin: []const u8,
+    comptime origin: []const u8,
     limit: ?Failure.Shape.SpawnLimit,
 ) FailureChannel.Error {
     log.debug("spawn-refusal: {s}", .{origin});
