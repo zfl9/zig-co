@@ -4,7 +4,8 @@
 //! has to move into the coroutine frame, and why. Everything that answers that question lives in
 //! this namespace, because the pieces are one argument, not independent topics: a value carries an
 //! address in one of a few `State`s, one use does one thing to it (`UseRole`), and the `Flow` walks
-//! the derivation closure merging states and recording the first reason a promotion is needed.
+//! the derivation closure merging states and recording every promotion reason that fired; the
+//! reported primary reason is chosen by severity in `Flow.decide`.
 //! `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
 
 // Navigation map (file order; every section banner repeats the name below).
