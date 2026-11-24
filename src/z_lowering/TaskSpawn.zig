@@ -27,21 +27,42 @@ const TaskStateIndex = TaskHead.TaskStateIndex;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
+/// The result of one expansion pass over a body. `count` is the zfn's plan-rebuild trigger; an
+/// instruction-count side effect is not the contract. `rewritten_insts` names the original
+/// `z_spawn` indices whose tag and payload were replaced in place, so `FrameSignature` can scan
+/// their new operands at the old positions as well as the instructions the expansion appended.
+/// The caller owns the list and releases it with `deinit`; `expand` resets both fields on entry and
+/// leaves them usable on error, because sites before a refusal are already rewritten.
+pub const Expansion = struct {
+    count: u32 = 0,
+    rewritten_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+
+    pub fn deinit(self: *Expansion, gpa: std.mem.Allocator) void {
+        self.rewritten_insts.deinit(gpa);
+    }
+};
+
 /// Expand the body's z_spawns one by one (alloc adjudication + head init + first call + state
 /// branch). Each z instruction is independent: a step that fails leaves that instruction
 /// unexpanded, and an unlowered z instruction is then named when the body fails (unlowered tag or
 /// failure reason), never handed to the backend's unlowered backstop. The first refusal is the one
-/// returned: a later refusal must not overwrite it.
+/// recorded: a later refusal must not overwrite it.
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
-/// publishing the frame its sites size themselves from. The result counts the sites that were
-/// expanded, which is the zfn's plan-rebuild trigger: an instruction-count side effect is not the
-/// contract, and a future in-place rewrite must not silently skip the rebuild.
-pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink) FailureChannel.Error!u32 {
+/// publishing the frame its sites size themselves from. The output records both how many sites were
+/// expanded and which Sema-era indices were rewritten in place: the first drives the plan rebuild,
+/// and the second is what keeps the published frame's proof complete.
+pub fn expand(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    sink: *FailureChannel.FailureSink,
+    out: *Expansion,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
+    out.count = 0;
+    out.rewritten_insts.clearRetainingCapacity();
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
-    var expanded_count: u32 = 0;
     const expansion_kind: InstLoc.ExpansionKind = .spawn;
     while (true) {
         // The same tripwire the drive loop runs: each round rewrites the AIR and the next round's
@@ -63,15 +84,18 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
             },
             else => |transport| return transport,
         };
-        expanded_count += 1;
+        // The site's `z_spawn` keeps its index while its tag and payload change. Record it so the
+        // frame proof scans the new operand at its old position, not only the instructions the
+        // expansion appended.
+        try out.rewritten_insts.append(gpa, z_inst);
+        out.count += 1;
     }
     // The remaining sites were still expanded, but this call refused at least one, and the caller
     // may not go on to lay the body down as if the expansion had succeeded. The reason stays in the
-    // sink; the tag is what carries "a site was refused" back. `failed_expansions` is this call's
+    // sink; the error is what carries "a site was refused" back. `failed_expansions` is this call's
     // own set, so a reason an earlier step recorded cannot make an expansion that refused nothing
     // report one.
     if (failed_expansions.count() != 0) return error.ZLoweringFail;
-    return expanded_count;
 }
 
 /// Refuse a spawn z instruction, naming the origin in the debug log and returning the tag that

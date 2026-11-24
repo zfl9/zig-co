@@ -177,9 +177,12 @@ pub fn lowerFnBody(
             TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
         if (record.z_spawn_count > 0) {
-            // The count is the zfn's plan-rebuild trigger; a plain body has no plan to rebuild, so it
-            // is discarded here and read only in `BodyEmission.expand`.
-            _ = TaskSpawn.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
+            // A plain body has no plan to rebuild and no published frame to prove, so it discards
+            // both halves of the expansion output. The list is still released: sites before a
+            // refusal were already rewritten in place.
+            var expansion: TaskSpawn.Expansion = .{};
+            defer expansion.deinit(zcu.gpa);
+            TaskSpawn.expand(pt, sema, &failures, &expansion) catch |err| try failures.absorb(err);
         }
     }
 

@@ -480,11 +480,12 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `loop_switch_stack`/`yield_direct`）＋ `FrameSignature`（重建对的证明）；投递准入只调用
   `Delivery` 的公开入口，不拥有它的对象。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
-- **第一处**：`init` 的十一个块，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca → value container →
-  `Delivery.markDeliveryCells` ＋ 局部提升 → `Delivery.settleStoreDeliveries` →
-  `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**块的顺序本身是契约**：
+- **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
+  value container → `Delivery.markDeliveryCells` ＋ 局部提升 → `Delivery.settleStoreDeliveries` →
+  `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**调用顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
-  call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。
+  call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。`FrameSignature.assertMatches`
+  的 operand 扫描同时覆盖展开追加的指令和 `TaskSpawn.expand` 报告的原位改写索引。
 
 #### `FrameLayout.zig`（599 行，22 pub，5 test）
 - **职责**：帧的数据结构（`types/values/aligns/local_sources`、组起点、秩）、`assertLayout`、
@@ -584,9 +585,10 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：zcall（那是 `Emitter.emitChildCall`）。
 - **第一处**：`emitDriveGuard` 的 doc——门卫合成与否只看函数级 optimizeMode。
 
-#### `TaskSpawn.zig`（868 行，2 pub）
+#### `TaskSpawn.zig`（868 行，3 pub）
 - **职责**：`@spawn` 展开：`SpawnSite.decode`（30 条 guard 拒绝）、`expandSpawnOne`（head/ctx/frame/
-  result/首驱/splice）、`emitSpawnResultOperand`、`assertSpawnHeadFieldsWritten`。
+  result/首驱/splice）、`emitSpawnResultOperand`、`assertSpawnHeadFieldsWritten`；`Expansion` 同时交出
+  展开站点数与被原位改写的 z 指令索引，后者交给 `FrameSignature` 的 operand 扫描。
 - **不做**：帧版式（问 `SlotLayout` 已发布的类型）。
 - **牵动**：`run-tests.sh spawn`、`perf-baseline.md` §2.13、`FrameSignature` 的重建证明。
 - **第一处**：`expandSpawnOne` 的相位注释——它是 spawn 的全部顺序。

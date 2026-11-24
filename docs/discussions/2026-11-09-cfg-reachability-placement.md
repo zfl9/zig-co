@@ -443,6 +443,12 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
     store，地址流表读它必然是 `escape`（§7 的 A 类）。层 1 的那个问题（跨挂起没有）才是这里
     能问的，也就是第 10 条做的。
 
+**当前证明范围**：`FrameSignature` 的 operand 扫描读两个来源——捕获之后追加的指令（受
+`TaskSpawn.isExpansionInst` 白名单约束）和 `TaskSpawn.expand` 报告的、原位改写 tag/payload 的
+Sema 期索引。后一类不是追加物，但改写后的新操作数同样落在旧位置上，所以必须问同一句跨挂起
+问题；`isExpansionInst` 的白名单只约束第一类。下面的 15 个 body／0 个 off-frame 读是当时的
+测量读数，不随这次范围扩展改写。
+
 **这一块在语料里是空的，测量记录在此**（因为“守卫还在”和“守卫在起作用”不是一回事）：加一行
 临时日志数出 663 例里 `assertMatches` 共审计 **15 个**发生过展开的 body，其中被展开新增的
 指令读到的 off-frame 值 **0 个**；三个专门形状（`@spawn` 实参为块结果 / 为 `zcall` 结果 / 分配器

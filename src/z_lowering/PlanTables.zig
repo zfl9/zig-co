@@ -49,7 +49,9 @@ call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) =
 /// Instructions whose store the callee's write already fills: a `store` of the call result (the
 /// child wrote that destination) and a `switch_dispatch` whose next operand is the result (the
 /// child wrote the loop-switch slot the store would have written). The emitter lays no store
-/// down for either, and neither reads the value; the dispatch keeps its jump.
+/// down for either, and neither reads the value; the dispatch keeps its jump. The first kind is
+/// settled with the store targets in `Delivery`; the second is marked later, after `collectCallTails`,
+/// by the dispatch placement in `SlotLayout.init`.
 store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// The derivations of every admitted store delivery's destination, sliced by
 /// `DeliveryPlace.step_pos`/`step_count`. The admission appends and the emitter replays by

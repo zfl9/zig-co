@@ -370,7 +370,7 @@ fn lowerZFnBodyInner(
         .result_has_bits = result_has_bits,
     });
     defer emission.deinit();
-    try emission.layout(loop_switch_insts);
+    try emission.layout(loop_switch_insts.items);
     try emission.publish();
     try emission.expand();
     try emission.auditPlacement();
@@ -466,7 +466,7 @@ const BodyEmission = struct {
     /// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
     /// allocas `SlotLayout.init` issues are the first instructions the emission appends, and every
     /// read after them goes by index.
-    fn layout(self: *BodyEmission, loop_switch_insts: std.ArrayListUnmanaged(Air.Inst.Index)) FailureChannel.Error!void {
+    fn layout(self: *BodyEmission, loop_switch_insts: []const Air.Inst.Index) FailureChannel.Error!void {
         self.base_refs = try BaseRefs.derive(self.pt, self.drive_status_ty, self.session.plan.pc_ty);
         const child: SlotLayout.ChildSlot = SlotLayout.ChildSlot.init(self.pt, &self.tables.call_site_of);
         self.child_ty = child.ty;
@@ -474,7 +474,7 @@ const BodyEmission = struct {
             .session = self.session,
             .tables = self.tables,
             .user_params = self.params.user_param_insts.items,
-            .loop_switches = loop_switch_insts,
+            .loop_switch_insts = loop_switch_insts,
             .child = child,
             .writer = &self.writer,
             .emitted_body = &self.emitted_body,
@@ -512,10 +512,11 @@ const BodyEmission = struct {
     }
 
     /// Expand every spawn site after the frame is published and before the walk lays the body
-    /// down. The expansion reports how many sites it changed; that count, not an instruction-count
-    /// side effect, is what triggers the plan rebuild. `FrameSignature` proves the rebuilt plan
-    /// still asks for the published layout instead of assuming it. The tag scan is only an early
-    /// exit for the common spawn-free body.
+    /// down. The expansion reports how many sites it changed and which ones were rewritten in place;
+    /// the count, not an instruction-count side effect, triggers the plan rebuild, and the rewritten
+    /// indices extend `FrameSignature`'s operand scan past the instructions it appended. The proof
+    /// still asks whether the rebuilt plan fits the published layout instead of assuming it. The tag
+    /// scan is only an early exit for the common spawn-free body.
     fn expand(self: *BodyEmission) FailureChannel.Error!void {
         var has_spawn_site = false;
         for (self.sema.air_instructions.items(.tag)) |tag| {
@@ -525,17 +526,18 @@ const BodyEmission = struct {
             }
         }
         if (!has_spawn_site) return;
-        var signature = try FrameSignature.capture(
-            self.gpa,
-            @intCast(self.sema.air_instructions.len),
-            &self.session.plan,
-            &self.session.spill,
-        );
+        var signature = try FrameSignature.capture(self.gpa, self.session);
         defer signature.deinit(self.gpa);
-        const expanded_count = try TaskSpawn.expand(self.pt, self.sema, self.failures);
-        if (expanded_count != 0) {
+        var expansion: TaskSpawn.Expansion = .{};
+        defer expansion.deinit(self.gpa);
+        try TaskSpawn.expand(self.pt, self.sema, self.failures, &expansion);
+        if (expansion.count != 0) {
             try self.session.rebuild();
-            try signature.assertMatches(self.pt, &self.session.plan, &self.session.spill, &self.session.emission_order, &self.session.graph, &self.slot_layout);
+            try signature.assertMatches(.{
+                .session = self.session,
+                .layout = &self.slot_layout,
+                .rewritten_insts = expansion.rewritten_insts.items,
+            });
         }
     }
 
