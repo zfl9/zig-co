@@ -398,11 +398,13 @@ const Blocks = struct {
 };
 
 fn verify(self: *const EmittedBody) FailureChannel.Error!void {
-    // An empty body is a malformed emitted body, not a fast path: it has to reach `checkExitPair`
-    // and be refused with `native_ret=0` instead of passing the commit gate silently.
+    // The exit pair is the premise every scan below relies on, so check it first. For an empty body
+    // that is also the only check that can refuse without reading the AIR: an empty body is
+    // malformed, not a fast path, and it leaves here with `native_ret=0` instead of passing the
+    // commit gate silently.
+    try self.checkExitPair();
     var blocks = try self.buildBlocks();
     defer blocks.deinit(self.gpa);
-    try self.checkExitPair();
     var pos_of = try self.buildDefinitions();
     defer pos_of.deinit(self.gpa);
     try self.checkSlotAlign();
@@ -439,7 +441,6 @@ fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
 }
 
 fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
-    const view = AirView.of(self.sema);
     // The shared-exit premise every rule below relies on: a lowered body has exactly two native
     // returns, one immediately after the done label and one immediately after the yield label.
     // Every source return is rewritten to `z_br done` and every suspension to `z_br yield`, so a
@@ -469,7 +470,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
                 ));
             },
             .z_label => {
-                const id = view.extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
+                const id = AirView.of(self.sema).extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
                 if (id == self.done_label) done_pos = pos;
                 if (id == self.yield_label) yield_pos = pos;
             },
@@ -637,9 +638,9 @@ fn explainInvisibleOperand(
     if (evidence) |found| {
         return FailureChannel.emittedBodyFailure(.dominance, "use_tag={s} use_pos={d} block={d} " ++
             "candidate_inst={d} candidate_tag={s} def_pos={d} def_block={d}", .{
-            @tagName(AirView.tagOf(self.sema, inst)), pos, block,
-            @intFromEnum(found.inst), @tagName(AirView.tagOf(self.sema, found.inst)),
-            found.def_pos, found.def_block,
+            @tagName(AirView.tagOf(self.sema, inst)), pos,                                            block,
+            @intFromEnum(found.inst),                 @tagName(AirView.tagOf(self.sema, found.inst)), found.def_pos,
+            found.def_block,
         });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
@@ -955,4 +956,24 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     // question on its own; this pins that it cannot answer `true` by accident either way.
     try std.testing.expect(!(enter[2] <= enter[1] and exit[1] <= exit[2]));
     try std.testing.expect(!(enter[1] <= enter[2] and exit[2] <= exit[1]));
+}
+
+// An empty body used to leave `verify` early and pass the commit gate; it must reach the exit-pair
+// check and be refused as a malformed body. The empty path deliberately touches neither the AIR nor
+// the block scan, so the test can run it without a live `Sema`.
+test "an empty emitted body is refused at the exit-pair check" {
+    var sink: FailureChannel.FailureSink = .{};
+    var emitted: EmittedBody = .{
+        .sema = undefined,
+        .body = &.{},
+        .frame_base_inst = undefined,
+        .result_ptr_inst = null,
+        .done_label = 0,
+        .yield_label = 1,
+        .missed_refs = &.{},
+        .gpa = std.testing.allocator,
+        .failures = &sink,
+    };
+    try std.testing.expectError(error.ZLoweringFail, emitted.verify());
+    try std.testing.expectEqualStrings("emit-verify-exit-pair", sink.first.?.debugDetail());
 }
