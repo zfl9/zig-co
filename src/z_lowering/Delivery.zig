@@ -425,7 +425,7 @@ fn compileDeliveryPlace(
         // index is a value the first drive computed, and replaying it would name that drive's.
         .slice_elem_ptr => blk: {
             const elem = AirView.dataOf(sema, dest_inst).ty_pl;
-            const bin = AirView.of(sema).extraData(Air.Bin, elem.payload).data;
+            const bin = AirView.headerOf(sema, Air.Bin, dest_inst, elem.payload).data;
             if (bin.rhs.toInternedAllowNone() == null) return null;
             const base = try compileDeliveryPlace(sema, tables, user_params, bin.lhs) orelse return null;
             try tables.delivery_steps.append(sema.gpa, .{ .slice_elem_ptr = .{
@@ -640,7 +640,7 @@ fn markDeliveryCellsOf(
         .bitcast => try markDeliveryCellsOf(sema, session, tables, AirView.dataOf(sema, inst).ty_op.operand),
         .slice_elem_ptr => {
             const elem = AirView.dataOf(sema, inst).ty_pl;
-            const bin = AirView.of(sema).extraData(Air.Bin, elem.payload).data;
+            const bin = AirView.headerOf(sema, Air.Bin, inst, elem.payload).data;
             if (bin.rhs.toInternedAllowNone() == null) return;
             try markDeliveryCellsOf(sema, session, tables, bin.lhs);
         },

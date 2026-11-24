@@ -191,9 +191,8 @@ TRAILING_TABLE = {
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
         "ours": ("visitExtra", "z_spawn",
-                 ["visitRefRun(payload,5)",
-                  "visitRefRun(payload+6,@intCast(items[payload+5]))", "payload+5"],
-                 (), ()),
+                 ["visitRefRun(payload,5)", "visitRefRun(payload+6,init_args_len)"],
+                 ("init_args_len",), ()),
         "theirs": [],
     },
     "Call": {
@@ -201,7 +200,7 @@ TRAILING_TABLE = {
                     "and hands the run at payload + 1 to visitRefRun, and both liveness readers "
                     "slice extra.end for args_len words",
         "ours": ("visitExtra", "call",
-                 ["visitRefRun(payload+1,@intCast(items[payload]))", "payload"], (), ()),
+                 ["visitRefRun(payload+1,args_len)"], ("args_len",), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
         "record": "Call",

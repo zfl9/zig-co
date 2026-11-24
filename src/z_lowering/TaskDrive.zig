@@ -107,7 +107,7 @@ fn decodeInputs(
 
     // -- decode time (read-only, no appends) --
     // z instruction: void; Bin{t, arg} (Sema already coerced arg to ResumeArg).
-    const drive_inputs = AirView.of(sema).extraData(Air.Bin, AirView.dataOf(sema, z_inst).ty_pl.payload).data;
+    const drive_inputs = AirView.headerOf(sema, Air.Bin, z_inst, AirView.dataOf(sema, z_inst).ty_pl.payload).data;
     const task_ref = drive_inputs.lhs;
     const arg_ref = drive_inputs.rhs;
     // The operand's own type carries the whole driver input set (Sema types it

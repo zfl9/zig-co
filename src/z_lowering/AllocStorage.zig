@@ -548,7 +548,7 @@ const Flow = struct {
             },
 
             .ptr_add, .ptr_sub, .ptr_elem_ptr, .slice_elem_ptr, .slice => {
-                const bin = AirView.of(self.sema).extraData(Air.Bin, AirView.dataOf(self.sema, user).ty_pl.payload).data;
+                const bin = AirView.headerOf(self.sema, Air.Bin, user, AirView.dataOf(self.sema, user).ty_pl.payload).data;
                 if (refIs(bin.lhs, tracked)) {
                     if (tag == .slice) {
                         if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
@@ -562,8 +562,10 @@ const Flow = struct {
                 return .silent;
             },
             .struct_field_ptr, .struct_field_val => {
-                const field = AirView.of(self.sema).extraData(
+                const field = AirView.headerOf(
+                    self.sema,
                     Air.StructField,
+                    user,
                     AirView.dataOf(self.sema, user).ty_pl.payload,
                 ).data;
                 if (refIs(field.struct_operand, tracked)) {
@@ -580,8 +582,10 @@ const Flow = struct {
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .field_parent_ptr => {
-                const field = AirView.of(self.sema).extraData(
+                const field = AirView.headerOf(
+                    self.sema,
                     Air.FieldParentPtr,
+                    user,
                     AirView.dataOf(self.sema, user).ty_pl.payload,
                 ).data;
                 if (refIs(field.field_ptr, tracked)) {

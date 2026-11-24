@@ -72,13 +72,14 @@ pub fn decode(
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     const call_op = AirView.dataOf(sema, inner_call_inst).pl_op;
-    const call_payload = call_op.payload;
-    const extra_idx: usize = @intCast(sema.air_extra.items[call_payload]);
+    const call_extra = AirView.headerOf(sema, Air.Call, inner_call_inst, call_op.payload);
+    const extra_idx: usize = call_extra.data.args_len;
     if (extra_idx < TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
+    AirView.assertExtraRunFits(sema, inner_call_inst, call_extra.end, extra_idx);
     const call_arg_refs: []const Air.Inst.Ref =
-        @ptrCast(sema.air_extra.items[call_payload + 1 ..][0..extra_idx]);
+        @ptrCast(sema.air_extra.items[call_extra.end..][0..extra_idx]);
     const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - TaskHead.z_hidden_param_count];
     const callee_ref = call_op.operand;
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is

@@ -94,11 +94,11 @@ fn collectBodyTargets(
         const data = AirView.dataOf(sema, inst);
         switch (AirView.tagOf(sema, inst)) {
             .z_br => {
-                const id = view.extraData(Air.ZBr, data.ty_pl.payload).data.id;
+                const id = AirView.headerOf(sema, Air.ZBr, inst, data.ty_pl.payload).data.id;
                 return appendBranchTarget(label_block, id, gpa, out);
             },
             .z_cond_br => {
-                const extra = view.extraData(Air.ZCondBr, data.pl_op.payload).data;
+                const extra = AirView.headerOf(sema, Air.ZCondBr, inst, data.pl_op.payload).data;
                 try appendBranchTarget(label_block, extra.then_label, gpa, out);
                 return appendBranchTarget(label_block, extra.else_label, gpa, out);
             },
@@ -416,7 +416,6 @@ fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
     var blocks: Blocks = .{};
     errdefer blocks.deinit(self.gpa);
     blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
-    const view = AirView.of(self.sema);
     // A label opens a block; everything up to the next label belongs to it.
     try blocks.starts.append(self.gpa, 0);
     for (self.body, 0..) |inst, pos| {
@@ -425,7 +424,7 @@ fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
         const block: u32 = @intCast(blocks.starts.items.len - 1);
         blocks.block_of_pos[pos] = block;
         if (tag == .z_label) {
-            const id = view.extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
+            const id = AirView.headerOf(self.sema, Air.ZLabel, inst, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
             // Two labels sharing one id would have the second silently replace the first, and every
             // branch naming that id would reach the wrong block, with the dominance answers that
             // block produces following it. Ids come from a single counter, so a repeat says the
@@ -471,7 +470,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
                 ));
             },
             .z_label => {
-                const id = AirView.of(self.sema).extraData(Air.ZLabel, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
+                const id = AirView.headerOf(self.sema, Air.ZLabel, inst, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
                 if (id == self.done_label) done_pos = pos;
                 if (id == self.yield_label) yield_pos = pos;
             },
@@ -797,7 +796,7 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
     for (self.body) |inst| {
         const from_frame = switch (AirView.tagOf(sema, inst)) {
             .struct_field_ptr => blk: {
-                const field = view.extraData(Air.StructField, AirView.dataOf(sema, inst).ty_pl.payload).data;
+                const field = AirView.headerOf(sema, Air.StructField, inst, AirView.dataOf(sema, inst).ty_pl.payload).data;
                 const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
                 break :blk base == self.frame_base_inst;
             },

@@ -124,7 +124,7 @@ pub fn collectSpawnFirstCalls(self: *const EmissionOrder) Zcu.SemaError!SpawnFir
     for (self.order.items) |inst| {
         if (tags[@intFromEnum(inst)] != .z_spawn) continue;
         const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-        const first_call = AirView.of(self.sema).extraData(Air.ZSpawn, payload).data.first_call;
+        const first_call = AirView.headerOf(self.sema, Air.ZSpawn, inst, payload).data.first_call;
         const call_inst = first_call.toIndexAllowNone() orelse continue;
         try set.calls.put(self.gpa, call_inst, {});
     }

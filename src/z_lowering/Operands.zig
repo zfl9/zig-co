@@ -139,7 +139,9 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// Visit `count` consecutive `air_extra` words beginning at `start` as a run of `Ref`s.
         /// The five call sites that read such a run differ only in how they find it; routing them
         /// through one entry keeps the writable-pointer convention in one place, where
-        /// `writableExtra` decides whether the visit may replace in the read-only walker.
+        /// `writableExtra` decides whether the visit may replace in the read-only walker. Every
+        /// caller checks the run's window first; this helper then only walks the words it was
+        /// handed, so the five call sites keep the same pinned `(start, count)` shape.
         fn visitRefRun(
             walker: *@This(),
             start: usize,
@@ -182,7 +184,8 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return outcome;
         }
 
-        fn applyPair(walker: *@This(), pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn applyPair(walker: *@This(), inst: Air.Inst.Index, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
+            AirView.assertExtraRunFits(walker.sema, inst, pair_idx, AirView.headerWordCount(Air.Bin));
             const first_ptr = &walker.sema.air_extra.items[pair_idx];
             const second_ptr = &walker.sema.air_extra.items[pair_idx + 1];
             const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), inner_ctx);
@@ -190,8 +193,9 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return first_result.merge(second_result);
         }
 
-        fn visitExtra(walker: *@This(), tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitExtra(walker: *@This(), inst: Air.Inst.Index, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
+            const start: usize = payload;
             switch (tag) {
                 // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
                 // select/mul_add).
@@ -210,21 +214,24 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmp_vector_optimized,
                 .z_resume,
                 .z_cancel,
-                => return walker.applyPair(payload, ctx),
+                => return walker.applyPair(inst, payload, ctx),
                 // vector_store_elem payload same as Bin (vector_ptr handled at the variant
                 // layer).
-                .vector_store_elem => return walker.applyPair(payload, ctx),
+                .vector_store_elem => return walker.applyPair(inst, payload, ctx),
                 .struct_field_ptr, .struct_field_val => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.StructField));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .union_init => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.UnionInit));
                     const extra_ptr = &items[payload + 1];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 // TryPtr extra (try_ptr): the operand is the leading ptr field; the trailing
                 // body is an index table, skipped.
                 .try_ptr, .try_ptr_cold => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.TryPtr));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(
                         @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
@@ -233,10 +240,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     );
                 },
                 .field_parent_ptr => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.FieldParentPtr));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .cmpxchg_weak, .cmpxchg_strong => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.Cmpxchg));
                     const first_ptr = &items[payload];
                     const second_ptr = &items[payload + 1];
                     const third_ptr = &items[payload + 2];
@@ -246,11 +255,15 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     return first_result.merge(second_result).merge(third_result);
                 },
                 .atomic_rmw => {
+                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.AtomicRmw));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                    return walker.visitRefRun(payload + 1, @intCast(items[payload]), ctx);
+                    const call_extra = AirView.headerOf(walker.sema, Air.Call, inst, payload);
+                    const args_len: usize = call_extra.data.args_len;
+                    AirView.assertExtraRunFits(walker.sema, inst, call_extra.end, args_len);
+                    return walker.visitRefRun(payload + 1, args_len, ctx);
                 },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the struct. The offsets are literals because this
@@ -266,10 +279,14 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // spill analyses, or a value read across a suspension would be left in stack
                 // storage that does not survive it.
                 .z_spawn => {
+                    const spawn_extra = AirView.headerOf(walker.sema, Air.ZSpawn, inst, payload);
+                    const init_args_len: usize = spawn_extra.data.init_args_len;
+                    AirView.assertExtraRunFits(walker.sema, inst, start, 5);
+                    AirView.assertExtraRunFits(walker.sema, inst, spawn_extra.end, init_args_len);
                     var outcome = try walker.visitRefRun(payload, 5, ctx);
                     outcome = outcome.merge(try walker.visitRefRun(
                         payload + 6,
-                        @intCast(items[payload + 5]),
+                        init_args_len,
                         ctx,
                     ));
                     return outcome;
@@ -307,7 +324,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 else => return .{ .ok = true, .found = false },
             }
             const inner_payload = walker.sema.air_instructions.items(.data)[@intFromEnum(inner_call_inst)].pl_op.payload;
-            return walker.visitExtra(inner_tag, inner_payload, ctx);
+            return walker.visitExtra(inner_call_inst, inner_tag, inner_payload, ctx);
         }
 
         pub fn visit(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
@@ -432,6 +449,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const agg_ty = ty_pl.ty.toType();
                     const elem_count: usize = @intCast(agg_ty.arrayLen(sema.pt.zcu));
+                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, elem_count);
                     return walker.visitRefRun(ty_pl.payload, elem_count, ctx);
                 },
                 // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
@@ -528,7 +546,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
                 // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
                 // index table, skipped - see extra().
-                .try_ptr, .try_ptr_cold => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                .try_ptr, .try_ptr_cold => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // pl_op + switch extra: swap only the operand (the tested value is the true
                 // reference); skip all of extra - hints are u32 bags, items/ranges are
                 // comptime constants (toIndex always null, swapping harmless but pointless),
@@ -538,7 +556,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // pl_op+Bin extra:operand+lhs/rhs.
                 .select, .mul_add => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
                 // asm: the Ref operands live in the extra record (output pointers first, then input
@@ -549,21 +567,22 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // entries are references.
                 .assembly => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
-                    const asm_extra = AirView.of(sema).extraData(Air.Asm, ty_pl.payload);
+                    const asm_extra = AirView.headerOf(sema, Air.Asm, idx, ty_pl.payload);
                     const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
                         asm_extra.data.inputs_len;
+                    AirView.assertExtraRunFits(sema, idx, asm_extra.end, ref_count);
                     return walker.visitRefRun(asm_extra.end, ref_count, ctx);
                 },
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
                 // pl_op + Call extra: func (member operand) + args table.
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
-                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
+                    const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
                 // ty_pl + no Ref extra (index bodies/u32): safely ignored.
@@ -584,7 +603,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an argument-count change now fails that gate
                 // instead of silently dropping an operand.
-                .z_spawn => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                .z_spawn => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // ty_pl + Bin extra (TyPlBin group + z dual channel): lhs/rhs.
                 .slice,
                 .slice_elem_ptr,
@@ -597,7 +616,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .shl_with_overflow,
                 .z_resume,
                 .z_cancel,
-                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // ty_pl + misc Ref extra (1-3 slots each, see extra()): handle per tag.
                 .struct_field_ptr,
                 .struct_field_val,
@@ -607,14 +626,14 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmpxchg_strong,
                 .cmp_vector,
                 .cmp_vector_optimized,
-                => return walker.visitExtra(tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
+                => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
                 .atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
                 .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
                 .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
                 .vector_store_elem => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
-                    const extra_result = try walker.visitExtra(tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
+                    const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                     return member_result.merge(extra_result);
                 },
                 // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
@@ -625,12 +644,16 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .shuffle_one => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, mask_len);
+                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload + mask_len, 1);
                     const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
                 },
                 .shuffle_two => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
+                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, mask_len);
+                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload + mask_len, 2);
                     const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
                     const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
