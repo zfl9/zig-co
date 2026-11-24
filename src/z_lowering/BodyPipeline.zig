@@ -270,7 +270,7 @@ fn lowerZFnBodyInner(
     // layout), but its first drive is an ordinary `.call`: no walk has to skip anything, so the
     // layout matches the body the emitter lays down once the sites are expanded.
     var session: PlanSession = undefined;
-    try PlanSession.init(&session, pt, sema, func_index, sink);
+    PlanSession.init(&session, pt, sema, func_index, sink);
     defer session.deinit();
     try PlanSession.build(&session);
 

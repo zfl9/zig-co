@@ -25,11 +25,10 @@ const log = FailureChannel.log;
 /// it -- plus the lowering context they all read. A spawn expansion that changes the body rebuilds
 /// it from the AIR as it then stands.
 ///
-/// Each step that follows took five to eight positional parameters before it took the session, and
-/// the rebuild after a spawn expansion repeated every one of them; naming the state they share is
-/// what lets a step say `session` and nothing else. Each layer's derived tables live in the
-/// session that built them; the frame, together with the spill slot numbers it reserves, belongs
-/// to `SlotLayout`.
+/// Every step reads the same context and the same derived tables, so passing one session keeps the
+/// borrow graph explicit and gives a spawn rebuild one place to preserve identity. Each layer's
+/// derived tables live in the session and are reset by the step that re-derives them; the frame,
+/// together with the spill slot numbers it reserves, belongs to `SlotLayout`.
 ///
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
 /// suspend crossing against it), while one session plans one function and contains every segment of it.
@@ -62,7 +61,7 @@ pub fn init(
     sema: *Sema,
     func_index: InternPool.Index,
     failures: *FailureChannel.FailureSink,
-) Zcu.SemaError!void {
+) void {
     session.* = .{
         .pt = pt,
         .sema = sema,
@@ -84,42 +83,46 @@ fn allocator(session: *const PlanSession) std.mem.Allocator {
 
 pub fn deinit(session: *PlanSession) void {
     const gpa = session.allocator();
-    session.body_tree.deinit(gpa);
-    session.plan.deinit(gpa);
+    // The emission order borrows the plan and the body tree, so release it first.
     session.emission_order.deinit();
-    session.spill.deinit(gpa);
     session.graph.deinit();
+    session.spill.deinit(gpa);
+    session.plan.deinit(gpa);
+    session.body_tree.deinit(gpa);
 }
 
-/// Re-derive the plan layer after a spawn expansion appended instructions and spliced them into
-/// bodies, so the tables describing the pre-expansion body are stale. The frame is not rebuilt
-/// (a caller has already sized a task from its published type).
-///
-/// Two pieces of identity survive inside the session: the try stand-ins stay in
-/// `plan.lowered_try_of`, and the spill slot numbers stay in `spill`. The next `build` adopts the
-/// first and the next spill analysis fills the second, so no caller moves a table across the
-/// rebuild boundary. `SpillRecord.resetPreservingSlots` owns the slot rule, so this reset cannot
-/// drift when the record grows a field.
-fn reset(session: *PlanSession) void {
+/// Drop the plan's derived tables while keeping lowered-try provenance. `FlatPlan.build` adopts the
+/// table before its last fallible step, so exactly one owner holds it on every path.
+fn resetPlanPreservingTries(session: *PlanSession) void {
     const gpa = session.allocator();
     const lowered_try_of = session.plan.lowered_try_of;
     session.plan.lowered_try_of = .empty;
-    session.body_tree.deinit(gpa);
     session.plan.deinit(gpa);
-    session.emission_order.deinit();
-    session.spill.resetPreservingSlots(gpa);
-    session.body_tree = .{};
     session.plan = .{ .lowered_try_of = lowered_try_of };
+}
+
+/// Clear the carriers a spawn rebuild shares: the body tree, the emission order that borrows it,
+/// and the graph derived from that order. The plan and spill record are reset by the steps that
+/// re-derive them, so their identity -- try stand-ins and spill slot numbers -- never crosses the
+/// rebuild boundary as a caller-owned value. The frame is not rebuilt (a caller has already sized a
+/// task from its published type).
+fn reset(session: *PlanSession) void {
+    const gpa = session.allocator();
+    // The emission order borrows the plan and the body tree, so release it first.
+    session.emission_order.deinit();
     session.graph.deinit();
+    session.body_tree.deinit(gpa);
+    session.body_tree = .{};
     session.graph = .{ .gpa = gpa };
     session.emission_order = session.newEmissionOrder();
 }
 
-/// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. The session
-/// owns every table involved: `reset` preserves try provenance and spill slot numbers, `build`
-/// re-derives labels over the new bodies, and `buildEmissionAnalysis` re-derives order, graph and
-/// spill. Callers only bring the frame-signature proof that the result still fits the published
-/// layout.
+/// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. `reset`
+/// clears the shared carriers, `build` re-derives labels and preserves try provenance, and
+/// `buildEmissionAnalysis` re-derives order, graph and spill while preserving slot numbers. Each
+/// step resets the table it re-derives, so the session can be rebuilt again without a caller moving
+/// identity across the boundary. Callers only bring the frame-signature proof that the result still
+/// fits the published layout.
 pub fn rebuild(session: *PlanSession) FailureChannel.Error!void {
     session.reset();
     try session.build();
@@ -140,8 +143,10 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 /// Build the body tree and the flat plan over the body as it stands, then audit the plan. Both are
 /// pure data over the current AIR, which is why a rebuild can reuse this step after a spawn
 /// expansion changed the body: the lowering tries themselves are not re-run, because their
-/// stand-ins stay in `plan.lowered_try_of` across `reset` and are adopted here.
+/// stand-ins stay in `plan.lowered_try_of` and are adopted here. The plan is reset first, so a
+/// second call replaces its tables instead of leaking them.
 pub fn build(session: *PlanSession) FailureChannel.Error!void {
+    session.resetPlanPreservingTries();
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const plan = &session.plan;
@@ -170,10 +175,11 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
 
 /// Build the emission order, the control-flow graph and the spill record in one step.
 /// `EmissionOrder.build` owns the order's table sizing, body walks and user index; the session
-/// rebuilds the other two on the same recording. All three are re-derived together, so a caller
-/// must not keep a view of an older graph or spill set. The step must run after lowering tries
-/// appended their stand-ins: the recording only covers body members, all of them Sema-era
-/// indices, and a query for an instruction appended later answers absence.
+/// re-derives the other two on the same recording and resets each table it owns, so no caller has to
+/// clear them first. `SpillRecord.resetPreservingSlots` keeps the slot numbers the published frame
+/// reserved. The step must run after lowering tries appended their stand-ins: the recording only
+/// covers body members, all of them Sema-era indices, and a query for an instruction appended later
+/// answers absence.
 pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
@@ -181,6 +187,7 @@ pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const emission_order = &session.emission_order;
     const spill = &session.spill;
     const gpa = pt.zcu.gpa;
+    session.spill.resetPreservingSlots(gpa);
     try emission_order.build(session.plan.missed_refs, session.failures);
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
