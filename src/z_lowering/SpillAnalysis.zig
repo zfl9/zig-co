@@ -3,6 +3,7 @@
 // Navigation map (file order; every section banner repeats the name below).
 //   Spill analysis
 // ==== Spill analysis ====
+const std = @import("std");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 
@@ -15,25 +16,96 @@ const TagSets = @import("./TagSets.zig");
 const UsersIndex = @import("./UsersIndex.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 
-/// Analyze the emission order and derive the spill set. The reverse-edge index is already built
-/// (`EmissionOrder.build`): its walk and refusal checks run for every body, including one
-/// with no suspend point, because the placement passes read the same table. A failure names a shape
-/// the shared slot machinery cannot carry, so the caller reports it instead of laying down a body
-/// that reads a value its resume edge does not define.
+/// Runtime type IDs a frame slot can carry. Scalars and aggregates take the same path: the slot
+/// holds the value's own type, so store and load need no shape special-casing. An error union is
+/// one of those aggregates; the graduated siblings (optional / union / struct / array / vector)
+/// take the same path.
+const frame_slot_type_ids = [_]std.builtin.TypeId{
+    .int,
+    .float,
+    .bool,
+    .@"enum",
+    .error_set,
+    .pointer,
+    .optional,
+    .@"union",
+    .@"struct",
+    .array,
+    .vector,
+    .error_union,
+};
+
+/// Type IDs deliberately refused at the spill gate:
+///
+///   * the comptime-only and one-valued IDs are folded away before a body reaches this pass;
+///   * `opaque` has no layout a slot can hold;
+///   * `anyframe` is the upstream legacy async type this fork does not support;
+///   * `frame` is not produced by `Zcu.intern_pool.zigTypeTag`, but naming it keeps the audit
+///     total, so a new upstream ID cannot land here without a decision.
+const refused_type_ids = [_]std.builtin.TypeId{
+    .type,
+    .void,
+    .noreturn,
+    .comptime_int,
+    .comptime_float,
+    .undefined,
+    .null,
+    .enum_literal,
+    .@"fn",
+    .@"opaque",
+    .frame,
+    .@"anyframe",
+};
+
+fn containsTypeId(set: []const std.builtin.TypeId, tag: std.builtin.TypeId) bool {
+    for (set) |member| {
+        if (member == tag) return true;
+    }
+    return false;
+}
+
+/// True for a runtime type ID a frame slot can carry. The audit below pairs this set with the
+/// explicit refusals, so a new upstream `TypeId` cannot silently become a runtime `spill-type`
+/// refusal.
+fn isFrameSlotType(tag: std.builtin.TypeId) bool {
+    return containsTypeId(&frame_slot_type_ids, tag);
+}
+
+comptime {
+    for (@typeInfo(std.builtin.TypeId).@"enum".fields) |field| {
+        const tag: std.builtin.TypeId = @enumFromInt(field.value);
+        const accepted = containsTypeId(&frame_slot_type_ids, tag);
+        const refused = containsTypeId(&refused_type_ids, tag);
+        if (accepted and refused) {
+            @compileError("spill slot type is both accepted and refused: " ++ field.name);
+        }
+        if (!accepted and !refused) {
+            @compileError("std.builtin.TypeId." ++ field.name ++ " needs a spill slot decision");
+        }
+    }
+}
+
+/// Derive the spill set from the emission order and the suspension graph. The caller has built
+/// both: `users` and `pos_of` are complete, and the graph answers crossings over that same order.
+/// This step resets the record's derived fields and preserves the slot numbers the published frame
+/// reserved; it never assigns `slot_of` (`SlotLayout.init` owns that). A refusal names a definition
+/// the frame slot cannot carry and is recorded in `sink` for the body boundary to report.
 pub fn analyze(
     pt: Zcu.PerThread,
-    sema: *Sema,
-    emission_order: *EmissionOrder,
+    sema: *const Sema,
+    emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spill: *SpillRecord,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
-    const gpa = sema.gpa;
+    const gpa = zcu.gpa;
     const view = AirView.of(sema);
     const ip = &zcu.intern_pool;
-    const suspend_point_count: u32 = @intCast(emission_order.suspend_points.items.len);
-    if (suspend_point_count == 0) return;
+    // A rebuild runs over a frame that already reserved slots. Reset only what this step derives;
+    // `slot_of` stays with that frame until the rebuild proves the same set of definitions.
+    spill.resetPreservingSlots(gpa);
+    if (emission_order.suspend_points.items.len == 0) return;
     // Whether any use of this definition needs a slot. The per-definition walks below only ask
     // yes or no, so the flag is the whole of what placement consumes.
     var needs_slot = false;
@@ -50,13 +122,9 @@ pub fn analyze(
         // disagreeing -- never a program shape.
         alwaysAssert(emission_order.pos_of.contains(def), "a definition in the order list has no node", .{});
         const def_ty = view.typeOfIndex(def, ip);
-        // The placement event counts only definitions with runtime bits. Zero-width ones are counted
-        // nowhere because they cannot take a slot at all: `Sema.resolveValue` answers the type's one
-        // possible value for any ref whose type has one, so every runtime consumer of a zero-width
-        // operand is folded away while the body is built and the definition reaches this walk with no
-        // users. No user means `crossesSuspend` is never asked and `needs_slot` stays false, which is
-        // the invariant the admission below checks. The answer is read once here and carried, so the
-        // admission checks the same measurement instead of asking the type a second time.
+        // The placement event's denominator covers every runtime-bit candidate, including the ones
+        // that stay direct. Carry the answer to the zero-width admission below so both readings use
+        // one type query.
         const has_bits = try def_ty.hasRuntimeBitsSema(pt);
         if (has_bits) {
             total_count += 1;
@@ -78,15 +146,16 @@ pub fn analyze(
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
+        // `noreturn` never yields a value to hand a reader: there is no one-valued shape to redirect
+        // to, so it stays in the `spill-type` family instead of the zero-width one below.
         if (def_ty.toIntern() == .noreturn_type) return sink.refuse(FailureChannel.decodeAirFailure("spill-type"));
-        // A definition with no runtime bits cannot need state across a suspension: `Sema.resolveValue`
-        // answers the type's one possible value for any ref whose type has one, so every runtime
-        // consumer of a zero-width operand is folded away while the body is built and the definition
-        // reaches the walk above with no users at all. `needs_slot` therefore stays false for it, and
-        // nothing that passes the gate below can be zero-width. Reaching this line means a zero-width
-        // definition acquired a reader -- the frontend and the walk disagreeing about what a value is,
-        // which is a failed read of the body Sema handed over. The check returns the same family as
-        // the other spill refusals instead of panicking on the contradiction.
+        // One-valued types have no bits to park: `Sema.resolveValue` answers the type's one possible
+        // value for any ref whose type has one, so every runtime consumer of a zero-width operand is
+        // folded away before the pass sees it and the definition reaches this walk without users.
+        // `needs_slot` therefore stays false for them. A definition that reaches this line with no
+        // bits has acquired a reader -- the frontend and the walk disagreeing about what a value is,
+        // which is a failed read of the body Sema handed over. This is a recorded refusal, not a
+        // panic, so the body boundary can roll back and report the construct.
         if (!has_bits) {
             return sink.refuse(FailureChannel.decodeAirFailureFmt(
                 "spill-zero-width",
@@ -94,28 +163,8 @@ pub fn analyze(
                 .{ @intFromEnum(def), @tagName(AirView.tagOf(sema, def)) },
             ));
         }
-        switch (def_ty.zigTypeTag(zcu)) {
-            .int,
-            .float,
-            .comptime_int,
-            .comptime_float,
-            .bool,
-            .@"enum",
-            .error_set,
-            .pointer,
-            .optional,
-            .@"union",
-            .@"struct",
-            .array,
-            .vector,
-            // An error union is an ordinary aggregate as far as slots go: the frame slot takes the
-            // value's own type (the emitter derives it from `ty_of`), so store and load need no
-            // shape special-casing, and the two halves are just fields. Non-scalar values have to
-            // cross suspends, so the family does not need to stay out; the graduated
-            // siblings (optional / union / struct / array / vector) take the same path.
-            .error_union,
-            => {},
-            else => return sink.refuse(FailureChannel.decodeAirFailure("spill-type")),
+        if (!isFrameSlotType(def_ty.zigTypeTag(zcu))) {
+            return sink.refuse(FailureChannel.decodeAirFailure("spill-type"));
         }
         try spill.ty_of.put(gpa, def, def_ty);
         try spill.defs.append(gpa, def);

@@ -13,9 +13,9 @@ const Type = @import("../Type.zig");
 /// slot where it is defined and reloads at every use. A scalar and an aggregate take the same
 /// path.
 ///
-/// The record, not the planner: `SpillAnalysis.analyze` decides which definitions enter
-/// `defs`/`ty_of` and the totals, and `SlotLayout.init` assigns `slot_of`. Keeping the record a
-/// leaf lets the frame, prologue, and counts share it without importing the placement pipeline.
+/// The record, not the planner: `SpillAnalysis.analyze` resets and fills `defs`/`ty_of` and the
+/// totals, while `SlotLayout.init` assigns `slot_of`. Keeping the record a leaf lets the frame,
+/// prologue, and counts share it without importing the placement pipeline.
 const SpillRecord = @This();
 
 defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -38,6 +38,7 @@ pub fn deinit(self: *SpillRecord, gpa: std.mem.Allocator) void {
     self.slot_of.deinit(gpa);
 }
 
+/// Called by `SpillAnalysis.analyze` at the start of every derivation, including a rebuild.
 /// Reset the derived data while keeping the slot numbering. The frame reserved those slots, and a
 /// rebuild only re-decides which definitions need one; `FrameSignature` proves the set is
 /// unchanged. The literal names the one field that survives, so a field added later takes its

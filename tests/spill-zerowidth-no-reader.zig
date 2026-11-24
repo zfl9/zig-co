@@ -6,8 +6,8 @@
 // value"), so every runtime consumer of a zero-width operand is folded away before the pass sees the
 // body. What survives is the definition itself and no users at all. That is the fact this case
 // pins: `SpillAnalysis.analyze` walks the definition, finds no reader to ask `crossesSuspend` about, and
-// therefore never appends it to `SpillRecord.defs`. The invariant is an always-on assertion at that
-// admission point, so the prologue never has to ask the question again.
+// therefore never appends it to `SpillRecord.defs`. A contradictory reader would take the recorded
+// `spill-zero-width` refusal at that admission point, so the prologue never has to ask again.
 //
 // Three placements have to stay silent for this shape, and each for its own reason:
 //

@@ -176,10 +176,10 @@ pub fn build(session: *PlanSession) FailureChannel.Error!void {
 /// Build the emission order, the control-flow graph and the spill record in one step.
 /// `EmissionOrder.build` owns the order's table sizing, body walks and user index; the session
 /// re-derives the other two on the same recording and resets each table it owns, so no caller has to
-/// clear them first. `SpillRecord.resetPreservingSlots` keeps the slot numbers the published frame
-/// reserved. The step must run after lowering tries appended their stand-ins: the recording only
-/// covers body members, all of them Sema-era indices, and a query for an instruction appended later
-/// answers absence.
+/// clear them first. `SpillAnalysis.analyze` resets the record's derived fields and preserves the
+/// slot numbers the published frame reserved. The step must run after lowering tries appended
+/// their stand-ins: the recording only covers body members, all of them Sema-era indices, and a
+/// query for an instruction appended later answers absence.
 pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
@@ -187,7 +187,6 @@ pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const emission_order = &session.emission_order;
     const spill = &session.spill;
     const gpa = pt.zcu.gpa;
-    session.spill.resetPreservingSlots(gpa);
     try emission_order.build(session.plan.missed_refs, session.failures);
     // The placement rules ask whether a suspension runs between a definition and its read, which is a
     // question about the control flow the emission order just laid out. Building the graph here keeps it
