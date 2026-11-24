@@ -400,7 +400,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 /// which is not cold), while `.unlikely` reaches the backend as branch weights.
 /// `task_ty` comes from the site's caller, which reports a missing task type once for every
 /// read of that plan entry rather than once per guard.
-fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, cont_label: u32) FailureChannel.Error!void {
+fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
     const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
     const cancel = try TaskHead.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
@@ -414,7 +414,7 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, cont_l
     try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
         cancel.load_inst.toRef(),
         cancel_label,
-        cont_label,
+        continuation_label,
         cancel_hints,
     ));
     if (cleanup_body) |body_id| {
@@ -466,7 +466,11 @@ fn resumePcRef(self: *Emitter, suspend_ordinal: u32) Zcu.SemaError!Air.Inst.Ref 
 /// and the cancel guard on the done side. The callee writes the call result at the location
 /// `callResultLocation` resolved, so this side never loads it; a result with no bits is handed
 /// a null pointer.
-fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) FailureChannel.Error!void {
+///
+/// `join` is where the site's done path continues, not the resume's continuation: a callee that
+/// finished in this drive never reads the caller's pc, so the done path runs on to the caller's
+/// next member. The continuation comes from the plan instead, because only a wake-up enters it.
+fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChannel.Error!void {
     const site = self.tables.call_site_of.get(z_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("call-site"));
     // `collectSites` already refused a call site without a task type; this is the emitter's
@@ -567,7 +571,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     // enters the continuation; a pure-return site skips its cancel guard, since both arms then
     // reach the shared done exit (see `collectCallTails`).
     const elide_guard = self.tables.cancel_guard_elided.contains(z_inst);
-    const guard_label = if (elide_guard) after_label else blk: {
+    const guard_label = if (elide_guard) join else blk: {
         const label = self.next_label;
         self.next_label += 1;
         break :blk label;
@@ -580,7 +584,7 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, after_label: u32) Failu
     ));
     if (!elide_guard) {
         try self.emitLabel(guard_label);
-        try self.emitCancelGuard(task_ty, z_inst, after_label);
+        try self.emitCancelGuard(task_ty, z_inst, join);
     }
     return;
 }
@@ -1001,15 +1005,15 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     return;
 }
 
-/// Lay down one child call and the label its continuation starts at.
+/// Lay down one child call and the label its done path lands on.
 ///
-/// The continuation's number is taken here, before the child call emits, because the call site draws
+/// The label's number is taken here, before the child call emits, because the call site draws
 /// numbers of its own from the same counter while it works.
 fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const after_label = self.next_label;
+    const join = self.next_label;
     self.next_label += 1;
-    try self.emitChildCall(inst, after_label);
-    try self.emitLabel(after_label);
+    try self.emitChildCall(inst, join);
+    try self.emitLabel(join);
     return;
 }
 

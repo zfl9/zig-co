@@ -98,7 +98,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   图的四条边界另有 `SuspendCrossingFixture` 的单测直接钉住（不可达读、witness 位置、续点上的定义、
   回卷剪枝）；新挂起点若改变其中一条，同一批改动里更新那份夹具。
 
-不要只加 `suspend_points.append`：`cont_label` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
+不要只加 `suspend_points.append`：`continuation_label_of` 缺失时 `checkPlan` 会拒绝整个 body，而不是只丢一个续点。
 
 #### 1.2.2 新增 container 或 control-flow tag
 
@@ -114,7 +114,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
   `stand_in_body_of` 给按指令查询的同一答案；`recordBody` 必须下降到 emitter 会下降的每一个子体。
-- `SuspensionGraph.build`：为 tag 写后继边（body 首位、`after_label`、`repeat` 回边、`switch_dispatch`
+- `SuspensionGraph.build`：为 tag 写后继边（body 首位、`join_label_of`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。`check-suspension-graph-arms.py` 从上游
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
   未知 helper 直接红，派生 container 集必须等于 `TagSets.container`，图的臂必须恰好是

@@ -52,7 +52,7 @@
 - 节点 = `EmissionOrder.order` 的下标（一条指令一个节点）；边是 emitter 真正会落下的分支：
   `loop` body 末尾/`repeat` → body 头，`switch_dispatch` → loop-switch head，
   `cond_br`/`switch_br`/`block`/`inline`/`try`/`br` 的 join；
-- `z_yield`/`z_call` 是挂起点，有一条到 `cont_label` 的“跨挂起边”；
+- `z_yield`/`z_call` 是挂起点，有一条到 `continuation_label_of` 的“跨挂起边”；
 - `resume_of`/`suspend_bit`/`suspend_nodes` 给出每个挂起点的续点与序号；
 - `can_reach_suspend`（节点能到达哪些挂起点），以及 `classifySuspendCrossing` 的 per-definition scratch
   （`reach` / `cut_rows`；`cut_rows` 从续点播种，剪掉绕回定义的路径）；

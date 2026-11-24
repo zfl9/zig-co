@@ -109,18 +109,18 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 
 ### 3.2 拓扑表已经是预计算产物
 
-关键事实：`plan.body_label`、`plan.after_label`、`plan.cont_label` 全部在 `PlanSession.build` 里分配，
+关键事实：`plan.body_label_of`、`plan.join_label_of`、`plan.continuation_label_of` 全部在 `PlanSession.build` 里分配，
 **早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由 `checkPlan` 的两项断言守着
 （label cursor 与已发标签一致、每个 body 的 break/continue/fall-through 都解析到目标）。
 
 发射期 `next_label` 只分配 `label_count` **之上**的块：yield edge、cancel guard、
-loop-switch head、`zcall` 续点、try 续点。这些是线性拼接或在 `after_label` 汇合的内部块，
+loop-switch head、`zcall` 续点、try 续点。这些是线性拼接或在 `join_label_of` 汇合的内部块，
 **不改变用户指令之间的可达性**，所以放置分析可以忽略它们。
 
 于是图是这三张表的纯函数，全部在 `EmissionOrder` 与帧版式之前可用：
 
 ```
-CFG = f(EmissionOrder.order, BodyTree, plan.body_label / after_label / cont_label)
+CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / continuation_label_of)
 ```
 
 ### 3.3 节点与边
@@ -135,14 +135,14 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 | 成员 | 后继 |
 |---|---|
 | 普通指令 | 同 body 的下一条；body 末尾则走 `falls_to` |
-| `z_yield` / `z_call`（挂起点） | **跨挂起边**：`plan.cont_label` 指向的续点 |
-| `block` / `inline` | body 首位；body 末尾 → `after_label[container]`（即 enclosing body 的续点） |
+| `z_yield` / `z_call`（挂起点） | **跨挂起边**：`plan.continuation_label_of` 指向的续点 |
+| `block` / `inline` | body 首位；body 末尾 → `join_label_of[container]`（即 enclosing body 的续点） |
 | `loop` | body 首位；body 末尾（`repeat` 或耗尽）→ **loop body 自己的 label**（回边） |
 | `cond_br` | then 首位、else 首位；两臂末尾 → enclosing 的 join |
 | `switch_br` / `loop_switch_br` | 每个 case 首位、else 首位；末尾 → join |
 | `switch_dispatch` | loop switch head 本身（head 读的是 dispatch 写进槽的值，不是当初的操作数；见 §3.4） |
 | `try` 四 tag | try body 首位（错误路）；两个 stand-in 与 try body 末尾 → join |
-| `br` | 目标 block 的 `after_label`，即它所在 enclosing body 的续点 |
+| `br` | 目标 block 的 `join_label_of`，即它所在 enclosing body 的续点 |
 | `repeat` | 对应 loop body 的 label（回边） |
 | `ret` / `ret_safe` / `ret_load` / `trap` / `unreach` | 无 |
 | cleanup body | 单独入口域，从拥有它的 zcall 站点进入，出口是 `ret` |
@@ -340,7 +340,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 ### 节点 1：拓扑图（已落地）
 
-1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label, after_label, cont_label}`
+1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label_of, join_label_of, continuation_label_of}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
 2. 一张全局 `can_reach_suspend` 行集，加 `classifySuspendCrossing` 按定义重建的 `cut_rows`（从续点播种，
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
@@ -566,7 +566,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 本条落地时把“新增/修改 lowering 时要同步什么”收成了一份可执行清单，规则正文不在本档复制。
 扩展时按变更面查那份清单：
 
-- 新增 caller suspend point：`PlanSession.build` 的 `suspend_points` / `cont_label` / `suspend_ordinal`，
+- 新增 caller suspend point：`PlanSession.build` 的 `suspend_points` / `continuation_label_of` / `suspend_ordinal_of`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifySuspendCrossing`，emitter 的续点与 dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
