@@ -514,7 +514,7 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
         if (pos_of.contains(inst)) {
             return self.failures.refuse(FailureChannel.emittedBodyFailure(.duplicate, "use_tag={s}", .{@tagName(AirView.tagOf(self.sema, inst))}));
         }
-        pos_of.set(inst, @intCast(pos));
+        pos_of.set(inst, @intCast(pos), "pos_of");
     }
     return pos_of;
 }

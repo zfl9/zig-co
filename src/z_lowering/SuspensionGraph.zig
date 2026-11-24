@@ -567,7 +567,7 @@ const SuspendCrossingFixture = struct {
         var pos_of: InstTable = .{};
         errdefer pos_of.deinit(gpa);
         try pos_of.reset(gpa, node_count);
-        for (0..node_count) |node| pos_of.set(@enumFromInt(@as(u32, @intCast(node))), @intCast(node));
+        for (0..node_count) |node| pos_of.set(@enumFromInt(@as(u32, @intCast(node))), @intCast(node), "pos_of");
         return .{ .graph = graph, .pos_of = pos_of };
     }
 

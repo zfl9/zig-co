@@ -2,10 +2,11 @@
 //!
 //! A table dense over `Air.Inst.Index` answers one question per instruction: which body owns it,
 //! where it stands in emission order, or whether the order recorded it. The pass asks that question
-//! once per pair in the spill loop, so a hash lookup per question was its dominant cost on wide
-//! bodies; array indexing is not. `no_value` records what a map records by absence: an index no walk
-//! reached, either a superseded Sema instruction or a stand-in appended after the table was filled.
-//! A query past the filled range answers the same way, so callers need no bounds check of their own.
+//! once per pair in the spill loop, where a hash lookup per pair would dominate wide bodies; array
+//! indexing avoids that cost. Inside the sized range, `no_value` is what an absent map entry becomes:
+//! an index no walk reached, such as a superseded Sema instruction. An index past the range also
+//! answers absence, so an instruction appended after the table was filled needs no special case at
+//! the query site.
 
 // Navigation map (file order; every section banner repeats the name below).
 //   Dense instruction table
@@ -22,8 +23,15 @@ values: std.ArrayListUnmanaged(u32) = .empty,
 
 /// The value that means "this index has no entry". `std.math.maxInt(u32)` cannot collide with a
 /// real body id or emission position, and the `no_` prefix names what the slot holds rather than
-/// what was done to it (`EmissionOrder.no_node`, `EmittedBody.no_block`).
+/// what was done to it (`EmissionOrder.no_node`, `EmittedBody.no_block`). Both setters reject it as
+/// a stored value, so `reset` is the only writer that puts it in a slot.
 const no_value = std.math.maxInt(u32);
+
+fn indexFor(self: *const InstTable, inst: Air.Inst.Index, comptime table: []const u8) u32 {
+    const index = @intFromEnum(inst);
+    alwaysAssert(index < self.values.items.len, "instruction table index out of range: table={s} index={d} len={d}", .{ table, index, self.values.items.len });
+    return index;
+}
 
 pub fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
     self.values.deinit(gpa);
@@ -36,23 +44,27 @@ pub fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError
     @memset(self.values.items, no_value);
 }
 
-pub fn set(self: *InstTable, inst: Air.Inst.Index, value: u32) void {
-    const index = @intFromEnum(inst);
-    // Recording an index the table was not sized for means the fill ran before the AIR stopped
-    // growing; the pair loop would read that as absence, so fail loudly instead of mislabeling.
-    alwaysAssert(index < self.values.items.len, "instruction table index out of range: index={d} len={d}", .{ index, self.values.items.len });
+/// Record a value for an index the caller sized the table for. The caller owns duplicate policy;
+/// use `setOnce` where a second claimant is an internal error. `table` names the owner in an ICE,
+/// because a range error or a reserved-value write is not a place a reader can inspect without it.
+pub fn set(self: *InstTable, inst: Air.Inst.Index, value: u32, comptime table: []const u8) void {
+    const index = self.indexFor(inst, table);
+    // Writing the sentinel would make `get` report the entry as absent, so it cannot stand for a
+    // real body id or emission position.
+    alwaysAssert(value != no_value, "instruction table value is the absent sentinel: table={s} index={d}", .{ table, index });
     self.values.items[index] = value;
 }
 
 /// Record the value for an index that has none. The tables that answer "this index has exactly one
 /// claimant" are filled this way, and each passes its own name: `body_of` (a body lists its own
 /// members, and no two bodies list the same instruction), `pos_of` (one emission position per
-/// instruction) and `next_in_body` (one successor inside a body). A second claimant would make two
-/// spellings of the same relation disagree, so it fails here instead of settling by last write;
-/// `table` is what the message names, because "some table" is not a place a reader can inspect.
+/// instruction), `next_in_body` (one successor inside a body) and `stand_in_body_of` (the body that
+/// owns a lowered-try stand-in). A second claimant would make two spellings of the same relation
+/// disagree, so it fails here instead of settling by last write; `table` is what the message names,
+/// because "some table" is not a place a reader can inspect.
 pub fn setOnce(self: *InstTable, inst: Air.Inst.Index, value: u32, comptime table: []const u8) void {
-    const index = @intFromEnum(inst);
-    alwaysAssert(index < self.values.items.len, "instruction table index out of range: table={s} index={d} len={d}", .{ table, index, self.values.items.len });
+    const index = self.indexFor(inst, table);
+    alwaysAssert(value != no_value, "instruction table value is the absent sentinel: table={s} index={d}", .{ table, index });
     const previous = self.values.items[index];
     alwaysAssert(previous == no_value, "instruction table entry claimed twice: table={s} index={d} previous={d} new={d}", .{ table, index, previous, value });
     self.values.items[index] = value;
@@ -67,4 +79,39 @@ pub fn get(self: *const InstTable, inst: Air.Inst.Index) ?u32 {
 
 pub fn contains(self: *const InstTable, inst: Air.Inst.Index) bool {
     return self.get(inst) != null;
+}
+
+test "reset and range queries answer absence" {
+    const gpa = std.testing.allocator;
+    var table: InstTable = .{};
+    defer table.deinit(gpa);
+
+    try table.reset(gpa, 3);
+    const first: Air.Inst.Index = @enumFromInt(0);
+    const last: Air.Inst.Index = @enumFromInt(2);
+    const past: Air.Inst.Index = @enumFromInt(3);
+
+    try std.testing.expect(table.get(first) == null);
+    try std.testing.expect(!table.contains(last));
+    try std.testing.expect(table.get(past) == null);
+}
+
+test "set stores values and setOnce claims an empty entry" {
+    const gpa = std.testing.allocator;
+    var table: InstTable = .{};
+    defer table.deinit(gpa);
+    try table.reset(gpa, 2);
+
+    const inst: Air.Inst.Index = @enumFromInt(0);
+    table.set(inst, 7, "test-set");
+    try std.testing.expectEqual(@as(u32, 7), table.get(inst).?);
+    table.set(inst, 9, "test-set");
+    try std.testing.expectEqual(@as(u32, 9), table.get(inst).?);
+
+    const other: Air.Inst.Index = @enumFromInt(1);
+    table.setOnce(other, 4, "test-set-once");
+    try std.testing.expectEqual(@as(u32, 4), table.get(other).?);
+
+    try table.reset(gpa, 2);
+    try std.testing.expect(table.get(inst) == null);
 }

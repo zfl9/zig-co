@@ -630,7 +630,7 @@ test "resetForScan clears every scan-owned field" {
     try tree.yield_sites.append(gpa, .{ .inst = @enumFromInt(0), .body = 0 });
     try tree.cleanup_sites.append(gpa, @enumFromInt(1));
     try tree.body_of.reset(gpa, 1);
-    tree.body_of.set(@enumFromInt(0), 0);
+    tree.body_of.set(@enumFromInt(0), 0, "body_of");
     tree.complete = false;
     tree.reason = .nesting_limit;
     tree.audit = .yield_table;

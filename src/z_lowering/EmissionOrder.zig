@@ -427,8 +427,7 @@ fn recordStandInBodies(self: *EmissionOrder) void {
         const body_id = self.body_tree.body_of.get(entry.key_ptr.*) orelse
             abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
-            alwaysAssert(!self.stand_in_body_of.contains(stand_in), "a lowered-try stand-in was claimed twice", .{});
-            self.stand_in_body_of.set(stand_in, body_id);
+            self.stand_in_body_of.setOnce(stand_in, body_id, "stand_in_body_of");
         }
     }
 }
