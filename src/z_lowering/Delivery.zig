@@ -471,6 +471,23 @@ fn admittedCellOf(
     };
 }
 
+/// Whether the callee's own write replaces `store_inst`: the stored value is a call result whose
+/// single consumer is that store, so no write runs here on this drive -- the callee writes the
+/// destination at its own continuation. `singleWrittenCell` asks this of the one write it is
+/// willing to accept, because a cell filled that way holds nothing on a fresh drive.
+fn isCalleeFilledStore(
+    tables: *const PlanTables,
+    stored: Air.Inst.Ref,
+    store_inst: Air.Inst.Index,
+) bool {
+    const producer = stored.toIndexAllowNone() orelse return false;
+    const target = tables.call_result_target.get(producer) orelse return false;
+    return switch (target) {
+        .store => |delivery| delivery.store_inst == store_inst,
+        else => false,
+    };
+}
+
 /// The `alloc` a load's pointer names, through the casts and projections the place compiler
 /// replays; null when the pointer bottoms out in anything else. The question is structural -- it
 /// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
@@ -534,18 +551,11 @@ fn singleWrittenCell(
                 .store, .store_safe => {
                     const stored = AirView.dataOf(sema, user).bin_op;
                     if (stored.lhs.toIndexAllowNone() != cell) return false;
-                    // A store the child fills is not a write this drive runs: the callee writes the
-                    // cell at its own continuation. The position checks below already rule that out
-                    // once a later read exists; state it here so the proof does not rest on that
-                    // indirect argument.
-                    if (stored.rhs.toIndexAllowNone()) |producer| {
-                        if (tables.call_result_target.get(producer)) |target| {
-                            switch (target) {
-                                .store => |delivery| if (delivery.store_inst == user) return false,
-                                else => {},
-                            }
-                        }
-                    }
+                    // A store the callee fills is not a write this drive runs: the callee writes
+                    // the cell at its own continuation. The position checks below already rule that
+                    // out once a later read exists; state it here so the proof does not rest on
+                    // that indirect argument.
+                    if (isCalleeFilledStore(tables, stored.rhs, user)) return false;
                     if (write != null) return false;
                     write = user;
                 },
@@ -732,4 +742,30 @@ pub fn dispatchAcceptsCalleeResult(
     const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
     const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
     return operand_ty.toIntern() == callee_result_ty.toIntern();
+}
+
+// The recognition reads one table, so the cases that make it a decision are pinned rather than
+// left to the corpus: a store the callee fills must be told apart from an ordinary store into the
+// same destination, from a non-store target, and from a stored value no call result produces.
+test "a callee-filled store is recognized by the target's own store instruction" {
+    const gpa = std.testing.allocator;
+    var tables: PlanTables = .{};
+    defer tables.deinit(gpa);
+    const store_inst: Air.Inst.Index = @enumFromInt(4);
+    const other_store: Air.Inst.Index = @enumFromInt(5);
+    const producer: Air.Inst.Index = @enumFromInt(6);
+    try tables.call_result_target.put(gpa, producer, .{ .store = .{
+        .store_inst = store_inst,
+        .destination_origin = .undecided,
+    } });
+
+    try std.testing.expect(isCalleeFilledStore(&tables, producer.toRef(), store_inst));
+    // An ordinary store into another destination still runs its own write.
+    try std.testing.expect(!isCalleeFilledStore(&tables, producer.toRef(), other_store));
+    // A constant cannot name a call result's producer.
+    try std.testing.expect(!isCalleeFilledStore(&tables, .void_value, store_inst));
+    // A target that is not a store reads the result without replacing a write.
+    const result_producer: Air.Inst.Index = @enumFromInt(7);
+    try tables.call_result_target.put(gpa, result_producer, .result);
+    try std.testing.expect(!isCalleeFilledStore(&tables, result_producer.toRef(), store_inst));
 }
