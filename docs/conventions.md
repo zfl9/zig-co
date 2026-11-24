@@ -880,7 +880,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `_loc` | 指令位置记录（`InstLoc`：body + pos） | `inst_loc`、`spawn_inst_loc` |
 | `_body` | body 种类/编号 | `then_body`、`body_id` |
 | `_count` / `_len` | 计数 / 长度 | `param_slot_count`、`args_len` |
-| `_of` | 以容器键（指令 / body id / node id）查值的表或数组；`_of` 前是被查出的值 | `pos_of`、`body_of_node`、`first_of`、`lowered_try_of`、`branches_of` |
+| `_of` | 以容器键（指令 / body id / node id）查值的表或数组；`_of` 前是被查出的值 | `pos_of`、`body_of_node`、`first_of`、`lowered_try_of`、`branches_of`、`suspend_ordinal_of` |
 
 `_inst` 与 `_idx` 按语义二分：指令值用 `_inst`，偏移、序号与池索引用 `_idx`（上游同构：
 `block_inst` 对 `field_idx`）。上游已有的 `*_index` 拼法（`func_index`、`interned_index`）保持
