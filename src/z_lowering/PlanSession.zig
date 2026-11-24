@@ -1,10 +1,9 @@
-//! Plan session and emission order in the lowering pass.
+//! Plan session and emission analysis in the lowering pass.
 
 // Navigation map (file order; every section banner repeats the name below).
-//   Plan session and emission order
-// ==== Plan session and emission order ====
+//   Plan session and emission analysis
+// ==== Plan session and emission analysis ====
 const std = @import("std");
-const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -18,7 +17,6 @@ const SpillAnalysis = @import("./SpillAnalysis.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const Failure = FailureChannel.Failure;
-const LoweredTry = FlatPlan.LoweredTry;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -29,9 +27,9 @@ const log = FailureChannel.log;
 ///
 /// Each step that follows took five to eight positional parameters before it took the session, and
 /// the rebuild after a spawn expansion repeated every one of them; naming the state they share is
-/// what lets a step say `session` and nothing else. What a step *produces* stays out of the struct:
-/// `build` hands its tables back, and the frame, together with the spill slot numbers it
-/// reserves, belongs to `SlotLayout`.
+/// what lets a step say `session` and nothing else. Each layer's derived tables live in the
+/// session that built them; the frame, together with the spill slot numbers it reserves, belongs
+/// to `SlotLayout`.
 ///
 /// The name is not `segment`: a segment is the placement unit (`SuspensionGraph` classifies each read's
 /// suspend crossing against it), while one session plans one function and contains every segment of it.
@@ -49,7 +47,9 @@ plan: FlatPlan,
 emission_order: EmissionOrder,
 spill: SpillRecord,
 /// The control-flow graph over the emission order and its suspend-crossing bitsets. Rebuilt with
-/// the plan (the graphs describe the body the plan describes), and dead once the frame is sized.
+/// the plan (the graph describes the body the plan describes); layout queries it before the frame
+/// is sized, and the rebuild's frame-signature proof still reads it after publication. Nothing
+/// reads it once that proof is done.
 graph: SuspensionGraph,
 
 /// Build a session in place. In place rather than by value because the emission order borrows the
@@ -78,7 +78,7 @@ pub fn init(
     session.emission_order = session.newEmissionOrder();
 }
 
-pub fn allocator(session: *const PlanSession) std.mem.Allocator {
+fn allocator(session: *const PlanSession) std.mem.Allocator {
     return session.pt.zcu.gpa;
 }
 
@@ -95,21 +95,35 @@ pub fn deinit(session: *PlanSession) void {
 /// bodies, so the tables describing the pre-expansion body are stale. The frame is not rebuilt
 /// (a caller has already sized a task from its published type).
 ///
-/// The spill slot *numbering* survives: those slots were reserved in the frame, and the re-derived
-/// analysis only decides which definitions need one -- the caller's signature check proves that
-/// set is unchanged. `SpillRecord.resetPreservingSlots` owns that rule, so this reset cannot drift
-/// when the record grows a field.
-pub fn reset(session: *PlanSession) void {
+/// Two pieces of identity survive inside the session: the try stand-ins stay in
+/// `plan.lowered_try_of`, and the spill slot numbers stay in `spill`. The next `build` adopts the
+/// first and the next spill analysis fills the second, so no caller moves a table across the
+/// rebuild boundary. `SpillRecord.resetPreservingSlots` owns the slot rule, so this reset cannot
+/// drift when the record grows a field.
+fn reset(session: *PlanSession) void {
     const gpa = session.allocator();
+    const lowered_try_of = session.plan.lowered_try_of;
+    session.plan.lowered_try_of = .empty;
     session.body_tree.deinit(gpa);
     session.plan.deinit(gpa);
     session.emission_order.deinit();
     session.spill.resetPreservingSlots(gpa);
     session.body_tree = .{};
-    session.plan = .{};
+    session.plan = .{ .lowered_try_of = lowered_try_of };
     session.graph.deinit();
     session.graph = .{ .gpa = gpa };
     session.emission_order = session.newEmissionOrder();
+}
+
+/// Rebuild the whole planning layer over the AIR as it stands after a spawn expansion. The session
+/// owns every table involved: `reset` preserves try provenance and spill slot numbers, `build`
+/// re-derives labels over the new bodies, and `buildEmissionAnalysis` re-derives order, graph and
+/// spill. Callers only bring the frame-signature proof that the result still fits the published
+/// layout.
+pub fn rebuild(session: *PlanSession) FailureChannel.Error!void {
+    session.reset();
+    try session.build();
+    try session.buildEmissionAnalysis();
 }
 
 /// The emission order borrows the plan's lowered-try table, so a rebuild points it at the plan
@@ -124,16 +138,10 @@ fn newEmissionOrder(session: *PlanSession) EmissionOrder {
 }
 
 /// Build the body tree and the flat plan over the body as it stands, then audit the plan. Both are
-/// pure data over the current AIR, which is why the emitter can run this again after a spawn
-/// expansion changed the body: the lowering tries themselves are not re-run (their stand-ins are
-/// already in the AIR), and the caller hands their table to `FlatPlan.build` across the rebuild.
-pub fn build(
-    session: *PlanSession,
-    /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
-    /// lowering already left its stand-ins in the body, so the table travels with the plan; the
-    /// caller hands over ownership and clears its own copy.
-    lowered_try_of: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
-) FailureChannel.Error!void {
+/// pure data over the current AIR, which is why a rebuild can reuse this step after a spawn
+/// expansion changed the body: the lowering tries themselves are not re-run, because their
+/// stand-ins stay in `plan.lowered_try_of` across `reset` and are adopted here.
+pub fn build(session: *PlanSession) FailureChannel.Error!void {
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const plan = &session.plan;
@@ -153,18 +161,20 @@ pub fn build(
             return session.failures.refuse(.{ .shape = shape });
         }
     }
-    plan.* = try FlatPlan.build(sema, body_tree, lowered_try_of);
+    plan.* = try FlatPlan.build(sema, body_tree, &plan.lowered_try_of);
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return session.failures.refuse(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
     }
 }
 
-/// Build the emission order and the graph/spill layers on top of it. `EmissionOrder.build` owns the
-/// order's table sizing, body walks and user index; this step only adds the state the session owns.
-/// It must run after lowering tries appended their stand-ins: the recording only covers body members,
-/// all of them Sema-era indices, and a query for an instruction appended later answers absence.
-pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
+/// Build the emission order, the control-flow graph and the spill record in one step.
+/// `EmissionOrder.build` owns the order's table sizing, body walks and user index; the session
+/// rebuilds the other two on the same recording. All three are re-derived together, so a caller
+/// must not keep a view of an older graph or spill set. The step must run after lowering tries
+/// appended their stand-ins: the recording only covers body members, all of them Sema-era
+/// indices, and a query for an instruction appended later answers absence.
+pub fn buildEmissionAnalysis(session: *PlanSession) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -182,14 +192,12 @@ pub fn buildEmissionOrder(session: *PlanSession) FailureChannel.Error!void {
 
 /// Structural self-check over a built plan: the label cursor matches the issued labels, every
 /// tabled suspend point resolves to a body, every body-tree yield carries a continuation, and
-/// every branch/fall-through names a label it can reach. A downgraded body-tree walk leaves
-/// bodies unvisited, so the plan would silently miss suspend points; that is reported rather than
-/// papered over. Null = the plan was derived soundly.
+/// every branch/fall-through names a label it can reach. `build` has already refused a downgraded
+/// body-tree walk, so completeness is not reclassified here. Null = the plan was derived soundly.
 fn checkPlan(session: *const PlanSession) ?[]const u8 {
     const sema: *const Sema = session.sema;
     const plan = &session.plan;
     const body_tree = &session.body_tree;
-    if (!body_tree.complete) return "body-tree walk downgraded";
     if (plan.body_label_of.items.len != body_tree.bodies.items.len) return "body label count mismatch";
     if (plan.continuation_label_of.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
     if (plan.suspend_ordinal_of.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
@@ -213,14 +221,15 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
         if (!plan.continuation_label_of.contains(yield_site.inst)) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
-    // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
-    // unresolved would leave the emitter without a branch target.
+    // jumps back to, and a child body that falls through needs both its owner and that join.
+    // The main body has neither; a loop body falls to its own `repeat` tail; a cleanup has an
+    // owner but no join. Those three follow their own rules below.
     const tags = sema.air_instructions.items(.tag);
     for (body_tree.bodies.items, 0..) |body_info, body_id| {
-        // Owner and fall-through come first so they are checked even for a body whose members
-        // cannot be read back below; each reported reason then names the actual gap.
+        // Owner and fall-through come first so they are checked before the member walk below;
+        // each reported reason then names the actual gap.
         switch (body_info.body_kind) {
-            .main, .block_body, .loop_body, .cleanup_body => {},
+            .main, .loop_body, .cleanup_body => {},
             else => {
                 const owner = body_info.owner orelse return "child body without an owner container";
                 if (!plan.join_label_of.contains(owner)) return "body fall-through without a join label";

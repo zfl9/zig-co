@@ -261,7 +261,7 @@ const DirectShape = union(enum) {
 /// callee writes that consumer's own location; every other site asks for a caller-side slot -- an
 /// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
 /// read crosses a suspension. The question is about laid-down reads, so it runs after
-/// `buildEmissionOrder` and reads its users index; the delivery tables are empty until this
+/// `buildEmissionAnalysis` and reads its users index; the delivery tables are empty until this
 /// point.
 ///
 /// A `switch_dispatch` consumer is a delivery shape that comes with a slot: the loop switch's own

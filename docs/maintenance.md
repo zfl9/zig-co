@@ -84,7 +84,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   自己的挂起点表、图用它给边，三处都不再各自枚举 `z_yield` / `z_call`。新原语先加进这一组
   （`assertSubset(&suspend_point, &non_register)` 会要求它同时被登记为非寄存器值）。
 - `FlatPlan.build`：把指令加入 `plan.suspend_points`，分配 `plan.continuation_label_of` 与
-  `plan.suspend_ordinal_of`，并生成与计划同寿命的 `plan.missed_refs`；重建时通过参数接管已有替身表。
+  `plan.suspend_ordinal_of`，并生成与计划同寿命的 `plan.missed_refs`；重建时替身表留在 session 内，
+  `build` 从 `plan.lowered_try_of` 接管，调用方不再搬表。
   `PlanSession.checkPlan` 核对三张表的计数与每个续点标签，并把 `label_count` 与已发标签对账。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；
   续点标签从 `plan.continuation_label_of` 取。
@@ -134,7 +135,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 而三个以 main body 为根的扫描器（`assertBodyShape`／`locateNextExpansionRec`／`locateInstRec`）各自
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
-（`cleanup_sites`）；`buildEmissionOrder` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
+（`cleanup_sites`）；`buildEmissionAnalysis` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
 补上同样的臂，而 `childrenOf`／`isContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 #### 1.2.3 新增 z 原语或隐藏操作数

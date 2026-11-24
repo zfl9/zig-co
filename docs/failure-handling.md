@@ -138,7 +138,7 @@ ICE 报文不属于 log schema：`abortCompilation` 的 94 个调用点是崩溃
 - `check.lowered_air`：`the lowered AIR failed \`<token>\``——token 点名**坏的是哪条不动量**
   （`unlowered-z-inst`、`lowered-dangling-or-out-of-order-use`…），不再把三种可能并列给读者猜；
 - `check.plan_audit`：`the plan audit could not account for this body: <reason>`——审计的结论本身就是
-  一句可行动的话，十八句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
+  一句可行动的话，每句 verdict 各自成句，换成 token 只会多出一张对照表（见 `conventions.md` §8.9）；
 - `decode.*`：`could not read <subject> (\`<token>\`)`，subject 由成员给出（`this body`／`the callee of
   this zcall`／`the spawn parts Sema emitted`／`the @resume or @cancel drive`）。
 

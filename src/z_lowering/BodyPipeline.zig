@@ -271,7 +271,7 @@ fn lowerZFnBodyInner(
     var session: PlanSession = undefined;
     try PlanSession.init(&session, pt, sema, func_index, sink);
     defer session.deinit();
-    try PlanSession.build(&session, null);
+    try PlanSession.build(&session);
 
     // ---- Scope gate (no appends before this point) ----
     const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
@@ -338,7 +338,7 @@ fn lowerZFnBodyInner(
         );
     }
     try lowerTries(&session);
-    try PlanSession.buildEmissionOrder(&session);
+    try PlanSession.buildEmissionAnalysis(&session);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
     try tables.collectCallResults(pt, sema, &session.emission_order, result_ty);
@@ -529,12 +529,7 @@ const BodyEmission = struct {
         defer signature.deinit(self.gpa);
         const expanded_count = try TaskSpawn.expand(self.pt, self.sema, self.failures);
         if (expanded_count != 0) {
-            var lowered_try_of = self.session.plan.lowered_try_of;
-            defer lowered_try_of.deinit(self.gpa);
-            self.session.plan.lowered_try_of = .empty;
-            self.session.reset();
-            try PlanSession.build(self.session, &lowered_try_of);
-            try PlanSession.buildEmissionOrder(self.session);
+            try self.session.rebuild();
             try signature.assertMatches(self.pt, &self.session.plan, &self.session.spill, &self.session.emission_order, &self.session.graph, &self.slot_layout);
         }
     }

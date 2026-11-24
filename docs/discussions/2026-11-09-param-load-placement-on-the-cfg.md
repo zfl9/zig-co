@@ -59,7 +59,7 @@
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
   `hasCycleWithinDrive` 与 `driveRootSet`。
 
-图在 `PlanSession.build` 的 `buildEmissionOrder` 之后、`SpillAnalysis.analyze` 与帧版式之前构建；`BodyPrologue`
+图在 `PlanSession.build` 的 `buildEmissionAnalysis` 之后、`SpillAnalysis.analyze` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
 
 关键术语要分开：

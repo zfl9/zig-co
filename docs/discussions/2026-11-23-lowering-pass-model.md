@@ -107,7 +107,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 1. plan layer（只读） | `PlanSession.init` / `PlanSession.build` | 体树与标签表描述 append 之前的体 | 复用 append 后的索引 → 悬垂 |
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParams`、`assertParamSlotSequence`、`lowerZTaskInst`、`PlanTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
 | 3. first growth | `lowerTries` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
-| 4. emission order | `PlanSession.buildEmissionOrder`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
+| 4. emission order | `PlanSession.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
 | 5. delivery policy | `PlanTables.collectCallResults` | 投递策略要问"谁读这个结果" | 读到空 users 索引，答案恒 `null`（方向安全，但丢掉优化） |
 | 6. layout | `SlotLayout.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
 | 7. publish | `zfn_frame_types.put` | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧 → 拒降 |
@@ -402,8 +402,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **职责**：纯数据计划：每个体一个入口标签（`body_label_of`，体 0 = 标签 0）、每个容器一个
   join 标签（`join_label_of`）、每个挂起点一个续点标签（`continuation_label_of`）与稠密序号
   （`suspend_ordinal_of`）、`pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属
-  （`lowered_try_of`），以及 `build` 自己扫描的操作数审计记录（`missed_refs`）。重建时
-  `build` 通过参数接管已有的替身表，不重新发现替身。字段名一律带 `_of`（`_of` 前是被查出的
+  （`lowered_try_of`），以及 `build` 自己扫描的操作数审计记录（`missed_refs`）。重建时替身表留在
+  session 内由 `build` 接管，不重新发现替身。字段名一律带 `_of`（`_of` 前是被查出的
   值），所以"同结构里两种拼法"不再是读者要猜的事。
 - **缺口不写进计划**：`build` 读不回某个体的成员时直接 `abortCompilation`（`BodyTree.tabledBodyRef`
   是同一判据的具名入口），因为体表由本 pass 自己登记，"登记了却读不回"没有任何用户可改的形状能
@@ -447,7 +447,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `PlanSession.zig`（262 行，6 pub）
 - **职责**：把 `body_tree/plan/emission_order/spill/graph` 合成一次规划；`build`（含 `checkPlan`
-  的 9 条对账）、`buildEmissionOrder`、`reset`（spawn 重建，保留 slot 编号）。
+  的八组对账）、`buildEmissionAnalysis`、`rebuild`（spawn 重建：保留 try 替身与 spill 槽号，
+  重新派生其余表）。
 - **不做**：帧、发射。
 - **第一处**：模块 doc 末段——为什么叫 session 而不是 segment。
 
@@ -676,7 +677,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
 | `SlotLayout.zig` | `init` 的十一个块（顺序是契约）＋ `FrameSignature` | 以为 `Delivery.settleStoreDeliveries` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
-| `PlanSession.zig` | `checkPlan` 的九条对账 | 以为标签顺序 = 发射顺序 |
+| `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
 | `Delivery.zig` | `compileStoreDestination` 的三条候选答案 | 以为 `.rederived` 是优化而非语义 |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |

@@ -479,7 +479,7 @@ plan 的 body id 扫描先看 main body，得到 `[b, a]`；emission order 先�
 - `placeReads`（`:13125`）两者都跳过；
 - `readerIsEmitted`（`:12813`）两者都跳过。
 
-`PlanTables.build` 在 `buildEmissionOrder` 之前就已经填好了 `store_filled`（`:13507` 对
+`PlanTables.build` 在 `buildEmissionAnalysis` 之前就已经填好了 `store_filled`（`:13507` 对
 `:13533`），所以 `SpillAnalysis.analyze` 运行时表是存在的；它只是没有拿到 `PlanTables`。旧讨论档说
 “`SpillAnalysis.analyze` 在计划表建好之前跑，看不到那张表”，这个说法对当前调用顺序不准确，需要同批
 修正。
@@ -808,5 +808,5 @@ failure: emit-verify-dominance use_tag=bitcast block=6
    store 不发射、不说明它不读操作数，§1.2.3 把“读取点晚于定义点的隐藏操作数”立成一条通用规则，
    并以 `compileStoreDestination` 为例。三处值断言钉子已转正进 `tests/`。
    （原先并列在这里的“某份讨论档说 `SpillAnalysis.analyze` 看不到 `store_filled`”随那份档一起删除：
-   说法本身不成立——表在 `buildEmissionOrder` 之前就填好了，`SpillAnalysis.analyze` 只是没有拿到
+   说法本身不成立——表在 `buildEmissionAnalysis` 之前就填好了，`SpillAnalysis.analyze` 只是没有拿到
    `PlanTables`，所以它只能看到 tag 集合，问不到 per-operand 的读点。）

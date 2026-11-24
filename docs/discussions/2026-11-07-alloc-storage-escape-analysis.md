@@ -140,7 +140,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 **先 `TaskSpawn.expand` 再放置，被帧循环挡住。** 首驱实参不走调用约定：`expandSpawnOne` 把每个实参
 `store` 进子任务帧的参数槽（槽号来自目标帧布局），task head 的尺寸也从目标帧算；而自 spawn 与
 互相 spawn 必须读到一个已经定稿的帧，所以帧在 expansion **之前**就发布进 `zfn_frame_types`，
-expansion 只重建 plan 层的表（`session.reset()` 加 `FrameSignature` 对账），帧本身不重建。顺序
+expansion 只重建 plan 层的表（`session.rebuild()` 加 `FrameSignature` 对账），帧本身不重建。顺序
 若真倒过来，`&x` 会变成 prologue 那批 store 的操作数——destination 是分析不建模的子帧指针，
 `useRole` 只能答 `escape`，比 borrow 加段判据更保守，不是更少特例。
 

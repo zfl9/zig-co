@@ -23,8 +23,9 @@ const abortCompilation = @import("./FailureChannel.zig").abortCompilation;
 ///
 /// Every field below describes the body as it stood when `build` ran, so a rebuild after spawn
 /// expansion replaces them together: `suspend_ordinal_of` and `pc_ty` turn a continuation into a
-/// compact resume value, `loop_body_of` and `lowered_try_of` keep body and try provenance, and
-/// `missed_refs` records the operand walk's blind spots in the AIR that scan read.
+/// compact resume value, `loop_body_of` keeps body provenance, and `missed_refs` records the operand
+/// walk's blind spots in the AIR that scan read. Try provenance is the exception: `lowered_try_of`
+/// is owned by the session and adopted here, so it survives a rebuild without a caller moving it.
 const FlatPlan = @This();
 
 /// Entry label of each body, indexed by body id: an array where the label tables below are maps
@@ -114,14 +115,14 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// on. Its first two are its done and yield exits; every further one is a site-local block (a
 /// cancel guard, a yielded edge, a loop-switch head, a continuation).
 ///
-/// `lowered_try_of` is the provenance a rebuild adopts instead of rediscovering: those stand-ins are
-/// already in the AIR, so the caller moves its table here (and leaves its copy empty). Ownership
-/// transfers before any later fallible step, so both a returned plan and an `errdefer` release
-/// exactly one copy.
+/// `lowered_try_of` is the stand-in provenance the session owns: empty on the first build, and
+/// preserved across the reset that follows a spawn expansion, where the stand-ins are already in
+/// the AIR. The plan adopts it before the last fallible step, so exactly one owner holds the table
+/// on every path: the session field before adoption, the local plan after it.
 pub fn build(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    lowered_try_of: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
+    lowered_try_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
 ) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan: FlatPlan = .{};
@@ -161,10 +162,8 @@ pub fn build(
             plan.label_count += 1;
         }
     }
-    if (lowered_try_of) |adopted| {
-        plan.lowered_try_of = adopted.*;
-        adopted.* = .empty;
-    }
+    plan.lowered_try_of = lowered_try_of.*;
+    lowered_try_of.* = .empty;
     plan.pc_ty = pcSlotType(plan.suspend_points.items.len);
     plan.missed_refs = try Operands.scanMissedRefs(sema, gpa);
     return plan;
