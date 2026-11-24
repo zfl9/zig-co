@@ -191,16 +191,16 @@ TRAILING_TABLE = {
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
         "ours": ("visitExtra", "z_spawn",
-                 ["visitRefs(payload,5)", "visitRefs(payload+6,init_args_len)"],
+                 ["visitRefs(start,5)", "visitRefs(spawn_extra.end,init_args_len)"],
                  ("init_args_len",), ()),
         "theirs": [],
     },
     "Call": {
-        "citation": "Air.Call declares one args_len word; the walk reads that word at payload "
-                    "and hands the window at payload + 1 to visitRefs, and both liveness readers "
-                    "slice extra.end for args_len words",
+        "citation": "Air.Call declares one args_len word; the walk decodes that header and hands "
+                    "its extra.end window to visitRefs, and both liveness readers slice extra.end "
+                    "for args_len words",
         "ours": ("visitExtra", "call",
-                 ["visitRefs(payload+1,args_len)"], ("args_len",), ()),
+                 ["visitRefs(call_extra.end,args_len)"], ("args_len",), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
         "record": "Call",
@@ -230,7 +230,7 @@ TRAILING_TABLE = {
         "row": "shuffle",
         "citation": "Air.unwrapShuffleOne and the walk both read the operand after the mask, "
                     "with the mask length from the result type's vector length",
-        "ours": ("visit", "shuffle_one", ["ty_pl.payload+mask_len"], (), ("vectorLen",)),
+        "ours": ("visit", "shuffle_one", ["start+mask_len"], (), ("vectorLen",)),
         "theirs": [("unwrapShuffleOne", None, ["extra_idx+mask_len", "extra_idx.."], (), ("vectorLen",))],
         "shared": ("mask_len",),
     },
@@ -238,7 +238,7 @@ TRAILING_TABLE = {
         "row": "shuffle",
         "citation": "Air.unwrapShuffleTwo and the walk both read two operands after the mask, "
                     "at + 0 and + 1, with the mask length from the result type's vector length",
-        "ours": ("visit", "shuffle_two", ["ty_pl.payload+mask_len", "ty_pl.payload+mask_len+1"],
+        "ours": ("visit", "shuffle_two", ["start+mask_len", "start+mask_len+1"],
                  (), ("vectorLen",)),
         "theirs": [("unwrapShuffleTwo", None,
                     ["extra_idx+mask_len+0", "extra_idx+mask_len+1", "extra_idx.."], (), ("vectorLen",))],

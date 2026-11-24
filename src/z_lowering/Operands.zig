@@ -263,7 +263,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const call_extra = AirView.headerOf(walker.sema, Air.Call, inst, payload);
                     const args_len: usize = call_extra.data.args_len;
                     AirView.assertExtraWindowFits(walker.sema, inst, call_extra.end, args_len);
-                    return walker.visitRefs(payload + 1, args_len, ctx);
+                    return walker.visitRefs(call_extra.end, args_len, ctx);
                 },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the struct. The offsets are literals because this
@@ -283,9 +283,9 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const init_args_len: usize = spawn_extra.data.init_args_len;
                     AirView.assertExtraWindowFits(walker.sema, inst, start, 5);
                     AirView.assertExtraWindowFits(walker.sema, inst, spawn_extra.end, init_args_len);
-                    var outcome = try walker.visitRefs(payload, 5, ctx);
+                    var outcome = try walker.visitRefs(start, 5, ctx);
                     outcome = outcome.merge(try walker.visitRefs(
-                        payload + 6,
+                        spawn_extra.end,
                         init_args_len,
                         ctx,
                     ));
@@ -638,24 +638,28 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 },
                 // shuffle_one / shuffle_two: the mask is a plain u32 table (ShuffleOneMask /
                 // ShuffleTwoMask), never Refs, and the runtime operands follow it right after; the mask
-                // length is the result vector's element count. Skipping these two tags made every body
-                // that shuffles a runtime vector is refused at alloc-rewrite, because `visit` answers for
-                // every instruction it is handed, not only for the ones holding the searched ref.
+                // length is the result vector's element count. The payload and the length are u32, so
+                // widen before adding them: the addition that locates the operands must not wrap before
+                // the window check sees it. Skipping these two tags made every body that shuffles a
+                // runtime vector refused at alloc-rewrite, because `visit` answers for every instruction
+                // it is handed, not only for the ones holding the searched ref.
                 .shuffle_one => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
-                    const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
-                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload, mask_len);
-                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload + mask_len, 1);
-                    const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
+                    const mask_len: usize = @as(usize, ty_pl.ty.toType().vectorLen(sema.pt.zcu));
+                    const start: usize = ty_pl.payload;
+                    AirView.assertExtraWindowFits(sema, idx, start, mask_len);
+                    AirView.assertExtraWindowFits(sema, idx, start + mask_len, 1);
+                    const operand_ptr = &sema.air_extra.items[start + mask_len];
                     return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
                 },
                 .shuffle_two => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
-                    const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
-                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload, mask_len);
-                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload + mask_len, 2);
-                    const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
-                    const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
+                    const mask_len: usize = @as(usize, ty_pl.ty.toType().vectorLen(sema.pt.zcu));
+                    const start: usize = ty_pl.payload;
+                    AirView.assertExtraWindowFits(sema, idx, start, mask_len);
+                    AirView.assertExtraWindowFits(sema, idx, start + mask_len, 2);
+                    const a_ptr = &sema.air_extra.items[start + mask_len];
+                    const b_ptr = &sema.air_extra.items[start + mask_len + 1];
                     const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);
                     const b_result = try walker.visitOperand(@enumFromInt(b_ptr.*), walker.writableExtra(b_ptr), ctx);
                     return a_result.merge(b_result);
