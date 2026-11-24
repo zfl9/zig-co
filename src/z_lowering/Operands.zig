@@ -136,13 +136,13 @@ fn OperandWalker(comptime SemaPtr: type) type {
             }
         }
 
-        /// Visit `count` consecutive `air_extra` words beginning at `start` as a run of `Ref`s.
-        /// The five call sites that read such a run differ only in how they find it; routing them
-        /// through one entry keeps the writable-pointer convention in one place, where
-        /// `writableExtra` decides whether the visit may replace in the read-only walker. Every
-        /// caller checks the run's window first; this helper then only walks the words it was
-        /// handed, so the five call sites keep the same pinned `(start, count)` shape.
-        fn visitRefRun(
+        /// Visit `count` consecutive `air_extra` words beginning at `start` as `Ref`s. The five
+        /// call sites that read such a window differ only in how they find it; routing them through
+        /// one entry keeps the writable-pointer convention in one place, where `writableExtra`
+        /// decides whether the visit may replace in the read-only walker. Every caller checks the
+        /// window first; this helper then only walks the words it was handed, so the five call
+        /// sites keep the same pinned `(start, count)` shape.
+        fn visitRefs(
             walker: *@This(),
             start: usize,
             count: usize,
@@ -185,7 +185,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         }
 
         fn applyPair(walker: *@This(), inst: Air.Inst.Index, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
-            AirView.assertExtraRunFits(walker.sema, inst, pair_idx, AirView.headerWordCount(Air.Bin));
+            AirView.assertExtraWindowFits(walker.sema, inst, pair_idx, AirView.headerWordCount(Air.Bin));
             const first_ptr = &walker.sema.air_extra.items[pair_idx];
             const second_ptr = &walker.sema.air_extra.items[pair_idx + 1];
             const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), inner_ctx);
@@ -219,19 +219,19 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // layer).
                 .vector_store_elem => return walker.applyPair(inst, payload, ctx),
                 .struct_field_ptr, .struct_field_val => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.StructField));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.StructField));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .union_init => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.UnionInit));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.UnionInit));
                     const extra_ptr = &items[payload + 1];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 // TryPtr extra (try_ptr): the operand is the leading ptr field; the trailing
                 // body is an index table, skipped.
                 .try_ptr, .try_ptr_cold => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.TryPtr));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.TryPtr));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(
                         @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
@@ -240,12 +240,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     );
                 },
                 .field_parent_ptr => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.FieldParentPtr));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.FieldParentPtr));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .cmpxchg_weak, .cmpxchg_strong => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.Cmpxchg));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.Cmpxchg));
                     const first_ptr = &items[payload];
                     const second_ptr = &items[payload + 1];
                     const third_ptr = &items[payload + 2];
@@ -255,15 +255,15 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     return first_result.merge(second_result).merge(third_result);
                 },
                 .atomic_rmw => {
-                    AirView.assertExtraRunFits(walker.sema, inst, start, AirView.headerWordCount(Air.AtomicRmw));
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.AtomicRmw));
                     const extra_ptr = &items[payload];
                     return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
                 },
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                     const call_extra = AirView.headerOf(walker.sema, Air.Call, inst, payload);
                     const args_len: usize = call_extra.data.args_len;
-                    AirView.assertExtraRunFits(walker.sema, inst, call_extra.end, args_len);
-                    return walker.visitRefRun(payload + 1, args_len, ctx);
+                    AirView.assertExtraWindowFits(walker.sema, inst, call_extra.end, args_len);
+                    return walker.visitRefs(payload + 1, args_len, ctx);
                 },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
                 // plus the init arguments trailing the struct. The offsets are literals because this
@@ -281,10 +281,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .z_spawn => {
                     const spawn_extra = AirView.headerOf(walker.sema, Air.ZSpawn, inst, payload);
                     const init_args_len: usize = spawn_extra.data.init_args_len;
-                    AirView.assertExtraRunFits(walker.sema, inst, start, 5);
-                    AirView.assertExtraRunFits(walker.sema, inst, spawn_extra.end, init_args_len);
-                    var outcome = try walker.visitRefRun(payload, 5, ctx);
-                    outcome = outcome.merge(try walker.visitRefRun(
+                    AirView.assertExtraWindowFits(walker.sema, inst, start, 5);
+                    AirView.assertExtraWindowFits(walker.sema, inst, spawn_extra.end, init_args_len);
+                    var outcome = try walker.visitRefs(payload, 5, ctx);
+                    outcome = outcome.merge(try walker.visitRefs(
                         payload + 6,
                         init_args_len,
                         ctx,
@@ -449,8 +449,8 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const agg_ty = ty_pl.ty.toType();
                     const elem_count: usize = @intCast(agg_ty.arrayLen(sema.pt.zcu));
-                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, elem_count);
-                    return walker.visitRefRun(ty_pl.payload, elem_count, ctx);
+                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload, elem_count);
+                    return walker.visitRefs(ty_pl.payload, elem_count, ctx);
                 },
                 // ty_op (print writeTyOp group + z_yield family): swap only the operand (type
                 // crosstalk on ty handled by the toIndex guard).
@@ -570,8 +570,8 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     const asm_extra = AirView.headerOf(sema, Air.Asm, idx, ty_pl.payload);
                     const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) +
                         asm_extra.data.inputs_len;
-                    AirView.assertExtraRunFits(sema, idx, asm_extra.end, ref_count);
-                    return walker.visitRefRun(asm_extra.end, ref_count, ctx);
+                    AirView.assertExtraWindowFits(sema, idx, asm_extra.end, ref_count);
+                    return walker.visitRefs(asm_extra.end, ref_count, ctx);
                 },
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
@@ -644,16 +644,16 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .shuffle_one => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
-                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, mask_len);
-                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload + mask_len, 1);
+                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload, mask_len);
+                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload + mask_len, 1);
                     const operand_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     return walker.visitOperand(@enumFromInt(operand_ptr.*), walker.writableExtra(operand_ptr), ctx);
                 },
                 .shuffle_two => {
                     const ty_pl = datas[@intFromEnum(idx)].ty_pl;
                     const mask_len: u32 = ty_pl.ty.toType().vectorLen(sema.pt.zcu);
-                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload, mask_len);
-                    AirView.assertExtraRunFits(sema, idx, ty_pl.payload + mask_len, 2);
+                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload, mask_len);
+                    AirView.assertExtraWindowFits(sema, idx, ty_pl.payload + mask_len, 2);
                     const a_ptr = &sema.air_extra.items[ty_pl.payload + mask_len];
                     const b_ptr = &sema.air_extra.items[ty_pl.payload + mask_len + 1];
                     const a_result = try walker.visitOperand(@enumFromInt(a_ptr.*), walker.writableExtra(a_ptr), ctx);

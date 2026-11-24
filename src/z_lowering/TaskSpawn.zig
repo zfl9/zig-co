@@ -179,7 +179,7 @@ const SpawnSite = struct {
         const init_fn_ref = spawn_extra.data.init_fn;
         const init_args_len: usize = @intCast(spawn_extra.data.init_args_len);
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(sink, "init-args-without-init", null);
-        AirView.assertExtraRunFits(sema, z_inst, spawn_extra.end, init_args_len);
+        AirView.assertExtraWindowFits(sema, z_inst, spawn_extra.end, init_args_len);
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
         // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
         // wrapper z instruction; its callee and user arguments are the site's argument table.
@@ -191,7 +191,7 @@ const SpawnSite = struct {
         const inner_call_extra = AirView.headerOf(sema, Air.Call, inner_call_inst, inner_call_op.payload);
         const arg_count: usize = inner_call_extra.data.args_len;
         if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
-        AirView.assertExtraRunFits(sema, inner_call_inst, inner_call_extra.end, arg_count);
+        AirView.assertExtraWindowFits(sema, inner_call_inst, inner_call_extra.end, arg_count);
         const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_extra.end..][0..arg_count]);
         const user_arg_refs = inner_call_args[0 .. arg_count - TaskHead.z_hidden_param_count];
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
@@ -281,7 +281,7 @@ const SpawnSite = struct {
         if (alloc_call_extra.data.args_len != 3) return spawnRefusal(sink, "alloc-call-arg-count", null);
         // The expansion fills the three argument slots in place below (`payload + 2`/`+3`),
         // so the whole header-plus-args window, not just the count word, has to fit.
-        AirView.assertExtraRunFits(sema, alloc_call_inst, alloc_call_extra.end, 3);
+        AirView.assertExtraWindowFits(sema, alloc_call_inst, alloc_call_extra.end, 3);
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);

@@ -77,7 +77,7 @@ pub fn decode(
     if (extra_idx < TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    AirView.assertExtraRunFits(sema, inner_call_inst, call_extra.end, extra_idx);
+    AirView.assertExtraWindowFits(sema, inner_call_inst, call_extra.end, extra_idx);
     const call_arg_refs: []const Air.Inst.Ref =
         @ptrCast(sema.air_extra.items[call_extra.end..][0..extra_idx]);
     const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - TaskHead.z_hidden_param_count];

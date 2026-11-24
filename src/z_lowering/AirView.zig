@@ -115,7 +115,7 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
 /// instruction names, and the addition that reaches its end is done in `usize` so a bad offset
 /// cannot wrap into a valid-looking range in a safety-off build. `BodyTree.walkBody` audits the
 /// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow,
-/// `headerOf` checks a payload header before it is decoded, `assertExtraRunFits` checks the
+/// `headerOf` checks a payload header before it is decoded, `assertExtraWindowFits` checks the
 /// trailing array a header length names, and `switchPayloadFits` checks a whole switch payload
 /// before `unwrapSwitch`/`CaseIterator` walk it.
 pub fn windowFits(total: usize, start: usize, len: usize) bool {
@@ -141,14 +141,14 @@ pub fn assertHeaderFits(
         });
 }
 
-/// Assert one run of extra words lies inside the live table. `headerOf` checks the fixed prefix;
-/// this checks the trailing array a length in that prefix names (call arguments, a spawn's init
-/// arguments, an asm Ref table, a shuffle mask). `windowFits` does the addition in `usize`, so the
-/// run's end cannot wrap into a valid-looking range.
-pub fn assertExtraRunFits(sema: *const Sema, inst: Air.Inst.Index, start: usize, count: usize) void {
+/// Assert one window of extra words lies inside the live table. `headerOf` checks the fixed
+/// prefix; this checks the trailing array a length in that prefix names (call arguments, a
+/// spawn's init arguments, an asm Ref table, a shuffle mask). `windowFits` does the addition in
+/// `usize`, so the window's end cannot wrap into a valid-looking range.
+pub fn assertExtraWindowFits(sema: *const Sema, inst: Air.Inst.Index, start: usize, count: usize) void {
     const live = sema.air_extra.items.len;
     if (!windowFits(live, start, count))
-        abortCompilation("payload run outside extra: inst={d} tag={s} start={d} count={d} live={d}", .{
+        abortCompilation("payload window outside extra: inst={d} tag={s} start={d} count={d} live={d}", .{
             @intFromEnum(inst), @tagName(tagOf(sema, inst)), start, count, live,
         });
 }

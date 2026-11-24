@@ -41,7 +41,7 @@ Four checks:
       each side reads: the walk's arm, every upstream reader of the same
       record, the count word and length call each side takes its length from,
       and the relation between them (the word a table starts past, the order
-      two runs appear in, the operands both sides must name). A row without a
+      two windows appear in, the operands both sides must name). A row without a
       pin, or a pin without a row, is a convention nobody checked.
   body_tag_agreement: the tags that own a *container* child body have to be the same
       set on three sides: the extra records Air.zig declares a body length for (upstream
@@ -107,11 +107,11 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitRefRun", "visitCallArgs", "writableRef", "writableExtra")
+WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitRefs", "visitCallArgs", "writableRef", "writableExtra")
 # The one helper that turns a pinned `(start, count)` pair into reads. Its body is what actually
-# indexes the extra table for every run, so the gate pins it as well: a row would otherwise keep
+# indexes the extra table for every ref window, so the gate pins it as well: a row would otherwise keep
 # its pin while the visits read the wrong words.
-REF_RUN_HELPER = "visitRefRun"
+REF_VISIT_HELPER = "visitRefs"
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -174,10 +174,10 @@ EXTRA_SKIP_CITED = {
 
 # Trailing conventions, pinned as the operand chains each side reads. A chain is one
 # extra-table read's top-level operands joined by `+`; a trailing `..` is a slice, whose
-# first operand is where the run starts and whose length is read next. The receiver is
+# first operand is where the window starts and whose length is read next. The receiver is
 # checked to be the extra table by its last name, so `sema.air_extra.items` and
 # `a.air.extra.items` read the same. `record` ties a chain's constant offset to what
-# Air.zig declares ahead of the table; `outputs_first` pins the order of two runs; `shared`
+# Air.zig declares ahead of the table; `outputs_first` pins the order of two windows; `shared`
 # names operands both sides must agree on by name.
 #
 # (function, tag) scopes the read: the function whose arms are read, and the arm whose label
@@ -191,35 +191,35 @@ TRAILING_TABLE = {
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
         "ours": ("visitExtra", "z_spawn",
-                 ["visitRefRun(payload,5)", "visitRefRun(payload+6,init_args_len)"],
+                 ["visitRefs(payload,5)", "visitRefs(payload+6,init_args_len)"],
                  ("init_args_len",), ()),
         "theirs": [],
     },
     "Call": {
         "citation": "Air.Call declares one args_len word; the walk reads that word at payload "
-                    "and hands the run at payload + 1 to visitRefRun, and both liveness readers "
+                    "and hands the window at payload + 1 to visitRefs, and both liveness readers "
                     "slice extra.end for args_len words",
         "ours": ("visitExtra", "call",
-                 ["visitRefRun(payload+1,args_len)"], ("args_len",), ()),
+                 ["visitRefs(payload+1,args_len)"], ("args_len",), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
         "record": "Call",
     },
     "aggregate": {
-        "citation": "liveness reads items[payload..][0..len] and the walk hands the run at "
-                    "ty_pl.payload to visitRefRun, both with len from the aggregate type's array "
+        "citation": "liveness reads items[payload..][0..len] and the walk hands the window at "
+                    "ty_pl.payload to visitRefs, both with len from the aggregate type's array "
                     "length",
-        "ours": ("visit", "aggregate_init", ["visitRefRun(ty_pl.payload,elem_count)"],
+        "ours": ("visit", "aggregate_init", ["visitRefs(ty_pl.payload,elem_count)"],
                  (), ("arrayLen",)),
         "theirs": [("categorizeOperand", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",)),
                    ("analyzeInst", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",))],
         "shared": ("ty_pl.payload",),
     },
     "assembly": {
-        "citation": "the walk hands one run of outputs_len + inputs_len refs from extra.end "
-                    "to visitRefRun; liveness reads outputs_len refs from extra.end, then "
+        "citation": "the walk hands one window of outputs_len + inputs_len refs from extra.end "
+                    "to visitRefs; liveness reads outputs_len refs from extra.end, then "
                     "inputs_len more",
-        "ours": ("visit", "assembly", ["visitRefRun(asm_extra.end,ref_count)"],
+        "ours": ("visit", "assembly", ["visitRefs(asm_extra.end,ref_count)"],
                  ("outputs_len", "inputs_len"), ()),
         "theirs": [("categorizeOperand", "assembly", [], (), ()),
                    ("analyzeInst", "assembly", ["extra_i..", "extra_i.."],
@@ -465,8 +465,8 @@ def arm_span(source, function, tag):
 def trailing_chains(source, span):
     """Return the extra-table reads of a span, in source order, as joined operand chains.
 
-    A run handed to `visitRefRun` is one read as well: its first two arguments name where the
-    run starts and where its length comes from, so the pin keeps checking both even though the
+    A ref window handed to `visitRefs` is one read as well: its first two arguments name where the
+    window starts and where its length comes from, so the pin keeps checking both even though the
     loop itself now lives in the helper.
     """
     reads = []
@@ -474,11 +474,11 @@ def trailing_chains(source, span):
         if source.expr.text(fact["base"]).split(".")[-1] != "items":
             continue
         reads.append((fact["span"]["start"], "+".join(source.expr.parts(fact))))
-    for fact in source.expr.calls_named(span, "visitRefRun"):
+    for fact in source.expr.calls_named(span, "visitRefs"):
         arguments = source.expr.parts(fact)
         if len(arguments) < 3:
-            sys.exit(f"FAIL: visitRefRun call carries {len(arguments)} argument(s), expected 3")
-        reads.append((fact["span"]["start"], f"visitRefRun({arguments[0]},{arguments[1]})"))
+            sys.exit(f"FAIL: visitRefs call carries {len(arguments)} argument(s), expected 3")
+        reads.append((fact["span"]["start"], f"visitRefs({arguments[0]},{arguments[1]})"))
     reads.sort(key=lambda read: read[0])
     return [chain for _, chain in reads]
 
@@ -487,16 +487,16 @@ def names_word(source, span, word):
     """Return whether a span names this word as a read operand or as a member read.
 
     A count word reaches the read either as the operand of its own bracket (`payload`), as a
-    `visitRefRun` argument, or inside the length a slice is taken with
-    (`[0..extra.data.args_len]`), so a word counts as named when an operand, a run argument, or a
+    `visitRefs` argument, or inside the length a slice is taken with
+    (`[0..extra.data.args_len]`), so a word counts as named when an operand, a window argument, or a
     member name carries it whole or ends with it. A word inside an unrelated call says nothing
-    about the run, so only `visitRefRun` arguments are read as positions.
+    about the window, so only `visitRefs` arguments are read as positions.
     """
     for fact in source.expr.within(span):
         if fact["kind"] == "index":
             texts = source.expr.parts(fact)
         elif fact["kind"] == "call":
-            if source.expr.text(fact["name"]) != REF_RUN_HELPER:
+            if source.expr.text(fact["name"]) != REF_VISIT_HELPER:
                 continue
             texts = source.expr.parts(fact)
         elif fact["kind"] == "member":
@@ -820,7 +820,7 @@ def main(argv: list[str]) -> int:
             cov = visit.get(tag)
             reads_operands = cov is not None and (
                 lower_file.expr.calls_named(cov["span"], "visitOperand")
-                or lower_file.expr.calls_named(cov["span"], "visitRefRun")
+                or lower_file.expr.calls_named(cov["span"], "visitRefs")
             )
             if not reads_operands:
                 problems.append(f"{tag}: {struct} row without a decoding visit arm")
@@ -900,15 +900,15 @@ def main(argv: list[str]) -> int:
     for name in sorted(pinned_rows - trailing_rows):
         problems.append(f"{name}: arithmetic pin without a trailing row")
 
-    # The rows below pin where each run starts and how long it is; this pins what the shared helper
+    # The rows below pin where each window starts and how long it is; this pins what the shared helper
     # then reads. Without it, a changed traversal inside the helper (a dropped `+ k`, another
     # table) would leave every row's pin matching while the walk visited the wrong words.
-    run_source, run_span = scoped_span([lower_file], REF_RUN_HELPER, None)
-    run_reads = trailing_chains(run_source, run_span)
-    if run_reads != ["start+k"]:
-        problems.append(f"{REF_RUN_HELPER}: reads {run_reads}, pin says ['start+k']")
-    if not run_source.expr.calls_named(run_span, "visitOperand"):
-        problems.append(f"{REF_RUN_HELPER}: never calls visitOperand")
+    ref_source, ref_span = scoped_span([lower_file], REF_VISIT_HELPER, None)
+    ref_reads = trailing_chains(ref_source, ref_span)
+    if ref_reads != ["start+k"]:
+        problems.append(f"{REF_VISIT_HELPER}: reads {ref_reads}, pin says ['start+k']")
+    if not ref_source.expr.calls_named(ref_span, "visitOperand"):
+        problems.append(f"{REF_VISIT_HELPER}: never calls visitOperand")
 
     for name, pin in sorted(TRAILING_TABLE.items()):
         scopes = [("ours", pin["ours"])] + [("theirs", scope) for scope in pin["theirs"]]
