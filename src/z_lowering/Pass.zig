@@ -45,19 +45,18 @@ const FnLoweringRecord = struct {
 /// rewrite that removes it.
 const ExitVerdict = struct {
     needs_report: bool,
-    uses_unlowered_tag: bool,
+    names_unlowered_tag: bool,
 };
 
 fn classifyExit(
-    is_zfn: bool,
     is_zfn_lowered: bool,
     unlowered_count: usize,
     has_failure: bool,
 ) ExitVerdict {
-    const live_z_unlowered = unlowered_count != 0 and !(is_zfn and is_zfn_lowered);
+    const live_z_unlowered = unlowered_count != 0 and !is_zfn_lowered;
     return .{
         .needs_report = has_failure or live_z_unlowered,
-        .uses_unlowered_tag = live_z_unlowered,
+        .names_unlowered_tag = live_z_unlowered,
     };
 }
 
@@ -125,6 +124,15 @@ pub fn lowerFnBody(
         record.z_resume_count,    record.z_cancel_count, record.z_task_count,
     });
 
+    // The front end bans a body that mixes a source-level zcall with @yield. A @spawn is not a
+    // source zcall (AstGen's `has_call` tracks only `zcall`), and its first drive is an ordinary
+    // `.call`, so the AIR's `.z_call` tags are exactly the calls the ban is about. Seeing one next
+    // to a yield here means the two layers disagree about a program the compiler built itself, so
+    // it crashes instead of picking a lowering for a shape the semantics do not define.
+    if (record.z_yield_count > 0 and record.z_call_count > 0) {
+        abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
+    }
+
     // The z instructions are expanded before the body is laid down. A plain function expands both
     // families here, in place: drive and spawn share no z instruction, the rewrites are append-only
     // (value and index references stay stable), and each inner loop consumes one z instruction per
@@ -151,16 +159,6 @@ pub fn lowerFnBody(
     // and fail later as whatever touched it first, as a generic spawn refusal pointing away from
     // the declaration that is actually misshapen. The emitter carries a body with no call site (a
     // spawn-only zfn is one), so the shape is admitted rather than refused.
-    //
-    // The front end bans a body that mixes a source-level zcall with @yield. A @spawn is not a
-    // source zcall (AstGen's `has_call` tracks only `zcall`), and its first drive is an ordinary
-    // `.call`, so the AIR's `.z_call` tags are exactly the calls the ban is about. Seeing one next
-    // to a yield here means the two layers disagree about a program the compiler built itself, so
-    // it crashes instead of picking a lowering for a shape the semantics do not define.
-    if (record.z_yield_count > 0 and record.z_call_count > 0) {
-        abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
-    }
-
     if (is_zfn) {
         // The wrapper owns the body's snapshot: it opens before drive expansion and closes after
         // the lowered-air check, so a refusal restores the drive rewrite and everything after it,
@@ -198,7 +196,7 @@ pub fn lowerFnBody(
     // restores or leaves the pristine body, where table presence equals reachability.
     const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
     const unlowered_count = unlowered.count;
-    const verdict = classifyExit(is_zfn, record.is_zfn_lowered, unlowered_count, failures.first != null);
+    const verdict = classifyExit(record.is_zfn_lowered, unlowered_count, failures.first != null);
     if (verdict.needs_report) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const failure_tag: []const u8 = if (failures.first) |failure| failure.debugTag() else "-";
@@ -217,7 +215,7 @@ pub fn lowerFnBody(
         } else {
             // An unlowered instruction names itself; a failure with no surviving instruction names
             // the declaration instead.
-            const unlowered_tag: ?Air.Inst.Tag = if (verdict.uses_unlowered_tag)
+            const unlowered_tag: ?Air.Inst.Tag = if (verdict.names_unlowered_tag)
                 unlowered.subject_tag orelse
                     abortCompilation("unlowered z instruction without a tag", .{})
             else
@@ -228,29 +226,30 @@ pub fn lowerFnBody(
 }
 
 // The verdict is pure: pin the two independent reasons to report and the case that must stay quiet.
-// A lowered zfn with an unreachable orphan is the one shape where a surviving tag is not evidence.
+// A plain body and an uncommitted zfn share the same inputs because neither owns a lowered body;
+// a lowered zfn with an unreachable orphan is the one shape where a surviving tag is not evidence.
 test "the exit reports every recorded failure and only live unlowered z instructions" {
-    const clean_plain = classifyExit(false, false, 0, false);
+    const clean_plain = classifyExit(false, 0, false);
     try std.testing.expect(!clean_plain.needs_report);
-    try std.testing.expect(!clean_plain.uses_unlowered_tag);
+    try std.testing.expect(!clean_plain.names_unlowered_tag);
 
-    const plain_tag = classifyExit(false, false, 2, false);
+    const plain_tag = classifyExit(false, 2, false);
     try std.testing.expect(plain_tag.needs_report);
-    try std.testing.expect(plain_tag.uses_unlowered_tag);
+    try std.testing.expect(plain_tag.names_unlowered_tag);
 
-    const plain_failure = classifyExit(false, false, 0, true);
+    const plain_failure = classifyExit(false, 0, true);
     try std.testing.expect(plain_failure.needs_report);
-    try std.testing.expect(!plain_failure.uses_unlowered_tag);
+    try std.testing.expect(!plain_failure.names_unlowered_tag);
 
-    const zfn_tag = classifyExit(true, false, 1, false);
+    const zfn_tag = classifyExit(false, 1, false);
     try std.testing.expect(zfn_tag.needs_report);
-    try std.testing.expect(zfn_tag.uses_unlowered_tag);
+    try std.testing.expect(zfn_tag.names_unlowered_tag);
 
-    const rolled_back_zfn = classifyExit(true, false, 0, true);
+    const rolled_back_zfn = classifyExit(false, 0, true);
     try std.testing.expect(rolled_back_zfn.needs_report);
-    try std.testing.expect(!rolled_back_zfn.uses_unlowered_tag);
+    try std.testing.expect(!rolled_back_zfn.names_unlowered_tag);
 
-    const lowered_zfn_orphan = classifyExit(true, true, 1, false);
+    const lowered_zfn_orphan = classifyExit(true, 1, false);
     try std.testing.expect(!lowered_zfn_orphan.needs_report);
-    try std.testing.expect(!lowered_zfn_orphan.uses_unlowered_tag);
+    try std.testing.expect(!lowered_zfn_orphan.names_unlowered_tag);
 }
