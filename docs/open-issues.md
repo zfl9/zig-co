@@ -19,7 +19,7 @@
 
 | 函数 | 位置 | own / code | 标签行 | 嵌套 |
 |---|---|---|---|---|
-| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:228` | 203 / 124 | 11 | 2 |
+| `SlotLayout.init` | `src/z_lowering/SlotLayout.zig:126` | 203 / 124 | 11 | 2 |
 
 **机理**：`lowerZFnBodyInner` 的 emission 半段已收进 `BodyEmission`，driver 仍按
 `layout`→`publish`→`expand`→`prologue`→`emit`→`verify` 的顺序调用，顺序契约不变；方法各自
@@ -45,20 +45,20 @@
   25 个 arm；`walk` 门按 arm 与上游 `Liveness.analyzeInst` 逐条对表。要动只动复合 arm
   （`aggregate_init`、`assembly`、`atomic_rmw`、`vector_store_elem`、`shuffle_*`），switch 本身保持
   纯分派。
-- `AllocStorage.useRole`（`src/z_lowering/AllocStorage.zig:181`）、`Flow.classify`（`src/z_lowering/AllocStorage.zig:461`）：tag 角色目录；`else => .escape`
+- `AllocStorage.useRole`（`src/z_lowering/AllocStorage.zig:182`）、`Flow.classify`（`src/z_lowering/AllocStorage.zig:462`）：tag 角色目录；`else => .escape`
   是 `maintenance.md` §1.1 写明的 fail-closed，不是漏写。
-- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:760`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:193`）：同一形状，分别由
+- `Emitter.emitBody`（`src/z_lowering/Emitter.zig:785`）、`OperandWalker.visitExtra`（`src/z_lowering/Operands.zig:193`）：同一形状，分别由
   `tag-placement` 与 `walk` 钉住。
-- `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:160`）：31 条 guard 拒绝，线性可读，拆开反而要跳转。
+- `SpawnSite.decode`（`src/z_lowering/TaskSpawn.zig:161`）：30 条 guard 拒绝，线性可读，拆开反而要跳转。
 - `lowerFnBody`（`src/z_lowering/Pass.zig:26`）：own 175 行里 code 只有 77 行（读数 2026-11-20），长度来自 rationale，正是仓库要求的写法。
 - `BodyTree.walkBody`（`src/z_lowering/BodyTree.zig:292`）：容器种类目录（`.block`/`.loop`、`.cond_br`、
   `.try`/`.try_cold`、`.try_ptr`/`.try_ptr_cold`、`.switch_br`/`.loop_switch_br`、`.dbg_inline_block`、
   `.z_call`），8 行标签就是容器种类，每个 arm 借子 body 后调 `addBody`；按 arm 拆是 8 个一臂函数。
   `body-containers` 按 arm 对表。
-- `expandSpawnOne`（`src/z_lowering/TaskSpawn.zig:399`）：spawn 发射相位；decode、head/ctx/frame、
+- `expandSpawnOne`（`src/z_lowering/TaskSpawn.zig:405`）：spawn 发射相位；decode、head/ctx/frame、
   result operand 已各自成函数，余下是 prologue coverage、回填、first drive 与 splice 的顺序契约。
   拆 splice 需要把 `site`/`head`/`frame`/两条 inst 列表装进上下文结构，随 spawn 主题再动。
-- `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:433`）：线性发射序，嵌套 1；每一步都是按序
+- `Emitter.emitChildCall`（`src/z_lowering/Emitter.zig:462`）：线性发射序，嵌套 1；每一步都是按序
   append，抽函数只会把顺序藏起来。
 - `SuspensionGraph.build`（`src/z_lowering/SuspensionGraph.zig:885`）：控制流边目录，12 个 arm 对应
   tag；按 arm 拆只是把 switch 摊成 12 个一臂函数，`suspension-graph-arms` 按 arm 对表。
@@ -74,8 +74,8 @@
 | 函数 | 位置 | own / code | 标签行 | 嵌套 | 判词 |
 |---|---|---|---|---|---|
 | `SuspensionGraph.build` | `src/z_lowering/SuspensionGraph.zig:885` | 169 / 127 | 12 | 5 | no-split：控制流边目录 |
-| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:399` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
-| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:433` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
+| `expandSpawnOne` | `src/z_lowering/TaskSpawn.zig:405` | 144 / 96 | 0 | 3 | no-split：spawn 发射序 |
+| `Emitter.emitChildCall` | `src/z_lowering/Emitter.zig:462` | 118 / 91 | 0 | 1 | no-split：线性发射序 |
 | `BodyTree.walkBody` | `src/z_lowering/BodyTree.zig:292` | 100 / 94 | 8 | 3 | no-split：容器种类目录 |
 
 这四条不能套用同一条判据：`BodyTree.walkBody` 的 8 行标签是容器种类分派；`expandSpawnOne`
@@ -197,12 +197,12 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `6f89c7c5bde101cdd3f55a10a6f7ce0089f46e8345778932b4ec8123333b5499`
+指纹 `509f4fa6d625771939037eedeb044c68fdd8247ecdf1b27d3fd117f44907a07f`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-23，Debug，批量）：`./work/build.sh` **BUILD OK**；
+本指纹上的读数（2026-11-24，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
-`./work/run-unit.sh` **101/101**（`z_lowering` 过滤 **52/52**）；
+`./work/run-unit.sh` **106/106**（`z_lowering` 过滤 **57/57**）；
 `./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **94/94**。
 

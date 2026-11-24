@@ -1,7 +1,7 @@
 # lowering pass 整体建模（review 用的阅读地图）
 
-> 记录日期 2026-11-23；结构读数取自树 `cf8ed7dc`（源码指纹 `5b836ec0…`），行为水线见 `docs/open-issues.md`。
-> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,434 行。
+> 记录日期 2026-11-23；结构读数取自树 `2569546c`（源码指纹 `509f4fa6…`），行为水线见 `docs/open-issues.md`。
+> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,729 行。
 > 地位：**只作参考、不作判据**。语义权威是 `z-spec.md`，维护面契约是 `maintenance.md` §1，
 > 失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。本文只回答一件事：
 > **一个文件在被 review 之前，读它的人该先知道什么**——它服务流水线的哪一段、上游是谁、
@@ -321,8 +321,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 6.1 单测的定位
 
-48 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 4、`AllocStorage` 4、
-`FailureChannel` 3、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
+50 个 `test` 块（`SuspensionGraph` 12、`FrameLayout` 5、`Operands` 4、`EmittedBody` 5、`AllocStorage` 4、
+`FailureChannel` 4、`AirWriter` 3，其余 1–2）。它们只钉**纯逻辑与边界形状**（空组、秩不回退、
 "哪些指令算写者"），不代替语料：AIR 遍历/发射/运行期语义仍归 `run-tests`/`run-reject` 管
 （`conventions.md` §2.1）。所以 review 看到"这个新分支没有单测"时，先问它是不是一条运行期语义。
 
@@ -335,7 +335,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 基础层（叶子）
 
-#### `FailureChannel.zig`（519 行，13 pub，3 test）
+#### `FailureChannel.zig`（556 行，13 pub，4 test）
 - **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
   `debugAssert`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
   `instructionFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
@@ -398,7 +398,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 记录层
 
-#### `FlatPlan.zig`（145 行，3 pub，1 test）
+#### `FlatPlan.zig`（168 行，3 pub，1 test）
 - **职责**：纯数据计划：每个体一个入口标签（体 0 = 标签 0）、每个容器一个 join 标签
   （`after_label`）、每个挂起点一个续点标签（`cont_label`）与稠密序号（`suspend_ordinal`）、
   `pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属（`lowered_try_of`），以及
@@ -408,7 +408,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   放置问题。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
 - **第一处**：模块 doc 与 `build` 的 doc。
 
-#### `EmissionOrder.zig`（413 行，5 pub）
+#### `EmissionOrder.zig`（483 行，5 pub）
 - **职责**：`order`（发射序）、`first_of`/`next_in_body`（成员链跨子体）、`body_of_node`/
   `stand_in_body_of`、`suspend_points`、`branches_of`、`users`（唯一实例），以及 `buildUsersIndex`
   的两道拒绝（`ok = false` 与 `missed_refs`）；`SpawnFirstCalls` 也由这份发射序解码，避免 spawn
@@ -441,7 +441,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **易误判**：`relinkArg` 只重指**单个**站点。别把它改成扫全部站点：另一个站点的读可能在
   terminator 之后或另一条臂上，写进去就是给它一个不支配它的操作数。
 
-#### `PlanSession.zig`（267 行，6 pub）
+#### `PlanSession.zig`（262 行，6 pub）
 - **职责**：把 `body_tree/plan/emission_order/spill/graph` 合成一次规划；`build`（含 `checkPlan`
   的 9 条对账）、`buildEmissionOrder`、`reset`（spawn 重建，保留 slot 编号）。
 - **不做**：帧、发射。
@@ -457,7 +457,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **牵动**：`placement-reach`、`zcall-tail-cancel`、`delivery_steps`/`store_filled` 的正确性。
 - **第一处**：`collectCallResults` 的 doc——"问的是已落定的读，所以它在 users 索引之后"。
 
-#### `Delivery.zig`（735 行，8 pub，0 test）
+#### `Delivery.zig`（771 行，8 pub，1 test）
 - **职责**：投递准入：`CallResultTarget`（联合三变体 ＋ dispatch 那档在 `PlanTables`）、
   `DeliveryPlace`（根 ＋ 步骤）、公开入口 `settleStoreDeliveries`（内部私有的
   `compileStoreDestination`/`compileDeliveryPlace`）与 `markDeliveryCells`、`singleWrittenCell`、
@@ -485,7 +485,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：决定哪个值占哪个槽（`SlotLayout`）。
 - **第一处**：`appendLocalSlot` 的签名（它带 `FrameSlotSource`，那是"为什么在这个组里"的唯一记录）。
 
-#### `AllocStorage.zig`（872 行，2 pub，4 test）
+#### `AllocStorage.zig`（873 行，2 pub，4 test）
 - **职责**：一个 `.alloc` 局部的全部判据：`State`（值携带地址的形状）、`UseRole`（一次 use 的判决）、
   `Flow`（派生闭包走查 ＋ 状态合并）、`Placement`/`PromotionReason`。
 - **注意导出面**：文件里只有两个 `pub`（`escapesByTagAlone`、`decidePlacement`），其余类型与
@@ -513,7 +513,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 发射层
 
-#### `BodyPrologue.zig`（969 行，6 pub）
+#### `BodyPrologue.zig`（967 行，6 pub）
 - **职责**：六个 `place*`/`rewrite*` 相位：`rewriteStorage`（形参 / 提升局部 / ret_ptr 的使用重指）、
   `emitSpills`（spill 槽指针 ＋ store 记录）、`placeContainerReads`、`placeCallResultReads`、
   `placeYieldReads`、`placeZeroWidthReads`。
@@ -522,7 +522,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   放置之后，`maintenance.md` §1.2.8）。
 - **第一处**：`rewriteStorage` 的 doc（它列出四态放置：reader 旁 / cleanup entry / 容器 preheader / 序言）。
 
-#### `Emitter.zig`（1148 行，5 pub）
+#### `Emitter.zig`（1148 行，4 pub）
 - **职责**：体走查（`emitBody`）＋ 每个 tag 的专属臂：`emitChildCall`（zcall 站点的完整相位）、
   `emitCancelGuard`、`emitSwitch`/`emitSwitchDispatch`、`emitTryArm`、`emitRet`、`replayDeliveryPlace`。
   出口尾由 `emitExitTail` 统一追加：done/yield 出口对先于每个站点的 yielded 边，边的 flush 已收回私有。
@@ -541,7 +541,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 装配层
 
-#### `EmittedBody.zig`（944 行，3 pub，4 test）
+#### `EmittedBody.zig`（979 行，3 pub，5 test）
 - **职责**：提交前的三道自检：`check`（成员重复、`z_label` id 重复、未建模 operand、
   支配、槽对齐、出口对）、`assertAllocPlacements`（放置判据在最终体上的重放）、
   `assertHiddenRegionsStayTyped`（ABI 三区间不被跨区访问）。内部还带一套 dominator 区间
@@ -562,20 +562,20 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **第一处**：`lowerFnBody` 的长注释——它把"为什么普通函数只展开 drive/spawn 而 zfn 全在事务里"
   写成了契约。
 
-#### `BodyPipeline.zig`（808 行，1 pub）
+#### `BodyPipeline.zig`（800 行，1 pub）
 - **职责**：`lowerZFnBody`（snapshot 事务边界）与 `lowerZFnBodyInner`（九相位的顺序声明）＋
   `BodyEmission`（layout/publish/expand/prologue/emit/verify 六个方法）＋ `lowerTries`＋
   `splitBodyParams`/`assertParamSlotSequence`/`lowerZTaskInst`。
 - **不做**：具体的版面与发射（都在被调方）。
 - **第一处**：`lowerZFnBodyInner` 的相位注释表——它是本文件的全部内容。
 
-#### `TaskDrive.zig`（584 行，1 pub，1 test）
+#### `TaskDrive.zig`（580 行，1 pub，1 test）
 - **职责**：`@resume`/`@cancel` 的展开（普通函数与 zfn 共用）：`decodeInputs`、`emitDriveGuard`
   （按 build mode 决定 safety）、`emitSequence`、`emitDriveCalleeOperands`。
 - **不做**：zcall（那是 `Emitter.emitChildCall`）。
 - **第一处**：`emitDriveGuard` 的 doc——门卫合成与否只看函数级 optimizeMode。
 
-#### `TaskSpawn.zig`（870 行，2 pub）
+#### `TaskSpawn.zig`（868 行，2 pub）
 - **职责**：`@spawn` 展开：`SpawnSite.decode`（30 条 guard 拒绝）、`expandSpawnOne`（head/ctx/frame/
   result/首驱/splice）、`emitSpawnResultOperand`、`assertSpawnHeadFieldsWritten`。
 - **不做**：帧版式（问 `SlotLayout` 已发布的类型）。
@@ -603,7 +603,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：`EmittedBody` 的语义检查（那是发射后自检）。
 - **第一处**：`AirSnapshot` 与 `assertLowered` 的 doc——前者写"回滚边界"，后者写"为什么每模式都跑"。
 
-#### `Diagnostics.zig`（244 行，3 pub，2 test）
+#### `Diagnostics.zig`（245 行，3 pub，2 test）
 - **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）、
   `walkUnsupportedWording`（四个 tag 的封闭集，由 `walk` 门守）。
 - **不做**：分类（`Failure` 已在别处成形）。
