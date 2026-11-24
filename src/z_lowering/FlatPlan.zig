@@ -128,8 +128,8 @@ pub fn build(
     errdefer plan.deinit(gpa);
     const tags = sema.air_instructions.items(.tag);
     for (body_tree.bodies.items, 0..) |body_info, body_id| {
-        // Each body takes the next label: body 0 keeps the pc base, which is why the labels start
-        // at 0 and the cursor may start there too.
+        // One label per body. Body 0 keeps the pc base, so the labels may start where the cursor
+        // does. A loop body also names its own entry as the target of the `repeat` at its tail.
         try plan.body_label_of.append(gpa, plan.label_count);
         plan.label_count += 1;
         if (body_info.body_kind == .loop_body) {
@@ -142,9 +142,11 @@ pub fn build(
             );
             try plan.loop_body_of.put(gpa, owner, @intCast(body_id));
         }
-        // Every tabled body's members are readable: `checkPlan` refuses a plan built over one that
-        // is not, and no consumer may skip a body it would silently drop. No appends happen in this
-        // walk, so the borrowed member slices stay stable.
+        // One label per member that branches to a name: a join for every container, a continuation
+        // for every suspend point. Reading the members through the body-by-id handle makes an
+        // unreadable body an ICE here, which is where the invariant holds -- a plan that skipped it
+        // would ship a site table missing every member it holds. No appends happen in this walk, so
+        // the borrowed member slices stay stable.
         var member_cursor = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id)).cursor();
         while (member_cursor.next()) |inst| {
             const tag = tags[@intFromEnum(inst)];
