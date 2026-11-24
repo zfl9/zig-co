@@ -238,8 +238,9 @@ pub fn lowerZFnBody(
 ///                      the spawned task's allocation from the target frame, and that is also what lets
 ///                      a worker spawn its own type.
 ///   . expand         — expansion mutates bodies, so the plan is rebuilt over the new AIR and
-///                      `FrameSignature` proves the rebuild still asks for the published layout
-///                      instead of trusting that it does.
+///                      `FrameSignature` proves the rebuild still asks for the published layout.
+///                      The placement audit follows that rebuild: its register-value denominator
+///                      comes from the rebuilt spill record, not the layout-time one.
 ///   . prologue       — the shared material is laid down after the expansion (it must describe the
 ///                      final bodies) and before any body is emitted, because the bodies use it; the
 ///                      argument definitions and the frame access come first for that reason.
@@ -372,6 +373,7 @@ fn lowerZFnBodyInner(
     try emission.layout(loop_switch_insts);
     try emission.publish();
     try emission.expand();
+    try emission.auditPlacement();
     try emission.prologue();
     try emission.emit();
     try emission.verify();
@@ -477,15 +479,18 @@ const BodyEmission = struct {
             .writer = &self.writer,
             .emitted_body = &self.emitted_body,
         });
-        // Both audits read the frame through the recorded group boundaries: `report` walks the
-        // locals group in `frameSources`, and `reportFrameBytes` slices every group's window. Check
-        // the boundaries against the slot list first, so a mis-offset fails before either report
-        // derives counts from it.
+        // The frame-byte report slices every group window, and the placement audit later walks the
+        // locals group through the same boundaries. Check them against the slot list here, so a
+        // mis-offset fails before either report derives counts from it.
         self.slot_layout.frame.assertLayout();
-        // The counts close over the whole locals group, which `SlotLayout.init` just finished, so
-        // they are reported after it rather than between the decisions.
-        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
         try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
+    }
+
+    /// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
+    /// `layout` and proved unchanged by `FrameSignature`; the spill record is re-derived by `expand`,
+    /// and its register-value denominator is the one the emitted body actually has.
+    fn auditPlacement(self: *BodyEmission) FailureChannel.Error!void {
+        try PlacementAudit.report(self.pt, self.sema, self.tables, &self.slot_layout, &self.session.spill);
     }
 
     /// Publish the frame before the spawn sites expand: a site sizes the spawned task's allocation

@@ -10,6 +10,7 @@
 // Navigation map (file order; every section banner repeats the name below).
 //   Placement audit
 // ==== Placement audit ====
+const std = @import("std");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -21,6 +22,7 @@ const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SpillRecord = @import("./SpillRecord.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
+const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
@@ -114,18 +116,15 @@ const FrameSourceTallies = struct {
         };
     }
 
-    /// Every slot of the group, whatever asked for it.
+    /// Every slot of the group, whatever asked for it. The fields mirror `FrameSlotSource` by name,
+    /// so the enum is the single list of sources: a new source cannot be summed here without a
+    /// matching field.
     fn total(self: *const FrameSourceTallies) PlacementTally {
         var sum: PlacementTally = .{};
-        for (self.every()) |tally| {
-            sum.count += tally.count;
-            sum.bytes += tally.bytes;
+        inline for (@typeInfo(FrameSlotSource).@"enum".fields) |field| {
+            sum.add(@field(self, field.name));
         }
         return sum;
-    }
-
-    fn every(self: *const FrameSourceTallies) [@typeInfo(FrameSlotSource).@"enum".fields.len]PlacementTally {
-        return .{ self.alloc, self.call_result, self.resume_value, self.value_container, self.register_value };
     }
 };
 
@@ -153,11 +152,12 @@ fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!Fram
     return .{ .by_source = by_source, .total = by_source.total(), .largest_slot_bytes = largest_slot_bytes };
 }
 
-/// One placement event's tallies plus the denominator it prints as `total`. The denominator is not
-/// always `placed.total().count`: the loop switch and register-value groups count their own request
-/// lists, so each helper returns the reading its event uses instead of the aggregate re-deriving it.
+/// One placement event's tallies plus the number of values it covers, printed as `total`. `covered`
+/// is not always `placed.total().count`: the loop switch and register-value groups count their own
+/// request lists, so each helper returns the reading its event uses instead of the aggregate
+/// re-deriving it.
 const Event = struct {
-    total: usize,
+    covered: usize,
     placed: Placed,
 };
 
@@ -205,7 +205,7 @@ fn alloc(
             alloc_counts.frame.bytes,
         });
     }
-    return .{ .total = alloc_total, .placed = alloc_counts };
+    return .{ .covered = alloc_total, .placed = alloc_counts };
 }
 
 /// Call-result delivery: direct (the consumer's own location), stack (one entry-zone slot), or
@@ -258,7 +258,7 @@ fn callResult(
             },
         );
     }
-    return .{ .total = call_total, .placed = call };
+    return .{ .covered = call_total, .placed = call };
 }
 
 /// Resume-value placement: the driver writes the argument into the `.resuming` payload before
@@ -293,12 +293,14 @@ fn resumeValue(
             resume_value.frame.bytes,
         });
     }
-    return .{ .total = resume_total, .placed = resume_value };
+    return .{ .covered = resume_total, .placed = resume_value };
 }
 
 /// Value-container placement: a container has no direct placement; its writes and reads either
 /// share one segment (stack) or cross a suspension (frame). A container with no runtime bits is in
-/// neither: it owns no slot and its readers name the type's one value.
+/// neither: it owns no slot and its readers name the type's one value. The request list is the
+/// denominator here: every runtime-bit container must reach one of the two placements, and the two
+/// byte readings must agree.
 fn valueContainer(
     pt: Zcu.PerThread,
     sema: *const Sema,
@@ -307,13 +309,30 @@ fn valueContainer(
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
     var container: Placed = .{ .frame = frame.value_container };
+    var requested: usize = 0;
+    var requested_bytes: u64 = 0;
     for (tables.value_containers.items) |inst| {
+        const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType();
+        if (!try container_ty.hasRuntimeBitsSema(pt)) continue;
+        const container_bytes = try container_ty.abiSizeSema(pt);
+        requested += 1;
+        requested_bytes += container_bytes;
         if (!layout.value_container_stack.contains(inst)) continue;
         const tally = container.of(.stack);
         tally.count += 1;
-        tally.bytes += try AirView.dataOf(sema, inst).ty_pl.ty.toType().abiSizeSema(pt);
+        tally.bytes += container_bytes;
     }
     const container_total = container.total().count;
+    alwaysAssert(
+        requested == container_total,
+        "value-container placements do not partition the requested containers: total={d} stack={d} frame={d}",
+        .{ requested, container.stack.count, container.frame.count },
+    );
+    alwaysAssert(
+        requested_bytes == container.stack.bytes + container.frame.bytes,
+        "value-container bytes disagree with the frame fields: requested={d} placed={d}",
+        .{ requested_bytes, container.stack.bytes + container.frame.bytes },
+    );
     if (container_total > 0) {
         log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
             container_total,
@@ -323,7 +342,7 @@ fn valueContainer(
             container.frame.bytes,
         });
     }
-    return .{ .total = container_total, .placed = container };
+    return .{ .covered = container_total, .placed = container };
 }
 
 /// A loop switch's operand only has to survive the back edge inside one drive, so the lowering puts
@@ -353,7 +372,11 @@ fn loopSwitch(
         "loop-switch operands are not all in the entry zone: total={d} stack={d}",
         .{ loop_switch_total, loop_switch.stack.count },
     );
-    alwaysAssert(loop_switch.stack.bytes <= layout.loop_switch_bytes, "loop-switch stack bytes exceed the operand bytes", .{});
+    alwaysAssert(
+        loop_switch.stack.bytes == layout.loop_switch_bytes,
+        "loop-switch stack bytes disagree with the requested operands: stack={d} requested={d}",
+        .{ loop_switch.stack.bytes, layout.loop_switch_bytes },
+    );
     // `frame`/`frame_bytes` stay in the line, derived from the same two numbers rather than written
     // as constants: a loop-switch operand holds no frame slot (see `FrameSlotSource`), so these are
     // zero today, but the subtraction is what a reader checks a dropped alloca against if the
@@ -372,7 +395,7 @@ fn loopSwitch(
             loop_switch.frame.bytes,
         });
     }
-    return .{ .total = loop_switch_total, .placed = loop_switch };
+    return .{ .covered = loop_switch_total, .placed = loop_switch };
 }
 
 /// Register-value placement: a definition whose readers all share its segment needs no storage at
@@ -425,7 +448,7 @@ fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
             },
         );
     }
-    return .{ .total = register_value_total, .placed = register_value };
+    return .{ .covered = register_value_total, .placed = register_value };
 }
 
 /// Placement audit (diagnostic only): where each value lives on its way to its consumer, what each
@@ -443,6 +466,11 @@ fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
 /// placement tables believe is in the frame but the layout does not hold -- or a slot the layout
 /// holds that no placement claims -- fails here instead of showing up as a body whose events do not
 /// add up.
+///
+/// Call after the final plan rebuild following spawn expansion. The frame maps are fixed during
+/// layout and proved unchanged by `FrameSignature`; the register-value denominator is re-derived in
+/// that rebuild, so auditing at layout time would describe the body before expansion rather than
+/// the one codegen sees.
 pub fn report(
     pt: Zcu.PerThread,
     sema: *const Sema,
@@ -466,7 +494,7 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.total + call.total + resume_value.total + container.total + loop_switch.total + register_value.total;
+    const total = alloc_event.covered + call.covered + resume_value.covered + container.covered + loop_switch.covered + register_value.covered;
     // The members are summed here once rather than by hand six times: the alloc event and the
     // loop switch have no direct placement, a container has no direct one, and `register_value` has no stack
     // one, so each event's empty members add nothing. `register_value.direct` is the remainder its
@@ -509,40 +537,60 @@ pub fn report(
     }
 }
 
+/// One group's boundary in the frame tuple and the two byte counts the report attributes to it.
+/// `padding` is the gap between the previous group's last field and this group's first one: field
+/// alignment inside a group and the alignment of the next group's first field are two different
+/// currencies in a layout change, so they are counted apart. Tail padding has no group and is
+/// counted on its own.
+const FrameGroup = struct {
+    window: FrameLayout.GroupWindow,
+    size: u64 = 0,
+    padding: u64 = 0,
+};
+
+/// The frame's fixed prefix plus one reported field per `FrameLayout.Group`, in rank order. The
+/// compile-time comparison keeps the log vocabulary and the layout enum on one list: adding a group
+/// without adding its field here fails at compile time instead of turning its bytes into padding in
+/// the instrument.
+const ReportedFrameGroups = struct {
+    pc: FrameGroup,
+    params: FrameGroup,
+    locals: FrameGroup,
+    child: FrameGroup,
+
+    comptime {
+        const reported = @typeInfo(ReportedFrameGroups).@"struct".fields;
+        const groups = @typeInfo(FrameLayout.Group).@"enum".fields;
+        if (reported.len != groups.len + 2) {
+            @compileError("frame-bytes report must name pc, params and every FrameLayout group");
+        }
+        for (groups, 0..) |group, group_index| {
+            if (!std.mem.eql(u8, reported[group_index + 2].name, group.name)) {
+                @compileError("frame-bytes report group order drifted from FrameLayout.Group");
+            }
+        }
+    }
+};
+
 /// Frame-byte decomposition (diagnostic only): how much of the frame each group owns, and how many
 /// bytes between the groups no slot owns. It is reported before any minimization argument, so the
 /// size of each group is measured rather than assumed; the groups sum can trail the frame size by
 /// the struct padding the ABI adds.
 pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
-    // One group's boundary in the frame tuple and the two byte counts the report attributes to it.
-    // `padding` is the gap between the previous group's last field and this group's first one: field
-    // alignment inside a group and the alignment of the next group's first field are two different
-    // currencies in a layout change, so they are counted apart. Tail padding has no group and is
-    // counted on its own.
-    const FrameGroup = struct {
-        window: FrameLayout.GroupWindow,
-        size: u64 = 0,
-        padding: u64 = 0,
-    };
-    // The four groups in rank order. The layout answers each window, so this report slices the
-    // slots the same way every other consumer does instead of re-deriving where a group ends.
-    // The pc and parameter groups are never absent, so their windows are constants: the pc is the
-    // one field the layout publishes an index for, and the parameters follow it.
     const param_base = FrameLayout.paramSlotFieldAt(0);
-    var groups = [_]FrameGroup{
-        .{ .window = .{ .start = FrameLayout.pc, .end = param_base } }, // pc
-        .{ .window = .{ .start = param_base, .end = FrameLayout.paramSlotFieldAt(frame.param_count) } }, // params
-        .{ .window = frame.window(.locals) }, // locals
-        .{ .window = frame.window(.child) }, // child
+    var reported: ReportedFrameGroups = .{
+        .pc = .{ .window = .{ .start = FrameLayout.pc, .end = param_base } },
+        .params = .{ .window = .{ .start = param_base, .end = FrameLayout.paramSlotFieldAt(frame.param_count) } },
+        .locals = .{ .window = frame.window(.locals) },
+        .child = .{ .window = frame.window(.child) },
     };
-    var tail: u64 = 0;
-    {
-        // Resolve the layout first: `structFieldOffset` asserts it, and this is the first place that
-        // asks for the frame tuple's offsets.
-        const frame_size = try frame_ty.abiSizeSema(pt);
-        var previous_end: u64 = 0;
-        for (&groups) |*group| {
-            if (group.window.len() == 0) continue;
+    // Resolve the layout first: `structFieldOffset` asserts it, and this is the first place that
+    // asks for the frame tuple's offsets.
+    const frame_size = try frame_ty.abiSizeSema(pt);
+    var previous_end: u64 = 0;
+    inline for (@typeInfo(ReportedFrameGroups).@"struct".fields) |field| {
+        const group = &@field(reported, field.name);
+        if (group.window.len() != 0) {
             for (group.window.start..group.window.end) |field_index| {
                 const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
                 const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
@@ -551,16 +599,20 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
                 group.size += field_size;
             }
         }
-        if (frame_size > previous_end) tail = frame_size - previous_end;
     }
+    const tail = if (frame_size > previous_end) frame_size - previous_end else 0;
     // The frame's own alignment is what bounds the padding a different field order could still
     // remove: a layout free to reorder fields packs them without internal gaps, so only the final
-    // rounding to this alignment is unavoidable.
-    const frame_align_bytes = frame_ty.abiAlignment(pt.zcu).toByteUnits() orelse 0;
+    // rounding to this alignment is unavoidable. The assertion owns the invariant; `abortCompilation`
+    // only supplies the value-position arm that a void `alwaysAssert` cannot.
+    const frame_alignment = frame_ty.abiAlignment(pt.zcu);
+    alwaysAssert(frame_alignment != .none, "frame tuple has no ABI alignment", .{});
+    const frame_align_bytes = frame_alignment.toByteUnits() orelse
+        abortCompilation("frame tuple has no ABI alignment", .{});
     log.debug("frame-bytes: pc={d} params={d} locals={d} child={d} total={d} align={d}", .{
-        groups[0].size, groups[1].size, groups[2].size, groups[3].size, try frame_ty.abiSizeSema(pt), frame_align_bytes,
+        reported.pc.size, reported.params.size, reported.locals.size, reported.child.size, frame_size, frame_align_bytes,
     });
     log.debug("frame-padding: pc={d} params={d} locals={d} child={d} tail={d}", .{
-        groups[0].padding, groups[1].padding, groups[2].padding, groups[3].padding, tail,
+        reported.pc.padding, reported.params.padding, reported.locals.padding, reported.child.padding, tail,
     });
 }

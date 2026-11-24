@@ -109,9 +109,9 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 | 3. first growth | `lowerTries` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
 | 4. emission order | `PlanSession.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
 | 5. delivery policy | `PlanTables.collectCallResults` | 投递策略要问"谁读这个结果" | 读到空 users 索引，答案恒 `null`（方向安全，但丢掉优化） |
-| 6. layout | `SlotLayout.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
+| 6. layout | `SlotLayout.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
 | 7. publish | `zfn_frame_types.put` | spawn 站点按目标帧尺寸分配；worker 可 spawn 自己的类型 | spawn 拿不到帧 → 拒降 |
-| 8. expand | `TaskSpawn.expand` ＋ 重建 plan ＋ `FrameSignature.assertMatches` | 展开改体，所以重建；签名证明重建仍要同一份帧 | 重建后的 plan 与已分配尺寸不符 → 静默错版式 |
+| 8. expand | `TaskSpawn.expand` ＋ 重建 plan ＋ `FrameSignature.assertMatches` ＋ `PlacementAudit.report` | 展开改体，所以重建；签名证明重建仍要同一份帧；放置账取重建后的 spill 分母 | 重建后的 plan 与已分配尺寸不符 → 静默错版式；早于重建记账 → 日志描述展开前的体 |
 | 9. prologue / emission / verification | `prologue` → `emit` → `verify` | 序言必须描述最终体，且必须先于任何体 | 序言读到被替换前的操作数 |
 
 **这条顺序是内容而不是排版。** 三条最容易在 review 里被"顺手合并"的边：
@@ -119,7 +119,8 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 - 相位 3 之后视图失效（下方 §4.1），所以相位 4–9 的每次读都必须重新取。
 - 相位 5 的表在相位 4 之后才能填空，而相位 6 读它；把它挪到相位 3 会读到空表且不报错（§5.4）。
 - 相位 8 的重建必须在相位 9 之前，因为序言要描述展开后的体；`FrameSignature` 是这两步之间的证明，
-  不是可选的保险。
+  不是可选的保险。放置审计也跟在重建之后：`register-value-placement` 的分母取自重建后的 spill，
+  帧槽表本身则由签名证明未变。
 
 **"第一次增长"有两个含义，别混。** 相位 3 是**只读半段**的第一次增长（try 替身），相位 6 是**发射半段**
 的第一次增长（`SlotLayout.init` 发出的 alloca）。两处各有自己的文档句，说的是同一件事的两个阶段。
@@ -508,7 +509,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `value-container`／`loop-switch`／`register-value`），再把它们合成 `locals-placement` 的帧组视图；
   两半对账是它自己的断言——每个事件的 placements 划分它所覆盖的值，帧那一半必须与
   `FrameLayout.local_sources` 逐组相等。`reportFrameBytes` 另出 `frame-bytes`／`frame-padding`
-  两条（组分解与组间空隙），是诊断而不是判据。
+  两条（组分解与组间空隙），是诊断而不是判据。`reportFrameBytes` 留在布局相位；`report` 跟在 spawn
+  重建之后，因为寄存器值的分母取重建后的 spill。
 - **不做**：判决（放置由 `AllocStorage`／`SlotLayout.Placement`／`SpillAnalysis` 定）、发射、诊断成文。
   它只把已定的结论变成可读的计数，断言是它自己的证据链（两半不一致就不出数）。
 - **牵动**：`log-schema`（`<kind>-placement:` 七条与两条帧事件）、`placement-reach` 与
@@ -569,7 +571,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `BodyPipeline.zig`（800 行，1 pub）
 - **职责**：`lowerZFnBody`（snapshot 事务边界）与 `lowerZFnBodyInner`（九相位的顺序声明）＋
-  `BodyEmission`（layout/publish/expand/prologue/emit/verify 六个方法）＋ `lowerTries`＋
+  `BodyEmission`（layout/publish/expand/auditPlacement/prologue/emit/verify 七个方法）＋ `lowerTries`＋
   `splitBodyParams`/`assertParamSlotSequence`/`lowerZTaskInst`。
 - **不做**：具体的版面与发射（都在被调方）。
 - **第一处**：`lowerZFnBodyInner` 的相位注释表——它是本文件的全部内容。
@@ -668,7 +670,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | 文件 | 先看 | 最容易误判 |
 |---|---|---|
 | `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertLowered` 能看见悬垂索引 |
-| `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 六方法 | 以为 `lowerTries` 应该在布局之后 |
+| `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 七方法 | 以为 `lowerTries` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
 | `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
 | `TaskHead.zig` | `resolve`（按字段名、不信声明位置） | 以为它可以读 `@Task()` 的字段索引 |

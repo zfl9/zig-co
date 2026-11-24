@@ -47,8 +47,9 @@ const FrameLayout = @This();
 
 /// The two groups whose presence and width a consumer asks about. Parameters are deliberately not
 /// one of them: their start and width are the path every slot-counting site walks (`param_base`),
-/// never a window to be sliced.
-const Group = enum {
+/// never a window to be sliced. Public because `PlacementAudit` pins its reported group fields
+/// against these members.
+pub const Group = enum {
     /// Frame-resident local storage, one slot per `FrameSlotSource`.
     locals,
     /// The inline child frame a callee writes into.
