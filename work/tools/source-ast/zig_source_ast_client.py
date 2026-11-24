@@ -10,7 +10,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[3]
 WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
 
@@ -161,6 +161,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
             "conditionals",
             "return_statements",
             "containers",
+            "anonymous_containers",
             "members",
             "fields",
             "root_declarations",
@@ -308,6 +309,32 @@ def members_for_container(record: dict[str, Any], container: dict[str, Any]) -> 
     ]
 
 
+def anonymous_containers(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the containers introduced by `return struct { ... }` in source order.
+
+    Their names are visibly synthetic and they have no `parent` or field range: they exist for
+    span-based ownership questions, not for anchors or field lookup.
+    """
+    return list(record.get("anonymous_containers", ()))
+
+
+def containers_for_span_ownership(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """Combine named and returned-anonymous containers for a span-ownership query.
+
+    The two fact arrays number their ids independently, so a caller that groups functions by
+    owner must not see id 0 mean two different containers. Shifting the synthetic ids past every
+    named id keeps one owner key per container without changing the record the path and anchor
+    readers use.
+    """
+    named = list(record["containers"])
+    offset = max((item["id"] for item in named), default=-1) + 1
+    synthetic = [
+        {**item, "id": offset + position}
+        for position, item in enumerate(anonymous_containers(record))
+    ]
+    return named + synthetic
+
+
 def find_container(record: dict[str, Any], name: str, kind: str | None = None) -> dict[str, Any]:
     """Return the one container with this name (and kind), or fail loudly.
 
@@ -408,10 +435,18 @@ def declarations(record: dict[str, Any]) -> set[str]:
     return paths
 
 
-def innermost_container(record: dict[str, Any], span: dict[str, Any]) -> dict[str, Any] | None:
-    """Return the innermost container whose span holds this span, or None at file scope."""
+def innermost_container(
+    record: dict[str, Any],
+    span: dict[str, Any],
+    containers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Return the innermost container whose span holds this span, or None at file scope.
+
+    Pass `containers_for_span_ownership` when a returned literal's own methods need an owner;
+    the default reads only named containers, which is what anchor and visibility questions ask.
+    """
     best = None
-    for container in record["containers"]:
+    for container in record["containers"] if containers is None else containers:
         candidate = container["span"]
         if candidate["start"] <= span["start"] and span["end"] <= candidate["end"]:
             if best is None or (candidate["end"] - candidate["start"]) < (

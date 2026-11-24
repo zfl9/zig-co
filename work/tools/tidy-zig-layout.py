@@ -12,7 +12,8 @@ indentation or counts braces. It makes three independent layout decisions:
   * a container's self-reference (`const T = @This();`) is separated from its field block by one
     blank line, so the alias reads as the container's header;
   * inside a container, functions get the same one-line separation from their preceding field,
-    member or function, while field groups stay dense;
+    member or function, while field groups stay dense; a returned anonymous struct counts as a
+    container for the methods written directly in it;
   * a function-local container sequence (the named types inside a returned anonymous struct) gets
     the same one-line separation, and a local `const`/`var` directly before the `return struct`
     that holds it gets one blank line;
@@ -83,6 +84,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 from strip_comments import strip_comments  # noqa: E402 (the one blanker of prose)
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
+    containers_for_span_ownership,
     fields_for_container,
     initializers,
     innermost_container,
@@ -618,18 +620,22 @@ def plan_self_ref_field_blank_lines(
 def plan_container_blank_lines(
     raw: bytes, record: dict[str, Any], declarations_list: list[Declaration]
 ) -> tuple[list[Edit], list[str]]:
-    """Separate container-level functions from whatever declaration precedes them."""
+    """Separate container-level functions from whatever declaration precedes them.
+
+    A factory returning an anonymous struct publishes that literal as a separate fact, so its own
+    methods get an owner here without changing the named containers every other consumer reads.
+    """
     edits: list[Edit] = []
     skipped: list[str] = []
     functions = record["functions"]
-    containers = record["containers"]
+    containers = containers_for_span_ownership(record)
     root_starts = {item.start for item in declarations_list}
 
     functions_by_container: dict[int, list[dict[str, Any]]] = {}
     for function in functions:
         if function["span"]["start"] in root_starts:
             continue
-        owner = innermost_container(record, function["span"])
+        owner = innermost_container(record, function["span"], containers)
         if owner is None:
             continue
         functions_by_container.setdefault(owner["id"], []).append(function)
@@ -642,11 +648,15 @@ def plan_container_blank_lines(
         if not owner_functions:
             continue
         previous_entities: list[dict[str, Any]] = [
-            *fields_for_container(record, container),
+            *(
+                fields_for_container(record, container)
+                if "field_start" in container
+                else []
+            ),
             *members_for_container(record, container),
             *(
                 nested
-                for nested in containers
+                for nested in record["containers"]
                 if nested.get("parent") == container["id"]
             ),
         ]
@@ -828,8 +838,8 @@ def plan_function_local_containers(
     """Separate the named containers declared inside one function body.
 
     A generic factory returns an anonymous `struct { ... }`, so the index publishes the named
-    containers inside that literal (their parent is the anonymous literal, which it does not
-    publish) together with the function body that holds them. Grouping those containers by that
+    containers inside that literal (the literal has a synthetic fact of its own, not a named
+    container that could own them) together with the function body that holds them. Grouping
     body gives the container rule its missing input: one blank line between consecutive children,
     and one between a local declaration and the `return struct {` line that follows it. The
     introducing statement comes from the indexed return fact, not from preceding line text. Only a

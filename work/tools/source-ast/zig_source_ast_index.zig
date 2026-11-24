@@ -115,6 +115,24 @@ pub const ContainerFact = struct {
     field_count: u32,
 };
 
+/// A container introduced by `return struct { ... }`, which has no declaration to name it.
+///
+/// Facts about these containers live apart from `containers`: adding them there would make every
+/// named child resolve through a synthetic path, changing the symbols that visibility and anchor
+/// gates read. A span-based rule can still use this fact to attribute the methods written directly
+/// in the returned literal. `function` names the enclosing function rather than using `parent`,
+/// which belongs to the containers id space in the merged source set.
+pub const AnonymousContainerFact = struct {
+    id: u32,
+    /// Deterministic and visibly synthetic: `<return struct in makeWalker#1>`. The angle brackets
+    /// keep it out of the identifier namespace, and the function id disambiguates functions that
+    /// share a name. The ordinal counts this shape within the function.
+    name: []const u8,
+    kind: []const u8,
+    span: Span,
+    function: u32,
+};
+
 /// A named constant or variable declared directly in a container: `const pc: usize = 0`. These are
 /// declarations a glossary anchor can name (`FrameLayout.pc`) but neither a field nor a function,
 /// so the field and function lists do not reach them.
@@ -227,6 +245,7 @@ pub const Index = struct {
     return_statements: std.ArrayList(ReturnFact),
     labels: std.ArrayList([]const u8),
     containers: std.ArrayList(ContainerFact),
+    anonymous_containers: std.ArrayList(AnonymousContainerFact),
     fields: std.ArrayList(FieldFact),
     members: std.ArrayList(MemberFact),
     root_declarations: std.ArrayList(RootDeclarationFact),
@@ -244,6 +263,7 @@ pub const Index = struct {
             .return_statements = .empty,
             .labels = .empty,
             .containers = .empty,
+            .anonymous_containers = .empty,
             .fields = .empty,
             .members = .empty,
             .root_declarations = .empty,
@@ -261,6 +281,8 @@ pub const Index = struct {
         self.conditionals.deinit(allocator);
         self.return_statements.deinit(allocator);
         self.labels.deinit(allocator);
+        for (self.anonymous_containers.items) |item| allocator.free(item.name);
+        self.anonymous_containers.deinit(allocator);
         self.containers.deinit(allocator);
         self.fields.deinit(allocator);
         self.members.deinit(allocator);
@@ -566,6 +588,46 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
     );
     for (index.return_statements.items, 0..) |*statement, position| {
         statement.id = @intCast(position);
+    }
+
+    // A returned container literal is neither a variable initializer nor a container field, so
+    // the named-container pass above never sees it. Publish it separately: layout needs an owner
+    // for methods written directly in the literal, while every existing consumer of `containers`
+    // keeps the paths it already reads.
+    for (node_tags, 0..) |tag, raw_index| {
+        if (tag != .@"return") continue;
+        const node: Ast.Node.Index = @enumFromInt(raw_index);
+        const returned = tree.nodeData(node).opt_node.unwrap() orelse continue;
+        var container_buffer: [2]Ast.Node.Index = undefined;
+        const container = tree.fullContainerDecl(&container_buffer, returned) orelse continue;
+        const span = source_ast.nodeSpan(tree, returned);
+        const owner = containingFunction(
+            index.functions.items,
+            span,
+            index.functions.items.len,
+        ) orelse continue;
+
+        var ordinal: usize = 1;
+        for (index.anonymous_containers.items) |previous| {
+            if (previous.function == owner) ordinal += 1;
+        }
+        const kind = if (container.ast.enum_token) |enum_token|
+            tree.tokenSlice(enum_token)
+        else
+            tree.tokenSlice(container.ast.main_token);
+        const name = try std.fmt.allocPrint(
+            allocator,
+            "<return {s} in {s}#{d}>",
+            .{ kind, index.functions.items[owner].name, ordinal },
+        );
+        errdefer allocator.free(name);
+        try index.anonymous_containers.append(allocator, .{
+            .id = @intCast(index.anonymous_containers.items.len),
+            .name = name,
+            .kind = kind,
+            .span = span,
+            .function = owner,
+        });
     }
 
     // Every top-level declaration, not only the ones another fact happens to publish. A file-scope
@@ -1099,6 +1161,36 @@ test "index container declarations and fields" {
         first_field.?.documentation.?,
         "Uses the `value` field.",
     ) != null);
+}
+
+test "index a returned anonymous container without changing named paths" {
+    const source =
+        "fn Factory() type {\n" ++
+        "    return struct {\n" ++
+        "        const Named = struct {\n" ++
+        "            fn inner() void {}\n" ++
+        "        };\n" ++
+        "        fn first() void {}\n" ++
+        "        fn second() void {}\n" ++
+        "    };\n" ++
+        "}\n";
+
+    var document = try source_ast.Document.init(std.testing.allocator, source);
+    defer document.deinit();
+
+    var index = try build(std.testing.allocator, &document);
+    defer index.deinit(std.testing.allocator);
+
+    try std.testing.expectEqual(@as(usize, 1), index.anonymous_containers.items.len);
+    const anonymous = index.anonymous_containers.items[0];
+    try std.testing.expectEqualStrings("<return struct in Factory#1>", anonymous.name);
+    try std.testing.expectEqualStrings("struct", anonymous.kind);
+    try std.testing.expectEqual(index.functions.items[0].id, anonymous.function);
+    try std.testing.expect(span_contains(anonymous.span, index.functions.items[2].span));
+
+    try std.testing.expectEqual(@as(usize, 1), index.containers.items.len);
+    try std.testing.expectEqualStrings("Named", index.containers.items[0].name);
+    try std.testing.expect(index.containers.items[0].parent == null);
 }
 
 test "index a multi-line documentation block whole" {

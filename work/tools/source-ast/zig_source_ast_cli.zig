@@ -7,7 +7,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 /// The schema this tool emits. A change to the shape emitted below is a schema change: bump
 /// this number and refresh the baseline fixture in the same commit, so the fixture diff is the
 /// review of what moved.
-const SchemaVersion: u32 = 12;
+const SchemaVersion: u32 = 13;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
 /// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
@@ -458,6 +458,32 @@ pub fn emitBatch(
 
             try output.objectField("field_count");
             try output.write(container.field_count);
+
+            try output.endObject();
+        }
+        try output.endArray();
+
+        // Separate from `containers` so a returned literal does not become a named path's parent.
+        // `function` is a function id, not a container parent, so the merge rebases it correctly.
+        try output.objectField("anonymous_containers");
+        try output.beginArray();
+        for (index.anonymous_containers.items) |container| {
+            try output.beginObject();
+
+            try output.objectField("id");
+            try output.write(container.id);
+
+            try output.objectField("name");
+            try output.write(container.name);
+
+            try output.objectField("kind");
+            try output.write(container.kind);
+
+            try output.objectField("span");
+            try writeSpan(&output, container.span);
+
+            try output.objectField("function");
+            try output.write(container.function);
 
             try output.endObject();
         }

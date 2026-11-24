@@ -107,3 +107,24 @@ pub fn run(config: Config) Slot {
         else => choice,
     };
 }
+
+/// A factory's returned struct is published as a synthetic container: methods written directly in
+/// it need a span owner for layout, while named children keep their own paths.
+fn makeWalker(comptime read_only: bool) type {
+    return struct {
+        ready: bool = read_only,
+
+        const Named = struct {
+            fn inner() void {}
+        };
+
+        fn first(self: *@This()) bool {
+            _ = self;
+            _ = Named.inner;
+            return true;
+        }
+        fn second(self: *@This()) void {
+            _ = self.first();
+        }
+    };
+}

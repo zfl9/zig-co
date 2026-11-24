@@ -90,10 +90,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
             if (read_only) return null;
             return ptr;
         }
+
         fn writableExtra(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
             if (read_only) return null;
             return @ptrCast(ptr);
         }
+
         fn visitOperand(
             walker: *@This(),
             value_ref: Air.Inst.Ref,
