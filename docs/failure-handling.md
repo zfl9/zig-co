@@ -159,7 +159,7 @@ token 余下的部分才是那条不动量。`emit-verify-` 的第二个词说�
 `BodyTree.Audit` 的七个 `air_table_*` 表检查加 `yield_table` 平铺计数是
 `internal.check.body_tree_audit`，不是形状：七张表容量与平铺 `z_yield` 计数程序写什么都造不出来。
 由体树走查造成的 shape 只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的降级；
-`body-walk-*`／`call-*`／`arg-count` 等 46 个 origin 同样进 `.decode`（`air` 40 个，`callee` 2 个，
+`body-walk-*`／`call-*`／`arg-count` 等 45 个 origin 同样进 `.decode`（`air` 39 个，`callee` 2 个，
 外加 `body-walk-` 一个前缀按 3 种容器 × 2 个后缀拼出的 6 个）——它们读的是“计划、体树或
 walk 与自己刚读的体对不上”，没有任何程序能触发，报文说“不支持这个控制流形状”只会把编译器 bug
 说成用户的写法问题。
@@ -457,8 +457,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
 - **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`decodeDriveFailure` 的 3 个、
   `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAirFailure` /
-  `decodeAirFailureFmt` 的 41 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
-  个，所以运行期是 46 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
+  `decodeAirFailureFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
+  个，所以运行期是 45 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
   隐藏实参、`spawn_alloc` 的三参调用、drive 的 status 类型）或 pass 自己派生的 plan／体树表。
   Sema 先 `checkZCallArity`／`checkCallArgumentCount`／`isZFn` 检查才发射，所以前端能拒的形状在
   前面就拒了（`rej-spawn-not-zfn`、`rej-spawn-args-not-tuple`、`rej-resume-task-operand` 等 20 余条）；

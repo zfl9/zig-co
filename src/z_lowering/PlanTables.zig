@@ -16,21 +16,27 @@ const CallSite = @import("./CallSite.zig");
 const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const abortCompilation = FailureChannel.abortCompilation;
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const CallResultTarget = Delivery.CallResultTarget;
 const DeliveryStep = Delivery.DeliveryStep;
 
-/// Everything the layout and the emitter read back after the body has been planned: the call-site map,
-/// the values that need a delivery slot, and the function-level storage the prologue rewires. It is
-/// built before the frame because the frame sizes what these tables ask for, and it outlives the
-/// frame because the emitter reads it again when it places the reads.
+/// Tables the layout and the emitter read back while a zfn body is lowered: decoded call sites,
+/// the values that need a delivery slot, and the function-level storage the prologue rewires.
+///
+/// They fill in three steps: `build` collects sites and storage from the planned bodies,
+/// `collectCallResults` asks the emission order's users index who reads each result, and
+/// `SlotLayout.init` turns the requests into slots, settles the store deliveries and decides the
+/// cancel tails. The tables are allocated before the frame because the frame sizes what they ask
+/// for, and they outlive the frame because the emitter reads them again when it places the reads.
 const PlanTables = @This();
 
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
-/// Value containers whose slot went to the entry zone: every read of one stays in the segment
-/// that produces it, so the slot need not survive a suspension.
+/// Every value-bearing container request, before its storage is chosen. `SlotLayout.init` records
+/// an entry-zone alloca in `SlotLayout.value_container_stack` or a frame slot in
+/// `value_container_frame`; a zero-width container stays in this list and owns no slot at all.
 value_containers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 value_container_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Real Task layout of this zfn, for the cancel guard. A body with no call site never reads
@@ -139,6 +145,48 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.cancel_guard_elided.deinit(gpa);
 }
 
+/// Mark the call sites whose result has no runtime bits. They stay suspend points, but nothing
+/// lays their value down: the emitter hands the child no result pointer and every reader names
+/// the type's one value. The question is about the decoded site only, so it stays separate from
+/// the body-member scan that collects containers.
+fn collectZeroWidthCalls(self: *PlanTables, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
+    var call_site_it = self.call_site_of.keyIterator();
+    while (call_site_it.next()) |z_inst| {
+        const site = self.call_site_of.get(z_inst.*).?;
+        if (site.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
+        try self.zero_width_calls.put(sema.gpa, z_inst.*, {});
+    }
+}
+
+/// Collect every value-bearing container the body tree tabled, before any storage is chosen.
+/// The list is the denominator the layout and the audit use; a container that ends up in the
+/// frame, or owns no slot at all, is still a member of it.
+fn collectValueContainers(
+    self: *PlanTables,
+    sema: *const Sema,
+    body_tree: *const BodyTree,
+) Zcu.SemaError!void {
+    const gpa = sema.gpa;
+    for (body_tree.bodies.items, 0..) |_, body_id| {
+        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
+        var member_cursor = members.cursor();
+        while (member_cursor.next()) |inst| {
+            const tag = AirView.tagOf(sema, inst);
+            // A loop that produces a value delivers it through the `br` that breaks out,
+            // exactly as a `block` delivers its own, and an inlined call's body is a block
+            // in every way that matters here. A `noreturn` container never breaks
+            // out, so it holds no storage at all.
+            switch (tag) {
+                .block, .loop, .dbg_inline_block => {},
+                else => continue,
+            }
+            const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+            if (container_ty == .void_type or container_ty == .noreturn_type) continue;
+            try self.value_containers.append(gpa, inst);
+        }
+    }
+}
+
 /// What the body holds: every call site (decoded once, because the decode can fail), the
 /// container values that deliver their result through a slot, and the task layout their cancel
 /// guards read. The delivery policy itself is settled separately, once the emission order's
@@ -159,16 +207,21 @@ fn collectSites(
     // (`tests/zcall-callee-result-type-free.zig`) -- so the delivery material decides where the
     // value lands rather than assuming one location for every call site.
     for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse {
-            return sink.refuse(FailureChannel.decodeAirFailureFmt("body-members", "body_id={d}", .{body_id}));
-        };
+        // `checkPlan` already read every tabled body's members before this collector ran, so a miss
+        // here is its own audit disagreeing with its consumer, not a program shape to report.
+        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
         var member_cursor = members.cursor();
         while (member_cursor.next()) |inst| {
             if (AirView.tagOf(sema, inst) != .z_call) continue;
-            // `put` takes ownership of the decoded argument list. If the table cannot grow, the
-            // release has to happen here; the inner scope keeps the `errdefer` from firing on a
-            // later refusal after a successful insert.
+            // A body member belongs to one body only, so `put` must never replace a site: that
+            // would orphan the previous decoded argument list and leave one body without a record.
+            // `put` takes ownership on success, and the inner scope keeps the `errdefer` from
+            // firing on a later refusal after a successful insert.
             {
+                if (self.call_site_of.contains(inst)) abortCompilation(
+                    "a z_call belongs to more than one body: inst={d}",
+                    .{@intFromEnum(inst)},
+                );
                 var site = try CallSite.decode(pt, sema, inst, sink);
                 errdefer site.deinit(gpa);
                 try self.call_site_of.put(gpa, inst, site);
@@ -192,37 +245,10 @@ fn collectSites(
     if (self.call_site_of.count() != 0 and self.task_ty == null) {
         return sink.refuse(FailureChannel.decodeAirFailure("task-ty"));
     }
-    // A result with no runtime bits needs neither a location nor a slot: the callee never writes
-    // one (its own `ret` names a value, not storage) and every reader names the type's one
-    // value, whatever shape it has. The z instruction still drives the child, so it stays a
-    // suspend point; only its value stops being storage. The sites with runtime bits are
-    // settled later, when the emission order can answer who reads them (`collectCallResults`).
-    {
-        var call_site_it = self.call_site_of.keyIterator();
-        while (call_site_it.next()) |z_inst| {
-            const site = self.call_site_of.get(z_inst.*).?;
-            if (site.callee_result_ty.hasRuntimeBits(zcu)) continue;
-            try self.zero_width_calls.put(gpa, z_inst.*, {});
-        }
-        for (body_tree.bodies.items, 0..) |_, body_id| {
-            const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id));
-            var member_cursor = members.cursor();
-            while (member_cursor.next()) |inst| {
-                const tag = AirView.tagOf(sema, inst);
-                // A loop that produces a value delivers it through the `br` that breaks out,
-                // exactly as a `block` delivers its own, and an inlined call's body is a block
-                // in every way that matters here. A `noreturn` container never breaks
-                // out, so it holds no storage at all.
-                switch (tag) {
-                    .block, .loop, .dbg_inline_block => {},
-                    else => continue,
-                }
-                const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();
-                if (container_ty == .void_type or container_ty == .noreturn_type) continue;
-                try self.value_containers.append(gpa, inst);
-            }
-        }
-    }
+    // The sites with runtime bits are settled later, when the emission order can answer who
+    // reads them (`collectCallResults`); the ones without bits take the value path here.
+    try self.collectZeroWidthCalls(pt, sema);
+    try self.collectValueContainers(sema, body_tree);
 }
 
 /// The consumer shape that reads a call result. A `br` into a value container names the block, a
@@ -283,16 +309,17 @@ pub fn collectCallResults(
         // A result with no runtime bits took the value path in `collectSites`; it has no
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
-        // The delivery shape of the site's *last* laid-down read. Only the `uses == 1` branch
-        // below reads it, and there exactly one consumer matched, so each iteration simply
-        // replaces the record -- the loop cannot leave two shapes standing.
+        // `last_delivery_shape` is the consumer shape of the site's last matching read. Only the
+        // `delivery_uses == 1` branch reads it, so overwriting it cannot lose a competing shape.
+        // `delivery_uses` counts consumers that can carry the result; `all_reads` counts every
+        // laid-down reader, including operands no delivery target can name.
         //
         // The two arms are one slot rather than two optionals because the phase split below is
         // what differs, not the shape: a `CallResultTarget` is resolved by the emitter from its
         // entry, while a dispatch is a placement settled with the other placements. Two optionals
         // would have spelled "exactly one of these is set" as a fact the reader has to infer.
-        var delivery: ?DirectShape = null;
-        var uses: u32 = 0;
+        var last_delivery_shape: ?DirectShape = null;
+        var delivery_uses: u32 = 0;
         var all_reads: u32 = 0;
         var user_cursor = emission_order.users.usersCursor(z_inst.*);
         while (user_cursor.next()) |user| {
@@ -310,8 +337,8 @@ pub fn collectCallResults(
             };
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
-            uses += 1;
-            delivery = switch (consumer) {
+            delivery_uses += 1;
+            last_delivery_shape = switch (consumer) {
                 .container => .{ .target = .{ .container = AirView.dataOf(sema, user).br.block_inst } },
                 .ret => .{ .target = .result },
                 // The destination's origin is settled once the frame is laid out; this records
@@ -323,14 +350,15 @@ pub fn collectCallResults(
             };
         }
         // The direct writes below serve exactly one consumer, so they stand only when the
-        // delivery shape is the *only* laid-down read: another consumer would keep reading the
-        // z instruction itself, which nothing lays down.
-        if (uses == 1) {
+        // recorded shape is the *only* laid-down read. A `.target` needs `all_reads == 1` because
+        // any other reader would keep reading the z instruction, which nothing lays down; a
+        // dispatch does not, because `placeReads` redirects every reader to the same loop-switch slot.
+        if (delivery_uses == 1) {
             // A dispatch-fed result lands in the switch's slot even when ordinary reads of
             // it exist -- the safety check on a dispatch operand is one -- because those
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
-            switch (delivery.?) {
+            switch (last_delivery_shape.?) {
                 .dispatch => |dispatch_inst| {
                     if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
                         try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
