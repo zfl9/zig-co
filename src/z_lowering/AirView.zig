@@ -115,7 +115,7 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
 /// instruction names, and the addition that reaches its end is done in `usize` so a bad offset
 /// cannot wrap into a valid-looking range in a safety-off build. `BodyTree.walkBody` audits the
 /// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow,
-/// `checkedHeader` checks a payload header before it is decoded, and `switchPayloadFits` checks a
+/// `headerOf` checks a payload header before it is decoded, and `switchPayloadFits` checks a
 /// whole switch payload before `unwrapSwitch`/`CaseIterator` walk it.
 pub fn windowFits(total: usize, start: usize, len: usize) bool {
     return start <= total and len <= total - start;
@@ -142,7 +142,7 @@ pub fn assertHeaderFits(
 
 /// The word count one extra payload header occupies. `Air.SwitchBr` counts its two header words
 /// here; the hint bags and case records behind them are sized by `switchPayloadFits`.
-pub fn headerWords(comptime T: type) usize {
+pub fn headerWordCount(comptime T: type) usize {
     return @typeInfo(T).@"struct".fields.len;
 }
 
@@ -151,13 +151,13 @@ pub fn headerWords(comptime T: type) usize {
 /// payload as a length, whose body then points anywhere. The return type is `Air.extraData`'s own
 /// anonymous struct rather than a hand-written twin: Zig does not treat two structurally equal
 /// anonymous structs as the same type.
-pub fn checkedHeader(
+pub fn headerOf(
     sema: *const Sema,
     comptime T: type,
     inst: Air.Inst.Index,
     payload: u32,
 ) @TypeOf(Air.extraData(undefined, T, payload)) {
-    assertHeaderFits(sema, inst, payload, headerWords(T));
+    assertHeaderFits(sema, inst, payload, headerWordCount(T));
     return of(sema).extraData(T, payload);
 }
 
@@ -170,24 +170,27 @@ pub fn checkedHeader(
 /// `Air.SwitchBr.Case` plus its trailing words per case, then the else body.
 pub fn switchPayloadFits(air: Air, payload: u32) bool {
     const live = air.extra.items.len;
-    if (!windowFits(live, payload, headerWords(Air.SwitchBr))) return false;
+    if (!windowFits(live, payload, headerWordCount(Air.SwitchBr))) return false;
     const switch_br = air.extraData(Air.SwitchBr, payload);
     const cases_len: usize = switch_br.data.cases_len;
     const bag_count: usize = Air.SwitchBr.hintBagCount(switch_br.data.cases_len);
     var cursor: usize = switch_br.end;
     if (!windowFits(live, cursor, bag_count)) return false;
     cursor += bag_count;
-    const case_words = headerWords(Air.SwitchBr.Case);
+    const case_header_len = headerWordCount(Air.SwitchBr.Case);
     for (0..cases_len) |_| {
-        if (!windowFits(live, cursor, case_words)) return false;
+        if (!windowFits(live, cursor, case_header_len)) return false;
         const case_header = air.extraData(Air.SwitchBr.Case, cursor);
         cursor = case_header.end;
         const items_len: usize = case_header.data.items_len;
         if (!windowFits(live, cursor, items_len)) return false;
         cursor += items_len;
-        const ranges_words: usize = @as(usize, case_header.data.ranges_len) * 2;
-        if (!windowFits(live, cursor, ranges_words)) return false;
-        cursor += ranges_words;
+        // Divide before multiplying: on a 32-bit host a `ranges_len` near 2^31 would wrap the
+        // `usize` product back into a window that looks valid.
+        const ranges_len: usize = case_header.data.ranges_len;
+        if (ranges_len > (live - cursor) / 2) return false;
+        const ranges_word_count = ranges_len * 2;
+        cursor += ranges_word_count;
         const body_len: usize = case_header.data.body_len;
         if (!windowFits(live, cursor, body_len)) return false;
         cursor += body_len;
@@ -339,7 +342,7 @@ pub fn mainBodyRef(sema: *const Sema) BodyRef {
     if (header_index >= items.len)
         abortCompilation("main block header absent: live={d}", .{items.len});
     const payload = items[header_index];
-    if (!windowFits(items.len, payload, headerWords(Air.Block)))
+    if (!windowFits(items.len, payload, headerWordCount(Air.Block)))
         abortCompilation("main block payload outside extra: off={d} live={d}", .{ payload, items.len });
     const block = air.extraData(Air.Block, payload);
     if (!windowFits(items.len, block.end, block.data.body_len))

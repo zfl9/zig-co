@@ -755,7 +755,7 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
         // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
         const data = AirView.dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
-            AirView.checkedHeader(sema, Air.TryPtr, inst, data.ty_pl.payload).data.ptr
+            AirView.headerOf(sema, Air.TryPtr, inst, data.ty_pl.payload).data.ptr
         else
             data.pl_op.operand;
         const result_ty = AirView.of(sema).typeOfIndex(inst, ip);

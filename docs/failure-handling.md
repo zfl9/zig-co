@@ -156,8 +156,8 @@ token 余下的部分才是那条不动量。`emit-verify-` 的第二个词说�
 改成成员名连字符化（`lowered-air-*`）则让 note 的主语与 token 前缀在同一行重复，最长 token 涨到 44 字符。
 读者按这条规则就能解码，不需要 18 个 token 字面量的整形。
 
-`BodyTree.Audit` 的七个表检查是
-`internal.check.body_tree_audit`，不是形状：`air_table_*` 的七张表容量与平铺 `z_yield` 计数程序写什么都造不出来。
+`BodyTree.Audit` 的七个 `air_table_*` 表检查加 `yield_table` 平铺计数是
+`internal.check.body_tree_audit`，不是形状：七张表容量与平铺 `z_yield` 计数程序写什么都造不出来。
 由体树走查造成的 shape 只剩 `nesting_limit` 一个成员，它是唯一由程序形状造成的降级；
 `body-walk-*`／`call-*`／`arg-count` 等 46 个 origin 同样进 `.decode`（`air` 40 个，`callee` 2 个，
 外加 `body-walk-` 一个前缀按 3 种容器 × 2 个后缀拼出的 6 个）——它们读的是“计划、体树或
@@ -472,8 +472,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   主机 reject 语料造不出来，且矩阵只覆盖 linux/wasm/windows/macos/bpf，没有 GPU 目标，所以 GPU 两条
   只能走 allowlist 的 `pin: source:`。
 - **pass 内部不变量**（`abortCompilation` 的 90 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
-  的七个表检查）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
-  不靠语料。`BodyTree.Audit` 这七个**有自己的 token**
+  的七个 `air_table_*` 表检查加 `yield_table` 平铺计数）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
+  不靠语料。`BodyTree.Audit` 这八个**各有自己的 token**
   （`body-tree-air-table-{block,cond,try,try-ptr,inline,cleanup,switch}`、`body-tree-yield-table`），报文与 `internal.check` 同一套
   措辞（`internal compiler error` ＋ "compiler bug, not a problem with the program" ＋ 点名 token 的 note），
   所以万一它真的触发，读到的人看到的是 bug 声明而不是"这个 zfn 形状不支持"。

@@ -368,7 +368,7 @@ fn assertBodyShape(
         // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
         // rather than by the emitter reading past the table.
         if (tag == .z_call) {
-            const z_call_payload = AirView.checkedHeader(
+            const z_call_payload = AirView.headerOf(
                 sema,
                 Air.ZCall,
                 inst,

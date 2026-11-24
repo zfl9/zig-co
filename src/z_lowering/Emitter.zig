@@ -960,7 +960,7 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
         }
     }
     // The prong hints travel as values: a view may not be held across the append below.
-    const source_hints = AirView.checkedHeader(self.sema, Air.CondBr, inst, source.payload).data.branch_hints;
+    const source_hints = AirView.headerOf(self.sema, Air.CondBr, inst, source.payload).data.branch_hints;
     const branch = try self.writer.appendZCondBr(
         cond,
         self.bodyLabel(then_id),

@@ -224,7 +224,7 @@ pub fn scanBodies(
     while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
         const site = self.cleanup_sites.items[site_pos];
         const payload = sema.air_instructions.items(.data)[@intFromEnum(site)].ty_pl.payload;
-        const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, site, payload).data;
+        const z_call_payload = AirView.headerOf(sema, Air.ZCall, site, payload).data;
         const members = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
         try self.addBody(sema, site, .cleanup_body, .none, members.get(), 0);
     }
@@ -313,7 +313,7 @@ fn walkBody(
         switch (tag) {
             .block, .loop => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.Block))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.Block))) {
                     self.downgradeAudit(.air_table_block);
                     continue;
                 }
@@ -328,7 +328,7 @@ fn walkBody(
             },
             .cond_br => {
                 const payload = datas[@intFromEnum(inst)].pl_op.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.CondBr))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.CondBr))) {
                     self.downgradeAudit(.air_table_cond);
                     continue;
                 }
@@ -350,7 +350,7 @@ fn walkBody(
             },
             .@"try", .try_cold => {
                 const payload = datas[@intFromEnum(inst)].pl_op.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.Try))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.Try))) {
                     self.downgradeAudit(.air_table_try);
                     continue;
                 }
@@ -364,7 +364,7 @@ fn walkBody(
             },
             .try_ptr, .try_ptr_cold => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.TryPtr))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.TryPtr))) {
                     self.downgradeAudit(.air_table_try_ptr);
                     continue;
                 }
@@ -391,7 +391,7 @@ fn walkBody(
             },
             .dbg_inline_block => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.DbgInlineBlock))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.DbgInlineBlock))) {
                     self.downgradeAudit(.air_table_inline);
                     continue;
                 }
@@ -408,7 +408,7 @@ fn walkBody(
             // the body itself is tabled after the entry body's walk, so the ids stay put.
             .z_call => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.ZCall))) {
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.ZCall))) {
                     self.downgradeAudit(.air_table_cleanup);
                     continue;
                 }
@@ -533,11 +533,11 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         // expansion does is visible here without a table to keep in step.
         .cleanup_body => return cleanupBodyOf(sema, owner),
         .block_body, .loop_body => {
-            const block_extra = AirView.checkedHeader(sema, Air.Block, owner, datas[@intFromEnum(owner)].ty_pl.payload);
+            const block_extra = AirView.headerOf(sema, Air.Block, owner, datas[@intFromEnum(owner)].ty_pl.payload);
             return AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
         },
         .then_body, .else_body => {
-            const cond_extra = AirView.checkedHeader(sema, Air.CondBr, owner, datas[@intFromEnum(owner)].pl_op.payload);
+            const cond_extra = AirView.headerOf(sema, Air.CondBr, owner, datas[@intFromEnum(owner)].pl_op.payload);
             if (info.body_kind == .then_body)
                 return AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             return AirView.borrowBody(
@@ -552,11 +552,11 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
             // is our own registration bug, fail loud (as the unlowered report does).
             const owner_tag = AirView.tagOf(sema, owner);
             if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
-                const try_ptr_extra = AirView.checkedHeader(sema, Air.TryPtr, owner, datas[@intFromEnum(owner)].ty_pl.payload);
+                const try_ptr_extra = AirView.headerOf(sema, Air.TryPtr, owner, datas[@intFromEnum(owner)].ty_pl.payload);
                 return AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
             }
             if (owner_tag == .@"try" or owner_tag == .try_cold) {
-                const try_extra = AirView.checkedHeader(sema, Air.Try, owner, datas[@intFromEnum(owner)].pl_op.payload);
+                const try_extra = AirView.headerOf(sema, Air.Try, owner, datas[@intFromEnum(owner)].pl_op.payload);
                 return AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
             }
             return abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
@@ -564,7 +564,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
             });
         },
         .inline_body => {
-            const inline_extra = AirView.checkedHeader(sema, Air.DbgInlineBlock, owner, datas[@intFromEnum(owner)].ty_pl.payload);
+            const inline_extra = AirView.headerOf(sema, Air.DbgInlineBlock, owner, datas[@intFromEnum(owner)].ty_pl.payload);
             return AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
         },
         .case_body => {
@@ -588,7 +588,7 @@ pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
         abortCompilation("cleanup body needs a z_call owner, found {s}: owner={d}", .{
             @tagName(owner_tag), @intFromEnum(owner),
         });
-    const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, owner, AirView.dataOf(sema, owner).ty_pl.payload).data;
+    const z_call_payload = AirView.headerOf(sema, Air.ZCall, owner, AirView.dataOf(sema, owner).ty_pl.payload).data;
     if (z_call_payload.cleanup_len == 0) abortCompilation(
         "cleanup body without a recorded range: owner={d}",
         .{@intFromEnum(owner)},

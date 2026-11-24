@@ -300,7 +300,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
             const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
-            const inner_call_inst = AirView.checkedHeader(walker.sema, Air.ZCall, z_inst, payload).data.inner_call;
+            const inner_call_inst = AirView.headerOf(walker.sema, Air.ZCall, z_inst, payload).data.inner_call;
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},
