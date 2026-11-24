@@ -261,7 +261,7 @@ fn checkEmitOrder(
         if (inst_idx < missed_ref_flags.len and missed_ref_flags[inst_idx]) {
             return FailureChannel.logLoweredAirViolation(.operand_walk_missed_ref, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
-        const outcome = try walker.visit(inst, .{ .check = .{ .set = seen } });
+        const outcome = try walker.visitOwnPayload(inst, .{ .check = .{ .set = seen } });
         if (!outcome.ok) {
             return FailureChannel.logLoweredAirViolation(
                 .dangling_or_out_of_order_use,

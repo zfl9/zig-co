@@ -22,7 +22,7 @@ const log = FailureChannel.log;
 /// nothing else: the one failure here that is not a shape -- an allocation while collecting
 /// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
 /// is unmodeled" never reports a memory failure as a construct it cannot read.
-/// Constraints: no appends inside visit (slice-stability assumption); Ref comparison
+/// Constraints: no AIR-table appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
 /// The declared member is the one hand-maintained link: its `Ref` fields are the operand
@@ -51,9 +51,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
             collect: *std.ArrayListUnmanaged(Air.Inst.Index),
         };
 
-        /// One walk's answer. `ok` is the mode's verdict: in `.check`, every operand reference is
-        /// inside the visible set; in `.replace`, the requested write landed; `.find` and `.collect`
-        /// answer true because they have no integrity question. `found` says the target was seen.
+        /// One walk's answer. `ok` is the walk's verdict: in `.check`, every operand reference is
+        /// inside the visible set; in `.replace`, every operand was modeled and a write was
+        /// permitted; `.find` and `.collect` answer true because they have no integrity question.
+        /// `found` alone says whether the target was seen, and therefore whether a replace wrote.
         const VisitResult = struct {
             ok: bool,
             found: bool,
@@ -329,7 +330,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return walker.visitExtra(inner_call_inst, inner_tag, inner_payload, ctx);
         }
 
-        pub fn visit(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        /// Walk one instruction's own payload. Most callers need `walk`, which also reaches the
+        /// argument table a `z_call` keeps on its inner call. This entry stays private so that the
+        /// public payload-only spelling below is the one external callers have to choose by name.
+        fn visit(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const sema = walker.sema;
             const tags = sema.air_instructions.items(.tag);
             const datas = sema.air_instructions.items(.data);
@@ -677,14 +681,21 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 else => return .{ .ok = false, .found = false },
             }
         }
+
+        /// Public spelling of the payload-only walk. Use it only when the caller already sweeps
+        /// every AIR instruction (and therefore visits a `z_call`'s inner call itself) or when the
+        /// body cannot hold a frontend z instruction; otherwise use `walk`.
+        pub fn visitOwnPayload(walker: *@This(), idx: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
+            return walker.visit(idx, ctx);
+        }
     };
 }
 
 pub const RefRewriter = OperandWalker(*Sema);
 
-/// The find/collect instance: those call sites answer about an operand field and never rewrite one,
-/// so they take the read-only walker, whose writable-address suppliers prune to null at comptime.
-/// A replace added to one of them would need a mutable pointer the type cannot hand out.
+/// The read-only instance: find, collect and check all answer about operand fields without writing
+/// one, so they take the walker whose writable-address suppliers prune to null at comptime. A
+/// replace added to one of them would need a mutable pointer the type cannot hand out.
 pub const RefReader = OperandWalker(*const Sema);
 
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
@@ -915,34 +926,61 @@ comptime {
     }
 }
 
-/// Cross-check for the visitor's table: the needle is the exact encoding of a reference
-/// (`Air.Inst.Ref.toRef`, bit 31 set), so a real reference always matches and a coincidence never
-/// does. A hit names the instruction whose reference the visitor does not enumerate, which is the one
-/// question a scan for a bare index cannot answer. Every caller treats a hit as an internal
-/// invariant break: it reports it and takes the conservative action for its own rule (keep the local
-/// in the frame, refuse the body), so a hit never admits a placement. The step is the alignment of
-/// a `Ref`, because a match stitched from the tail of one field and the head of the next is what a
-/// ReleaseFast-shaped body produced once.
-///
-/// Reachability: a hit means the payload holds a reference the operand walk does not report, which
-/// is exactly what `scanMissedRefs` records, and building the users index refuses on every
-/// flagged instruction inside a walked body. Callers therefore check the instruction's flag first:
-/// what reaches the probe is flagged material outside the walked bodies (never emitted) at most,
-/// and the probe stays target-specific there instead of trusting the coarser flag.
-pub fn dataHoldsRef(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
+/// One naturally aligned payload word that decodes as a live instruction reference. Both the
+/// target-specific probe and the whole-body scan read through this iterator, so the window bound,
+/// the alignment rule and the live-index filter cannot drift apart between them.
+const PayloadRef = struct {
+    offset: u8,
+    target: Air.Inst.Index,
+};
+
+const PayloadRefIterator = struct {
+    bytes: []const u8,
+    live_count: u32,
+    offset: usize = 0,
+
+    fn next(iterator: *PayloadRefIterator) ?PayloadRef {
+        // A `Ref` field sits at a multiple of its own alignment: every `Air.Inst.Data` member is an
+        // ordinary struct or scalar, and none is packed or declared `align(1)`. Walking every byte
+        // would accept a match stitched from the tail of one field and the head of the next, which
+        // is what a loop with many locals produced once its AIR was built for ReleaseFast.
+        while (iterator.offset + @sizeOf(Air.Inst.Ref) <= iterator.bytes.len) {
+            const at = iterator.offset;
+            iterator.offset += @alignOf(Air.Inst.Ref);
+            const raw = std.mem.bytesToValue(u32, iterator.bytes[at..][0..@sizeOf(Air.Inst.Ref)]);
+            const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
+            if (@intFromEnum(target) >= iterator.live_count) continue;
+            return .{ .offset = @intCast(at), .target = target };
+        }
+        return null;
+    }
+};
+
+/// Words of `user`'s payload that decode as references to live instructions. The window is the one
+/// `PayloadWindow.of` allows for the tag, so the scan never reaches padding, a safety tag or a byte
+/// the active member does not write.
+fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) PayloadRefIterator {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
-    const bytes = std.mem.asBytes(data);
-    const payload_len = PayloadWindow.of(AirView.tagOf(sema, user), bytes.len);
-    const needle: [4]u8 = @bitCast(@as(u32, @intFromEnum(target.toRef())));
-    if (payload_len < needle.len) return null;
-    var offset: usize = 0;
-    // Only the naturally aligned offsets can hold a `Ref`: every member of `Air.Inst.Data` is an
-    // ordinary struct or scalar, so a `Ref` field sits at a multiple of its own alignment, and no
-    // member is packed or declared `align(1)`. Scanning every byte offset would instead accept a
-    // match stitched from the tail of one field and the head of the next, which is what a loop with
-    // many locals produced once its AIR was built for ReleaseFast.
-    while (offset + needle.len <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
-        if (std.mem.eql(u8, bytes[offset..][0..needle.len], &needle)) return @intCast(offset);
+    const bytes: []const u8 = std.mem.asBytes(data);
+    return .{
+        .bytes = bytes[0..PayloadWindow.of(AirView.tagOf(sema, user), bytes.len)],
+        .live_count = live_count,
+    };
+}
+
+/// Locate the payload word whose `Ref` encoding names `target`. A hit means the word decodes as a
+/// live instruction reference equal to the target; it does not prove that the word is an operand
+/// field the walk enumerates. Callers therefore use it only after a walk miss and take their
+/// conservative action there (keep the local in the frame, refuse the body), so a hit never admits
+/// a placement.
+///
+/// Reachability: the whole-body counterpart is `scanMissedRefs`, which records flags and refuses
+/// every flagged instruction inside a walked body. Callers check the flag first because this probe
+/// is target-specific and can reach flagged material outside the walked bodies.
+pub fn findRefPayloadOffset(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
+    var refs = payloadRefs(sema, user, @intCast(sema.air_instructions.len));
+    while (refs.next()) |candidate| {
+        if (candidate.target == target) return candidate.offset;
     }
     return null;
 }
@@ -964,32 +1002,25 @@ pub fn reportMissedRef(
 }
 
 /// One read-only pass over the instructions, flagging the ones whose payload names a reference the
-/// operand walk does not report. The scan reads the window `PayloadWindow.of` allows, so every
-/// word it asks about lies inside the member the tag activates; each naturally aligned word of that
-/// window is decoded with Air's own ref encoding, and asking the walk about that candidate is what
-/// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
-/// word no member writes is not read at all. The two checking families read the walk's answer as a
-/// check, so a flagged instruction makes that check unsound and they refuse instead of trusting it.
+/// operand walk does not report. `payloadRefs` supplies only words inside the tag's active member
+/// that decode as live instruction references; asking the walk about each candidate is what marks a
+/// real miss, since an interned type or constant never reaches the iterator. The two checking
+/// families read the walk's answer as a check, so a flagged instruction makes that check unsound and
+/// they refuse instead of trusting it.
 pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     const missed_ref_flags = try gpa.alloc(bool, live_count);
     errdefer gpa.free(missed_ref_flags);
     @memset(missed_ref_flags, false);
-    const datas = sema.air_instructions.items(.data);
     var walker: RefReader = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
-        const bytes = std.mem.asBytes(&datas[inst_idx]);
-        const payload_len = PayloadWindow.of(AirView.tagOf(sema, user), bytes.len);
-        var offset: usize = 0;
-        while (offset + @sizeOf(Air.Inst.Ref) <= payload_len) : (offset += @alignOf(Air.Inst.Ref)) {
-            const raw = std.mem.bytesToValue(u32, bytes[offset..][0..@sizeOf(Air.Inst.Ref)]);
-            const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
-            if (@intFromEnum(target) >= live_count) continue;
-            const found = try walk(&walker, user, .{ .find = target });
+        var refs = payloadRefs(sema, user, live_count);
+        while (refs.next()) |candidate| {
+            const found = try walk(&walker, user, .{ .find = candidate.target });
             if (!found.ok or found.found) continue;
             missed_ref_flags[inst_idx] = true;
-            reportMissedRef(sema, user, target, @intCast(offset));
+            reportMissedRef(sema, user, candidate.target, candidate.offset);
         }
     }
     return missed_ref_flags;
@@ -997,7 +1028,7 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
 
 /// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
 /// operands from the call its z instruction owns, so a value that reaches one has to be
-/// visible here; `visit` alone stops at the z instruction because it answers for that
+/// visible here; `visitOwnPayload` alone stops at the z instruction because it answers for that
 /// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
 /// The find-only call sites hand this the read-only walker instance: the walk answers about one
 /// operand field per instruction and never rewrites one.

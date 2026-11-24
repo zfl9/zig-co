@@ -85,7 +85,7 @@ node.init();
 ### 3.3 发射前把 `&node` 重写成帧槽地址
 
 `rewriteStorage` 在发射 body 之前，把每个帧驻留 `alloc` 的使用替换成 `frame` 的字段指针
-（`redirectUses`）。它同时改写普通指令的操作数和调用点参数表，并用 `dataHoldsRef` 兜底检查操作数
+（`redirectUses`）。它同时改写普通指令的操作数和调用点参数表，并用 `findRefPayloadOffset` 兜底检查操作数
 遍历没有枚举到的引用；发现漏参考时会拒绝该形状，而不是继续发射一个旧地址。帧驻留的 `.alloc`
 本身不再发射；只有留在栈上的 `alloc` 由发射器在原位放下。
 
@@ -147,7 +147,7 @@ resume 时重建帧。
 ### 5.4 提升分析的保守性
 
 提升结论来自 AIR 操作数遍历，不是语言层面的形式化证明。遍历无法判定时保守进帧；
-`scanMissedRefs` 给含未枚举引用的指令打标，`dataHoldsRef` 在提升判定里兜底，命中就拒绝。新增
+`scanMissedRefs` 给含未枚举引用的指令打标，`findRefPayloadOffset` 在提升判定里兜底，命中就拒绝。新增
 AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护者要守的不变量。
 
 ## 6. 见证用例
@@ -176,4 +176,4 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 | `emitSpawnFrame` | 把帧放在 task 分配尾部（只此一次） |
 | `emitDriveCalleeOperands` | `@resume` 重新算出同一帧指针 |
 | `emitChildCall` | `zcall` 子帧复用父帧 `child` 槽 |
-| `scanMissedRefs` / `dataHoldsRef` | 未枚举引用的兜底检查 |
+| `scanMissedRefs` / `findRefPayloadOffset` | 未枚举引用的兜底检查 |

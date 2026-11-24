@@ -135,7 +135,7 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 配套的三个细节：
 
 - 重指走 `Operands.walk` 的 `.replace` 上下文，`outcome.found` 同时回答“找到了吗”。一次换掉两问
-  是为了不再跑一遍成员预走查；`found = false` 且 `dataHoldsRef` 命中 ⇒ `reportMissedRef` ＋ 拒绝。
+  是为了不再跑一遍成员预走查；`found = false` 且 `findRefPayloadOffset` 命中 ⇒ `reportMissedRef` ＋ 拒绝。
 - 替身的 payload 读是**新的值定义**，所以它进入发射序、获得节点，跨挂起分析看到的是普通值。
 - 重建 plan 时替身表必须跟着走（`carried_tries`）：替身已经在 AIR 里，不应被重新发现一遍。
 
@@ -383,8 +383,10 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `Operands.zig`（1060 行，7 pub，4 test）
 - **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitExtra`）、`walk`（四种上下文
-  find/replace/check/collect）、`scanMissedRefs`、`dataHoldsRef`。还包括发射后的定义可见性判据
+  find/replace/check/collect）、`scanMissedRefs`、`findRefPayloadOffset`。还包括发射后的定义可见性判据
   （`DefinitionVisibility`）。
+- **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
+  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
 - **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
 - **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。

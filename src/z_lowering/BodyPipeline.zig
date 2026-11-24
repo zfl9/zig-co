@@ -790,7 +790,7 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
                 return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
             }
             if (!outcome.found) {
-                if (Operands.dataHoldsRef(sema, user, inst)) |word| {
+                if (Operands.findRefPayloadOffset(sema, user, inst)) |word| {
                     Operands.reportMissedRef(sema, user, inst, word);
                     return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
                 }

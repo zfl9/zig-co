@@ -589,14 +589,14 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
-        const outcome = try walker.visit(user, .{
+        const outcome = try walker.visitOwnPayload(user, .{
             .replace = .{ .old = old, .new = new },
         });
         if (!outcome.ok) {
             log.debug("rewrite-unmodeled: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
             return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
-        if (Operands.dataHoldsRef(self.sema, user, old)) |word| {
+        if (Operands.findRefPayloadOffset(self.sema, user, old)) |word| {
             Operands.reportMissedRef(self.sema, user, old, word);
             return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user),
