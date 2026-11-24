@@ -15,6 +15,7 @@ const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const SwitchCasePlan = AirWriter.SwitchCasePlan;
+const Alignment = InternPool.Alignment;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 
@@ -32,40 +33,58 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// the placement, not of the layout.
 ///
 /// Role discipline: appends must follow the canonical group order above; a group may be
-/// absent but the order never moves backwards (debug-checked). The accessors below answer
-/// the group positions, so the position arithmetic lives here once instead of at every
-/// construction site.
+/// absent but the order never moves backwards. These assertions are always-on rather than
+/// debug-only: a mis-ordered append otherwise reaches codegen as a well-typed tuple whose fields
+/// hold the wrong values. The accessors below answer the group positions, so the position
+/// arithmetic lives here once instead of at every construction site.
 ///
 /// Order rationale: `pc` stays field 0 and the parameters stay fields `1..n` because every site
-/// addresses the parameter section by slot position (`FrameLayout.param_base + slot_pos`), so those
-/// two are pinned; every group after them is reached through a recorded field index, so their
-/// order is free. What is left reads as identity, inputs, the storage the pass keeps in the frame,
-/// and the child frame a callee writes into.
+/// addresses the parameter section by slot position (`paramSlotFieldAt`), so those two are pinned;
+/// every group after them is reached through a recorded group start, so their order is free. What
+/// is left reads as identity, inputs, the storage the pass keeps in the frame, and the child frame
+/// a callee writes into.
 const FrameLayout = @This();
+
+/// The two groups whose presence and width a consumer asks about. Parameters are deliberately not
+/// one of them: their start and width are the path every slot-counting site walks (`param_base`),
+/// never a window to be sliced.
+const Group = enum {
+    /// Frame-resident local storage, one slot per `FrameSlotSource`.
+    locals,
+    /// The inline child frame a callee writes into.
+    child,
+};
+
+/// Field index of the program counter: the one frame field every body kind addresses directly.
+/// A `usize` because every field index in AIR is one (`Air.StructField.field_index`, the `slot`
+/// field of the frame tables in `PlanTables`, `Delivery.ParamSlot.field`); narrowing here would make
+/// each of those agree with this file by cast instead of by type.
+pub const pc: usize = 0;
+
+/// First frame field after the program counter: the parameter slots follow it in declaration
+/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
+/// A site counts slots with its own cursor, never with the declared argument position.
+const param_base: usize = 1;
 
 types: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 values: std.ArrayListUnmanaged(InternPool.Index) = .empty,
 /// Declared alignment per slot, aligned with `types`. `.none` means the slot takes whatever
 /// its own type asks for; anything else is a promise above that, which the layout keeps as a
 /// floor. Nothing records a declaration the slot type already satisfies: see `requireSlotAlign`.
-aligns: std.ArrayListUnmanaged(InternPool.Alignment) = .empty,
-/// The decision that asked for each locals-group slot, aligned with `types[local_start..]`.
-/// Recording it is what makes "the group's fields are exactly the placed values" a computable
-/// statement: `PlacementAudit.report` counts this list and compares the result with the tables
-/// that produced the placements, so a slot appended outside a counted placement fails instead of
-/// reading as full coverage.
+aligns: std.ArrayListUnmanaged(Alignment) = .empty,
+/// The decision that asked for each locals-group slot. Recording it is what makes "the group's
+/// fields are exactly the placed values" a computable statement: `PlacementAudit.report` counts
+/// this list and compares the result with the tables that produced the placements, so a slot
+/// appended outside a counted placement fails instead of reading as full coverage.
 local_sources: std.ArrayListUnmanaged(FrameSlotSource) = .empty,
-// Group starts; only meaningful for groups the caller appended (see the has_ flags).
-// param_start/param_count stay total: the locals always start right after them, so an
-// empty locals group still has a well-defined base (empty groups occupy zero width).
-param_start: u32 = 0,
+/// Start of each optional group, in slot-list order; null while the group is absent. Present and
+/// positioned are the same fact, so no second state can be half-written.
+start_of: [@typeInfo(Group).@"enum".fields.len]?u32 = @splat(null),
+/// Width of the parameter group. The pc opens the slot list and `param_base` is the constant that
+/// separates it from the parameters, so this count is the only number the group needs.
 param_count: u32 = 0,
-local_start: u32 = 0,
-child_start: u32 = 0,
-has_locals: bool = false,
-has_child: bool = false,
-// Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
-// appends must not move backwards.
+/// Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
+/// appends must not move backwards.
 group_rank: u8 = 0,
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
@@ -96,14 +115,6 @@ pub const FrameSlotSource = enum {
     register_value,
 };
 
-/// Field index of the program counter: the one frame field every body kind addresses directly.
-pub const pc: usize = 0;
-
-/// First frame field after the program counter: the parameter slots follow it in declaration
-/// order, one per runtime parameter that has more than one possible value (see `paramNeedsSlot`).
-/// A site counts slots with its own cursor, never with the declared argument position.
-const param_base: usize = 1;
-
 pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
     self.types.deinit(gpa);
     self.values.deinit(gpa);
@@ -116,13 +127,32 @@ fn advance(self: *FrameLayout, rank: u8) void {
     self.group_rank = rank;
 }
 
-/// Append a slot and return the field index it took. Every slot is a runtime field, so the
-/// tuple's value list stays `.none` (the frame carries no comptime fields).
 fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-    try self.types.append(gpa, ty);
-    try self.values.append(gpa, .none);
-    try self.aligns.append(gpa, .none);
+    // Three lists are one slot here, so every reservation completes before the first append: under
+    // memory pressure a half-appended slot would leave the lists at different lengths, and
+    // `tupleType` then trips the intern pool's own `types.len == values.len` assertion instead of
+    // reporting `error.OutOfMemory` through the caller's channel.
+    try self.types.ensureUnusedCapacity(gpa, 1);
+    try self.values.ensureUnusedCapacity(gpa, 1);
+    try self.aligns.ensureUnusedCapacity(gpa, 1);
+    self.types.appendAssumeCapacity(ty);
+    // Every slot is a runtime field, so `tupleType` hands the intern pool an all-`.none` value
+    // list and the frame carries no comptime fields.
+    self.values.appendAssumeCapacity(.none);
+    self.aligns.appendAssumeCapacity(.none);
     return @intCast(self.types.items.len - 1);
+}
+
+/// Open a group, or answer where it already starts. Idempotent because a group is opened by every
+/// append into it: only the first call records the start, and the rest must agree with it, so no
+/// append can move an existing group forward. A group is at that index because this stored it,
+/// which is the only path that writes the field.
+fn openGroup(self: *FrameLayout, group: Group) u32 {
+    const rank: usize = @intFromEnum(group);
+    if (self.start_of[rank]) |start| return start;
+    const start: u32 = @intCast(self.types.items.len);
+    self.start_of[rank] = start;
+    return start;
 }
 
 /// Require a slot to start on `declared`, above the `natural` alignment its type already asks
@@ -133,22 +163,29 @@ fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) 
 /// Asking for no more than `natural` records nothing: the layout floors every request to
 /// `natural`, so the byte would promise nothing while still marking the whole frame tuple
 /// `any_aligned_fields`, which buys it extra words, a wider key and a distinct type identity.
-/// A frame carries that metadata only when its layout needs it.
+/// A frame carries that metadata only when its layout needs it, so the request is unconditional at
+/// every call site and the floor lives here.
 pub fn requireSlotAlign(
     self: *FrameLayout,
     slot: u32,
-    declared: InternPool.Alignment,
-    natural: InternPool.Alignment,
+    declared: Alignment,
+    natural: Alignment,
 ) void {
+    // A stale slot number would otherwise rewrite a neighbouring field's alignment word in every
+    // build mode, leaving nothing the frame could be diagnosed from.
+    alwaysAssert(
+        slot < self.aligns.items.len,
+        "frame layout align for slot {d} of {d} fields",
+        .{ slot, self.aligns.items.len },
+    );
     if (!declared.compare(.gt, natural)) return;
     self.aligns.items[slot] = self.aligns.items[slot].max(declared);
 }
 
-pub fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: Type) !void {
+pub fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: InternPool.Index) !void {
     alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list", .{});
     self.advance(0);
-    _ = try self.appendSlot(gpa, pc_ty.toIntern());
-    self.param_start = @intCast(self.types.items.len);
+    _ = try self.appendSlot(gpa, pc_ty);
 }
 
 pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
@@ -159,9 +196,10 @@ pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPoo
 
 /// Append a slot to the locals group: frame-resident local storage, meaning every cell whose
 /// identity has to outlive a suspension -- a promoted `alloc`, a call result, a container
-/// result, a loop-switch operand, a yield resume value, a spilled register value. The name
-/// covers compiler temporaries as well as source `var`s, the same way `params` covers only the
-/// parameters that need a slot.
+/// result, a yield resume value, a spilled register value. The name covers compiler temporaries
+/// as well as source `var`s, the same way `params` covers only the parameters that need a slot.
+/// A loop switch's operand is not one of them: it takes an entry-zone alloca, never a frame field
+/// (see `FrameSlotSource`).
 ///
 /// `source` names the decision that asked for the slot; the layout does not branch on it. It is
 /// the argument rather than a comment because the counts and the instrument both read the group
@@ -173,89 +211,127 @@ pub fn appendLocalSlot(
     ty: InternPool.Index,
     source: FrameSlotSource,
 ) !u32 {
+    try self.local_sources.ensureUnusedCapacity(gpa, 1);
     self.advance(2);
-    if (!self.has_locals) {
-        self.local_start = @intCast(self.types.items.len);
-        self.has_locals = true;
-    }
-    try self.local_sources.append(gpa, source);
+    _ = self.openGroup(.locals);
+    self.local_sources.appendAssumeCapacity(source);
     return self.appendSlot(gpa, ty);
 }
 
 pub fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
     self.advance(3);
-    alwaysAssert(!self.has_child, "frame layout appends one child slot", .{});
-    self.child_start = @intCast(self.types.items.len);
-    self.has_child = true;
+    _ = self.openGroup(.child);
     return self.appendSlot(gpa, ty);
 }
 
-/// Base of the locals group. Total: with no local appended the base is the position
-/// right after the params (an empty locals group occupies zero width there).
-pub fn localBase(self: *const FrameLayout) u32 {
-    if (self.has_locals) return self.local_start;
-    return self.param_start + self.param_count;
+/// One group's slot window in the frame tuple. Both halves are what every consumer slices with:
+/// the placement audit measures a group's slots, and the frame-byte report attributes them.
+pub const GroupWindow = struct {
+    start: u32,
+    /// One past the group's last slot.
+    end: u32,
+
+    pub fn len(self: GroupWindow) u32 {
+        return self.end - self.start;
+    }
+};
+
+/// The slots of one group. An absent group answers an empty window -- the same convention the
+/// layout uses for it elsewhere (a group occupies zero width) -- so a consumer slices without
+/// asking whether the group exists first.
+pub fn window(self: *const FrameLayout, group: Group) GroupWindow {
+    const rank: usize = @intFromEnum(group);
+    const len: u32 = @intCast(self.types.items.len);
+    const start = self.start_of[rank] orelse return .{ .start = len, .end = len };
+    // The present groups sit in order, so a group ends where the next present one starts, or where
+    // the slot list does. `assertLayout` proves that order before any consumer reads a window, and
+    // the child zone -- the last group -- is the case that falls through to `len`.
+    for (self.start_of[rank + 1 ..]) |later| {
+        if (later) |next_start| return .{ .start = start, .end = next_start };
+    }
+    return .{ .start = start, .end = len };
+}
+
+/// Base of the locals group. Total, and independent of what comes after: an absent group occupies
+/// zero width right where it would have started, so its base is the position the parameters end at
+/// rather than the end of the slot list (the child zone may follow the parameters directly).
+/// Private because the two group windows are what a sliver of the group asks for; a base alone
+/// cannot express a group that is absent *after* another one.
+fn localBase(self: *const FrameLayout) u32 {
+    return @intCast(param_base + self.param_count);
 }
 
 pub fn childSlot(self: *const FrameLayout) u32 {
-    alwaysAssert(self.has_child, "frame layout child slot requires a child group", .{});
-    return self.child_start;
+    return self.start_of[@intFromEnum(Group.child)] orelse
+        abortCompilation("frame layout child slot requires a child group", .{});
 }
 
-/// The recorded group boundaries have to describe the slots that were actually appended: the
-/// starts are monotone in rank order, a present group owns at least one slot, an absent one
-/// leaves its start unset, and `param_count` counts exactly the param slots that follow the pc
-/// slot. Every frame field index the body reads is derived from these numbers, and the
-/// frame-byte instrument slices the slot list by them, so a boundary that disagrees with the list
-/// is a silent mis-offset rather than a visible failure -- an always-on check, not a debug one.
+/// The recorded group boundaries have to describe the slots that were actually appended: the pc
+/// opens the list, the starts are monotone in rank order, a present group owns at least one slot,
+/// an absent one keeps its start unset, and `local_sources` has one entry per field of the group it
+/// describes. Every frame field index the body reads is derived from these numbers, and the
+/// frame-byte instrument slices the slot list by them, so a boundary that disagrees with the list is
+/// a silent mis-offset rather than a visible failure -- an always-on check, not a debug one.
 pub fn assertLayout(self: *const FrameLayout) void {
     const len: u32 = @intCast(self.types.items.len);
-    const after_params = self.param_start + self.param_count;
+    // `pc` is the one field index the layout hands out as a constant rather than derives, and
+    // `param_base` is the constant that follows it. Nothing else ties the pair to the list: a
+    // layout that appended nothing would still satisfy every relationship below, with the parameter
+    // section one field too far in and off the end.
+    alwaysAssert(
+        len >= param_base,
+        "frame layout has {d} slots, not even the pc slot and the parameter base",
+        .{len},
+    );
+    const after_params = param_base + self.param_count;
     alwaysAssert(after_params <= len, "frame layout boundaries run past the slots", .{});
-    // The pc slot is field zero and the param slots follow it, so the locals start where
-    // the params end; an empty group keeps its start unset and reports a zero width instead.
-    if (self.has_locals) {
-        alwaysAssert(self.local_start == after_params, "frame layout locals do not follow the params", .{});
-        alwaysAssert(self.local_start < len, "frame layout locals group is empty", .{});
-    } else {
-        alwaysAssert(self.local_start == 0, "frame layout absent locals group keeps a start", .{});
-        // An absent group occupies zero width, so whatever group exists next starts exactly
-        // where the params end. Without this, a `param_count` short of the slots actually
-        // appended would open a gap here while every check above stayed satisfied -- the silent
-        // mis-offset the doc on this function promises to catch.
-        if (self.has_child) {
-            alwaysAssert(self.child_start == after_params, "frame layout child group leaves a gap", .{});
+    // Groups may be skipped, never reordered: every recorded start is at or after the one before
+    // it, so the slot list is the groups concatenated in rank order.
+    var previous_start: u32 = 0;
+    inline for (@typeInfo(Group).@"enum".fields, 0..) |field, rank| {
+        const group = @field(Group, field.name);
+        if (self.start_of[rank]) |start| {
+            alwaysAssert(start >= previous_start, "frame layout group {s} starts before the group it follows", .{
+                @tagName(group),
+            });
+            alwaysAssert(start < len, "frame layout group {s} starts past the slots", .{@tagName(group)});
+            alwaysAssert(self.window(group).len() > 0, "frame layout group {s} is empty", .{@tagName(group)});
+            previous_start = start;
         } else {
-            alwaysAssert(len == after_params, "frame layout slot list runs past the params", .{});
+            // An absent group reports its window at the end of the list, which is the only place a
+            // skipped group can be: nothing may follow it, or it was never skipped.
+            const empty = self.window(group);
+            alwaysAssert(
+                empty.start == empty.end and empty.start == len,
+                "frame layout absent group {s} is not at the end of the slots",
+                .{@tagName(group)},
+            );
         }
     }
-    // The child zone is the last group, so it starts right after the locals when they are
-    // present, and right after the params when they are not.
-    if (self.has_child) {
-        // The child's start *is* the locals group's end when both exist, so overlap cannot be
-        // spelled as an interval comparison: what is left to prove is that the group is not
-        // empty, i.e. that the child does not land on the group's first slot.
-        const min_child_start = if (self.has_locals) self.local_start + 1 else after_params;
-        alwaysAssert(self.child_start >= min_child_start, "frame layout child slot lands on the locals group", .{});
-        alwaysAssert(self.child_start < len, "frame layout child group is empty", .{});
-    } else {
-        alwaysAssert(self.child_start == 0, "frame layout absent child group keeps a start", .{});
+    // The recorded sources describe the locals group exactly: one entry per field it owns. A source
+    // list that drifted from the slot list would make the placement counts disagree with the frame
+    // they report on, silently, because both sides are numbers a reader has no second opinion about.
+    // The group checks above already pin the parameter width to the slot list -- the locals start
+    // there, or the child zone, or the list ends -- so repeating that arithmetic would only agree
+    // with itself.
+    const locals = self.window(.locals);
+    alwaysAssert(
+        self.local_sources.items.len == locals.len(),
+        "frame layout local sources do not match the locals group: sources={d} fields={d}",
+        .{ self.local_sources.items.len, locals.len() },
+    );
+    // Nothing may sit past the last group: a slot appended outside every window would never be
+    // sliced by a consumer that walks the windows, and the tuple would carry a field the layout
+    // cannot account for.
+    var covered: u32 = @intCast(param_base + self.param_count);
+    inline for (@typeInfo(Group).@"enum".fields, 0..) |field, rank| {
+        if (self.start_of[rank] != null) covered = @max(covered, self.window(@field(Group, field.name)).end);
     }
-    // The recorded sources describe the locals group exactly: one entry per field in
-    // `types[local_start..local_end]`. A source list that drifted from the slot list would make
-    // the placement counts disagree with the frame they report on, silently, because both sides
-    // are numbers a reader has no second opinion about.
-    if (self.has_locals) {
-        const local_end = if (self.has_child) self.child_start else len;
-        alwaysAssert(local_end > self.local_start, "frame layout locals group is empty", .{});
-        alwaysAssert(
-            self.local_sources.items.len == local_end - self.local_start,
-            "frame layout local sources do not match the locals group: sources={d} fields={d}",
-            .{ self.local_sources.items.len, local_end - self.local_start },
-        );
-    } else {
-        alwaysAssert(self.local_sources.items.len == 0, "frame layout absent locals group holds sources", .{});
-    }
+    alwaysAssert(
+        covered == len,
+        "frame layout leaves slots past its last group: covered={d} slots={d}",
+        .{ covered, len },
+    );
 }
 
 /// Close the layout into the frame tuple type. Field indices stay valid afterwards.
@@ -274,7 +350,7 @@ pub fn tupleType(self: *const FrameLayout, gpa: std.mem.Allocator, pt: Zcu.PerTh
 /// the call setup that writes it, the prologue's check, the rewrite and the delivery admission --
 /// derives the field through this one formula.
 pub fn paramSlotFieldAt(slot_pos: usize) u32 {
-    return @intCast(FrameLayout.param_base + slot_pos);
+    return @intCast(param_base + slot_pos);
 }
 
 /// Frame access material shared by every body kind: the cast frame pointer and the program
@@ -326,8 +402,16 @@ pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: 
 /// Non-void result location: unwrap the hidden result argument (`?*anyopaque`) and cast it
 /// to `*UserRet`. Derived once at the entry, so it stays valid across resumes.
 pub const ResultPointer = struct {
+    /// The cast pointer, as the operand a redirected reader names.
     ref: Air.Inst.Ref,
+    /// The pair as it is laid down, so the caller appends both instructions in one step.
     insts: [2]Air.Inst.Index,
+
+    /// The cast pointer as an instruction. The emitter's store names it directly where a redirect
+    /// names `ref`; one accessor keeps the two spellings of the same value from drifting.
+    pub fn resultPtrInst(self: ResultPointer) Air.Inst.Index {
+        return self.insts[1];
+    }
 };
 
 pub fn emitResultPointer(
@@ -347,6 +431,8 @@ pub fn emitResultPointer(
 
 /// Entry dispatch material: load the program counter and switch on it. The label that follows
 /// the dispatch is the caller's (first entry lands on label 0).
+///
+/// Not exported: its one consumer reads the two instructions directly (see `BodyPipeline.emit`).
 const EntryDispatch = struct {
     pc_load_inst: Air.Inst.Index,
     dispatch_inst: Air.Inst.Index,
@@ -388,12 +474,23 @@ pub fn emitEntryDispatch(
 /// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
 /// and that every such slot was written through a field pointer whose pointee is the type the frame
 /// declares there. The slot count comes from the site's own cursor and the types from the published
-/// frame, so this is the join that turns "the site wrote something" into "the site wrote the layout".
+/// frame, so this is the join that turns "the site wrote something" into "the site wrote the
+/// layout".
 ///
-/// A frame's parameter slots are bounded by the user's parameter count, so the index space has no upper bound a
-/// bit mask could be sized against (past 63 slots the shift itself would be undefined once the
-/// compiler is built without safety). Each required slot is therefore looked up on its own: the set is
-/// tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they read.
+/// What it does not prove, and cannot from here: that slot k was written from parameter k. Both
+/// sites fetch a parameter's *value* (`CallSite.CallArg.ref`, a ref into the writing body, or a
+/// `@spawn` argument unpacked from its tuple), while the `.arg` those stores fill is an instruction
+/// of the callee's body -- which the spawn path has not analyzed yet, and which this function is
+/// never handed. Naming a slot by its argument would need a record no writer here can read, so the
+/// proof stops at "the frame has exactly this many slots and each one holds the value its
+/// declaration names". A comparison cannot see two same-typed parameters swapped, and that is the
+/// one hole left.
+///
+/// The slot set has no upper bound a bit mask could be sized against -- a frame's parameter slots
+/// follow the user's parameter count, and past 63 of them the shift itself is undefined once the
+/// compiler is built without safety. Each required slot is therefore looked up on its own: the set
+/// is tiny (the pc plus the parameters), so the repeated scans cost nothing next to the AIR they
+/// read.
 pub fn assertPrologueSlotsWritten(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
@@ -402,37 +499,64 @@ pub fn assertPrologueSlotsWritten(
     param_slot_count: usize,
     prologue_kind: []const u8,
 ) void {
+    const zcu = sema.pt.zcu;
+    const field_count = frame_ty.structFieldCount(zcu);
+    // The published frame has to consist of the pc, the parameters the site wrote, and whatever
+    // groups it added. The last of those is the one thing this count cannot know -- a frame may
+    // have a locals group and a child zone -- so the check is that the count leaves no room for a
+    // *missing* parameter, not that it accounts for every field.
+    const param_end = paramSlotFieldAt(param_slot_count);
+    if (param_end > field_count) {
+        abortCompilation("{s} prologue wrote {d} parameter slots but the frame declares {d} fields", .{
+            prologue_kind, param_slot_count, field_count,
+        });
+    }
     if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, FrameLayout.pc) == null) {
         abortCompilation("{s} prologue did not write the frame program counter", .{prologue_kind});
     }
-    const zcu = sema.pt.zcu;
-    const field_count = frame_ty.structFieldCount(zcu);
+    assertWrittenFieldType(sema, prologue_insts, frame_ptr, frame_ty, FrameLayout.pc, prologue_kind);
     for (0..param_slot_count) |slot_pos| {
         const slot = paramSlotFieldAt(slot_pos);
-        if (slot >= field_count) {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} past the frame's {d} fields", .{
-                prologue_kind, slot, field_count,
-            });
-        }
-        const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
+        if (findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) == null) {
             abortCompilation("{s} prologue did not write frame parameter slot {d}", .{ prologue_kind, slot });
-        };
-        const store_target_inst = store_target.toIndex() orelse {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-instruction pointer", .{
-                prologue_kind, slot,
-            });
-        };
-        const written_ty = childTypeOfFieldPointer(sema, store_target_inst) orelse {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
-                prologue_kind, slot,
-            });
-        };
-        const declared_ty = frame_ty.fieldType(slot, zcu);
-        if (written_ty.toIntern() != declared_ty.toIntern()) {
-            abortCompilation("{s} prologue wrote frame parameter slot {d} as type {d} but the frame declares {d}", .{
-                prologue_kind, slot, @intFromEnum(written_ty.toIntern()), @intFromEnum(declared_ty.toIntern()),
-            });
         }
+        assertWrittenFieldType(sema, prologue_insts, frame_ptr, frame_ty, slot, prologue_kind);
+    }
+}
+
+/// The type half of `assertPrologueSlotsWritten`: the write the coverage half found has to address
+/// the field as the type the frame declares there. A target that is not a field pointer cannot be
+/// checked this way and fails like a missing write does, because nothing else ties it to the slot.
+/// Every slot in a frame has runtime bits: `SlotLayout.init` asks `paramNeedsSlot` before it
+/// appends one, so a zero-width parameter never reaches this check.
+fn assertWrittenFieldType(
+    sema: *const Sema,
+    prologue_insts: []const Air.Inst.Index,
+    frame_ptr: Air.Inst.Ref,
+    frame_ty: Type,
+    slot: usize,
+    prologue_kind: []const u8,
+) void {
+    const zcu = sema.pt.zcu;
+    const store_target = findPrologueStoreTarget(sema, prologue_insts, frame_ptr, slot) orelse {
+        abortCompilation("{s} prologue lost the write of field {d} it just covered", .{ prologue_kind, slot });
+    };
+    const store_target_inst = store_target.toIndex() orelse {
+        abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-instruction pointer", .{
+            prologue_kind, slot,
+        });
+    };
+    const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse {
+        abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
+            prologue_kind, slot,
+        });
+    };
+    const written_ty = field_ptr.ptr_ty.toType().childType(zcu);
+    const declared_ty = frame_ty.fieldType(slot, zcu);
+    if (written_ty.toIntern() != declared_ty.toIntern()) {
+        abortCompilation("{s} prologue wrote frame parameter slot {d} as {f} but the frame declares {f}", .{
+            prologue_kind, slot, written_ty.fmt(sema.pt), declared_ty.fmt(sema.pt),
+        });
     }
 }
 
@@ -454,24 +578,16 @@ pub fn findPrologueStoreTarget(
         const store_target_inst = store_target.toIndex() orelse continue;
         const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse continue;
         if (field_ptr.base.toIndex() != base.toIndex()) continue;
-        if (@as(usize, field_ptr.field_idx) == field) return store_target;
+        if (field_ptr.field_idx == field) return store_target;
     }
     return null;
-}
-
-/// The type a field pointer claims for the field it addresses. Comparing it with the frame's own
-/// field table is what pins a written slot to the slot the layout declares; a pointer that is not a
-/// field pointer cannot be checked that way and reports null.
-fn childTypeOfFieldPointer(sema: *const Sema, field_ptr_inst: Air.Inst.Index) ?Type {
-    const field_ptr = AirView.fieldPtrOf(sema, field_ptr_inst) orelse return null;
-    return field_ptr.ptr_ty.toType().childType(sema.pt.zcu);
 }
 
 test "frame layout numbers the slots in group order and reaches all four ranks" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
-    try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+    try layout.appendPcSlot(gpa, .u32_type);
     try layout.appendParamSlot(gpa, .u32_type);
     try layout.appendParamSlot(gpa, .u32_type);
     const local_index = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
@@ -479,7 +595,6 @@ test "frame layout numbers the slots in group order and reaches all four ranks" 
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
     // The pc is field zero and the params follow it, so the locals always start right after them.
     try std.testing.expectEqual(@as(usize, 0), FrameLayout.pc);
-    try std.testing.expectEqual(@as(u32, 1), layout.param_start);
     try std.testing.expectEqual(@as(u32, 2), layout.param_count);
     try std.testing.expectEqual(@as(u32, 3), layout.localBase());
     // Every slot is a runtime field, so the value list mirrors the type list and stays `.none`.
@@ -500,6 +615,9 @@ test "frame layout numbers the slots in group order and reaches all four ranks" 
         &.{ .alloc, .register_value },
         layout.local_sources.items,
     );
+    // Each group's window is its own slots and nothing else.
+    try std.testing.expectEqual(GroupWindow{ .start = 3, .end = 5 }, layout.window(.locals));
+    try std.testing.expectEqual(GroupWindow{ .start = 5, .end = 6 }, layout.window(.child));
 }
 
 test "frame layout assert accepts the empty-group shapes and the full rank order" {
@@ -508,15 +626,26 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
-        try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+        try layout.appendPcSlot(gpa, .u32_type);
         try layout.appendParamSlot(gpa, .u32_type);
+        layout.assertLayout();
+        // An absent group answers an empty window at the end of the list, so a consumer slices
+        // without asking whether the group exists first.
+        try std.testing.expectEqual(GroupWindow{ .start = 2, .end = 2 }, layout.window(.locals));
+        try std.testing.expectEqual(GroupWindow{ .start = 2, .end = 2 }, layout.window(.child));
+    }
+    // The pc alone: no parameter slot, no local, no child.
+    {
+        var layout: FrameLayout = .{};
+        defer layout.deinit(gpa);
+        try layout.appendPcSlot(gpa, .u32_type);
         layout.assertLayout();
     }
     // A locals group and a child zone, with no parameter slot appended.
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
-        try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+        try layout.appendPcSlot(gpa, .u32_type);
         _ = try layout.appendLocalSlot(gpa, .u32_type, .value_container);
         _ = try layout.appendChildSlot(gpa, .u32_type);
         layout.assertLayout();
@@ -525,7 +654,7 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
     {
         var layout: FrameLayout = .{};
         defer layout.deinit(gpa);
-        try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+        try layout.appendPcSlot(gpa, .u32_type);
         try layout.appendParamSlot(gpa, .u32_type);
         inline for (@typeInfo(FrameSlotSource).@"enum".fields) |field| {
             _ = try layout.appendLocalSlot(gpa, .u32_type, @field(FrameSlotSource, field.name));
@@ -545,55 +674,54 @@ test "frame layout keeps the locals base total when no local was appended" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
-    try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+    try layout.appendPcSlot(gpa, .u32_type);
     try layout.appendParamSlot(gpa, .u32_type);
-    // An empty group occupies zero width, so the base must not read an unset local_start.
+    // An empty group occupies zero width, so the base must not read an unset group start -- and it
+    // stays the parameter boundary even after a group that comes later is appended.
     try std.testing.expectEqual(@as(u32, 2), layout.localBase());
     // The child group may follow the params directly; the rank only has to not move backwards.
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 2), layout.childSlot());
     try std.testing.expectEqual(@as(u32, 2), child_index);
     try std.testing.expectEqual(@as(u32, 2), layout.localBase());
+    try std.testing.expectEqual(GroupWindow{ .start = 2, .end = 3 }, layout.window(.child));
 }
 
 test "a slot records a declared alignment only when it exceeds its type's own" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
-    try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+    try layout.appendPcSlot(gpa, .u32_type);
     const slot = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
-    const natural: InternPool.Alignment = .@"4";
-    // A declaration the type already satisfies would floor to the same offset, so it records
+    const natural: Alignment = .@"4";
+    // A declaration the slot type already satisfies floors to the same offset, so it records
     // nothing; the byte alone would mark the whole frame tuple `any_aligned_fields`.
     layout.requireSlotAlign(slot, .@"4", natural);
-    try std.testing.expectEqual(InternPool.Alignment.none, layout.aligns.items[slot]);
+    try std.testing.expectEqual(Alignment.none, layout.aligns.items[slot]);
     layout.requireSlotAlign(slot, .@"2", natural);
-    try std.testing.expectEqual(InternPool.Alignment.none, layout.aligns.items[slot]);
+    try std.testing.expectEqual(Alignment.none, layout.aligns.items[slot]);
     // One that exceeds it is the promise the layout has to keep.
     layout.requireSlotAlign(slot, .@"16", natural);
-    try std.testing.expectEqual(InternPool.Alignment.@"16", layout.aligns.items[slot]);
+    try std.testing.expectEqual(Alignment.@"16", layout.aligns.items[slot]);
     // A weaker later request cannot lower what a stronger one already claimed.
     layout.requireSlotAlign(slot, .@"8", natural);
-    try std.testing.expectEqual(InternPool.Alignment.@"16", layout.aligns.items[slot]);
+    try std.testing.expectEqual(Alignment.@"16", layout.aligns.items[slot]);
 }
 
-test "frame layout accepts a repeated rank and refuses to move backwards" {
+test "frame layout keeps a repeated rank and the first group start where it was" {
     const gpa = std.testing.allocator;
     var layout: FrameLayout = .{};
     defer layout.deinit(gpa);
-    try layout.appendPcSlot(gpa, Type.fromInterned(.u32_type));
+    try layout.appendPcSlot(gpa, .u32_type);
     _ = try layout.appendLocalSlot(gpa, .u32_type, .alloc);
     // A second local stays in the same group and keeps the group start where it was, whatever
     // asked for it.
     _ = try layout.appendLocalSlot(gpa, .u32_type, .register_value);
     try std.testing.expectEqual(@as(u32, 1), layout.localBase());
-    try std.testing.expectEqual(@as(u32, 1), layout.local_start);
     _ = try layout.appendLocalSlot(gpa, .u32_type, .value_container);
-    try std.testing.expectEqual(@as(u32, 1), layout.local_start);
+    try std.testing.expectEqual(@as(u32, 1), layout.window(.locals).start);
     // The pc occupies field zero, so the child zone starts at slot four, not three.
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 4), child_index);
-    // Moving backwards is refused by an always-on check (not a debug assertion), so a
-    // mis-ordered append fails in every build mode of the compiler.
     try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
 }

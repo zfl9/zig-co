@@ -610,7 +610,8 @@ const BodyEmission = struct {
     fn emit(self: *BodyEmission) FailureChannel.Error!void {
         const gpa = self.gpa;
         const frame = &self.slot_layout.frame;
-        const child_slot = if (frame.has_child) frame.childSlot() else 0;
+        // A leaf body has no child zone: it is asked for its slot only where a call site names it.
+        const child_slot = if (frame.window(.child).len() == 0) 0 else frame.childSlot();
         // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
         // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
         // checkPlan proved every site carries a continuation label, so the unwrap below cannot trap.
@@ -671,7 +672,7 @@ const BodyEmission = struct {
             sema,
             self.emitted_body.items,
             self.frame_access.frame_ptr_inst,
-            if (self.result_ptr) |rp| rp.insts[1] else null,
+            if (self.result_ptr) |rp| rp.resultPtrInst() else null,
             self.session.plan.label_count,
             self.session.plan.label_count + 1,
             self.session.plan.missed_refs,

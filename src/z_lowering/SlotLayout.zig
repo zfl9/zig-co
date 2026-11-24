@@ -137,7 +137,9 @@ pub fn init(
     var layout: SlotLayout = .{};
     errdefer layout.deinit(gpa);
     const frame = &layout.frame;
-    try frame.appendPcSlot(gpa, session.plan.pc_ty);
+    // `FlatPlan.pc_ty` is a `Type`; the layout's append family takes interned types, because a
+    // layout slot is storage and never a query.
+    try frame.appendPcSlot(gpa, session.plan.pc_ty.toIntern());
     for (inputs.user_params) |arg_inst| {
         try frame.appendParamSlot(gpa, AirView.dataOf(sema, arg_inst).arg.ty.toType().toIntern());
     }

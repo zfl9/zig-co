@@ -142,9 +142,8 @@ fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!Fram
     var by_source: FrameSourceTallies = .{};
     var largest_slot_bytes: u64 = 0;
     const frame = &layout.frame;
-    const local_start = frame.localBase();
-    const local_end: u32 = if (frame.has_child) frame.child_start else @intCast(frame.types.items.len);
-    for (frame.types.items[local_start..local_end], frame.local_sources.items) |field_ty, source| {
+    const locals = frame.window(.locals);
+    for (frame.types.items[locals.start..locals.end], frame.local_sources.items) |field_ty, source| {
         const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
         const tally = by_source.of(source);
         tally.count += 1;
@@ -521,16 +520,20 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
     // currencies in a layout change, so they are counted apart. Tail padding has no group and is
     // counted on its own.
     const FrameGroup = struct {
-        start: u32,
-        present: bool,
+        window: FrameLayout.GroupWindow,
         size: u64 = 0,
         padding: u64 = 0,
     };
+    // The four groups in rank order. The layout answers each window, so this report slices the
+    // slots the same way every other consumer does instead of re-deriving where a group ends.
+    // The pc and parameter groups are never absent, so their windows are constants: the pc is the
+    // one field the layout publishes an index for, and the parameters follow it.
+    const param_base = FrameLayout.paramSlotFieldAt(0);
     var groups = [_]FrameGroup{
-        .{ .start = 0, .present = true }, // pc
-        .{ .start = frame.param_start, .present = true }, // params
-        .{ .start = frame.localBase(), .present = frame.has_locals }, // locals
-        .{ .start = frame.child_start, .present = frame.has_child }, // child
+        .{ .window = .{ .start = FrameLayout.pc, .end = param_base } }, // pc
+        .{ .window = .{ .start = param_base, .end = FrameLayout.paramSlotFieldAt(frame.param_count) } }, // params
+        .{ .window = frame.window(.locals) }, // locals
+        .{ .window = frame.window(.child) }, // child
     };
     var tail: u64 = 0;
     {
@@ -538,21 +541,14 @@ pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: 
         // asks for the frame tuple's offsets.
         const frame_size = try frame_ty.abiSizeSema(pt);
         var previous_end: u64 = 0;
-        for (groups, 0..) |group, group_index| {
-            if (!group.present) continue;
-            var end: u32 = @intCast(frame.types.items.len);
-            for (groups[group_index + 1 ..]) |next| {
-                if (next.present) {
-                    end = next.start;
-                    break;
-                }
-            }
-            for (group.start..end) |field_index| {
+        for (&groups) |*group| {
+            if (group.window.len() == 0) continue;
+            for (group.window.start..group.window.end) |field_index| {
                 const field_size = try Type.fromInterned(frame.types.items[field_index]).abiSizeSema(pt);
                 const offset = frame_ty.structFieldOffset(field_index, pt.zcu);
-                if (offset > previous_end) groups[group_index].padding += offset - previous_end;
+                if (offset > previous_end) group.padding += offset - previous_end;
                 previous_end = offset + field_size;
-                groups[group_index].size += field_size;
+                group.size += field_size;
             }
         }
         if (frame_size > previous_end) tail = frame_size - previous_end;
