@@ -603,8 +603,12 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = """            .block => {
                 try self.recordMember(body_id, inst, &previous);
-                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .child_body;
-                if (try self.recordBody(child)) |reason| return reason;
+                const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{
+                    .body_id = body_id,
+                    .inst = inst,
+                    .reason = .child_body,
+                };
+                if (try self.recordBody(child)) |failure| return failure;
             },"""
 assert t.count(old) == 1
 new = """            .block => {
