@@ -398,12 +398,16 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 记录层
 
-#### `FlatPlan.zig`（168 行，3 pub，1 test）
-- **职责**：纯数据计划：每个体一个入口标签（体 0 = 标签 0）、每个容器一个 join 标签
-  （`after_label`）、每个挂起点一个续点标签（`cont_label`）与稠密序号（`suspend_ordinal`）、
-  `pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属（`lowered_try_of`），以及
-  与计划同寿命的操作数审计记录（`missed_refs`，由 `build` 自己扫描）与缺口原因（`audit_reason`）。
-  重建时 `build` 通过参数接管已有的替身表，不重新发现替身。
+#### `FlatPlan.zig`（166 行，2 pub，1 test）
+- **职责**：纯数据计划：每个体一个入口标签（`body_label_of`，体 0 = 标签 0）、每个容器一个
+  join 标签（`join_label_of`）、每个挂起点一个续点标签（`continuation_label_of`）与稠密序号
+  （`suspend_ordinal_of`）、`pc_ty` 自适应、循环的回边目标（`loop_body_of`）、try 替身归属
+  （`lowered_try_of`），以及 `build` 自己扫描的操作数审计记录（`missed_refs`）。重建时
+  `build` 通过参数接管已有的替身表，不重新发现替身。字段名一律带 `_of`（`_of` 前是被查出的
+  值），所以"同结构里两种拼法"不再是读者要猜的事。
+- **缺口不写进计划**：`build` 读不回某个体的成员时直接 `abortCompilation`（`BodyTree.tabledBodyRef`
+  是同一判据的具名入口），因为体表由本 pass 自己登记，"登记了却读不回"没有任何用户可改的形状能
+  造成，也不该变成计划里的一个字符串槽。
 - **不做**：控制流走查、发射序和放置判据。唯一的审计扫描只产出 `missed_refs`，不回答任何
   放置问题。**它的顺序不是发射顺序，也不需要是**——标签是名字，不是位置。
 - **第一处**：模块 doc 与 `build` 的 doc。

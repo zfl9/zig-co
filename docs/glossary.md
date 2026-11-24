@@ -37,7 +37,7 @@
 | segment（段） | 放置判据的单位：发射序 CFG 上**不穿任何挂起点**的一条执行路径。一个 drive 可以执行多个 segment（`zcall` callee 同步完成时），同一个 segment 也可以被循环执行多次。读与定义同 segment ⇔ **每一条** def→read 路径都不穿挂起点（即值不在任何挂起边上活跃）；定义在挂起点上时可用点是它的续点（它自己那次挂起不算），绕回定义重新执行的路径送的是新值、不算跨挂起。挂起点是**潜在**挂起：`zcall` 即使 callee 同步完成也切 segment；`@yield` 同时结束 segment 与 drive，`zcall` 只在 callee 返回 `yielded` 时结束 drive。与 drive 的分工：drive 是调用/频率单位，segment 是存活/放置单位 | `SuspensionGraph.classifySuspendCrossing` / `SuspendCrossing.none` |
 | segment number（段号，已退役） | 旧判据的线性近似：段号 = 一条指令之前有几个挂起点；seg_of 表随判据一起退役。现在的 segment（上一行）是它在发射序 CFG 上的正确形式；different_segment／loop_carried 两个理由词也已退役，只作历史词 | `SuspensionGraph` |
 | body | AIR block/loop/cond 臂等指令体（成员表由 body tree 记录；种类统一为 `BodyKind`） | `BodyTree.BodyInfo` / `BodyKind` |
-| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧） | `FlatPlan.suspend_points` / `EmissionOrder.suspend_points` |
+| suspend point | `z_yield`/`z_call` 挂起点（跨它 def→use 需 spill 或经帧）；集合的唯一权威是 `TagSets.suspend_point`，plan/发射序/图三处都问它 | `TagSets.suspend_point` / `FlatPlan.suspend_points` / `EmissionOrder.suspend_points` |
 | cancel cleanup（取消清理） | `@cancel` 时执行的那段 defer 体的清理（产物 **defer cleanup body**）：Sema 把它的成员当一段 `air_extra` 表记下，并把 `{off, len}` 写进拥有它的 `zcall` 站自己的 `Air.ZCall` payload；pass 按这对词把它当普通 body 打标签、排序、splice；借 LLVM coroutine lowering 的 cleanup block，不是“排空队列”。分层：ZIR tag 按 payload 命名（`z_defer_cleanup` = live plain defers 的克隆，AstGen 在每个有 live plain defer 的 zcall 站发出、errdefer 排除），执行由续点的 `task.canceling` 门控；`cleanup_body` 是产物类别 | `Air.ZCall` / `zirZDeferCleanup` / `writeCleanupBody` |
 | cancel guard（取消门） | zcall done 路在 caller 继续前读 `task.canceling` 并切断**tail**（该站点之后的 caller 代码）的分支；有 live plain defer 时先 splice 该站点的 cancel cleanup。纯 return（无 live defer、结果直写且本帧不读）的站点省略，判据在 `collectCallTails`；drive tail 仍是终态 `.canceled` 的唯一翻译点。分支权重把 cancel prong 标成 `.unlikely`（不是 `.cold`：扁平 `z_cond_br` 的 cold 没有块级落点） | `emitCancelGuard` / `collectCallTails` |
 | cancel arm（取消臂） | cancel guard 的 then 侧：站点 done 路上一条 `z_cond_br` 的取消目标，落到 cleanup body 的 label（没有 cleanup 则落 `done_label`）。cleanup 以 `z_br(done_label)` 收尾，所以这条臂**不执行站点之后的 tail，也不执行本帧自己的 `ret` 投递**。臂上的 frame 完好——frame 没有“被切断”这个动作，被切断的只是代码路径。只有含 `zcall` 的 body 拥有它：`emitCancelGuard` 的唯一调用点是 `emitChildCall`，`@yield` 没有 guard | `emitCancelGuard` / `emitChildCall` / `done_label` |
@@ -69,13 +69,13 @@
 | `AllocStorage`（`alloc` 存储命名空间） | 一个 `.alloc` 局部能否留栈的全部判据，按所有者收进一个命名空间：`State`（值携带地址的形状）/ `UseRole`（一次 use 做什么，tagged union 而非一组 bool）/ `Flow`（派生闭包走查）/ `Placement`（答案）/ `PromotionReason`（理由闭集）。收拢的理由是这些是**同一个论证**，不是并列话题；分层的理由是一次 use 只有一个判决，`Flow` 只消费它 | `AllocStorage.State` / `AllocStorage.UseRole` / `AllocStorage.Flow` |
 | 一次 use 的判决 | `AllocStorage.UseRole`：`access`／`borrow`／`observe`／`carrier_field`／`silent`／`escape`／`derive(state, target)`。纯函数 `AllocStorage.useRole(tag)` 返回 `?UseRole`，`null` 表示判决取决于被跟踪值的 `State`、交给 `Flow.classify` 的逐 tag 表。**call 族的判决属于 site 而不是 tag**：表里一律 `escape`，`@spawn` 首驱由 `Flow.classify` 查 `EmissionOrder.SpawnFirstCalls` 先判成 `borrow` | `AllocStorage.useRole` / `AllocStorage.Flow.classify` |
 | promotion（提升 / 帧内提升） | `alloc` 局部因跨挂起存储访问、跨 segment 派生观察或地址逃逸而把存储放进帧：`AllocStorage.decidePlacement` 返回 `.frame(reason)` 的那些，占 `locals` 组的槽；与存储同一个 segment 的派生访问可以留栈。与值级 spill 分工（值走 spill，局部走 promotion）。词源是 LLVM `coro.outside.frame`（“promoted to the coroutine frame”）与 GCC coroutines.cc；退役的 demote 不用于这个方向（LLVM 的 DemoteRegToStack 是 register→stack） | `AllocStorage.Placement` / `AllocStorage.PromotionReason` / `alloc-promotion:` / `appendLocalSlot` |
-| suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址 | `FlatPlan.suspend_ordinal` / `FlatPlan.suspend_points` |
+| suspend_ordinal | 挂起点在挂起点表里的零基序号；pc 存的是它 +1（入口 label 占 case 0），故恢复只需稠密序号、不需地址。表名带 `_of`：`suspend_ordinal_of` 是指令 → 序号，序号本身仍叫 suspend ordinal | `FlatPlan.suspend_ordinal_of` / `FlatPlan.suspend_points` |
 | entry | 首入口：pc=0 经 dispatch 直达的第一个恢复点 | `emitEntryDispatch` |
 | resume 1..N | 挂起点恢复点；**resume block** = resume block head（续点 label）＋ 把跨挂起态还原为帧内可读态，随后是调用点自己的 call 或 yield 的继续 | `emitBody` |
 | resume block（续点块） | 恢复点的前半段（**代码段视角**）：resume block head（续点 label）+ 把跨挂起态还原为帧内可读态（child frame 指针/值重派生；yield 的 resume 值由 resume value save 从 `.resuming` payload 装入帧槽）。与 **materialize（物化）** 是**同一张 `yield_frame` 表的两个视角**——**materialize（物化）** 是**规划视角**（哪些值需要进槽），**resume block** 是**发射视角**（那段代码长什么样）；两术语并存，不合并 | `emitChildCall` / `emitYieldResumeSave` |
 | dispatch（派发） | entry 的 [pc load, switch] 动态分派：pc 是**稠密序号**（见下条），case 值 = 0..N（0 = 入口，1..N = N 个挂起点的续点）、case 体是一跳到对应恢复点的 `z_br`；**不取 blockaddress、不含 indirectbr**（这两样正是 LLVM 的 never-inline 理由 ✓ 故派发形状直接决定 lowered zfn 能不能被内联）；LLVM 自己可能把稠密 switch 降成 rodata 跳表 ✓ 不影响可内联性 ✓ 函数内除 entry 与用户 `switch`（master `switch_br`）外**全静态** `z_br`/`z_cond_br` | `appendSwitchBr` 调用点 |
 | pc | 帧首槽（宽度由 `FlatPlan.pc_ty` 按挂起点数自适应取 `u8`/`u16`/`u32`）：**稠密序号** —— 0 = 入口 ✓ k+1 = `suspend_ordinal` 里第 k 个挂起点；挂起点写**常量**（一条 store ✓ 旧为 labeladdr/sub/trunc/store 四条），entry 读回后用 **switch** 派发（既不是地址、也不是跳表条目）。`zcall` 只在 yielded 边的 site-local 块写，done 路不写 | `FrameLayout.pc` / `FlatPlan.pc_ty` / `suspend_ordinal` / `resumePcRef` / `appendSwitchBr` / `flushYieldEdges` |
-| dispatch 表 | 派发 switch 的目标 label 表 = [入口 label 0, 第 1..N 个挂起点的续点 label]；`done`/`yield` 是出口 tail 的静态标签，不进派发 case | `BodyEmission.emit` / `FlatPlan.cont_label` |
+| dispatch 表 | 派发 switch 的目标 label 表 = [入口 label 0, 第 1..N 个挂起点的续点 label]；`done`/`yield` 是出口 tail 的静态标签，不进派发 case | `BodyEmission.emit` / `FlatPlan.continuation_label_of` |
 | setup 段 | 每个调用点首次进入段 | `emitChildCall` |
 | materialize（物化） | 跨挂起值出处物化（materialize）；值 → 帧槽 → **resume 点 load**（从帧槽读回；与 resume block 的“装入帧槽”反向）的映射 | `PlanTables.yield_frame` |
 
@@ -84,8 +84,8 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | plain-arm | 双臂形状、无主干挂起点（`suspend_points` 空）：每臂独立尾 | 装配 gate 注释 |
-| sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.after_label` |
-| join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.after_label` |
+| sink shape | 双臂汇入单一收尾恢复点（post 只执行一次 → done 出口）；现由扁平平铺 + 汇入标号表达，无独立标号 | `plan.join_label_of` |
+| join shape | 双臂 + 尾部恢复点（双臂汇入尾 tail；汇入点处 spill stores 一次） | `plan.join_label_of` |
 | straight（直线） | 无臂、无 cond 的平直线形状（扁平计划天然覆盖，无独立识别器） | `BodyTree` / `FlatPlan.build` |
 | flat | 主干挂起点平铺（外层右嵌套重排） | flat 装配注释 |
 
@@ -95,10 +95,10 @@
 |---|---|---|
 | yield | 一次 drive 的挂起出口：lowered zfn 返回 `DriveStatus.yielded`（驱动侧看到挂起） | `Emitter.yield_label` |
 | done | 一次 drive 的完成出口：lowered zfn 返回 `DriveStatus.done` | `Emitter.done_label` |
-| join | 双臂 → 尾部恢复点汇入点（join shape；pc 永不取） | `plan.after_label` |
-| sink | 双臂完成汇入点（sink shape 单一恢复点；pc 永不取） | `plan.after_label` |
+| join | 双臂 → 尾部恢复点汇入点（join shape；pc 永不取） | `plan.join_label_of` |
+| sink | 双臂完成汇入点（sink shape 单一恢复点；pc 永不取） | `plan.join_label_of` |
 | 条件臂 / 臂恢复点 | loop/switch 体内的恢复点 | `emitBody` |
-| cont | 继续点（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.cont_label` |
+| cont | 继续点（cond 展开的 continuation 游标；switch 臂尾跳回点 / 段流展开指针） | `plan.continuation_label_of` |
 
 ## 机制 / 纪律
 

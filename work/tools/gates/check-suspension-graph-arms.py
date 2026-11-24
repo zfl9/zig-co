@@ -69,6 +69,8 @@ from zig_source_ast_client import (  # noqa: E402
 )
 
 CONTAINER_LIST = "container"
+# The pass's suspend-point table; the graph's arm switch must name exactly these tags.
+SUSPEND_LIST = "suspend_point"
 
 # The function whose switches spell the edge rules, the upstream function they are derived from, and
 # the subject both tag switches read.
@@ -99,8 +101,9 @@ VALUE_HELPERS = frozenset({"analyzeOperands"})
 UNREACHABLE_PREFIXES = ("inferred_alloc", "z_")
 
 # The two suspend points the fork makes the graph cut at. Upstream has no suspend tag, so this is the
-# one part of the expected set that cannot be derived.
-SUSPEND_TAGS = frozenset({"z_yield", "z_call"})
+# one part of the expected set the source derives: `TagSets.suspend_point` is the pass's own table,
+# read through `tag_list` below. It is read rather than restated here, because a literal here is a
+# fourth copy of the set and the graph's arm switch is one of the three that has to agree with it.
 
 # Containers the constructor handles before the tag switch, through the two `lowered_try_of` maps.
 LOWERED_TRY = frozenset({"try", "try_cold", "try_ptr", "try_ptr_cold"})
@@ -282,6 +285,7 @@ def main() -> int:
         all_tags = set(air_tag_docs(load_file(args.air)))
         count = tag_count(record, source)
         containers = tag_list(record, source, CONTAINER_LIST)
+        suspends = tag_list(record, source, SUSPEND_LIST)
         answered = graph_arms(record, source, source_set)
         liveness = load_file(args.liveness)
         declared, branch, terminator, liveness_answered = liveness_edges(
@@ -319,7 +323,7 @@ def main() -> int:
 
     groups = {
         "container": declared - LOWERED_TRY,
-        "suspend": SUSPEND_TAGS,
+        "suspend": suspends,
         "terminator": terminator,
         "branch": branch,
     }

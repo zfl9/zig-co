@@ -80,11 +80,16 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `FlatPlan.build`：把指令加入 `plan.suspend_points`，分配 `plan.cont_label` 与 `plan.suspend_ordinal`，
-  并生成与计划同寿命的 `plan.missed_refs`；重建时通过参数接管已有替身表。`PlanSession.checkPlan`
-  会先读 `plan.audit_reason`，再核对三张表的计数与每个续点标签。
-- `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；新原语若在 `z_yield` / `z_call` 之外，
-  还要给出它的续点如何从 `plan.cont_label` 取到。
+- `TagSets.suspend_point`：挂起点的**唯一**集合。plan 用它决定谁拿续点标签、`EmissionOrder` 用它决定谁进
+  自己的挂起点表、图用它给边，三处都不再各自枚举 `z_yield` / `z_call`。新原语先加进这一组
+  （`assertSubset(&suspend_point, &non_register)` 会要求它同时被登记为非寄存器值）。
+- `FlatPlan.build`：把指令加入 `plan.suspend_points`，分配 `plan.continuation_label_of` 与
+  `plan.suspend_ordinal_of`，并生成与计划同寿命的 `plan.missed_refs`；重建时通过参数接管已有替身表。
+  `PlanSession.checkPlan` 核对三张表的计数与每个续点标签，并把 `label_count` 与已发标签对账。
+- `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；
+  续点标签从 `plan.continuation_label_of` 取。
+- `work/tools/gates/check-suspension-graph-arms.py` 从这份源码表读出挂起集合（不再自己写一份字面量），
+  所以"图少一条跨挂起边"这件事由集合本身而不是由门的常量决定。
 - `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起
   不算”都依赖这两个表；新挂起点必须能被 `availabilityPoint` 找到续点。
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
