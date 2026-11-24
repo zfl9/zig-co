@@ -307,15 +307,16 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
     var previous: ?Air.Inst.Index = null;
     var cursor = members.cursor();
     while (cursor.next()) |inst| {
+        // A suspend point is an ordinary member that also cuts the drive: it goes into the order
+        // like any value and into `suspend_points`, which is the list the graph numbers its cut by.
+        // Both questions are asked through `TagSets`, so a suspend tag added to that set reaches
+        // this walk without an arm here -- the two tables cannot disagree about the set.
+        if (TagSets.isSuspendPoint(AirView.tagOf(self.sema, inst))) {
+            try self.recordMember(body_id, inst, &previous);
+            try self.suspend_points.append(self.gpa, inst);
+            continue;
+        }
         switch (AirView.tagOf(self.sema, inst)) {
-            .z_yield => {
-                try self.recordMember(body_id, inst, &previous);
-                try self.suspend_points.append(self.gpa, inst);
-            },
-            .z_call => {
-                try self.recordMember(body_id, inst, &previous);
-                try self.suspend_points.append(self.gpa, inst);
-            },
             .block => {
                 try self.recordMember(body_id, inst, &previous);
                 const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{
@@ -393,8 +394,8 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                     .inst = inst,
                     .reason = .lowered_try,
                 };
-                try self.recordMember(body_id, lowered.flag, &previous);
-                try self.recordMember(body_id, lowered.payload, &previous);
+                try self.recordMember(body_id, lowered.flag_inst, &previous);
+                try self.recordMember(body_id, lowered.payload_inst, &previous);
                 const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
@@ -424,7 +425,7 @@ fn recordStandInBodies(self: *EmissionOrder) void {
     while (try_it.next()) |entry| {
         const body_id = self.body_tree.body_of.get(entry.key_ptr.*) orelse
             abortCompilation("a lowered try has no owning body: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
-        for ([_]Air.Inst.Index{ entry.value_ptr.flag, entry.value_ptr.payload }) |stand_in| {
+        for ([_]Air.Inst.Index{ entry.value_ptr.flag_inst, entry.value_ptr.payload_inst }) |stand_in| {
             alwaysAssert(!self.stand_in_body_of.contains(stand_in), "a lowered-try stand-in was claimed twice", .{});
             self.stand_in_body_of.set(stand_in, body_id);
         }

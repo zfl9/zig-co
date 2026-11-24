@@ -132,7 +132,7 @@ pub fn build(
     /// Lowered-try provenance to adopt instead of discovering it again. A rebuild runs after the
     /// lowering already left its stand-ins in the body, so the table travels with the plan; the
     /// caller hands over ownership and clears its own copy.
-    carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
+    lowered_try_of: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
 ) FailureChannel.Error!void {
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -153,7 +153,7 @@ pub fn build(
             return session.failures.refuse(.{ .shape = shape });
         }
     }
-    plan.* = try FlatPlan.build(sema, body_tree, carried_tries);
+    plan.* = try FlatPlan.build(sema, body_tree, lowered_try_of);
     if (checkPlan(session)) |audit_reason| {
         log.debug("plan-audit-fail: reason={s}", .{audit_reason});
         return session.failures.refuse(.{ .internal = .{ .check = .{ .plan_audit = audit_reason } } });
@@ -190,28 +190,27 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
     const plan = &session.plan;
     const body_tree = &session.body_tree;
     if (!body_tree.complete) return "body-tree walk downgraded";
-    if (plan.audit_reason) |reason| return reason;
-    if (plan.body_label.items.len != body_tree.bodies.items.len) return "body label count mismatch";
-    if (plan.cont_label.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
-    if (plan.suspend_ordinal.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
+    if (plan.body_label_of.items.len != body_tree.bodies.items.len) return "body label count mismatch";
+    if (plan.continuation_label_of.count() != plan.suspend_points.items.len) return "continuation label count mismatch";
+    if (plan.suspend_ordinal_of.count() != plan.suspend_points.items.len) return "continuation ordinal count mismatch";
     for (plan.suspend_points.items, 0..) |suspend_point, suspend_ordinal| {
         // The count check above only balances totals, so each suspend point is checked for both keys it
         // needs downstream. The pc store and the dispatch case both derive from the ordinal, so an
         // ordinal that drifts from the suspend-point order would send a resume to the wrong continuation,
         // and the dispatch reads its label straight out of the map.
-        if (!plan.cont_label.contains(suspend_point)) return "suspend point without a continuation label";
-        if ((plan.suspend_ordinal.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
+        if (!plan.continuation_label_of.contains(suspend_point)) return "suspend point without a continuation label";
+        if ((plan.suspend_ordinal_of.get(suspend_point) orelse return "missing continuation ordinal") != @as(u32, @intCast(suspend_ordinal))) {
             return "continuation ordinal does not follow the suspend-point order";
         }
     }
-    if (plan.label_count != plan.body_label.items.len + plan.after_label.count() + plan.suspend_points.items.len) {
+    if (plan.label_count != plan.body_label_of.items.len + plan.join_label_of.count() + plan.suspend_points.items.len) {
         return "label cursor does not match the issued labels";
     }
     for (plan.suspend_points.items) |suspend_point| {
         if (!body_tree.body_of.contains(suspend_point)) return "suspend point outside every tabled body";
     }
     for (body_tree.yield_sites.items) |yield_site| {
-        if (!plan.cont_label.contains(yield_site.inst)) return "body-tree yield without a continuation label";
+        if (!plan.continuation_label_of.contains(yield_site.inst)) return "body-tree yield without a continuation label";
     }
     // Edge resolution: a break names its container's join, a continue names the loop body it
     // jumps back to, and a non-noreturn child body falls through to its owner's join. Anything
@@ -224,14 +223,12 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
             .main, .block_body, .loop_body, .cleanup_body => {},
             else => {
                 const owner = body_info.owner orelse return "child body without an owner container";
-                if (!plan.after_label.contains(owner)) return "body fall-through without a join label";
+                if (!plan.join_label_of.contains(owner)) return "body fall-through without a join label";
             },
         }
-        const members = if (body_id == 0)
-            AirView.of(sema).getMainBody()
-        else
-            (BodyTree.bodyRefFromOwner(sema, body_tree, @intCast(body_id)) orelse
-                return "tabled body without readable members").get();
+        // Every tabled body's members are readable -- `FlatPlan.build` is what establishes that,
+        // by refusing a body it cannot read -- so this walks the same handle the plan did.
+        const members = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id)).get();
         // A loop body is re-entered by falling off its tail: the emitter hands it its own label
         // as the join, so a member list that runs out of instructions branches back to its own
         // head. Sema only leaves a loop body in place when it ends with `repeat` -- a body whose
@@ -248,7 +245,7 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
                     const target = AirView.dataOf(sema, inst).br.block_inst;
-                    if (!plan.after_label.contains(target)) return "break without a join label";
+                    if (!plan.join_label_of.contains(target)) return "break without a join label";
                 },
                 .repeat => {
                     const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;

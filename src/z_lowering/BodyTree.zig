@@ -484,7 +484,11 @@ pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?Bo
 /// hold its slice themselves); null = body kind not tabled or payload not understood.
 /// Returned as an offset handle: the caller reads through get, so later appends cannot
 /// dangle it.
-pub fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
+///
+/// Every reader outside this file asks for a body by id (`bodyRefById`), which is the form that
+/// answers for the main body as well; this half is the owner-keyed descent those callers reach
+/// through it, which is why it stays private.
+fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
     const info = body_tree.bodies.items[body_id];
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);

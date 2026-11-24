@@ -19,6 +19,13 @@ pub const container = [_]Air.Inst.Tag{
     .switch_br, .loop_switch_br, .dbg_inline_block,
 };
 
+/// Tags where a drive ends: the pc dispatch re-enters the body after one. The plan gives each a
+/// continuation label and a dense ordinal, the emission order records the same instructions in its
+/// own list, and the graph cuts its segments there; all three read this one set, so a suspend tag
+/// added to two of them fails the build instead of silently leaving the third with an older
+/// control flow.
+const suspend_point = [_]Air.Inst.Tag{ .z_yield, .z_call };
+
 /// Tags the flat emitter does not keep in a register, besides the containers. Each group below
 /// answers with its own mechanism; a tag that turns up in none of them is a decision nobody made.
 const non_register = [_]Air.Inst.Tag{
@@ -109,6 +116,7 @@ comptime {
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
     assertDisjoint(&container, &non_register);
+    assertSubset(&suspend_point, &non_register);
     assertSubset(&reads_nothing, &emits_nothing);
     assertSubset(&emits_nothing, &non_register);
     assertSubset(&kept_void, &non_register);
@@ -161,6 +169,13 @@ pub fn isContainer(tag: Air.Inst.Tag) bool {
 pub fn isRegisterValue(tag: Air.Inst.Tag) bool {
     if (isContainer(tag)) return false;
     return !contains(&non_register, tag);
+}
+
+/// True for the tags where a drive ends. The plan, the emission order and the graph each keep their
+/// own list of these, and each asks here rather than enumerating the tags again: a tag the three
+/// disagree on would cut a segment where no resume follows, which no later check can see.
+pub fn isSuspendPoint(tag: Air.Inst.Tag) bool {
+    return contains(&suspend_point, tag);
 }
 
 /// True for the tags the body walk lays no instruction down for: the flattening erases the record, so

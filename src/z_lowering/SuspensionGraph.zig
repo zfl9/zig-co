@@ -64,9 +64,9 @@ resume_of: []u32 = &.{},
 /// row, `no_node` for every other node. A value a suspend point delivers must not be reported as
 /// crossing that same point: it comes into existence on the far side of it.
 ///
-/// Not `FlatPlan.suspend_ordinal`: that one numbers the resume `pc` cases in body-scan order and
-/// ends up in the frame; this one is a bit position in the reach rows, follows emission order, and
-/// never leaves this graph. Sharing the word would invite a body that passes one for the other.
+/// Not `FlatPlan.suspend_ordinal_of`: that one numbers the resume `pc` cases in body-scan order
+/// and ends up in the frame; this one is a bit position in the reach rows, follows emission order,
+/// and never leaves this graph. Sharing the word would invite a body that passes one for the other.
 suspend_bit: []u32 = &.{},
 /// Suspend node per bit; the seed of the resume-reach sweep and of `cut_rows`.
 suspend_nodes: []u32 = &.{},
@@ -788,7 +788,7 @@ fn containerContinuation(
     // Not laid down: the only container the emitter takes out of the flow is a lowered try, whose
     // branch reads the flag stand-in and whose value the payload stand-in carries.
     const lowered = emission_order.lowered_try_of.get(container) orelse return null;
-    const payload_node = emission_order.pos_of.get(lowered.payload) orelse return null;
+    const payload_node = emission_order.pos_of.get(lowered.payload_inst) orelse return null;
     return fallThrough(sema, body_tree, emission_order, payload_node);
 }
 
@@ -910,9 +910,9 @@ pub fn build(
         // miss is the body collection and the recording disagreeing, not a shape. Leaving the node or
         // edge out would let `classifySuspendCrossing` answer `none` for a read that really crosses the
         // suspension, and the value such a read needs would be left in storage that does not survive it.
-        const flag_node = emission_order.pos_of.get(entry.value_ptr.flag) orelse
+        const flag_node = emission_order.pos_of.get(entry.value_ptr.flag_inst) orelse
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        const payload_node = emission_order.pos_of.get(entry.value_ptr.payload) orelse
+        const payload_node = emission_order.pos_of.get(entry.value_ptr.payload_inst) orelse
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         try try_flag_to_payload.put(gpa, flag_node, payload_node);
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
@@ -939,7 +939,9 @@ pub fn build(
             try appendEdge(&edges, gpa, continuation);
         } else switch (tag) {
             // A suspend point resumes at its continuation. That edge is what the criterion is about: a
-            // value defined before it and read after it has lost its storage to the suspension.
+            // value defined before it and read after it has lost its storage to the suspension. The
+            // arm's tag set is `TagSets.suspend_point`, the one table the plan and the emission order
+            // read the same question from; `check-suspension-graph-arms.py` holds the two equal.
             .z_yield, .z_call => {
                 const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));

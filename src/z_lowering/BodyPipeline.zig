@@ -531,11 +531,11 @@ const BodyEmission = struct {
         defer signature.deinit(self.gpa);
         const expanded_count = try TaskSpawn.expand(self.pt, self.sema, self.failures);
         if (expanded_count != 0) {
-            var carried_tries = self.session.plan.lowered_try_of;
-            defer carried_tries.deinit(self.gpa);
+            var lowered_try_of = self.session.plan.lowered_try_of;
+            defer lowered_try_of.deinit(self.gpa);
             self.session.plan.lowered_try_of = .empty;
             self.session.reset();
-            try PlanSession.build(self.session, &carried_tries);
+            try PlanSession.build(self.session, &lowered_try_of);
             try PlanSession.buildEmissionOrder(self.session);
             try signature.assertMatches(self.pt, &self.session.plan, &self.session.spill, &self.session.emission_order, &self.session.graph, &self.slot_layout);
         }
@@ -615,10 +615,11 @@ const BodyEmission = struct {
         // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
         // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
         // checkPlan proved every site carries a continuation label, so the unwrap below cannot trap.
+        const entry_label = self.session.plan.body_label_of.items[0];
         var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
         defer dispatch_labels.deinit(gpa);
-        try dispatch_labels.append(gpa, 0);
-        for (self.session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, self.session.plan.cont_label.get(suspend_point).?);
+        try dispatch_labels.append(gpa, entry_label);
+        for (self.session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, self.session.plan.continuation_label_of.get(suspend_point).?);
         const entry = try FrameLayout.emitEntryDispatch(
             &self.writer,
             self.frame_access.pc_ptr_inst.toRef(),
@@ -626,7 +627,7 @@ const BodyEmission = struct {
             dispatch_labels.items,
         );
         try self.emitted_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
-        try self.emitted_body.append(gpa, try self.writer.appendZLabel(0));
+        try self.emitted_body.append(gpa, try self.writer.appendZLabel(entry_label));
         // Recursive emission: the prologue has laid down the shared material, and the walk lays
         // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
         // anywhere leaves the AIR as it was.
@@ -696,7 +697,7 @@ const BodyEmission = struct {
         EmittedBody.assertHiddenRegionsStayTyped(sema, self.emitted_body.items, self.tables.task_ty, frame_ty);
         try self.writer.setMainBody(self.emitted_body.items);
         log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
-            @intFromEnum(self.func_index), self.session.plan.body_label.items.len, self.session.plan.suspend_points.items.len,
+            @intFromEnum(self.func_index), self.session.plan.body_label_of.items.len, self.session.plan.suspend_points.items.len,
         });
         // Cancel-cleanup wiring contract: every cleanup body this plan holds must have been spliced onto
         // its site's cancel arm. A cleanup tabled but never spliced would leave the scopes the caller
@@ -770,14 +771,14 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
             .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
             .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
         });
-        try plan.lowered_try_of.put(gpa, inst, .{ .flag = flag, .payload = payload });
+        try plan.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
     }
     // The stand-ins are not body members, so the shared walker is handed each candidate user
     // explicitly. A user outside every body is never emitted, and its operand is left alone.
     var walker: RefRewriter = .{ .sema = sema };
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (tries.items) |inst| {
-        const payload = plan.lowered_try_of.get(inst).?.payload;
+        const payload = plan.lowered_try_of.get(inst).?.payload_inst;
         for (0..live_count) |user_idx| {
             const user: Air.Inst.Index = @enumFromInt(user_idx);
             if (user == inst) continue;
