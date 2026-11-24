@@ -298,12 +298,15 @@ pub fn assertLayout(self: *const FrameLayout) void {
             alwaysAssert(self.window(group).len() > 0, "frame layout group {s} is empty", .{@tagName(group)});
             previous_start = start;
         } else {
-            // An absent group reports its window at the end of the list, which is the only place a
-            // skipped group can be: nothing may follow it, or it was never skipped.
+            // An absent group reports an empty window at the slot-list end so consumers can slice
+            // without asking whether it exists. That is a reporting convention, not a claim that
+            // nothing follows it: a child zone may sit directly after the parameters when no local
+            // was appended. The order that has to hold is the one checked above for present groups;
+            // this assertion pins the empty-window convention against a future change to `window`.
             const empty = self.window(group);
             alwaysAssert(
                 empty.start == empty.end and empty.start == len,
-                "frame layout absent group {s} is not at the end of the slots",
+                "frame layout absent group {s} does not report an empty window",
                 .{@tagName(group)},
             );
         }
@@ -640,6 +643,18 @@ test "frame layout assert accepts the empty-group shapes and the full rank order
         defer layout.deinit(gpa);
         try layout.appendPcSlot(gpa, .u32_type);
         layout.assertLayout();
+    }
+    // A child zone with no locals group: the skipped group reports an empty window at the list
+    // end, while the later group still owns its slots.
+    {
+        var layout: FrameLayout = .{};
+        defer layout.deinit(gpa);
+        try layout.appendPcSlot(gpa, .u32_type);
+        try layout.appendParamSlot(gpa, .u32_type);
+        _ = try layout.appendChildSlot(gpa, .u32_type);
+        layout.assertLayout();
+        try std.testing.expectEqual(GroupWindow{ .start = 3, .end = 3 }, layout.window(.locals));
+        try std.testing.expectEqual(GroupWindow{ .start = 2, .end = 3 }, layout.window(.child));
     }
     // A locals group and a child zone, with no parameter slot appended.
     {
