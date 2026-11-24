@@ -628,6 +628,44 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 无论哪种做法，**不要**为了省事把自己的改动和对方的一起提交——对方的改动没有经过它自己的验证，
 它的提交信息也不该由你写。
 
+### 5.4 `git worktree`：隔离源码树，不隔离仓库
+
+`git worktree add` 给一个工作区另开一套完整的树根（`PROJ_ROOT` 与它的 `build/`、`work/cache/`、
+`work/log`、`work/tmp`），因此两套源码可以各自构建、各自跑矩阵而不互相踩。它是**分支级或长期并行
+源码树**的工具，不是并行会话的工具。
+
+**它挡不住会话间的事故，判据是 git 自己怎么分家**：
+
+| 属于 | 内容 | 会话 A 的动作会不会碰到 B |
+|---|---|---|
+| 每个 worktree 自己一份 | 工作区文件、`index`、`HEAD`、`work/{cache,log,tmp}` | 不会（`reset --hard`、`checkout .`、`clean` 只影响它自己那棵树） |
+| 整仓共享（common-dir） | 对象库、`refs/heads`、`refs/tags`、**`refs/stash`** | **会** |
+
+第二行是本节真正的判据：`git stash` 写的是 `refs/stash`，`git rebase`／`--amend` 动的是共享 refs，
+两者都在 common-dir 里。**换一个 worktree 不等于换一个仓库**，所以 §5.1 的禁止清单在 worktree 里
+逐条照旧。把它当“我不在别人那棵树上，所以安全”的许可，正是它最容易造成的误判。
+
+两个直接后果：
+
+- **同一分支开不了第二个 worktree**。`git worktree add <path> master` 在 `master` 已 checkout 时被拒；
+  唯一绕法是 `--detach`，但 detached worktree 的提交写进一个没人跟踪的游离 HEAD，`refs/stash` 仍然
+  共享——隔离收益归零，只省下换分支的动作。
+- **隔离的前提是先把工作落地**。让 worktree 真正起作用的不是它自己，而是 §5.2 的“落地即提交”：
+  已提交的东西在对象库里，任何会话的 `reset`／`stash` 都碰不到。仓里至今唯一一次（未提交改动被
+  另一会话的无路径 `git stash` 整体收走）正是 §5.1 的禁止操作被执行了一次，换 worktree 只会换掉
+  被收走的文件所在的那棵树。
+
+**成本**（实测，本仓）：一个 checkout 的源码树 288M；`build/` 901M、`work/cache/` 2.1G **按树各一份**
+（`iter` 那棵是 903M + 1.5G）。所以新开一棵等于多一整份构建产物与缓存预算，外加一次
+`build.sh --full`——`build.sh` 自己的读数是 7-17m，改一行源码是 ~2-5m。
+先问树要解决什么：**两个分支各自长期可构建**用它是对的（`iter` 就是这样，它有自己的 `build/stage3`）；
+**两个会话改同一批文件**它一点忙也帮不上。
+
+**工具的根判定依赖 `.git` 存在**：普通克隆里 `.git` 是目录，worktree 里它是一个几十字节的文本指针
+文件，`work/tools/lib/dir.sh` 与 `lib/repo.py` 都只判 `-e .git`／`exists()`，所以每棵 worktree 天然得到
+自己的 `PROJ_ROOT` 与整份 `work/` 树。新增代码若把“本仓”写成“有 `.git` 目录”，它在 worktree 里会
+静默指错树根——判据是 `.git` **存在**，不是它的类型。
+
 ## 6. 版本策略
 
 **核心目标**：跟随上游 zig 版本，保持与现有 zig 代码库/项目兼容；
