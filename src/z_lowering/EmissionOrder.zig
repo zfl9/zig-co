@@ -362,6 +362,7 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                 if (try self.recordBody(else_id)) |failure| return failure;
             },
             .switch_br, .loop_switch_br => {
+                AirView.assertSwitchPayloadFits(self.sema, inst);
                 try self.recordMember(body_id, inst, &previous);
                 // Name the view: it copies the extra table's pointer and length, so the window it
                 // is good for ends at the next append (the trap `writeSwitchBody` documents).

@@ -107,6 +107,7 @@ fn collectBodyTargets(
             // cannot see the branches inside them: without this edge the case paths leave the
             // graph, and a definition a case can bypass passes as a dominator.
             .switch_br, .loop_switch_br => {
+                AirView.assertSwitchPayloadFits(sema, inst);
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_it = unwrapped.iterateCases();
                 while (case_it.next()) |case| {

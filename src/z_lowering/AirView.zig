@@ -114,8 +114,9 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
 /// The one bounds guard for `air_extra` windows: a payload range is arithmetic on the `u32` an
 /// instruction names, and the addition that reaches its end is done in `usize` so a bad offset
 /// cannot wrap into a valid-looking range in a safety-off build. `BodyTree.walkBody` audits the
-/// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow, and
-/// `InstLoc` checks the header it is about to decode (see `assertHeaderFits`).
+/// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow,
+/// `checkedHeader` checks a payload header before it is decoded, and `switchPayloadFits` checks a
+/// whole switch payload before `unwrapSwitch`/`CaseIterator` walk it.
 pub fn windowFits(total: usize, start: usize, len: usize) bool {
     return start <= total and len <= total - start;
 }
@@ -136,6 +137,78 @@ pub fn assertHeaderFits(
     if (!windowFits(live, offset, words))
         abortCompilation("payload header outside extra: inst={d} tag={s} off={d} words={d} live={d}", .{
             @intFromEnum(inst), @tagName(tagOf(sema, inst)), offset, words, live,
+        });
+}
+
+/// The word count one extra payload header occupies. `Air.SwitchBr` counts its two header words
+/// here; the hint bags and case records behind them are sized by `switchPayloadFits`.
+pub fn headerWords(comptime T: type) usize {
+    return @typeInfo(T).@"struct".fields.len;
+}
+
+/// Decode one extra header, checked against the live table first. A caller with no downgrade to
+/// spend uses this instead of `extraData`: a header past the table would decode the neighbouring
+/// payload as a length, whose body then points anywhere. The return type is `Air.extraData`'s own
+/// anonymous struct rather than a hand-written twin: Zig does not treat two structurally equal
+/// anonymous structs as the same type.
+pub fn checkedHeader(
+    sema: *const Sema,
+    comptime T: type,
+    inst: Air.Inst.Index,
+    payload: u32,
+) @TypeOf(Air.extraData(undefined, T, payload)) {
+    assertHeaderFits(sema, inst, payload, headerWords(T));
+    return of(sema).extraData(T, payload);
+}
+
+/// Whether one switch payload's header, hint bags, every case record (header, items, ranges,
+/// body) and the else body all lie inside `air.extra`.
+///
+/// `Air.unwrapSwitch` and `Air.UnwrappedSwitch.CaseIterator` decode this layout without window
+/// checks, so a caller validates the whole payload here before it lets either read. The walk
+/// follows `Air.SwitchBr`'s stated layout: two header words, `hintBagCount` bag words, one
+/// `Air.SwitchBr.Case` plus its trailing words per case, then the else body.
+pub fn switchPayloadFits(air: Air, payload: u32) bool {
+    const live = air.extra.items.len;
+    if (!windowFits(live, payload, headerWords(Air.SwitchBr))) return false;
+    const switch_br = air.extraData(Air.SwitchBr, payload);
+    const cases_len: usize = switch_br.data.cases_len;
+    const bag_count: usize = Air.SwitchBr.hintBagCount(switch_br.data.cases_len);
+    var cursor: usize = switch_br.end;
+    if (!windowFits(live, cursor, bag_count)) return false;
+    cursor += bag_count;
+    const case_words = headerWords(Air.SwitchBr.Case);
+    for (0..cases_len) |_| {
+        if (!windowFits(live, cursor, case_words)) return false;
+        const case_header = air.extraData(Air.SwitchBr.Case, cursor);
+        cursor = case_header.end;
+        const items_len: usize = case_header.data.items_len;
+        if (!windowFits(live, cursor, items_len)) return false;
+        cursor += items_len;
+        const ranges_words: usize = @as(usize, case_header.data.ranges_len) * 2;
+        if (!windowFits(live, cursor, ranges_words)) return false;
+        cursor += ranges_words;
+        const body_len: usize = case_header.data.body_len;
+        if (!windowFits(live, cursor, body_len)) return false;
+        cursor += body_len;
+    }
+    return windowFits(live, cursor, switch_br.data.else_body_len);
+}
+
+/// Prove a complete switch payload fits before `unwrapSwitch`/`CaseIterator` read it. The tag is
+/// checked first: `pl_op` is the switch's own union member, and `unwrapSwitch`'s guard against a
+/// foreign tag is `unreachable`, which a release build removes.
+///
+/// Returns nothing on purpose: `Air.UnwrappedSwitch` stores a pointer to the `Air` it was called
+/// on, so callers keep the view in a local and call `view.unwrapSwitch` themselves.
+pub fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
+    const tag = tagOf(sema, inst);
+    if (tag != .switch_br and tag != .loop_switch_br)
+        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(tag), @intFromEnum(inst) });
+    const payload = dataOf(sema, inst).pl_op.payload;
+    if (!switchPayloadFits(of(sema), payload))
+        abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
+            @intFromEnum(inst), @tagName(tag), payload, sema.air_extra.items.len,
         });
 }
 
@@ -255,6 +328,27 @@ pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef
     };
 }
 
+/// The function body as an offset handle, checked against the live table first. The main body has
+/// no instruction to name it: the reserved `main_block` word holds the `Air.Block` payload offset.
+/// An absent or out-of-range header is the same layer disagreement as a container header, so it
+/// aborts here instead of letting `Air.getMainBody` slice from it.
+pub fn mainBodyRef(sema: *const Sema) BodyRef {
+    const air = of(sema);
+    const items = air.extra.items;
+    const header_index = @intFromEnum(Air.ExtraIndex.main_block);
+    if (header_index >= items.len)
+        abortCompilation("main block header absent: live={d}", .{items.len});
+    const payload = items[header_index];
+    if (!windowFits(items.len, payload, headerWords(Air.Block)))
+        abortCompilation("main block payload outside extra: off={d} live={d}", .{ payload, items.len });
+    const block = air.extraData(Air.Block, payload);
+    if (!windowFits(items.len, block.end, block.data.body_len))
+        abortCompilation("main body outside extra: off={d} len={d} live={d}", .{
+            block.end, block.data.body_len, items.len,
+        });
+    return borrowBody(sema, block.end, block.data.body_len);
+}
+
 /// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
 /// container tags listed below have children here: a switch's case and else bodies are expanded by
 /// the callers, which walk each prong body and ask this function about the instructions inside it.
@@ -326,4 +420,33 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
         else => {},
     }
     return children;
+}
+
+test "switch payload validation covers the header, hint bags, cases, and else body" {
+    const gpa = std.testing.allocator;
+    var extra: std.ArrayListUnmanaged(u32) = .empty;
+    defer extra.deinit(gpa);
+    // cases_len=2, else_body_len=1, one hint bag, then two case records and the else body.
+    try extra.appendSlice(gpa, &.{
+        2, 1, // SwitchBr
+        0, // hint bag for cases_len=2
+        1, 1, 2, 0, 0, 0, 0, 0, // case 0: items_len=1, ranges_len=1, body_len=2
+        0, 0, 1, 0, // case 1: items_len=0, ranges_len=0, body_len=1
+        0, // else body
+    });
+    const valid: Air = .{ .instructions = undefined, .extra = extra };
+    try std.testing.expect(switchPayloadFits(valid, 0));
+
+    // Every proper prefix cuts a window the payload declares, so none may pass.
+    var cut: usize = 0;
+    while (cut < extra.items.len) : (cut += 1) {
+        const shorter: Air = .{ .instructions = undefined, .extra = .{ .items = extra.items[0..cut] } };
+        try std.testing.expect(!switchPayloadFits(shorter, 0));
+    }
+
+    var header_only: std.ArrayListUnmanaged(u32) = .empty;
+    defer header_only.deinit(gpa);
+    try header_only.appendSlice(gpa, &.{ std.math.maxInt(u32), 0 });
+    const huge: Air = .{ .instructions = undefined, .extra = header_only };
+    try std.testing.expect(!switchPayloadFits(huge, 0));
 }

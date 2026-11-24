@@ -66,7 +66,7 @@ pub fn decode(
     }
     const z_inst_data = AirView.dataOf(sema, z_inst);
     const callee_result_ty: Type = z_inst_data.ty_pl.ty.toType();
-    const z_call_payload = AirView.of(sema).extraData(Air.ZCall, z_inst_data.ty_pl.payload).data;
+    const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, z_inst, z_inst_data.ty_pl.payload).data;
     const inner_call_inst = z_call_payload.inner_call;
     if (AirView.tagOf(sema, inner_call_inst) != .call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));

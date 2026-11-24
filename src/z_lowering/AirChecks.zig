@@ -165,6 +165,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             // `childrenOf`'s fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
+                AirView.assertSwitchPayloadFits(sema, inst);
                 const switch_view = AirView.of(sema);
                 const unwrapped_switch = switch_view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
@@ -272,6 +273,7 @@ fn checkEmitOrder(
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
         // `childrenOf`'s fixed slots cannot hold multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
+            AirView.assertSwitchPayloadFits(sema, inst);
             const switch_view = AirView.of(sema);
             const unwrapped_switch = switch_view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
@@ -320,7 +322,7 @@ pub fn assertLowered(sema: *const Sema) void {
     // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
     // instruction inside a `defer` expands, so the self-description check reaches them through
     // the sites that own them -- the same `.z_call` arm the search and the locator use.
-    assertBodyShape(sema, AirView.of(sema).getMainBody(), 0);
+    assertBodyShape(sema, AirView.mainBodyRef(sema).get(), 0);
 }
 
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
@@ -352,6 +354,7 @@ fn assertBodyShape(
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
         // that helper expand it.
         if (tag == .switch_br or tag == .loop_switch_br) {
+            AirView.assertSwitchPayloadFits(sema, inst);
             const view = AirView.of(sema);
             const unwrapped_switch = view.unwrapSwitch(inst);
             var case_iter = unwrapped_switch.iterateCases();
@@ -365,8 +368,10 @@ fn assertBodyShape(
         // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
         // rather than by the emitter reading past the table.
         if (tag == .z_call) {
-            const z_call_payload = AirView.of(sema).extraData(
+            const z_call_payload = AirView.checkedHeader(
+                sema,
                 Air.ZCall,
+                inst,
                 sema.air_instructions.items(.data)[idx].ty_pl.payload,
             ).data;
             if (z_call_payload.cleanup_len != 0) {

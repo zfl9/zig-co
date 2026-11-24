@@ -124,7 +124,7 @@ pub fn locateNextExpansion(
     expansion_kind: ExpansionKind,
     failed_expansions: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
 ) ?LocatedExpansion {
-    const main_body = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
+    const main_body = AirView.mainBodyRef(sema);
     return locateNextExpansionRec(sema, main_body.get(), mainBodyWalk(), expansion_kind, failed_expansions, 0);
 }
 
@@ -153,7 +153,7 @@ fn locateNextExpansionRec(
             };
         }
         if (inst_tag == .cond_br) {
-            const cond_extra = headerOf(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
+            const cond_extra = AirView.checkedHeader(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             if (locateNextExpansionRec(sema, then_body.get(), childWalk(inst, inst_tag, .then_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
             const else_body = AirView.borrowBody(
@@ -166,7 +166,7 @@ fn locateNextExpansionRec(
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
             // unlowered and the emitter is handed a body it would have carried.
-            assertSwitchHeaderFits(sema, inst);
+            AirView.assertSwitchPayloadFits(sema, inst);
             var case_iter = view.unwrapSwitch(inst).iterateCases();
             // The case bodies trail the switch payload; borrow them through the same checked handle
             // the body tree uses, so a body length that runs past the table aborts here instead of
@@ -186,7 +186,7 @@ fn locateNextExpansionRec(
             // A cleanup is entered from the site's cancel arm, so the search reaches its members
             // only through the site. A z instruction inside a `defer` would otherwise stay
             // unexpanded and be refused as unlowered.
-            const z_call_payload = headerOf(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
+            const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
             if (z_call_payload.cleanup_len == 0) continue;
             const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
             const cleanup = childWalk(inst, inst_tag, .cleanup_body, .none);
@@ -212,7 +212,7 @@ pub fn locateBody(sema: *const Sema, target: Air.Inst.Index) ?InstLoc {
     // The main body is the one body no owner names, so it is entered with the fields of a walk
     // that never left the function body. Nothing here compares the top-level members itself: the
     // recursion does that for every body it enters, the main body included.
-    const main_body = AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
+    const main_body = AirView.mainBodyRef(sema);
     return locateInstRec(sema, main_body.get(), target, mainBodyWalk(), 0);
 }
 
@@ -245,7 +245,7 @@ fn locateInstRec(
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (inst_tag == .cond_br) {
-            const cond_extra = headerOf(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
+            const cond_extra = AirView.checkedHeader(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
             const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             if (locateInstRec(sema, then_body.get(), target, childWalk(inst, inst_tag, .then_body, .none), depth + 1)) |found| return found;
             const else_body = AirView.borrowBody(
@@ -257,7 +257,7 @@ fn locateInstRec(
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // The write-back re-serializes the whole switch payload, so the location has to say
             // which case it came from.
-            assertSwitchHeaderFits(sema, inst);
+            AirView.assertSwitchPayloadFits(sema, inst);
             var case_iter = view.unwrapSwitch(inst).iterateCases();
             // The case bodies trail the switch payload; borrow them through the same checked handle
             // the body tree uses, so a body length that runs past the table aborts here instead of
@@ -272,7 +272,7 @@ fn locateInstRec(
         } else if (inst_tag == .z_call) {
             // The cleanup is a body of the site, entered from its cancel arm: a member's position
             // is its index in the range the site's payload names.
-            const z_call_payload = headerOf(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
+            const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
             if (z_call_payload.cleanup_len == 0) continue;
             const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
             const cleanup = childWalk(inst, inst_tag, .cleanup_body, .none);
@@ -302,50 +302,6 @@ fn assertOwnerTag(sema: *const Sema, owner: Air.Inst.Index, expected: []const Ai
     });
 }
 
-/// The word count one extra payload header occupies, which decides how far its members start past
-/// the offset the instruction names. `Air.SwitchBr`'s header is the two words counted here; the
-/// hint bags and case records behind it are `Air.UnwrappedSwitch`'s layout, so a switch checks its
-/// header through this count but sizes the rest through that type.
-fn headerWords(comptime T: type) usize {
-    return @typeInfo(T).@"struct".fields.len;
-}
-
-/// Decode one extra header, checked against the live table first. Every header this file reads
-/// through `extraData` goes through here: the offset is a word count Sema wrote, and a header past
-/// the table would decode the neighbouring payload as a length, whose body then points anywhere.
-/// `BodyTree` audits the same reads with `windowFits` because it has a downgrade to spend; the
-/// locator has none, so a mismatch is the two layers disagreeing about words and aborts with the
-/// instruction that named it.
-///
-/// The return type is `Air.extraData`'s own anonymous struct rather than a hand-written twin: Zig
-/// does not treat two structurally equal anonymous structs as the same type.
-fn headerOf(
-    sema: *const Sema,
-    comptime T: type,
-    inst: Air.Inst.Index,
-    payload: u32,
-) @TypeOf(Air.extraData(undefined, T, payload)) {
-    AirView.assertHeaderFits(sema, inst, payload, headerWords(T));
-    return AirView.of(sema).extraData(T, payload);
-}
-
-/// Prove a switch payload header is inside the live table before `Air.unwrapSwitch` reads it.
-///
-/// The tag is checked first: `pl_op` is the switch's own union member, and `unwrapSwitch`'s guard
-/// against a foreign tag is `unreachable`, which a release build removes. The window covers
-/// `Air.SwitchBr`'s two header words only; the hint bags and case records behind it are
-/// `Air.UnwrappedSwitch`'s layout, read by its own iterator, which this file does not re-validate.
-///
-/// Returns nothing on purpose: `Air.UnwrappedSwitch` stores a pointer to the `Air` it was called
-/// on, so a helper returning one built from `AirView.of(sema)` would return a pointer into a dead
-/// temporary. Callers keep the view in a local and call `view.unwrapSwitch` themselves.
-fn assertSwitchHeaderFits(sema: *const Sema, inst: Air.Inst.Index) void {
-    const tag = AirView.tagOf(sema, inst);
-    if (tag != .switch_br and tag != .loop_switch_br)
-        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(tag), @intFromEnum(inst) });
-    AirView.assertHeaderFits(sema, inst, AirView.dataOf(sema, inst).pl_op.payload, headerWords(Air.SwitchBr));
-}
-
 /// cond arm read/write (symmetric: read arm slices / write back the whole cond payload;
 /// hints kept). Returns an offset handle: the arm stays readable across later appends.
 ///
@@ -353,7 +309,7 @@ fn assertSwitchHeaderFits(sema: *const Sema, inst: Air.Inst.Index) void {
 /// `cond_br` cannot own, so the wrong kind aborts rather than silently reading the else arm.
 fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
     assertOwnerTag(sema, owner, &.{.cond_br}, body_kind);
-    const cond_extra = headerOf(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
+    const cond_extra = AirView.checkedHeader(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
     // The kind switch is the only place an arm is chosen, so a kind outside this pair aborts before
     // the payload is read. `unreachable` is not an option anywhere in this pass: a release build
     // makes it undefined behaviour, and the guard that would have caught it is optimized away.
@@ -387,7 +343,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
     const inst_tag = AirView.tagOf(sema, inst);
     switch (inst_tag) {
         .block, .loop => {
-            const extra = headerOf(sema, Air.Block, inst, AirView.dataOf(sema, inst).ty_pl.payload);
+            const extra = AirView.checkedHeader(sema, Air.Block, inst, AirView.dataOf(sema, inst).ty_pl.payload);
             return .{
                 .body_kind = if (inst_tag == .loop) .loop_body else .block_body,
                 .start = extra.end,
@@ -395,7 +351,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
             };
         },
         .dbg_inline_block => {
-            const extra = headerOf(sema, Air.DbgInlineBlock, inst, AirView.dataOf(sema, inst).ty_pl.payload);
+            const extra = AirView.checkedHeader(sema, Air.DbgInlineBlock, inst, AirView.dataOf(sema, inst).ty_pl.payload);
             return .{ .body_kind = .inline_body, .start = extra.end, .len = extra.data.body_len };
         },
         else => return null,
@@ -420,10 +376,10 @@ fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     if (AirView.tagOf(sema, owner) == .dbg_inline_block) {
-        const func = headerOf(sema, Air.DbgInlineBlock, owner, AirView.dataOf(sema, owner).ty_pl.payload).data.func;
+        const func = AirView.checkedHeader(sema, Air.DbgInlineBlock, owner, AirView.dataOf(sema, owner).ty_pl.payload).data.func;
         // One reservation for the header and the members: a second growth would move the store
         // between the two appends and leave the header describing a shorter body.
-        try sema.air_extra.ensureUnusedCapacity(gpa, headerWords(Air.DbgInlineBlock) + replacement.len);
+        try sema.air_extra.ensureUnusedCapacity(gpa, AirView.headerWords(Air.DbgInlineBlock) + replacement.len);
         const new_extra = sema.addExtraAssumeCapacity(Air.DbgInlineBlock{
             .func = func,
             .body_len = @intCast(replacement.len),
@@ -460,9 +416,9 @@ fn switchCaseOf(inst_loc: InstLoc) ?u32 {
 pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
     switch (inst_loc.body_kind) {
         .main => {
-            // The main body has no container: convert its live slice at the borrow point (no
-            // append happens inside this call, so the conversion is exact).
-            return AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
+            // The main body has no container: its reserved header names the same range, checked
+            // before the handle is built.
+            return AirView.mainBodyRef(sema);
         },
         .block_body, .loop_body, .inline_body => return containerBody(sema, bodyOwner(inst_loc)),
         .then_body, .else_body => return condArmOf(sema, bodyOwner(inst_loc), inst_loc.body_kind),
@@ -506,7 +462,7 @@ fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air
     // The pair below is written in place, so an offset outside the table would corrupt the words
     // after it instead of failing at a read. Prove the four header words before the write.
     const payload = AirView.dataOf(sema, owner).ty_pl.payload;
-    AirView.assertHeaderFits(sema, owner, payload, headerWords(Air.ZCall));
+    AirView.assertHeaderFits(sema, owner, payload, AirView.headerWords(Air.ZCall));
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);
     try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
@@ -546,9 +502,9 @@ fn writeSwitchBody(
         else => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
     }
     assertOwnerTag(sema, owner, &.{ .switch_br, .loop_switch_br }, body_kind);
-    // The header is proven once, before the sizing walk. The writing walk below re-decodes the
-    // same header after the reservation, but the table only grows, so it still fits.
-    assertSwitchHeaderFits(sema, owner);
+    // The complete payload is proven once, before the sizing walk. The writing walk below reads
+    // the same records after the reservation, but the table only grows, so the proof stands.
+    AirView.assertSwitchPayloadFits(sema, owner);
     // The view copies the extra table's pointer and length, so it is only good until something can
     // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
@@ -577,7 +533,7 @@ fn writeSwitchBody(
     // Every append below is AssumeCapacity against that reservation, so none of them can move the
     // store again; the view is still re-derived, because the reservation itself may have.
     const rebuilt_view = AirView.of(sema);
-    // Same header as above; the reservation grew the table, so the words still fit.
+    // Same payload as above; the reservation grew the table, so every window still fits.
     const rebuilt = rebuilt_view.unwrapSwitch(owner);
     // The branch count does not change, so every packed weight still names the same edge.
     const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
@@ -642,7 +598,7 @@ fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Ins
     const owner = bodyOwner(location);
     const in_then = location.body_kind == .then_body;
     assertOwnerTag(sema, owner, &.{.cond_br}, location.body_kind);
-    const cond_extra = headerOf(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
+    const cond_extra = AirView.checkedHeader(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
     // Reserve the header plus both arms before borrowing anything from air_extra. A slice
     // taken before this reservation would dangle once the array grows, and reading it back
     // would splice freed memory into the body (debug fills freed memory with 0xAA, an
@@ -655,7 +611,7 @@ fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Ins
     const old_else_len: usize = cond_extra.data.else_body_len;
     try sema.air_extra.ensureUnusedCapacity(
         gpa,
-        headerWords(Air.CondBr) + replacement.len + (if (in_then) old_else_len else old_then_len),
+        AirView.headerWords(Air.CondBr) + replacement.len + (if (in_then) old_else_len else old_then_len),
     );
     const other_arm: BodyRef = if (in_then)
         AirView.borrowBody(sema, cond_extra.end + old_then_len, cond_extra.data.else_body_len)

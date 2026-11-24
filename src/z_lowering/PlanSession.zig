@@ -137,7 +137,7 @@ pub fn build(
     const sema = session.sema;
     const body_tree = &session.body_tree;
     const plan = &session.plan;
-    try body_tree.scanBodies(sema, session.func_index, AirView.of(sema).getMainBody());
+    try body_tree.scanBodies(sema, session.func_index, AirView.mainBodyRef(sema).get());
     if (!body_tree.complete) {
         // An audit outranks a shape: a body range that did not fit also makes bodies look
         // unvisited, so the shape reason would blame a construct the program did not write.

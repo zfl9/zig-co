@@ -255,13 +255,11 @@ fn lowerZFnBodyInner(
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    // `of` copies both AIR handles (instruction slice and extra list), so an append to either table
-    // invalidates this view. Its only read happens before the first growth (`main_owned` below);
-    // every later body read takes a fresh `of(sema)` or goes by index.
-    const view = AirView.of(sema);
+    // The plan layer reads the AIR through fresh `AirView.of(sema)` calls and index reads; no view
+    // is held across the first growth below.
     // The table lengths before this pass appends anything: an AIR index at or past the instruction
     // length names material this pass built, and either length changing below the read-only half
-    // would dangle the view and every body slice copied from it.
+    // would dangle every body slice copied from it.
     const entry_air_len = sema.air_instructions.len;
     const entry_extra_len = sema.air_extra.items.len;
     log.debug("plan: func={d} air_len={d}", .{ @intFromEnum(func_index), entry_air_len });
@@ -297,7 +295,7 @@ fn lowerZFnBodyInner(
     // records, so what remains is a plan over blocks and branches.
     var main_owned: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer main_owned.deinit(gpa);
-    try main_owned.appendSlice(gpa, view.getMainBody());
+    try main_owned.appendSlice(gpa, AirView.mainBodyRef(sema).get());
     const main = main_owned.items;
     if (main.len == 0) {
         return sink.refuse(FailureChannel.decodeAirFailure("empty-main"));
@@ -330,9 +328,9 @@ fn lowerZFnBodyInner(
     // and an aggregate take the same path. Runs before the frame, because the slots it asks for are
     // part of the layout.
     // The read-only half ends here, and that is pinned rather than stated: an append to either AIR
-    // table above this line would invalidate the body list copied at the top, the capture-time
-    // `view` and every table built over Sema-era indices, and the damage would surface as a dangling
-    // slice rather than as a wrong answer. The try stand-ins are the first growth on purpose.
+    // table above this line would invalidate the body list copied at the top and every table built
+    // over Sema-era indices, and the damage would surface as a dangling slice rather than as a wrong
+    // answer. The try stand-ins are the first growth on purpose.
     if (sema.air_instructions.len != entry_air_len or sema.air_extra.items.len != entry_extra_len) {
         abortCompilation(
             "plan layer appended AIR tables before the first growth: air {d}->{d} extra {d}->{d}",
@@ -757,7 +755,7 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
         // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
         const data = AirView.dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
-            AirView.of(sema).extraData(Air.TryPtr, data.ty_pl.payload).data.ptr
+            AirView.checkedHeader(sema, Air.TryPtr, inst, data.ty_pl.payload).data.ptr
         else
             data.pl_op.operand;
         const result_ty = AirView.of(sema).typeOfIndex(inst, ip);

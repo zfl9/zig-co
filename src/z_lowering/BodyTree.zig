@@ -115,6 +115,7 @@ const Audit = enum {
     air_table_try_ptr,
     air_table_inline,
     air_table_cleanup,
+    air_table_switch,
     yield_table,
 
     /// The stable name the note carries; spelled out because `@tagName` gives underscores where
@@ -128,6 +129,7 @@ const Audit = enum {
             .air_table_try_ptr => "body-tree-air-table-try-ptr",
             .air_table_inline => "body-tree-air-table-inline",
             .air_table_cleanup => "body-tree-air-table-cleanup",
+            .air_table_switch => "body-tree-air-table-switch",
             .yield_table => "body-tree-yield-table",
         };
     }
@@ -222,7 +224,7 @@ pub fn scanBodies(
     while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
         const site = self.cleanup_sites.items[site_pos];
         const payload = sema.air_instructions.items(.data)[@intFromEnum(site)].ty_pl.payload;
-        const z_call_payload = AirView.of(sema).extraData(Air.ZCall, payload).data;
+        const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, site, payload).data;
         const members = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
         try self.addBody(sema, site, .cleanup_body, .none, members.get(), 0);
     }
@@ -311,6 +313,10 @@ fn walkBody(
         switch (tag) {
             .block, .loop => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.Block))) {
+                    self.downgradeAudit(.air_table_block);
+                    continue;
+                }
                 const block_extra = view.extraData(Air.Block, payload);
                 if (!AirView.windowFits(extra.len, block_extra.end, block_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_block);
@@ -322,6 +328,10 @@ fn walkBody(
             },
             .cond_br => {
                 const payload = datas[@intFromEnum(inst)].pl_op.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.CondBr))) {
+                    self.downgradeAudit(.air_table_cond);
+                    continue;
+                }
                 const cond_extra = view.extraData(Air.CondBr, payload);
                 const then_len = cond_extra.data.then_body_len;
                 const else_len = cond_extra.data.else_body_len;
@@ -340,6 +350,10 @@ fn walkBody(
             },
             .@"try", .try_cold => {
                 const payload = datas[@intFromEnum(inst)].pl_op.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.Try))) {
+                    self.downgradeAudit(.air_table_try);
+                    continue;
+                }
                 const try_extra = view.extraData(Air.Try, payload);
                 if (!AirView.windowFits(extra.len, try_extra.end, try_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_try);
@@ -350,6 +364,10 @@ fn walkBody(
             },
             .try_ptr, .try_ptr_cold => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.TryPtr))) {
+                    self.downgradeAudit(.air_table_try_ptr);
+                    continue;
+                }
                 const try_ptr_extra = view.extraData(Air.TryPtr, payload);
                 if (!AirView.windowFits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_try_ptr);
@@ -359,6 +377,11 @@ fn walkBody(
                 try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
             },
             .switch_br, .loop_switch_br => {
+                const payload = datas[@intFromEnum(inst)].pl_op.payload;
+                if (!AirView.switchPayloadFits(view, payload)) {
+                    self.downgradeAudit(.air_table_switch);
+                    continue;
+                }
                 const unwrapped_switch = view.unwrapSwitch(inst);
                 var case_iter = unwrapped_switch.iterateCases();
                 while (case_iter.next()) |switch_case| {
@@ -368,6 +391,10 @@ fn walkBody(
             },
             .dbg_inline_block => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.DbgInlineBlock))) {
+                    self.downgradeAudit(.air_table_inline);
+                    continue;
+                }
                 const inline_extra = view.extraData(Air.DbgInlineBlock, payload);
                 if (!AirView.windowFits(extra.len, inline_extra.end, inline_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_inline);
@@ -380,7 +407,12 @@ fn walkBody(
             // a written-wrong payload (Sema's), so it audits instead of reading out of bounds;
             // the body itself is tabled after the entry body's walk, so the ids stay put.
             .z_call => {
-                const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
+                const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+                if (!AirView.windowFits(extra.len, payload, AirView.headerWords(Air.ZCall))) {
+                    self.downgradeAudit(.air_table_cleanup);
+                    continue;
+                }
+                const z_call_payload = view.extraData(Air.ZCall, payload).data;
                 if (z_call_payload.cleanup_len == 0) continue;
                 if (!AirView.windowFits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
                     self.downgradeAudit(.air_table_cleanup);
@@ -414,7 +446,7 @@ pub const max_body_nesting = 1024;
 /// back through its owner. Returns a handle, never a slice: callers iterate with `cursor()` so
 /// appends cannot dangle the iteration.
 pub fn bodyRefById(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
-    if (body_id == 0) return AirView.bodyRefFromSlice(sema, AirView.of(sema).getMainBody());
+    if (body_id == 0) return AirView.mainBodyRef(sema);
     return bodyRefFromOwner(sema, body_tree, body_id);
 }
 
@@ -467,6 +499,7 @@ pub fn collectTaggedMembers(
 /// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
 /// offset handle is taken at the borrow point, before any append can move the backing store.
 pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
+    AirView.assertSwitchPayloadFits(sema, owner);
     const view = AirView.of(sema);
     var case_iter = view.unwrapSwitch(owner).iterateCases();
     if (case_idx) |wanted| {
@@ -481,7 +514,9 @@ pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?Bo
 
 /// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
 /// walkBody's registration (one place per body kind). The main body has no owner (callers
-/// hold its slice themselves); null = body kind not tabled or payload not understood.
+/// hold its slice themselves); null = body kind not tabled or the switch arm is absent. A
+/// payload whose header lies outside the table aborts: the tree tabled this owner only after
+/// the same window check, so a later miss is its own registration disagreeing with the AIR.
 /// Returned as an offset handle: the caller reads through get, so later appends cannot
 /// dangle it.
 ///
@@ -492,18 +527,17 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
     const info = body_tree.bodies.items[body_id];
     const owner = info.owner orelse return null;
     const datas = sema.air_instructions.items(.data);
-    const view = AirView.of(sema);
     switch (info.body_kind) {
         // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
         // shape every other body has; the site's payload names the range, so the re-point every
         // expansion does is visible here without a table to keep in step.
         .cleanup_body => return cleanupBodyOf(sema, owner),
         .block_body, .loop_body => {
-            const block_extra = view.extraData(Air.Block, datas[@intFromEnum(owner)].ty_pl.payload);
+            const block_extra = AirView.checkedHeader(sema, Air.Block, owner, datas[@intFromEnum(owner)].ty_pl.payload);
             return AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
         },
         .then_body, .else_body => {
-            const cond_extra = view.extraData(Air.CondBr, datas[@intFromEnum(owner)].pl_op.payload);
+            const cond_extra = AirView.checkedHeader(sema, Air.CondBr, owner, datas[@intFromEnum(owner)].pl_op.payload);
             if (info.body_kind == .then_body)
                 return AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
             return AirView.borrowBody(
@@ -518,11 +552,11 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
             // is our own registration bug, fail loud (as the unlowered report does).
             const owner_tag = AirView.tagOf(sema, owner);
             if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
-                const try_ptr_extra = view.extraData(Air.TryPtr, datas[@intFromEnum(owner)].ty_pl.payload);
+                const try_ptr_extra = AirView.checkedHeader(sema, Air.TryPtr, owner, datas[@intFromEnum(owner)].ty_pl.payload);
                 return AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
             }
             if (owner_tag == .@"try" or owner_tag == .try_cold) {
-                const try_extra = view.extraData(Air.Try, datas[@intFromEnum(owner)].pl_op.payload);
+                const try_extra = AirView.checkedHeader(sema, Air.Try, owner, datas[@intFromEnum(owner)].pl_op.payload);
                 return AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
             }
             return abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
@@ -530,7 +564,7 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
             });
         },
         .inline_body => {
-            const inline_extra = view.extraData(Air.DbgInlineBlock, datas[@intFromEnum(owner)].ty_pl.payload);
+            const inline_extra = AirView.checkedHeader(sema, Air.DbgInlineBlock, owner, datas[@intFromEnum(owner)].ty_pl.payload);
             return AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
         },
         .case_body => {
@@ -549,7 +583,12 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
 /// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
 /// across later appends, and every read re-checks it against the live table.
 pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
-    const z_call_payload = AirView.of(sema).extraData(Air.ZCall, AirView.dataOf(sema, owner).ty_pl.payload).data;
+    const owner_tag = AirView.tagOf(sema, owner);
+    if (owner_tag != .z_call)
+        abortCompilation("cleanup body needs a z_call owner, found {s}: owner={d}", .{
+            @tagName(owner_tag), @intFromEnum(owner),
+        });
+    const z_call_payload = AirView.checkedHeader(sema, Air.ZCall, owner, AirView.dataOf(sema, owner).ty_pl.payload).data;
     if (z_call_payload.cleanup_len == 0) abortCompilation(
         "cleanup body without a recorded range: owner={d}",
         .{@intFromEnum(owner)},
@@ -576,8 +615,8 @@ test "the body tree blames shapes and audits its own tables, with a distinct tok
         tokens[count] = token;
         count += 1;
     }
-    // The six AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
-    try std.testing.expectEqual(@as(usize, 7), count);
+    // The seven AIR extra table ranges the walk reads back, plus the flat `z_yield` count.
+    try std.testing.expectEqual(@as(usize, 8), count);
 }
 
 // Rescanning a tree is what happens after a spawn expansion, and a stale downgrade would refuse a

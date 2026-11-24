@@ -979,6 +979,7 @@ pub fn build(
                 // The case slices are borrowed from the extra table and this walk appends nothing, so the
                 // view stays valid for the whole loop (the trap `writeSwitchBody` documents). The view
                 // must be a named local: `UnwrappedSwitch` stores a pointer to it.
+                AirView.assertSwitchPayloadFits(sema, inst);
                 const view = AirView.of(sema);
                 const unwrapped = view.unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
