@@ -109,7 +109,7 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// Ownership transfers before any later fallible step, so both a returned plan and an `errdefer`
 /// release exactly one copy.
 pub fn build(
-    sema: *Sema,
+    sema: *const Sema,
     body_tree: *const BodyTree,
     carried_tries: ?*std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
 ) Zcu.SemaError!FlatPlan {

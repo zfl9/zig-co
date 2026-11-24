@@ -941,7 +941,7 @@ pub fn reportMissedRef(
 /// separates a real miss from a coincidence: an interned type or constant fails the decoding, and a
 /// word no member writes is not read at all. The two checking families read the walk's answer as a
 /// check, so a flagged instruction makes that check unsound and they refuse instead of trusting it.
-pub fn scanMissedRefs(sema: *Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
+pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     const missed_ref_flags = try gpa.alloc(bool, live_count);
     errdefer gpa.free(missed_ref_flags);
