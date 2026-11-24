@@ -67,7 +67,7 @@ const Placed = struct {
     stack: PlacementTally = .{},
     frame: PlacementTally = .{},
 
-    fn of(self: *Placed, placement: Placement) *PlacementTally {
+    fn tallyPtr(self: *Placed, placement: Placement) *PlacementTally {
         return switch (placement) {
             .direct => &self.direct,
             .stack => &self.stack,
@@ -106,7 +106,7 @@ const FrameSourceTallies = struct {
     value_container: PlacementTally = .{},
     register_value: PlacementTally = .{},
 
-    fn of(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
+    fn tallyPtr(self: *FrameSourceTallies, source: FrameSlotSource) *PlacementTally {
         return switch (source) {
             .alloc => &self.alloc,
             .call_result => &self.call_result,
@@ -142,9 +142,14 @@ fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!Fram
     var largest_slot_bytes: u64 = 0;
     const frame = &layout.frame;
     const locals = frame.window(.locals);
+    alwaysAssert(
+        frame.local_sources.items.len == @as(usize, locals.len()),
+        "placement audit frame sources do not match the locals group: sources={d} fields={d}",
+        .{ frame.local_sources.items.len, locals.len() },
+    );
     for (frame.types.items[locals.start..locals.end], frame.local_sources.items) |field_ty, source| {
         const field_size = try Type.fromInterned(field_ty).abiSizeSema(pt);
-        const tally = by_source.of(source);
+        const tally = by_source.tallyPtr(source);
         tally.count += 1;
         tally.bytes += field_size;
         largest_slot_bytes = @max(largest_slot_bytes, field_size);
@@ -153,9 +158,9 @@ fn frameSources(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!Fram
 }
 
 /// One placement event's tallies plus the number of values it covers, printed as `total`. `covered`
-/// is not always `placed.total().count`: the loop switch and register-value groups count their own
-/// request lists, so each helper returns the reading its event uses instead of the aggregate
-/// re-deriving it.
+/// is read from the event's own request list rather than derived from `placed.total().count`: the
+/// loop switch and register-value groups need that independent denominator to prove their
+/// partition, so the helper returns the reading its event prints.
 const Event = struct {
     covered: usize,
     placed: Placed,
@@ -177,7 +182,7 @@ fn alloc(
     for (tables.alloc_insts.items) |inst| {
         const slot_bytes = try AirView.dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
         if (layout.alloc_stack.contains(inst)) {
-            const tally = alloc_counts.of(.stack);
+            const tally = alloc_counts.tallyPtr(.stack);
             tally.count += 1;
             tally.bytes += slot_bytes;
         } else {
@@ -218,23 +223,30 @@ fn callResult(
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
     var call: Placed = .{ .frame = frame.call_result };
+    var requested_bytes: u64 = 0;
     var target_it = tables.call_result_target.iterator();
     while (target_it.next()) |entry| {
-        const tally = call.of(.direct);
+        const result_bytes = try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        requested_bytes += result_bytes;
+        const tally = call.tallyPtr(.direct);
         tally.count += 1;
-        tally.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        tally.bytes += result_bytes;
     }
     var dispatch_it = tables.dispatch_delivery.iterator();
     while (dispatch_it.next()) |entry| {
-        const tally = call.of(.direct);
+        const result_bytes = try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        // The dispatch is already in the request list below, so only the direct tally counts it here.
+        const tally = call.tallyPtr(.direct);
         tally.count += 1;
-        tally.bytes += try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        tally.bytes += result_bytes;
     }
     for (tables.call_result_frame_requests.items) |z_inst| {
+        const result_bytes = try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
+        requested_bytes += result_bytes;
         if (!layout.call_result_stack.contains(z_inst)) continue;
-        const tally = call.of(.stack);
+        const tally = call.tallyPtr(.stack);
         tally.count += 1;
-        tally.bytes += try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
+        tally.bytes += result_bytes;
     }
     // A dispatch-fed result has no `call_result_target` entry: the direct half counts it through
     // `dispatch_delivery`, and the request list holds it too.
@@ -243,6 +255,11 @@ fn callResult(
         call_total == call.total().count,
         "call-result placements do not partition the requested results: total={d} direct={d} stack={d} frame={d}",
         .{ call_total, call.direct.count, call.stack.count, call.frame.count },
+    );
+    alwaysAssert(
+        requested_bytes == call.direct.bytes + call.stack.bytes + call.frame.bytes,
+        "call-result bytes disagree with the requested results: requested={d} placed={d}",
+        .{ requested_bytes, call.direct.bytes + call.stack.bytes + call.frame.bytes },
     );
     if (call_total > 0) {
         log.debug(
@@ -272,17 +289,25 @@ fn resumeValue(
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
     var resume_value: Placed = .{ .frame = frame.resume_value };
+    var requested_bytes: u64 = 0;
     for (tables.yield_frame_requests.items) |inst| {
+        const value_bytes = try AirView.dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+        requested_bytes += value_bytes;
         if (!layout.yield_direct.contains(inst)) continue;
-        const tally = resume_value.of(.direct);
+        const tally = resume_value.tallyPtr(.direct);
         tally.count += 1;
-        tally.bytes += try AirView.dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+        tally.bytes += value_bytes;
     }
     const resume_total = tables.yield_frame_requests.items.len;
     alwaysAssert(
         resume_total == resume_value.total().count,
         "resume-value placements do not partition the requested resume values: total={d} direct={d} frame={d}",
         .{ resume_total, resume_value.direct.count, resume_value.frame.count },
+    );
+    alwaysAssert(
+        requested_bytes == resume_value.direct.bytes + resume_value.frame.bytes,
+        "resume-value bytes disagree with the requested resume values: requested={d} placed={d}",
+        .{ requested_bytes, resume_value.direct.bytes + resume_value.frame.bytes },
     );
     if (resume_total > 0) {
         log.debug("resume-value-placement: total={d} direct={d} frame={d} direct_bytes={d} frame_bytes={d}", .{
@@ -318,7 +343,7 @@ fn valueContainer(
         requested += 1;
         requested_bytes += container_bytes;
         if (!layout.value_container_stack.contains(inst)) continue;
-        const tally = container.of(.stack);
+        const tally = container.tallyPtr(.stack);
         tally.count += 1;
         tally.bytes += container_bytes;
     }
@@ -362,7 +387,7 @@ fn loopSwitch(
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
         const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
-        const tally = loop_switch.of(.stack);
+        const tally = loop_switch.tallyPtr(.stack);
         tally.count += 1;
         tally.bytes += try operand_ty.abiSizeSema(pt);
     }
@@ -379,9 +404,9 @@ fn loopSwitch(
     );
     // `frame`/`frame_bytes` stay in the line, derived from the same two numbers rather than written
     // as constants: a loop-switch operand holds no frame slot (see `FrameSlotSource`), so these are
-    // zero today, but the subtraction is what a reader checks a dropped alloca against if the
-    // assertion above is ever weakened -- a literal zero would keep printing after the reading
-    // stopped being true.
+    // zero today. The subtraction keeps the aggregate assertion below meaningful if the equality
+    // above is ever weakened: a dropped alloca would then surface as a frame count the locals group
+    // cannot account for instead of being hidden behind a literal zero.
     loop_switch.frame = .{
         .count = loop_switch_total - loop_switch.stack.count,
         .bytes = layout.loop_switch_bytes - loop_switch.stack.bytes,
@@ -404,15 +429,15 @@ fn loopSwitch(
 /// separates from a read takes the frame slot it parks in. There is no `stack` member: a register
 /// value has no entry-zone alloca as a possible destination, only its own instruction or the frame.
 ///
-/// The group is counted from the spill record's own sets rather than from the layout, because the
-/// `direct` half has no table to walk: a value that never needed a slot left no record. The
+/// The group is counted from the spill record's own sets rather than from the layout: the `direct`
+/// half has no table to walk, because a value that never needed a slot left no record. The
 /// denominator is `SpillRecord.total_count`, which counts definitions that have runtime bits -- a
-/// zero-width value can never take a slot -- so `direct` is the remainder and the two add up by
-/// construction.
+/// zero-width value can never take a slot -- so `direct` is the remainder. The `frame` half still has
+/// an independent reading in `spill.ty_of`, which the byte assertion pins against the frame fields.
 ///
 /// Reported here rather than in `SpillAnalysis.analyze` because a plan rebuild re-runs that analysis with an
 /// equal set: logging there would count one body twice.
-fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
+fn registerValue(pt: Zcu.PerThread, spill: *const SpillRecord, frame: FrameSourceTallies) Zcu.SemaError!Event {
     const register_value_total: usize = spill.total_count;
     var register_value: Placed = .{ .frame = frame.register_value };
     alwaysAssert(
@@ -420,8 +445,19 @@ fn registerValue(spill: *const SpillRecord, frame: FrameSourceTallies) Event {
         "spilled values do not match the slots the spill record holds: slots={d} frame={d}",
         .{ spill.slot_of.count(), register_value.frame.count },
     );
-    // The count assertion below pins the count half of the residue; this one pins the byte half, which
-    // is a bare subtraction into a `u64` and would wrap silently in a release build.
+    var frame_bytes: u64 = 0;
+    for (spill.defs.items) |def| {
+        const def_ty = spill.ty_of.get(def) orelse
+            abortCompilation("spill definition has no type", .{});
+        frame_bytes += try def_ty.abiSizeSema(pt);
+    }
+    alwaysAssert(
+        register_value.frame.bytes == frame_bytes,
+        "spilled value bytes disagree with the frame fields: defs={d} fields={d}",
+        .{ frame_bytes, register_value.frame.bytes },
+    );
+    // The count assertion below pins the count half of the residue; the upper bound pins the byte
+    // half, which is a bare subtraction into a `u64` and would wrap silently in a release build.
     alwaysAssert(
         register_value.frame.bytes <= spill.total_bytes,
         "spilled values carry more bytes than their definitions: frame={d} total={d}",
@@ -481,12 +517,12 @@ pub fn report(
     const frame_sources = try frameSources(pt, layout);
     const alloc_event = try alloc(pt, sema, tables, layout, frame_sources.by_source);
 
-    const call = try callResult(pt, tables, layout, frame_sources.by_source);
-    const resume_value = try resumeValue(pt, sema, tables, layout, frame_sources.by_source);
-    const container = try valueContainer(pt, sema, tables, layout, frame_sources.by_source);
+    const call_event = try callResult(pt, tables, layout, frame_sources.by_source);
+    const resume_value_event = try resumeValue(pt, sema, tables, layout, frame_sources.by_source);
+    const container_event = try valueContainer(pt, sema, tables, layout, frame_sources.by_source);
 
-    const loop_switch = try loopSwitch(pt, sema, layout);
-    const register_value = registerValue(spill, frame_sources.by_source);
+    const loop_switch_event = try loopSwitch(pt, sema, layout);
+    const register_value_event = try registerValue(pt, spill, frame_sources.by_source);
 
     // The locals group aggregate: every value the placement events above cover, by the placement it
     // took, plus the frame's own field count and bytes. `total` partitions into `direct`, `stack`
@@ -494,15 +530,16 @@ pub fn report(
     // for. Each per-kind `total` above already contains its own frame slots, so nothing is added for
     // the frame here; summing `frame_sources.total` as well would count every kind's frame placement
     // twice. `frame_bytes - max_slot_bytes` bounds what slot sharing could recover.
-    const total = alloc_event.covered + call.covered + resume_value.covered + container.covered + loop_switch.covered + register_value.covered;
+    const total = alloc_event.covered + call_event.covered + resume_value_event.covered + container_event.covered + loop_switch_event.covered + register_value_event.covered;
     // The members are summed here once rather than by hand six times: the alloc event and the
-    // loop switch have no direct placement, a container has no direct one, and `register_value` has no stack
-    // one, so each event's empty members add nothing. `register_value.direct` is the remainder its
-    // helper computed from the spill record's two readings, so it is already a member of `placed`.
+    // loop switch have no direct placement, a container has no direct one, and `register_value_event`
+    // has no stack one, so each event's empty members add nothing. `register_value_event.direct` is
+    // the remainder its helper computed from the spill record's two readings, so it is already a
+    // member of `placed`.
     var locals: Placed = .{};
-    inline for (.{ alloc_event.placed, call.placed, resume_value.placed, container.placed, loop_switch.placed, register_value.placed }) |kind| {
+    inline for (.{ alloc_event.placed, call_event.placed, resume_value_event.placed, container_event.placed, loop_switch_event.placed, register_value_event.placed }) |kind| {
         inline for (@typeInfo(Placement).@"enum".fields) |field| {
-            locals.of(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
+            locals.tallyPtr(@field(Placement, field.name)).add(kind.placed(@field(Placement, field.name)));
         }
     }
     const direct = locals.direct;
@@ -576,7 +613,14 @@ const ReportedFrameGroups = struct {
 /// bytes between the groups no slot owns. It is reported before any minimization argument, so the
 /// size of each group is measured rather than assumed; the groups sum can trail the frame size by
 /// the struct padding the ABI adds.
-pub fn reportFrameBytes(pt: Zcu.PerThread, frame: *const FrameLayout, frame_ty: Type) Zcu.SemaError!void {
+///
+/// Taking the layout rather than its frame and tuple type as separate arguments keeps the two
+/// readings paired: `frame_ty` comes from `FrameLayout.tupleType` over the same slot list, and a
+/// frame with an equal field count but a different tuple would give `structFieldOffset` a plausible
+/// index while the group bytes silently described a layout that does not exist.
+pub fn reportFrameBytes(pt: Zcu.PerThread, layout: *const SlotLayout) Zcu.SemaError!void {
+    const frame = &layout.frame;
+    const frame_ty = layout.frame_ty;
     const param_base = FrameLayout.paramSlotFieldAt(0);
     var reported: ReportedFrameGroups = .{
         .pc = .{ .window = .{ .start = FrameLayout.pc, .end = param_base } },

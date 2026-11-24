@@ -483,7 +483,7 @@ const BodyEmission = struct {
         // locals group through the same boundaries. Check them against the slot list here, so a
         // mis-offset fails before either report derives counts from it.
         self.slot_layout.frame.assertLayout();
-        try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout.frame, self.slot_layout.frame_ty);
+        try PlacementAudit.reportFrameBytes(self.pt, &self.slot_layout);
     }
 
     /// Report the placement tallies after the final plan rebuild. The frame maps are fixed by
