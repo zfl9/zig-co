@@ -111,9 +111,11 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
 
 /// Check a window against a live table length without overflowing the addition.
 ///
-/// The reader-side twin of the `fits` the body-tree walk audits its own reads with: a payload
-/// window is arithmetic on a `u32` the instruction names, and the addition that reaches its end is
-/// done in `usize` so a bad offset cannot wrap into a valid-looking range in a safety-off build.
+/// The one bounds guard for `air_extra` windows: a payload range is arithmetic on the `u32` an
+/// instruction names, and the addition that reaches its end is done in `usize` so a bad offset
+/// cannot wrap into a valid-looking range in a safety-off build. `BodyTree.walkBody` audits the
+/// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow, and
+/// `InstLoc` checks the header it is about to decode (see `assertHeaderFits`).
 pub fn windowFits(total: usize, start: usize, len: usize) bool {
     return start <= total and len <= total - start;
 }

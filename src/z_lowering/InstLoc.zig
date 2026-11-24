@@ -303,16 +303,15 @@ fn headerWords(comptime T: type) usize {
 /// hints kept). Returns an offset handle: the arm stays readable across later appends.
 ///
 /// Only `.then_body` and `.else_body` name an arm here. A single `BodyKind` also names bodies a
-/// `cond_br` cannot own, so the wrong kind fails loud instead of silently reading the else arm.
+/// `cond_br` cannot own, so the wrong kind aborts rather than silently reading the else arm.
 fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
-    switch (body_kind) {
-        .then_body, .else_body => {},
-        else => abortCompilation("cond_br arm body kind expected", .{}),
-    }
     assertOwnerTag(sema, owner, &.{.cond_br}, body_kind);
     const payload = AirView.dataOf(sema, owner).pl_op.payload;
     AirView.assertHeaderFits(sema, owner, payload, headerWords(Air.CondBr));
     const cond_extra = AirView.of(sema).extraData(Air.CondBr, payload);
+    // The kind switch is the only place an arm is chosen, so a kind outside this pair aborts before
+    // the payload is read. `unreachable` is not an option anywhere in this pass: a release build
+    // makes it undefined behaviour, and the guard that would have caught it is optimized away.
     return switch (body_kind) {
         .then_body => AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len),
         .else_body => AirView.borrowBody(
@@ -320,7 +319,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
             cond_extra.end + cond_extra.data.then_body_len,
             cond_extra.data.else_body_len,
         ),
-        else => unreachable,
+        else => abortCompilation("cond_br arm body kind expected, found {s}", .{@tagName(body_kind)}),
     };
 }
 
@@ -605,6 +604,8 @@ fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Ins
     // instruction index that names nothing). The lengths are values, so sizing the
     // reservation needs no borrow, and every append after it is AssumeCapacity.
     const hints = cond_extra.data.branch_hints;
+    // One `usize` copy of each arm length: the member offsets below are `usize` arithmetic on a
+    // `u32` field, and the reservation needs the numbers before anything is borrowed.
     const old_then_len: usize = cond_extra.data.then_body_len;
     const old_else_len: usize = cond_extra.data.else_body_len;
     try sema.air_extra.ensureUnusedCapacity(
