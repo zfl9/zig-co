@@ -977,8 +977,10 @@ pub fn build(
             },
             .switch_br, .loop_switch_br => {
                 // The case slices are borrowed from the extra table and this walk appends nothing, so the
-                // view stays valid for the whole loop (the trap `writeSwitchBody` documents).
-                const unwrapped = AirView.of(sema).unwrapSwitch(inst);
+                // view stays valid for the whole loop (the trap `writeSwitchBody` documents). The view
+                // must be a named local: `UnwrappedSwitch` stores a pointer to it.
+                const view = AirView.of(sema);
+                const unwrapped = view.unwrapSwitch(inst);
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
