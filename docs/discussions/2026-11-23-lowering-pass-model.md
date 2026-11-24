@@ -1,7 +1,7 @@
 # lowering pass 整体建模（review 用的阅读地图）
 
 > 记录日期 2026-11-23；结构读数取自树 `2569546c`（源码指纹 `509f4fa6…`），行为水线见 `docs/open-issues.md`。
-> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,729 行。
+> 对象：`src/z_lowering.zig`（53 行门面）＋ `src/z_lowering/` 的 34 个内部文件，17,729 行（2026-11-23 读数）。
 > 地位：**只作参考、不作判据**。语义权威是 `z-spec.md`，维护面契约是 `maintenance.md` §1，
 > 失败分档是 `failure-handling.md`，命名是 `conventions.md` §8。本文只回答一件事：
 > **一个文件在被 review 之前，读它的人该先知道什么**——它服务流水线的哪一段、上游是谁、
@@ -590,12 +590,18 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **不做**：spawn 与 drive 的相位。
 - **第一处**：`resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
 
-#### `InstLoc.zig`（519 行，8 pub）
+#### `InstLoc.zig`（717 行，9 pub，3 test）
 - **职责**：任意 AIR 指令的定位与写回：`locateBody`/`bodyContaining`/`writeBodyAt`/`spliceAtLoc`、
-  `findNextExpansion`（drive/spawn 两类）、`replaceZWithNoOp`、以及 cleanup/switch 的专用写回。
-- **不做**：判据。
-- **牵动**：`body-containers`（`findNextExpansionInstRec`/`locateInstRec` 必须到达同一组 body-hosting tag）。
-- **第一处**：模块 doc 的 `(TagSets.container − {try*}) ∪ {z_call}` 那条集合算术。
+  `locateNextExpansion`（drive/spawn 两类，返回 `LocatedExpansion` = 指令 ＋ 位置）、`replaceZWithNoOp`、
+  以及 cleanup/switch/cond arm 的专用写回。
+- **不做**：判据。它回答"在哪、怎么原位改写"，不回答"该不该改写某条指令"。
+- **牵动**：`body-containers`（`locateNextExpansionRec`/`locateInstRec` 必须到达同一组 body-hosting tag，
+  并且都委托 `singleBodyWindow`）。
+- **第一处**：模块 doc 的 `(TagSets.container − {try*}) ∪ {z_call}` 那条集合算术，以及 `InstLoc` 字段里的
+  `key: BodyKey`——第二标识与 `BodyTree.BodyInfo` 同编码，所以定位器与体树不会把同一个 arm 编成两个号。
+- **易误判**：两个 walker 的遍历契约相同（都是"进入一个体、比较它的成员"，宿主字段沿递归下传），
+  `locateBody` 因此不需要先单独扫一遍 main body；`findNextExpansion` 的旧名与它"只返回指令、位置靠
+  `locateBody` 再走一遍"的旧形状都已退役——那是每一个站点付两遍 DFS 的来源。
 
 #### `AirChecks.zig`（442 行，3 pub，2 test）
 - **职责**：`AirSnapshot`（唯一回滚原语）、`checkLowered`（引用完整性 ＋ 零未降 z 指令）、
@@ -675,7 +681,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `FlatPlan.zig` | 模块 doc（四组记录：标签 / ordinal+pc / provenance / audit） | 以为 `missed_refs` 是外部临时量，或扫描顺序需要等于发射顺序 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
 | `Operands.zig` | `visit` 按 arm 读 ＋ `PayloadWindow` | 顺序读到字符串里的 `{` |
-| `InstLoc.zig` | 模块 doc 的集合算术 ＋ `writeBodyAt` | 以为 `try_body` 会被定位/写回 |
+| `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
 | `AirChecks.zig` | `AirSnapshot` ＋ `assertLowered` | 以为 restore 也恢复 `zfn_frame_types` |
 | `Diagnostics.zig` | `reportFailure` ＋ `walkUnsupportedWording` 的四个 tag | 给新 tag 随手加一句措辞 |
 | `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 origin helper ＋ `logLoweredAirViolation` | 把 `spawnRefusal` 拆成按 payload（它不在本文件） |

@@ -110,8 +110,31 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
 }
 
 /// Check a window against a live table length without overflowing the addition.
-fn windowFits(total: usize, start: usize, len: usize) bool {
+///
+/// The reader-side twin of the `fits` the body-tree walk audits its own reads with: a payload
+/// window is arithmetic on a `u32` the instruction names, and the addition that reaches its end is
+/// done in `usize` so a bad offset cannot wrap into a valid-looking range in a safety-off build.
+pub fn windowFits(total: usize, start: usize, len: usize) bool {
     return start <= total and len <= total - start;
+}
+
+/// The header word count of one extra payload, checked before the header is decoded. A header is
+/// read before any `BodyRef` exists to guard it (that handle checks the members it borrows, not
+/// the words they are found through), so this is where a payload whose offset runs past the live
+/// table is caught instead of decoding the neighbouring bytes as a length. A mismatch is not a
+/// program shape: Sema wrote the offset, so it means the two layers disagree about words, which
+/// `abortCompilation` reports with the instruction that named it.
+pub fn assertHeaderFits(
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    offset: u32,
+    words: usize,
+) void {
+    const live = sema.air_extra.items.len;
+    if (!windowFits(live, offset, words))
+        abortCompilation("payload header outside extra: inst={d} tag={s} off={d} words={d} live={d}", .{
+            @intFromEnum(inst), @tagName(tagOf(sema, inst)), offset, words, live,
+        });
 }
 
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.

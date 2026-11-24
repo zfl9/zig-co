@@ -87,8 +87,9 @@ pub const BodyKind = enum {
 
 /// The second identifier a body's kind may need: a switch case body is keyed by its case index.
 /// Every other kind carries `.none`, so a reader that asks for the wrong key fails loud instead of
-/// indexing another table with a number that happens to be in range.
-const BodyKey = union(enum) {
+/// indexing another table with a number that happens to be in range. `InstLoc` carries the same
+/// pair for the same reason.
+pub const BodyKey = union(enum) {
     none,
     case_idx: u32,
 };
@@ -164,12 +165,6 @@ fn resetForScan(self: *BodyTree, gpa: std.mem.Allocator, inst_count: u32) Zcu.Se
     self.reason = .none;
     self.audit = .none;
     try self.body_of.reset(gpa, inst_count);
-}
-
-/// Body-level bounds guard (start+len stays inside total).
-fn fits(total: usize, start: usize, len: u32) bool {
-    const body_len: usize = len;
-    return start <= total and body_len <= total - start;
 }
 
 /// Observation recorded in the `body-tree:` line: a yield whose immediate owner is a loop body.
@@ -317,7 +312,7 @@ fn walkBody(
             .block, .loop => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                 const block_extra = view.extraData(Air.Block, payload);
-                if (!fits(extra.len, block_extra.end, block_extra.data.body_len)) {
+                if (!AirView.windowFits(extra.len, block_extra.end, block_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_block);
                     continue;
                 }
@@ -330,7 +325,9 @@ fn walkBody(
                 const cond_extra = view.extraData(Air.CondBr, payload);
                 const then_len = cond_extra.data.then_body_len;
                 const else_len = cond_extra.data.else_body_len;
-                if (!fits(extra.len, cond_extra.end, then_len) or !fits(extra.len, @as(usize, cond_extra.end) + then_len, else_len)) {
+                if (!AirView.windowFits(extra.len, cond_extra.end, then_len) or
+                    !AirView.windowFits(extra.len, @as(usize, cond_extra.end) + then_len, else_len))
+                {
                     self.downgradeAudit(.air_table_cond);
                     continue;
                 }
@@ -344,7 +341,7 @@ fn walkBody(
             .@"try", .try_cold => {
                 const payload = datas[@intFromEnum(inst)].pl_op.payload;
                 const try_extra = view.extraData(Air.Try, payload);
-                if (!fits(extra.len, try_extra.end, try_extra.data.body_len)) {
+                if (!AirView.windowFits(extra.len, try_extra.end, try_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_try);
                     continue;
                 }
@@ -354,7 +351,7 @@ fn walkBody(
             .try_ptr, .try_ptr_cold => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                 const try_ptr_extra = view.extraData(Air.TryPtr, payload);
-                if (!fits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) {
+                if (!AirView.windowFits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_try_ptr);
                     continue;
                 }
@@ -372,7 +369,7 @@ fn walkBody(
             .dbg_inline_block => {
                 const payload = datas[@intFromEnum(inst)].ty_pl.payload;
                 const inline_extra = view.extraData(Air.DbgInlineBlock, payload);
-                if (!fits(extra.len, inline_extra.end, inline_extra.data.body_len)) {
+                if (!AirView.windowFits(extra.len, inline_extra.end, inline_extra.data.body_len)) {
                     self.downgradeAudit(.air_table_inline);
                     continue;
                 }
@@ -385,7 +382,7 @@ fn walkBody(
             .z_call => {
                 const z_call_payload = view.extraData(Air.ZCall, datas[@intFromEnum(inst)].ty_pl.payload).data;
                 if (z_call_payload.cleanup_len == 0) continue;
-                if (!fits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
+                if (!AirView.windowFits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
                     self.downgradeAudit(.air_table_cleanup);
                     continue;
                 }

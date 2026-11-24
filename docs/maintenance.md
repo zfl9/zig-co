@@ -103,7 +103,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 - `TagSets.container`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
-- `InstLoc.findNextExpansionInstRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
+- `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
   `(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
   InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
@@ -126,7 +126,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 **cleanup 不是 container，但也是 body。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，成员范围是
 `Air.ZCall.cleanup_{off,len}` 里的一对原位词：`Air.setZCallCleanupRange` 是唯一写入原语，两个写入点是 Sema
 的 `zirZDeferCleanup`（首次登记）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
-而三个以 main body 为根的扫描器（`assertBodyShape`／`findNextExpansionInstRec`／`locateInstRec`）各自
+而三个以 main body 为根的扫描器（`assertBodyShape`／`locateNextExpansionRec`／`locateInstRec`）各自
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
 （`cleanup_sites`）；`buildEmissionOrder` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须

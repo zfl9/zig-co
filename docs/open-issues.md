@@ -101,11 +101,11 @@ long-body 账 = 一处 deferred（`SlotLayout.init`）+ 十一条 no-split；`Bo
 两张表的行号都取自当前树的该工具输出），而重构会在一日内就把它们全部推走：它们只保证写下时能
 定位到那个函数。要重取读数就用工具本身，不要从本节的数字反推行号。函数名才是判词的主语。
 
-**同一工具的 deep-nesting 读数（2026-11-20，树 `0dc779f8`；不在本条的 long-body 账内）**：
-`findNextExpansionInstRec`（`src/z_lowering/InstLoc.zig:64`，54/44，6 层）、`locateInstRec`
-（`src/z_lowering/InstLoc.zig:136`，84/76，5 层）、`splitBodyParams`（`src/z_lowering/BodyPipeline.zig:61`，29/27，5 层）、
+**同一工具的 deep-nesting 读数（2026-11-24 复测；不在本条的 long-body 账内）**：
+`locateNextExpansionRec`（`src/z_lowering/InstLoc.zig:131`，63/53，6 层）、`locateInstRec`
+（`src/z_lowering/InstLoc.zig:214`，58/47，6 层）、`splitBodyParams`（`src/z_lowering/BodyPipeline.zig:61`，29/27，5 层）、
 `assertAllocPlacements`（`EmittedBody.zig:687`，59/49，5 层）、`SuspensionGraph.build`（5 层）。
-前两条是容器分派/递归，`splitBodyParams` 是 `else if` 链；只有 `assertAllocPlacements` 的
+前两条是同一条容器分派递归的两半（查找与定位各一臂），`splitBodyParams` 是 `else if` 链；只有 `assertAllocPlacements` 的
 body→operand→contains→pos_of→switch 是可顺手压平的小项，不排期。
 
 **验收**：重建 stage3 后，`perf-baseline.md` 的帧／指令读数与 §2 水线相等（指纹会变），

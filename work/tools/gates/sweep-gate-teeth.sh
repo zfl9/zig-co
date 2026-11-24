@@ -591,7 +591,7 @@ old = "        } else if (inst_tag == .z_call) {"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "        } else if (inst_tag == .z_task) {", 1))
 PY
-expect_red instloc 'findNextExpansionInstRec.*z_' python3 "$TOOLS/check-body-container-lockstep.py" \
+expect_red instloc 'locateNextExpansionRec.*z_' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/instloc/z_lowering.zig"
 
 # 4c. body containers: the emission-order walk drops a container arm. The compiler cannot catch this

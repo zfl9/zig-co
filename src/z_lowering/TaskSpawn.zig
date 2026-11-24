@@ -48,14 +48,15 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         // search reads it, so a rewrite that left a body pointing outside itself is reported
         // instead of being walked.
         AirChecks.assertLowered(sema);
-        // Block-nested locating (recursive DFS; first expansion candidate wins).
-        const target = InstLoc.findNextExpansion(sema, expansion_kind, &failed_expansions);
-        const z_inst = target orelse break;
+        // Block-nested locating (recursive DFS; first expansion candidate wins). The search hands
+        // over where the site sits, so this round does not walk the body a second time.
+        const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;
+        const z_inst = located.target;
         // A refusing site is marked and skipped rather than propagated at once: a plain body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
         // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
-        expandSpawnOne(pt, sema, z_inst, sink) catch |err| switch (err) {
+        expandSpawnOne(pt, sema, z_inst, located.inst_loc, sink) catch |err| switch (err) {
             error.ZLoweringFail => {
                 try failed_expansions.put(gpa, z_inst, {});
                 continue;
@@ -155,10 +156,16 @@ const SpawnSite = struct {
         self.user_args.deinit(gpa);
     }
 
-    /// Decode one `z_spawn` z instruction. A refusal means the
-    /// shape does not fit a spawn expansion; the refusing origin names itself in the log and the
-    /// caller leaves the z instruction unexpanded, for the unlowered report.
-    pub fn decode(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!SpawnSite {
+    /// Decode one `z_spawn` z instruction at the location the search handed over. A refusal means
+    /// the shape does not fit a spawn expansion; the refusing origin names itself in the log and
+    /// the caller leaves the z instruction unexpanded, for the unlowered report.
+    pub fn decode(
+        pt: Zcu.PerThread,
+        sema: *Sema,
+        z_inst: Air.Inst.Index,
+        inst_loc: InstLoc,
+        sink: *FailureChannel.FailureSink,
+    ) FailureChannel.Error!SpawnSite {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
         const view = AirView.of(sema);
@@ -273,10 +280,10 @@ const SpawnSite = struct {
         // success values always []u8).
         if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
-        // block-nested owners consistent).
+        // block-nested owners consistent). The z instruction's own location is the one the search
+        // handed the caller, so the three parts are compared against one answer this file derived.
         const alloc_loc = InstLoc.locateBody(sema, alloc_unwrap_inst) orelse return spawnRefusal(sink, "alloc-not-located", null);
         const inner_loc = InstLoc.locateBody(sema, inner_call_inst) orelse return spawnRefusal(sink, "inner-not-located", null);
-        const inst_loc = InstLoc.locateBody(sema, z_inst) orelse return spawnRefusal(sink, "z-inst-not-located", null);
         if (!InstLoc.sameBody(alloc_loc, inner_loc) or !InstLoc.sameBody(inner_loc, inst_loc)) {
             return spawnRefusal(sink, "parts-in-different-bodies", null);
         }
@@ -402,13 +409,19 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
 /// `expand` is also "the AIR grew". `BodyEmission.expand` relies on that when it decides whether
 /// to rebuild the plan; keep the two facts together if this ever starts rewriting in place, and
 /// change the trigger to something the rebuild actually needs rather than assuming it.
-fn expandSpawnOne(pt: Zcu.PerThread, sema: *Sema, z_inst: Air.Inst.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!void {
+fn expandSpawnOne(
+    pt: Zcu.PerThread,
+    sema: *Sema,
+    z_inst: Air.Inst.Index,
+    inst_loc: InstLoc,
+    sink: *FailureChannel.FailureSink,
+) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     // Decode is read-only; everything the emit half still needs was either copied by
     // `SpawnSite.decode` (the three argument lists) or is re-read by index, because every append
     // below may reallocate `air_extra`.
-    var site = try SpawnSite.decode(pt, sema, z_inst, sink);
+    var site = try SpawnSite.decode(pt, sema, z_inst, inst_loc, sink);
     defer site.deinit(gpa);
     // -- emit time (appends; re-fetch reads, index writes) --
     var writer: AirWriter = .{ .sema = sema };

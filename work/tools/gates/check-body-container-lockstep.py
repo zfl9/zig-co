@@ -62,7 +62,7 @@ SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
 RECORD_WALK = "recordBody"
 # The two InstLoc walks that locate bodies before the plan exists. They descend Air.Inst.Tag with
 # if/else chains rather than a switch, so the compiler cannot catch a new container for them.
-INST_LOC_WALKS = ("findNextExpansionInstRec", "locateInstRec")
+INST_LOC_WALKS = ("locateNextExpansionRec", "locateInstRec")
 INST_LOC_HELPER = "singleBodyWindow"
 # Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
 # cleanup body has no tag of its own: its host is the z_call site, which is not a value container.
