@@ -47,7 +47,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 叶子 | `AirView` | `FailureChannel` | AIR 视图、body 偏移句柄、body 写原语 |
 | 叶子 | `TypeFacts` | `FailureChannel` | Sema 类型问答与类型派生 ref |
 | 叶子 | `TagSets` | 只上游 | 五个 tag 集合 ＋ 编译期审计 |
-| 叶子 | `InstTable` / `UsersIndex` / `SpillRecord` / `SpliceTables` | 只 `FailureChannel`／只 `std` | 稠密表、反向边、spill 记录、两张 splice 表 |
+| 叶子 | `InstTable` / `UsersIndex` / `SpillRecord` / `SpliceTables` | 只上游（`InstTable`/`UsersIndex` 另取 `FailureChannel` 的断言） | 稠密表、反向边、spill 记录、两张 splice 表 |
 | 读取 | `Operands` | 叶子 | 操作数走查（find/replace/check/collect） |
 | 读取 | `BodyTree` | 叶子 | 体树扫描（纯读） |
 | 记录 | `FlatPlan` | 读取 | 标签、挂起点、续点编号 |
@@ -375,7 +375,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `InstTable.zig` / `UsersIndex.zig` / `SpillRecord.zig` / `SpliceTables.zig`
 - **职责**：三个纯数据结构 ＋ 一对共享表。共同点是"**偏移/编号的稠密存储**"，都用 `no_value`/空列表
-  编码"没有"，都没有隐藏的边界检查。
+  编码"没有"。按指令索引稠密化的那两张（`InstTable`/`UsersIndex`）把越界写成显式且不对称的约定：
+  查询答缺席，写入走 `alwaysAssert`，绝不静默改写答案。
 - **不做**：判定。它们只存。
 - **第一处**：`InstTable` 的模块 doc（为什么不用 hash map）与 `UsersIndex` 的模块 doc
   （为什么它属于 `EmissionOrder` 而不属于自己）。
@@ -701,7 +702,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `AirWriter.zig` | `appendSwitchBr` ＋ 三个 switch 单测 | 以为 switch 载荷可以增量修补 |
 | `TypeFacts.zig` | `singleValueRef` 的"零位 vs 一值" | 把两者当一个谓词 |
 | `TagSets.zig` | `comptime` 审计块 ＋ `isRegisterValue` | 用枚举而不是减法加集合 |
-| `InstTable.zig` | 模块 doc（为何不用 hash map） | 以为 `get` 有边界检查 |
+| `InstTable.zig` | 模块 doc（为何不用 hash map）＋ `set`/`setOnce` 的写侧不变量 | 以为 `set` 与 `get` 的越界约定相同（写是 always-on 断言，读答缺席） |
 | `UsersIndex.zig` | 模块 doc（为何属于 `EmissionOrder`） | 在索引建好后继续 add |
 | `SpillRecord.zig` | `resetPreservingSlots` | 在重建时重编 spill 槽号 |
 | `SpliceTables.zig` | 模块 doc（两张表一个契约） | 以为它们只是两个 map |
