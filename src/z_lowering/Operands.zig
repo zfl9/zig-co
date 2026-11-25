@@ -114,10 +114,12 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
                     if (scope.contains(walker.sema, operand_inst)) return .{ .ok = true, .found = false };
-                    // Index only: the tag is what a reader would want next, and reading the AIR array
-                    // at an index this check believes is outside the scope is exactly the read the
-                    // check cannot take. The three self-check lines that do name a tag read an index
-                    // they have already walked to.
+                    // Index only: the index is what the caller follows up on. `scope.contains`
+                    // reads this operand's tag (the visibility scope has no Sema, so the caller
+                    // supplies it to separate a label from a value in the use's own block), and
+                    // that read is in bounds because every operand index names an AIR
+                    // instruction; it is not evidence that the definition is visible, so the log
+                    // line does not name it.
                     log.debug("self-check: dangling-operand inst=%{d}", .{operand_inst});
                     return .{ .ok = false, .found = false };
                 },
