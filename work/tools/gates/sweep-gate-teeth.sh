@@ -467,6 +467,44 @@ expect_red import_alias_dotted_boundary 'one blank line between options and ordi
     python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
     --root "$T/import_alias_dotted_boundary/probe.zig"
 
+# A file-scope declaration whose value is a field access off `@import` is still an import (the
+# index's `is_import` covers it), so the block stays dense. A text seed anchored at the
+# declaration would have to allow the field access; one anchored at the initializer does either way.
+prepare import_dotted_value
+cat >"$T/import_dotted_value/probe.zig" <<'EOF'
+const std = @import("std");
+const Foo = @import("foo.zig").Foo;
+EOF
+expect_green import_dotted_value python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/import_dotted_value/probe.zig"
+
+# An `@import` inside a nested body binds no file-scope name: the container is an ordinary
+# declaration, so it owes the blank line that ends the import block. A text search over the whole
+# declaration span would call it an import and plan the opposite (the blank line removed).
+prepare import_nested_body_import
+cat >"$T/import_nested_body_import/probe.zig" <<'EOF'
+const std = @import("std");
+const Wrapper = struct {
+    const inner = @import("std");
+};
+EOF
+expect_red import_nested_body_import 'one blank line between std and Wrapper' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/import_nested_body_import/probe.zig"
+
+# The same shape in a `test` body: the block is a declaration of the file, not an import, so the
+# blank line above it stays. This is the shape the lowering pass facade carries.
+prepare import_test_body_import
+cat >"$T/import_test_body_import/probe.zig" <<'EOF'
+const std = @import("std");
+test {
+    _ = @import("std");
+}
+EOF
+expect_red import_test_body_import 'one blank line between std and <anonymous>' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/import_test_body_import/probe.zig"
+
 # The gap between a local declaration and the literal a function returns is located from the
 # indexed `return` statement that holds the children, not by reading the text above them. The probe
 # keeps the header right above the declarations and puts fifty fields between it and the first named
