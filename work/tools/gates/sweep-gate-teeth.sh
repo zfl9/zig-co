@@ -560,9 +560,9 @@ clone_lowering walk
 python3 - "$T/walk/z_lowering/Operands.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
+old = ".atomic_load => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
 assert t.count(old) == 1
-new = ".atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),"
+new = ".atomic_load => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].reduce, ctx),"
 p.write_text(t.replace(old, new, 1))
 PY
 expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \

@@ -18,8 +18,9 @@ Checks are named for what they verify (rule numbers stay out: no new designation
 
 Four checks:
   member_agreement: for every tag our visit() reads through a Data member, the
-      liveness reader must read the same member. The walk's memberOperands
-      reflects over every Ref field of the member, so same member means same
+      liveness reader must read the same member. The walk's
+      visitMemberOperands reflects over every Ref field of the member, so same
+      member means same
       coverage; a different member means the wrong bytes (the try_ptr shape).
       Fork-owned z_* z instructions must stay unreachable in liveness (the invariant
       their arms rely on), and composite-operand arms (call tables, aggregates,
@@ -117,7 +118,7 @@ REF_VISIT_HELPER = "visitRefs"
 # an arm that names the wrong record shows up as an offset mismatch against the row.
 FIXED_RECORD_HELPER = "visitFixedRefs"
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", REF_VISIT_HELPER,
+WALKER_METHODS = ("visitMemberOperands", "visitExtra", "visitOperand", REF_VISIT_HELPER,
                   FIXED_RECORD_HELPER, "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
@@ -777,8 +778,8 @@ def main(argv: list[str]) -> int:
 
     # member_agreement: every member our visit reads must be the member liveness
     # reads; fork-owned z instructions must stay unreachable upstream. Member identity is
-    # sufficient (no per-field table): memberOperands reflects over every Ref
-    # field of the member, so it covers a superset of whatever liveness reads
+    # sufficient (no per-field table): visitMemberOperands reflects over every
+    # Ref field of the member, so it covers a superset of whatever liveness reads
     # from the same member; the only known over-read is type slots (ty_*), which
     # decode to null through the toIndex guard.
     for tag, cov in sorted(visit.items()):

@@ -28,66 +28,73 @@ const log = FailureChannel.log;
 /// The declared member is the one hand-maintained link: its `Ref` fields are the operand
 /// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
 /// integers are payloads (extra-array offsets, lengths, widths).
-/// Operand walker generic over Sema constness (single traversal, zero drift).
-/// The read-only instance never *offers* a writable address: `writableRef` and `writableExtra`
-/// prune to null at comptime, and a `.replace` ctx arriving with null fails loudly in
-/// `visitOperand` instead of silently skipping the write. That is a gate this file keeps, not type
-/// safety: `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a
+/// What a walker instance may do to the operand it visits. The traversal is the same for both
+/// (single arm list, zero drift); the instances differ only in whether a replace may write.
+const WriteAccess = enum { read_only, writable };
+
+/// What one walk is asked. `check` and `collect` are one pass over the instruction's whole operand
+/// list; `find` and `replace` ask about one target.
+const VisitContext = union(enum) {
+    find: Air.Inst.Index,
+    replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
+    // self-check assertion: verify operand reference integrity (visibility miss =
+    // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
+    check: CheckScope,
+    // Enumeration: append every operand field to the list instead of answering about one
+    // target, so one walk yields the instruction's whole operand list. `found` has no target to
+    // answer about here and stays false.
+    collect: *std.ArrayListUnmanaged(Air.Inst.Index),
+};
+
+/// One walk's answer. `ok` is the walk's verdict: in `.check`, every operand reference is
+/// inside the visible set; in `.replace`, every operand was modeled and a write was
+/// permitted; `.find` and `.collect` answer true because they have no integrity question.
+/// `found` alone says whether the target was seen, and therefore whether a replace wrote.
+const VisitResult = struct {
+    ok: bool,
+    found: bool,
+
+    /// The identity of `merge`: a walk that has refused nothing and seen nothing yet.
+    const clean: VisitResult = .{ .ok = true, .found = false };
+
+    /// The verdict of two walks of the same instruction. Both halves have to hold, and
+    /// either walk may have seen the target, so the combination is spelled once here: a
+    /// new arm cannot invert half of it while the other arms keep the old conjunction.
+    fn merge(lhs: VisitResult, rhs: VisitResult) VisitResult {
+        return .{ .ok = lhs.ok and rhs.ok, .found = lhs.found or rhs.found };
+    }
+};
+
+/// Operand-integrity scope of a `.check` walk. The emit-order audit walks containers in the
+/// order they are laid down, so it fills a set as it goes; the emitted body answers the same
+/// question from its own structure, because a set holding every definition visible in a block
+/// costs one entry per block and per instruction.
+const CheckScope = union(enum) {
+    set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    visibility: *const DefinitionVisibility,
+
+    fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
+        return switch (scope) {
+            .set => |set| set.contains(idx),
+            .visibility => |visibility| visibility.contains(idx),
+        };
+    }
+};
+
+/// Operand walker over `Air.Inst.Ref`, parameterized by `access` so one arm list serves both
+/// instances. The read-only instance never *offers* a writable address: `writableRef` and
+/// `writableExtra` prune to null at comptime, and a `.replace` ctx arriving with null fails loudly
+/// in `visitOperand` instead of silently skipping the write. That is a gate this file keeps, not
+/// type safety: `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a
 /// `[]T` field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand
 /// write must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself
 /// writes unchecked.
-fn OperandWalker(comptime SemaPtr: type) type {
-    const read_only = SemaPtr == *const Sema;
+fn OperandWalker(comptime access: WriteAccess) type {
+    const read_only = access == .read_only;
+    const SemaPtr = if (read_only) *const Sema else *Sema;
 
     return struct {
         sema: SemaPtr,
-
-        const VisitContext = union(enum) {
-            find: Air.Inst.Index,
-            replace: struct { old: Air.Inst.Index, new: Air.Inst.Ref },
-            // self-check assertion: verify operand reference integrity (visibility miss =
-            // dangling -> ok=false; infallible: the scope is read-only, diagnostics go to log).
-            check: CheckScope,
-            // Enumeration: append every operand field to the list instead of answering about one
-            // target, so one walk yields the instruction's whole operand list. `found` has no target to
-            // answer about here and stays false.
-            collect: *std.ArrayListUnmanaged(Air.Inst.Index),
-        };
-
-        /// One walk's answer. `ok` is the walk's verdict: in `.check`, every operand reference is
-        /// inside the visible set; in `.replace`, every operand was modeled and a write was
-        /// permitted; `.find` and `.collect` answer true because they have no integrity question.
-        /// `found` alone says whether the target was seen, and therefore whether a replace wrote.
-        const VisitResult = struct {
-            ok: bool,
-            found: bool,
-
-            /// The identity of `merge`: a walk that has refused nothing and seen nothing yet.
-            const clean: VisitResult = .{ .ok = true, .found = false };
-
-            /// The verdict of two walks of the same instruction. Both halves have to hold, and
-            /// either walk may have seen the target, so the combination is spelled once here: a
-            /// new arm cannot invert half of it while the other arms keep the old conjunction.
-            pub fn merge(lhs: VisitResult, rhs: VisitResult) VisitResult {
-                return .{ .ok = lhs.ok and rhs.ok, .found = lhs.found or rhs.found };
-            }
-        };
-
-        /// Operand-integrity scope of a `.check` walk. The emit-order audit walks containers in the
-        /// order they are laid down, so it fills a set as it goes; the emitted body answers the same
-        /// question from its own structure, because a set holding every definition visible in a block
-        /// costs one entry per block and per instruction.
-        const CheckScope = union(enum) {
-            set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-            visibility: *const DefinitionVisibility,
-
-            pub fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
-                return switch (scope) {
-                    .set => |set| set.contains(idx),
-                    .visibility => |visibility| visibility.contains(idx),
-                };
-            }
-        };
 
         /// Mutable-address supplier for replace writes (const side prunes to null).
         fn writableRef(_: *@This(), ptr: anytype) ?*Air.Inst.Ref {
@@ -187,7 +194,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
         /// so enumerating the fields reflectively cannot skip an operand or invent one. Members
         /// without operand fields (void, `Type`, InternPool indexes) answer themselves.
-        fn memberOperands(walker: *@This(), member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
+        fn visitMemberOperands(walker: *@This(), member_ptr: anytype, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const Member = @TypeOf(member_ptr.*);
             if (Member == Air.Inst.Ref) {
                 return walker.visitOperand(member_ptr.*, walker.writableRef(member_ptr), ctx);
@@ -358,7 +365,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmp_lt_errors_len,
                 .set_err_return_trace,
                 .c_va_end,
-                => return walker.memberOperands(&datas[@intFromEnum(idx)].un_op, ctx),
+                => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].un_op, ctx),
                 // bin_op (print writeBinOp group): dual value operands.
                 .add,
                 .add_optimized,
@@ -430,7 +437,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .memmove,
                 .memset,
                 .memset_safe,
-                => return walker.memberOperands(&datas[@intFromEnum(idx)].bin_op, ctx),
+                => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].bin_op, ctx),
                 // ty_pl + Ref array (aggregate_init): the elements are the extra table, one Ref
                 // each, counted by the aggregate type (struct fields / array / vector len; see
                 // InternPool.aggregateTypeLen). Struct literals land here, so leaving it to the
@@ -491,7 +498,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .c_va_copy,
                 .z_yield,
                 .z_task,
-                => return walker.memberOperands(&datas[@intFromEnum(idx)].ty_op, ctx),
+                => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].ty_op, ctx),
                 // Members with no value operand (no_op, ty, arg, dbg_stmt, repeat, ty_nav,
                 // inferred_alloc*): the type slots decode to null and the rest are indexes or
                 // payloads (arg.zir_param_index, repeat.loop_inst, dbg_stmt.line/column).
@@ -518,9 +525,9 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 => return .{ .ok = true, .found = false },
                 // br and switch_dispatch: swap only the operand. `block_inst` names a container by
                 // index (a branch target, or the switch a dispatch returns to), so the walk reads
-                // exactly the operand member; `memberOperands` skips that field because only
+                // exactly the operand member; `visitMemberOperands` skips that field because only
                 // `Air.Inst.Ref` members are visited and `block_inst` is an `Air.Inst.Index`.
-                .br, .switch_dispatch => return walker.memberOperands(&datas[@intFromEnum(idx)].br, ctx),
+                .br, .switch_dispatch => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].br, ctx),
                 // pl_op + no Ref extra: the operand member holds only the value reference.
                 .cond_br,
                 .@"try",
@@ -532,7 +539,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // z_cond_br's ZCondBr payload holds two label numbers and the prong hints of
                 // the branch it replaces, so the operand is still its only reference.
                 .z_cond_br,
-                => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
+                => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
                 // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
                 // index table, skipped - see visitExtra.
@@ -542,10 +549,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // comptime constants (toIndex always null, swapping harmless but pointless),
                 // bodies are index tables (flat scan covers each). Swapping the match table by
                 // mistake = silent miscompile, so explicitly skipped.
-                .switch_br, .loop_switch_br => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
+                .switch_br, .loop_switch_br => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // pl_op + Bin extra: operand + lhs/rhs.
                 .select, .mul_add => {
-                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const member_result = try walker.visitMemberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                     const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
@@ -565,13 +572,13 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 },
                 // pl_op+AtomicRmw extra: member operand + extra.operand.
                 .atomic_rmw => {
-                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const member_result = try walker.visitMemberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                     const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
                 // pl_op + Call extra: func (member operand) + args table.
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
-                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
+                    const member_result = try walker.visitMemberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                     const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
                     return member_result.merge(extra_result);
                 },
@@ -618,11 +625,11 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmp_vector_optimized,
                 => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // Independent variants: atomic_load/prefetch/reduce/vector_store_elem.
-                .atomic_load => return walker.memberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
-                .prefetch => return walker.memberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
-                .reduce, .reduce_optimized => return walker.memberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
+                .atomic_load => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),
+                .prefetch => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].prefetch, ctx),
+                .reduce, .reduce_optimized => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].reduce, ctx),
                 .vector_store_elem => {
-                    const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
+                    const member_result = try walker.visitMemberOperands(&datas[@intFromEnum(idx)].vector_store_elem, ctx);
                     const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].vector_store_elem.payload, ctx);
                     return member_result.merge(extra_result);
                 },
@@ -691,15 +698,15 @@ fn leadingRefCount(comptime Header: type) usize {
 
 /// The rewrite instance: `.replace` may write an operand, through the addresses the suppliers hand
 /// `visitOperand`. The other three contexts behave exactly as they do for `RefReader`.
-pub const RefRewriter = OperandWalker(*Sema);
+pub const RefRewriter = OperandWalker(.writable);
 
 /// The read-only instance: find, collect and check all answer about operand fields without writing
 /// one, so they take the walker whose writable-address suppliers prune to null at comptime. A
 /// replace added to one of them fails loudly in `visitOperand` (it arrives with no address) rather
 /// than skipping the write.
-pub const RefReader = OperandWalker(*const Sema);
+pub const RefReader = OperandWalker(.read_only);
 
-/// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
+/// The `Air.Inst.Data` fields the operand reflection in `visitMemberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
 const UnenumeratedFieldReport = struct {
     items: [16][]const u8 = undefined,
@@ -717,7 +724,7 @@ const UnenumeratedFieldReport = struct {
     }
 };
 
-/// `Air.Inst.Index` fields name containers instead of operands, so `memberOperands` skips them on
+/// `Air.Inst.Index` fields name containers instead of operands, so `visitMemberOperands` skips them on
 /// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
 /// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
 /// read.
@@ -1041,11 +1048,7 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
 /// z instruction; otherwise a `z_call` argument is a use that only `walk` reports.
 /// The find, check and collect call sites hand this the read-only instance: they answer about
 /// operand fields and never rewrite one.
-pub fn walk(
-    walker: anytype,
-    user: Air.Inst.Index,
-    ctx: @TypeOf(walker.*).VisitContext,
-) Zcu.SemaError!@TypeOf(walker.*).VisitResult {
+pub fn walk(walker: anytype, user: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
     const direct = try walker.visit(user, ctx);
     if (!direct.ok) return direct;
     const args = try walker.visitCallArgs(user, ctx);
