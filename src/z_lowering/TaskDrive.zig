@@ -1,4 +1,9 @@
 //! Drive input decode and expansion in the lowering pass.
+//!
+//! Task and head field pointers use `TypeFacts.naturalPtrType`, the pass-wide name for a pointer
+//! that promises the pointee's ABI alignment. `TaskHead` and `TaskSpawn` derive the same
+//! `ptrType(.{ .child = ... })` shape through the upstream `pt.singleMutPtrType`; keeping one
+//! spelling here makes the alignment promise visible at every derivation site.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -80,19 +85,16 @@ const DriveInputs = struct {
     result_ty: Type, // The root zfn's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
     ctx_ty: Type, // ctx type (head field 0); void when the root declares no ZTaskContext.
-    /// Where the drive z instruction sits, handed over by the search that found it.
-    inst_loc: InstLoc,
 };
 
-/// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}) and take the
-/// location the caller handed over. A failure carries the refusing origin; the caller leaves the z
-/// instruction unexpanded and keeps the baseline.
+/// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). The caller
+/// keeps the location and hands it to the splice. A failure carries the refusing origin; the caller
+/// leaves the z instruction unexpanded and keeps the baseline.
 /// Convention: decode time read-only (appends may reallocate).
 fn decodeInputs(
     pt: Zcu.PerThread,
     sema: *Sema,
     z_inst: Air.Inst.Index,
-    inst_loc: InstLoc,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!DriveInputs {
     const zcu = pt.zcu;
@@ -124,8 +126,8 @@ fn decodeInputs(
     // below are known to name the fields they claim.
     try task_ty.resolveFields(pt);
     // The type's layout still has to be resolved here even though the frame offset comes from
-    // the head: the cancel path takes a byte-aligned pointer to the state union, which asks for
-    // that union's alignment, and resolving the layout is what supplies it.
+    // the head: the cancel path takes a natural-alignment pointer to the state union, whose
+    // alignment is the union's ABI alignment, and resolving the layout is what supplies it.
     try task_ty.resolveLayout(pt);
     const head = try TaskHead.resolve(pt, task_ty);
     const state_union_ty = head.state_union_ty;
@@ -140,7 +142,6 @@ fn decodeInputs(
         .result_ty = result_ty,
         .entry_ty = entry_ty,
         .ctx_ty = task_ty.fieldType(TaskHeadLayout.ctx, zcu),
-        .inst_loc = inst_loc,
     };
 }
 
@@ -187,13 +188,13 @@ fn emitSequence(
     const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
     const is_yielded_inst = try writer.appendCmpEq(drive_call_inst.toRef(), drive_yielded_ref);
     try sequence.append(gpa, is_yielded_inst);
-    const outer_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
+    const terminal_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{
         .ty = .void_type,
         .payload = 0,
     } } });
-    try sequence.append(gpa, outer_block_inst);
+    try sequence.append(gpa, terminal_block_inst);
     try TaskHead.emitTerminalSequence(sema, pt, &writer, drive_inputs.state_tag_ty, .{
-        .outer_block_inst = outer_block_inst,
+        .outer_block_inst = terminal_block_inst,
         .is_yielded_inst = is_yielded_inst,
         .state_ptr_inst = state_ptr_inst,
         .task_ref = drive_inputs.task_ref,
@@ -241,7 +242,7 @@ fn emitDriveGuard(
     // is still guarded.
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const state_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(drive_inputs.state_union_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.state,
     );
@@ -318,7 +319,7 @@ fn emitDriveResumeStore(
     try out.append(gpa, resume_state_inst);
     if (!need_arg_payload) return;
     const payload_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(arg_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern()),
         state_ptr_inst.toRef(),
         TaskStateIndex.resuming,
     );
@@ -365,7 +366,7 @@ fn emitDriveCalleeOperands(
         .flags = .{ .size = .many },
     })).toIntern());
     const alloc_align_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.alloc_align,
     );
@@ -419,7 +420,7 @@ fn emitDriveCalleeOperands(
         Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern())
     else blk: {
         const result_ptr_inst = try writer.appendStructFieldPtr(
-            Air.internedToRef((try pt.singleMutPtrType(drive_inputs.result_ty)).toIntern()),
+            Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.result_ty)).toIntern()),
             state_ptr_inst.toRef(),
             TaskStateIndex.done,
         );
@@ -452,7 +453,7 @@ fn emitDriveCall(
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
     const entry_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(drive_inputs.entry_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.entry_ty)).toIntern()),
         drive_inputs.task_ref,
         TaskHeadLayout.entry,
     );
@@ -481,10 +482,10 @@ fn expandResumeOne(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = try decodeInputs(pt, sema, z_inst, inst_loc, sink);
+    const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
     var sequence = try emitSequence(pt, sema, &drive_inputs, sink);
     defer sequence.deinit(gpa);
-    try InstLoc.spliceAtLoc(sema, drive_inputs.inst_loc, sequence.items);
+    try InstLoc.spliceAtLoc(sema, inst_loc, sequence.items);
     InstLoc.replaceZWithNoOp(sema, z_inst);
 }
 
@@ -502,7 +503,7 @@ fn expandCancelOne(
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
     const gpa = pt.zcu.gpa;
-    const drive_inputs = try decodeInputs(pt, sema, z_inst, inst_loc, sink);
+    const drive_inputs = try decodeInputs(pt, sema, z_inst, sink);
     // cancel flag bit (Task.canceling: bool).
     var writer: AirWriter = .{ .sema = sema };
     const cancel = try TaskHead.emitCancelAccess(pt, &writer, drive_inputs.task_ref);
@@ -568,7 +569,7 @@ fn expandCancelOne(
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
     try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_inst, is_canceling_inst, outer_block_inst });
-    try InstLoc.spliceAtLoc(sema, drive_inputs.inst_loc, cancel_prefix.items);
+    try InstLoc.spliceAtLoc(sema, inst_loc, cancel_prefix.items);
     InstLoc.replaceZWithNoOp(sema, z_inst);
 }
 

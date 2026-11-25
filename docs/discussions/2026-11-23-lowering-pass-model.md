@@ -67,7 +67,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 装配 | `EmittedBody` | 记录 ＋ 布局 | 提交前的三道自检（成员/支配/槽对齐/出口对、放置重放、ABI 三区间） |
 | 装配 | `PlacementAudit` | 布局 | 七个放置事件（六个值族 ＋ `locals-placement`）与 `FrameLayout.local_sources` 的两半对账 |
 | 装配 | `BodyPipeline` | 发射 | 一条 zfn 体的驱动：snapshot ＋ 九相位 |
-| 装配 | `TaskDrive` | 读取 | 普通函数：`@resume`/`@cancel` 就地展开 |
+| 装配 | `TaskDrive` | 读取 | 两种体共用：`@resume`/`@cancel` 就地展开 |
 | 装配 | `TaskSpawn` | 记录 | 两种体：`@spawn` 展开 |
 | 装配 | `TaskHead` | 叶子 | task ABI 解析与发射原语 |
 | 装配 | `InstLoc` | 读取 | 指令定位与原位改写 |
