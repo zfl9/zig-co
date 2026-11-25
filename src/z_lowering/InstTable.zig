@@ -14,7 +14,6 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Zcu = @import("../Zcu.zig");
-
 const alwaysAssert = @import("./FailureChannel.zig").alwaysAssert;
 
 const InstTable = @This();

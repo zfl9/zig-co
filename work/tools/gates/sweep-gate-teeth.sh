@@ -306,6 +306,75 @@ clone_lowering source_layout_clean
 expect_green source_layout_clean python3 "$TOOLS/../tidy-zig-layout.py" --check \
     --root "$T/source_layout_clean/z_lowering"
 
+# The import block is the `@import` seeds plus their alias closure: a direct alias (`alias = std`),
+# a nested path (`std.debug.assert`), and a path rooted at an alias (`builtin.Type`) all stay dense.
+# A one-dot-only regex would break the nested paths; a one-pass loop would miss `builtin.Type`.
+prepare import_alias_derived
+cat >"$T/import_alias_derived/probe.zig" <<'EOF'
+const std = @import("std");
+const alias = std;
+const mem = std.mem;
+const builtin = std.builtin;
+const builtin_type = builtin.Type;
+const debug = std.debug.assert;
+const options = std.Build.InstallDirectoryOptions;
+EOF
+expect_green import_alias_derived python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/import_alias_derived/probe.zig"
+
+# Zig lets a declaration be used before it is defined. The alias closure is a fixed point over the
+# whole file, not a source-order scan, so names written above their `@import` seed still join the
+# block; a one-pass scan would plan blank lines across this dense block.
+prepare import_alias_forward_ref
+cat >"$T/import_alias_forward_ref/probe.zig" <<'EOF'
+const deep = builtin.Type;
+const builtin = std.builtin;
+const alias = std;
+const std = @import("std");
+EOF
+expect_green import_alias_forward_ref python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/import_alias_forward_ref/probe.zig"
+
+# A dotted path rooted outside the import block is a value, not an alias. This shape is a text
+# probe, not a compiled program: a rule that matched every dotted RHS would keep `std` and `value`
+# dense, while the root-tracked rule plans the blank line that ends the import block.
+prepare import_alias_nonimport_root
+cat >"$T/import_alias_nonimport_root/probe.zig" <<'EOF'
+const std = @import("std");
+const value = holder.field;
+EOF
+expect_red import_alias_nonimport_root 'one blank line between std and value' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/import_alias_nonimport_root/probe.zig"
+
+# The block itself has no blank lines, like a container's fields. A blank between two import-block
+# names is planned away; without this side a rule that merely preserved every gap would pass the
+# green above.
+prepare import_block_dense
+cat >"$T/import_block_dense/probe.zig" <<'EOF'
+const std = @import("std");
+
+const mem = std.mem;
+EOF
+expect_red import_block_dense 'one blank line between std and mem' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/import_block_dense/probe.zig"
+
+# The boundary needs a red side: an ordinary declaration after the alias block still owes one blank
+# line, so a checker that stopped reading at the last alias would pass the green above for the
+# wrong reason.
+prepare import_alias_dotted_boundary
+cat >"$T/import_alias_dotted_boundary/probe.zig" <<'EOF'
+const std = @import("std");
+const mem = std.mem;
+const debug = std.debug.assert;
+const options = std.Build.InstallDirectoryOptions;
+const ordinary = 1;
+EOF
+expect_red import_alias_dotted_boundary 'one blank line between options and ordinary' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/import_alias_dotted_boundary/probe.zig"
+
 # The gap between a local declaration and the literal a function returns is located from the
 # indexed `return` statement that holds the children, not by reading the text above them. The probe
 # keeps the header right above the declarations and puts fifty fields between it and the first named

@@ -4,8 +4,10 @@
 The source index supplies every declaration's span, so the tool never guesses a scope from
 indentation or counts braces. It makes three independent layout decisions:
 
-  * imports keep their existing grouping; one blank line separates the last import from the
-    first declaration;
+  * the import block is dense: `@import` declarations and every name aliased from them, directly or
+    through zero or more `.` accesses, sit on adjacent lines, with one blank line separating the
+    block from the first declaration;
+
   * every pair of top-level declarations has exactly one blank line between them, including the
     declaration's directly attached `///` or `//` comment block;
   * a declaration after the file root's field block is separated from that block;
@@ -429,19 +431,46 @@ def move_tests_to_end(
     return before + moved_bytes + after, moving
 
 
-ALIAS_DECL = re.compile(rb"^(?:pub\s+)?const\s+\w+\s*=\s*\w+\.\w+\s*;?$")
+# Seeds: a top-level declaration that contains `@import(`. The index's `is_import` marks the same
+# shape, and the text check keeps a root declaration that names an import through a wrapper too.
+IMPORT_DECL = re.compile(rb"@import\s*\(")
+# A name derived from an import-block name: `const alias = std;` (zero dots) as well as
+# `const child = std.mem;`, `const deep = std.debug.assert;`. The root must already be in the block,
+# so `holder.field` joins only when `holder` is itself an import or an alias reached from one.
+DERIVED_ALIAS = re.compile(rb"^(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\.\w+)*\s*;?$")
 SELF_REF = re.compile(rb"^(?:pub\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*@This\(\)\s*;?$")
 
 
-def import_like(raw: bytes, declaration: Declaration) -> bool:
-    """Whether a declaration belongs to the import block.
+def import_block_names(raw: bytes, declarations_list: list[Declaration]) -> set[str]:
+    """Return the names in the import block, closed under aliasing and dot access.
 
-    A module import and a `const Type = Module.Member;` alias are one block: separating them with
-    blank lines turns six imports into twelve visual groups and hides which module owns which name.
+    A declaration containing `@import(` seeds the set. From those names, both a plain alias
+    (`const io = std;`) and a dotted child (`const mem = std.mem;`) join the block; each new name
+    can seed further aliases, so the walk runs to a fixed point. A dotted path rooted outside the
+    block is just a value, not an import, and stays out of it.
     """
-    return declaration.is_import or (
-        ALIAS_DECL.match(raw[declaration.start : declaration.end]) is not None
-    )
+    names = {
+        item.name
+        for item in declarations_list
+        if item.is_import or IMPORT_DECL.search(raw[item.start : item.end]) is not None
+    }
+    while True:
+        added = False
+        for item in declarations_list:
+            if item.name in names:
+                continue
+            match = DERIVED_ALIAS.match(raw[item.start : item.end])
+            if match is None or match.group(2).decode() not in names:
+                continue
+            names.add(item.name)
+            added = True
+        if not added:
+            return names
+
+
+def import_like(declaration: Declaration, import_names: set[str]) -> bool:
+    """Whether a declaration belongs to the import block, which the caller has closed."""
+    return declaration.name in import_names
 
 
 def plan_root_blank_lines(
@@ -449,14 +478,12 @@ def plan_root_blank_lines(
 ) -> tuple[list[Edit], list[str]]:
     edits: list[Edit] = []
     skipped: list[str] = []
+    import_names = import_block_names(raw, declarations_list)
     for previous, current in zip(declarations_list, declarations_list[1:]):
-        if import_like(raw, previous) and import_like(raw, current):
-            # Two module imports may be separated by a blank line that marks a group (upstream,
-            # internal, re-exports); that grouping is the file's organization, not a layout
-            # decision. An alias belongs to the module it names, so it stays dense with the
-            # import block instead of opening a visual group of its own.
-            if previous.is_import and current.is_import:
-                continue
+        if import_like(previous, import_names) and import_like(current, import_names):
+            # Fields of one container stay dense, and so does the import block: a blank line here
+            # opens a visual group inside one module's names, which is what the block's order
+            # already says. Collapse it to the single newline that ends the previous declaration.
             gap = raw[previous.end : current.trivia_start]
             replacement = gap_replacement(gap, 1)
         else:

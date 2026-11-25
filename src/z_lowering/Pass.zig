@@ -9,7 +9,6 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-
 const AirChecks = @import("./AirChecks.zig");
 const Diagnostics = @import("./Diagnostics.zig");
 const BodyPipeline = @import("./BodyPipeline.zig");
