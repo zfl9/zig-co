@@ -14,7 +14,7 @@ const InstTable = @import("./InstTable.zig");
 const TagSets = @import("./TagSets.zig");
 const log = FailureChannel.log;
 
-/// AIR omniscient Ref visitor (param uses rewriting + cross-block checks).
+/// Operand visitor over `Air.Inst.Ref` (rewrite uses, collect them, answer cross-block checks).
 /// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
 /// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
 /// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
@@ -29,10 +29,13 @@ const log = FailureChannel.log;
 /// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
 /// integers are payloads (extra-array offsets, lengths, widths).
 /// Operand walker generic over Sema constness (single traversal, zero drift).
-/// RefReader (*const Sema) is structurally write-incapable: replace writes need a
-/// caller-supplied mutable pointer, and writableRef/writableExtra prune the mutable address before
-/// analysis (comptime branch), so const-side operand visits always carry null (a replace
-/// ctx arriving with null fails loudly in visitOperand, never silently).
+/// The read-only instance never *offers* a writable address: `writableRef` and `writableExtra`
+/// prune to null at comptime, and a `.replace` ctx arriving with null fails loudly in
+/// `visitOperand` instead of silently skipping the write. That is a gate this file keeps, not type
+/// safety: `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a
+/// `[]T` field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand
+/// write must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself
+/// writes unchecked.
 fn OperandWalker(comptime SemaPtr: type) type {
     const read_only = SemaPtr == *const Sema;
 
@@ -139,12 +142,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
             }
         }
 
-        /// Visit `count` consecutive `air_extra` words beginning at `start` as `Ref`s. The five
-        /// call sites that read such a window differ only in how they find it; routing them through
-        /// one entry keeps the writable-pointer convention in one place, where `writableExtra`
-        /// decides whether the visit may replace in the read-only walker. Every caller checks the
-        /// window first; this helper then only walks the words it was handed, so the five call
-        /// sites keep the same pinned `(start, count)` shape.
+        /// Visit `count` consecutive `air_extra` words beginning at `start` as `Ref`s: the single
+        /// place a ref window is indexed, so the writable-pointer convention stays with
+        /// `writableExtra` and every window has the same `(start, count)` shape. Every caller proves
+        /// the window (`AirView.assertExtraWindowFits`) before it hands the pair over; this helper
+        /// only walks the words it was given. The lockstep gate reads that shape, so a new arm must
+        /// hand its window over here rather than index the table itself.
         fn visitRefs(
             walker: *@This(),
             start: usize,
@@ -316,6 +319,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
         /// (the args stay in the inner table). Kept out of `visit`, which answers for one instruction's
         /// own payload: the z instruction's payload holds an index, not the operands, so a scan that has to
         /// see the call site's arguments asks for them here (`walk`).
+        ///
+        /// The inner call's callee is deliberately not visited: `CallSite.decode` resolves it with
+        /// `resolveValue` and refuses anything that is not a function value, so the callee is an
+        /// interned ref, which `visitOperand` reads as nothing to read in all four modes.
         fn visitCallArgs(walker: *@This(), z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
@@ -551,7 +558,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
                 // ty_pl + TryPtr extra (try_ptr): the member holds no Refs (type + payload
                 // index); the operand lives in extra (TryPtr.ptr). The trailing body is an
-                // index table, skipped - see extra().
+                // index table, skipped - see visitExtra.
                 .try_ptr, .try_ptr_cold => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
                 // pl_op + switch extra: swap only the operand (the tested value is the true
                 // reference); skip all of extra - hints are u32 bags, items/ranges are
@@ -559,7 +566,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // bodies are index tables (flat scan covers each). Swapping the match table by
                 // mistake = silent miscompile, so explicitly skipped.
                 .switch_br, .loop_switch_br => return walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx),
-                // pl_op+Bin extra:operand+lhs/rhs.
+                // pl_op + Bin extra: operand + lhs/rhs.
                 .select, .mul_add => {
                     const member_result = try walker.memberOperands(&datas[@intFromEnum(idx)].pl_op, ctx);
                     const extra_result = try walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].pl_op.payload, ctx);
@@ -605,7 +612,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 // `air_extra` body that the site's cancel arm enters.
                 .z_call => return .{ .ok = true, .found = false },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len} plus
-                // the init arguments trailing that struct: the decode lives in `extra()`, where the
+                // the init arguments trailing that struct: the decode lives in `visitExtra`, where the
                 // walk lockstep gate pins its five Ref offsets against the declaration, and this arm
                 // only hands the payload over. A field reorder or an argument-count change now fails that gate
                 // instead of silently dropping an operand.
@@ -623,7 +630,7 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .z_resume,
                 .z_cancel,
                 => return walker.visitExtra(idx, tag, datas[@intFromEnum(idx)].ty_pl.payload, ctx),
-                // ty_pl + misc Ref extra (1-3 slots each, see extra()): handle per tag.
+                // ty_pl + misc Ref extra (1-3 slots each, see visitExtra): handle per tag.
                 .struct_field_ptr,
                 .struct_field_val,
                 .union_init,
@@ -691,11 +698,14 @@ fn OperandWalker(comptime SemaPtr: type) type {
     };
 }
 
+/// The rewrite instance: `.replace` may write an operand, through the addresses the suppliers hand
+/// `visitOperand`. The other three contexts behave exactly as they do for `RefReader`.
 pub const RefRewriter = OperandWalker(*Sema);
 
 /// The read-only instance: find, collect and check all answer about operand fields without writing
 /// one, so they take the walker whose writable-address suppliers prune to null at comptime. A
-/// replace added to one of them would need a mutable pointer the type cannot hand out.
+/// replace added to one of them fails loudly in `visitOperand` (it arrives with no address) rather
+/// than skipping the write.
 pub const RefReader = OperandWalker(*const Sema);
 
 /// The `Air.Inst.Data` fields the operand reflection in `memberOperands` cannot reach, named as
@@ -889,7 +899,9 @@ const PayloadWindow = struct {
 
     /// Payload window the reference scans may read per tag: the size of the member the tag activates,
     /// taken from reflection rather than from a copied number, and the full payload for every tag the
-    /// narrow list does not name.
+    /// narrow list does not name. The two lists must stay disjoint (a tag in both would have its
+    /// window silently overwritten here); `work/tools/gates/check-air-data-lockstep.py` rejects that
+    /// case, so this table does not re-check it.
     pub const table = blk: {
         var windows: [TagSets.count]u8 = @splat(@intCast(bytes));
         for (narrow) |narrow_row| {
@@ -968,11 +980,12 @@ fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) Payload
     };
 }
 
-/// Locate the payload word whose `Ref` encoding names `target`. A hit means the word decodes as a
-/// live instruction reference equal to the target; it does not prove that the word is an operand
-/// field the walk enumerates. Callers therefore use it only after a walk miss and take their
-/// conservative action there (keep the local in the frame, refuse the body), so a hit never admits
-/// a placement.
+/// Locate the payload word whose `Ref` encoding names `target`, and answer that word's byte offset
+/// from the start of the payload (the number `reportMissedRef` prints), or null when the payload
+/// names no live instruction equal to `target`. A hit means the word decodes as such a reference; it
+/// does not prove that the word is an operand field the walk enumerates. Callers therefore use it
+/// only after a walk miss and take their conservative action there (keep the local in the frame,
+/// refuse the body), so a hit never admits a placement.
 ///
 /// Reachability: the whole-body counterpart is `scanMissedRefs`, which records flags and refuses
 /// every flagged instruction inside a walked body. Callers check the flag first because this probe
@@ -1026,12 +1039,17 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
     return missed_ref_flags;
 }
 
-/// Find or replace `def` in `user`, call arguments included. The flat path reads a call site's
-/// operands from the call its z instruction owns, so a value that reaches one has to be
-/// visible here; `visitOwnPayload` alone stops at the z instruction because it answers for that
-/// instruction's own payload (see `visitCallArgs`), so this walk asks twice.
-/// The find-only call sites hand this the read-only walker instance: the walk answers about one
-/// operand field per instruction and never rewrites one.
+/// Walk `user`'s operands under `ctx` (find, replace, check, collect), the argument table of the
+/// call a `z_call` owns included. The flat path reads a call site's operands from the call its z
+/// instruction owns, so a value that reaches one has to be visible here; `visitOwnPayload` stops
+/// at the z instruction because it answers for that instruction's own payload (see
+/// `visitCallArgs`), so this walk asks twice.
+/// Choosing between the two is a correctness decision: two checks over the same body have to ask
+/// the same question. Use `visitOwnPayload` only when the caller already sweeps every AIR
+/// instruction (the inner call is then visited on its own) or when the body cannot hold a frontend
+/// z instruction; otherwise a `z_call` argument is a use that only `walk` reports.
+/// The find, check and collect call sites hand this the read-only instance: they answer about
+/// operand fields and never rewrite one.
 pub fn walk(
     walker: anytype,
     user: Air.Inst.Index,
@@ -1046,9 +1064,12 @@ pub fn walk(
 /// Answers "is the definition this operand names visible at this use" for one laid-down body. A
 /// definition is visible when its block dominates the use's block, or when it sits earlier in the
 /// use's own block; labels are values only across blocks, so an earlier label in the same block
-/// names no definition. Blocks no path from the entry reaches answer `true` for every definition
-/// outside themselves -- what the reachability test that measured dominance block by block said
-/// about them too, since a block nothing can reach falls out of the entry's paths either way.
+/// names no definition. A use in a block no path from the entry reaches answers `true` for every
+/// definition outside its own block: such a block falls out of the entry's paths either way.
+/// The caller owns the tables and their shared shape: `block_of_pos`, `enter`, `exit` and
+/// `reachable` are indexed by block and all `block_count` long, and every position `pos_of` answers
+/// lies below `block_of_pos.len`. `contains` indexes them directly, so a table of the wrong length
+/// is an out-of-bounds read rather than a wrong verdict; nothing here can check it.
 pub const DefinitionVisibility = struct {
     sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
@@ -1059,6 +1080,8 @@ pub const DefinitionVisibility = struct {
     enter: []const u32,
     exit: []const u32,
     reachable: *const std.DynamicBitSetUnmanaged,
+    /// The use being checked. The caller moves these per instruction, which is why they are fields
+    /// rather than arguments to `contains`.
     at_block: u32,
     at_pos: u32,
 
