@@ -184,12 +184,10 @@ pub fn lowerFnBody(
             TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
         if (record.z_spawn_count > 0) {
-            // A plain body has no plan to rebuild and no published frame to prove, so it discards
-            // both halves of the expansion output. The list is still released: sites before a
-            // refusal were already rewritten in place.
-            var expansion: TaskSpawn.Expansion = .{};
-            defer expansion.deinit(zcu.gpa);
-            TaskSpawn.expand(pt, sema, &failures, &expansion) catch |err| try failures.absorb(err);
+            // A plain body has no plan to rebuild and no published frame to prove, so it passes
+            // `null`: the expansion skips the record, while the in-place rewrites and the recorded
+            // refusal are the same either way.
+            TaskSpawn.expand(pt, sema, &failures, null) catch |err| try failures.absorb(err);
         }
     }
 

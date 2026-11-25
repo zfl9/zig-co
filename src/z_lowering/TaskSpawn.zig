@@ -50,17 +50,21 @@ pub const Expansion = struct {
 /// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from. The output records both how many sites were
 /// expanded and which Sema-era indices were rewritten in place: the first drives the plan rebuild,
-/// and the second is what keeps the published frame's proof complete.
+/// and the second is what keeps the published frame's proof complete. `out` is optional because a
+/// plain body consumes neither half: `null` discards the record, while the rewrites and the refusal
+/// accounting are the same either way.
 pub fn expand(
     pt: Zcu.PerThread,
     sema: *Sema,
     sink: *FailureChannel.FailureSink,
-    out: *Expansion,
+    out: ?*Expansion,
 ) FailureChannel.Error!void {
     const zcu = pt.zcu;
     const gpa = zcu.gpa;
-    out.count = 0;
-    out.rewritten_insts.clearRetainingCapacity();
+    if (out) |record| {
+        record.count = 0;
+        record.rewritten_insts.clearRetainingCapacity();
+    }
     var failed_expansions: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer failed_expansions.deinit(gpa);
     const expansion_kind: InstLoc.ExpansionKind = .spawn;
@@ -86,9 +90,11 @@ pub fn expand(
         };
         // The site's `z_spawn` keeps its index while its tag and payload change. Record it so the
         // frame proof scans the new operand at its old position, not only the instructions the
-        // expansion appended.
-        try out.rewritten_insts.append(gpa, z_inst);
-        out.count += 1;
+        // expansion appended. A `null` output skips only this bookkeeping.
+        if (out) |record| {
+            try record.rewritten_insts.append(gpa, z_inst);
+            record.count += 1;
+        }
     }
     // The remaining sites were still expanded, but this call refused at least one, and the caller
     // may not go on to lay the body down as if the expansion had succeeded. The reason stays in the
