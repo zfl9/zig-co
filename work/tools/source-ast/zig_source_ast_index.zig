@@ -1290,11 +1290,9 @@ test "a member fact is a declaration written directly in a container" {
     const found = names[0..index.members.items.len];
 
     for (found) |name| {
-        try std.testing.expect(
-            std.mem.eql(u8, name, "kept") or
+        try std.testing.expect(std.mem.eql(u8, name, "kept") or
             std.mem.eql(u8, name, "mutable") or
-            std.mem.eql(u8, name, "nested")
-        );
+            std.mem.eql(u8, name, "nested"));
     }
     try std.testing.expectEqual(@as(usize, 3), found.len);
 }
