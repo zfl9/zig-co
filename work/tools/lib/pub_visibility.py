@@ -36,16 +36,21 @@ exposes its whole body through a public alias even though the anonymous containe
 the index. A member of a container no public declaration exposes is reported however often its bare
 name appears elsewhere.
 
-Only a method may keep unresolved member evidence: its first parameter is its own namespace's
-value or pointer, so `instance.method(...)` names it without naming the container, and the index
-cannot infer the receiver's type. A static function or a `const`/`var` is selected through its
-namespace, so its member evidence has to resolve to the audited declaration; a bare name in another
-file is not enough.
+Only a method may keep unresolved member evidence at file scope: its first parameter is its own
+namespace's value or pointer, so `instance.method(...)` names it without naming the container, and
+the index cannot infer the receiver's type. A static function or a `const`/`var` is selected through
+its namespace, so its member evidence has to resolve to the audited declaration; a bare name in
+another file is not enough.
+
+A nested declaration is different. Its receiver is whatever names the owner container -- a facade
+alias, a function-local `const`, a `@This()` value -- and none of those is a file-level fact the
+index types, so a nested `pub` keeps the unresolved fallback. What bounds it instead is the owner
+exposure check: the container must leave the file through a public signature, field, or root alias.
 
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. An unresolved member or callee keeps a method's `pub`; every other declaration needs a resolved
-namespace selector. The audit never trades a false removal for a smaller surface, so a red row is a
-real surplus, not a judgement call.
+it. An unresolved member or callee keeps a method's `pub` and any nested declaration's; a file-root
+static function, container, or `const`/`var` needs a resolved namespace selector. The audit never
+trades a false removal for a smaller surface, so a red row is a real surplus, not a judgement call.
 
 The file-root alias needs its own check. The index records it as a root declaration, not as a
 container, and it records the declaration span but not the initializer, so the alias is found by
@@ -82,7 +87,6 @@ THIS_ALIAS = re.compile(rb"\b(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*@This\(\)")
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 DEFAULT_REFS = REPO_ROOT / "src"
 
-DECLARATION_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)")
 PUB_TOKEN = re.compile(rb"(?<![\w@])pub(?=\s)")
 
 
@@ -209,7 +213,6 @@ class FileSymbols:
     facts_by_name: dict[str, list[dict]] = dataclasses.field(default_factory=dict)
     member_by_span: dict[tuple[int, int], dict] = dataclasses.field(default_factory=dict)
     call_header_offsets: set[int] = dataclasses.field(default_factory=set)
-    bare_names: set[str] = dataclasses.field(default_factory=set)
 
     def __post_init__(self) -> None:
         self.root_declarations = {
@@ -301,12 +304,7 @@ class FileSymbols:
             self.facts_by_name.setdefault(name, []).append(fact)
             if fact["kind"] == "member":
                 self.member_by_span[(fact["name"]["start"], fact["name"]["end"])] = fact
-                self.bare_names.add(name)
                 continue
-            if fact["name"]["start"] in self.call_header_offsets:
-                continue
-            if name and not name.startswith("@"):
-                self.bare_names.add(name)
 
     def symbol_at(self, scope: Scope, name: str) -> Symbol | None:
         found = self.scopes.get(scope.owner, {}).get(name)
@@ -391,8 +389,17 @@ class FileSymbols:
         return target
 
     def classify_member(self, fact: dict, identity: tuple[pathlib.Path, tuple[str, ...], str], workspace: Workspace) -> str:
+        """Return how this member fact relates to the audited declaration.
+
+        Three answers, because two of them need opposite handling downstream: `exact` names the
+        audited declaration, `other` names a different declaration the resolver could reach, and
+        `unknown` means these facts cannot say -- no receiver at all, or a receiver rooted in a name
+        no file-level fact types (`self.helper`, a function-local alias, a generic factory call).
+        """
         receiver = parse_receiver(self.source.slice(fact["base"]))
         if receiver is None:
+            # A member read with no receiver (`entries`) is a local or an implicit `self`; it cannot
+            # spell another file's declaration, so it is no evidence either way.
             return "unknown"
         target = self.resolve_receiver(receiver, workspace, frozenset())
         if target is None:
@@ -897,13 +904,16 @@ def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> lis
 def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
     """Whether one other file names this declaration.
 
-    A declaration selected through its namespace needs a member fact whose receiver resolves to
-    it: `allocator.alloc` is a call to Allocator's method, not to an unrelated static `alloc`, and
-    a same-named `entries` in a different container is not evidence either. Only a method may keep
-    the unresolved fallback, because its receiver can be a local whose type is outside these facts.
+    A **file-root** declaration is selected through its namespace, so it needs a member fact whose
+    receiver resolves to it: `allocator.alloc` is a call to Allocator's method, not to an unrelated
+    static `alloc`, and a same-named `entries` in another container is not evidence either. A
+    **nested** declaration keeps the unresolved fallback, because its receiver is a local, an
+    alias, or a type the index does not infer (`Exposed.entries`, `hidden.add()`); what bounds it
+    instead is the owner-exposure check in `analyze`, which already requires the container to leave
+    the file through a public declaration.
     """
     file = workspace.file(other)
-    resolved_only = decl.requires_resolved_receiver
+    resolved_only = decl.root and decl.requires_resolved_receiver
     for fact in file.facts_by_name.get(decl.name, ()):
         if fact["kind"] == "call":
             if fact["name"]["start"] in file.call_header_offsets:
