@@ -392,9 +392,9 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、`scanMissedRefs`、
   `findRefPayloadOffset`。还包括发射后的定义可见性判据（`DefinitionVisibility`）。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
-  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。两个实例由工厂的 `access`
-  参数（`enum { read_only, writable }`）参数化（`RefReader` / `RefRewriter`），**唯一**的写入口是
-  `writableRef`/`writableExtra`——`*const Sema`
+  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。两个实例由工厂
+  `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`RefReader` /
+  `RefRewriter`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
   并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
   所以绕过这两个 supplier 的写不在类型检查之内。
 - **走查单元**：固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/`Air.ZSpawn`…）由

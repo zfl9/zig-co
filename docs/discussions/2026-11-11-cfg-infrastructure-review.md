@@ -244,9 +244,13 @@ body tree + plan 标签构造的 block CFG”上复用；至少不要让两套�
 `isSameSegment` 的实现是：
 
 ```zig
-return self.classifyReadToRead(pos_of, a, b) == .none or
-    self.classifyReadToRead(pos_of, b, a) == .none;
+return self.classifyReadToRead(pos_of, a, b).crossing == .none or
+    self.classifyReadToRead(pos_of, b, a).crossing == .none;
 ```
+
+The full answer also carries `reachable` (a read the anchor never reaches is placed
+by emission order, and only the placement event needs that bit), so the state this
+predicate asks about is the `crossing` field.
 
 它是读/读查询的双向析取：只要求**某个方向**没有一条跨挂起的路径。两侧都是读，所以起点就是读
 本身：不把挂起点上的读移到 continuation，不剪绕回该读的路径，也不扣它自己的 suspend bit。读
