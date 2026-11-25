@@ -1,9 +1,9 @@
 //! Drive input decode and expansion in the lowering pass.
 //!
-//! Task and head field pointers use `TypeFacts.naturalPtrType`, the pass-wide name for a pointer
-//! that promises the pointee's ABI alignment. `TaskHead` and `TaskSpawn` derive the same
-//! `ptrType(.{ .child = ... })` shape through the upstream `pt.singleMutPtrType`; keeping one
-//! spelling here makes the alignment promise visible at every derivation site.
+//! Task and head field pointers promise the pointee's ABI alignment. This file derives them through
+//! `TypeFacts.naturalPtrType`; `TaskHead` and `TaskSpawn` obtain the same shape through the upstream
+//! `pt.singleMutPtrType`. Keeping the promise spelled out at each derivation site prevents a
+//! byte-aligned pointer from reaching an atomic or vector access.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -121,10 +121,9 @@ fn decodeInputs(
         }));
     }
     const task_ty = task_ptr_ty.childType(zcu);
-    // Measure Task: the head fields are resolved by name and proved to match the layout
-    // constants the emitter encodes (state union variant order included), so the indices read
-    // below are known to name the fields they claim.
-    try task_ty.resolveFields(pt);
+    // Measure Task: `TaskHead.resolve` resolves the declaration and proves the head fields by
+    // name against the layout constants the emitter encodes (state union variant order included),
+    // so the indices read below are known to name the fields they claim.
     // The type's layout still has to be resolved here even though the frame offset comes from
     // the head: the cancel path takes a natural-alignment pointer to the state union, whose
     // alignment is the union's ABI alignment, and resolving the layout is what supplies it.

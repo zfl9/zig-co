@@ -58,19 +58,23 @@ pub fn paramNeedsSlot(sema: *Sema, ty: Type) Zcu.SemaError!bool {
 /// One field of the enum type `enum_ty` as an AIR ref, named by its field index. Callers need it for
 /// both enums involved: the task head's state union tag and the DriveStatus return. Neither order is
 /// trusted from here -- `TaskHead.resolve` proves the state variants by name and `getZDriveStatusType`
-/// proves the two drive statuses -- so a reorder fails at the head, not here.
-pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) !Air.Inst.Ref {
+/// proves the two drive statuses -- so a reorder fails where each type is published, not here.
+pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) std.mem.Allocator.Error!Air.Inst.Ref {
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());
 }
 
-/// Pointer type for storage whose address carries the pointee's own alignment. Every site uses this
-/// form now: the allocation base is aligned to the task's and the frame's alignment, the frame offset
-/// is padded so the frame starts aligned, and a typed frame field therefore yields a naturally
-/// aligned address. Promising less than the
-/// address offers is not merely wasteful -- LLVM treats an atomic or vector access through a
-/// byte-aligned pointer as unaligned -- so `check` rejects any frame-derived pointer that
-/// still asks for byte alignment, which turns a missed site into a failure rather than a misaligned
-/// access.
+/// Pointer type for storage whose address carries the pointee's own alignment. The allocation base
+/// is aligned to the task's and the frame's alignment, and the frame offset is padded so the frame
+/// starts aligned, so a typed frame field yields a naturally aligned address. Most typed-field
+/// derivations call this helper; `TaskHead` and `TaskSpawn` obtain the same shape through the upstream
+/// `pt.singleMutPtrType`, and byte arithmetic uses a deliberately wide `[*]u8` pointer before the
+/// final bitcast.
+///
+/// Promising less than the address offers is not merely wasteful -- LLVM treats an atomic or vector
+/// access through a byte-aligned pointer as unaligned -- so `EmittedBody`'s slot-align check rejects
+/// every `struct_field_ptr` taken directly from the frame base and the result pointer when their
+/// pointee alignment differs from this form. Child-frame casts and user-applied bitcasts are outside
+/// that check; the pass keeps them aligned by deriving them from this same shape.
 pub fn naturalPtrType(pt: Zcu.PerThread, pointee: Type) std.mem.Allocator.Error!Type {
     return pt.ptrType(.{
         .child = pointee.toIntern(),
