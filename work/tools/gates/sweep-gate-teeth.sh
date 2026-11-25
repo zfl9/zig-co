@@ -338,9 +338,65 @@ cat >"$T/module_doc_header_ordinary_comment/probe.zig" <<'EOF'
 const std = @import("std");
 EOF
 expect_red module_doc_header_ordinary_comment \
-    'ordinary comments between the doc and the import block' \
+    'an ordinary comment between the doc and the first entity' \
     python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
     --root "$T/module_doc_header_ordinary_comment/probe.zig"
+
+# A `///` block directly above the first declaration documents that declaration; it is not prose in
+# the module-doc gap. Upstream writes this shape in eleven compiler and standard-library files, so
+# refusing it would fail every one of them by name.
+prepare module_doc_header_declaration_doc
+cat >"$T/module_doc_header_declaration_doc/probe.zig" <<'EOF'
+//! Module doc.
+
+/// The module's main type.
+const T = struct {
+    value: u8,
+};
+EOF
+expect_green module_doc_header_declaration_doc python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/module_doc_header_declaration_doc/probe.zig"
+
+# A file whose type is `@This()` puts its root fields before any declaration, so the entity after
+# the module doc is a field and not a declaration. Measuring to the first declaration would span the
+# whole field block and report its `///` prose as prose in the header gap.
+prepare module_doc_header_root_field
+cat >"$T/module_doc_header_root_field/probe.zig" <<'EOF'
+//! Corresponds to something that Zig source code can `@import`.
+
+/// The root directory of the module.
+root: u8,
+EOF
+expect_green module_doc_header_root_field python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/module_doc_header_root_field/probe.zig"
+
+# The import block is seeded by the index's `is_import` fact, not by a text scan for `@import(`. A
+# function body or a `test` block that imports something is a local binding, and treating the
+# declaration as an import would collapse its blank line into the block above.
+prepare import_block_local_import
+cat >"$T/import_block_local_import/probe.zig" <<'EOF'
+const std = @import("std");
+
+fn helper() void {
+    const local = @import("local.zig");
+    _ = local;
+}
+EOF
+expect_green import_block_local_import python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/import_block_local_import/probe.zig"
+
+prepare import_block_test_import
+cat >"$T/import_block_test_import/probe.zig" <<'EOF'
+//! Module doc.
+
+pub const lowerFnBody = @import("Pass.zig").lowerFnBody;
+
+test {
+    _ = @import("Other.zig");
+}
+EOF
+expect_green import_block_test_import python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/import_block_test_import/probe.zig"
 
 # The import block is the `@import` seeds plus their alias closure: a direct alias (`alias = std`),
 # a nested path (`std.debug.assert`), and a path rooted at an alias (`builtin.Type`) all stay dense.
@@ -1687,6 +1743,69 @@ fn probe() void {
 EOF
 expect_green pub_visibility_builder python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_builder/src/foo.zig" --refs "$T/pub_visibility_builder/src"
+
+# A factory-returned container is the shape the anonymous fact exists for: the alias's initializer
+# is a call, so no receiver chain reaches the container, and a nested member is named through the
+# alias anyway. A static member here is what `--apply` would break, so the green side is the point.
+prepare pub_visibility_factory_static
+mkdir -p "$T/pub_visibility_factory_static/src/foo"
+cat >"$T/pub_visibility_factory_static/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Exposed;
+EOF
+cat >"$T/pub_visibility_factory_static/src/foo/internal.zig" <<'EOF'
+fn Builder(comptime T: type) type {
+    return struct {
+        pub fn visit() void {
+            _ = T;
+        }
+    };
+}
+
+pub const Exposed = Builder(void);
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_factory_static/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    facade.Exposed.visit();
+}
+EOF
+expect_green pub_visibility_factory_static python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_factory_static/src/foo.zig" \
+    --refs "$T/pub_visibility_factory_static/src"
+
+# A function-local `const` bound to a facade alias is a third receiver no file-level fact types.
+# Its member read is the only use of the nested member, so the unresolved fallback is what keeps
+# the declaration public; the owner-exposure check below still bounds it.
+prepare pub_visibility_local_alias
+mkdir -p "$T/pub_visibility_local_alias/src/foo"
+cat >"$T/pub_visibility_local_alias/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Hidden;
+EOF
+cat >"$T/pub_visibility_local_alias/src/foo/internal.zig" <<'EOF'
+pub const Hidden = struct {
+    pub const entries = [_]u8{1};
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_local_alias/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() u8 {
+    _ = facade.named;
+    const Exposed = facade.Exposed;
+    return Exposed.entries[0];
+}
+EOF
+expect_green pub_visibility_local_alias python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_local_alias/src/foo.zig" \
+    --refs "$T/pub_visibility_local_alias/src"
 
 # A static function takes no instance of its declaring namespace, so `allocator.alloc(...)` in
 # another file names the local receiver's method and must not keep an unrelated root `alloc` public.

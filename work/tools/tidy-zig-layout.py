@@ -4,10 +4,14 @@
 The source index supplies every declaration's span, so the tool never guesses a scope from
 indentation or counts braces. It makes three independent layout decisions:
 
-  * a leading `//!` module doc is separated from the first declaration by one blank line;
+  * a leading `//!` module doc is separated from the first entity (declaration or root field) by
+    one blank line; a `///` block directly above that entity is its own documentation and keeps its
+    place, while any other comment in the gap is an error rather than prose this tool may move or
+    absorb;
   * the import block is dense: `@import` declarations and every name aliased from them, directly or
     through zero or more `.` accesses, sit on adjacent lines, with one blank line separating the
-    block from the first declaration;
+    block from the first declaration. The seeds are the index's `is_import` fact, not a text scan:
+    an import inside a function body or a `test` block is a local binding, not a block member;
 
   * every pair of top-level declarations has exactly one blank line between them, including the
     declaration's directly attached `///` or `//` comment block;
@@ -432,9 +436,6 @@ def move_tests_to_end(
     return before + moved_bytes + after, moving
 
 
-# Seeds: a top-level declaration that contains `@import(`. The index's `is_import` marks the same
-# shape, and the text check keeps a root declaration that names an import through a wrapper too.
-IMPORT_DECL = re.compile(rb"@import\s*\(")
 # A name derived from an import-block name: `const alias = std;` (zero dots) as well as
 # `const child = std.mem;`, `const deep = std.debug.assert;`. The root must already be in the block,
 # so `holder.field` joins only when `holder` is itself an import or an alias reached from one.
@@ -445,16 +446,15 @@ SELF_REF = re.compile(rb"^(?:pub\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*@This\
 def import_block_names(raw: bytes, declarations_list: list[Declaration]) -> set[str]:
     """Return the names in the import block, closed under aliasing and dot access.
 
-    A declaration containing `@import(` seeds the set. From those names, both a plain alias
-    (`const io = std;`) and a dotted child (`const mem = std.mem;`) join the block; each new name
-    can seed further aliases, so the walk runs to a fixed point. A dotted path rooted outside the
-    block is just a value, not an import, and stays out of it.
+    The index's `is_import` seeds the set: that fact says the declaration's initializer roots at
+    `@import`, and a text scan cannot answer it -- `fn helper() void { const local = @import("x.zig"); }`
+    and `test { _ = @import("x.zig"); }` both spell the marker inside a body, and neither is an
+    import binding. From those names, both a plain
+    alias (`const io = std;`) and a dotted child (`const mem = std.mem;`) join the block; each new
+    name can seed further aliases, so the walk runs to a fixed point. A dotted path rooted outside
+    the block is just a value, not an import, and stays out of it.
     """
-    names = {
-        item.name
-        for item in declarations_list
-        if item.is_import or IMPORT_DECL.search(raw[item.start : item.end]) is not None
-    }
+    names = {item.name for item in declarations_list if item.is_import}
     while True:
         added = False
         for item in declarations_list:
@@ -493,30 +493,53 @@ def module_doc_end(raw: bytes) -> int | None:
 
 
 def plan_root_blank_lines(
-    raw: bytes, declarations_list: list[Declaration]
+    raw: bytes, record: dict[str, Any], declarations_list: list[Declaration]
 ) -> tuple[list[Edit], list[str]]:
     edits: list[Edit] = []
     skipped: list[str] = []
     import_names = import_block_names(raw, declarations_list)
     header_end = module_doc_end(raw)
-    if header_end is not None and declarations_list:
-        # Look at the whole span up to the first declaration, not just up to its attached comment:
-        # an ordinary `//` note there belongs in the `//!` header, and this tool must not absorb,
-        # move or delete it silently.
-        prose = raw[header_end : declarations_list[0].start].strip(b" \t\r\n")
+    # The first entity after the module doc may be a declaration or a root container field: a file
+    # whose type is `@This()` writes its fields at column 0, and `root_fields` publishes them apart
+    # from `root_declarations`. Measuring to the first declaration would then span the whole field
+    # block, so the gap ends at whichever entity comes first.
+    first_start: int | None = None
+    if declarations_list:
+        first_start = declarations_list[0].start
+    for field in record.get("root_fields", ()):
+        start = field["span"]["start"]
+        if first_start is None or start < first_start:
+            first_start = start
+    if header_end is not None and first_start is not None:
+        # Two spans, because they hold different prose. What sits directly above the first entity is
+        # its own attached comment block, and a `///` line there documents it (upstream writes that
+        # shape in 11 compiler and standard-library files). Anything before that block -- including
+        # an ordinary `//` note, which `attached_comment_start` claims as part of the block -- is
+        # prose this tool may not absorb, move, or delete, and it belongs in the `//!` header.
+        attached_start = attached_comment_start(raw, first_start)
+        attached = raw[attached_start:first_start]
+        for line in attached.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(b"//") and not stripped.startswith(b"///"):
+                line_number = raw.count(b"\n", 0, header_end) + 1
+                raise SourceAstError(
+                    f"module doc header at line {line_number}: an ordinary comment between the "
+                    "doc and the first entity must be folded into the module doc"
+                )
+        prose = raw[header_end:attached_start].strip(b" \t\r\n")
         if prose:
-            line = raw.count(b"\n", 0, header_end) + 1
+            line_number = raw.count(b"\n", 0, header_end) + 1
             raise SourceAstError(
-                f"module doc header at line {line}: ordinary comments between the doc and the "
-                "import block must be folded into the module doc"
+                f"module doc header at line {line_number}: prose between the doc and the "
+                "first entity must be folded into the module doc"
             )
-        gap = raw[header_end : declarations_list[0].trivia_start]
+        gap = raw[header_end:attached_start]
         replacement = gap_replacement(gap, 1)
         if replacement != gap:
             edits.append(
                 Edit(
                     start=header_end,
-                    end=declarations_list[0].trivia_start,
+                    end=attached_start,
                     replacement=replacement,
                     description="one blank line after the module doc header",
                     line=raw.count(b"\n", 0, header_end) + 1,
@@ -534,7 +557,7 @@ def plan_root_blank_lines(
             replacement = gap_replacement(gap, 2)
         if replacement is None:
             skipped.append(
-                f"{current.name} at offset {current.start}: the gap holds a comment or banner"
+                f"{current.name} at offset {current.start}: the gap holds a free-standing comment"
             )
             continue
         if replacement == gap:
@@ -626,7 +649,7 @@ def plan_self_ref_field_blank_lines(
     do the same. The field group itself stays dense, so the one blank line after the alias is what
     keeps the alias reading as the container's header. When the first field carries an attached
     comment block, the gap is measured from the comment so the blank line lands above the block; a
-    banner or other prose the attachment rule refuses is reported, not absorbed.
+    free-standing note the attachment rule refuses is reported, not absorbed.
     """
     edits: list[Edit] = []
     skipped: list[str] = []
@@ -1002,7 +1025,7 @@ def plan_blank_lines(
     raw: bytes, record: dict[str, Any]
 ) -> tuple[list[Edit], list[str]]:
     declarations_list = declarations(record, raw)
-    root_edits, root_skipped = plan_root_blank_lines(raw, declarations_list)
+    root_edits, root_skipped = plan_root_blank_lines(raw, record, declarations_list)
     field_edits, field_skipped = plan_root_field_blank_lines(raw, record, declarations_list)
     self_edits, self_skipped = plan_self_ref_field_blank_lines(raw, record)
     local_edits, local_skipped = plan_function_local_containers(raw, record)
