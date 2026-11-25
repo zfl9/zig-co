@@ -126,6 +126,11 @@ const LiveAcrossSuspendKind = enum {
 /// `assertAllocPlacements` audit -- asks `crossesSuspend` instead; the read-to-read comparison asks
 /// `isSameSegment`, because a read is not a definition and is not shifted to the continuation.
 /// Recording the event in either place would count one decision twice.
+///
+/// Unlike `crossesSuspend`, this form writes the event as well as answering the question: the name
+/// is the event's token, and the boolean is the same crossing the event explains. It is a free
+/// function only because `LiveAcrossSuspendKind` is private -- callers pass an inferred literal and
+/// share the token, not the type.
 pub fn liveAcrossSuspend(
     graph: *SuspensionGraph,
     pos_of: *const InstTable,
@@ -430,6 +435,7 @@ fn classifyFromStart(
     own_suspend_bit: u32,
     use_node: u32,
 ) CrossingAnswer {
+    alwaysAssert(start != EmissionOrder.no_node, "suspension query with no start node", .{});
     self.ensureScratch(start, cut_node);
     if (!isBitSet(self.cache.reach, use_node)) {
         // No segment of the anchor reaches this read at all: it sits in a body entered from
@@ -677,8 +683,9 @@ fn fallThrough(
 /// Where the end of a body continues. A loop body that runs out the bottom re-enters its own head --
 /// that is the back edge, and it is the only one the emitter writes without a `repeat`. The entry and
 /// cleanup bodies are entered from outside the control flow (the prologue and the cancel arm), so
-/// their end goes nowhere. Every other body belongs to a container and continues at that container's
-/// join.
+/// their end goes nowhere. Every listed child body belongs to a container and continues at that
+/// container's join. The switch is exhaustive on purpose: a new `BodyKind` fails to compile here
+/// until it is classified, instead of silently picking up a container's join.
 fn fallOffBody(
     sema: *const Sema,
     body_tree: *const BodyTree,
@@ -691,10 +698,8 @@ fn fallOffBody(
     switch (info.body_kind) {
         .loop_body => return emission_order.bodyEntry(body_id),
         .main, .cleanup_body => return EmissionOrder.no_node,
-        else => {},
+        .block_body, .then_body, .else_body, .try_body, .case_body, .switch_else_body, .inline_body => {},
     }
-    // Every other body kind belongs to a container, so the continuation is that container's join. A
-    // body kind outside both groups means the body tree grew a kind this walk has not been told about.
     const owner = info.owner orelse return null;
     return containerContinuation(sema, body_tree, emission_order, owner);
 }
@@ -727,6 +732,16 @@ fn containerEntry(
 ) ?u32 {
     const entry = emission_order.bodyEntry(body_id) orelse return null;
     return if (entry == EmissionOrder.no_node) fallThrough(sema, body_tree, emission_order, node) else entry;
+}
+
+/// The node a `.repeat` branches back to. Unlike an empty container child, which falls through to
+/// its join, an empty loop body is not a legal back-edge target: accepting `no_node` here would let
+/// `appendEdge` drop the cycle, and a read the loop carries past a suspension would then look
+/// same-segment. `null` names a body whose entry the recording could not read or that holds no
+/// member.
+fn repeatBackEdgeEntry(emission_order: *const EmissionOrder, loop_body: u32) ?u32 {
+    const entry = emission_order.bodyEntry(loop_body) orelse return null;
+    return if (entry == EmissionOrder.no_node) null else entry;
 }
 
 /// Build the reverse of the graph's compressed successor lists. The drive-root query needs the
@@ -837,10 +852,20 @@ pub fn build(
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         const payload_node = emission_order.pos_of.get(entry.value_ptr.payload_inst) orelse
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        try try_flag_to_payload.put(gpa, flag_node, payload_node);
+        // A second claimant would overwrite one try's edge with another's. The stand-ins are
+        // pass-owned, so a duplicate is an internal invariant, not a user shape.
+        const flag = try try_flag_to_payload.getOrPut(gpa, flag_node);
+        alwaysAssert(!flag.found_existing, "two lowered tries claim one flag node: inst={d} node={d}", .{
+            @intFromEnum(entry.key_ptr.*), flag_node,
+        });
+        flag.value_ptr.* = payload_node;
         const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        try try_payload_to_body.put(gpa, payload_node, try_body);
+        const payload = try try_payload_to_body.getOrPut(gpa, payload_node);
+        alwaysAssert(!payload.found_existing, "two lowered tries claim one payload node: inst={d} node={d}", .{
+            @intFromEnum(entry.key_ptr.*), payload_node,
+        });
+        payload.value_ptr.* = try_body;
     }
 
     var edges: std.ArrayListUnmanaged(u32) = .empty;
@@ -931,12 +956,12 @@ pub fn build(
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
             .repeat => {
                 const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;
-                // The back edge is the whole point of this arm: a `repeat` whose loop body the body tree
-                // does not know would drop it, and a read the loop carries back past a suspension would
-                // then look like a same-segment read.
+                // The back edge is the whole point of this arm: a `repeat` that cannot name the first
+                // node of its loop body would drop it, and a read the loop carries back past a suspension
+                // would then look like a same-segment read.
                 const child = body_tree.childBodyId(loop_inst, .loop_body, .none) orelse
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
-                const entry = emission_order.bodyEntry(child) orelse
+                const entry = repeatBackEdgeEntry(emission_order, child) orelse
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-repeat", "inst={d}", .{@intFromEnum(loop_inst)}));
                 try appendEdge(&edges, gpa, entry);
             },
@@ -1539,4 +1564,26 @@ test "a body whose entry the tables never recorded is a read failure" {
     // step that asked, while `no_node` would read as "runs off the end" and shorten the path.
     try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
     try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_node));
+}
+
+test "a repeat whose loop body has no entry is not a legal back edge" {
+    const gpa = std.testing.allocator;
+    var order: EmissionOrder = .{
+        .sema = undefined,
+        .body_tree = undefined,
+        .gpa = gpa,
+        .lowered_try_of = undefined,
+    };
+    defer order.deinit();
+    try order.first_of.append(gpa, EmissionOrder.no_node);
+    try order.entered_bodies.append(gpa, true);
+    // An empty but entered loop body is not the same as "runs off its end": a repeat must close a
+    // cycle, so the helper answers null and the builder refuses instead of appending no edge.
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 0));
+    order.first_of.items[0] = 3;
+    try std.testing.expectEqual(@as(?u32, 3), repeatBackEdgeEntry(&order, 0));
+    // A body id that names no body or one the recording never entered is the same refusal.
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, EmissionOrder.no_node));
+    order.entered_bodies.items[0] = false;
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 0));
 }
