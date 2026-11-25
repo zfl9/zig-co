@@ -14,20 +14,6 @@ const InstTable = @import("./InstTable.zig");
 const TagSets = @import("./TagSets.zig");
 const log = FailureChannel.log;
 
-/// Operand visitor over `Air.Inst.Ref` (rewrite uses, collect them, answer cross-block checks).
-/// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
-/// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
-/// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
-/// the function, preserving the baseline). `ok=false` is a verdict about the program's shape and
-/// nothing else: the one failure here that is not a shape -- an allocation while collecting
-/// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
-/// is unmodeled" never reports a memory failure as a construct it cannot read.
-/// Constraints: no AIR-table appends inside visit (slice-stability assumption); Ref comparison
-/// always passes the toIndex guard (interned refs of types/consts auto-excluded,
-/// preventing crosstalk).
-/// The declared member is the one hand-maintained link: its `Ref` fields are the operand
-/// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
-/// integers are payloads (extra-array offsets, lengths, widths).
 /// What a walker instance may do to the operand it visits. The traversal is the same for both
 /// (single arm list, zero drift); the instances differ only in whether a replace may write.
 const WriteAccess = enum { read_only, writable };
@@ -83,14 +69,28 @@ const CheckScope = union(enum) {
     }
 };
 
-/// Operand walker over `Air.Inst.Ref`, parameterized by `access` so one arm list serves both
-/// instances. The read-only instance never *offers* a writable address: `writableRef` and
-/// `writableExtra` prune to null at comptime, and a `.replace` ctx arriving with null fails loudly
-/// in `visitOperand` instead of silently skipping the write. That is a gate this file keeps, not
-/// type safety: `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a
-/// `[]T` field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand
-/// write must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself
-/// writes unchecked.
+/// Operand visitor over `Air.Inst.Ref` (rewrite uses, collect them, answer cross-block checks).
+/// Design: layer-1 walks a tag's declared `Air.Inst.Data` member and enumerates that member's
+/// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2
+/// handles per-tag extras containing Refs; anything unknown returns ok=false (callers skip
+/// the function, preserving the baseline). `ok=false` is a verdict about the program's shape and
+/// nothing else: the one failure here that is not a shape -- an allocation while collecting
+/// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
+/// is unmodeled" never reports a memory failure as a construct it cannot read.
+/// Constraints: no AIR-table appends inside visit (slice-stability assumption); Ref comparison
+/// always passes the toIndex guard (interned refs of types/consts auto-excluded,
+/// preventing crosstalk).
+/// The declared member is the one hand-maintained link: its `Ref` fields are the operand
+/// fields, `Index` fields name containers (`br.block_inst`, `repeat.loop_inst`), and plain
+/// integers are payloads (extra-array offsets, lengths, widths).
+/// The walker is parameterized by `access` so one arm list serves both instances. The read-only
+/// instance never *offers* a writable address: `writableRef` and `writableExtra` prune to null at
+/// comptime, and a `.replace` ctx arriving with null fails loudly in `visitOperand` instead of
+/// silently skipping the write. That is a gate this file keeps, not type safety:
+/// `MultiArrayList.items` takes the header by value and `ArrayListUnmanaged.items` is a `[]T`
+/// field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand write
+/// must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself writes
+/// unchecked.
 fn OperandWalker(comptime access: WriteAccess) type {
     const read_only = access == .read_only;
     const SemaPtr = if (read_only) *const Sema else *Sema;
