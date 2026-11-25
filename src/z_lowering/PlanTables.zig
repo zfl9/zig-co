@@ -319,7 +319,7 @@ pub fn collectCallResults(
         var last_delivery_shape: ?DirectShape = null;
         var delivery_uses: u32 = 0;
         var all_reads: u32 = 0;
-        var user_cursor = emission_order.users.usersCursor(z_inst.*);
+        var user_cursor = emission_order.users.cursor(z_inst.*);
         while (user_cursor.next()) |user| {
             // A record the emitter drops is not a laid-down read (`readsNothing`); every other
             // user the index reports counts once, whatever its operand list repeats.

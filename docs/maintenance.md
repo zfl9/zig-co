@@ -150,7 +150,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   用 `locateBody` 要求 `alloc < first call < z instruction`），所以实参走普通 users 边；
   `EmissionOrder.SpawnFirstCalls` 只负责把该 `.call` 认成首驱，使实参按 borrow 而不是普通调用实参处理。
 - 放置消费者优先读索引：`SlotLayout.Placement.zInstResultStaysInSegment` 与 `SlotLayout.Placement.valueContainerStaysInSegment` 的读侧用
-  `emission_order.users.usersCursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
+  `emission_order.users.cursor`，容器投递侧用 `EmissionOrder.branches_of`（`EmissionOrder.record` 填）；
   call-result 的投递策略（`collectCallResults`）同样读这个索引。不要在发射序之前按定义扫 body；
   确有需要的消费者必须在函数注释里写明为什么索引看不见它。
 - **读取点晚于定义点的隐藏操作数**：两个事实不同——一条指令读某个操作数，与它在**哪一点**读。

@@ -533,7 +533,7 @@ fn singleWrittenCell(
     try work.append(sema.gpa, cell);
     var write: ?Air.Inst.Index = null;
     while (work.pop()) |value| {
-        var user_cursor = emission_order.users.usersCursor(value);
+        var user_cursor = emission_order.users.cursor(value);
         while (user_cursor.next()) |user| {
             const user_tag = AirView.tagOf(sema, user);
             switch (user_tag) {

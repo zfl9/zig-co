@@ -136,7 +136,7 @@ const ParamReaders = struct {
     /// decision made here; `classify` still has to check that every cycle reader of one container
     /// shares a drive entry.
     fn collect(self: *ParamReaders, prologue: *BodyPrologue, arg_inst: Air.Inst.Index) FailureChannel.Error!void {
-        var user_cursor = prologue.emission_order.users.usersCursor(arg_inst);
+        var user_cursor = prologue.emission_order.users.cursor(arg_inst);
         while (user_cursor.next()) |user| {
             if (user == arg_inst) continue;
             if (!prologue.readerIsEmitted(user)) continue;
@@ -680,7 +680,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
         try self.store_by_def.set(self.gpa, def, store);
         var spill_walker: RefRewriter = .{ .sema = self.sema };
-        var user_cursor = self.emission_order.users.usersCursor(def);
+        var user_cursor = self.emission_order.users.cursor(def);
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The spill set was derived from this same predicate, so a read it does not report is
@@ -780,7 +780,7 @@ fn placeReads(
         },
     };
     var walker: RefRewriter = .{ .sema = self.sema };
-    var user_cursor = self.emission_order.users.usersCursor(def);
+    var user_cursor = self.emission_order.users.cursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
         const use_tag = AirView.tagOf(self.sema, user);

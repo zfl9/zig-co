@@ -651,7 +651,7 @@ const Flow = struct {
         var cursor: usize = 0;
         while (cursor < self.worklist.items.len) : (cursor += 1) {
             const tracked = self.worklist.items[cursor];
-            var users = self.emission_order.users.usersCursor(tracked);
+            var users = self.emission_order.users.cursor(tracked);
             while (users.next()) |user| {
                 // The verdict is exhaustive by construction: one union member per use, so the four
                 // read roles are one arm instead of four flags that could disagree.

@@ -702,7 +702,7 @@ const Placement = union(enum) {
                 @intFromEnum(z_inst),
             });
         }
-        var users = emission_order.users.usersCursor(z_inst);
+        var users = emission_order.users.cursor(z_inst);
         while (users.next()) |user| {
             if (user == z_inst) continue;
             // A record the emitter lays no instruction down for performs no runtime read, even when
@@ -758,7 +758,7 @@ const Placement = union(enum) {
         defer reads.deinit(gpa);
         // The operand index is the read side: every laid-down instruction whose operand walk names the
         // container. A lowered-try stand-in reads like a member; a superseded Sema index has no edge.
-        var users = emission_order.users.usersCursor(container_inst);
+        var users = emission_order.users.cursor(container_inst);
         while (users.next()) |user| {
             if (user == container_inst) continue;
             // Same filter, same reason as `zInstResultStaysInSegment`: a dropped record is no

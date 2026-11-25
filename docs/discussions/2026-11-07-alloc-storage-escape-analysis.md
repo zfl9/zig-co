@@ -399,7 +399,7 @@ while (round < 4) : (round += 1) {
 | 自引用/写内存的地址被 load 后再次使用 | 任何 store-of-address 都 escape；不做内存内容追踪 |
 | 整数算术洗掉 provenance | 只有直接 `bitcast` 往返可追；其他整数操作 escape |
 | atomic/asm 本身就能存指针 | 整体 escape |
-| 多 origin/载体导致编译期变慢 | 闭包只走可达边；`usersCursor` 复用操作数索引 |
+| 多 origin/载体导致编译期变慢 | 闭包只走可达边；`UsersIndex.cursor` 复用操作数索引 |
 
 已定的边界（未登记为待办）：
 
