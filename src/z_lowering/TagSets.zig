@@ -84,6 +84,7 @@ const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 /// comptime pin below an auditable table: `check-tag-placement.py` keeps each mirror equal to the
 /// set its arm must classify.
 const no_op_debug_arm = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+
 const kept_void_debug_arm = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
 fn contains(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
