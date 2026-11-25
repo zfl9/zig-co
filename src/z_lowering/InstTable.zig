@@ -37,11 +37,24 @@ pub fn deinit(self: *InstTable, gpa: std.mem.Allocator) void {
     self.values.deinit(gpa);
 }
 
-/// Sizes the table for `count` instructions and clears every entry. Callers size it once the
-/// instruction range they will record is settled; only the setters below write inside that range.
+/// Size the table for `count` instructions and clear every entry to `no_value`. The caller sizes it
+/// once the instruction range it will record is settled; writes inside that range go through `set` /
+/// `setOnce` below, which is where the range check and the sentinel rejection live.
+///
+/// Clearing is what makes a rebuild safe: `EmissionOrder.prepare` and `BodyTree.resetForScan` call
+/// this again after a spawn expansion, and an entry left from the previous recording would read as a
+/// second claimant to `setOnce`. Unlike `UsersIndex.reset`, a second reset needs no empty table: this
+/// one owns a flat array rather than one allocation per entry.
 pub fn reset(self: *InstTable, gpa: std.mem.Allocator, count: u32) Zcu.SemaError!void {
     try self.values.resize(gpa, count);
     @memset(self.values.items, no_value);
+}
+
+/// The number of instruction slots this table answers for: the `count` of the last `reset`, zero
+/// before the first one. An index at or past `len` is outside the table, and every query for it
+/// answers absence.
+pub fn len(self: *const InstTable) u32 {
+    return @intCast(self.values.items.len);
 }
 
 /// Record a value for an index the caller sized the table for. The caller owns duplicate policy;

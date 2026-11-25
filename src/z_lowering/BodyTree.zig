@@ -643,7 +643,7 @@ test "resetForScan clears every scan-owned field" {
     try std.testing.expect(tree.complete);
     try std.testing.expectEqual(Reason.none, tree.reason);
     try std.testing.expectEqual(Audit.none, tree.audit);
-    try std.testing.expectEqual(@as(usize, 2), tree.body_of.values.items.len);
+    try std.testing.expectEqual(@as(u32, 2), tree.body_of.len());
     try std.testing.expect(tree.body_of.get(@enumFromInt(0)) == null);
     try std.testing.expect(tree.body_of.get(@enumFromInt(1)) == null);
 }
