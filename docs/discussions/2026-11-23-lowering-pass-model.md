@@ -137,7 +137,8 @@ pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条�
 - 重指走 `Operands.walk` 的 `.replace` 上下文，`outcome.found` 同时回答“找到了吗”。一次换掉两问
   是为了不再跑一遍成员预走查；`found = false` 且 `findRefPayloadOffset` 命中 ⇒ `reportMissedRef` ＋ 拒绝。
 - 替身的 payload 读是**新的值定义**，所以它进入发射序、获得节点，跨挂起分析看到的是普通值。
-- 重建 plan 时替身表必须跟着走（`carried_tries`）：替身已经在 AIR 里，不应被重新发现一遍。
+- 重建 plan 时替身表留在 session 的 `plan.lowered_try_of` 里，由 `PlanSession.rebuild()` 经
+  `resetPlanPreservingTries` 保留，再由 `FlatPlan.build` 接管：替身已经在 AIR 里，不应被重新发现一遍。
 
 ---
 
@@ -681,7 +682,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `SlotLayout.zig` | `init` 的十一个块（顺序是契约）＋ `FrameSignature` | 以为 `Delivery.settleStoreDeliveries` 是多余包装 |
+| `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约）＋ `FrameSignature`（含原位改写索引） | 以为 `Delivery.settleStoreDeliveries` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |

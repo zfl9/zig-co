@@ -195,8 +195,10 @@ pub fn lowerFnBody(
     // A recorded failure reaches the report even when rollback left no z instruction to name. A
     // surviving frontend z instruction reaches it only when no successful zfn lowering owns the
     // body: checkLowered already proved the reachable bodies of a lowered zfn clean, so a leftover
-    // there is an unreachable orphan the backend never visits. Plain bodies never orphan; a failure
-    // restores or leaves the pristine body, where table presence equals reachability.
+    // there is an unreachable orphan the backend never visits. Plain bodies never orphan: drive and
+    // spawn refusals happen before the rewrite, so the refused z instruction remains and names the
+    // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
+    // pure verdict below pins that rule.
     const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
     const unlowered_count = unlowered.count;
     const verdict = classifyExit(record.is_zfn_lowered, unlowered_count, failures.first != null);
