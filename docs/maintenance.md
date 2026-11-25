@@ -288,7 +288,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   参数元组的 `struct_field_val`，不是 `alloc` 本身，检查没有可报的地址。加新 context 前先确认插入点
   存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
 - `alloc-promotion:` / `alloc-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
-  `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifySuspendCrossing == .back_edge`）。
+  `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifyCrossing` 的
+  `.back_edge` 且 `reachable`；锚点根本到不了的读不进这一行）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
 - 新 helper 若自己的 `fmt` 写成 `log.debug("<event>: {s} " ++ fmt, ...)`，把 helper 名加进
   `check-log-schema.py` 的 `FMT_HELPERS`；第一个字面量就是字段格式时同时加进 `FMT_FIRST_HELPERS`，
@@ -366,6 +367,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | 旧条目 | 状态 | 现行规则 |
 |---|---|---|
 | `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=alloc` 区分 |
+| `live-across-suspend: kind=z_inst` | 已更名 | 同一事件现记 `kind=z_value`（一条 z 指令的产出：调用结果或 `@yield` resume 值）；`z_inst` 现在只指 `Air.Inst.Index` 的局部量（`conventions.md` §8.1）。历史读数（如 `perf-baseline.md` 的 `z_inst 2/1`）保留当时的拼写 |
 | `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
 | `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
 | `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |

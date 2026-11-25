@@ -94,7 +94,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`SuspensionGraph.build` 的 `bodyEntry`、`fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时先 `site.deinit`，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时先 `site.deinit`，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -406,10 +406,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   dispatch 槽 —— 最后一种就是一个 entry-zone alloca，所以 `direct` 不等于“不占栈”。
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
-  suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是它**活在哪**
-  （`z_inst` 槽／`container`／`register_value`／`alloc`）。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
+  suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
+  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`container`／`register_value`／`alloc`）。
+  它不是 `FrameSlotSource` 的镜面：调用结果与 resume 值共用 `z_value`，因为它们共用同一句 segment
+  查询，而它们在帧里落两个不同的来源。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：
-  读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置本身就能读出，不必再记一行。
+  读在挂起之前写下、而环回把它带到挂起之后再跑一次。其余跨挂起由位置本身就能读出，不必再记一行；
+  锚点根本到不了的读（cleanup 体由 cancel arm 进入）也不打这一行——它需要帧槽的理由不同
+  （它在 cancel drive 里跑，而不是被环回带过挂起），不在这条计数里。
   判定用的是同一张图（`SuspensionGraph`），提升理由因此只有一个 `crosses_suspend`——理由名说判据，
   事件说形态，`grep live-across-suspend` 与 `grep crosses_suspend` 各查各的。
 - `alloc-promotion: reason=...` / `alloc-promotion-also: inst=... reason=... also_reason=...` /

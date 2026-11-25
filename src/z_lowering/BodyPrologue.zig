@@ -75,18 +75,6 @@ const ParamCycleGroup = struct {
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// How many drive entries can reach one reader, as a name rather than a saturated count: the graph
-/// answers `single`, `multiple` or `none`, and never promises a number for `multiple`.
-const DriveRootKind = enum {
-    none,
-    single,
-    multiple,
-
-    fn token(self: DriveRootKind) []const u8 {
-        return @tagName(self);
-    }
-};
-
 /// Why one cycle reader kept or lost its preheader load. The reason travels with the decision so a
 /// fallback names the reader that caused it instead of only showing the aggregate result.
 const RootDecisionReason = enum {
@@ -111,7 +99,7 @@ const RootDecisionReason = enum {
 const ParamRootDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
-    root_kind: DriveRootKind,
+    roots: SuspensionGraph.DriveRootSet,
     is_entry: bool,
     reason: RootDecisionReason,
 };
@@ -210,11 +198,6 @@ const ParamReaders = struct {
                     @intFromEnum(container),
                 });
             const roots: SuspensionGraph.DriveRootSet = prologue.graph.driveRootSet(entry_root, user_node);
-            const root_kind: DriveRootKind = switch (roots) {
-                .single => .single,
-                .multiple => .multiple,
-                .none => .none,
-            };
             const enters_at_entry = switch (roots) {
                 .single => |root| root == entry_root,
                 else => false,
@@ -256,7 +239,7 @@ const ParamReaders = struct {
             try self.root_decisions.append(prologue.gpa, .{
                 .reader = user,
                 .container = container,
-                .root_kind = root_kind,
+                .roots = roots,
                 .is_entry = enters_at_entry,
                 .reason = reason,
             });
@@ -266,7 +249,7 @@ const ParamReaders = struct {
             log.debug("param-root-set: container={d} reader={d} roots={s} entry={} placement={s} reason={s}", .{
                 @intFromEnum(decision.container),
                 @intFromEnum(decision.reader),
-                decision.root_kind.token(),
+                decision.roots.token(),
                 decision.is_entry,
                 if (decision.reason == .admissible and !self.fallback_to_prologue) "preheader" else "prologue",
                 decision.reason.token(),
@@ -383,7 +366,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     // reference that needs redirecting -- and reading the count once keeps each rewrite linear
     // in the body instead of in what the rewrites themselves append.
     const inst_count: u32 = @intCast(self.sema.air_instructions.len);
-    const entry_root = SuspensionGraph.bodyEntry(self.emission_order, 0) orelse
+    const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
         try self.rewriteParamReaders(arg_inst, slot_pos, entry_root, inst_count);
@@ -481,7 +464,7 @@ fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
 /// labels included. Callers ask only about a cleanup body that already has a reader, so an empty
 /// body or an entry the recording never saw is a failed body read, reported by the caller.
 fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
-    const node = SuspensionGraph.bodyEntry(self.emission_order, body_id) orelse return null;
+    const node = self.emission_order.bodyEntry(body_id) orelse return null;
     if (node == EmissionOrder.no_node or node >= self.emission_order.order.items.len) return null;
     return self.emission_order.order.items[node];
 }

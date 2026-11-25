@@ -155,6 +155,23 @@ pub fn deinit(self: *EmissionOrder) void {
     self.entered_bodies = .empty;
 }
 
+/// The node a body starts at, or `no_node` when it holds no member: an empty arm falls straight
+/// through to the container's join. A body id outside the table, or inside it but never visited by
+/// the walk, is not an empty body: its entry is unknown, and `no_node` would read as "runs off the
+/// end" and silently shorten a path the control-flow graph is supposed to describe. `null` says the
+/// entry could not be read; the caller names the step that asked for it.
+///
+/// The question and both tables are this module's: `first_of` and `entered_bodies` are sized and
+/// filled by the same recording, so a body in the table the recording never visited leaves its
+/// `first_of` slot at `no_node`, which would read as an empty body. That disagreement is a
+/// body-tree/recording drift, not a legal shape, and it is answered here rather than at each reader.
+pub fn bodyEntry(self: *const EmissionOrder, body_id: u32) ?u32 {
+    if (body_id == no_node) return no_node;
+    if (body_id >= self.first_of.items.len or body_id >= self.entered_bodies.items.len) return null;
+    if (!self.entered_bodies.items[body_id]) return null;
+    return self.first_of.items[body_id];
+}
+
 /// Why one body could not be recorded. The failure travels from the body that found it, so a
 /// nested child is not reported as the body that started the walk. `inst` names the instruction
 /// whose child or stand-in could not be read; a body whose own range was missing has none.
@@ -477,4 +494,25 @@ fn buildUsersIndex(
             try self.users.add(gpa, def, user);
         }
     }
+}
+
+test "a body entry answers only what the recording filled" {
+    const gpa = std.testing.allocator;
+    var order: EmissionOrder = .{
+        .sema = undefined,
+        .body_tree = undefined,
+        .gpa = gpa,
+        .lowered_try_of = undefined,
+    };
+    defer order.deinit();
+    try order.first_of.appendSlice(gpa, &.{ 0, no_node, 5 });
+    try order.entered_bodies.appendSlice(gpa, &.{ true, true, false });
+    try std.testing.expectEqual(@as(?u32, 0), order.bodyEntry(0));
+    // An entered body with no member is an empty arm: its container falls through to the join.
+    try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(1));
+    // A body in the table the walk never visited is not empty, it is unreadable: the tables were
+    // sized by the same preparation, so this is a recording drift the caller names in a refusal.
+    try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(2));
+    try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(3));
+    try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(no_node));
 }

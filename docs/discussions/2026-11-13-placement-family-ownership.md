@@ -145,9 +145,9 @@ spill 的锚是定义指令，`alloc` 的锚是 `alloc` 本身加地址闭包。
    `loopSwitch` 与 `registerValue` 故意没有决策函数：前者无条件 stack，后者是 `SpillRecord` 的答案
    而不是这里要问的问题；给它们各写一个空函数会声称“这条路在决策”。
 3. **四份 `live-across-suspend` 收成一个 helper** —— **已落地**。`liveAcrossSuspend` 收
-   `LiveAcrossSuspendKind`（`local` / `z_inst` / `container` / `register_value`，闭集），四个生产者
-   各传一个 tag。原来四份 `classifySuspendCrossing` + `back_edge` + log 的复制，漏一份就是一处
-   静默停止计数的读数，而第五种拼写无从与打字错误区分。
+   `LiveAcrossSuspendKind`（`z_value` / `container` / `register_value` / `alloc`，闭集，拼写照当前树），
+   四个生产者各传一个 tag。原来四份 `classifySuspendCrossing`
+   + `back_edge` + log 的复制，漏一份就是一处静默停止计数的读数，而第五种拼写无从与打字错误区分。
 4. ~~**先决问题**：`emitsNothing` 是否统一~~ —— **已答并已落地**（统一，见 §3.5）。第 1、2 步的
    前置已解除：统一后的 reader 集合是六个站点共用的那一个，结构不会再把它固化进不一致。
 5. **在账的阻断项也属于这个家族**：`zcall` 直投 store 的目标指针是隐藏 use。

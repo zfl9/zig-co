@@ -715,8 +715,7 @@ const Placement = union(enum) {
             // that share that segment never see a suspension between the two. A read a loop carries back
             // does, even though it is written down in this same segment: the z instruction's own earlier
             // execution is what wrote the slot the read finds.
-            const live_kind: SuspensionGraph.LiveAcrossSuspendKind = .z_inst;
-            if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, live_kind, z_inst, user)) return false;
+            if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .z_value, z_inst, user)) return false;
         }
         return true;
     }
