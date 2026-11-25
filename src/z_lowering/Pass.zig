@@ -45,10 +45,10 @@ const FnLoweringRecord = struct {
 /// rewrite that removes it.
 const ExitVerdict = struct {
     needs_report: bool,
-    names_unlowered_tag: bool,
+    has_live_unlowered_tag: bool,
 };
 
-fn classifyExit(
+fn exitVerdict(
     is_zfn_lowered: bool,
     unlowered_count: usize,
     has_failure: bool,
@@ -56,7 +56,7 @@ fn classifyExit(
     const live_z_unlowered = unlowered_count != 0 and !is_zfn_lowered;
     return .{
         .needs_report = has_failure or live_z_unlowered,
-        .names_unlowered_tag = live_z_unlowered,
+        .has_live_unlowered_tag = live_z_unlowered,
     };
 }
 
@@ -200,8 +200,7 @@ pub fn lowerFnBody(
     // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
     // pure verdict below pins that rule.
     const unlowered: Diagnostics.UnloweredScan = Diagnostics.scanUnlowered(sema.air_instructions.items(.tag));
-    const unlowered_count = unlowered.count;
-    const verdict = classifyExit(record.is_zfn_lowered, unlowered_count, failures.first != null);
+    const verdict = exitVerdict(record.is_zfn_lowered, unlowered.count, failures.first != null);
     if (verdict.needs_report) {
         if (zcu.failed_analysis.count() != 0 or zcu.transitive_failed_analysis.count() != 0) {
             const failure_tag: []const u8 = if (failures.first) |failure| failure.debugTag() else "-";
@@ -212,7 +211,7 @@ pub fn lowerFnBody(
             // report; `--debug-log z_lowering` still shows it to whoever is chasing a compiler problem.
             log.debug(
                 "unlowered: func={d} z_insts={d} failure_class={s} failure_detail={s}",
-                .{ @intFromEnum(func_index), unlowered_count, failure_tag, failure_detail },
+                .{ @intFromEnum(func_index), unlowered.count, failure_tag, failure_detail },
             );
             // Fail without a diagnostic: the caller records this body as a transitive failure
             // (no `failed_analysis` entry) and never queues it for codegen.
@@ -220,9 +219,8 @@ pub fn lowerFnBody(
         } else {
             // An unlowered instruction names itself; a failure with no surviving instruction names
             // the declaration instead.
-            const unlowered_tag: ?Air.Inst.Tag = if (verdict.names_unlowered_tag)
-                unlowered.subject_tag orelse
-                    abortCompilation("unlowered z instruction without a tag", .{})
+            const unlowered_tag: ?Air.Inst.Tag = if (verdict.has_live_unlowered_tag)
+                unlowered.subject_tag orelse abortCompilation("unlowered z instruction without a tag", .{})
             else
                 null;
             return Diagnostics.reportFailure(sema, fn_src, failures.first, unlowered_tag);
@@ -234,27 +232,27 @@ pub fn lowerFnBody(
 // A plain body and an uncommitted zfn share the same inputs because neither owns a lowered body;
 // a lowered zfn with an unreachable orphan is the one shape where a surviving tag is not evidence.
 test "the exit reports every recorded failure and only live unlowered z instructions" {
-    const clean_plain = classifyExit(false, 0, false);
+    const clean_plain = exitVerdict(false, 0, false);
     try std.testing.expect(!clean_plain.needs_report);
-    try std.testing.expect(!clean_plain.names_unlowered_tag);
+    try std.testing.expect(!clean_plain.has_live_unlowered_tag);
 
-    const plain_tag = classifyExit(false, 2, false);
+    const plain_tag = exitVerdict(false, 2, false);
     try std.testing.expect(plain_tag.needs_report);
-    try std.testing.expect(plain_tag.names_unlowered_tag);
+    try std.testing.expect(plain_tag.has_live_unlowered_tag);
 
-    const plain_failure = classifyExit(false, 0, true);
+    const plain_failure = exitVerdict(false, 0, true);
     try std.testing.expect(plain_failure.needs_report);
-    try std.testing.expect(!plain_failure.names_unlowered_tag);
+    try std.testing.expect(!plain_failure.has_live_unlowered_tag);
 
-    const zfn_tag = classifyExit(false, 1, false);
+    const zfn_tag = exitVerdict(false, 1, false);
     try std.testing.expect(zfn_tag.needs_report);
-    try std.testing.expect(zfn_tag.names_unlowered_tag);
+    try std.testing.expect(zfn_tag.has_live_unlowered_tag);
 
-    const rolled_back_zfn = classifyExit(false, 0, true);
+    const rolled_back_zfn = exitVerdict(false, 0, true);
     try std.testing.expect(rolled_back_zfn.needs_report);
-    try std.testing.expect(!rolled_back_zfn.names_unlowered_tag);
+    try std.testing.expect(!rolled_back_zfn.has_live_unlowered_tag);
 
-    const lowered_zfn_orphan = classifyExit(true, 1, false);
+    const lowered_zfn_orphan = exitVerdict(true, 1, false);
     try std.testing.expect(!lowered_zfn_orphan.needs_report);
-    try std.testing.expect(!lowered_zfn_orphan.names_unlowered_tag);
+    try std.testing.expect(!lowered_zfn_orphan.has_live_unlowered_tag);
 }
