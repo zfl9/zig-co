@@ -181,7 +181,7 @@ const SpawnSite = struct {
     init_args: std.ArrayListUnmanaged(Air.Inst.Ref) = .empty,
     user_args: std.ArrayListUnmanaged(CallArg) = .empty,
 
-    pub fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
+    fn deinit(self: *SpawnSite, gpa: std.mem.Allocator) void {
         self.init_args.deinit(gpa);
         self.user_args.deinit(gpa);
     }
@@ -189,7 +189,7 @@ const SpawnSite = struct {
     /// Decode one `z_spawn` z instruction at the location the search handed over. A refusal means
     /// the shape does not fit a spawn expansion; the refusing origin names itself in the log and
     /// the caller leaves the z instruction unexpanded, for the unlowered report.
-    pub fn decode(
+    fn decode(
         pt: Zcu.PerThread,
         sema: *Sema,
         z_inst: Air.Inst.Index,

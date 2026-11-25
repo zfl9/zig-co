@@ -537,7 +537,7 @@ const SuspendCrossingFixture = struct {
     graph: SuspensionGraph,
     pos_of: InstTable,
 
-    pub fn init(
+    fn init(
         gpa: std.mem.Allocator,
         edges: []const u32,
         offsets: []const u32,
@@ -571,7 +571,7 @@ const SuspendCrossingFixture = struct {
         return .{ .graph = graph, .pos_of = pos_of };
     }
 
-    pub fn deinit(self: *SuspendCrossingFixture, gpa: std.mem.Allocator) void {
+    fn deinit(self: *SuspendCrossingFixture, gpa: std.mem.Allocator) void {
         self.graph.deinit();
         self.pos_of.deinit(gpa);
     }
@@ -812,7 +812,7 @@ const ReverseEdges = struct {
     pred_offsets: []u32 = &.{},
     pred: []u32 = &.{},
 
-    pub fn deinit(self: *ReverseEdges, gpa: std.mem.Allocator) void {
+    fn deinit(self: *ReverseEdges, gpa: std.mem.Allocator) void {
         gpa.free(self.pred_offsets);
         gpa.free(self.pred);
     }

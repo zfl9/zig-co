@@ -390,7 +390,7 @@ const Blocks = struct {
     block_of_pos: []u32 = &.{},
     label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty,
 
-    pub fn deinit(self: *Blocks, gpa: std.mem.Allocator) void {
+    fn deinit(self: *Blocks, gpa: std.mem.Allocator) void {
         self.starts.deinit(gpa);
         gpa.free(self.block_of_pos);
         self.label_block.deinit(gpa);

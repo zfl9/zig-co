@@ -14,10 +14,6 @@ const InstTable = @import("./InstTable.zig");
 const TagSets = @import("./TagSets.zig");
 const log = FailureChannel.log;
 
-/// What a walker instance may do to the operand it visits. The traversal is the same for both
-/// (single arm list, zero drift); the instances differ only in whether a replace may write.
-const WriteAccess = enum { read_only, writable };
-
 /// What one walk is asked. `check` and `collect` are one pass over the instruction's whole operand
 /// list; `find` and `replace` ask about one target.
 const VisitContext = union(enum) {
@@ -91,7 +87,7 @@ const CheckScope = union(enum) {
 /// field, so a `*const Sema` still hands out mutable slices of both AIR tables. Every operand write
 /// must therefore be taken from those two suppliers; an arm that indexes `air_extra` itself writes
 /// unchecked.
-fn OperandWalker(comptime access: WriteAccess) type {
+fn OperandWalker(comptime access: enum { read_only, writable }) type {
     const read_only = access == .read_only;
     const SemaPtr = if (read_only) *const Sema else *Sema;
 
@@ -714,7 +710,7 @@ const UnenumeratedFieldReport = struct {
     items: [16][]const u8 = undefined,
     len: usize = 0,
 
-    pub fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
+    fn add(self: *UnenumeratedFieldReport, path: []const u8) void {
         // `add` only runs at comptime (the caller is a `comptime` block), so overflow can fail the
         // build. Returning instead would turn the capacity into a silent cap: a field past it would
         // simply stop being reported, and a check that covers less would read as complete.
@@ -731,7 +727,7 @@ const UnenumeratedFieldReport = struct {
 /// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
 /// read.
 const ContainerFields = struct {
-    pub const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
+    const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
         .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
         .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
     };
@@ -832,7 +828,7 @@ comptime {
 const PayloadWindow = struct {
     /// The full payload every tag's member fits inside. The `Air.Inst.Data` union stores no member
     /// wider than this, asserted by the comptime block below.
-    pub const bytes: usize = 8;
+    const bytes: usize = 8;
 
     /// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
     /// payload instead reaches bytes the instruction never wrote - the reused instruction array still
@@ -843,7 +839,7 @@ const PayloadWindow = struct {
     /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
     /// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
     /// writer live in `code_cited` below.
-    pub const narrow = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+    const narrow = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
         .{ .tag = .repeat, .member = "repeat" },
         .{ .tag = .ret_addr, .member = "no_op" },
         .{ .tag = .frame_addr, .member = "no_op" },
@@ -886,7 +882,7 @@ const PayloadWindow = struct {
     /// needing no row). Each row cites its construction site; the gate pins the rows (narrow
     /// member, still undocumented, writer-site comment present, present walker arm agrees).
     /// A writer change needs a re-audit of the cited site.
-    pub const code_cited = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
+    const code_cited = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
         .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
         .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
         .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
@@ -902,7 +898,7 @@ const PayloadWindow = struct {
     /// narrow list does not name. The two lists must stay disjoint (a tag in both would have its
     /// window silently overwritten here); `work/tools/gates/check-air-data-lockstep.py` rejects that
     /// case, so this table does not re-check it.
-    pub const table = blk: {
+    const table = blk: {
         var windows: [TagSets.count]u8 = @splat(@intCast(bytes));
         for (narrow) |narrow_row| {
             windows[@intFromEnum(narrow_row.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow_row.member)));

@@ -80,7 +80,7 @@ pub const TaskHeadLayout = struct {
     pub const alloc_align: usize = 2;
     pub const alloc_size: usize = 3;
     pub const state: usize = 4;
-    pub const canceling: usize = 5;
+    const canceling: usize = 5;
 
     /// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
     /// payload has an address but no bytes, so the coverage assertion takes it separately.
@@ -137,7 +137,7 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
 /// from std.ztask, so a reorder fails compilation instead of silently swapping the returns.
 pub const DriveStatusIndex = struct {
     pub const yielded: u32 = 0;
-    pub const done: u32 = 1;
+    const done: u32 = 1;
 };
 
 /// Declaration-order indices of the Task state union's variants. `TaskHead.resolve` proves the five

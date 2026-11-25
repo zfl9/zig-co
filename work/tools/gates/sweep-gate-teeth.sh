@@ -313,14 +313,23 @@ expect_green source_layout_clean python3 "$TOOLS/../tidy-zig-layout.py" --check 
 # would report the defect as a clean file. Both sides are pinned: a reach that fails silently reads
 # exactly like a passing check.
 clone_lowering source_layout_tail
-python3 - "$T/source_layout_tail/z_lowering/Operands.zig" <<'PY'
+python3 - "$T/source_layout_tail/z_lowering/LayoutTooth.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-text = p.read_text()
-anchor = "    const read_only = SemaPtr == *const Sema;\n\n    return struct {\n"
-assert text.count(anchor) == 1, "the returned-literal gap is gone"
 fields = "".join(f"        field_{i}: u32 = {i},\n" for i in range(50))
-p.write_text(text.replace(anchor, "    const read_only = SemaPtr == *const Sema;\n    return struct {\n" + fields, 1))
+p.write_text(
+    "const StandIn = struct { marker: u8 = 0 };\n\n"
+    "fn build(comptime T: type) type {\n"
+    "    const read_only = T == void;\n"
+    "    const SemaPtr = if (read_only) *const StandIn else *const StandIn;\n"
+    "    return struct {\n"
+    + fields
+    + "        const Child = struct {\n"
+    "            value: u8 = 0,\n"
+    "        };\n"
+    "    };\n"
+    "}\n"
+)
 PY
 expect_red source_layout_tail 'line [0-9]+: one blank line before the returned container' \
     python3 "$TOOLS/../tidy-zig-layout.py" --check -v --root "$T/source_layout_tail/z_lowering"
@@ -328,14 +337,23 @@ expect_red source_layout_tail 'line [0-9]+: one blank line before the returned c
 # The boundary: the same literal with its gap in place stays green, so the red above is the missing
 # blank line and not the fifty fields the probe adds.
 clone_lowering source_layout_tail_ok
-python3 - "$T/source_layout_tail_ok/z_lowering/Operands.zig" <<'PY'
+python3 - "$T/source_layout_tail_ok/z_lowering/LayoutTooth.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
-text = p.read_text()
-anchor = "    const read_only = SemaPtr == *const Sema;\n\n    return struct {\n"
-assert text.count(anchor) == 1, "the returned-literal gap is gone"
 fields = "".join(f"        field_{i}: u32 = {i},\n" for i in range(50))
-p.write_text(text.replace(anchor, anchor + fields, 1))
+p.write_text(
+    "const StandIn = struct { marker: u8 = 0 };\n\n"
+    "fn build(comptime T: type) type {\n"
+    "    const read_only = T == void;\n"
+    "    const SemaPtr = if (read_only) *const StandIn else *const StandIn;\n\n"
+    "    return struct {\n"
+    + fields
+    + "        const Child = struct {\n"
+    "            value: u8 = 0,\n"
+    "        };\n"
+    "    };\n"
+    "}\n"
+)
 PY
 expect_green source_layout_tail_ok python3 "$TOOLS/../tidy-zig-layout.py" --check -v \
     --root "$T/source_layout_tail_ok/z_lowering"
@@ -1416,13 +1434,16 @@ prepare pub_visibility_nested_ok
 cp -R "$T/pub_visibility_nested/." "$T/pub_visibility_nested_ok/"
 cat >"$T/pub_visibility_nested_ok/src/foo/internal.zig" <<'EOF'
 const Hidden = struct {
-    pub fn add() void {}
+    pub fn add(self: *Hidden) void {
+        _ = self;
+    }
 };
 
 pub const Exposed = Hidden;
 
 pub fn named() void {
-    Hidden.add();
+    var hidden: Hidden = .{};
+    hidden.add();
 }
 EOF
 cat >"$T/pub_visibility_nested_ok/src/foo.zig" <<'EOF'
@@ -1441,6 +1462,120 @@ EOF
 expect_green pub_visibility_nested_ok python3 "$TOOLS/check-pub-visibility.py" \
     --facade "$T/pub_visibility_nested_ok/src/foo.zig" --refs "$T/pub_visibility_nested_ok/src"
 
+# A nested `const` is selected through its container, so a same-named constant in another file is
+# not evidence. The green side exposes the container and selects the member through the facade.
+prepare pub_visibility_nested_const
+mkdir -p "$T/pub_visibility_nested_const/src/foo"
+cat >"$T/pub_visibility_nested_const/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_nested_const/src/foo/internal.zig" <<'EOF'
+const Hidden = struct {
+    pub const entries = [_]u8{1};
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_nested_const/src/external.zig" <<'EOF'
+const Other = struct {
+    const entries = [_]u8{2};
+};
+
+fn probe() void {
+    _ = Other.entries;
+}
+EOF
+expect_red pub_visibility_nested_const 'internal.zig:[0-9]+: pub const .entries. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_nested_const/src/foo.zig" \
+    --refs "$T/pub_visibility_nested_const/src"
+
+prepare pub_visibility_nested_const_ok
+cp -R "$T/pub_visibility_nested_const/." "$T/pub_visibility_nested_const_ok/"
+cat >"$T/pub_visibility_nested_const_ok/src/foo/internal.zig" <<'EOF'
+pub const Hidden = struct {
+    pub const entries = [_]u8{1};
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_nested_const_ok/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Hidden;
+EOF
+cat >"$T/pub_visibility_nested_const_ok/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    _ = facade.Exposed.entries;
+}
+EOF
+expect_green pub_visibility_nested_const_ok python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_nested_const_ok/src/foo.zig" \
+    --refs "$T/pub_visibility_nested_const_ok/src"
+
+# A method's own header names its owner, but that cannot expose the container: no importer can call
+# the method before it can name the container. The green side exports the container through the
+# facade and calls the method on a local.
+prepare pub_visibility_nested_method_exposure
+mkdir -p "$T/pub_visibility_nested_method_exposure/src/foo"
+cat >"$T/pub_visibility_nested_method_exposure/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_nested_method_exposure/src/foo/internal.zig" <<'EOF'
+const Hidden = struct {
+    pub fn add(self: *Hidden) void {
+        _ = self;
+    }
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_nested_method_exposure/src/external.zig" <<'EOF'
+const Other = struct {
+    pub fn add(self: @This()) void {
+        _ = self;
+    }
+};
+
+fn probe() void {
+    var other: Other = .{};
+    other.add();
+}
+EOF
+expect_red pub_visibility_nested_method_exposure 'internal.zig:[0-9]+: pub fn .add. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_nested_method_exposure/src/foo.zig" \
+    --refs "$T/pub_visibility_nested_method_exposure/src"
+
+prepare pub_visibility_nested_method_exposure_ok
+cp -R "$T/pub_visibility_nested_method_exposure/." "$T/pub_visibility_nested_method_exposure_ok/"
+cat >"$T/pub_visibility_nested_method_exposure_ok/src/foo/internal.zig" <<'EOF'
+pub const Hidden = struct {
+    pub fn add(self: *Hidden) void {
+        _ = self;
+    }
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_nested_method_exposure_ok/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Exposed = @import("foo/internal.zig").Hidden;
+EOF
+cat >"$T/pub_visibility_nested_method_exposure_ok/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    var exposed: facade.Exposed = .{};
+    exposed.add();
+}
+EOF
+expect_green pub_visibility_nested_method_exposure_ok python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_nested_method_exposure_ok/src/foo.zig" \
+    --refs "$T/pub_visibility_nested_method_exposure_ok/src"
+
 # A generic function returning a type builds an anonymous container the index cannot name. A root
 # public alias to that type exposes the function's whole body, so its members keep their `pub`.
 prepare pub_visibility_builder
@@ -1452,7 +1587,8 @@ EOF
 cat >"$T/pub_visibility_builder/src/foo/internal.zig" <<'EOF'
 fn Builder(comptime T: type) type {
     return struct {
-        pub fn visit() void {
+        pub fn visit(self: @This()) void {
+            _ = self;
             _ = T;
         }
     };
@@ -1467,7 +1603,7 @@ const facade = @import("foo.zig");
 
 fn probe() void {
     _ = facade.named;
-    const exposed = facade.Exposed;
+    var exposed: facade.Exposed = .{};
     exposed.visit();
 }
 EOF

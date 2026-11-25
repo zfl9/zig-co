@@ -14,7 +14,7 @@ const Air = @import("../Air.zig");
 pub const count: usize = 221;
 
 /// Tags that own a child body and a join position.
-pub const container = [_]Air.Inst.Tag{
+const container = [_]Air.Inst.Tag{
     .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
     .switch_br, .loop_switch_br, .dbg_inline_block,
 };

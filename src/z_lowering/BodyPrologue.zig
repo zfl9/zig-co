@@ -86,7 +86,7 @@ const DriveRootKind = enum {
     single,
     multiple,
 
-    pub fn token(self: DriveRootKind) []const u8 {
+    fn token(self: DriveRootKind) []const u8 {
         return @tagName(self);
     }
 };
@@ -99,7 +99,7 @@ const RootDecisionReason = enum {
     root_inside_container,
     root_conflict,
 
-    pub fn token(self: RootDecisionReason) []const u8 {
+    fn token(self: RootDecisionReason) []const u8 {
         return switch (self) {
             .admissible => "admissible",
             .root_not_single => "root-not-single",
@@ -135,7 +135,7 @@ const ParamReaders = struct {
     root_decisions: std.ArrayListUnmanaged(ParamRootDecision) = .empty,
     fallback_to_prologue: bool = false,
 
-    pub fn deinit(self: *ParamReaders, gpa: std.mem.Allocator) void {
+    fn deinit(self: *ParamReaders, gpa: std.mem.Allocator) void {
         self.readers.deinit(gpa);
         for (self.cleanup_groups.items) |*group| group.readers.deinit(gpa);
         self.cleanup_groups.deinit(gpa);
@@ -151,7 +151,7 @@ const ParamReaders = struct {
     /// cycle container's preheader, or the function prologue. The cycle/plain split is the only
     /// decision made here; `classify` still has to check that every cycle reader of one container
     /// shares a drive entry.
-    pub fn collect(self: *ParamReaders, prologue: *BodyPrologue, arg_inst: Air.Inst.Index) FailureChannel.Error!void {
+    fn collect(self: *ParamReaders, prologue: *BodyPrologue, arg_inst: Air.Inst.Index) FailureChannel.Error!void {
         var user_cursor = prologue.emission_order.users.usersCursor(arg_inst);
         while (user_cursor.next()) |user| {
             if (user == arg_inst) continue;
@@ -198,7 +198,7 @@ const ParamReaders = struct {
     ///
     /// Every reader gets a decision even after the parameter has fallen back, so the transcript
     /// names all of them and why each one could not keep its preheader load.
-    pub fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
+    fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
         for (self.cycle_readers.items) |user| {
             const user_node = prologue.emission_order.pos_of.get(user) orelse
                 abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
@@ -557,7 +557,7 @@ const RewriteContext = enum {
     ret_ptr_rewrite,
     ret_ptr_scratch,
 
-    pub fn token(self: RewriteContext) []const u8 {
+    fn token(self: RewriteContext) []const u8 {
         return switch (self) {
             .param_rewrite => "param-rewrite",
             .alloc_rewrite => "alloc-rewrite",

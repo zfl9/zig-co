@@ -17,9 +17,12 @@ Resolution covers file-root declarations. The first parameter type decides wheth
 method: a pointer or value of its own namespace keeps the name-only fallback because a method-call
 receiver such as `writer.appendInst(...)` has no inferred local type, while a static function needs a
 resolved `Namespace.name(...)`. `anytype` keeps the method fallback because method call syntax still
-type-checks. A nested `pub` is kept only when its owner container can leave the file through a public
-signature, field, or root alias; a generic function returning a type exposes its body through a
-public alias even though the index cannot name that container.
+type-checks. Static functions, containers, and `const`/`var` declarations always need a resolved
+selector, since only a method can be named on a local whose type the index does not infer. A nested
+`pub` is kept only when its owner container can leave the file through a public signature, field, or
+root alias; a member's own header cannot expose its owner, and a generic function returning a type
+exposes its body through a public alias even though the index cannot name that container. Nested
+`const`/`var` declarations are audited from the member facts, which publish their owner and span.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration

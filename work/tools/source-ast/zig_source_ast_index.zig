@@ -147,6 +147,8 @@ pub const MemberFact = struct {
     id: u32,
     container_id: u32,
     name: []const u8,
+    /// `const` or `var`, read from the declaration's mut token rather than from its text.
+    kind: []const u8,
     /// The declaration's type: the annotated type's span, or the initializer's when it infers
     /// one. Both spell a type for the shape an anchor or a comparison reads -- `const Result =
     /// u32;` infers exactly `u32` -- while the declaration's whole span starts at `pub` and runs
@@ -387,8 +389,10 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
         const name = declarationName(tree, node) orelse continue;
         var type_span = Span{ .start = 0, .end = 0 };
         var init_node: ?Ast.Node.Index = null;
+        var kind: []const u8 = "const";
         // A nested container has its own fact; listing it here would give one path two records.
         if (tree.fullVarDecl(node)) |declaration| {
+            kind = if (tree.tokenTag(declaration.ast.mut_token) == .keyword_var) "var" else "const";
             init_node = declaration.ast.init_node.unwrap();
             if (declaration.ast.type_node.unwrap()) |type_node| {
                 type_span = source_ast.nodeSpan(tree, type_node);
@@ -408,6 +412,7 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
                 .id = @intCast(index.members.items.len),
                 .container_id = owner,
                 .name = name,
+                .kind = kind,
                 .type_span = type_span,
                 .span = span,
             });
@@ -1256,6 +1261,7 @@ test "a member fact is a declaration written directly in a container" {
     const source =
         "const Outer = struct {\n" ++
         "    const kept: u8 = 0;\n" ++
+        "    var mutable: u8 = 1;\n" ++
         "    const Inner = struct {\n" ++
         "        const nested: u8 = 1;\n" ++
         "    };\n" ++
@@ -1273,13 +1279,24 @@ test "a member fact is a declaration written directly in a container" {
 
     var names: [4][]const u8 = undefined;
     try std.testing.expect(index.members.items.len <= names.len);
-    for (index.members.items, 0..) |member, i| names[i] = member.name;
+    for (index.members.items, 0..) |member, i| {
+        names[i] = member.name;
+        if (std.mem.eql(u8, member.name, "mutable")) {
+            try std.testing.expectEqualStrings("var", member.kind);
+        } else {
+            try std.testing.expectEqualStrings("const", member.kind);
+        }
+    }
     const found = names[0..index.members.items.len];
 
     for (found) |name| {
-        try std.testing.expect(std.mem.eql(u8, name, "kept") or std.mem.eql(u8, name, "nested"));
+        try std.testing.expect(
+            std.mem.eql(u8, name, "kept") or
+            std.mem.eql(u8, name, "mutable") or
+            std.mem.eql(u8, name, "nested")
+        );
     }
-    try std.testing.expectEqual(@as(usize, 2), found.len);
+    try std.testing.expectEqual(@as(usize, 3), found.len);
 }
 
 test "a return type span keeps the bang of an inferred error set" {

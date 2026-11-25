@@ -16,28 +16,36 @@ The member fact carries the receiver span, not only its name. A root declaration
 named only when a member fact's receiver resolves to that declaration (or the mention cannot be
 resolved at all); a receiver that resolves to another declaration is that declaration's use, not
 this one's. This matters because a qualified spelling such as `AllocStorage.Placement` is a member
-fact named `Placement` and would otherwise keep every `Placement` in the pass public. Resolution is
-applied to file-root declarations only, and the index now publishes each function's first parameter
-type. A function whose first parameter is its own namespace's value or pointer is a method: Zig's method call syntax
-lets an importer write `writer.appendInst(...)` for AirWriter's file-root function, and the local's
-type is outside these facts, so an unresolved receiver keeps it public. Every other function is
-static, including one that takes no parameter; an importer must name its namespace, and that
-receiver resolves. `allocator.alloc` therefore does not keep an unrelated static `alloc` public.
+fact named `Placement` and would otherwise keep every `Placement` in the pass public. The index
+publishes each function's first parameter type. A function whose first parameter is its own
+namespace's value or pointer is a method: Zig's method call syntax lets an importer write
+`writer.appendInst(...)` for AirWriter's file-root function, and the local's type is outside these
+facts, so an unresolved receiver keeps it public. Every other declaration is selected through its
+namespace and needs a resolved receiver: static functions (including ones with no parameter),
+containers, and `const`/`var` declarations. `allocator.alloc` therefore does not keep an unrelated
+static `alloc` public, and a bare `entries` does not keep another container's `entries` public.
 `anytype` is treated as a method because method call syntax can still rewrite `module.call(...)` to
 `call(module, ...)`.
 
 Nested declarations have no module path of their own. A `pub` inside a private container is still
 reachable when that container escapes through a public signature, field, or root declaration, so
-the audit first derives the containers that leave the file and keeps a nested member's bare-name
-evidence only when its owner chain is in that set. A generic function returning a type exposes its
-whole body through a public alias even though the anonymous container has no name in the index. A
-member of a container no public declaration exposes is reported however often its bare name appears
-elsewhere.
+the audit first derives the containers that leave the file and reads a nested member's evidence only
+when its owner chain is in that set. A member's own header cannot expose its owner: the method is
+callable only after an importer can already name the container. A generic function returning a type
+exposes its whole body through a public alias even though the anonymous container has no name in
+the index. A member of a container no public declaration exposes is reported however often its bare
+name appears elsewhere.
+
+Only a method may keep unresolved member evidence: its first parameter is its own namespace's
+value or pointer, so `instance.method(...)` names it without naming the container, and the index
+cannot infer the receiver's type. A static function or a `const`/`var` is selected through its
+namespace, so its member evidence has to resolve to the audited declaration; a bare name in another
+file is not enough.
 
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. An unresolved member or callee keeps a method or non-function `pub`; a static function needs a
-resolved namespace call. The audit never trades a false removal for a smaller surface, so a red
-row is a real surplus, not a judgement call.
+it. An unresolved member or callee keeps a method's `pub`; every other declaration needs a resolved
+namespace selector. The audit never trades a false removal for a smaller surface, so a red row is a
+real surplus, not a judgement call.
 
 The file-root alias needs its own check. The index records it as a root declaration, not as a
 container, and it records the declaration span but not the initializer, so the alias is found by
@@ -100,6 +108,16 @@ class Declaration:
         this value, not the bare name, so a same-named declaration elsewhere is not evidence.
         """
         return (self.path, self.owner, self.name)
+
+    @property
+    def requires_resolved_receiver(self) -> bool:
+        """Whether every use must select this declaration through its namespace.
+
+        Only a method can be called as `instance.name(...)` on a local whose type the index does
+        not infer. Static functions, containers, and nested `const`/`var` declarations need a
+        member fact whose receiver resolves to this declaration.
+        """
+        return not (self.kind == "fn" and self.receiver_callable)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -248,6 +266,13 @@ class FileSymbols:
         for container in self.record["containers"]:
             path_tuple = self.container_paths[container["id"]]
             add(Symbol(self.path, path_tuple[:-1], container["name"], "container"))
+        for member in self.record["members"]:
+            owner = self.container_paths.get(member["container_id"])
+            if owner is None:
+                raise SourceAstError(
+                    f"member {member['name']}: no container {member['container_id']} in the index"
+                )
+            add(Symbol(self.path, owner, member["name"], member["kind"]))
         for function in self.record["functions"]:
             if function.get("parent") is not None:
                 continue
@@ -356,10 +381,13 @@ class FileSymbols:
                 return target
             if target.scope is None:
                 return None
-            symbol = workspace.file(target.scope.path).symbol_at(target.scope, part)
+            other = workspace.file(target.scope.path)
+            symbol = other.symbol_at(target.scope, part)
             if symbol is None:
                 return None
-            target = target_for_symbol(symbol)
+            # A receiver's last selector can be a root alias re-exporting a container; follow it so
+            # `facade.Exposed.member` names the member, not the alias.
+            target = followed_symbol_target(other, symbol, workspace, seen)
         return target
 
     def classify_member(self, fact: dict, identity: tuple[pathlib.Path, tuple[str, ...], str], workspace: Workspace) -> str:
@@ -511,8 +539,13 @@ def identifier_back(text: str, end: int) -> tuple[int, str] | None:
     return (position, text[position:start])
 
 
-def import_ending_at(text: str, close: int) -> tuple[str, int] | None:
-    """Parse an `@import("...")` whose closing parenthesis is at `close`."""
+def import_ending_at(text: str, close: int, *, bare_allowed: bool = False) -> tuple[str, int] | None:
+    """Parse an `@import("...")` whose closing parenthesis is at `close`.
+
+    A receiver span can start at the opening parenthesis, leaving `@import` outside it. That bare
+    form is accepted only when the caller says the span starts there, so an arbitrary `(expr)` is
+    still not taken for an import.
+    """
     depth = 0
     open_index = None
     for index in range(close, -1, -1):
@@ -526,11 +559,18 @@ def import_ending_at(text: str, close: int) -> tuple[str, int] | None:
     if open_index is None:
         return None
     marker = "@import"
-    prefix_end = skip_space_back(text, open_index)
-    if prefix_end < len(marker) or text[prefix_end - len(marker):prefix_end] != marker:
-        return None
-    if prefix_end > len(marker) and is_identifier_char(text[prefix_end - len(marker) - 1]):
-        return None
+    if open_index == 0:
+        if not bare_allowed:
+            return None
+        prefix_end = 0
+        spec_start = 0
+    else:
+        prefix_end = skip_space_back(text, open_index)
+        if prefix_end < len(marker) or text[prefix_end - len(marker):prefix_end] != marker:
+            return None
+        if prefix_end > len(marker) and is_identifier_char(text[prefix_end - len(marker) - 1]):
+            return None
+        spec_start = prefix_end - len(marker)
     index = open_index + 1
     while index < close and text[index] in " \t\r\n":
         index += 1
@@ -543,7 +583,7 @@ def import_ending_at(text: str, close: int) -> tuple[str, int] | None:
         if char == '"':
             if text[index + 1:close].strip():
                 return None
-            return ("".join(chars), prefix_end - len(marker))
+            return ("".join(chars), spec_start)
         if char == "\\":
             index += 1
             if index >= close:
@@ -588,7 +628,7 @@ def parse_receiver(base: str) -> ReceiverPath | None:
     parts.reverse()
     before = skip_space_back(text, position)
     if before > 0 and text[before - 1] == ")":
-        imported = import_ending_at(text, before - 1)
+        imported = import_ending_at(text, before - 1, bare_allowed=text.startswith("("))
         if imported is not None:
             spec, start = imported
             return ReceiverPath(start=start, import_spec=spec, parts=tuple(parts))
@@ -629,11 +669,12 @@ def receiver_callable_function(file: FileSymbols, function: dict, owner: tuple[s
 
 
 def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSymbols) -> list[Declaration]:
-    """Return the public functions, containers, and root consts/vars a file declares.
+    """Return the public functions, containers, and consts/vars a file declares.
 
     A `pub const X = struct { ... };` is both a root declaration and a container; the two views
     share the same `pub` token and must produce one audit row, or `--apply` would remove the token
-    twice. The first view (the container) is kept.
+    twice. The first view (the container) is kept. Nested `const`/`var` declarations come from the
+    member facts, which already publish their owner and the span starting at `pub`.
     """
     found: dict[int, Declaration] = {}
     for item in record["functions"]:
@@ -668,6 +709,24 @@ def declarations(path: pathlib.Path, record: dict, data: bytes, symbols: FileSym
             line=data.count(b"\n", 0, start) + 1,
             owner=owner,
             root=root,
+        ))
+    for item in record["members"]:
+        start = item["span"]["start"]
+        if not data.startswith(b"pub ", start):
+            continue
+        owner = symbols.container_paths.get(item["container_id"])
+        if owner is None:
+            raise SourceAstError(
+                f"member {item['name']}: no container {item['container_id']} in the index"
+            )
+        found.setdefault(start, Declaration(
+            path=path,
+            name=item["name"],
+            kind=item["kind"],
+            pub_start=start,
+            line=data.count(b"\n", 0, start) + 1,
+            owner=owner,
+            root=False,
         ))
     for item in record["root_declarations"]:
         kind = item["kind"]
@@ -711,9 +770,9 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
     exposed: set[str] = set()
     exposed_spans: list[tuple[int, int]] = []
 
-    def note(text: str) -> None:
+    def note(text: str, exclude: frozenset[str] = frozenset()) -> None:
         for name in names.values():
-            if re.search(rf"\b{re.escape(name)}\b", text):
+            if name not in exclude and re.search(rf"\b{re.escape(name)}\b", text):
                 exposed.add(name)
 
     def header(function: dict) -> str:
@@ -722,9 +781,16 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
             "end": function["body_span"]["start"],
         })
 
+    # The file's own type is already public through `@import`, so its fields expose whatever types
+    # they name without a `pub` keyword on the field.
+    for field in file.record["root_fields"]:
+        note(file.source.slice(field["span"]))
     for function in functions:
         if function_pub_start(file.data, function["span"]["start"]) is not None:
-            note(header(function))
+            note(
+                header(function),
+                frozenset(file.function_owners.get(function["id"], ())),
+            )
             return_span = function.get("return_type_span") or {}
             if return_span.get("start", 0) and file.source.slice(return_span) == "type":
                 exposed_spans.append((function["span"]["start"], function["span"]["end"]))
@@ -828,15 +894,16 @@ def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> lis
     return found
 
 
-def keeps_root_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
-    """Whether a root declaration has a resolved or unresolved mention in one other file.
+def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
+    """Whether one other file names this declaration.
 
-    A static function can only be named through its namespace, so an unresolved receiver does not
-    name it: `allocator.alloc` is a call to Allocator's method, not to an unrelated root `alloc`.
-    Methods keep the unresolved fallback because a local's type is outside these facts.
+    A declaration selected through its namespace needs a member fact whose receiver resolves to
+    it: `allocator.alloc` is a call to Allocator's method, not to an unrelated static `alloc`, and
+    a same-named `entries` in a different container is not evidence either. Only a method may keep
+    the unresolved fallback, because its receiver can be a local whose type is outside these facts.
     """
     file = workspace.file(other)
-    static_fn = decl.kind == "fn" and not decl.receiver_callable
+    resolved_only = decl.requires_resolved_receiver
     for fact in file.facts_by_name.get(decl.name, ()):
         if fact["kind"] == "call":
             if fact["name"]["start"] in file.call_header_offsets:
@@ -844,15 +911,15 @@ def keeps_root_declaration(decl: Declaration, workspace: Workspace, other: pathl
             member = file.member_by_span.get((fact["name"]["start"], fact["name"]["end"]))
             if member is not None:
                 decision = file.classify_member(member, decl.identity, workspace)
-                if decision == "other" or (static_fn and decision != "exact"):
+                if decision == "other" or (resolved_only and decision != "exact"):
                     continue
                 return True
             # An unqualified call cannot name another module's declaration either.
-            if not static_fn:
+            if not resolved_only:
                 return True
             continue
         decision = file.classify_member(fact, decl.identity, workspace)
-        if decision == "exact" or (decision == "unknown" and not static_fn):
+        if decision == "exact" or (decision == "unknown" and not resolved_only):
             return True
     return False
 
@@ -896,21 +963,17 @@ def analyze(facade: pathlib.Path = DEFAULT_FACADE, refs: pathlib.Path = DEFAULT_
             for other in ref_paths:
                 if other == path:
                     continue
-                if decl.root:
-                    if keeps_root_declaration(decl, workspace, other):
-                        kept_by = other
-                        break
-                    continue
-                exposure = exposed_by_path.get(path)
-                if exposure is None:
-                    exposure = exposed_containers(file)
-                    exposed_by_path[path] = exposure
-                exposed, exposed_spans = exposure
-                if not any(part in exposed for part in decl.owner) and not any(
-                    start <= decl.pub_start <= end for start, end in exposed_spans
-                ):
-                    continue
-                if decl.name in files[other].bare_names:
+                if not decl.root:
+                    exposure = exposed_by_path.get(path)
+                    if exposure is None:
+                        exposure = exposed_containers(file)
+                        exposed_by_path[path] = exposure
+                    exposed, exposed_spans = exposure
+                    if not any(part in exposed for part in decl.owner) and not any(
+                        start <= decl.pub_start <= end for start, end in exposed_spans
+                    ):
+                        continue
+                if keeps_declaration(decl, workspace, other):
                     kept_by = other
                     break
             if kept_by is not None:
