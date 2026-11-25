@@ -151,10 +151,10 @@ child frame 指针重新 load。
 
 **形参不跨挂起 spill**。无环 reader 的 `load` 放在 reader 前；有环 reader 先由
 `SuspensionGraph.driveRootSet` 求 drive 入口根集合：单根且最外层 cycle 容器在根之后时，在容器
-preheader 发一条共享 load（`loads_by_user[container]`，dispatch 或回边跳过它）；多根、根落在
+preheader 发一条共享 load（`loads_before[container]`，dispatch 或回边跳过它）；多根、根落在
 容器内、cleanup 域或图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
 所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
-形参 load 也走 `loads_by_user` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
+形参 load 也走 `loads_before` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
 （容器结果、调用结果、yield 值、普通寄存器值）。规则见 `docs/maintenance.md` 的形参 load
 条目，机制与回退条件见 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`
 §4–§6。

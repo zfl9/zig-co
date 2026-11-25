@@ -25,12 +25,13 @@ const BodyRef = AirView.BodyRef;
 const DeliveryPlace = Delivery.DeliveryPlace;
 const DeliveryRoot = Delivery.DeliveryRoot;
 const FrameAccess = FrameLayout.FrameAccess;
-const LoadsByUser = SpliceTables.LoadsByUser;
+const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const SwitchCasePlan = AirWriter.SwitchCasePlan;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, loops
@@ -93,9 +94,16 @@ layout: *const SlotLayout,
 /// Store that parks a cross-suspend definition into its slot, laid down right after the
 /// definition itself.
 store_by_def: *const StoreByDef,
-/// Loads that bring a parked value back, keyed by the instruction that uses it. A use sits
-/// on paths that no suspend point continuation dominates, so it reads the slot where it stands.
-loads_by_user: *const LoadsByUser,
+/// Loads that bring a value back out of its slot, keyed by the instruction they are laid down in
+/// front of. A use sits on paths that no suspend point continuation dominates, so it reads the slot
+/// where it stands; a load hoisted above its readers (cleanup entry, cycle preheader) is keyed by
+/// the dominating instruction instead. See `LoadsBefore` for the two hoisted placements.
+loads_before: *const LoadsBefore,
+/// Loads this walk has laid down. `assertSplicesLaid` compares it with the table's total, so a
+/// registration no anchor reached fails instead of leaving the load unemitted.
+loads_laid: u32 = 0,
+/// Stores this walk has laid down, for the same accounting as `loads_laid`.
+stores_laid: u32 = 0,
 
 /// A per-site edge that records the caller's resume ordinal and joins the shared yield exit. The
 /// store has to run only when the callee yielded, so it cannot sit before the yielded/done branch;
@@ -121,6 +129,18 @@ pub fn cleanupBodiesSpliced(self: *const Emitter) u32 {
     return self.cleanup_bodies_spliced;
 }
 
+/// Prove the walk laid down every registered splice. The prologue registers a store per spilled
+/// definition and a load per anchor; the walk is the only site that lays them, so a shortfall means
+/// the two halves disagree about which instruction carries the value -- a read would keep using the
+/// register value across the suspension the slot exists for. The totals cannot say which entry was
+/// missed, so each site that skips a lookup names its own reason.
+pub fn assertSplicesLaid(self: *const Emitter) void {
+    const registered_loads = self.loads_before.totalLoads();
+    alwaysAssert(self.loads_laid == registered_loads, "splice loads laid={d} registered={d}", .{ self.loads_laid, registered_loads });
+    const registered_stores = self.store_by_def.totalStores();
+    alwaysAssert(self.stores_laid == registered_stores, "splice stores laid={d} registered={d}", .{ self.stores_laid, registered_stores });
+}
+
 fn bodyRef(self: *Emitter, body_id: u32) ?BodyRef {
     return BodyTree.bodyRefById(self.sema, self.body_tree, body_id);
 }
@@ -132,10 +152,12 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
     return self.plan.body_label_of.items[body_id];
 }
 
-/// Lay down the cross-suspend reads that belong where an instruction is used. A stand-in the
-/// lowering created is not a body member, so `appendWithReads` has to call this for it too.
+/// Lay down the reads that belong where an instruction is used. A stand-in the lowering created
+/// is not a body member, so `appendWithReads` has to call this for it too.
 fn emitLoadsFor(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
-    if (self.loads_by_user.get(inst)) |loads| try self.emitted_body.appendSlice(self.gpa, loads.items);
+    const loads = self.loads_before.get(inst) orelse return;
+    try self.emitted_body.appendSlice(self.gpa, loads);
+    self.loads_laid += @intCast(loads.len);
 }
 
 /// Append an instruction together with the reads the cross-suspend analysis placed for it.
@@ -922,7 +944,10 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                         try self.emitted_body.append(self.gpa, inst);
                         // A cross-suspend definition parks itself right here, while its value
                         // is in hand and no path has left the definition behind yet.
-                        if (self.store_by_def.get(inst)) |store| try self.emitted_body.append(self.gpa, store);
+                        if (self.store_by_def.get(inst)) |store| {
+                            try self.emitted_body.append(self.gpa, store);
+                            self.stores_laid += 1;
+                        }
                     },
                 }
             },
@@ -988,7 +1013,14 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // them rather than through the member hook in the member loop.
     try self.appendWithReads(lowered.flag_inst);
     try self.appendWithReads(lowered.payload_inst);
-    if (self.store_by_def.get(lowered.payload_inst)) |store| try self.emitted_body.append(self.gpa, store);
+    if (self.store_by_def.get(lowered.payload_inst)) |store| {
+        try self.emitted_body.append(self.gpa, store);
+        self.stores_laid += 1;
+    }
+    // The flag's only reader is the branch built next to it, so it never crosses a suspension and
+    // takes no slot. A store for it would have no consumer, and the reload it served would read a
+    // slot nothing filled; `assertSplicesLaid` would only report the totals disagreeing.
+    alwaysAssert(self.store_by_def.get(lowered.flag_inst) == null, "the try flag became cross-suspend: inst={d}", .{@intFromEnum(lowered.flag_inst)});
     const branch = try self.writer.appendZCondBr(
         lowered.flag_inst.toRef(),
         cont,

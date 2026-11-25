@@ -29,7 +29,7 @@ const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
 const ZFnParams = TaskHead.ZFnParams;
 const FrameSignature = SlotLayout.FrameSignature;
-const LoadsByUser = SpliceTables.LoadsByUser;
+const LoadsBefore = SpliceTables.LoadsBefore;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
@@ -419,8 +419,8 @@ const BodyEmission = struct {
     slot_layout: SlotLayout = .{},
     frame_access: FrameLayout.FrameAccess,
     result_ptr: ?ResultPointer = null,
-    loads_by_user: LoadsByUser = .empty,
-    store_by_def: StoreByDef = .empty,
+    loads_before: LoadsBefore = .{},
+    store_by_def: StoreByDef = .{},
     cleanup_bodies_spliced: u32 = 0,
 
     fn init(self: *BodyEmission, inputs: BodyEmissionInputs) void {
@@ -444,17 +444,15 @@ const BodyEmission = struct {
             .slot_layout = .{},
             .frame_access = undefined,
             .result_ptr = null,
-            .loads_by_user = .empty,
-            .store_by_def = .empty,
+            .loads_before = .{},
+            .store_by_def = .{},
             .cleanup_bodies_spliced = 0,
         };
     }
 
     fn deinit(self: *BodyEmission) void {
         self.store_by_def.deinit(self.gpa);
-        var load_it = self.loads_by_user.valueIterator();
-        while (load_it.next()) |loads| loads.deinit(self.gpa);
-        self.loads_by_user.deinit(self.gpa);
+        self.loads_before.deinit(self.gpa);
         self.slot_layout.deinit(self.gpa);
         self.emitted_body.deinit(self.gpa);
     }
@@ -588,7 +586,7 @@ const BodyEmission = struct {
             .params = self.params.*,
             .frame_ptr_inst = frame_ptr_inst,
             .result_ptr = result_ptr,
-            .loads_by_user = &self.loads_by_user,
+            .loads_before = &self.loads_before,
             .store_by_def = &self.store_by_def,
             .failures = self.failures,
         };
@@ -648,13 +646,16 @@ const BodyEmission = struct {
             .layout = &self.slot_layout,
             .emitted_body = &self.emitted_body,
             .store_by_def = &self.store_by_def,
-            .loads_by_user = &self.loads_by_user,
+            .loads_before = &self.loads_before,
         };
         defer emitter.deinit();
         try emitter.emitBody(0, null);
         // The exit pair and the per-site yielded edges are emitted together: their order is an
         // emitter invariant, not a sequence this driver has to keep in sync.
         try emitter.emitExitTail();
+        // The walk is the only place a registered load or store can be laid down, so the totals
+        // are the proof that every registration found its instruction.
+        emitter.assertSplicesLaid();
         self.cleanup_bodies_spliced = emitter.cleanupBodiesSpliced();
     }
 

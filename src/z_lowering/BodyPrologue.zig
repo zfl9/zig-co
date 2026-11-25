@@ -19,7 +19,7 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const LoadsByUser = SpliceTables.LoadsByUser;
+const LoadsBefore = SpliceTables.LoadsBefore;
 const RefReader = Operands.RefReader;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
@@ -56,7 +56,7 @@ graph: *SuspensionGraph,
 params: ZFnParams,
 frame_ptr_inst: Air.Inst.Index,
 result_ptr: ?ResultPointer,
-loads_by_user: *LoadsByUser,
+loads_before: *LoadsBefore,
 store_by_def: *StoreByDef,
 
 /// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
@@ -318,7 +318,7 @@ const ParamReaders = struct {
 
         for (self.cleanup_groups.items) |group| {
             const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-            try prologue.registerLoad(group.first_inst, load);
+            try prologue.loads_before.add(prologue.gpa, group.first_inst, load);
             log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
                 group.body_id,
                 @intFromEnum(arg_inst),
@@ -333,7 +333,7 @@ const ParamReaders = struct {
         if (!self.fallback_to_prologue) {
             for (self.groups.items) |group| {
                 const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-                try prologue.registerLoad(group.container, load);
+                try prologue.loads_before.add(prologue.gpa, group.container, load);
                 for (group.readers.items) |user| {
                     try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
                 }
@@ -629,15 +629,6 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
     return;
 }
 
-/// Register a load to splice in front of `user`. A reader may already hold loads for other
-/// values, and a container owns one shared load for all readers in its cycle group, so the list
-/// is appended to rather than replaced.
-fn registerLoad(self: *BodyPrologue, user: Air.Inst.Index, load: Air.Inst.Index) Zcu.SemaError!void {
-    const entry = try self.loads_by_user.getOrPut(self.gpa, user);
-    if (!entry.found_existing) entry.value_ptr.* = .empty;
-    try entry.value_ptr.append(self.gpa, load);
-}
-
 /// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
 /// it. The caller owns the guards (which readers need a load at all); this is the part every
 /// read shape does the same way.
@@ -653,7 +644,7 @@ fn loadRedirect(
         Air.internedToRef(def_ty.toIntern()),
         slot_ptr.toRef(),
     );
-    try self.registerLoad(user, load);
+    try self.loads_before.add(self.gpa, user, load);
     return self.redirectRead(walker, user, def, load.toRef());
 }
 
@@ -704,7 +695,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         try self.emitted_body.append(self.gpa, slot_ptr);
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
-        try self.store_by_def.put(self.gpa, def, store);
+        try self.store_by_def.set(self.gpa, def, store);
         var spill_walker: RefRewriter = .{ .sema = self.sema };
         var user_cursor = self.emission_order.users.usersCursor(def);
         while (user_cursor.next()) |user| {

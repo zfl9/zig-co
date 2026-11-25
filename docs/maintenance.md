@@ -37,7 +37,7 @@
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
 依赖方向是契约：`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 与 `TypeFacts.zig` 只依赖 `FailureChannel.zig` 及上游；`TagSets.zig`、
-`SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig` 也是叶（后两者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
+`SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
 因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
@@ -45,7 +45,7 @@
 `InstTable.zig` 的两个查看方是 `SuspensionGraph.zig`（`pos_of` 的节点位置）与 `EmittedBody.zig`（提交门的定义可见性），
 两者都只读不建表，所以它们不因此获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
-`SpliceTables.zig` 是只依赖 `std` 与 `Air.zig` 的叶模块：prologue 写入两张 splice 表，pipeline 持有并在失败时释放，emitter 回放其中的 load/store 指令。
+`SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
 `Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，
 互相 import 是同一张记录的两半，也是 pass 内唯一的文件环；Zig 的惰性分析不构成初始化环，改任一侧时
 把另一端一起读。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定
@@ -309,7 +309,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
-  （`loads_by_user[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
+  （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
   环频率，也不因 cleanup 内部循环退回序言。cleanup body 与首成员是分类不变量，缺失即 abort。
 - `BodyPrologue.readerRepeatsWithinDrive`：只服务非 cleanup reader，`hasCycleWithinDrive` 答同
   drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、属主链断/环
@@ -325,7 +325,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`load`／`slice_elem_ptr`），形参根
   自己发 `field_ptr` + `load`
   （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。这些指令都不登记
-  进 `loads_by_user`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
+  进 `loads_before`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
   `StoreDestinationOrigin.rederived` 决定：改放置规则时不要顺手指望它们会跟随，改
   `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
   `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
@@ -339,6 +339,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到序言 load，
   后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
   未发生的放置。新增一种放置时，它的重定向必须排在这条 sweep 之前。
+- 两张 splice 表的写侧与覆盖：`SpliceTables.LoadsBefore.add` 只追加（一个锚点可挂多条 load）；
+  `StoreByDef.set` 拒绝同一 def 的第二个 store（`alwaysAssert`）。新增登记点必须同时给出 emitter
+  落点，因为 `Emitter.assertSplicesLaid` 在 walk 结束时要求每张表的登记总数等于已铺下条数；
+  `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
+  store 查询点。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
   switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
   cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、

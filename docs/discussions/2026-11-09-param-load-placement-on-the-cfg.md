@@ -29,7 +29,7 @@
   沿同一个“切 yield、留 zcall”的图做反向可达。单根 ⇒ 根支配 reader，load 可以放在根或根之后
   的 cycle preheader；多根 ⇒ 仍用序言。
 - 单入口的落点可以在**最外层 cycle 容器**上、且容器位于该根之后时，通过现成的
-  `loads_by_user` 落成 preheader load（`emitBody` 的成员钩子在 `.loop`/`.loop_switch_br`
+  `loads_before` 落成 preheader load（`emitBody` 的成员钩子在 `.loop`/`.loop_switch_br`
   之前发射，容器的 body label 在它之后；dispatch 回边跳到 head label，不会重跑这条 load），
   不必为每条 continuation 新造 label 钩子。
 - 单入口 placement 的收益只在“不进入该 cycle 的 drive”：序言每次 drive 一条，容器 preheader
@@ -142,7 +142,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留
   body 首成员。
 - 因此 cleanup reader 不参与同 drive 环查询：`cleanupOwner` 沿 body-tree 属主链返回 cleanup
   body id，`rewriteStorage` 按 body id 分组，在首成员前挂一条共享 load
-  （`loads_by_user[first_inst]`，`emitBody` 的成员钩子发射），重定向该 body 的全部 reader。
+  （`loads_before[first_inst]`，`emitBody` 的成员钩子发射），重定向该 body 的全部 reader。
   owning zcall site 是否在环上、cleanup 内部是否有循环，都不改变这个落点。
 - cleanup body 与首成员是分类不变量；属主链断/环是内部不变量（abort），不是序言回退。
   `readerRepeatsWithinDrive` 只服务非 cleanup reader。
@@ -261,7 +261,7 @@ R 支配 reader。于是：
   仍然只在该 drive 执行；continuation 则在 label 之后）；
 - **放在 R 之后的 cycle preheader** 更紧：对 `.loop`，容器 `.loop` 指令在 body label 之前；
   对 `loop_switch_br`，`emitSwitch` 先写 head 的初始 store，再开 head label，dispatch 回边
-  跳到 head label；因此把 load 挂在**容器指令**上，用现成的 `loads_by_user[container]`，
+  跳到 head label；因此把 load 挂在**容器指令**上，用现成的 `loads_before[container]`，
   emitter 会在容器之前发射它；`.loop` 的 body label 和 `loop_switch_br` 的 head label 都在
   它之后。它就是 preheader，dispatch 不会重跑。
 - 这条路径不需要新的 continuation label 钩子，也不需要 `dominatorIntervals`；容器的成员钩子
@@ -315,7 +315,7 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 成本：
 
 - 一个新的根集合查询（反向 BFS 或根 bitset），只对“同 drive 环”的 reader 跑；
-- 放置侧复用 `loads_by_user[container]`，不需要新的 emitter label 钩子（前提是容器在 R 之后）；
+- 放置侧复用 `loads_before[container]`，不需要新的 emitter label 钩子（前提是容器在 R 之后）；
   需要把该 param 的 cycle readers 重定向到这条共享 load，`loadRedirect`/`redirectRead`/
   `relinkArg` 的现有路径可以承担；
 - 多条 cycle、多个根时，按组放置；如果任一组多根，序言一条就够，其他组的 per-reader/root
@@ -351,7 +351,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
 3. **单入口 preheader**：根集合查询 `driveRootSet` + 最外层 cycle 容器已放置
-   `loads_by_user[container]`；多根、容器在根之前退回序言，cleanup reader 由 §4.2 单独放置。
+   `loads_before[container]`；多根、容器在根之前退回序言，cleanup reader 由 §4.2 单独放置。
    Debug 全量 census：35 个环 reader 决策 = 17 preheader（3 个首驱根、14 个续点根）＋ 18 多根
    序言，10 例命中；该读数是 cleanup reader 分离之前的水线，读数见 `perf-baseline.md` §2.23。
 4. **词法字段退役**：`BodyTree.loop_depth`/`enclosing_loop` 已删除；`body_kind == .loop_body`
@@ -363,7 +363,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
   `hasCycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
   `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`/`firstBodyMember`、`emitChildCall`
   （`zcall` 的条件续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head
-  label 在初始 store 之后）、`emitBody` 的 `loads_by_user` 成员钩子（preheader 与 cleanup
+  label 在初始 store 之后）、`emitBody` 的 `loads_before` 成员钩子（preheader 与 cleanup
   entry load 的落点）。
 - 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与十一个新钉子
   （含 `yield-before-loop` 的 continuation-root preheader、cleanup 五例）；

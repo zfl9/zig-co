@@ -47,7 +47,7 @@ AIR     │ drive/spawn 展开  │   │ FlatPlan        │   │ spawn 展开
 | 叶子 | `AirView` | `FailureChannel` | AIR 视图、body 偏移句柄、body 写原语 |
 | 叶子 | `TypeFacts` | `FailureChannel` | Sema 类型问答与类型派生 ref |
 | 叶子 | `TagSets` | 只上游 | 五个 tag 集合 ＋ 编译期审计 |
-| 叶子 | `InstTable` / `UsersIndex` / `SpillRecord` / `SpliceTables` | 只上游（`InstTable`/`UsersIndex` 另取 `FailureChannel` 的断言） | 稠密表、反向边、spill 记录、两张 splice 表 |
+| 叶子 | `InstTable` / `UsersIndex` / `SpillRecord` / `SpliceTables` | 只上游（`InstTable`/`UsersIndex`/`SpliceTables` 另取 `FailureChannel` 的断言） | 稠密表、反向边、spill 记录、两张 splice 表 |
 | 读取 | `Operands` | 叶子 | 操作数走查（find/replace/check/collect） |
 | 读取 | `BodyTree` | 叶子 | 体树扫描（纯读） |
 | 记录 | `FlatPlan` | 读取 | 标签、挂起点、续点编号 |
@@ -243,8 +243,9 @@ review 时的三个具体形状：
 
 `PlanSession` 持有 `body_tree/plan/emission_order/spill/graph`；`BodyEmission` **借用**它们，拥有本半段的
 `slot_layout/emitted_body/writer`、序言/发射状态（`base_refs`/`child_ty`/`frame_access`/`result_ptr`）
-和两张 splice 表 `loads_by_user`/`store_by_def`。这条分工的理由写在
-`BodyEmission` 的字段注释里：`BodyEmissionInputs` 的 `defer` 必须比 `BodyEmission.deinit` 活得久。
+和两张 splice 表 `loads_before`/`store_by_def`。这条分工的理由写在
+`BodyEmission` 的 doc 与 `SpliceTables` 的模块 doc 里：`BodyEmissionInputs` 的 `defer` 必须比
+`BodyEmission.deinit` 活得久，两张表由 prologue 写、emitter 读，所以类型归叶模块、实例归本半段。
 
 `zfn_frame_types` 是唯一跨函数存活的 map，**按实例键**（不是模板键）。回滚时 `dropFrameKeys` 负责删，
 理由是"失败意味着什么都没登记"。review 一个新增的 map 时先问：它随什么失效？谁在回滚时删它？
@@ -376,10 +377,13 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 #### `InstTable.zig` / `UsersIndex.zig` / `SpillRecord.zig` / `SpliceTables.zig`
 - **职责**：三个纯数据结构 ＋ 一对共享表。共同点是"**偏移/编号的稠密存储**"，都用 `no_value`/空列表
   编码"没有"。按指令索引稠密化的那两张（`InstTable`/`UsersIndex`）把越界写成显式且不对称的约定：
-  查询答缺席，写入走 `alwaysAssert`，绝不静默改写答案。
+  查询答缺席，写入走 `alwaysAssert`，绝不静默改写答案。`SpliceTables` 的键稀疏（只有被 prologue
+  切过的指令），所以用 hash map 而非稠密表；两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set`
+  拒绝同一 def 的第二个 store）、查询与释放归类型所有，覆盖由 `Emitter.assertSplicesLaid` 在 walk
+  结束时对账。
 - **不做**：判定。它们只存。
-- **第一处**：`InstTable` 的模块 doc（为什么不用 hash map）与 `UsersIndex` 的模块 doc
-  （为什么它属于 `EmissionOrder` 而不属于自己）。
+- **第一处**：`InstTable` 的模块 doc（为什么不用 hash map）、`UsersIndex` 的模块 doc
+  （为什么它属于 `EmissionOrder` 而不属于自己）与 `SpliceTables` 的模块 doc（为什么这一对反而用 hash map）。
 
 ### 读取层
 
@@ -536,7 +540,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **职责**：六个 `place*`/`rewrite*` 相位：`rewriteStorage`（形参 / 提升局部 / ret_ptr 的使用重指）、
   `emitSpills`（spill 槽指针 ＋ store 记录）、`placeContainerReads`、`placeCallResultReads`、
   `placeYieldReads`、`placeZeroWidthReads`。
-- **不做**：判决。它执行 `SlotLayout` 与各分析已下的判决，并把替换记录进 `loads_by_user`/`store_by_def`。
+- **不做**：判决。它执行 `SlotLayout` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
 - **牵动**：`zfn-param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
   放置之后，`maintenance.md` §1.2.8）。
 - **第一处**：`rewriteStorage` 的 doc（它列出四态放置：reader 旁 / cleanup entry / 容器 preheader / 序言）。
@@ -712,7 +716,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `InstTable.zig` | 模块 doc（为何不用 hash map）＋ `set`/`setOnce` 的写侧不变量 | 以为 `set` 与 `get` 的越界约定相同（写是 always-on 断言，读答缺席） |
 | `UsersIndex.zig` | 模块 doc（为何属于 `EmissionOrder`） | 在索引建好后继续 add |
 | `SpillRecord.zig` | `resetPreservingSlots` | 在重建时重编 spill 槽号 |
-| `SpliceTables.zig` | 模块 doc（两张表一个契约） | 以为它们只是两个 map |
+| `SpliceTables.zig` | 模块 doc（两张表一个契约）＋ `assertSplicesLaid`（登记数 = 铺下数） | 以为它们只是两个 map |
 | `PlacementAudit.zig` | 事件与 `FrameLayout.local_sources` 的两半对账 | 以为计数是日志而非证据 |
 
 ### 9.2 已知的"不要报"清单
