@@ -147,6 +147,9 @@ const SpawnSite = struct {
     /// The task's state union and its tag type, as measured by `TaskHead.resolve`.
     state_union_ty: Type,
     state_tag_ty: Type,
+    /// The compilation's DriveStatus enum, read during decode so the yielded comparison cannot
+    /// refuse after the prologue has already been appended.
+    drive_status_ty: Type,
     /// The allocator try-unwrap join's success value (`[]u8`) and the payload of the `.call` that
     /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
     /// frame is measured. This is `Air.ZSpawn.allocation` decoded, and the `alloc_*` prefix is the
@@ -254,9 +257,8 @@ const SpawnSite = struct {
                 return spawnRefusal(sink, "callee-user-ret-unresolved", null);
             break :blk Type.fromInterned(user_ret);
         };
-        // Measure the task head (Task + state union; resolveFields failure propagates; a broken
-        // head = a systemic error reported loudly).
-        try task_ty.resolveFields(pt);
+        // Measure the task head (Task + state union). `TaskHead.resolve` owns field resolution
+        // and the head proof below; a broken declaration is a systemic error reported loudly.
         const head_size = try TaskHead.abiSizeOrFail(pt, .spawn_head, task_ty);
         const frame_size = try TaskHead.abiSizeOrFail(pt, .spawn_frame, frame_ty);
         // One allocation holds the task head and the frame that trails it, and the head is reached
@@ -294,6 +296,12 @@ const SpawnSite = struct {
             } });
         }
         const head = try TaskHead.resolve(pt, task_ty);
+        // The first drive's yielded comparison needs the compilation's DriveStatus enum. Read it
+        // here with the other decoded types: a miss is a refusal before the first append, so a
+        // plain body never keeps a prologue whose state branch was never built. A second read in
+        // the emit half could also name a type another function published in between.
+        const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
+            return spawnRefusal(sink, "drive-status-type-missing", null);
         // alloc shape: Sema allocator try-unwrap join (unwrap_errunion_payload of a helper .call
         // with exactly 3 args; success value is []u8). The OOM error path lives in Sema's err
         // arm; the pass consumes only the success value.
@@ -349,6 +357,7 @@ const SpawnSite = struct {
             .callee_result_ty = callee_result_ty,
             .state_union_ty = head.state_union_ty,
             .state_tag_ty = head.state_tag_ty,
+            .drive_status_ty = drive_status_ty,
             .alloc_ref = alloc_ref,
             .alloc_call_payload = alloc_call_payload,
             .ctx_ref = ctx_ref,
@@ -435,7 +444,8 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
 /// z instruction. The caller leaves the z instruction unexpanded, and unlowered z instructions
 /// preserve the baseline; the reason travels in `sink`. The split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
-/// writes go by index).
+/// writes go by index). Every refusal is taken during decode, before the first append, so a plain
+/// body never keeps partial prologue material when its site is skipped.
 ///
 /// A successful expansion always appends at least the task head, so a non-zero count from
 /// `expand` is also "the AIR grew". `BodyEmission.expand` relies on that when it decides whether
@@ -516,13 +526,7 @@ fn expandSpawnOne(
     // Sema native-if isomorphic: outer block + dual-arm br. Arms always end with br
     // (structural requirement: block arms must converge with a terminator, br carrying the block
     // result; writing the task value through `ret` is the counterexample).
-    const drive_status_ty = blk: {
-        zcu.comp.mutex.lock();
-        defer zcu.comp.mutex.unlock();
-        if (zcu.z_drive_status_ty == .none) return spawnRefusal(sink, "drive-status-type-missing", null);
-        break :blk Type.fromInterned(zcu.z_drive_status_ty);
-    };
-    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, drive_status_ty, DriveStatusIndex.yielded);
+    const drive_yielded_ref = try TypeFacts.enumFieldRef(pt, site.drive_status_ty, DriveStatusIndex.yielded);
     const drive_status_ref: Air.Inst.Ref = erased_call_inst.toRef();
     const is_yielded_inst = try writer.appendCmpEq(drive_status_ref, drive_yielded_ref);
     try state_branch_insts.append(gpa, is_yielded_inst);
@@ -850,34 +854,30 @@ fn emitSpawnResultOperand(
 }
 
 /// The tags one spawn expansion appends: the task-head stores, the frame material, the first drive
-/// and the state branch that reads its outcome, all built by `expandSpawnOne` and `emitSequence`
-/// (including the void blocks and the empty-statement placeholder the terminal sequence uses).
+/// and the state branch that reads its outcome, all built by `expandSpawnOne` and
+/// `TaskHead.emitTerminalSequence` (including the void blocks and the empty-statement placeholder
+/// the terminal sequence uses).
 /// `FrameSignature.assertMatches` requires every instruction appended after the capture to be one of these,
 /// which is what proves the published frame still fits: the frame is not rebuilt (a caller already
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
 /// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
 /// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
+/// Drive expansion runs before the snapshot, so the tags it alone appends (`load`, `intcast`, `add`,
+/// `sub`, `bit_or`, `unreach`, `get_union_tag`) cannot land in the scanned range and stay out.
 pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
     return switch (AirView.tagOf(sema, inst)) {
         .struct_field_ptr,
         .store,
-        .load,
         .bitcast,
-        .intcast,
         .cmp_eq,
         .call,
         .wrap_optional,
         .set_union_tag,
-        .get_union_tag,
         .ptr_add,
         .slice_elem_ptr,
-        .add,
-        .sub,
-        .bit_or,
         .cond_br,
         .br,
-        .unreach,
         .dbg_empty_stmt,
         => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
@@ -886,8 +886,6 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
         else => false,
     };
 }
-// AIR layout/emission helpers: upstream trailing-layout knowledge lives only here, so logic
-// functions below stay on the semantic backbone. Port touches this section.
 
 /// Prove the spawn prologue wrote every `@Task()` head field a reader can reach. The AIR verifier
 /// proves operand definedness and dominance, but it sees instructions, not memory: a store's target

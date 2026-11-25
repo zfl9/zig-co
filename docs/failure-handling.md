@@ -94,7 +94,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时先 `site.deinit`，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -295,7 +295,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   是局部直接构造；门检查“每行 `failure:` 出自助手”，不是“所有 `Failure` 必须由助手构造”。
 - `spawn-refusal: <origin>` —— `@spawn` 展开拒绝的专用事件；`origin` 只进日志。两个结构化 origin
   进 `shape.spawn`：`frame-too-large` 带分配/帧/上限三个字节数，`alignment-too-large` 带对齐与上限；
-  其余 31 个 origin 是 `.decode.spawn`（前端造好的部件读不回来）。
+  其余 31 处调用（29 个不同 origin）是 `.decode.spawn`（前端造好的部件读不回来）。
 - `abi-size-fail: <subject> err=...` —— `abiSizeOrFail` 的测量失败。它返回 `SemaError` 而不是
   `Failure`，所以不属于 `failure:` 家族；subject 由 `AbiSizeSite` 枚举给出。
 - `self-check: <violation> ...` —— 自检失败：悬垂操作数、替换只读走查器，以及 lowered 体的八条不动量。
@@ -459,7 +459,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   能力，不是守卫的问题。
 - **前端先行拦下、fork 的副本永远轮不到**：`{s}return type '{f}' not allowed`（opaque 返回类型由上游
   `opaque return type … not allowed` 先拒）。留着是照抄上游的检查形状，没有活夹具。
-- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 个无尺寸 origin、`decodeDriveFailure` 的 3 个、
+- **前端已经造好、pass 只是读回来**：`spawnRefusal` 的 31 处无尺寸调用（29 个不同 origin）、`decodeDriveFailure` 的 3 个、
   `decodeCalleeFailure` 的 2 个（`callee-analysis`／`callee-ies-unresolved`）、`decodeAirFailure` /
   `decodeAirFailureFmt` 的 40 种字面 origin（其中 `body-walk-` 那一个前缀按 3 种容器 × 2 个后缀再拼出 6
   个，所以运行期是 45 个 token）。它们读的是 Sema 自己几十行前刚发射的东西（`z_call`／inner `.call`／
