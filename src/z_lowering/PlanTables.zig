@@ -235,9 +235,8 @@ fn collectSites(
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
     // the resolve call is the check, and it panics on a head that drifted.
     if (self.task_ty) |task_ty| {
-        // Field names and types are read here, and a root zfn never passes a spawn site, so the
-        // declaration is resolved before it is inspected.
-        try task_ty.resolveFields(pt);
+        // A root zfn never passes a spawn site, so this is the body's one head proof.
+        // `resolve` resolves the declaration itself before reading field names and types.
         _ = try TaskHead.resolve(pt, task_ty);
     }
     if (self.call_site_of.count() != 0 and self.task_ty == null) {

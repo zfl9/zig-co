@@ -80,7 +80,7 @@ pub fn lowerFnBody(
     // because deriving the type from the task type's field table does not work on every path (an
     // inferred-error-set spawn re-enters body analysis while that instantiation is still being
     // resolved).
-    if (is_zfn and zcu.z_validated_ctx_ty == .none) {
+    if (is_zfn and zcu.z_ctx_ty == .none) {
         abortCompilation("zfn body lowered before Sema validated its context type", .{});
     }
 

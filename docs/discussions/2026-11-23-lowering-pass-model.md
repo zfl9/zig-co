@@ -608,11 +608,11 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **第一处**：`expandSpawnOne` 的相位注释——它是 spawn 的全部顺序。
 
 #### `TaskHead.zig`（657 行，16 pub）
-- **职责**：task ABI：`TaskHeadLayout` 常量、`resolve`（按**字段名**解析并证明 state 变体序）、
+- **职责**：task ABI：`TaskHeadLayout` 常量、`resolve`（解析字段后按**字段名**解析、证明 state 变体序并封闭字段/变体集合）、
   `abiSizeOrFail`、`BaseRefs`、`emitStateAccess`/`emitResumingPayloadPtr`、
   `emitCancelPtr`/`emitCancelAccess`（`Task.canceling` 的指针与 load 的唯一派生处，spawn/drive/zcall guard/终态四处共用）、
-  `emitTerminalSequence`、`publishedDriveStatusType`。
-- **不做**：spawn 与 drive 的相位。
+  `emitTerminalSequence`（读 Sema 与 `z_ctx_ty` 一同发布的已验证 `on_finish` nav/指针类型）、`publishedDriveStatusType`。
+- **不做**：spawn 与 drive 的相位；不再自己查 `on_finish` 声明。
 - **第一处**：`resolve` 的 doc——"不信任声明位置"这条（按名寻址）。
 
 #### `InstLoc.zig`（717 行，9 pub，3 test）
@@ -691,7 +691,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 七方法 | 以为 `lowerTries` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
 | `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
-| `TaskHead.zig` | `resolve`（按字段名、不信声明位置） | 以为它可以读 `@Task()` 的字段索引 |
+| `TaskHead.zig` | `resolve`（按字段名、不信声明位置）＋终态钩子的已验证 tuple | 以为它可以读 `@Task()` 的字段索引，或自己再查一次 `on_finish` |
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |

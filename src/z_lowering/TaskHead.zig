@@ -17,7 +17,8 @@ const log = FailureChannel.log;
 /// is resolved by name and compared against the layout constant the emitter encodes, its type is
 /// checked against the AIR the emitter builds for it (u16 alignment and u32 allocation size, bool
 /// cancel flag, pointer entry, tagged union state), and the state variants are proved to sit in
-/// the order the tag constants name.
+/// the order the tag constants name. Both sets are closed: an appended field or variant cannot
+/// sit outside the proof and go unnoticed.
 ///
 /// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
 /// user program can move a field, change its type or reorder a variant: a disagreement here means
@@ -79,7 +80,9 @@ pub const TaskHeadLayout = struct {
     const canceling: usize = 5;
 
     /// Head fields the spawn prologue must write. The ctx field is deliberately absent: an empty
-    /// payload has an address but no bytes, so the coverage assertion takes it separately.
+    /// payload has an address but no bytes, so the coverage assertion takes it separately. Together
+    /// with ctx this is the whole head; `TaskHead.resolve` pins the count so an appended field
+    /// cannot leave a reserved slot uninitialized.
     pub const required_fields = [_]usize{
         entry,
         alloc_align,
@@ -192,7 +195,16 @@ fn fieldIndex(
 pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
+    // The field tables below are only meaningful once the declaration is resolved. Owning this
+    // step here makes `resolve` the one gate a new caller can use without first knowing the
+    // producer's analysis order; the call is idempotent for callers that already resolved it.
+    try task_ty.resolveFields(pt);
     const struct_type = zcu.typeToStruct(task_ty) orelse abortCompilation("Task head is not a struct", .{});
+    if (struct_type.field_types.len != TaskHeadLayout.required_fields.len + 1) {
+        abortCompilation("Task head has {d} fields, the layout constant covers {d}", .{
+            struct_type.field_types.len, TaskHeadLayout.required_fields.len + 1,
+        });
+    }
     // The ctx index is asserted but not carried: `TaskHead` has no ctx field, so this proves the
     // constant matches the declaration, and every reader then uses the constant itself (the ctx
     // type on both routes, `@task().ctx`, the head's ctx store). Nothing else checks that
@@ -236,6 +248,11 @@ pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
         .{ .name = "done", .index = TaskStateIndex.done },
         .{ .name = "canceled", .index = TaskStateIndex.canceled },
     };
+    if (tag_type.names.len != state_variants.len) {
+        abortCompilation("Task state union has {d} variants, the layout constant names {d}", .{
+            tag_type.names.len, state_variants.len,
+        });
+    }
     for (state_variants) |variant| {
         const found = variantIndexByName(tag_type, ip, variant.name) orelse
             abortCompilation("Task state union has no '{s}' variant", .{variant.name});
@@ -427,60 +444,50 @@ const TerminalSequence = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_inst: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
-    /// ctx type (head field 0); void when the root declares no ZTaskContext. The hook is
-    /// resolved from this type, so both routes carry it rather than re-deriving it.
+    /// ctx type (head field 0); void when the root declares no ZTaskContext. The type identifies
+    /// the validated hook tuple Sema published, so both routes carry it rather than re-deriving it.
     ctx_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the
     /// translation collapses to a plain `.done` store; the drive route passes true.
     checks_canceling: bool,
 };
 
-/// z-dialect: find the terminal hook from the ctx type, emitting nothing. A function
-/// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction,
-/// so resolving the hook costs zero instructions: intern the pointer, hand its ref to the
-/// emitter. Returns null when the context type declares no hook (the emitter then inserts a
-/// placeholder, keeping one shape for both cases). Mirrors `Sema.lookupInNamespace` (public
-/// declarations first, then private ones -- a hook is an ordinary member).
+/// z-dialect: read the terminal hook Sema validated for the ctx type, emitting nothing. A function
+/// value in AIR is an interned `.ptr` declaration (`base_addr.nav`), not an instruction, so using
+/// the hook costs zero instructions: intern the published nav with its published pointer type and
+/// hand its ref to the emitter. Returns null when the validated tuple declares no hook (the emitter
+/// then inserts a placeholder, keeping one shape for both cases).
 ///
-/// The signature is not re-read here, and the reason is a producer the pass can name: `getZTaskInfo`
-/// validates `on_finish` (argument count, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic
-/// parameters, not a `zfn`) and publishes the context type in `zcu.z_validated_ctx_ty`. That call
-/// belongs to the sites that create, drive, suspend, or observe a task -- every `@spawn`, `@yield`,
-/// `@task`, `@resume` and `@cancel` -- so a lowered body was created by a `@spawn` whose analysis
-/// validated the hooks before the body could even be analyzed. One context governs the compilation, so
-/// that one entry is the whole truth. The assertion below reads the entry instead of trusting the
-/// comment: a path that lowers a zfn without that analysis fails loudly here rather than emitting a
+/// The signature is not re-read here, and neither is the declaration looked up: `getZTaskInfo`
+/// discovers `on_finish` (public declarations first, then private ones), validates it (argument
+/// count, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic parameters, not a
+/// `zfn`), and publishes its nav plus the interned function value's pointer type beside
+/// `z_ctx_ty`. That call belongs to the sites that create, drive, suspend, or observe a
+/// task -- every `@spawn`, `@yield`, `@task`, `@resume` and `@cancel` -- so a lowered body was
+/// created by a `@spawn` whose analysis validated the hooks before the body could even be analyzed.
+/// One context governs the compilation, so that tuple is the whole truth. The assertions below
+/// read it instead of trusting the comment: a path that lowers a zfn without that analysis, or a
+/// publication with one half of the hook tuple missing, fails loudly here rather than emitting a
 /// call with a signature nobody checked. `ensureNavValUpToDate` is the same reliance stated for the
 /// hook's body.
 fn resolveTerminalHook(pt: Zcu.PerThread, ctx_ty: Type) Zcu.SemaError!?Air.Inst.Ref {
     const zcu = pt.zcu;
-    const ip = &zcu.intern_pool;
-    const gpa = pt.zcu.gpa;
-    if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
+    if (zcu.z_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("terminal hook resolved against a context type Sema never validated", .{});
     }
-    if (ctx_ty.toIntern() == .void_type) return null;
-    if (ctx_ty.zigTypeTag(zcu) != .@"struct") return null;
-    const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-    try pt.ensureNamespaceUpToDate(ctx_ns);
-    const adapter: Zcu.Namespace.NameAdapter = .{ .zcu = zcu };
-    const str_hook = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
-    const ctx_ns_ptr = zcu.namespacePtr(ctx_ns);
-    const hook_nav = ctx_ns_ptr.pub_decls.getKeyAdapted(str_hook, adapter) orelse
-        ctx_ns_ptr.priv_decls.getKeyAdapted(str_hook, adapter) orelse
+    const hook_nav = zcu.z_on_finish_nav.unwrap() orelse {
+        if (zcu.z_on_finish_ptr_ty != .none) {
+            abortCompilation("validated terminal hook has a pointer type but no declaration", .{});
+        }
         return null;
+    };
+    const hook_ptr_ty = zcu.z_on_finish_ptr_ty;
+    if (hook_ptr_ty == .none) {
+        abortCompilation("validated terminal hook declaration has no pointer type", .{});
+    }
     try pt.ensureNavValUpToDate(hook_nav);
-    const hook_status = ip.getNav(hook_nav).status.fully_resolved;
-    const hook_ptr_ty = try pt.ptrTypeSema(.{
-        .child = ip.typeOf(hook_status.val),
-        .flags = .{
-            .alignment = hook_status.alignment,
-            .is_const = hook_status.is_const,
-            .address_space = hook_status.@"addrspace",
-        },
-    });
     return Air.internedToRef((try pt.intern(.{ .ptr = .{
-        .ty = hook_ptr_ty.toIntern(),
+        .ty = hook_ptr_ty,
         .base_addr = .{ .nav = hook_nav },
         .byte_offset = 0,
     } })));

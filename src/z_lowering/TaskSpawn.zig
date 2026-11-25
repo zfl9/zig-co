@@ -713,7 +713,7 @@ fn emitSpawnCtx(
     // The head's ctx field is filled from this type, either with Sema's default value or by calling
     // `init` -- whose signature Sema validated against this same type. Assert the identity instead
     // of trusting it, so a second context appearing in a compilation cannot be used silently.
-    if (zcu.z_validated_ctx_ty != ctx_ty.toIntern()) {
+    if (zcu.z_ctx_ty != ctx_ty.toIntern()) {
         abortCompilation("spawn head built from a context type Sema never validated", .{});
     }
     const ctx_size = try TaskHead.abiSizeOrFail(pt, .spawn_ctx, ctx_ty);

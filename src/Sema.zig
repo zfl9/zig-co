@@ -8004,13 +8004,16 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // `on_finish`, when the context type declares one, is the terminal hook: the pass calls it
     // on every route into a final state, once the final tag is committed, and does not touch
     // the task afterwards. The signature is checked here for the same reason as `init` above --
-    // the pass assembles that call without re-reading the declaration. The pass finds the hook
-    // itself, from the head's ctx type, so nothing is handed to it.
+    // the pass assembles that call without re-reading the declaration. Discovery belongs here too:
+    // the validated nav and its pointer type are published with the context type below, so the
+    // pass reads the same declaration it checked instead of looking one up a second time.
     //
     // This block sits after the task type is published on purpose: resolving the hook's
     // signature evaluates the `*@Task()` parameter, which re-enters through `zirZTaskTy` and
     // must hit the published cache instead of re-running this check (that re-entry is what a
     // `dependency loop detected` failure would otherwise report).
+    var on_finish_nav: InternPool.Nav.Index.Optional = .none;
+    var on_finish_ptr_ty: InternPool.Index = .none;
     if (ctx_ty.toIntern() != .void_type) {
         const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
         if (try sema.namespaceLookup(block, src, ctx_ns, str_on_finish)) |hook_nav| {
@@ -8063,15 +8066,35 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
             if (hook_info.is_generic or hook_info.is_var_args) {
                 return sema.fail(block, src, "ZTaskContext.on_finish must be neither generic nor variadic", .{});
             }
+            // The call is emitted by the pass, so it needs the interned function value's exact
+            // pointer type, not just the declared function type. The value is fully resolved by
+            // the reference path above; asking again here is the same per-compilation fact, and
+            // reading `fully_resolved` earlier would be a race with analysis rather than a
+            // declaration question.
+            try pt.ensureNavValUpToDate(hook_nav);
+            const hook_status = ip.getNav(hook_nav).status.fully_resolved;
+            const hook_ptr_ty = try pt.ptrTypeSema(.{
+                .child = ip.typeOf(hook_status.val),
+                .flags = .{
+                    .alignment = hook_status.alignment,
+                    .is_const = hook_status.is_const,
+                    .address_space = hook_status.@"addrspace",
+                },
+            });
+            on_finish_nav = hook_nav.toOptional();
+            on_finish_ptr_ty = hook_ptr_ty.toIntern();
         }
     }
-    // Both hooks are now checked against the one context type this compilation has, so publish it:
-    // the pass fills in the zfn ABI from the same type and asserts this slot before trusting the
-    // signatures it does not re-read (`resolveTerminalHook`, the spawn head's ctx field). This runs on
-    // every call, not once, because the hook checks above re-run with it. Same publication story as
-    // `z_task_ty`: no lock, since the value is the root declarations' function (every writer stores
-    // the same index) and the reader is codegen, which runs after this compilation's last analysis.
-    zcu.z_validated_ctx_ty = ctx_ty.toIntern();
+    // Both hooks are now checked against the one context type this compilation has, so publish
+    // that type together with the validated on_finish declaration and pointer type: the pass
+    // asserts this tuple before emitting a terminal call or the spawn head's ctx store instead of
+    // trusting the signatures it does not re-read. This runs on every call, not once, because the
+    // hook checks above re-run with it. Same publication story as `z_task_ty`: no lock, since the
+    // values are the root declarations' function (every writer stores the same indices) and the
+    // reader is codegen, which runs after this compilation's last analysis.
+    zcu.z_ctx_ty = ctx_ty.toIntern();
+    zcu.z_on_finish_nav = on_finish_nav;
+    zcu.z_on_finish_ptr_ty = on_finish_ptr_ty;
     // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
