@@ -197,17 +197,17 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `509f4fa6d625771939037eedeb044c68fdd8247ecdf1b27d3fd117f44907a07f`
+指纹 `418f86278cbea1af63ad4756651128d4a4cd889dd23b9705db2dbf0cc5ce1238`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-24，Debug，批量）：`./work/build.sh` **BUILD OK**；
+本指纹上的读数（2026-11-25，Debug，批量）：`./work/build.sh` **BUILD OK**；
 全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
-`./work/run-unit.sh` **106/106**（`z_lowering` 过滤 **57/57**）；
-`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**94/94**。
+`./work/run-unit.sh` **118/118**（`z_lowering` 过滤 **69/69**）；
+`./work/gates.sh` **pass=47 red=0 skip=0 (total=47)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**109/109**。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 48：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 47：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
 自己那条水线；门集合变了就整套重测后重写本段，不拿旧读数加新增项去算一个总数。
