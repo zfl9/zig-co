@@ -10,6 +10,10 @@ const Air = @import("../Air.zig");
 /// on an upstream merge stops the build until it is placed in the set it belongs to.
 pub const count: usize = 221;
 
+// Audit tables are indexed by tag value and sized from the enum itself, so a count mismatch still
+// reaches the dedicated check at the end of the comptime block instead of an out-of-bounds error.
+const tag_slot_count = @typeInfo(Air.Inst.Tag).@"enum".fields.len;
+
 /// Tags that own a child body and a join position.
 const container = [_]Air.Inst.Tag{
     .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
@@ -61,7 +65,8 @@ const non_register = [_]Air.Inst.Tag{
 
 /// Tags the body walk emits no instruction for: the record names a value the flattening takes
 /// away, and an inlined call's parameter record belongs to a scope the flat walk never enters.
-/// `arg` and `ret_ptr` are skipped by their own arms, each for its own reason.
+/// Outside this set, `arg` and `ret_ptr` also emit nothing, but their own arms skip them for
+/// different reasons.
 const emits_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
 
 /// Tags whose operand the emitter never reads, because it lays down no instruction for them.
@@ -75,6 +80,12 @@ const reads_nothing = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };
 /// the set names that group rather than classifying every value-less tag.
 const kept_void = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
 
+/// Mirrors of the two hard-coded debug-record arms in `Emitter.emitBody`. Naming them makes the
+/// comptime pin below an auditable table: `check-tag-placement.py` keeps each mirror equal to the
+/// set its arm must classify.
+const no_op_debug_arm = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };
+const kept_void_debug_arm = [_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt };
+
 fn contains(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     inline for (set) |member| {
         if (tag == member) return true;
@@ -82,28 +93,50 @@ fn contains(comptime set: []const Air.Inst.Tag, tag: Air.Inst.Tag) bool {
     return false;
 }
 
-/// Fail the build when a set repeats a tag or when a `subset` member is missing from `superset`.
-/// Both are claims about the sets above, so a wrong edit fails at comptime naming the tag.
-fn assertSubset(comptime subset: []const Air.Inst.Tag, comptime superset: []const Air.Inst.Tag) void {
-    inline for (subset, 0..) |member, index| {
-        inline for (subset, 0..) |earlier, earlier_index| {
-            if (earlier_index < index and member == earlier) {
-                @compileError("tag set repeats " ++ @tagName(member));
-            }
+/// Fail the build when a set repeats a tag. Sets used only as a superset or as a disjoint side
+/// otherwise have their duplicates erased by `contains`, so they need this check explicitly.
+/// The slot table keeps the audit linear: nested `inline for` over the larger sets exceeds the
+/// compiler's comptime backwards-branch budget.
+fn assertUnique(comptime name: []const u8, comptime set: []const Air.Inst.Tag) void {
+    var seen: [tag_slot_count]bool = @splat(false);
+    for (set) |member| {
+        const slot = @intFromEnum(member);
+        if (seen[slot]) @compileError("tag set " ++ name ++ " repeats " ++ @tagName(member));
+        seen[slot] = true;
+    }
+}
+
+/// Fail the build when a `subset` member is missing from `superset`, naming both sets.
+fn assertSubset(
+    comptime subset_name: []const u8,
+    comptime subset: []const Air.Inst.Tag,
+    comptime superset_name: []const u8,
+    comptime superset: []const Air.Inst.Tag,
+) void {
+    assertUnique(subset_name, subset);
+    var present: [tag_slot_count]bool = @splat(false);
+    for (superset) |member| present[@intFromEnum(member)] = true;
+    for (subset) |member| {
+        if (!present[@intFromEnum(member)]) {
+            @compileError("tag set " ++ subset_name ++ " is missing " ++ @tagName(member) ++
+                " from " ++ superset_name);
         }
-        var found = false;
-        inline for (superset) |candidate| {
-            if (member == candidate) found = true;
-        }
-        if (!found) @compileError("tag set is missing " ++ @tagName(member));
     }
 }
 
 /// Fail the build when a tag is named by both sets: the two questions want one answer each.
-fn assertDisjoint(comptime left: []const Air.Inst.Tag, comptime right: []const Air.Inst.Tag) void {
-    inline for (left) |member| {
-        inline for (right) |candidate| {
-            if (member == candidate) @compileError("tag sets overlap on " ++ @tagName(member));
+fn assertDisjoint(
+    comptime left_name: []const u8,
+    comptime left: []const Air.Inst.Tag,
+    comptime right_name: []const u8,
+    comptime right: []const Air.Inst.Tag,
+) void {
+    var present: [tag_slot_count]bool = @splat(false);
+    for (left) |member| present[@intFromEnum(member)] = true;
+    for (right) |member| {
+        if (present[@intFromEnum(member)]) {
+            @compileError("tag sets " ++ left_name ++ " and " ++ right_name ++
+                " overlap on " ++ @tagName(member));
         }
     }
 }
@@ -112,24 +145,27 @@ comptime {
     // The sets answer different questions, so their relationships are the claim: containers are
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
-    assertDisjoint(&container, &non_register);
-    assertSubset(&suspend_point, &non_register);
-    assertSubset(&reads_nothing, &emits_nothing);
-    assertSubset(&emits_nothing, &non_register);
-    assertSubset(&kept_void, &non_register);
+    assertUnique("container", &container);
+    assertUnique("non_register", &non_register);
+    assertDisjoint("container", &container, "non_register", &non_register);
+    assertSubset("suspend_point", &suspend_point, "non_register", &non_register);
+    assertSubset("reads_nothing", &reads_nothing, "emits_nothing", &emits_nothing);
+    assertSubset("emits_nothing", &emits_nothing, "non_register", &non_register);
+    assertSubset("kept_void", &kept_void, "non_register", &non_register);
     // A record the walk lays down and a record it emits nothing for cannot be the same tag: the
     // first claims the body holds it, the second claims nothing of it reaches the body.
-    assertDisjoint(&kept_void, &emits_nothing);
+    assertDisjoint("kept_void", &kept_void, "emits_nothing", &emits_nothing);
     // The two debug-record arms in `emitBody` restate these memberships. Checking them here rather
     // than in the arm is the difference between a build failure and nothing at all: the arm would be
     // comparing a comptime constant against tags it already names, and a ReleaseFast compiler drops
-    // the assertion.
-    for ([_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline }) |tag| {
+    // the assertion. The mirrors are audited by `check-tag-placement.py`, so dropping one from this
+    // block cannot silently take the build failure away.
+    for (no_op_debug_arm) |tag| {
         if (!emitsNothing(tag)) {
             @compileError(@tagName(tag) ++ " must stay in emits_nothing: the emission drops it");
         }
     }
-    for ([_]Air.Inst.Tag{ .dbg_stmt, .dbg_empty_stmt }) |tag| {
+    for (kept_void_debug_arm) |tag| {
         if (!contains(&kept_void, tag)) {
             @compileError(@tagName(tag) ++ " must stay in kept_void: the emission lays it down");
         }
@@ -153,8 +189,8 @@ pub fn isContainer(tag: Air.Inst.Tag) bool {
     return contains(&container, tag);
 }
 
-/// True for a tag that can be the definition side of a cross-suspend value: everything outside the
-/// two sets above.
+/// True for a tag that can be the definition side of a cross-suspend value: everything outside
+/// `container` and `non_register`.
 ///
 /// The test is a subtraction because most of the enum produces a value, and `count` fails the
 /// build when upstream adds a tag, so a new one cannot fall into this answer unnoticed. Side-effect

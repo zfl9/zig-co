@@ -125,7 +125,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   把“`OperandWalker.visit` 覆盖而两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账，
   新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
-  拒降名单；`check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
+  拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
+  `check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 

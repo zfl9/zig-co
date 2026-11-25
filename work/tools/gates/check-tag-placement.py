@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Require every tag the emitter singles out to be accounted for.
 
-Two questions, both about `emitBody` and the tag tables above it.
+Three questions, all about `emitBody` and the tag tables above it.
 
 First, `TagSets.non_register` lists the tags the flat emitter does not keep in a register. Each of them
 has a place in `emitBody`: an arm of its own, or a name in the fallback arm's refusal list. That is
@@ -17,6 +17,10 @@ Second, the arms themselves. An arm exists because the tag needs treatment other
 decided per instruction rather than per tag. The first two answers come from the tables; the third
 is written here, because a tag that has an arm and belongs to neither table is a decision nobody
 recorded. Registering it costs a line and forces the question to be answered once.
+
+Finally, TagSets names the two hard-coded debug arms with mirror tables so its comptime audit
+can fail the build when an arm and its table disagree. A mirror that stops equaling its table
+would drop that failure silently, so the two pairs are reconciled here too.
 
 Usage:
     python3 work/tools/gates/check-tag-placement.py [--file src/z_lowering.zig]
@@ -123,6 +127,12 @@ def main() -> int:
         declared = tag_list(record, source, "non_register")
         containers = tag_list(record, source, "container")
         answered = arm_tags(record, source, "emitBody")
+        mirror_tables = {
+            "no_op_debug_arm": "emits_nothing",
+            "kept_void_debug_arm": "kept_void",
+        }
+        mirrors = {name: tag_list(record, source, name) for name in mirror_tables}
+        tables = {name: tag_list(record, source, name) for name in mirror_tables.values()}
     except SourceAstError as error:
         print(f"FAIL: {error}")
         return 1
@@ -149,11 +159,19 @@ def main() -> int:
     if stale:
         print("declared exceptions with no arm in emitBody: %s" % ", ".join(stale))
         return 1
+    for mirror_name, table_name in sorted(mirror_tables.items()):
+        mirror, table = mirrors[mirror_name], tables[table_name]
+        if mirror != table:
+            print(f"{mirror_name} and {table_name} disagree: "
+                  f"{', '.join(sorted(mirror ^ table))}")
+            print("the comptime pin in TagSets.zig would stop guarding this arm silently")
+            return 1
     print(
         "emitBody arms accounted for: %d = %d container + %d non-register + %d declared exception(s)"
         % (len(answered), len(answered & containers), len(answered & declared), len(answered & exceptions))
     )
     print("every non-register tag has an arm: %s" % " ".join(sorted(declared)))
+    print("debug arm mirrors agree with their tables: %s" % " ".join(sorted(mirror_tables)))
     return 0
 
 
