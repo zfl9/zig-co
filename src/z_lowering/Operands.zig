@@ -166,6 +166,22 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return outcome;
         }
 
+        /// Visit a fixed extra record's operands: `Header` is the `Air` struct the tag's payload
+        /// activates, so both the window this proves and the number of words it walks come from that
+        /// declaration instead of from a literal at the arm. The run is the record's *leading* `Ref`
+        /// fields (`leadingRefCount`), which is where these records keep every operand; a record
+        /// that interleaves a payload word (`Air.UnionInit`) spells its own arm.
+        fn visitFixedRefs(
+            walker: *@This(),
+            inst: Air.Inst.Index,
+            payload: u32,
+            comptime Header: type,
+            ctx: VisitContext,
+        ) Zcu.SemaError!VisitResult {
+            AirView.assertExtraWindowFits(walker.sema, inst, payload, AirView.headerWordCount(Header));
+            return walker.visitRefs(payload, leadingRefCount(Header), ctx);
+        }
+
         /// Walk the value operands of a `Data` member: the member's `Ref` fields are its operand
         /// slots and nothing else. `Index` fields name containers, plain integers are payloads
         /// (extra-array offsets, lengths, widths), and type-typed Refs decode to null in `visitOperand`,
@@ -190,21 +206,13 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return outcome;
         }
 
-        fn applyPair(walker: *@This(), inst: Air.Inst.Index, pair_idx: u32, inner_ctx: VisitContext) Zcu.SemaError!VisitResult {
-            AirView.assertExtraWindowFits(walker.sema, inst, pair_idx, AirView.headerWordCount(Air.Bin));
-            const first_ptr = &walker.sema.air_extra.items[pair_idx];
-            const second_ptr = &walker.sema.air_extra.items[pair_idx + 1];
-            const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), inner_ctx);
-            const second_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), inner_ctx);
-            return first_result.merge(second_result);
-        }
-
         fn visitExtra(walker: *@This(), inst: Air.Inst.Index, tag: Air.Inst.Tag, payload: u32, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const items = walker.sema.air_extra.items;
             const start: usize = payload;
             switch (tag) {
                 // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
-                // select/mul_add).
+                // select/mul_add). `cmp_vector`'s record spells the same two leading words, and
+                // vector_store_elem's payload is the same Bin (its vector_ptr rides the member).
                 .slice,
                 .slice_elem_ptr,
                 .ptr_elem_ptr,
@@ -220,15 +228,10 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 .cmp_vector_optimized,
                 .z_resume,
                 .z_cancel,
-                => return walker.applyPair(inst, payload, ctx),
-                // vector_store_elem payload same as Bin (vector_ptr handled at the variant
-                // layer).
-                .vector_store_elem => return walker.applyPair(inst, payload, ctx),
-                .struct_field_ptr, .struct_field_val => {
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.StructField));
-                    const extra_ptr = &items[payload];
-                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
-                },
+                .vector_store_elem,
+                => return walker.visitFixedRefs(inst, payload, Air.Bin, ctx),
+                // UnionInit spells {field_index: u32, init: Ref}: its reference is the second
+                // word, so this record's operand is not a leading field.
                 .union_init => {
                     AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.UnionInit));
                     const extra_ptr = &items[payload + 1];
@@ -236,35 +239,12 @@ fn OperandWalker(comptime SemaPtr: type) type {
                 },
                 // TryPtr extra (try_ptr): the operand is the leading ptr field; the trailing
                 // body is an index table, skipped.
-                .try_ptr, .try_ptr_cold => {
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.TryPtr));
-                    const extra_ptr = &items[payload];
-                    return walker.visitOperand(
-                        @as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)),
-                        walker.writableExtra(extra_ptr),
-                        ctx,
-                    );
-                },
-                .field_parent_ptr => {
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.FieldParentPtr));
-                    const extra_ptr = &items[payload];
-                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
-                },
-                .cmpxchg_weak, .cmpxchg_strong => {
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.Cmpxchg));
-                    const first_ptr = &items[payload];
-                    const second_ptr = &items[payload + 1];
-                    const third_ptr = &items[payload + 2];
-                    const first_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(first_ptr.*)), walker.writableExtra(first_ptr), ctx);
-                    const second_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(second_ptr.*)), walker.writableExtra(second_ptr), ctx);
-                    const third_result = try walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(third_ptr.*)), walker.writableExtra(third_ptr), ctx);
-                    return first_result.merge(second_result).merge(third_result);
-                },
-                .atomic_rmw => {
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, AirView.headerWordCount(Air.AtomicRmw));
-                    const extra_ptr = &items[payload];
-                    return walker.visitOperand(@as(Air.Inst.Ref, @enumFromInt(extra_ptr.*)), walker.writableExtra(extra_ptr), ctx);
-                },
+                .try_ptr, .try_ptr_cold => return walker.visitFixedRefs(inst, payload, Air.TryPtr, ctx),
+                .struct_field_ptr, .struct_field_val => return walker.visitFixedRefs(inst, payload, Air.StructField, ctx),
+                .field_parent_ptr => return walker.visitFixedRefs(inst, payload, Air.FieldParentPtr, ctx),
+                // ptr, expected and new are the leading references; `flags` closes the record.
+                .cmpxchg_weak, .cmpxchg_strong => return walker.visitFixedRefs(inst, payload, Air.Cmpxchg, ctx),
+                .atomic_rmw => return walker.visitFixedRefs(inst, payload, Air.AtomicRmw, ctx),
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {
                     const call_extra = AirView.headerOf(walker.sema, Air.Call, inst, payload);
                     const args_len: usize = call_extra.data.args_len;
@@ -272,24 +252,21 @@ fn OperandWalker(comptime SemaPtr: type) type {
                     return walker.visitRefs(call_extra.end, args_len, ctx);
                 },
                 // z_spawn = ZSpawn{allocator, first_call, allocation, ctx_value, init_fn, init_args_len}
-                // plus the init arguments trailing the struct. The offsets are literals because this
-                // arm hands `visitOperand` writable pointers, which a decoded struct copy cannot
-                // provide; `walk-lockstep` pins them against the Ref fields Air.zig declares, and
-                // pins the count word and trailing table against the writer's citation, so the
-                // mirror is checked rather than trusted. `init_fn` is a function value, which
-                // `visitOperand` reads as nothing to read, and `ctx_value` is `.none` whenever the
-                // context declares `init` (the pass builds the field by calling `init_fn`, not from
-                // a value), so `.none` must stay a legal input here. The trailing init arguments are
-                // references as well, and the layout walk runs before the spawn expansion: a local or
-                // a call result handed to a child that way has to be visible to the promotion and
-                // spill analyses, or a value read across a suspension would be left in stack
-                // storage that does not survive it.
+                // plus the init arguments trailing the struct: the record's five Refs are its leading
+                // fields, so `visitFixedRefs` walks them and proves the window from the declaration;
+                // the init table is counted by the word behind them. `init_fn` is a function value,
+                // which `visitOperand` reads as nothing to read, and `ctx_value` is `.none` whenever
+                // the context declares `init` (the pass builds the field by calling `init_fn`, not
+                // from a value), so `.none` must stay a legal input here. The trailing init arguments
+                // are references as well, and the layout walk runs before the spawn expansion: a
+                // local or a call result handed to a child that way has to be visible to the
+                // promotion and spill analyses, or a value read across a suspension would be left in
+                // stack storage that does not survive it.
                 .z_spawn => {
                     const spawn_extra = AirView.headerOf(walker.sema, Air.ZSpawn, inst, payload);
                     const init_args_len: usize = spawn_extra.data.init_args_len;
-                    AirView.assertExtraWindowFits(walker.sema, inst, start, 5);
                     AirView.assertExtraWindowFits(walker.sema, inst, spawn_extra.end, init_args_len);
-                    var outcome = try walker.visitRefs(start, 5, ctx);
+                    var outcome = try walker.visitFixedRefs(inst, payload, Air.ZSpawn, ctx);
                     outcome = outcome.merge(try walker.visitRefs(
                         spawn_extra.end,
                         init_args_len,
@@ -696,6 +673,20 @@ fn OperandWalker(comptime SemaPtr: type) type {
             return walker.visit(idx, ctx);
         }
     };
+}
+
+/// How many `Air.Inst.Ref` fields an extra record declares before its first payload word. The
+/// records the walk hands to `visitFixedRefs` (`Air.Bin`, `Air.Cmpxchg`, `Air.StructField`,
+/// `Air.ZSpawn`, ...) declare every reference first, so their operands are a prefix and no arm has to
+/// restate a count next to the declaration that already fixes it. A record that interleaves a scalar
+/// stops the count at that field, and its arm spells the offsets out (as `union_init` does).
+fn leadingRefCount(comptime Header: type) usize {
+    var count: usize = 0;
+    inline for (@typeInfo(Header).@"struct".fields) |field| {
+        if (field.type != Air.Inst.Ref) break;
+        count += 1;
+    }
+    return count;
 }
 
 /// The rewrite instance: `.replace` may write an operand, through the addresses the suppliers hand

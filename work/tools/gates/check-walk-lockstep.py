@@ -26,7 +26,9 @@ Four checks:
       assembly, shuffles) resolve through the extra table below.
   extra_agreement: every visitExtra() arm decoding references must match the extra
       struct Air.zig declares: fixed structs pin their Ref offsets on both
-      sides, trailing conventions (call args, spawn init arguments, aggregate
+      sides, and an arm that walks one through visitFixedRefs is read as that
+      record's leading Ref fields, so naming a different record is a mismatch.
+      Trailing conventions (call args, spawn init arguments, aggregate
       elements, assembly references, shuffle operands) stay registered with
       their writer citation. An arm without a row, or a row without an arm,
       fails.
@@ -106,12 +108,17 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 # Receivers upstream's liveness reader indexes a Data member through, in the spellings its
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
-# The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", "visitRefs", "visitCallArgs", "writableRef", "writableExtra")
 # The one helper that turns a pinned `(start, count)` pair into reads. Its body is what actually
 # indexes the extra table for every ref window, so the gate pins it as well: a row would otherwise keep
 # its pin while the visits read the wrong words.
 REF_VISIT_HELPER = "visitRefs"
+# The helper that walks a fixed extra record's operands: the arm names the `Air` struct, and both
+# the window and the walked count come from that declaration. The gate derives the same prefix, so
+# an arm that names the wrong record shows up as an offset mismatch against the row.
+FIXED_RECORD_HELPER = "visitFixedRefs"
+# The walker methods a covering arm calls. A skip arm calls none of them.
+WALKER_METHODS = ("memberOperands", "visitExtra", "visitOperand", REF_VISIT_HELPER,
+                  FIXED_RECORD_HELPER, "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
 HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
@@ -191,7 +198,7 @@ TRAILING_TABLE = {
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
         "ours": ("visitExtra", "z_spawn",
-                 ["visitRefs(start,5)", "visitRefs(spawn_extra.end,init_args_len)"],
+                 ["visitRefs(spawn_extra.end,init_args_len)"],
                  ("init_args_len",), ()),
         "theirs": [],
     },
@@ -610,6 +617,36 @@ def ref_offsets(fields):
     return {i for i, (field, typ) in enumerate(fields) if "Ref" in typ}
 
 
+def leading_ref_offsets(fields):
+    """Return the offsets of the record's leading Ref fields, up to the first payload word.
+
+    `visitFixedRefs` walks that prefix: the records it serves declare every reference before any
+    scalar, so the prefix is the whole operand set. A record that interleaves a scalar between two
+    Refs is decoded by an arm that spells its offsets, as `union_init` does.
+    """
+    offsets = set()
+    for index, (field, typ) in enumerate(fields):
+        if "Ref" not in typ:
+            break
+        offsets.add(index)
+    return offsets
+
+
+def fixed_record_named(source, span):
+    """Return the Air record an arm hands to `visitFixedRefs`, or None.
+
+    The arm's whole offset claim is the record name: the helper derives both the window and the
+    walked count from that declaration, and the row above still pins what Air.zig declares.
+    """
+    calls = source.expr.calls_named(span, FIXED_RECORD_HELPER)
+    if not calls:
+        return None
+    arguments = source.expr.parts(calls[0])
+    if len(arguments) < 4 or not arguments[2].startswith("Air."):
+        sys.exit(f"FAIL: {FIXED_RECORD_HELPER} call must name an Air record as its third argument")
+    return arguments[2][len("Air."):]
+
+
 def helper_bodies(sources):
     """Map each upstream helper name to the file and span of its body."""
     bodies = {}
@@ -780,12 +817,9 @@ def main(argv: list[str]) -> int:
                 problems.append("extra else arm must conservatively report the operands unmodeled")
             continue
         offsets, unpinned = extra_offsets(lower_file, span)
-        # The pair walk may be routed through a local function (`bin_pair` in the old shape) or the
-        # walker method it was promoted to (`applyPair`); both decode the same two Bin refs.
-        if lower_file.expr.calls_named(span, "bin_pair") or lower_file.expr.calls_named(
-            span, "applyPair"
-        ):
-            offsets |= {0, 1}
+        record = fixed_record_named(lower_file, span)
+        if record is not None:
+            offsets |= leading_ref_offsets(air_struct_fields(air_file.record, record))
         skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
         for tag in tags:
             extra_arms.setdefault(tag, {"offsets": offsets, "unpinned": unpinned,
