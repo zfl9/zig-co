@@ -550,7 +550,6 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
         const lo: usize = blocks.starts.items[block];
         const hi: usize = if (block + 1 < block_count) blocks.starts.items[block + 1] else self.body.len;
         var visibility: DefinitionVisibility = .{
-            .sema = self.sema,
             .pos_of = pos_of,
             .block_of_pos = blocks.block_of_pos,
             .enter = enter,
@@ -604,7 +603,7 @@ fn explainInvisibleOperand(
     var evidence: ?InvisibleEvidence = null;
     for (0..self.sema.air_instructions.len) |candidate_usize| {
         const candidate: Air.Inst.Index = @enumFromInt(candidate_usize);
-        if (visibility.contains(candidate)) continue;
+        if (visibility.contains(AirView.tagOf(self.sema, candidate), candidate)) continue;
         const hit = try Operands.walk(walker, inst, .{ .find = candidate });
         if (!hit.found) continue;
         log.debug("verify-operand: candidate_inst={d} candidate_tag={s} use_tag={s} use_pos={d}", .{

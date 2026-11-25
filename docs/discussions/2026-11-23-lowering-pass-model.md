@@ -383,12 +383,19 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ### 读取层
 
-#### `Operands.zig`（1060 行，7 pub，4 test）
-- **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitExtra`）、`walk`（四种上下文
-  find/replace/check/collect）、`scanMissedRefs`、`findRefPayloadOffset`。还包括发射后的定义可见性判据
-  （`DefinitionVisibility`）。
+#### `Operands.zig`（1060 行，7 pub，4 test；行数为 2026-11-23 水线）
+- **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitExtra` / `visitFixedRefs` /
+  `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、`scanMissedRefs`、
+  `findRefPayloadOffset`。还包括发射后的定义可见性判据（`DefinitionVisibility`）。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
-  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。
+  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。两个实例由 `WriteAccess`
+  参数化（`RefReader` / `RefRewriter`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
+  并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
+  所以绕过这两个 supplier 的写不在类型检查之内。
+- **走查单元**：固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/`Air.ZSpawn`…）由
+  `visitFixedRefs` 按"记录的前置 `Ref` 字段"走，窗口与计数都取自声明（`leadingRefCount`）；
+  `Air.UnionInit` 的 `Ref` 不在前置位，单独写臂。尾随表（call 实参、spawn init 实参、aggregate、
+  assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
 - **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
 - **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。

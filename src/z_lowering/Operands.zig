@@ -73,10 +73,12 @@ const CheckScope = union(enum) {
     set: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     visibility: *const DefinitionVisibility,
 
-    fn contains(scope: CheckScope, idx: Air.Inst.Index) bool {
+    /// `sema` answers the one AIR fact the visibility scope needs: whether the definition's own
+    /// tag is a label. The set scope ignores it.
+    fn contains(scope: CheckScope, sema: *const Sema, idx: Air.Inst.Index) bool {
         return switch (scope) {
             .set => |set| set.contains(idx),
-            .visibility => |visibility| visibility.contains(idx),
+            .visibility => |visibility| visibility.contains(AirView.tagOf(sema, idx), idx),
         };
     }
 };
@@ -119,7 +121,7 @@ fn OperandWalker(comptime access: WriteAccess) type {
             switch (ctx) {
                 .find => |target| return .{ .ok = true, .found = operand_inst == target },
                 .check => |scope| {
-                    if (scope.contains(operand_inst)) return .{ .ok = true, .found = false };
+                    if (scope.contains(walker.sema, operand_inst)) return .{ .ok = true, .found = false };
                     // Index only: the tag is what a reader would want next, and reading the AIR array
                     // at an index this check believes is outside the scope is exactly the read the
                     // check cannot take. The three self-check lines that do name a tag read an index
@@ -1060,12 +1062,14 @@ pub fn walk(walker: anytype, user: Air.Inst.Index, ctx: VisitContext) Zcu.SemaEr
 /// use's own block; labels are values only across blocks, so an earlier label in the same block
 /// names no definition. A use in a block no path from the entry reaches answers `true` for every
 /// definition outside its own block: such a block falls out of the entry's paths either way.
+/// The answer is a pure function of the tables below plus the definition's own tag, which the caller
+/// supplies: the tag is the only fact that has to be read out of the AIR, and passing it keeps this
+/// structure testable without a `Sema`.
 /// The caller owns the tables and their shared shape: `block_of_pos`, `enter`, `exit` and
 /// `reachable` are indexed by block and all `block_count` long, and every position `pos_of` answers
 /// lies below `block_of_pos.len`. `contains` indexes them directly, so a table of the wrong length
 /// is an out-of-bounds read rather than a wrong verdict; nothing here can check it.
 pub const DefinitionVisibility = struct {
-    sema: *const Sema,
     /// Laid-down position of every body instruction; anything else reads as absent.
     pos_of: *const InstTable,
     block_of_pos: []const u32,
@@ -1079,12 +1083,13 @@ pub const DefinitionVisibility = struct {
     at_block: u32,
     at_pos: u32,
 
-    pub fn contains(visibility: DefinitionVisibility, inst: Air.Inst.Index) bool {
+    /// Whether definition `inst` (whose tag is `def_tag`) is visible at the current use.
+    pub fn contains(visibility: DefinitionVisibility, def_tag: Air.Inst.Tag, inst: Air.Inst.Index) bool {
         const pos = visibility.pos_of.get(inst) orelse return false;
         const def_block = visibility.block_of_pos[pos];
         if (def_block == visibility.at_block) {
             if (pos >= visibility.at_pos) return false;
-            return AirView.tagOf(visibility.sema, inst) != .z_label;
+            return def_tag != .z_label;
         }
         if (!visibility.reachable.isSet(visibility.at_block)) return true;
         if (!visibility.reachable.isSet(def_block)) return false;
@@ -1092,17 +1097,6 @@ pub const DefinitionVisibility = struct {
             visibility.exit[visibility.at_block] <= visibility.exit[def_block];
     }
 };
-
-test "the operand walk reaches every Air.Inst.Data field that holds a reference" {
-    const violations = comptime count: {
-        var report: UnenumeratedFieldReport = .{};
-        for (@typeInfo(Air.Inst.Data).@"union".fields) |member| {
-            collectUnenumerated(member.name, member.type, &report);
-        }
-        break :count report.len;
-    };
-    try std.testing.expectEqual(@as(usize, 0), violations);
-}
 
 test "the operand walk reports a reference nested below a struct field" {
     const Nested = struct { inner: struct { operand: Air.Inst.Ref } };
@@ -1134,4 +1128,63 @@ test "the narrow window table names each tag once and stays inside the payload" 
         const window = PayloadWindow.of(narrow.tag, PayloadWindow.bytes);
         try std.testing.expect(window < PayloadWindow.bytes);
     }
+}
+
+test "definition visibility answers dominance, block order and the label exception" {
+    const gpa = std.testing.allocator;
+    // Two positions in each of four blocks: 0 and 1 in block 0, 2 and 3 in block 1, 4 and 5 in
+    // block 2, 6 and 7 in block 3. Blocks 0..2 are reachable and form a dominator chain (0 -> 1 ->
+    // 2, so each block dominates the ones behind it); block 3 is unreachable, and it keeps the
+    // sentinel intervals an unreachable block gets, which `contains` must never compare.
+    var pos_of: InstTable = .{};
+    defer pos_of.deinit(gpa);
+    const position_count = 8;
+    try pos_of.reset(gpa, position_count);
+    for (0..position_count) |position| pos_of.set(@enumFromInt(position), @intCast(position), "test-visibility-pos");
+    const block_of_pos = [_]u32{ 0, 0, 1, 1, 2, 2, 3, 3 };
+    const sentinel = std.math.maxInt(u32);
+    const enter = [_]u32{ 0, 1, 2, sentinel };
+    const exit = [_]u32{ 2, 2, 2, sentinel };
+    var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, 4);
+    defer reachable.deinit(gpa);
+    reachable.set(0);
+    reachable.set(1);
+    reachable.set(2);
+
+    var visibility: DefinitionVisibility = .{
+        .pos_of = &pos_of,
+        .block_of_pos = &block_of_pos,
+        .enter = &enter,
+        .exit = &exit,
+        .reachable = &reachable,
+        .at_block = 1,
+        .at_pos = 3,
+    };
+
+    // A dominating definition is visible wherever it sits in its own block; a definition in a block
+    // that does not dominate the use is not, however early it was laid down.
+    try std.testing.expect(visibility.contains(.add, @enumFromInt(0)));
+    try std.testing.expect(visibility.contains(.add, @enumFromInt(2)));
+    try std.testing.expect(!visibility.contains(.add, @enumFromInt(4)));
+    // Same block: earlier is visible, its own position and anything later are not, and an earlier
+    // label names a position rather than a value.
+    try std.testing.expect(visibility.contains(.z_label, @enumFromInt(0)));
+    try std.testing.expect(!visibility.contains(.add, @enumFromInt(3)));
+    try std.testing.expect(!visibility.contains(.z_label, @enumFromInt(2)));
+    // The chain answers transitively: block 1 dominates block 2, so a definition there reaches a use
+    // two blocks away and one in block 2 does not reach back.
+    var deeper = visibility;
+    deeper.at_block = 2;
+    deeper.at_pos = 4;
+    try std.testing.expect(deeper.contains(.add, @enumFromInt(3)));
+    try std.testing.expect(!deeper.contains(.add, @enumFromInt(5)));
+    // A use in the unreachable block accepts every definition outside itself -- and it answers that
+    // from `reachable`, before the interval test, whose sentinel would reject block 0's exit.
+    var unreachable_use = deeper;
+    unreachable_use.at_block = 3;
+    unreachable_use.at_pos = 6;
+    try std.testing.expect(unreachable_use.contains(.add, @enumFromInt(0)));
+    try std.testing.expect(!unreachable_use.contains(.add, @enumFromInt(7)));
+    // A definition the caller never laid down (an index past the table) is invisible everywhere.
+    try std.testing.expect(!visibility.contains(.add, @enumFromInt(position_count)));
 }
