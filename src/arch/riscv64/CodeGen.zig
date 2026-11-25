@@ -1389,11 +1389,12 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
         const tag = air_tags[@intFromEnum(inst)];
         switch (tag) {
             // zig fmt: off
+
             // z-dialect: unreachable here. Unlowered z instructions are reported or already expanded; the inserted
             // `z_label`/`z_br`/`z_cond_br` are the pass's flat control flow graph, implemented
             // by LLVM alone (this build compiles every other backend out).
-            .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task,
-            .z_label, .z_br, .z_cond_br => unreachable,
+            .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br => unreachable,
+
             .add,
             .add_wrap,
             .sub,

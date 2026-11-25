@@ -26,10 +26,10 @@ const log = FailureChannel.log;
 const FnLoweringRecord = struct {
     z_yield_count: u32 = 0,
     z_call_count: u32 = 0,
+    z_task_count: u32 = 0,
     z_spawn_count: u32 = 0,
     z_resume_count: u32 = 0,
     z_cancel_count: u32 = 0,
-    z_task_count: u32 = 0,
     /// The zfn body was laid down and proved clean: frame registered, no live z instruction
     /// left. Plain functions leave this false because they have no zfn frame to commit; their
     /// success is carried by the absence of a recorded failure and surviving frontend tags.
@@ -74,6 +74,7 @@ pub fn lowerFnBody(
     const zcu = pt.zcu;
     const func = zcu.funcInfo(func_index);
     const is_zfn = Type.fromInterned(func.ty).isZFn(zcu);
+
     // Every zfn body is laid down against the zfn ABI the context type defines: head field order,
     // result slot, and the `init`/`on_finish` signatures the pass calls without re-reading them. Sema
     // validates both signatures and publishes that type wherever a task is created, driven,
@@ -87,41 +88,42 @@ pub fn lowerFnBody(
         abortCompilation("zfn body lowered before Sema validated its context type", .{});
     }
 
+    var z_inst_count: u32 = 0;
     var record: FnLoweringRecord = .{};
-    // The body's failure ledger. The expansions, the plan walk and the emitter record their
-    // refusals into it and return `error.ZLoweringFail`; `first` wins because several sites can
-    // refuse before this boundary runs, and a recorded failure alone is enough to reject the body.
-    var failures: FailureChannel.FailureSink = .{};
+
     // `sema.air_instructions` holds this body alone: `Sema.analyzeBody` hands the tables over to its
     // caller and empties them on return, so scanning the whole table is scanning the body. That is
     // what makes the per-body counters and the mixed-construct check below correct; the premise
     // lives in a different file, which is why it is stated here rather than assumed.
-    var z_inst_count: u32 = 0;
-    const tags = sema.air_instructions.items(.tag);
-    for (tags) |tag| {
+    for (sema.air_instructions.items(.tag)) |tag| {
+        // A plain body may never carry these (`Air.isZFnOnlyTag`): AstGen admits them in a zfn body
+        // alone, zfn cannot be inline so inlining cannot carry them along, and z instructions are
+        // banned in comptime blocks. Violation = Sema-side bug, so it is asserted on the AIR the
+        // pass receives: nothing between that source-level gate and here re-checks the enclosing
+        // function.
+        if (Air.isZFnOnlyTag(tag))
+            alwaysAssert(is_zfn, "z instruction outside a zfn body: {s}", .{@tagName(tag)});
+
         // The total follows the one frontend-tag predicate; the per-tag counters below only name
         // the debug fields and the construct-specific dispatch guards.
-        if (Air.isZFrontendTag(tag)) z_inst_count += 1;
+        if (Air.isZFrontendTag(tag))
+            z_inst_count += 1;
+
         switch (tag) {
             .z_yield => record.z_yield_count += 1,
             .z_call => record.z_call_count += 1,
+            .z_task => record.z_task_count += 1,
             .z_spawn => record.z_spawn_count += 1,
             .z_resume => record.z_resume_count += 1,
             .z_cancel => record.z_cancel_count += 1,
-            .z_task => record.z_task_count += 1,
             else => {},
         }
-        // z_yield/z_task may only appear inside zfn bodies (gated by AstGen;
-        // zfn cannot be inline so inlining cannot carry them along; z instructions are
-        // banned in comptime blocks). Violation = Sema-side bug.
-        alwaysAssert(tag != .z_yield or is_zfn, "z_yield outside a zfn body", .{});
-        alwaysAssert(tag != .z_task or is_zfn, "z_task outside a zfn body", .{});
     }
 
-    log.debug("z-inst-counts: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_spawn={d} z_resume={d} z_cancel={d} z_task={d}", .{
+    log.debug("z-inst-counts: func={d} is_zfn={} z_insts={d} z_yield={d} z_call={d} z_task={d} z_spawn={d} z_resume={d} z_cancel={d}", .{
         @intFromEnum(func_index), is_zfn,                z_inst_count,
-        record.z_yield_count,     record.z_call_count,   record.z_spawn_count,
-        record.z_resume_count,    record.z_cancel_count, record.z_task_count,
+        record.z_yield_count,     record.z_call_count,   record.z_task_count,
+        record.z_spawn_count,     record.z_resume_count, record.z_cancel_count,
     });
 
     // The front end bans a body that mixes a source-level zcall with @yield. A @spawn is not a
@@ -132,6 +134,11 @@ pub fn lowerFnBody(
     if (record.z_yield_count > 0 and record.z_call_count > 0) {
         abortCompilation("zfn body holds both a source zcall and @yield (the front end admits one or the other)", .{});
     }
+
+    // The body's failure ledger. The expansions, the plan walk and the emitter record their
+    // refusals into it and return `error.ZLoweringFail`; `first` wins because several sites can
+    // refuse before this boundary runs, and a recorded failure alone is enough to reject the body.
+    var failures: FailureChannel.FailureSink = .{};
 
     // The z instructions are expanded before the body is laid down. A plain function expands both
     // families here, in place: drive and spawn share no z instruction, the rewrites are append-only

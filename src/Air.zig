@@ -921,6 +921,8 @@ pub const Inst = struct {
 
         // -- z coroutine primitive z instructions (z-dialect; Sema emits, the z lowering pass expands
         // and rewrites, must never reach codegen) --
+        // Declared by scope, matching the predicates below: the zfn-only constructs, then the ones
+        // any body may carry, then the tags the pass inserts for codegen.
         /// `@yield()`: suspend z instruction. Uses the `ty_op` field (operand = void_value).
         /// Result type = ResumeArg (the @yield expression value).
         z_yield,
@@ -931,6 +933,9 @@ pub const Inst = struct {
         /// argument table: the z instruction names it structurally and owns no operand. Result
         /// type = UserRet (ty field stored explicitly; the pass builds result slots from ty).
         z_call,
+        /// `@task()`: current task pointer z instruction. Uses the `ty_op` field (operand =
+        /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
+        z_task,
         /// `@spawn(alloc, f, args)`: task creation z instruction. Uses the `ty_pl` field with the
         /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
         z_spawn,
@@ -940,9 +945,6 @@ pub const Inst = struct {
         /// `@cancel(task, arg)`: cancel z instruction (canceling=true + resume). Uses the `ty_pl`
         /// field, payload is `Bin` (lhs = task, rhs = arg). Result type = void.
         z_cancel,
-        /// `@task()`: current task pointer z instruction. Uses the `ty_op` field (operand =
-        /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
-        z_task,
         /// `z_label(id)`: basic block label (built by z lowering, never emitted by
         /// Sema). Same semantics as `.label`: it marks the start of an LLVM basic block
         /// (following instructions land in the new block), so it is the target of the static
@@ -1975,9 +1977,9 @@ pub const NullTerminatedString = enum(u32) {
 /// reporter counts these, its success-path assert rejects them, and codegen reports the unlowered
 /// instruction instead of emitting a call to a zfn ABI it cannot see. The inserted
 /// `z_label`/`z_br`/`z_cond_br` are not frontend tags: those are what the pass leaves *for* codegen.
-/// Listed by cause, not in the enum's declaration order: `z_yield` is the primitive suspension, a
-/// `zcall` suspends only because the callee it inlines reaches one, then the spawn and driver
-/// constructs, then the `@task()` artifacts.
+/// The enum and the two predicates below group these by scope, not by cause: the zfn-only
+/// constructs first, then the ones any body may carry. (`z_yield` is the primitive suspension; a
+/// `zcall` suspends only because the callee it inlines reaches one.)
 ///
 /// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
 /// reason the lists exist at all: the x86_64, wasm, riscv64, sparc64, C and aarch64-select backends,
@@ -1987,8 +1989,29 @@ pub const NullTerminatedString = enum(u32) {
 /// A z tag added here has to be added to those nine lists too; one left behind panics the first time
 /// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
 pub fn isZFrontendTag(tag: Inst.Tag) bool {
+    // The two scopes below are the whole front-end vocabulary: a z tag it emits is either
+    // restricted to a zfn body or legal in any body. Defining the set as their union is what keeps
+    // a new tag from entering one half without the other.
+    return isZFnOnlyTag(tag) or isZAnyBodyTag(tag);
+}
+
+/// z-dialect: whether the tag may only occur inside a zfn body. `@yield`, `zcall` and `@task()`
+/// exist to cooperate with the drive layer, so AstGen admits them in a zfn body alone. The
+/// lowering pass re-checks this on the AIR it receives, because nothing between that source-level
+/// gate and the pass asks the enclosing function again.
+pub fn isZFnOnlyTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task => true,
+        .z_yield, .z_call, .z_task => true,
+        else => false,
+    };
+}
+
+/// z-dialect: whether a body of either kind may carry the tag. `@spawn` creates a task and
+/// `@resume`/`@cancel` act on one: none of them touches the enclosing function's own frame, so a
+/// plain body carries them too, where the pass expands them in place.
+fn isZAnyBodyTag(tag: Inst.Tag) bool {
+    return switch (tag) {
+        .z_spawn, .z_resume, .z_cancel => true,
         else => false,
     };
 }

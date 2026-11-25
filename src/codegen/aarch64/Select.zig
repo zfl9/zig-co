@@ -256,10 +256,10 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         // by LLVM alone (this build compiles every other backend out).
         .z_yield,
         .z_call,
+        .z_task,
         .z_spawn,
         .z_resume,
         .z_cancel,
-        .z_task,
         .z_label,
         .z_br,
         .z_cond_br,

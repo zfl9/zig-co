@@ -296,10 +296,10 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // graph the lowering inserts for codegen, and a terminator has nothing to legalize.
             .z_yield,
             .z_call,
+            .z_task,
             .z_spawn,
             .z_resume,
             .z_cancel,
-            .z_task,
             .z_label,
             .z_br,
             .z_cond_br,

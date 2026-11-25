@@ -911,10 +911,10 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                     },
                     .inferred_alloc,
                     .inferred_alloc_comptime,
+                    .z_task,
                     .z_spawn,
                     .z_resume,
                     .z_cancel,
-                    .z_task,
                     => {
                         return self.failures.refuse(FailureChannel.decodeAirFailureFmt(
                             "body-walk-tag",

@@ -401,9 +401,9 @@ def main(argv: list[str]) -> int:
     facade_lines = [
         "//! z-dialect lowering pass.",
         "//!",
-        "//! Responsibility: Sema emits only z instructions (`z_yield`/`z_call`/`z_spawn`/`z_resume`/",
-        "//! `z_cancel`/`z_task`); frame layout and AIR rewriting are fully self-closed inside this pass,",
-        "//! finally producing AIR that codegen can consume directly.",
+        "//! Responsibility: Sema emits only z instructions (`z_yield`/`z_call`/`z_task`/",
+        "//! `z_spawn`/`z_resume`/`z_cancel`); frame layout and AIR rewriting are fully",
+        "//! self-closed inside this pass, finally producing AIR that codegen can consume directly.",
         "//!",
         "//! Hook point: end of `PerThread.analyzeFnBodyInner` (Sema alive, AIR finalized, Liveness not started).",
         "//! Ordering contract: the pass runs before Liveness/Legalize/all backends and must",

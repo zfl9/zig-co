@@ -5382,6 +5382,7 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
+
                 // z-dialect inserted label: a divergent tail (`@panic` / `unreachable` / `@trap`) can
                 // close the user's body while the unified exit tail (z_label + ret) still
                 // follows it in the same body, so followers must continue. Upstream returned
@@ -5409,14 +5410,16 @@ pub const FuncGen = struct {
                     if (self.typeOfIndex(inst).isNoReturn(zcu)) return;
                     break :res res;
                 },
+
                 // z-dialect inserted label: `z_label` is pure labeling (cuts blocks, no value, via
                 // airZLabel).
                 .z_label          => { try self.airZLabel(inst); continue; },
+
                 // z-dialect: unlowered z instructions were reported before the switch, so reaching
                 // this arm would take a tag that `Air.isZFrontendTag` stopped naming; it exists to
                 // keep the switch exhaustive over `Air.Inst.Tag`.
-                .z_yield, .z_call, .z_spawn, .z_resume, .z_cancel, .z_task =>
-                    unreachable,
+                .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel => unreachable,
+
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => |tag| res: {
                     const res = try self.airCall(inst, switch (tag) {
                         .call              => .auto,

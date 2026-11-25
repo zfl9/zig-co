@@ -48,10 +48,10 @@ const non_register = [_]Air.Inst.Tag{
     // body, which is why it is laid down rather than expanded.
     .z_yield,
     .z_call,
+    .z_task,
     .z_spawn,
     .z_resume,
     .z_cancel,
-    .z_task,
     // Terminators and the loop edge: no consumer, so nothing is worth keeping.
     .br,
     .ret,
