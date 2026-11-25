@@ -758,6 +758,28 @@ PY
 expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \
     "$T/walk/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig"
 
+# A visitFixedRefs arm whose record name is wrong still has the right offsets when the two structs
+# share a Ref prefix: cmp_vector's VectorCmp and Bin both lead with {lhs, rhs}, so an arm that says
+# `Air.Bin` walks the right words and proves only a two-word window of the three-word record. The
+# gate derives the record's leading Ref prefix from the name the arm hands over, so it must also
+# require the name the row pins -- otherwise this drift is green.
+clone_lowering walk_record
+python3 - "$T/walk_record/z_lowering/Operands.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = """                .cmp_vector,
+                .cmp_vector_optimized,
+                => return walker.visitFixedRefs(inst, payload, Air.VectorCmp, ctx),"""
+assert t.count(old) == 1
+new = """                .cmp_vector,
+                .cmp_vector_optimized,
+                => return walker.visitFixedRefs(inst, payload, Air.Bin, ctx),"""
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red walk_record 'cmp_vector(_optimized)?: extra arm names Bin, VectorCmp requires VectorCmp' \
+    python3 "$TOOLS/check-walk-lockstep.py" \
+    "$T/walk_record/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig"
+
 # 4. body containers: a container dropped from the fallback refusal list.
 clone_lowering body
 python3 - "$T/body/z_lowering/TagSets.zig" <<'PY'

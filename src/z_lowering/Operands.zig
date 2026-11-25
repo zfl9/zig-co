@@ -212,8 +212,8 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
             const start: usize = payload;
             switch (tag) {
                 // Bin shape {lhs, rhs} (ty_pl family is the TyPlBin group; pl_op family is
-                // select/mul_add). `cmp_vector`'s record spells the same two leading words, and
-                // vector_store_elem's payload is the same Bin (its vector_ptr rides the member).
+                // select/mul_add). vector_store_elem's payload is the same Bin (its vector_ptr
+                // rides the member).
                 .slice,
                 .slice_elem_ptr,
                 .ptr_elem_ptr,
@@ -225,12 +225,16 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .shl_with_overflow,
                 .select,
                 .mul_add,
-                .cmp_vector,
-                .cmp_vector_optimized,
                 .z_resume,
                 .z_cancel,
                 .vector_store_elem,
                 => return walker.visitFixedRefs(inst, payload, Air.Bin, ctx),
+                // cmp_vector's payload is VectorCmp {lhs, rhs, op}: the two operands are its
+                // leading fields, and the scalar tail belongs to the record, so the window this
+                // proves is the whole record instead of a two-word prefix shared with Bin.
+                .cmp_vector,
+                .cmp_vector_optimized,
+                => return walker.visitFixedRefs(inst, payload, Air.VectorCmp, ctx),
                 // UnionInit spells {field_index: u32, init: Ref}: its reference is the second
                 // word, so this record's operand is not a leading field.
                 .union_init => {

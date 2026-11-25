@@ -29,9 +29,11 @@ Four checks:
       struct Air.zig declares: fixed structs pin their Ref offsets on both
       sides, and an arm that walks one through visitFixedRefs is read as that
       record's leading Ref fields, so naming a different record is a mismatch.
-      Trailing conventions (call args, spawn init arguments, aggregate
-      elements, assembly references, shuffle operands) stay registered with
-      their writer citation. An arm without a row, or a row without an arm,
+      A record whose Ref fields are not all leading (Air.UnionInit interleaves a
+      scalar) cannot be handed to that helper, so its arm must spell the offsets
+      and name no record. Trailing conventions (call args, spawn init arguments,
+      aggregate elements, assembly references, shuffle operands) stay registered
+      with their writer citation. An arm without a row, or a row without an arm,
       fails.
       Boundary: these rows pin the arms that decode through visitExtra(). A visit()
       arm that read fixed extra offsets by hand would have no row, and the
@@ -824,7 +826,7 @@ def main(argv: list[str]) -> int:
         skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
         for tag in tags:
             extra_arms.setdefault(tag, {"offsets": offsets, "unpinned": unpinned,
-                                        "skip": skip, "span": span})
+                                        "skip": skip, "span": span, "record": record})
     row_tags = {}
     for struct, (tags, offsets, trailing, where) in EXTRA_TABLE.items():
         if where == "visitExtra":
@@ -874,6 +876,14 @@ def main(argv: list[str]) -> int:
             for read in arm["unpinned"]:
                 problems.append(f"{tag}: extra arm reads items[{read}], which no pinned "
                                 f"offset of {struct} describes")
+            # A record every Refs of which lead the struct is exactly what visitFixedRefs
+            # walks, so the arm has to name it. A record that interleaves a scalar cannot be
+            # walked that way; its arm spells the offsets and names no record.
+            fields = air_struct_fields(air_file.record, struct)
+            expected = struct if leading_ref_offsets(fields) == ref_offsets(fields) else None
+            if arm["record"] != expected:
+                problems.append(f"{tag}: extra arm names {arm['record'] or 'no record'}, "
+                                f"{struct} requires {expected or 'the offsets spelled in the arm'}")
     for tag, arm in sorted(extra_arms.items()):
         if tag not in row_tags and not arm["skip"]:
             problems.append(f"{tag}: extra arm decodes references without a table row")
