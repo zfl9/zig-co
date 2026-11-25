@@ -4,6 +4,7 @@
 The source index supplies every declaration's span, so the tool never guesses a scope from
 indentation or counts braces. It makes three independent layout decisions:
 
+  * a leading `//!` module doc is separated from the first declaration by one blank line;
   * the import block is dense: `@import` declarations and every name aliased from them, directly or
     through zero or more `.` accesses, sit on adjacent lines, with one blank line separating the
     block from the first declaration;
@@ -473,12 +474,54 @@ def import_like(declaration: Declaration, import_names: set[str]) -> bool:
     return declaration.name in import_names
 
 
+def module_doc_end(raw: bytes) -> int | None:
+    """Return the start of the first line after a leading `//!` block, or None without one.
+
+    Only the contiguous header at byte zero counts: `attached_comment_start` stops here too, so a
+    module doc is never absorbed into the first declaration's comment block.
+    """
+    starts = line_offsets(raw)
+    if not raw.startswith(b"//!", starts[0]):
+        return None
+    index = 0
+    while index + 1 < len(starts):
+        line_end = starts[index + 1] if index + 1 < len(starts) else len(raw)
+        if not raw[starts[index] : line_end].startswith(b"//!"):
+            break
+        index += 1
+    return starts[index]
+
+
 def plan_root_blank_lines(
     raw: bytes, declarations_list: list[Declaration]
 ) -> tuple[list[Edit], list[str]]:
     edits: list[Edit] = []
     skipped: list[str] = []
     import_names = import_block_names(raw, declarations_list)
+    header_end = module_doc_end(raw)
+    if header_end is not None and declarations_list:
+        # Look at the whole span up to the first declaration, not just up to its attached comment:
+        # an ordinary `//` note there belongs in the `//!` header, and this tool must not absorb,
+        # move or delete it silently.
+        prose = raw[header_end : declarations_list[0].start].strip(b" \t\r\n")
+        if prose:
+            line = raw.count(b"\n", 0, header_end) + 1
+            raise SourceAstError(
+                f"module doc header at line {line}: ordinary comments between the doc and the "
+                "import block must be folded into the module doc"
+            )
+        gap = raw[header_end : declarations_list[0].trivia_start]
+        replacement = gap_replacement(gap, 1)
+        if replacement != gap:
+            edits.append(
+                Edit(
+                    start=header_end,
+                    end=declarations_list[0].trivia_start,
+                    replacement=replacement,
+                    description="one blank line after the module doc header",
+                    line=raw.count(b"\n", 0, header_end) + 1,
+                )
+            )
     for previous, current in zip(declarations_list, declarations_list[1:]):
         if import_like(previous, import_names) and import_like(current, import_names):
             # Fields of one container stay dense, and so does the import block: a blank line here

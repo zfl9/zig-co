@@ -306,6 +306,42 @@ clone_lowering source_layout_clean
 expect_green source_layout_clean python3 "$TOOLS/../tidy-zig-layout.py" --check \
     --root "$T/source_layout_clean/z_lowering"
 
+# A leading `//!` header is module prose, not a declaration's attached doc. One blank line separates
+# it from the import block, the same shape the langref example and upstream sources use.
+prepare module_doc_header
+cat >"$T/module_doc_header/probe.zig" <<'EOF'
+//! Module doc.
+
+const std = @import("std");
+EOF
+expect_green module_doc_header python3 "$TOOLS/../tidy-zig-layout.py" \
+    --blank-lines --check -v --root "$T/module_doc_header/probe.zig"
+
+# Missing that blank line is a layout edit, not a compiler error: the rule is style, and the gate
+# has to say so before it rewrites anything.
+prepare module_doc_header_missing
+cat >"$T/module_doc_header_missing/probe.zig" <<'EOF'
+//! Module doc.
+const std = @import("std");
+EOF
+expect_red module_doc_header_missing 'one blank line after the module doc header' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/module_doc_header_missing/probe.zig"
+
+# An ordinary comment between the module doc and the first declaration is not prose this tool may
+# move or absorb: it belongs in the `//!` block. The rule fails loudly on both sides of the gap,
+# including a `//` note the source index would otherwise attach to the first import.
+prepare module_doc_header_ordinary_comment
+cat >"$T/module_doc_header_ordinary_comment/probe.zig" <<'EOF'
+//! Module doc.
+// free note
+const std = @import("std");
+EOF
+expect_red module_doc_header_ordinary_comment \
+    'ordinary comments between the doc and the import block' \
+    python3 "$TOOLS/../tidy-zig-layout.py" --blank-lines --check -v \
+    --root "$T/module_doc_header_ordinary_comment/probe.zig"
+
 # The import block is the `@import` seeds plus their alias closure: a direct alias (`alias = std`),
 # a nested path (`std.debug.assert`), and a path rooted at an alias (`builtin.Type`) all stay dense.
 # A one-dot-only regex would break the nested paths; a one-pass loop would miss `builtin.Type`.

@@ -4,6 +4,7 @@
 //! owns both tables, and the emitter replays them around the lowered body. Keeping the pair in a
 //! leaf module gives those instructions one contract without making a report module own emission
 //! material.
+
 const std = @import("std");
 const Air = @import("../Air.zig");
 
