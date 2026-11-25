@@ -376,7 +376,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 按改动面选最小充分集，不把“跑过全量”当进度条：
 
-- **只改文档或注释**：`section-map`、`glossary`、`spec-refs`、`source-doc-refs` 全绿。
+- **只改文档或注释**：`glossary`、`spec-refs`、`source-doc-refs` 全绿。
 - **改 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）**：`./work/run-unit.sh`，再按关键词跑受影响的 `run-tests` 子集；
   主题收口时跑一次全量 `run-tests`、`run-reject`、`gates`。
 - **改放置判据或帧版式**：全量 `run-tests` + `run-reject` + `run-unit` + `gates`；收口前补

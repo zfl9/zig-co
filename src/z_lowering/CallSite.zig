@@ -1,8 +1,5 @@
 //! Call site decoding and child frame setup in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Call site decoding and child frame setup
-// ==== Call site decoding and child frame setup ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

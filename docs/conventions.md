@@ -238,10 +238,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
    按名字或按体内容推断都会把普通函数误当 zfn。
 
 窗口还有一个伪装：它读起来像"扫描范围"，写下来是"扫描上限"，而失效时**报的是内容错误**。
-`check-section-map.py` 用 `NR > 60` 圈出文件头部的导航表；表目止于第 31 行，余量 28 行。
-有人在表上方补 30 行说明，表目就被截断，门报的是 `the map lists 11 section(s) but the file has 17 banner(s)`
-——读起来像少了 6 条目录，实际是扫描没走到。边界应是**文件的属性**（"头部结束于第一行代码"），
-不是某个当时够用的数字。`check-source-parsing.py` 的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
+`check-source-parsing.py` 禁止用 `range(start, start + N)` 定调用的边界：窗口会把相邻调用的实参算进当前调用，
+报出来的是字段名对不上，而不是"扫描没走到"。边界应是**结构事实**（调用自己的 `span`），
+不是某个当时够用的数字。该门的行窗口模式只认 `.py`，`.sh` 仍然要靠审阅发现。
 
 第四类形状是**调用的边界**。用"从这行往后 N 行、遇到 `);` 停"来定一个调用的范围，会把相邻调用的实参算进当前调用：
 lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（现位于 `src/z_lowering/FailureChannel.zig`）以 `});` 收尾而不是 `);`，

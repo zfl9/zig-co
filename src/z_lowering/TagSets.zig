@@ -1,8 +1,5 @@
 //! Tag classification in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Tag classification
-// ==== Tag classification ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 

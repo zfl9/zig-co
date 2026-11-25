@@ -1,8 +1,5 @@
 //! Spill analysis in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Spill analysis
-// ==== Spill analysis ====
 const std = @import("std");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");

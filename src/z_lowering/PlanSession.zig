@@ -1,8 +1,5 @@
 //! Plan session and emission analysis in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Plan session and emission analysis
-// ==== Plan session and emission analysis ====
 const std = @import("std");
 const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");

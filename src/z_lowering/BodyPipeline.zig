@@ -1,8 +1,5 @@
 //! Body pipeline in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Body pipeline
-// ==== Body pipeline ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");

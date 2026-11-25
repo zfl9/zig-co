@@ -1,8 +1,5 @@
 //! Emission order in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Emission order
-// ==== Emission order ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

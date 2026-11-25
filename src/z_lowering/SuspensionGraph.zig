@@ -1,8 +1,5 @@
 //! Suspension graph in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Suspension graph
-// ==== Suspension graph ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

@@ -10,9 +10,6 @@
 //! definition any more. The index belongs here as a type; `EmissionOrder` owns the one instance it
 //! builds and every consumer borrows through its cursor.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Definition users index
-// ==== Definition users index ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Zcu = @import("../Zcu.zig");

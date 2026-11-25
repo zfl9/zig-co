@@ -8,9 +8,6 @@
 //! reported primary reason is chosen by severity in `Flow.decide`.
 //! `Placement` is the answer, `PromotionReason` the closed vocabulary the counts report.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Alloc storage decisions
-// ==== Alloc storage decisions ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

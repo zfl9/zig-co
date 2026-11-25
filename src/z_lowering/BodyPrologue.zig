@@ -1,8 +1,5 @@
 //! Body prologue in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Body prologue
-// ==== Body prologue ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

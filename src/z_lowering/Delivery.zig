@@ -1,8 +1,5 @@
 //! Call delivery admission in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Call delivery admission
-// ==== Call delivery admission ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");

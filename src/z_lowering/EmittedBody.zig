@@ -1,8 +1,5 @@
 //! Emitted-body verification in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Emitted-body verification
-// ==== Emitted-body verification ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

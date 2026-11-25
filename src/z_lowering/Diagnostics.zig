@@ -1,8 +1,5 @@
 //! Failure reports and unlowered diagnostics in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Failure reports and unlowered diagnostics
-// ==== Failure reports and unlowered diagnostics ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

@@ -5,7 +5,7 @@ A split this large is not a job for a conversation: the tool reads the source in
 spans, carries the original bytes across verbatim, and proves before writing that every selected
 span is disjoint and that the kept bytes plus the moved bytes rebuild the original file. A manifest
 line selects either a top-level declaration by name (`decl:Name`) or an exact inclusive line range
-(`lines:START:END`) for shapes the index does not publish, such as `test` blocks and section banners.
+(`lines:START:END`) for shapes the index does not publish, such as `test` blocks.
 
 The manifest is tab-separated:
 
@@ -78,7 +78,7 @@ def line_offsets(raw: bytes) -> list[int]:
 
 
 def attached_comment_start(raw: bytes, declaration_start: int) -> int:
-    """Include the comment block directly above a declaration, but never a section banner."""
+    """Include the comment block directly above a declaration."""
     starts = line_offsets(raw)
     line = max(index for index, offset in enumerate(starts) if offset <= declaration_start)
     earliest = starts[line]
@@ -89,8 +89,6 @@ def attached_comment_start(raw: bytes, declaration_start: int) -> int:
         if not stripped.strip():
             index -= 1
             continue
-        if stripped.startswith(b"// ==== "):
-            break
         if not stripped.startswith(b"//"):
             break
         earliest = starts[index]

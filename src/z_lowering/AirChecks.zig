@@ -1,8 +1,5 @@
 //! Self-verification asserts in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Self-verification asserts
-// ==== Self-verification asserts ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

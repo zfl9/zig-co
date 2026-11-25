@@ -8,9 +8,6 @@
 //! answers absence, so an instruction appended after the table was filled needs no special case at
 //! the query site.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Dense instruction table
-// ==== Dense instruction table ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Zcu = @import("../Zcu.zig");

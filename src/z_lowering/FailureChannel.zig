@@ -8,9 +8,6 @@
 //! spawn refusal (`TaskSpawn`). Those modules consume the vocabulary here; the leaf owns only what
 //! every layer needs to report and transport a failure.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Failure channel
-// ==== Failure channel ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Zcu = @import("../Zcu.zig");

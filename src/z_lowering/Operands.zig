@@ -1,8 +1,5 @@
 //! Operand traversal and replacement in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Operand traversal and replacement
-// ==== Operand traversal and replacement ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

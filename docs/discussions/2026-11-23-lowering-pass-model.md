@@ -297,7 +297,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 ## 6. 门与钉子的分配（review 时该跑什么）
 
-`work/gates.sh` 默认全量 48 门；下表只列**直接读 lowering 源码形状**的那些，以及它们各自漂移面：
+`work/gates.sh` 默认全量 47 门；下表只列**直接读 lowering 源码形状**的那些，以及它们各自漂移面：
 
 | 漂移面 | 门 | 判定口径 |
 |---|---|---|
@@ -318,7 +318,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | 单测注册与作用域 | `test-registration` / `test-scope` | 文件根作用域 ＋ 门面 `test` 块登记 |
 | 合并源集 span 单位 | `source-set-rebase` | `lowering_sources` 每个 span 必须是绝对偏移 |
 
-**review 一个文件之前**最省的组合：`./work/gates.sh --only section-map,unused-decls,source-layout,pub-visibility`
+**review 一个文件之前**最省的组合：`./work/gates.sh --only unused-decls,source-layout,pub-visibility`
 （形状），改完再按主题取上表对应的一行。`--quick` 只是迭代档，核心 lowering 改动收口必须跑全量。
 
 ### 6.1 单测的定位
@@ -674,7 +674,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
    绑进了变量？（§4.1）
 6. **按"读者"读注释**：本仓的注释密度是要求而不是冗余（`lowerFnBody` 的 own 行里 code 只占 77 行，
    长度来自 rationale）。**review 一条长注释时不要建议删，先问它承载的那条规则还成立吗。**
-7. **跑最小门集**：`--only section-map,unused-decls,source-layout,pub-visibility`，改完加主题门（§6）。
+7. **跑最小门集**：`--only unused-decls,source-layout,pub-visibility`，改完加主题门（§6）。
 
 ### 9.1 每个文件的一句话 review 靶点
 

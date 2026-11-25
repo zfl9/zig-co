@@ -1,8 +1,5 @@
 //! Spawn expansion in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Spawn expansion
-// ==== Spawn expansion ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");

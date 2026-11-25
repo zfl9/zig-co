@@ -26,8 +26,8 @@ indentation or counts braces. It makes three independent layout decisions:
     literal that already has an annotation drops its redundant copy.
 
 Only whitespace-only gaps (optionally ending in the field comma or container semicolon that ends
-the preceding declaration) are rewritten. A gap holding a section banner or a free-standing
-comment is left alone and reported, because deleting prose is not a layout decision.
+the preceding declaration) are rewritten. A gap holding a free-standing comment is left alone and
+reported, because deleting prose is not a layout decision.
 
 The literal rule is not cosmetic. `T{...}` builds a complete value and stores it, while `.{...}`
 initializes the declaration's storage field by field, so the two spellings differ in what a field
@@ -291,8 +291,8 @@ def attached_comment_start(raw: bytes, declaration_start: int) -> int:
     """Return the first byte of the comment block written directly above a declaration.
 
     Only a contiguous block is attached. A blank line between a comment and the declaration makes
-    the comment free-standing prose that a blank-line rule must not move or absorb, and a section
-    banner or the file's `//!` header is a boundary rather than a declaration's documentation.
+    the comment free-standing prose that a blank-line rule must not move or absorb, and the file's
+    `//!` header is a boundary rather than a declaration's documentation.
     """
     starts = line_offsets(raw)
     line = bisect.bisect_right(starts, declaration_start) - 1
@@ -308,7 +308,7 @@ def attached_comment_start(raw: bytes, declaration_start: int) -> int:
             break
         if not stripped.startswith(b"//"):
             break
-        if stripped.startswith(b"//!") or stripped.startswith(b"// ==== "):
+        if stripped.startswith(b"//!"):
             break
         earliest = starts[index]
         index -= 1

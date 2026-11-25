@@ -32,9 +32,8 @@
 #   skip   the gate could not run: its input is missing (transcript only, today)
 # Exit codes: 0 all green; 1 at least one red; 2 no red but something was skipped.
 #
-# How many gates there are: the number of `gate ` invocation lines, nothing else. The ledger once
-# quoted 22 and then 23 while the file held 20, because sub-checks inside one gate script
-# (check-section-map.py runs three) had been counted as gates. Quote the row count:
+# How many gates there are: the number of `gate ` invocation lines, nothing else. Sub-checks inside
+# one gate script are not gates. Quote the row count:
 #     grep -cE '^[[:space:]]*gate ' work/gates.sh
 # Each gate's own comment above it says what it catches and what would notice otherwise.
 set -uo pipefail
@@ -59,7 +58,7 @@ declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 # declared gate, and duplicates would make the accounting count a gate twice.
 quick_names=(
     annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
-    build-config build-summary section-map unused-decls source-layout test-registration test-scope
+    build-config build-summary unused-decls source-layout test-registration test-scope
     source-set-rebase borrows view-liveness zir-lockstep spec-refs source-doc-refs import-boundaries
     pub-visibility log-schema failure-origins air-data walk body-containers
     suspension-graph-arms role-coverage tag-placement terminator-arms source-ast source-parsing
@@ -318,10 +317,6 @@ gate build-summary "$G/check-build-summary-default.sh"
 # real compiles to prove the flag and cache-key mapping (work/tools/gates/check-c-opt-flags.sh).
 # The emitted-body verifier's four checks are source-level now: the dynamic fault injection that
 # used to name them went away with the debug environment switches, so this gate is retired.
-# The navigation map at the top of z_lowering.zig is prose, and it outlived its sections once: it listed
-# parts 4 through 8, 11, 12 and 14 with nothing behind them. The numbering is gone, so the map and the
-# section banners are checked against each other in order (work/tools/gates/check-section-map.py).
-gate section-map python3 "$G/check-section-map.py"
 # A file-scope declaration no code references is invisible to the compiler and to every functional
 # test: it still compiles and its own body still loads. Zig has no package privacy, so a private
 # declaration is reachable only from its own file -- the same surplus for a helper, a table, and a

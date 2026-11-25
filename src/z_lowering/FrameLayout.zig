@@ -1,8 +1,5 @@
 //! Frame layout and prologue emission in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Frame layout and prologue emission
-// ==== Frame layout and prologue emission ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");

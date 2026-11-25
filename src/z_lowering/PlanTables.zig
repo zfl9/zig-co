@@ -1,8 +1,5 @@
 //! Plan tables in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Plan tables
-// ==== Plan tables ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const InternPool = @import("../InternPool.zig");

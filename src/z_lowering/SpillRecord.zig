@@ -1,8 +1,5 @@
 //! Spill record in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Spill record
-// ==== Spill record ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Type = @import("../Type.zig");

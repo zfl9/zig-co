@@ -1,8 +1,5 @@
 //! AIR view and body reader in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   AIR view and body reader
-// ==== AIR view and body reader ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

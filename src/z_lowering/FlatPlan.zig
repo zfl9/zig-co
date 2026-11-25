@@ -1,8 +1,5 @@
 //! Flat plan in the lowering pass.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Flat plan
-// ==== Flat plan ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");

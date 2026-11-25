@@ -7,9 +7,6 @@
 //! only when both readings of the same slots agree. The namespace keeps the event names (`alloc`,
 //! `callResult`, …) from reading as general-purpose helpers at file scope.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Placement audit
-// ==== Placement audit ====
 const std = @import("std");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");

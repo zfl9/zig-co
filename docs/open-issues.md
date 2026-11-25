@@ -64,8 +64,8 @@
   tag；按 arm 拆只是把 switch 摊成 12 个一臂函数，`suspension-graph-arms` 按 arm 对表。
 
 **整文件拆分已完成**：`src/z_lowering.zig` 是 53 行门面，内部实现是 `src/z_lowering/*.zig` 的 34 个
-模块；`section-map` 逐文件校验 banner，`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界，
-`test-registration` 守门面登记的 `test` 块。上面各条函数级判词仍然逐条适用。
+模块；`import-boundaries` 守 `foo.zig` + `foo/` 的模块边界，`test-registration` 守门面登记的 `test` 块。
+上面各条函数级判词仍然逐条适用。
 
 **四条 long-body 的判词**（读数 2026-11-20，树 `0dc779f8`；位置按当前树重定位）：
 不拆清单覆盖十一条有明确形状理由的长函数；原先六条未判词的 long-body 中，`dominatorIntervals`

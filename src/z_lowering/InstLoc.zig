@@ -12,9 +12,6 @@
 //! never a body slice, so a caller may append either AIR table between the location and the
 //! write-back that consumes it.
 
-// Navigation map (file order; every section banner repeats the name below).
-//   Instruction location and write-back
-// ==== Instruction location and write-back ====
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
