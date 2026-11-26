@@ -2154,6 +2154,114 @@ expect_green pub_visibility_local_type_alias \
     python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_local_type_alias/src/foo.zig" \
     --refs "$T/pub_visibility_local_type_alias/src"
 
+# A namespace-level `const`/`var` (file root or container body) holds a value with static storage:
+# `value.method(...)` selects the container's member. A resolvable declared type classifies strictly;
+# a type the facts cannot resolve (a call initializer) keeps the member by name, because the value
+# may be an instance of the audited container or a namespace alias.
+prepare pub_visibility_namespace_value
+mkdir -p "$T/pub_visibility_namespace_value/src/foo"
+cat >"$T/pub_visibility_namespace_value/src/foo.zig" <<'EOF'
+pub const Counter = @import("foo/internal.zig").Counter;
+pub const Holder = @import("foo/internal.zig").Holder;
+pub const global: Counter = .{};
+pub const deferred: Counter = make();
+pub const unknown = make();
+
+fn make() Counter {
+    return .{};
+}
+EOF
+cat >"$T/pub_visibility_namespace_value/src/foo/internal.zig" <<'EOF'
+pub const Counter = struct {
+    value: u32 = 0,
+
+    pub fn bump(self: *Counter) void {
+        self.value += 1;
+    }
+};
+
+pub const Holder = struct {
+    pub const annotated: Counter = .{};
+    pub const pointer: *Counter = undefined;
+    pub const inferred = make();
+
+    fn make() Counter {
+        return .{};
+    }
+};
+EOF
+cat >"$T/pub_visibility_namespace_value/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.Counter;
+    _ = facade.Holder;
+    facade.global.bump();
+    facade.deferred.bump();
+    facade.unknown.bump();
+    facade.Holder.annotated.bump();
+    facade.Holder.pointer.bump();
+    facade.Holder.inferred.bump();
+}
+EOF
+expect_green pub_visibility_namespace_value \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_namespace_value/src/foo.zig" \
+    --refs "$T/pub_visibility_namespace_value/src"
+
+# A resolvable declared type is strict: a value of another container with a same-named method is
+# that container's use, not evidence for the audited method.
+prepare pub_visibility_namespace_value_other
+mkdir -p "$T/pub_visibility_namespace_value_other/src/foo"
+cat >"$T/pub_visibility_namespace_value_other/src/foo.zig" <<'EOF'
+pub const Counter = @import("foo/internal.zig").Counter;
+EOF
+cat >"$T/pub_visibility_namespace_value_other/src/foo/internal.zig" <<'EOF'
+pub const Counter = struct {
+    value: u32 = 0,
+
+    pub fn bump(self: *Counter) void {
+        self.value += 1;
+    }
+};
+EOF
+cat >"$T/pub_visibility_namespace_value_other/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+const Other = struct {
+    value: u8 = 0,
+
+    pub fn bump(self: *@This()) void {
+        _ = self;
+    }
+};
+
+const other: Other = .{};
+
+fn probe() void {
+    _ = facade.Counter;
+    other.bump();
+}
+EOF
+expect_red pub_visibility_namespace_value_other \
+    'internal.zig:[0-9]+: pub fn .bump. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_namespace_value_other/src/foo.zig" \
+    --refs "$T/pub_visibility_namespace_value_other/src"
+
+# `--apply` must not remove the method a namespace-level value names.
+prepare pub_visibility_namespace_value_apply
+cp -R "$T/pub_visibility_namespace_value/." "$T/pub_visibility_namespace_value_apply/"
+python3 "$TOOLS/../audit-pub-visibility.py" \
+    --facade "$T/pub_visibility_namespace_value_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_namespace_value_apply/src" --apply >/dev/null
+expect_green pub_visibility_namespace_value_apply \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_namespace_value_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_namespace_value_apply/src"
+expect_green pub_visibility_namespace_value_survivor \
+    grep -q 'pub fn bump' "$T/pub_visibility_namespace_value_apply/src/foo/internal.zig"
+
 # A builder alias (`pub const Exposed = Builder(void)`) binds a name to the literal the builder
 # returns. Its members are reachable as `Exposed.member`, so a sibling member the importer never
 # names is a real surplus while the one it does name must stay public.

@@ -4,13 +4,17 @@
 The verdict is `work/tools/lib/pub_visibility.py`'s: a declaration is reported only when no other
 file selects its identifier as a member or callee. A member whose receiver resolves to a different
 declaration is not a use of this one. A function whose first parameter is its own namespace's value
-or pointer keeps the name-only fallback for method call syntax, and so does every nested
-declaration -- its receiver names the owner container, which no file-level fact types. A
-**file-root** static function, container, or `const`/`var` needs a resolved namespace selector, so
-an unresolved receiver keeps a method public but not an unrelated root `alloc`. A nested `pub` needs
-both a qualifying use elsewhere and an owner container that a public declaration exposes; the
-member's own header cannot expose its owner. Functions, containers, and root and nested `const`/`var` declarations are audited;
-the file-root `@This()` alias has its own check.
+or pointer keeps the name-only fallback for method call syntax. A **namespace-level `const`/`var`**
+(file root or inside a container -- both are ordinary namespace scopes to Zig) also holds a value:
+when its declared type resolves (the annotation, or the initializer of an inferred declaration),
+`value.method(...)` is classified strictly like `Namespace.method(...)`; when the type cannot be
+resolved, the member is kept by name, because the value may be an instance of the audited container
+or a namespace alias. A static function, a container, or a namespace-level `const`/`var` needs a
+resolved namespace selector otherwise, so an unresolved receiver keeps a method public but not an
+unrelated root `alloc`. A nested `pub` needs both a qualifying use elsewhere and an owner container
+that a public declaration exposes; the member's own header cannot expose its owner. Functions,
+containers, and root and nested `const`/`var` declarations are audited; the file-root `@This()`
+alias has its own check.
 `work/tools/gates/check-pub-visibility.py` runs the same analysis without the rewrite; this tool is
 the `--apply` half.
 

@@ -20,16 +20,22 @@ resolver follows an alias to what it binds, including the namespace a builder's 
 introduces, so `pub const Exposed = Builder(void)` makes `Exposed.visit()` a use of that literal's
 `visit`.
 
-Two shapes stay conservative, both because the receiver is a function-local binding the index cannot
-type. The first parameter type decides whether a function is a method: a pointer or value of its own
+Three shapes stay conservative. The first two are function-local bindings the index cannot type.
+The first parameter type decides whether a function is a method: a pointer or value of its own
 namespace (or `anytype`, which method call syntax still type-checks) keeps the name-only fallback
 because a method-call receiver such as `writer.appendInst(...)` has no inferred local type. A member
 *read* off a local also counts: Zig refuses it on a value, so a local receiver of a read is a type
-alias or a `comptime` type parameter and may name the declaration. A nested `pub` is additionally
-kept only when the owner container can leave the file through a public signature, field, or root
-alias; a member's own header cannot expose its owner, and a generic function returning a type
-exposes its body through a public alias even though the index cannot name that container. Nested
-`const`/`var` declarations are audited from the member facts, which publish their owner and span.
+alias or a `comptime` type parameter and may name the declaration. The third is a namespace-level
+`const`/`var` -- at the file root or directly in a container, both ordinary namespace scopes to Zig
+-- whose declared type the index cannot resolve (a call initializer, a relative alias, a type
+outside the indexed set): `value.method(...)` through it may name this declaration, so the fact is
+kept by name. When the declared type resolves (the annotation, or the initializer of an inferred
+declaration), the member is classified strictly like a `Namespace.member` receiver. A nested `pub`
+is additionally kept only when the owner container can leave the file through a public signature,
+field, or root alias; a member's own header cannot expose its owner, and a generic function
+returning a type exposes its body through a public alias even though the index cannot name that
+container. Nested `const`/`var` declarations are audited from the member facts, which publish their
+owner and span.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration

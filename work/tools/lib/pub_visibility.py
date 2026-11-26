@@ -12,19 +12,19 @@ is dropped before counting (otherwise every `fn init(` would read as a use of ev
 `init`). Import bindings are ordinary member facts (`@import("./x.zig").Name`), so a declaration
 another file imports is named without resolving the alias.
 
-The member fact carries the receiver span, not only its name. A root declaration is externally
-named only when a member fact's receiver resolves to that declaration (or the mention cannot be
-resolved at all); a receiver that resolves to another declaration is that declaration's use, not
-this one's. This matters because a qualified spelling such as `AllocStorage.Placement` is a member
-fact named `Placement` and would otherwise keep every `Placement` in the pass public. The index
-publishes each function's first parameter type. A function whose first parameter is its own
-namespace's value or pointer is a method: Zig's method call syntax lets an importer write
-`writer.appendInst(...)` for AirWriter's file-root function, and the local's type is outside these
-facts, so an unresolved receiver keeps it public. Every other declaration is selected through its
-namespace and needs a resolved receiver: static functions (including ones with no parameter),
-containers, and `const`/`var` declarations. `allocator.alloc` therefore does not keep an unrelated
-static `alloc` public, and a bare `entries` does not keep another container's `entries` public.
-`anytype` is treated as a method because method call syntax can still rewrite `module.call(...)` to
+The member fact carries the receiver span, not only its name. A declaration is externally named
+only when a member fact's receiver resolves to that declaration (or the mention cannot be resolved
+at all); a receiver that resolves to another declaration is that declaration's use, not this one's.
+This matters because a qualified spelling such as `AllocStorage.Placement` is a member fact named
+`Placement` and would otherwise keep every `Placement` in the pass public. The index publishes each
+function's first parameter type. A function whose first parameter is its own namespace's value or
+pointer is a method: Zig's method call syntax lets an importer write `writer.appendInst(...)` for
+AirWriter's file-root function, and the local's type is outside these facts, so an unresolved
+receiver keeps it public. Every other declaration is selected through its namespace and needs a
+resolved receiver: static functions (including ones with no parameter), containers, and
+`const`/`var` declarations. `allocator.alloc` therefore does not keep an unrelated static `alloc`
+public, and a bare `entries` does not keep another container's `entries` public. `anytype` is
+treated as a method because method call syntax can still rewrite `module.call(...)` to
 `call(module, ...)`.
 
 Nested declarations have no module path of their own. A `pub` inside a private container is still
@@ -36,24 +36,34 @@ exposes its whole body through a public alias even though the anonymous containe
 the index. A member of a container no public declaration exposes is reported however often its bare
 name appears elsewhere.
 
-Only a method may keep unresolved member evidence at file scope: its first parameter is its own
-namespace's value or pointer, so `instance.method(...)` names it without naming the container, and
-the index cannot infer the receiver's type. A static function or a `const`/`var` is selected through
-its namespace, so its member evidence has to resolve to the audited declaration; a bare name in
-another file is not enough.
+Two receiver shapes may keep unresolved member evidence. The first is a method: its first parameter
+is its own namespace's value or pointer, so `instance.method(...)` names it without naming the
+container, and the index cannot infer the receiver's type. The second is a `const`/`var` declared at
+namespace level -- at the file root or directly in a container, which is the same thing to Zig, since
+a file root is an ordinary struct. Such a declaration holds a value with static storage, and
+`value.method(...)` calls through it. The declaration's type span (the annotation, or the
+initializer when the declaration infers one) may name the container whose member the call selects:
+when it resolves, the member is classified strictly, exactly like a `Namespace.member` receiver.
+When it does not resolve (a call initializer, a relative alias, a type outside the indexed set), the
+fact is kept by name, because the value may be an instance of the audited container or a namespace
+alias. A static function, a container, and a namespace-level `const`/`var` still have to be selected
+through their namespace otherwise; a bare name in another file is not enough.
 
 A nested declaration is held to the same rule as a file-root one. Zig's grammar already says how each
 kind is reached: a static function, a container, and a `const`/`var` member are spelled
 `Namespace.name` at any depth, so their receiver is a type the resolver knows -- including the
 namespace a builder's `return struct` introduces (`pub const Exposed = Builder(void)` makes
-`Exposed.visit()` name that literal's `visit`). Only two shapes stay conservative, and both are ones
-where the receiver is a function-local binding the index cannot type:
+`Exposed.visit()` name that literal's `visit`). Exactly three shapes stay conservative:
 
   * a **method** reached through an instance (`instance.method(...)` becomes
     `method(instance, ...)`, so only the callee's name is left to go on);
   * a **member read** (`Alias.entries` where `Alias` is a local type alias or a `comptime` type
     parameter -- Zig refuses the same spelling on a value, so a local receiver of a read is a
-    namespace and may name the declaration).
+    namespace and may name the declaration);
+  * any **member fact through a namespace-level `const`/`var`** whose declared type the facts
+    cannot resolve (`const value = load();` then `value.method()`, or a field chain off such a
+    value). The value may be an instance of the audited container or a namespace alias, so the
+    name is kept; a resolvable type is classified strictly instead.
 
 The owner-exposure check still bounds what a nested `pub` can expose: the container must leave the
 file through a public signature, field, or root alias.
@@ -95,11 +105,21 @@ from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa
 THIS_ALIAS = re.compile(rb"\b(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*@This\(\)")
 # `Builder(args)`, the initializer shape that binds a name to a builder-returned container.
 BUILDER_CALL = re.compile(r"([A-Za-z_]\w*)\s*\(.*\)", re.S)
+# A namespace-level value declaration may hold a pointer to its container (`const it: *Counter`);
+# a method call through the value auto-derefs it, so the pointer spelling names the same container.
+POINTER_TYPE_PREFIX = re.compile(r"^\*\s*(?:const\s+)?(?:align\s*\([^)]*\)\s*)?")
 
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 DEFAULT_REFS = REPO_ROOT / "src"
 
 PUB_TOKEN = re.compile(rb"(?<![\w@])pub(?=\s)")
+
+
+def nonempty_span(span: dict | None) -> dict | None:
+    """Return `span` when it covers bytes, else `None` (the index spells "absent" as `{0, 0}`)."""
+    if span is None or span["end"] <= span["start"]:
+        return None
+    return span
 
 
 @dataclasses.dataclass(frozen=True)
@@ -181,11 +201,17 @@ class Scope:
 
 @dataclasses.dataclass(frozen=True)
 class Target:
-    """What a receiver path resolves to: a scope, a declaration, or a non-pass module."""
+    """What a receiver path resolves to: a scope, a declaration, or a non-pass module.
+
+    `unresolved_value` marks the one conservative answer: the path stopped at a namespace-level
+    `const`/`var` whose declared type the facts cannot resolve. The caller then keeps the member by
+    name instead of treating the unresolved receiver as missing evidence.
+    """
 
     scope: Scope | None = None
     symbol: Symbol | None = None
     external: bool = False
+    unresolved_value: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -224,6 +250,8 @@ class FileSymbols:
     scopes: dict[tuple[str, ...], dict[str, Symbol]] = dataclasses.field(default_factory=dict)
     root_declarations: dict[str, dict] = dataclasses.field(default_factory=dict)
     facts_by_name: dict[str, list[dict]] = dataclasses.field(default_factory=dict)
+    initializer_by_span: dict[tuple[int, int], dict] = dataclasses.field(default_factory=dict)
+    member_by_identity: dict[tuple[tuple[str, ...], str], dict] = dataclasses.field(default_factory=dict)
     member_by_span: dict[tuple[int, int], dict] = dataclasses.field(default_factory=dict)
     call_spans: set[tuple[int, int]] = dataclasses.field(default_factory=set)
     call_header_offsets: set[int] = dataclasses.field(default_factory=set)
@@ -235,6 +263,18 @@ class FileSymbols:
             if item["name"] is not None
         }
         self.build_containers()
+        self.initializer_by_span = {
+            (fact["span"]["start"], fact["span"]["end"]): fact
+            for fact in self.record.get("initializers", ())
+        }
+        # A declaration's type span is published on the member fact (or the root fact); a literal
+        # initializer fact carries the literal's own type expression, so it is preferred when it
+        # exists. The identity map answers the member lookup below without rescanning the list.
+        for member in self.record["members"]:
+            owner = self.container_paths.get(member["container_id"])
+            if owner is None:
+                continue
+            self.member_by_identity[(owner, member["name"])] = member
         self.build_scopes()
         self.build_facts()
 
@@ -393,14 +433,84 @@ class FileSymbols:
             value = value[:-1].rstrip()
         return value
 
-    def root_target(self, name: str, workspace: Workspace, seen: frozenset) -> Target | None:
-        item = self.root_declarations.get(name)
+    def declaration_type_text(self, symbol: Symbol) -> str | None:
+        """Return the declared type of a namespace-level `const`/`var`, when the index publishes one.
+
+        The type is the annotation, or the initializer for a declaration that infers it. The index
+        publishes it for a root and a container-level declaration alike; a literal initializer fact
+        carries the literal's own type expression, which is more precise than the inferred span on
+        the declaration (that one covers the whole initializer expression), so the initializer fact
+        wins when it exists. A declaration whose type is neither annotated nor a literal of a known
+        type answers `None`, and the caller stays conservative.
+        """
+        span = None
+        if symbol.owner == () and symbol.name in self.root_declarations:
+            item = self.root_declarations[symbol.name]
+            fact = self.initializer_by_span.get((item["span"]["start"], item["span"]["end"]))
+            if fact is not None:
+                span = nonempty_span(fact.get("type_span")) or nonempty_span(fact.get("annotation_span"))
+            if span is None:
+                # A non-literal initializer has no initializer fact; the declaration still
+                # publishes its annotation (or the inferred initializer) as `type_span`.
+                span = nonempty_span(item.get("type_span"))
+        else:
+            member = self.member_by_identity.get((symbol.owner, symbol.name))
+            if member is None:
+                return None
+            fact = self.initializer_by_span.get((member["span"]["start"], member["span"]["end"]))
+            if fact is not None:
+                span = nonempty_span(fact.get("type_span")) or nonempty_span(fact.get("annotation_span"))
+            if span is None:
+                span = nonempty_span(member.get("type_span"))
+        if span is None:
+            return None
+        text = self.source.slice(span).strip()
+        return text or None
+
+    def namespace_value_type(self, symbol: Symbol, workspace: Workspace, seen: frozenset = frozenset()) -> Target | None:
+        """Return the container a namespace-level `const`/`var` value's declared type names.
+
+        The declaration holds a value with static storage: at the file root or directly in a
+        container, which is the same namespace shape to Zig because a file root is an ordinary
+        struct. `value.method(...)` selects the member through that value, so a resolvable type
+        gives the member the same owner-qualified identity a `Namespace.member` receiver has. A
+        type the facts cannot name answers `None`, and the caller keeps the member by name; an
+        alias that itself resolves to a value is followed until it names a container or stops.
+        """
+        if symbol.kind not in ("const", "var"):
+            return None
+        key = (symbol.path, symbol.owner, symbol.name)
+        if key in seen:
+            return None
+        text = self.declaration_type_text(symbol)
+        if text is None:
+            return None
+        text = POINTER_TYPE_PREFIX.sub("", text, count=1).strip()
+        receiver = parse_receiver(text)
+        if receiver is None or receiver.start != 0:
+            return None
+        target = self.resolve_receiver(receiver, workspace, frozenset(), Scope(self.path, symbol.owner))
+        if target is None or target.external:
+            return None
+        if target.scope is not None:
+            return target
+        if target.symbol is not None:
+            return self.namespace_value_type(target.symbol, workspace, seen | {key})
+        return None
+
+    def root_target(self, name: str, workspace: Workspace, seen: frozenset, scope: Scope | None = None) -> Target | None:
+        scope = scope or Scope(self.path)
+        item = self.root_declarations.get(name) if scope.owner == () else None
         if item is not None and item.get("is_import"):
             receiver = parse_receiver(self.initializer(item))
             if receiver is None or receiver.start != 0 or receiver.import_spec is None:
                 return Target(external=True)
             return self.import_target(receiver.import_spec, workspace)
-        symbol = self.symbol_at(Scope(self.path), name)
+        symbol = self.symbol_at(scope, name)
+        if symbol is None and scope.owner != ():
+            # A container body also sees the file's declarations; a name it does not declare itself
+            # resolves at the root, the way Zig's lexical lookup does.
+            return self.root_target(name, workspace, seen, Scope(self.path))
         if symbol is None:
             return None
         if symbol.kind == "container":
@@ -444,20 +554,37 @@ class FileSymbols:
             return Target(external=True)
         return Target(scope=Scope(resolved))
 
-    def resolve_receiver(self, receiver: ReceiverPath, workspace: Workspace, seen: frozenset) -> Target | None:
+    def resolve_receiver(
+        self,
+        receiver: ReceiverPath,
+        workspace: Workspace,
+        seen: frozenset,
+        start: Scope | None = None,
+    ) -> Target | None:
         if receiver.import_spec is not None:
             target = self.import_target(receiver.import_spec, workspace)
             parts = receiver.parts
         else:
             if not receiver.parts:
                 return None
-            target = self.root_target(receiver.parts[0], workspace, seen)
+            target = self.root_target(receiver.parts[0], workspace, seen, start)
             parts = receiver.parts[1:]
         for part in parts:
             if target is None or target.external:
                 return target
             if target.scope is None:
-                return None
+                # The path runs through a value with static storage: its declared type may name the
+                # container the next selector belongs to. When the type cannot be resolved the
+                # answer is not "missing evidence" -- the value may be an instance or a namespace
+                # alias -- so the marker sends the caller to the name-only fallback.
+                if target.symbol is not None and target.symbol.kind in ("const", "var"):
+                    resolved = self.namespace_value_type(target.symbol, workspace, seen)
+                    if resolved is not None:
+                        target = resolved
+                    else:
+                        return Target(symbol=target.symbol, unresolved_value=True)
+                else:
+                    return None
             other = workspace.file(target.scope.path)
             symbol = other.symbol_at(target.scope, part)
             if symbol is None:
@@ -467,44 +594,70 @@ class FileSymbols:
             target = followed_symbol_target(other, symbol, workspace, seen)
         return target
 
-    def classify_member(self, fact: dict, identity: tuple[pathlib.Path, tuple[str, ...], str], workspace: Workspace) -> str:
+    def classify_member(
+        self,
+        fact: dict,
+        identity: tuple[pathlib.Path, tuple[str, ...], str],
+        workspace: Workspace,
+        read: bool,
+    ) -> tuple[str, bool]:
         """Return how this member fact relates to the audited declaration.
 
-        Three answers, because two of them need opposite handling downstream: `exact` names the
-        audited declaration, `other` names a different declaration the resolver could reach, and
-        `unknown` means these facts cannot say -- no receiver at all, or a receiver rooted in a name
-        no file-level fact types (`self.helper`, a function-local alias, a generic factory call).
+        The first value is one of three answers, because two of them need opposite handling
+        downstream: `exact` names the audited declaration, `other` names a different declaration
+        the resolver could reach, and `unknown` means these facts cannot say -- no receiver at all,
+        or a receiver rooted in a name no file-level fact types (`self.helper`, a function-local
+        alias, a generic factory call). The second value marks the one `unknown` that must stay
+        conservative: the receiver is a namespace-level `const`/`var` whose declared type the facts
+        cannot resolve, so the member may name this declaration through a value or namespace alias.
+        `read` separates a member read from a call, because a read off a value whose type resolved is
+        a field access, and a field is not a declaration.
         """
         receiver = parse_receiver(self.source.slice(fact["base"]))
         if receiver is None:
             # A member read with no receiver (`entries`) is a local or an implicit `self`; it cannot
             # spell another file's declaration, so it is no evidence either way.
-            return "unknown"
+            return "unknown", False
         target = self.resolve_receiver(receiver, workspace, frozenset())
         if target is None:
-            return "unknown"
+            return "unknown", False
         if target.external:
-            return "other"
+            return "other", False
+        if target.unresolved_value:
+            return "unknown", True
         if target.scope is None:
-            return "unknown"
+            if target.symbol is not None and target.symbol.kind in ("const", "var"):
+                resolved = self.namespace_value_type(target.symbol, workspace)
+                if resolved is None:
+                    return "unknown", True
+                if read:
+                    # The receiver is a value of that container type, not the type itself: a
+                    # member read off it is a field access, and a field is not a declaration.
+                    return "unknown", False
+                target = resolved
+            else:
+                return "unknown", False
         other = workspace.file(target.scope.path)
         symbol = other.symbol_at(target.scope, self.source.slice(fact["name"]))
         if symbol is None:
-            return "unknown"
+            return "unknown", False
         if symbol.identity == identity:
-            return "exact"
+            return "exact", False
+        if not read and symbol.kind != "fn":
+            # A call selects a function (or an alias of one); a container has no call value.
+            return "unknown", False
         resolved = followed_symbol_target(other, symbol, workspace, frozenset())
         if resolved.symbol is not None and resolved.symbol.identity == identity:
-            return "exact"
+            return "exact", False
         if resolved.symbol is not None and resolved.symbol.kind != "container":
-            return "other"
+            return "other", False
         if resolved.scope is not None:
             target = resolved
             other = workspace.file(target.scope.path)
             symbol = other.symbol_at(target.scope, self.source.slice(fact["name"]))
             if symbol is not None:
-                return "exact" if symbol.identity == identity else "other"
-        return "other"
+                return ("exact", False) if symbol.identity == identity else ("other", False)
+        return "other", False
 
 
 @dataclasses.dataclass
@@ -1014,11 +1167,10 @@ def local_rooted_receiver(file: FileSymbols, fact: dict) -> bool:
     member read off it can be a method call on an instance and nothing in these facts can say which
     declaration answers it -- the one shape that has to stay conservative.
 
-    Any other root is a name the resolver does know: a file-scope declaration, an import, or
-    `@import("...")` directly. Zig does not let static functions, containers, or `const`/`var`
-    members be reached through an instance (`instance.staticFn()` and `instance.entries` are both
-    compile errors), so those members must be spelled `Namespace.name` and their receiver is
-    resolvable. An unresolved receiver there is missing evidence, never a use.
+    Any other root is a name the resolver does know: a namespace-level declaration, an import, or
+    `@import("...")` directly. A namespace-level `const`/`var` is the one known root whose type may
+    still be missing; `classify_member` answers that case separately (a resolvable type classifies
+    strictly, an unresolvable one keeps the fact by name).
     """
     receiver = parse_receiver(file.source.slice(fact["base"]))
     if receiver is None or receiver.import_spec is not None or not receiver.parts:
@@ -1034,15 +1186,20 @@ def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Pa
     this declaration's owner-qualified identity, so a same-named member of another container is not
     evidence.
 
-    What stays conservative is a fact whose receiver is a function-local binding
-    (`local_rooted_receiver`), and only in the two shapes Zig permits:
+    What stays conservative are the facts whose receiver is a function-local binding
+    (`local_rooted_receiver`) or a namespace-level `const`/`var` whose declared type the facts
+    cannot resolve (`classify_member`'s second value):
 
       * a **method** called through an instance -- `value.method(...)` is rewritten to
         `method(value, ...)`, so the callee's name is the only handle these facts have;
       * a **member read** -- `Alias.entries` where `Alias` is a local type alias or a `comptime`
         type parameter. Zig refuses the same spelling on a value (`no field named 'entries' in
         struct`), so a read whose receiver is local must be a namespace and can name this
-        declaration.
+        declaration;
+      * any **member fact through a namespace-level `const`/`var`** whose declared type is not in
+        the facts -- the value may be an instance of this declaration's container or a namespace
+        alias. When the declared type resolves, the fact is classified strictly like a
+        `Namespace.member` receiver, so a same-named member of another container is not evidence.
 
     Every other shape is spelled `Namespace.name` by the language and must resolve. In particular a
     **static function** is never callable through an instance (`instance.staticFn()` does not
@@ -1072,11 +1229,16 @@ def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Pa
                 continue
             probe = fact
             read = True
-        decision = file.classify_member(probe, decl.identity, workspace)
+        decision, unresolved_value = file.classify_member(probe, decl.identity, workspace, read)
         if decision == "exact":
             return True
         if decision == "other":
             continue
+        # A namespace-level `const`/`var` whose declared type the facts cannot resolve is kept by
+        # name: the value may be an instance of the audited container or a namespace alias, and
+        # proving otherwise is exactly what the missing type would have answered.
+        if unresolved_value:
+            return True
         if not local_rooted_receiver(file, probe):
             continue
         if read or decl.receiver_callable:
