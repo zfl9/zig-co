@@ -11,6 +11,45 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
+### 修复 `void` caller 的 zcall 直投 ICE（最高优先级）
+
+**症状**：`void` 返回的 zfn 里，把非 `void` zcall 结果存进本地，编译器 abort（rc=134）：
+
+```text
+z_lowering ICE: call result delivered to the result location without one: inst=...
+Emitter.callResultLocation (Emitter.zig:274) → emitChildCall → emitZCall
+```
+
+最小复现：
+
+```zig
+zfn leaf() u32 {
+    _ = @yield();
+    return 42;
+}
+zfn caller() void {
+    var x: u32 = 0;
+    x = zcall leaf();
+    _ = x;
+}
+```
+
+临时取证文件在 `work/tmp/scratch/void-caller-store.zig`（未跟踪）。现有语料有 `void` zfn +
+zcall，但没有“`void` caller + 单消费者 store 到本地”的 `.store` 直投组合，所以没抓到。
+
+**机理**：`Emitter.callResultLocation` 在 `switch (target)` 之前无条件
+`requirePresent(self.result_ptr, ...)`。`void` zfn 没有函数结果位置，`self.result_ptr == null`；
+但只有 `.result` 目标需要它，`.container` 与 `.store` 都不需要。当前顺序把 `.store` 目标也
+判成“缺 result location”，是 emitter 内部顺序错误，不是程序非法。
+
+**修法**：把 `requirePresent(self.result_ptr, ...)` 移进 `.result =>` 臂（或等价惰性取值），
+让 `.container` / `.store` 不读 `self.result_ptr`；`.result` 臂保留原 ICE 作为契约检查。
+
+**铁证与验收**：`tests-bug/zcall-void-caller-local-store-ice.zig` 已登记，`run-bug.sh` 报
+`CRASH`（rc=134）。修复后把该用例转正到 `tests/`（文件名写断言，如
+`zcall-void-caller-local-store.zig`）并从 `tests-bug/` 删除；再跑 `build.sh`、
+`run-tests.sh zcall` 与 `gates.sh`，收口/里程碑按编译器源码改动口径补全量矩阵。
+
 ### 删除 `delivery_cell` 机制（最高优先级）
 
 **排期**：用户裁定 2026-11-27，**当前 open 条目中优先级最高**，下一批 lowering pass 改动处理。
