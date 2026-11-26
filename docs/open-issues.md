@@ -11,6 +11,59 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
+### 删除 `delivery_cell` 机制（最高优先级）
+
+**排期**：用户裁定 2026-11-27，**当前 open 条目中优先级最高**，下一批 lowering pass 改动处理。
+动作是整条删除，不再按“重放写者省帧槽”的替代方案排期；若将来仍要保住这些 `direct` 站点，
+按新条目重新裁定。
+
+**现状**：`store delivery` 的目的地底部是 Sema 为形参物化的一次性 cell（`p_temp = p`、
+`arr_temp = arr`）。`DeliveryStep.load` + `singleWrittenCell` + `PromotionReason.delivery_cell`
+让该 cell 进帧，换得 3 个站点从 caller-side `stack` 变 `direct`（`derived-param-field` 两站点、
+`derived-index` 一站点）。读数（2026-11-16，Debug，699/700 例，`perf-baseline.md` §2.33/§2.34）：
+`call-result-placement total=364 direct=85 stack=211 frame=68`，这 3 个站点占 direct 的 3/85；
+帧字节 `derived-index` 40→56 B、`bump_ordinary` 32→40 B、`bump_loop` Δ0。
+
+**裁定理由**：
+
+- 不是正确性机制：准入失败就退 caller-side slot，该路径本身由负向钉证明结果正确；删除去掉的
+  是一条优化，不是一种保护。
+- 帧字节方向不利：+8/+16 B 是常驻 `locals`，换掉的是每驱入口区栈槽与一次拷贝。
+  `perf-baseline.md` §2.33 的“搬迁不是净增”按帧＋栈总量成立，不改变常驻帧变大的事实。
+- 覆盖面太小：3/85 direct、3/364 total；全量 700 例中只有 2 个单元因此新进帧。
+- 维护成本集中在最脆的一段：`singleWrittenCell` 要同时证明单写、写在所有读之前、写在所有挂起
+  之前，并对未知 tag fail-closed；cleanup body 在发射序尾部还会让位置比较与执行顺序相反。
+  判据与管道约 200 行源码，为 3 个站点维持这种证明不划算。
+- 窄替代已写明但不另立 open 条目：`held` / `param` 根可重放写者右值而零 cell 槽，且这两个正向
+  形状正是那两类；若它也不值得单独立项，直接删除更干净。
+
+**删除后的形状**：`AllocStorage.PromotionReason` 只剩 `crosses_suspend` 与 `address_escape`，
+`decidePlacement` 不再接收合成标记；`Delivery` 只剩交付准入与地点派生（`CallResultTarget`、
+`StoreDestinationOrigin`、`DeliveryPlace` 的 `held`/`local`/`param`/`nav` 根及 `field_ptr`/
+`bitcast`/`slice_elem_ptr` 步骤），不再证明 cell 内容稳定性，也不向局部提升输出理由。
+
+**删除面**：
+
+- `Delivery.zig`：`DeliveryStep.load`、`compileDeliveryPlace` 的 `.load` 分支、`admittedCellOf`、
+  `structuralLoadCellOf`、`singleWrittenCell`、`markDeliveryCells` / `markDeliveryCellsOf`，以及
+  `StoreDeliveryAdmission` 的相位断言中只服务该判据的部分；
+- `Emitter.zig`：`replayDeliveryPlace` 的 `.load` 臂；
+- `PlanTables.zig`：`delivery_cells` 表及其 deinit 与注释；
+- `AllocStorage.zig`：`PromotionReason.delivery_cell`、`DecisionInput.delivery_cell`、
+  `decidePlacement` 的 `.note`、主理由严重度分支中的该成员及其单测；
+- `SlotLayout.zig`：`markDeliveryCells` 调用与 `.delivery_cell` 实参；
+- 门与语料：`check-log-schema.py` 的 `PROMOTION_REASONS`、`check-placement-reach.py` 的 3 个正向钉
+  与 2 个负向钉、`sweep-gate-teeth.sh` 的牙齿、两个 `zcall-store-delivery-*` 用例的说明；
+  `maintenance.md`、`failure-handling.md`、`glossary.md`、`perf-baseline.md` 与讨论档中对该理由
+  和该步骤的现行描述同批改。
+
+**验收**：3 个正向钉改为 caller-side slot（`derived-param-field` `direct=2 stack=0` →
+`direct=0 stack=2`，`derived-index` `direct=1 stack=0` → `direct=0 stack=1`）；负向两例保留为
+普通 stack 钉；`alloc-promotion: reason=delivery_cell` 不再可达，词表删除一项，
+`alloc-promotion-also` 的其余理由保持原样。重建后按改动面跑 `run-tests.sh zcall`、
+`run-reject.sh`、`run-unit.sh z_lowering`、`gates.sh`，水线按新读数重取（Debug 口径，
+Release 不隐含通过）。
+
 ### lowering pass 长尾过程体的拆分点
 
 **症状**：整文件拆分已完成；`BodyEmission` 落地后 `lowerZFnBodyInner` 的 long-body 读数退出
@@ -115,46 +168,6 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 **回归钉**：`BodyEmission`（`lowerZFnBodyInner` 的 emission 半段）动 `air-data`、`body-containers`、
 `suspension-graph-arms`、`dispatch-shape` 与 `zcall-frame-transfer`、`zcall-pc-store`、
 `zcall-tail-cancel`。
-
-### 投放点读回的单元可以由“重放写者”省掉帧槽
-
-**定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修
-（`DeliveryStep.load` + `singleWrittenCell` + `PromotionReason.delivery_cell`），代价是每个这样的单元
-一个帧槽；实测：`derived-index` 的 zfn `40 → 56` B（`[]u32` 临时量一个 16 B 槽）、`bump_ordinary`
-`32 → 40`（`*Counter` 临时量一个 8 B 槽），而 `bump_loop`（`64 → 64`）与负向对照（`56 → 56`）都是 `0`
-——它们的单元原本就被 `crosses_suspend` 提升了。读数与测法在 `perf-baseline.md` §2.33（2026-11-16，改前 `ef756ea4`／改后 `8c2f1048`）。
-
-**机理**：这些单元都是 Sema 为形参建的一次性临时量，写者是**一条把形参值拷进临时量**的 `store`
-（`p_temp = p`、`arr_temp = arr`），右值就是形参本身的值。所以目的地不必读回单元，而是在投放点把
-形参的值重新取出来，再走同一条投影链：
-
-* `*Counter` 那一例，形参的值是一个指针，落在 `.arg`（隐藏或用户形参）上，`compileDeliveryPlace`
-  已经把它编成 `bitcast(param_slot)`；目的地变成 `field_ptr(bitcast(param_slot), 场)`，两步，零帧槽。
-* `[]u32` 那一例，形参的值是 ABI 写进形参槽的 16 B 切片聚合，不是一条可重发的指针步骤。要省掉临时量
-  的槽，就得让读回判据接受**形参槽**作为单元（序言写一次、此后只读，稳定性比“单写单元”更强），
-  即 `bitcast(param_slot)` + `load` + `slice_elem_ptr`。这条分支现在没有：`admittedCellOf` 只认
-  `alloc_frame` 里的 `.alloc`，形参槽不在 `alloc_frame`。
-
-**边界（这条判据真正的难点，不是“取右值”这一步）**：重放写者等于假定右值在写点与读点之间不变，
-而单元里的那份是**拷贝**，拷贝天然抗改写。因此写者重放只能接“值不可变”的根：`held`（interned 常量
-地址）与 `param`（序言写一次、此后只读）。`local`／`nav` 根的写者不行——`q = 别的; p_temp = q;` 之后
-重放 `q` 的 place 会读到新值，而读回单元读到的是写点那一刻的拷贝；`nav` 根还要再叠线程问题。不满足
-就退回读回判据，也就是现在的路径。
-
-**若做，改动面**：`compileDeliveryPlace` 的 `.load` 分支先试“写者的右值 place + 受限根集合”（指针
-那例），再试“单元是形参槽”（切片那例，`admittedCellOf` 增加形参槽分支），最后才走现在的
-`admittedCellOf`；`markDeliveryCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
-三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
-
-**若做的验收**：`derived-index` 与 `bump_ordinary` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数
-不变（`derived-index direct=1`、`derived-param-field direct=2`）；`delivery_cell` 因此在现有语料里
-**不再可达**，必须同批补一例正向形状让读回判据仍有语料（例如单元装的是 main body 里一次 call 的结果），
-外加一例负向对照证明 `local`／`nav` 根的写者**不**走重放；`check-placement-reach.py` 的精确计数与
-§2 水线、`perf-baseline.md` 同批更新；全新水线，语料数随新增用例走。
-
-**不做的代价（即现状）**：每个这样的单元一个帧槽（8／16 B 级），随 task 常驻；换来的是判据只有一条
-（任意单写值），且 16 例精确计数（含写两次与运行期索引两例反向对照）已经把它钉住。边界也写在
-`maintenance.md` §1.2.3 与 `perf-baseline.md` §2.33，读者不会以为“读回”是唯一写法。
 
 ### 普通 spill 的 load 尚未按 segment 共享
 
