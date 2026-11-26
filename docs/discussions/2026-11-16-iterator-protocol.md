@@ -487,7 +487,7 @@ comptime {
 
 ```text
 error: inline for cannot iterate an iterator
-note: use a normal for; a comptime block executes it at comptime without unrolling
+note: use 'for'; a comptime block executes it at comptime without unrolling
 ```
 
 这与“comptime 上下文中的普通 `for`”不冲突：后者由 Sema 执行 comptime 控制流，不承诺把循环体
@@ -512,7 +512,7 @@ v1 的规则：
 诊断：
 
 ```text
-error: cannot combine an iterator with an indexable or bounded-range for operand
+error: cannot combine an iterator with an indexable or bounded-range operand
 note: the iterator has no length, so the equal-length rule cannot be checked
 note: use an unbounded index range '0..' if an index is needed
 ```
@@ -520,7 +520,7 @@ note: use an unbounded index range '0..' if an index is needed
 多个迭代器：
 
 ```text
-error: a for loop supports at most one iterator operand
+error: a loop supports at most one iterator operand
 ```
 
 zip 语义、多迭代器、迭代器与数组的混合都不在 v1。将来若要支持，需要单独定义终止规则并实现
@@ -887,13 +887,13 @@ for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty
 | `next` 不是函数/签名错误 | `'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'` | 指向声明位置 |
 | 非 optional 返回 | `iterator 'next' must return an optional type, found '...'` | `'for' stops when 'next' returns null` |
 | 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'` |
-| 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the for loop starts` |
+| 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the loop starts` |
 | `zfn` 作为普通 `for` 的 `next` | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call`；可挂起形式是 `zfor`，见 `2026-11-17-zfn-iterator-next.md` |
 | const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'` |
 | `\|*x\|` 捕获迭代器 | `cannot capture a reference to an iterator element` | `capture the value; if 'next' returns '?*T', the value is already a pointer` |
-| 混用 | `cannot combine an iterator with an indexable or bounded-range for operand` | `iterator here`、`indexable operand here` 或 `bounded range here`（指向具体输入）；`the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
-| 多迭代器 | `a for loop supports at most one iterator operand` | — |
-| inline for | `inline for cannot iterate an iterator` | `use a normal for; a comptime block executes it at comptime without unrolling` |
+| 混用 | `cannot combine an iterator with an indexable or bounded-range operand` | `iterator here`、`indexable operand here` 或 `bounded range here`（指向具体输入）；`the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
+| 多迭代器 | `a loop supports at most one iterator operand` | — |
+| inline for | `inline for cannot iterate an iterator` | `use 'for'; a comptime block executes it at comptime without unrolling` |
 | comptime-only 迭代器或 payload（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note；把整个循环放进 comptime 上下文 |
 
 `next(Self)` 不改变操作数规则：值操作数 `for (it)` 复制后调用，指针操作数 `for (&it)` 借用；

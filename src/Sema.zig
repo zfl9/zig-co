@@ -4615,7 +4615,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "inline for cannot iterate an iterator", .{});
             errdefer msg.destroy(gpa);
-            try sema.errNote(src, msg, "use a normal for; a comptime block executes it at comptime without unrolling", .{});
+            try sema.errNote(src, msg, "use 'for'; a comptime block executes it at comptime without unrolling", .{});
             break :msg msg;
         });
     }
@@ -4872,7 +4872,7 @@ fn failWithGenericForIteratorNext(
     return sema.failWithOwnedErrorMsg(block, msg: {
         const msg = try sema.errMsg(src, "iterator 'next' must have a concrete signature", .{});
         errdefer msg.destroy(sema.gpa);
-        try sema.errNote(src, msg, "the payload type must be known when the for loop starts", .{});
+        try sema.errNote(src, msg, "the payload type must be known when the loop starts", .{});
         try sema.errNote(decl_src, msg, "declared here", .{});
         break :msg msg;
     });
@@ -5147,7 +5147,7 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // rule: at most one iterator, and nothing else that would need a length.
     if (iterator_count > 1) {
         const msg = msg: {
-            const msg = try sema.errMsg(src, "a for loop supports at most one iterator operand", .{});
+            const msg = try sema.errMsg(src, "a loop supports at most one iterator operand", .{});
             errdefer msg.destroy(gpa);
             for (arg_pairs, 0..) |zir_arg_pair, i_usize| {
                 if (zir_arg_pair[1] != .none) continue;
@@ -5168,7 +5168,7 @@ fn zirForLen(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     }
     if (iterator_count > 0 and indexable_or_bounded_range_count > 0) {
         const msg = msg: {
-            const msg = try sema.errMsg(src, "cannot combine an iterator with an indexable or bounded-range for operand", .{});
+            const msg = try sema.errMsg(src, "cannot combine an iterator with an indexable or bounded-range operand", .{});
             errdefer msg.destroy(gpa);
             // Name each participating input: the conflict is between operands,
             // and the `for` node alone does not say which ones are incompatible.

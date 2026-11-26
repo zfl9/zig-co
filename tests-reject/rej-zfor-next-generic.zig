@@ -1,5 +1,5 @@
 // error: iterator 'next' must have a concrete signature
-// note: the payload type must be known when the for loop starts
+// note: the payload type must be known when the loop starts
 // A generic `next` has no registered user return type yet, so the loop cannot know the payload.
 const std = @import("std");
 

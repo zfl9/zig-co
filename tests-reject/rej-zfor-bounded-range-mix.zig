@@ -1,4 +1,4 @@
-// error: cannot combine an iterator with an indexable or bounded-range for operand
+// error: cannot combine an iterator with an indexable or bounded-range operand
 // note: use an unbounded index range '0..' if an index is needed
 // A bounded range would need a length the iterator does not have, so only `0..` pairs with it.
 const std = @import("std");

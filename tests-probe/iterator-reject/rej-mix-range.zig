@@ -1,4 +1,4 @@
-// error: cannot combine an iterator with an indexable or bounded-range for operand
+// error: cannot combine an iterator with an indexable or bounded-range operand
 // note: iterator here
 // note: bounded range here
 // note: the iterator has no length, so the equal-length rule cannot be checked
