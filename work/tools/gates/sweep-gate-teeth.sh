@@ -844,6 +844,22 @@ PY
 expect_red tagplace 'TagSets.non_register members with no arm' python3 "$TOOLS/check-tag-placement.py" \
     --file "$T/tagplace/z_lowering.zig"
 
+# A mirror table that silently loses a member: the comptime pin still builds, because it only
+# iterates the members the mirror names, while the arm the mirror guards stops auditing that tag.
+# The gate is the only reader that compares the mirror with its set, so this removal is the shape
+# only it can catch.
+clone_lowering tagplace_mirror
+python3 - "$T/tagplace_mirror/z_lowering/TagSets.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "const no_op_debug_arm = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr, .dbg_arg_inline };"
+assert t.count(old) == 1
+new = "const no_op_debug_arm = [_]Air.Inst.Tag{ .dbg_var_val, .dbg_var_ptr };"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red tagplace_mirror 'no_op_debug_arm and emits_nothing disagree: dbg_arg_inline' \
+    python3 "$TOOLS/check-tag-placement.py" --file "$T/tagplace_mirror/z_lowering.zig"
+
 # 6. ZIR data lockstep: a FieldEnum member removed.
 prepare zir
 cp "$PROJ_ROOT/lib/std/zig/Zir.zig" "$T/zir/Zir.zig"
