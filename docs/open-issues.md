@@ -213,19 +213,27 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `d91cbf54ae9a9af9a19ec94b4b4e483515864f72b4f8de542e93e0d95fca8007`
+指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-26，Debug，批量）：`./work/build.sh` **BUILD OK**；
-全量 `./work/run-tests.sh` **701/701 PASS**；`./work/run-reject.sh` **100/100 REJECT**；
-`./work/run-unit.sh` **120/120**（`z_lowering` 过滤 **71/71**）；
-`./work/gates.sh` **pass=47 red=0 skip=0 (total=47)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**116/116**。
+本指纹上的读数（2026-11-26）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+全量 `./work/run-tests.sh` **716/716 PASS**；`./work/run-reject.sh` **118/118 REJECT**；
+`./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
+**18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
+`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**128/128**。
+
+发布档读数（同一指纹，stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：
+ReleaseSafe 全量 **716/716 PASS**、iterator **19/19 PASS**；ReleaseFast 全量 **715/716**
+（唯一 `resume-after-done-panics` 是用例头标注的 safety-only 形状）、iterator **19/19 PASS**；
+ReleaseSmall 全量 **715/716**（同一 safety-only 用例）、iterator **19/19 PASS**。两份拒绝语料
+只在 Debug 跑过；发布档不隐含拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 47：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 48：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
-`source-set-rebase` 在集合内。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
+`source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
+transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
 自己那条水线；门集合变了就整套重测后重写本段，不拿旧读数加新增项去算一个总数。
 
 十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
@@ -242,12 +250,10 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 失败运输口径：拒绝走 `error.ZLoweringFail` + body 边界的 `FailureSink.first`（`refuse` 记录、`absorb` 收下并断言原因在），
 `OutOfMemory`／`AnalysisFail` 原样传播；`.failure` 值返回与 `FailureOr(T)` 已退役，判据与门的纪律在
 `failure-handling.md` 的“拒绝通道”“回滚边界”与 `work/tools/gates/check-failure-origins.py`。
-本指纹的失败分类不变：`EmittedBody.check` 的重复 `z_label` id、`SpillAnalysis.analyze` 的零宽定义与
+本指纹的失败分类：`EmittedBody.check` 的重复 `z_label` id、`SpillAnalysis.analyze` 的零宽定义与
 `emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
 `.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的
 ICE；panic 只留给带不回去的站点，判据在 `failure-handling.md` 的“进程内失败”与“判定流程”。
-
-ReleaseSafe / ReleaseFast / ReleaseSmall **未在本指纹复跑**（不复跑，不隐含通过）。
 
 指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），
 不拿旧指纹对账。更早的水线与每轮读数在 git 历史里。
