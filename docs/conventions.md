@@ -762,6 +762,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 **先算容量 → 一次性 `ensureUnusedCapacity` → 再借用 → 全程 `Assume*`**；此后不得再出现可增长的
 `addExtra`/`append`。body 一律经 `BodyRef`（偏移句柄，每次 `get()` 从 live 表重算基址）或
 `BodyCursor`（循环形，每次 `next()` 重算基址）持有，禁止把切片绑在可能增长的语句两边。
+**跨调用不借**：`resolveValue`／`ensureFuncBodyUpToDate` 会重入 Sema（经它到达另一个体自己的
+`analyzeFnBodyInner`），切片与 `AirView` 不许跨过这类调用——借用门对跨文件调用假定 pure，
+这一侧的合法性只能靠“偏移先存值、重入后再取表”写出来。
 
 完整规则与门（`work/tools/gates/check-borrow-lifetimes.py`）见 `docs/failure-handling.md` 的
 “借用纪律”节，以该节为准；本节只记这条纪律本身。
@@ -896,6 +899,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 动词 | 语义 | 失败通道 |
 |---|---|---|
 | `alwaysAssert` / `debugAssert` | 断言原语：前者 always-on，后者是 `std.debug.assert` 的别名 | `alwaysAssert` 失败走 `abortCompilation`；`debugAssert` 随构建模式消失 |
+| `require*` | 值位置必有值的解包（目前只有 `requirePresent`：查表想必命中的 optional） | 缺失走 `abortCompilation`；它是 `.?` 的唯一替代，`.?` 本 pass 禁用 |
 | `assert*` | 高层具名断言（结构上用户形状不可能使其为假） | panic，经 `abortCompilation` |
 | `check*` | 判定 | 返回 bool/原因；检查自身拥有已分类失败时 `return sink.refuse(failure)`（产出 `error.ZLoweringFail`），由调用方传播或回滚 |
 | `fail*` | 已知失败点的 fail-fast（写诊断/返回错误） | 返回错误/诊断；不再继续 |
@@ -917,8 +921,11 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   用 `?T`，不要让 null 兼表拒绝，也不要为 spawn 另开一套结果联合（旧的 `FailureOr(T)` 已退役：
   值返回会让 `errdefer` 失效）。
 - `abortCompilation` 是唯一的 always-on、`noreturn` 内部失败出口；值位置（`orelse`、`catch`、
-  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它；两者的报文都接受
-  fmt 与 args（无参数写 `.{}`），所以一条不变量能在崩溃现场印出对不上的那两个值。
+  `else =>`、`return`）直接用它。`alwaysAssert` 只负责布尔不变量，失败时转给它；两者与
+  `requirePresent`（optional 解包的值位置形态）的报文都接受 fmt 与 args（无参数写 `.{}`），所以一条
+  不变量能在崩溃现场印出对不上的那两个值。
+- `.?` 与 `unreachable` 同禁：`x.?` 就是 `x orelse unreachable`，release 构建下同样是 UB。查表站位的
+  解包写 `requirePresent(x, "...", .{})`，其余写 `abortCompilation`。门 `unwrap` 钉住这两条。
 - `debugAssert` 只用于编译期或明确测量过的热路径，且该不变量在 release 下必须有另一条 always-on
   守卫；它不得承担编译器安全网。`comptime` 块使用它是合法的，因为不生成运行期检查。
 - `assert*` 不得用于用户可触发的拒绝：合法程序不该以编译器 panic 收场。

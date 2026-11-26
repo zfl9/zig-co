@@ -407,5 +407,6 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | 地址分类方向写反 | `check-alloc-storage-reach.py` 的正反例与 `address_escape` 断言 |
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
+| release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |

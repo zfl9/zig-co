@@ -108,7 +108,7 @@
 | 首个失败 | 多个嵌套步骤拒绝时只保留第一个 `Failure`；终端检查一次，unlowered z 指令只是无首因时的 fallback | `FailureSink` / `refuse` |
 | Failure / FailureSink.first | 失败只分 `shape`（用户能改）与 `internal`（编译器自己的产出没过检查）；`internal` 含 `check` 与普通函数的 `unlowered_z_inst`；阶段与 debug origin 是 payload。`FailureSink.first` 是 body 边界唯一的 `?Failure` 槽，`refuse` 只在槽空时写入（sticky），边界用 `absorb` 收下 `error.ZLoweringFail` 并报告这一个 | `Failure` / `FailureSink` / `refuse` / `absorb` |
 | 拒绝通道 | 步骤返回 `error.ZLoweringFail`，原因由 `FailureSink.refuse` 记进 body 边界的 `first` 槽；`.failure` 值返回与 `FailureOr(T)` 均已退役，真正 absence 仍用 `?T`；`OutOfMemory`/`AnalysisFail` 原样传播，边界断言“返回了 tag 必有原因” | `Error` / `FailureSink` / `absorb` |
-| assert* / check* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on，签名 `(ok, why, args)`，`args` 与 `abortCompilation` 同形）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时经 `refuse` 返回 `error.ZLoweringFail`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc |
+| assert* / check* / require* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on 语句位置，签名 `(ok, why, args)`，`args` 与 `abortCompilation` 同形）、`requirePresent`（always-on 值位置：查表想必命中的 optional 解包，是 `.?` 的**唯一**替代）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时经 `refuse` 返回 `error.ZLoweringFail`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc / `requirePresent` 的 doc |
 | arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + 流水线丢弃 frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
 | live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |

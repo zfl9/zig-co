@@ -7,12 +7,14 @@
 | 机制 | 处数 | 含义 | 位置 |
 |---|---|---|---|
 | `Failure` + `error.ZLoweringFail` | — | 嵌套 decoder/expansion 拒绝时把原因交给 `sink.refuse`，并返回 `error.ZLoweringFail`；tag 只承担控制流，原因走侧通道（与 Sema 的 `error.AnalysisFail` + `zcu.failed_analysis` 同形）。这样拒绝走的是真错误路径，`errdefer` 在每条拒绝路径上都生效。 | 任意步骤 |
-| `return false` | 60 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
-| `sink.refuse(failure)` / `sink.absorb(err)` | 108 / 4 | `refuse` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）持 `*FailureSink` 指向它。 | `FailureChannel.FailureSink` |
-| `alwaysAssert(ok, why, args)` | 44 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
-| `abortCompilation(fmt, args)` | 76 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
-| `debugAssert(ok)` | 2 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | `comptime` 布局 pin；未来仅热点 |
+| `return false` | 51 | 普通谓词回答“不”，或 append 前的无原因判定；它不是失败通道本身。append 前的拒绝不改 AIR，调用方回退或向上传。 | 调查门 ＋ 装配门（append 之前） |
+| `sink.refuse(failure)` / `sink.absorb(err)` | 113 / 8 | `refuse` 记录原因并产出 tag，只在槽空时写入（sticky，最早那次胜出）；`absorb` 是 body 边界唯一的消费者：收下 `error.ZLoweringFail` 并断言原因已在，`OutOfMemory`／`AnalysisFail` 原样返回。sink 归 body 边界所有，per-body 对象（`PlanSession`、`Emitter`、`EmittedBody`、`BodyPrologue`）持 `*FailureSink` 指向它。 | `FailureChannel.FailureSink` |
+| `alwaysAssert(ok, why, args)` | 62 | 本 pass 自己要守的 always-on 布尔不变量。失败 = 编译器 bug，与输入形状无关；失败转到 `abortCompilation`。`args` 与 `abortCompilation` 同形（`anytype`），无参数的地方写 `.{}`；能算出数字的不变量就把数字放进报文，崩溃现场少了“哪两个值不一致”这一层追问。 | 就地，紧挨着那条法规 |
+| `abortCompilation(fmt, args)` | 96 | 唯一的 always-on、`noreturn` 内部失败出口；也用于必须有值的表达式位置（`orelse`、`catch`、`else =>`、`return`）。 | 任意位置 |
+| `requirePresent(optional, why, args)` | 22 | `alwaysAssert` 的值位置形态：查表想必命中的 optional 解包。命中给值，未命中走 `abortCompilation` 并印出 `why`。它是 `.?` 的**唯一**替代拼法（见下两行）。 | 任意表达式位置 |
+| `debugAssert(ok)` | 6 | `std.debug.assert` 的透明别名；只在编译期或明确测量过的热路径使用。Debug/ReleaseSafe 有检查，ReleaseFast 无检查，因此绝不能承担安全网。 | 目前只有 `FailureChannel` 的 `comptime` 布局 pin |
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
+| `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
 `return false` 的处数包含大量普通谓词（`SlotLayout.Placement.valueContainerStaysInSegment`、`brNamesContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
@@ -20,19 +22,23 @@
 `abortCompilation`；它们不是基础原语，不单列计数。
 
 ```
-grep -rc 'return false;' src/z_lowering
-grep -rcE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering
-grep -rc 'debugAssert(' src/z_lowering
+grep -rho 'return false;' src/z_lowering src/z_lowering.zig | wc -l
+grep -rhcE '^[[:space:]]*(alwaysAssert|abortCompilation)\(' src/z_lowering src/z_lowering.zig | awk '{s+=$1} END{print s}'
+grep -rho 'debugAssert(' src/z_lowering | wc -l
+grep -rho 'requirePresent(' src/z_lowering | wc -l
+grep -rhoE '\.refuse\(|\.absorb\(' src/z_lowering | wc -l
 ```
 
 （`alwaysAssert` 与 `abortCompilation` 数的是**行首**调用点，所以函数定义与报文散文里的那几处
-同名字样不计在内；`return false` 与 `debugAssert` 没有这个歧义，直接粗数。数字是当前调用点，
-不是契约；本表取自 2026-11-19 的行首 grep。）
+同名字样不计在内；`requirePresent` 的行首定义也计入，所以读它时减一。数字是当前调用点，不是契约；
+本表取自 2026-11-26 的上述 grep，2026-11-19 的历史读数不再保留。`unreachable` 与 `.?` 的 0 由门
+`unwrap` 证明，不靠 grep。）
 
 决策顺序：普通谓词不匹配 → `false`；嵌套步骤无法继续 → `return sink.refuse(failure)`，原因与 tag 同一行；
 body 边界 → 用 `sink.absorb(err)` 收下 tag，终端报告读 `sink.first`；自产出的不变量 → `check*`（回滚并返回
-`internal.check`）；内部不变量或门已保证不可能 → `alwaysAssert` 或 `abortCompilation`。某个检查该落哪一档，
-由下面那张分桶表与“判定流程”决定。门上的那些 `return false` 是有探针覆盖的 spec 条款，永远不为了省行数删掉。
+`internal.check`）；内部不变量或门已保证不可能 → 语句位置 `alwaysAssert`、值位置 `requirePresent` 或
+`abortCompilation`。某个检查该落哪一档，由下面那张分桶表与“判定流程”决定。门上的那些 `return false`
+是有探针覆盖的 spec 条款，永远不为了省行数删掉。
 
 已退役，没有活调用方＋下文一条诊断记录就别重新引入：`return .rejected`（`PlantSurveyOutcome`
 调查联合通道，随 `plantSurveyShape` 一起删除）和 `todo(cond, why)`（“收进来但还没实现”的缺口
@@ -229,6 +235,11 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 - `work/tools/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
   lowering pass（`src/z_lowering/`）。`slice_return`／`wrapper_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
+- **跨调用不借**：`sema.resolveValue`、`pt.ensureFuncBodyUpToDate`（以及经它到达的
+  `PerThread.analyzeFnBodyInner`）会重入 Sema。切片或 Air view 不得跨过这类调用：被调函数今天各自
+  拥有自己的 AIR 表（每个体一个 `Sema`），但那条前提写在 `PerThread` 里，而借用门对跨文件调用
+  假定 pure，看不见这一侧。local lowering 的 `CallSite.decode`／`TaskSpawn.SpawnSite.decode` 就是
+  这条规则的两个实例：偏移先存成值，重入之后重新取表再读。
 
 ## fail-fast 原语与编译器的构建模式
 
@@ -239,12 +250,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `alwaysAssert(ok, why, args)` —— 语句位置的 always-on 不变量断言；失败时调用 `abortCompilation`。
   `args` 是 `anytype`，与 `abortCompilation` 同一拼法：不变量能用数字或标签说清“哪两处对不上”时
   就写进报文，没有参数时给空元组 `.{}`。
+- `requirePresent(optional, why, args)` —— **值位置**的同一档：查表想必命中的 optional 解包。命中给
+  值，未命中走 `abortCompilation`，`why`/`args` 与上面两个同形。它是 `.?` 的唯一替代（见下一段）。
 - `debugAssert(ok)` —— `std.debug.assert` 的透明别名，是这条规则的**显式例外**：只用于编译期，
   或明确测量过、且 release 下另有 always-on 守卫兜底的热路径。ReleaseFast 下没有检查，因此它
   不能承担编译器安全网。
 
 所以本 pass **禁用 `unreachable`**：编译器一旦带优化构建，它就是未定义行为，守卫可以被优化掉，
-然后拿着垃圾继续执行。AIR 绊线
+然后拿着垃圾继续执行。**`.?` 是同一件事的另一种拼法**（`x.?` 即 `x orelse unreachable`），同样禁用：
+值位置写 `requirePresent`，其余写 `abortCompilation`/`alwaysAssert`。门 `unwrap` 对整份 pass 源码
+钉住这两条（注释与字面量先抹空，`test` 声明按源码索引的 span 豁免，并证明豁免的两半都还在）。AIR 绊线
 （`AirChecks.assertLowered`）现在也在所有构建模式下跑；只有它那条"仅诊断"的分配失败路径会提前返回。
 
 构建模式：`work/build.sh` 把 stage3 钉在 Debug（`-DZIG_STAGE3_OPTIMIZE=Debug`），因为 release

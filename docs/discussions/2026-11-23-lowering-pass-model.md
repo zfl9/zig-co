@@ -233,11 +233,15 @@ review 时按这张表核对每个新分支：普通谓词→`false`；嵌套 st
 （偏移句柄）或 `BodyCursor`（循环形）持有。门 `borrows` 与 `view-liveness` 分别管"切片是否活过它的存储"
 与"视图是否在 append 之后被读"。
 
-review 时的三个具体形状：
+review 时的四个具体形状：
 1. 循环体内 `const view = AirView.of(sema)`，循环体里又 append → 视图读的是已释放内存
    （`--debug` 下可能仍然"对"，`-OReleaseFast` 才炸）。
 2. `BodyRef` 跨 append 是合法的（每次 `get()` 重算基址），把它的 `get()` 结果绑定到变量再 append 不合法。
 3. `air_extra` 的 `appendBodyWords` 会把 header 与成员**一次预留**，因为第二次增长会移动调用方刚拿到的切片。
+4. **跨调用不借**：`resolveValue`／`ensureFuncBodyUpToDate` 会重入 Sema（经它到达另一个体自己的
+   `analyzeFnBodyInner`）。切片/view 不得跨过这类调用——被调体今天各自拥有 AIR 表，但那条前提在
+   `PerThread` 里，而借用门对跨文件调用假定 pure。`CallSite.decode`／`TaskSpawn.SpawnSite.decode`
+   是仅有的两个实例：偏移先存成值，重入之后重新取表再读。
 
 ### 4.2 谁能活过 body 边界
 
@@ -314,12 +318,13 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
 | 失败原点与返回值不同源 | `failure-origins` | origin log 只在 helper 内、首因只在边界 |
 | 源码注释指向 `discussions/` | `source-doc-refs` | 源码注释必须自足 |
+| `unreachable`／`.?` 这两种 release 下的 UB 拼法 | `unwrap` | 整份 pass 源码，注释/字面量抹空，`test` 声明按索引 span 豁免且两半都要在 |
 | 门面与内部目录边界 | `import-boundaries` | 外部只 import `z_lowering.zig` |
 | `pub` 余量 | `pub-visibility` | 每个 `pub` 都必须被别的文件叫过 |
 | 单测注册与作用域 | `test-registration` / `test-scope` | 文件根作用域 ＋ 门面 `test` 块登记 |
 | 合并源集 span 单位 | `source-set-rebase` | `lowering_sources` 每个 span 必须是绝对偏移 |
 
-**review 一个文件之前**最省的组合：`./work/gates.sh --only unused-decls,source-layout,pub-visibility`
+**review 一个文件之前**最省的组合：`./work/gates.sh --only unused-decls,source-layout,pub-visibility,unwrap`
 （形状），改完再按主题取上表对应的一行。`--quick` 只是迭代档，核心 lowering 改动收口必须跑全量。
 
 ### 6.1 单测的定位
@@ -340,7 +345,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `FailureChannel.zig`（556 行，13 pub，4 test）
 - **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
-  `debugAssert`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
+  `requirePresent`/`debugAssert`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
   `instructionFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
   把值原样返回）。
   `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件。
@@ -392,7 +397,8 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、`scanMissedRefs`、
   `findRefPayloadOffset`。还包括发射后的定义可见性判据（`DefinitionVisibility`）。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
-  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。两个实例由工厂
+  单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。单目标窗口探针是
+  `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`lowerTries` 的重指用它）。两个实例由工厂
   `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`RefReader` /
   `RefRewriter`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
   并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
@@ -661,7 +667,9 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
    （`alloc-placement`/`call-result-placement`/`locals-placement`/`register-value-placement`/
    `value-container-placement`/`resume-value-placement`/`loop-switch-placement`），每个都是
    `total` ＋ 该族的放置档 ＋ 该族的 `*_bytes`。**事件名是工具的接口**，先改门与解析器再改代码。
-6. **上限值**：`max_body_nesting = 1024`、`z_hidden_param_count = 3`、`TagSets.count = 221`、
+6. **`unreachable`／`.?`**：两者同一个承诺、同一个 release 行为（UB）。值位置写 `requirePresent`，
+   其余写 `abortCompilation`/`alwaysAssert`；门 `unwrap` 扫整份 pass 源码并钉住两条。
+7. **上限值**：`max_body_nesting = 1024`、`z_hidden_param_count = 3`、`TagSets.count = 221`、
    `alloc_size: u32`/`alloc_align: u16`。前三个是编译期断言（上游加了 tag 就红），后两个是
    `shape.spawn` 的两档拒绝（`frame_too_large`/`alignment_too_large`）——它们不是“实现限制”，
    是 ABI 字段宽度。
@@ -679,7 +687,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
    绑进了变量？（§4.1）
 6. **按"读者"读注释**：本仓的注释密度是要求而不是冗余（`lowerFnBody` 的 own 行里 code 只占 77 行，
    长度来自 rationale）。**review 一条长注释时不要建议删，先问它承载的那条规则还成立吗。**
-7. **跑最小门集**：`--only unused-decls,source-layout,pub-visibility`，改完加主题门（§6）。
+7. **跑最小门集**：`--only unused-decls,source-layout,pub-visibility,unwrap`，改完加主题门（§6）。
 
 ### 9.1 每个文件的一句话 review 靶点
 
