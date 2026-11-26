@@ -170,6 +170,11 @@ pub const RootDeclarationFact = struct {
     /// does not classify.
     kind: []const u8,
     span: Span,
+    /// The declared type: the annotation's span, or the initializer's when the declaration infers
+    /// one. `{0, 0}` for a declaration with no type (a function, a test, a `comptime` block, or a
+    /// container declaration, which has its own fact). This is the same rule `MemberFact.type_span`
+    /// follows, so a root `const` and a container-level `const` answer the type question alike.
+    type_span: Span,
     /// The declaration's initializer is rooted at `@import(...)`: the call itself or a field
     /// access off one (`@import("x.zig").Name`). A `const` holding an `if` that selects between
     /// imports is not an import here: its root is the condition, and a layout rule that treated it
@@ -653,11 +658,27 @@ pub fn build(allocator: Allocator, document: *const source_ast.Document) !Index 
             },
             else => {},
         }
+        var type_span = Span{ .start = 0, .end = 0 };
+        if (tree.fullVarDecl(node)) |declaration| {
+            if (declaration.ast.type_node.unwrap()) |type_node| {
+                type_span = source_ast.nodeSpan(tree, type_node);
+            } else if (declaration.ast.init_node.unwrap()) |init_node| {
+                // An inferred declaration spells its type as the initializer (`const x = T{}`),
+                // the same answer `MemberFact.type_span` gives for a container-level declaration.
+                // A container declaration has its own fact and no type: its initializer *is* the
+                // container, so publishing that span as a type would describe the wrong thing.
+                var container_buffer: [2]Ast.Node.Index = undefined;
+                if (tree.fullContainerDecl(&container_buffer, init_node) == null) {
+                    type_span = source_ast.nodeSpan(tree, init_node);
+                }
+            }
+        }
         try index.root_declarations.append(allocator, .{
             .id = @intCast(index.root_declarations.items.len),
             .name = rootDeclarationName(tree, node),
             .kind = rootDeclarationKind(tree, node),
             .span = source_ast.nodeSpan(tree, node),
+            .type_span = type_span,
             .is_import = rootDeclarationIsImport(tree, node),
         });
     }
@@ -1533,6 +1554,24 @@ test "root declarations cover imports, var kinds, tests and comptime blocks" {
     try std.testing.expectEqualStrings("prototype", index.root_declarations.items[6].name.?);
     try std.testing.expectEqualStrings("\"a case\"", index.root_declarations.items[7].name.?);
     try std.testing.expectEqual(@as(?[]const u8, null), index.root_declarations.items[8].name);
+    // The type span follows the member rule: an annotation, or the initializer for an inferred
+    // declaration. A function, test or `comptime` block has none.
+    const import_decl = index.root_declarations.items[0];
+    try std.testing.expectEqualStrings(
+        "@import(\"std\")",
+        document.source[import_decl.type_span.start..import_decl.type_span.end],
+    );
+    const counter_decl = index.root_declarations.items[3];
+    try std.testing.expectEqualStrings(
+        "u8",
+        document.source[counter_decl.type_span.start..counter_decl.type_span.end],
+    );
+    const answer_decl = index.root_declarations.items[2];
+    try std.testing.expectEqualStrings(
+        "42",
+        document.source[answer_decl.type_span.start..answer_decl.type_span.end],
+    );
+    try std.testing.expectEqual(@as(u32, 0), index.root_declarations.items[4].type_span.end);
 }
 
 test "test declarations publish the owner container" {
