@@ -279,7 +279,7 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61`
+指纹 `c0b30ca66242c16bc1598d96c68588d40c5d70f8da3fbad65e0358ff86abf2e0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-26）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
@@ -287,13 +287,14 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
 `./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**128/128**。
+**132/132**。
 
-发布档读数（同一指纹，stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：
-ReleaseSafe 全量 **716/716 PASS**、iterator **19/19 PASS**；ReleaseFast 全量 **715/716**
-（唯一 `resume-after-done-panics` 是用例头标注的 safety-only 形状）、iterator **19/19 PASS**；
-ReleaseSmall 全量 **715/716**（同一 safety-only 用例）、iterator **19/19 PASS**。两份拒绝语料
-只在 Debug 跑过；发布档不隐含拒绝组通过。
+发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。上一指纹
+`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
+ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
+`resume-after-done-panics` 是用例头标注的 safety-only 形状）、ReleaseSmall 全量 **715/716**
+（同一 safety-only 用例）；三档的 iterator 均为 **19/19 PASS**。两份拒绝语料只在 Debug 跑过；
+发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 48：`teeth` 与两条 IR 钉
