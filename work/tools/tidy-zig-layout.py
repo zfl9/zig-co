@@ -87,6 +87,7 @@ TOOL_DIR = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOL_DIR / "lib"))
 sys.path.insert(0, str(TOOL_DIR / "source-ast"))
 
+from lowering_sources import FACADE, pass_paths  # noqa: E402 (the pass's own file set)
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from strip_comments import strip_comments  # noqa: E402 (the one blanker of prose)
 from zig_source_ast_client import (  # noqa: E402
@@ -98,8 +99,6 @@ from zig_source_ast_client import (  # noqa: E402
     load_files,
     members_for_container,
 )
-
-DEFAULT_ROOT = REPO_ROOT / "src" / "z_lowering"
 
 # The declaration kinds that bind a name at file scope, and so have a spelling a human can grep.
 # `test` and `comptime` are excluded by having no usable name rather than by being harmless.
@@ -169,8 +168,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--root",
         type=pathlib.Path,
-        default=DEFAULT_ROOT,
-        help="file or directory to lay out (default: the lowering pass source directory)",
+        default=None,
+        help=(
+            "file or directory to lay out (default: the whole lowering pass, the facade"
+            " `src/z_lowering.zig` plus every file in its directory)"
+        ),
     )
     parser.add_argument(
         "--apply",
@@ -219,7 +221,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def source_paths(root: pathlib.Path) -> list[pathlib.Path]:
+def source_paths(root: pathlib.Path | None) -> list[pathlib.Path]:
+    """Return the files to lay out: the whole pass by default, else one file or one directory.
+
+    The default is `pass_paths`, which is the one definition of the pass's file set and what
+    `pub-visibility`, `test-registration` and the import boundary all read. Globbing the internal
+    directory instead would leave the facade -- which declares the entry points and the test block
+    -- outside every layout, unused-declaration and literal check this tool performs.
+
+    An explicit path keeps its own meaning: a file is that file, and a directory keeps its glob,
+    because teeth cases point `--root` at a scratch tree that has no facade.
+    """
+    if root is None:
+        return [path.resolve() for path in pass_paths(FACADE)]
     root = root.resolve()
     if root.is_file():
         return [root]
