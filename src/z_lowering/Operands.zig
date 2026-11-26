@@ -1014,10 +1014,22 @@ const PayloadHit = struct {
 /// A hit says the word decodes as such a reference, not that the walk enumerates it as an operand:
 /// the caller compares it against the walk's answer and refuses on the difference, exactly as the
 /// single-target probe's callers do.
-pub fn findPayloadRefIn(sema: *const Sema, user: Air.Inst.Index, targets: anytype) ?PayloadHit {
+///
+/// `reported` names the targets the caller's walk already answered for at this instruction. A word
+/// naming one of them is a reference the rewrite reached, not a blind spot, so it is skipped -- and
+/// the filter has to live here rather than at the first hit: a payload naming two targets, one the
+/// walk reports and one it does not, would otherwise answer the reported one and hide the other.
+pub fn findPayloadRefIn(
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    targets: anytype,
+    reported: []const Air.Inst.Index,
+) ?PayloadHit {
     var refs = payloadRefs(sema, user, @intCast(sema.air_instructions.len));
     while (refs.next()) |candidate| {
-        if (targets.contains(candidate.target)) return .{ .target = candidate.target, .offset = candidate.offset };
+        if (!targets.contains(candidate.target)) continue;
+        if (std.mem.indexOfScalar(Air.Inst.Index, reported, candidate.target) != null) continue;
+        return .{ .target = candidate.target, .offset = candidate.offset };
     }
     return null;
 }

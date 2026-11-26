@@ -819,10 +819,10 @@ fn lowerTries(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!v
         }
         // A payload word the walk does not report can still name a try. Asking the raw window for the
         // whole replacement set answers that in one scan per instruction, where a probe per try would
-        // re-scan the same payload once per try; a hit the walk did not report is its blind spot and
+        // re-scan the same payload once per try, and the scan skips the targets the walk did report:
+        // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
-        const hit = Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of) orelse continue;
-        if (std.mem.indexOfScalar(Air.Inst.Index, collected.items, hit.target) != null) continue;
+        const hit = Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items) orelse continue;
         Operands.reportMissedRef(sema, user, hit.target, hit.offset);
         return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
     }
