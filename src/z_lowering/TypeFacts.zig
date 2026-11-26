@@ -66,9 +66,9 @@ pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) std.mem.Al
 /// Pointer type for storage whose address carries the pointee's own alignment. The allocation base
 /// is aligned to the task's and the frame's alignment, and the frame offset is padded so the frame
 /// starts aligned, so a typed frame field yields a naturally aligned address. Most typed-field
-/// derivations call this helper; `TaskHead` and `TaskSpawn` obtain the same shape through the upstream
-/// `pt.singleMutPtrType`, and byte arithmetic uses a deliberately wide `[*]u8` pointer before the
-/// final bitcast.
+/// derivations call this helper; `TaskHead` and `TaskSpawn` use it at some sites and the same shape
+/// through the upstream `pt.singleMutPtrType` at the rest, and byte arithmetic uses a deliberately
+/// wide `[*]u8` pointer before the final bitcast.
 ///
 /// Promising less than the address offers is not merely wasteful -- LLVM treats an atomic or vector
 /// access through a byte-aligned pointer as unaligned -- so `EmittedBody`'s slot-align check rejects

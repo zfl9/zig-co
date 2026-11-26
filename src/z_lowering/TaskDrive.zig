@@ -1,9 +1,9 @@
 //! Drive input decode and expansion in the lowering pass.
 //!
 //! Task and head field pointers promise the pointee's ABI alignment. This file derives them through
-//! `TypeFacts.naturalPtrType`; `TaskHead` and `TaskSpawn` obtain the same shape through the upstream
-//! `pt.singleMutPtrType`. Keeping the promise spelled out at each derivation site prevents a
-//! byte-aligned pointer from reaching an atomic or vector access.
+//! `TypeFacts.naturalPtrType`; `TaskHead` and `TaskSpawn` use that helper at some sites and the same
+//! shape through the upstream `pt.singleMutPtrType` at the rest. Keeping the promise spelled out at
+//! each derivation site prevents a byte-aligned pointer from reaching an atomic or vector access.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
