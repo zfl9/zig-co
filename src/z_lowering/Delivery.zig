@@ -126,8 +126,9 @@ const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 /// prefix: the hidden triple follows its own ABI order and has no frame slot. The admission, the
 /// delivery's replay and the prologue's parameter rewrite all answer "which field holds this
 /// parameter" through here, so the slot a delivery reads cannot drift from the one the call setup
-/// wrote. The argument list is the frame's parameter order: `SlotLayout.init` appended one slot per
-/// parameter that needs one (`paramNeedsSlot`), walking this same list.
+/// wrote. The argument list is the frame's parameter order: `SlotLayout.init` appends one slot per
+/// entry of this list, and the list is the callee's `.arg` sequence, which already omits every
+/// parameter that needs no slot (`paramNeedsSlot`).
 fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
     for (user_params, 0..) |candidate, slot_pos| {
         if (candidate != arg_inst) continue;

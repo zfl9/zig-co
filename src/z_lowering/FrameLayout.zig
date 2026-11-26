@@ -555,8 +555,10 @@ pub fn assertPrologueSlotsWritten(
 /// The type half of `assertPrologueSlotsWritten`: the write the coverage half found has to address
 /// the field as the type the frame declares there. A target that is not a field pointer cannot be
 /// checked this way and fails like a missing write does, because nothing else ties it to the slot.
-/// Every slot in a frame has runtime bits: `SlotLayout.init` asks `paramNeedsSlot` before it
-/// appends one, so a zero-width parameter never reaches this check.
+/// Every slot in a frame has runtime bits: a parameter enters the slot list only through the
+/// callee's `.arg` sequence, which omits the single-valued ones (`paramNeedsSlot` is that same
+/// question, and `BodyPipeline.assertParamSlotSequence` proves the two answers agree), so a
+/// zero-width parameter never reaches this check.
 fn assertWrittenFieldType(
     sema: *const Sema,
     prologue_insts: []const Air.Inst.Index,
