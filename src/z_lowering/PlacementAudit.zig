@@ -12,6 +12,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -225,7 +226,7 @@ fn callResult(
     while (target_it.next()) |entry| {
         // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
         // reading disagreeing; the size is the site's own delivered type.
-        const site = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "call-result target without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        const site: CallSite = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "call-result target without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
         const tally = call.tallyPtr(.direct);
@@ -234,7 +235,7 @@ fn callResult(
     }
     var dispatch_it = tables.dispatch_delivery.iterator();
     while (dispatch_it.next()) |entry| {
-        const site = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "dispatch delivery without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        const site: CallSite = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "dispatch delivery without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         // The dispatch is already in the request list below, so only the direct tally counts it here.
         const tally = call.tallyPtr(.direct);
@@ -242,7 +243,7 @@ fn callResult(
         tally.bytes += result_bytes;
     }
     for (tables.call_result_frame_requests.items) |z_inst| {
-        const site = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        const site: CallSite = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
         if (!layout.call_result_stack.contains(z_inst)) continue;

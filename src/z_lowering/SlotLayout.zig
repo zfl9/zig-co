@@ -306,7 +306,7 @@ const LayoutBuild = struct {
                     try self.tables.store_filled.put(gpa, dispatch, {});
                 },
                 .stack => {
-                    const site = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+                    const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                     const alloc_inst = try self.writer.appendAlloc(try TypeFacts.naturalPtrType(pt, site.callee_result_ty));
                     try self.emitted_body.append(gpa, alloc_inst);
                     try self.layout.call_result_stack.put(gpa, z_inst, alloc_inst);
@@ -318,7 +318,7 @@ const LayoutBuild = struct {
                     // A dispatch that was recorded for this site loses its entry for the same
                     // reason -- nothing writes the switch's slot on the callee's behalf any more.
                     _ = self.tables.dispatch_delivery.remove(z_inst);
-                    const site = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+                    const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                     const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
                     try self.tables.call_result_frame.put(gpa, z_inst, slot);
                 },
@@ -362,7 +362,7 @@ const LayoutBuild = struct {
         // admits one only after proving both, so this loop reserves a slot for each and `emitSpills`
         // can read the slot back. A miss is the analysis and this reservation disagreeing.
         for (self.session.spill.defs.items) |def| {
-            const def_ty = requirePresent(self.session.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+            const def_ty: Type = requirePresent(self.session.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
             const slot = try frame.appendLocalSlot(gpa, def_ty.toIntern(), .register_value);
             try self.session.spill.slot_of.put(gpa, def, slot);
         }

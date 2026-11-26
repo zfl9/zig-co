@@ -7,6 +7,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -691,8 +692,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
         // after proving it has runtime bits, and `SlotLayout.init` reserves a slot for each. A miss
         // is those two steps disagreeing, so it names the definition rather than loading through null.
-        const def_ty = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
-        const slot = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
+        const def_ty: Type = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        const slot: u32 = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
@@ -867,7 +868,7 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.tables.call_result_frame_requests.items) |z_inst| {
-        const site = requirePresent(
+        const site: CallSite = requirePresent(
             self.tables.call_site_of.get(z_inst),
             "a call-result request without a call-site record: inst={d}",
             .{@intFromEnum(z_inst)},
@@ -972,7 +973,7 @@ pub fn placeZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// the payload instead of going through a frame slot (the resume value save fills that slot).
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
     if (self.layout.yield_direct.count() == 0) return null;
-    const task_ty = requirePresent(
+    const task_ty: Type = requirePresent(
         self.tables.task_ty,
         "a yield payload read without a task type",
         .{},

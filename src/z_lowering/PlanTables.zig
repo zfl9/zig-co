@@ -152,7 +152,7 @@ fn collectZeroWidthCalls(self: *PlanTables, pt: Zcu.PerThread, sema: *const Sema
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
         // The iterator walks this table's own keys, so a miss is iteration and storage disagreeing.
-        const site = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
+        const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
         if (site.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
         try self.zero_width_calls.put(sema.gpa, z_inst.*, {});
     }
@@ -304,7 +304,7 @@ pub fn collectCallResults(
     const gpa = sema.gpa;
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
-        const site = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
+        const site: CallSite = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
         // A result with no runtime bits took the value path in `collectSites`; it has no
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;

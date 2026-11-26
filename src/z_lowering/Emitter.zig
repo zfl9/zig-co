@@ -271,7 +271,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     // fails here instead of quietly delivering into the shared result location.
     const target = self.tables.call_result_target.get(z_inst) orelse
         abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
-    const result_ptr = requirePresent(self.result_ptr, "call result delivered to the result location without one: inst={d}", .{@intFromEnum(z_inst)});
+    const result_ptr: ResultPointer = requirePresent(self.result_ptr, "call result delivered to the result location without one: inst={d}", .{@intFromEnum(z_inst)});
     return switch (target) {
         .result => result_ptr.ref,
         .container => |container_inst| blk: {
