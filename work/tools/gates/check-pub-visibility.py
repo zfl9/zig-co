@@ -13,18 +13,23 @@ keep a declaration public, and a call fact produced by a function declaration he
 definition is not a use). A member fact is evidence only when its receiver resolves to the
 declaration or cannot be resolved: a receiver that resolves to another declaration is not a use of
 this one, so `AllocStorage.Placement` is not evidence for the same-named container in another file.
-Resolution covers file-root declarations. The first parameter type decides whether a function is a
-method: a pointer or value of its own namespace keeps the name-only fallback because a method-call
-receiver such as `writer.appendInst(...)` has no inferred local type, while a static function needs a
-resolved `Namespace.name(...)`. `anytype` keeps the method fallback because method call syntax still
-type-checks. A **file-root** static function, container, or `const`/`var` always needs a resolved
-selector, since only a method can be named on a local whose type the index does not infer. A nested
-`pub` keeps the unresolved fallback -- its receiver is whatever names the owner container, and no
-file-level fact types that -- so it is kept only when the owner container can leave the file through
-a public signature, field, or root alias; a member's own header cannot expose its owner, and a
-generic function returning a type exposes its body through a public alias even though the index
-cannot name that container. Nested `const`/`var` declarations are audited from the member facts,
-which publish their owner and span.
+Resolution is required everywhere, nested declarations included, because Zig's grammar already fixes
+how each kind is named: a static function, a container, and a `const`/`var` member are spelled
+`Namespace.name` at any depth (`instance.staticFn()` and `instance.entries` do not compile). The
+resolver follows an alias to what it binds, including the namespace a builder's `return struct`
+introduces, so `pub const Exposed = Builder(void)` makes `Exposed.visit()` a use of that literal's
+`visit`.
+
+Two shapes stay conservative, both because the receiver is a function-local binding the index cannot
+type. The first parameter type decides whether a function is a method: a pointer or value of its own
+namespace (or `anytype`, which method call syntax still type-checks) keeps the name-only fallback
+because a method-call receiver such as `writer.appendInst(...)` has no inferred local type. A member
+*read* off a local also counts: Zig refuses it on a value, so a local receiver of a read is a type
+alias or a `comptime` type parameter and may name the declaration. A nested `pub` is additionally
+kept only when the owner container can leave the file through a public signature, field, or root
+alias; a member's own header cannot expose its owner, and a generic function returning a type
+exposes its body through a public alias even though the index cannot name that container. Nested
+`const`/`var` declarations are audited from the member facts, which publish their owner and span.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
 The file-root alias is a root declaration, not a container: the index publishes its declaration

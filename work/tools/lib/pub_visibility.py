@@ -42,15 +42,25 @@ the index cannot infer the receiver's type. A static function or a `const`/`var`
 its namespace, so its member evidence has to resolve to the audited declaration; a bare name in
 another file is not enough.
 
-A nested declaration is different. Its receiver is whatever names the owner container -- a facade
-alias, a function-local `const`, a `@This()` value -- and none of those is a file-level fact the
-index types, so a nested `pub` keeps the unresolved fallback. What bounds it instead is the owner
-exposure check: the container must leave the file through a public signature, field, or root alias.
+A nested declaration is held to the same rule as a file-root one. Zig's grammar already says how each
+kind is reached: a static function, a container, and a `const`/`var` member are spelled
+`Namespace.name` at any depth, so their receiver is a type the resolver knows -- including the
+namespace a builder's `return struct` introduces (`pub const Exposed = Builder(void)` makes
+`Exposed.visit()` name that literal's `visit`). Only two shapes stay conservative, and both are ones
+where the receiver is a function-local binding the index cannot type:
+
+  * a **method** reached through an instance (`instance.method(...)` becomes
+    `method(instance, ...)`, so only the callee's name is left to go on);
+  * a **member read** (`Alias.entries` where `Alias` is a local type alias or a `comptime` type
+    parameter -- Zig refuses the same spelling on a value, so a local receiver of a read is a
+    namespace and may name the declaration).
+
+The owner-exposure check still bounds what a nested `pub` can expose: the container must leave the
+file through a public signature, field, or root alias.
 
 The verdict is deliberately one-sided: a declaration is reported only when no other file can name
-it. An unresolved member or callee keeps a method's `pub` and any nested declaration's; a file-root
-static function, container, or `const`/`var` needs a resolved namespace selector. The audit never
-trades a false removal for a smaller surface, so a red row is a real surplus, not a judgement call.
+it. The audit never trades a false removal for a smaller surface, so a red row is a real surplus,
+not a judgement call.
 
 The file-root alias needs its own check. The index records it as a root declaration, not as a
 container, and it records the declaration span but not the initializer, so the alias is found by
@@ -83,6 +93,8 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa: E402
 
 THIS_ALIAS = re.compile(rb"\b(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*@This\(\)")
+# `Builder(args)`, the initializer shape that binds a name to a builder-returned container.
+BUILDER_CALL = re.compile(r"([A-Za-z_]\w*)\s*\(.*\)", re.S)
 
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 DEFAULT_REFS = REPO_ROOT / "src"
@@ -207,11 +219,13 @@ class FileSymbols:
     record: dict
     source: SourceText
     container_paths: dict[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)
+    anonymous_paths: dict[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     function_owners: dict[int, tuple[str, ...]] = dataclasses.field(default_factory=dict)
     scopes: dict[tuple[str, ...], dict[str, Symbol]] = dataclasses.field(default_factory=dict)
     root_declarations: dict[str, dict] = dataclasses.field(default_factory=dict)
     facts_by_name: dict[str, list[dict]] = dataclasses.field(default_factory=dict)
     member_by_span: dict[tuple[int, int], dict] = dataclasses.field(default_factory=dict)
+    call_spans: set[tuple[int, int]] = dataclasses.field(default_factory=set)
     call_header_offsets: set[int] = dataclasses.field(default_factory=set)
 
     def __post_init__(self) -> None:
@@ -242,7 +256,30 @@ class FileSymbols:
 
         for container_id in containers:
             container_path(container_id, set())
+        # A `return struct { ... }` has no declaration to name it, so the index publishes it apart
+        # from `containers` and its members would otherwise get no owner. Giving it a path is what
+        # lets `Exposed.visit()` resolve: the alias `Exposed = Builder(void)` names a builder, and
+        # the builder's returned literal is the namespace that holds `visit`. The synthetic name is
+        # the index's own (`<return struct in Builder#1>`), which cannot collide with an identifier.
+        builders = {item["id"]: item["name"] for item in self.record["functions"]}
+        container_by_id = {item["id"]: item for item in self.record["containers"]}
+        for container in self.record.get("anonymous_containers", ()):
+            builder = builders.get(container["function"])
+            if builder is None:
+                raise SourceAstError(
+                    f"anonymous container {container['name']}: no function {container['function']}"
+                )
+            # A builder written inside a named container nests its returned literal there, so the
+            # synthetic path carries that prefix and resolves through the same chain.
+            owner = self.builder_owner(container["function"], container_by_id)
+            self.anonymous_paths[container["id"]] = owner + (container["name"],)
+            for function in self.record["functions"]:
+                start, end = function["span"]["start"], function["span"]["end"]
+                if container["span"]["start"] <= start and end <= container["span"]["end"]:
+                    self.function_owners[function["id"]] = self.anonymous_paths[container["id"]]
         for function in self.record["functions"]:
+            if function["id"] in self.function_owners:
+                continue
             start, end = function["span"]["start"], function["span"]["end"]
             owners = [
                 item
@@ -262,6 +299,32 @@ class FileSymbols:
             )
             self.function_owners[function["id"]] = self.container_paths[owner["id"]]
 
+    def builder_owner(
+        self, builder_id: int, container_by_id: dict[int, dict]
+    ) -> tuple[str, ...]:
+        """Return the namespace a builder function is written in, or `()` at the file root."""
+        builder = next(
+            (item for item in self.record["functions"] if item["id"] == builder_id), None
+        )
+        if builder is None:
+            return ()
+        start, end = builder["span"]["start"], builder["span"]["end"]
+        owners = [
+            item
+            for item in container_by_id.values()
+            if item["span"]["start"] <= start and end <= item["span"]["end"]
+        ]
+        if not owners:
+            return ()
+        owner = max(
+            owners,
+            key=lambda item: (
+                len(self.container_paths[item["id"]]),
+                -(item["span"]["end"] - item["span"]["start"]),
+            ),
+        )
+        return self.container_paths[owner["id"]]
+
     def build_scopes(self) -> None:
         def add(symbol: Symbol) -> None:
             self.scopes.setdefault(symbol.owner, {})[symbol.name] = symbol
@@ -277,7 +340,10 @@ class FileSymbols:
                 )
             add(Symbol(self.path, owner, member["name"], member["kind"]))
         for function in self.record["functions"]:
-            if function.get("parent") is not None:
+            # `parent` names the enclosing function, so only a nested *function* is excluded here:
+            # a method written in a builder's `return struct` has a parent too, and that literal is
+            # exactly the namespace its owner path names.
+            if function.get("parent") is not None and function["id"] not in self.function_owners:
                 continue
             owner = self.function_owners.get(function["id"], ())
             add(Symbol(self.path, owner, function["name"], "fn"))
@@ -304,7 +370,8 @@ class FileSymbols:
             self.facts_by_name.setdefault(name, []).append(fact)
             if fact["kind"] == "member":
                 self.member_by_span[(fact["name"]["start"], fact["name"]["end"])] = fact
-                continue
+            else:
+                self.call_spans.add((fact["name"]["start"], fact["name"]["end"]))
 
     def symbol_at(self, scope: Scope, name: str) -> Symbol | None:
         found = self.scopes.get(scope.owner, {}).get(name)
@@ -354,6 +421,18 @@ class FileSymbols:
         text = self.initializer(item)
         if "".join(text.split()) == "@This()":
             return Target(scope=Scope(self.path))
+        # A call to a builder names the namespace its `return struct` introduces:
+        # `pub const Exposed = Builder(void)` makes `Exposed.visit()` a use of the `visit` that
+        # literal holds. Stopping at the callee would call every member of the returned container
+        # unused. `parse_receiver` reads selectors and rejects a trailing call, so the callee is
+        # matched here; the argument list is what makes it a type expression, not a value.
+        builder = BUILDER_CALL.fullmatch(text.strip())
+        if builder is not None:
+            target = self.root_target(builder.group(1), workspace, seen)
+            if target is not None and target.symbol is not None and target.symbol.kind == "fn":
+                container = anonymous_container_of(workspace.file(target.symbol.path), target.symbol)
+                if container is not None:
+                    return container
         receiver = parse_receiver(text)
         if receiver is None or receiver.start != 0:
             return None
@@ -481,6 +560,32 @@ def resolve_import(path: pathlib.Path, spec: str) -> pathlib.Path | None:
 
 def container_target(symbol: Symbol) -> Target:
     return Target(scope=Scope(symbol.path, symbol.owner + (symbol.name,)), symbol=symbol)
+
+
+def anonymous_container_of(file: FileSymbols, symbol: Symbol) -> Target | None:
+    """Return the namespace of the literal a builder function returns, when it returns one.
+
+    `pub const Exposed = Builder(void)` binds a name to a type whose members live in the builder's
+    `return struct { ... }`. The index publishes that literal apart from `containers` and records
+    which function introduced it, so the answer is a lookup and not a guess. A builder that returns
+    something else (a plain type, or a named container) has no `anonymous_containers` entry, and
+    the caller then keeps whatever the alias itself resolved to.
+    """
+    builders = {
+        item["id"]: item["name"]
+        for item in file.record["functions"]
+    }
+    for container_id, path_tuple in file.anonymous_paths.items():
+        container = next(
+            item for item in file.record["anonymous_containers"] if item["id"] == container_id
+        )
+        if builders.get(container["function"]) == symbol.name and container["function"] in builders:
+            owner = path_tuple[-1]
+            return Target(
+                scope=Scope(file.path, path_tuple),
+                symbol=Symbol(file.path, path_tuple[:-1], owner, "container"),
+            )
+    return None
 
 
 def target_for_symbol(symbol: Symbol) -> Target:
@@ -901,35 +1006,80 @@ def root_aliases_in(path: pathlib.Path, record: dict, source: SourceText) -> lis
     return found
 
 
+def local_rooted_receiver(file: FileSymbols, fact: dict) -> bool:
+    """Whether a member fact's receiver is rooted in a name no file-scope fact declares.
+
+    A receiver root that is not a file-scope symbol is a function-local binding: a parameter, a
+    `const` inside a body, or the implicit `self` of a method. Its type is not in the index, so a
+    member read off it can be a method call on an instance and nothing in these facts can say which
+    declaration answers it -- the one shape that has to stay conservative.
+
+    Any other root is a name the resolver does know: a file-scope declaration, an import, or
+    `@import("...")` directly. Zig does not let static functions, containers, or `const`/`var`
+    members be reached through an instance (`instance.staticFn()` and `instance.entries` are both
+    compile errors), so those members must be spelled `Namespace.name` and their receiver is
+    resolvable. An unresolved receiver there is missing evidence, never a use.
+    """
+    receiver = parse_receiver(file.source.slice(fact["base"]))
+    if receiver is None or receiver.import_spec is not None or not receiver.parts:
+        return False
+    root = receiver.parts[0]
+    return file.symbol_at(Scope(file.path), root) is None and root not in file.root_declarations
+
+
 def keeps_declaration(decl: Declaration, workspace: Workspace, other: pathlib.Path) -> bool:
     """Whether one other file names this declaration.
 
-    A **file-root** declaration is selected through its namespace, so it needs a member fact whose
-    receiver resolves to it: `allocator.alloc` is a call to Allocator's method, not to an unrelated
-    static `alloc`, and a same-named `entries` in another container is not evidence either. A
-    **nested** declaration keeps the unresolved fallback, because its receiver is a local, an
-    alias, or a type the index does not infer (`Exposed.entries`, `hidden.add()`); what bounds it
-    instead is the owner-exposure check in `analyze`, which already requires the container to leave
-    the file through a public declaration.
+    `exact` is the only unconditionally accepted verdict: it means the fact's receiver resolved to
+    this declaration's owner-qualified identity, so a same-named member of another container is not
+    evidence.
+
+    What stays conservative is a fact whose receiver is a function-local binding
+    (`local_rooted_receiver`), and only in the two shapes Zig permits:
+
+      * a **method** called through an instance -- `value.method(...)` is rewritten to
+        `method(value, ...)`, so the callee's name is the only handle these facts have;
+      * a **member read** -- `Alias.entries` where `Alias` is a local type alias or a `comptime`
+        type parameter. Zig refuses the same spelling on a value (`no field named 'entries' in
+        struct`), so a read whose receiver is local must be a namespace and can name this
+        declaration.
+
+    Every other shape is spelled `Namespace.name` by the language and must resolve. In particular a
+    **static function** is never callable through an instance (`instance.staticFn()` does not
+    compile), so an unresolved call of a static function's name is missing evidence, not a use.
+    Nested declarations are held to the same rule: the owner-exposure check in `analyze` bounds what
+    a nested `pub` may expose, it does not relax how a use is proven.
     """
     file = workspace.file(other)
-    resolved_only = decl.root and decl.requires_resolved_receiver
     for fact in file.facts_by_name.get(decl.name, ()):
+        member = file.member_by_span.get((fact["name"]["start"], fact["name"]["end"]))
         if fact["kind"] == "call":
             if fact["name"]["start"] in file.call_header_offsets:
                 continue
-            member = file.member_by_span.get((fact["name"]["start"], fact["name"]["end"]))
-            if member is not None:
-                decision = file.classify_member(member, decl.identity, workspace)
-                if decision == "other" or (resolved_only and decision != "exact"):
-                    continue
-                return True
-            # An unqualified call cannot name another module's declaration either.
-            if not resolved_only:
-                return True
+            if member is None:
+                # An unqualified call of this name resolves through scope, never through a
+                # namespace, so it can only name a local or this same file. Not evidence.
+                continue
+            probe = member
+            # `other.add()` emits both a call fact and its receiver's member fact. The member
+            # alone is not a read: the call is what makes the receiver a value, and only a method
+            # can be called through a value.
+            read = False
+        else:
+            # A member fact with a matching call fact is half of that call; skip it here so the
+            # call decides, once, whether the receiver may be an instance.
+            if (fact["name"]["start"], fact["name"]["end"]) in file.call_spans:
+                continue
+            probe = fact
+            read = True
+        decision = file.classify_member(probe, decl.identity, workspace)
+        if decision == "exact":
+            return True
+        if decision == "other":
             continue
-        decision = file.classify_member(fact, decl.identity, workspace)
-        if decision == "exact" or (decision == "unknown" and not resolved_only):
+        if not local_rooted_receiver(file, probe):
+            continue
+        if read or decl.receiver_callable:
             return True
     return False
 

@@ -1916,6 +1916,127 @@ expect_red pub_visibility_static_fn 'internal.zig:[0-9]+: pub fn .alloc. is name
     python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_static_fn/src/foo.zig" \
     --refs "$T/pub_visibility_static_fn/src"
 
+# A static function's name is also not evidence when the receiver is another file's *nested* static
+# function. Zig refuses `instance.staticFn()`, so a call whose receiver resolves nowhere cannot name
+# a static declaration -- being nested does not make the receiver any less resolvable.
+prepare pub_visibility_nested_static_unrelated
+mkdir -p "$T/pub_visibility_nested_static_unrelated/src/foo"
+cat >"$T/pub_visibility_nested_static_unrelated/src/foo.zig" <<'EOF'
+pub const Holder = @import("foo/internal.zig").Holder;
+EOF
+cat >"$T/pub_visibility_nested_static_unrelated/src/foo/internal.zig" <<'EOF'
+pub const Holder = struct {
+    pub fn add() void {}
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_nested_static_unrelated/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+const Other = struct {
+    value: u8 = 0,
+    pub fn add(self: *const @This()) void {
+        _ = self;
+    }
+};
+
+fn probe() void {
+    _ = facade.Holder;
+    const other: Other = .{};
+    other.add();
+}
+EOF
+expect_red pub_visibility_nested_static_unrelated \
+    'internal.zig:[0-9]+: pub fn .add. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_nested_static_unrelated/src/foo.zig" \
+    --refs "$T/pub_visibility_nested_static_unrelated/src"
+
+# A member read off a local type alias is legal Zig (`const Alias = facade.Holder; Alias.entries`),
+# and Zig refuses the same spelling on a value (`no field named 'entries' in struct`). So the local
+# receiver of a *read* is a namespace and can name the declaration; dropping the `pub` would break
+# the importer. The call shape above is the opposite case and stays red.
+prepare pub_visibility_local_type_alias
+mkdir -p "$T/pub_visibility_local_type_alias/src/foo"
+cat >"$T/pub_visibility_local_type_alias/src/foo.zig" <<'EOF'
+pub const named = @import("foo/internal.zig").named;
+pub const Hidden = @import("foo/internal.zig").Hidden;
+EOF
+cat >"$T/pub_visibility_local_type_alias/src/foo/internal.zig" <<'EOF'
+pub const Hidden = struct {
+    pub const entries = [_]u8{1};
+};
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_local_type_alias/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() u8 {
+    _ = facade.named;
+    const Alias = facade.Hidden;
+    return Alias.entries[0];
+}
+EOF
+expect_green pub_visibility_local_type_alias \
+    python3 "$TOOLS/check-pub-visibility.py" --facade "$T/pub_visibility_local_type_alias/src/foo.zig" \
+    --refs "$T/pub_visibility_local_type_alias/src"
+
+# A builder alias (`pub const Exposed = Builder(void)`) binds a name to the literal the builder
+# returns. Its members are reachable as `Exposed.member`, so a sibling member the importer never
+# names is a real surplus while the one it does name must stay public.
+prepare pub_visibility_builder_sibling
+mkdir -p "$T/pub_visibility_builder_sibling/src/foo"
+cat >"$T/pub_visibility_builder_sibling/src/foo.zig" <<'EOF'
+pub const Exposed = @import("foo/internal.zig").Exposed;
+pub const named = @import("foo/internal.zig").named;
+EOF
+cat >"$T/pub_visibility_builder_sibling/src/foo/internal.zig" <<'EOF'
+fn Builder(comptime T: type) type {
+    return struct {
+        pub fn visit() void {
+            _ = T;
+        }
+
+        pub fn spare() void {
+            _ = T;
+        }
+    };
+}
+
+pub const Exposed = Builder(void);
+
+pub fn named() void {}
+EOF
+cat >"$T/pub_visibility_builder_sibling/src/external.zig" <<'EOF'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.named;
+    facade.Exposed.visit();
+}
+EOF
+expect_red pub_visibility_builder_sibling \
+    'internal.zig:[0-9]+: pub fn .spare. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder_sibling/src/foo.zig" \
+    --refs "$T/pub_visibility_builder_sibling/src"
+
+# Removing that surplus must not touch the member the importer names: the survivor is the proof
+# that the builder alias resolved to the returned literal rather than to the builder function.
+prepare pub_visibility_builder_sibling_apply
+cp -R "$T/pub_visibility_builder_sibling/." "$T/pub_visibility_builder_sibling_apply/"
+python3 "$TOOLS/../audit-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder_sibling_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_builder_sibling_apply/src" --apply >/dev/null
+expect_green pub_visibility_builder_sibling_apply \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder_sibling_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_builder_sibling_apply/src"
+expect_green pub_visibility_builder_sibling_survivor \
+    grep -q 'pub fn visit' "$T/pub_visibility_builder_sibling_apply/src/foo/internal.zig"
+
 # A method's first parameter is its namespace's receiver. Its call can be written on a local whose
 # type the index does not infer, so the same unresolved receiver has to keep it public.
 prepare pub_visibility_method_fn
