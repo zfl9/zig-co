@@ -720,7 +720,7 @@ pub fn assertAllocPlacements(
             if (emission_order.pos_of.contains(inst)) {
                 // An escaping use has no same-segment exception: the holder can read the address
                 // after this drive, whatever segment the use itself runs in. The question is asked
-                // of the tag alone, which is what makes the guard independent of the site: a plain
+                // of the tag alone, which is what makes the guard independent of the site: an ordinary
                 // call is `escape` in the table, and the one call that is not an escape -- a spawn's
                 // first drive -- has already been replaced by `expand` with the erased entry
                 // call, whose operands are the task, the frame and the result location. So a call

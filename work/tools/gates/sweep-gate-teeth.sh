@@ -990,7 +990,7 @@ expect_red specref 'new spec reference' python3 "$TOOLS/check-spec-refs.py" --ro
 # directory (the gate takes that directory as an argument, so this tree's copy is never edited).
 prepare zon
 cp "$SCRIPT_DIR/testdata/zon-"*.zon "$T/zon/"
-cp "$T/zon/zon-plain.zon" "$T/zon/zon-z-call.zon"
+cp "$T/zon/zon-ordinary.zon" "$T/zon/zon-z-call.zon"
 expect_red zon 'FAIL' bash "$TOOLS/check-zon-z-keywords.sh" "$T/zon"
 
 # 12-19. work tree hygiene: one injected violation per shape the contract names, in scratch work/

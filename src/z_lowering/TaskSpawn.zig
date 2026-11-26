@@ -43,11 +43,11 @@ pub const Expansion = struct {
 /// unexpanded, and an unlowered z instruction is then named when the body fails (unlowered tag or
 /// failure reason), never handed to the backend's unlowered backstop. The first refusal is the one
 /// recorded: a later refusal must not overwrite it.
-/// A plain body runs this before its plan exists; a zfn body runs it from the emitter, after
+/// An ordinary body runs this before its plan exists; a zfn body runs it from the emitter, after
 /// publishing the frame its sites size themselves from. The output records both how many sites were
 /// expanded and which Sema-era indices were rewritten in place: the first drives the plan rebuild,
-/// and the second is what keeps the published frame's proof complete. `out` is optional because a
-/// plain body consumes neither half: `null` discards the record, while the rewrites and the refusal
+/// and the second is what keeps the published frame's proof complete. `out` is optional because an
+/// ordinary body consumes neither half: `null` discards the record, while the rewrites and the refusal
 /// accounting are the same either way.
 pub fn expand(
     pt: Zcu.PerThread,
@@ -73,7 +73,7 @@ pub fn expand(
         // over where the site sits, so this round does not walk the body a second time.
         const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;
         const z_inst = located.target;
-        // A refusing site is marked and skipped rather than propagated at once: a plain body has no
+        // A refusing site is marked and skipped rather than propagated at once: an ordinary body has no
         // snapshot to roll back, so the sites behind it still have to expand, or the set of z
         // instructions left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would
         // change with the refusal order. The reason is already sticky in the sink.
@@ -305,8 +305,8 @@ const SpawnSite = struct {
         }
         const head = try TaskHead.resolve(pt, task_ty);
         // The first drive's yielded comparison needs the compilation's DriveStatus enum. Read it
-        // here with the other decoded types: a miss is a refusal before the first append, so a
-        // plain body never keeps a prologue whose state branch was never built. A second read in
+        // here with the other decoded types: a miss is a refusal before the first append, so an
+        // ordinary body never keeps a prologue whose state branch was never built. A second read in
         // the emit half could also name a type another function published in between.
         const drive_status_ty = TaskHead.publishedDriveStatusType(zcu) orelse
             return spawnRefusal(sink, "drive-status-type-missing", null);
@@ -453,7 +453,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
 /// z instruction. The caller leaves the z instruction unexpanded, and unlowered z instructions
 /// preserve the baseline; the reason travels in `sink`. The split is by data boundary:
 /// decode reads and copies, the emit half appends (so its reads re-fetch by index, and its
-/// writes go by index). Every refusal is taken during decode, before the first append, so a plain
+/// writes go by index). Every refusal is taken during decode, before the first append, so an ordinary
 /// body never keeps partial prologue material when its site is skipped.
 ///
 /// A successful expansion always appends at least the task head, so a non-zero count from

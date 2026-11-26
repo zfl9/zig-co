@@ -21,7 +21,7 @@ resume stored would be dead.
 Blind spots, by construction:
   * it watches one case, so a lowered zfn shape only a different program reaches is not covered;
   * lowered zfns are told apart from the case's ordinary functions by having a dispatch switch, so a lowered zfn
-    that lost its switch entirely would be read as plain; the count of dispatching zfns is what
+    that lost its switch entirely would be read as ordinary; the count of dispatching zfns is what
     turns that into a failure, at the price of a case that reaches fewer zfns needing the gate
     updated;
   * it reads the pre-optimization IR, which is what the pass emits. Whether the optimizer later turned
@@ -77,7 +77,7 @@ def main() -> int:
     if len(bodies) < 2:
         sys.exit(f"found {len(bodies)} zfns in {IR_PATH}: the case shape changed, fix the gate")
 
-    # Only functions that dispatch are lowered zfns: the module also holds the program's plain entry point
+    # Only functions that dispatch are lowered zfns: the module also holds the program's ordinary entry point
     # under the same name prefix, and it has no pc to read. Every zfn does have one, because a zfn
     # body must contain a zcall or a yield and every site is a dispatch case, so a lowered zfn that lost
     # its switch would simply drop out of this set -- which is what the count below watches for.

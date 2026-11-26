@@ -1,7 +1,7 @@
 // error: inline assembly input 'f' has type
 fn target() callconv(.c) void {}
 
-fn plain() void {
+fn ordinary_fn() void {
     asm volatile (""
         :
         : [f] "X" (target),
@@ -9,5 +9,5 @@ fn plain() void {
 }
 
 pub fn main() void {
-    plain();
+    ordinary_fn();
 }

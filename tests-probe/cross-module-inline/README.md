@@ -8,8 +8,8 @@ module when the callee lives in another `-M` module. None of them is `run-probe`
 |---|---|---|
 | cross-module `zcall` | `root-zcall.zig` | `dep-z.zig` through `-Mdep=dep` |
 | same-module `zcall` | `import-file-zcall.zig` | `@import("dep-z.zig")` |
-| cross-module plain | `root-plain.zig` | `dep-plain.zig` through `-Mdep=dep` |
-| same-module plain | `import-file-plain.zig` | `@import("dep-plain.zig")` |
+| cross-module ordinary | `root-ordinary.zig` | `dep-ordinary.zig` through `-Mdep=dep` |
+| same-module ordinary | `import-file-ordinary.zig` | `@import("dep-ordinary.zig")` |
 
 ## Flag order decides the mode
 
@@ -35,17 +35,17 @@ parsing.
   --cache-dir work/cache/local --global-cache-dir work/cache/global \
   -femit-llvm-ir=work/tmp/scratch/cross-module-inline/import-zcall.ll -fno-emit-bin
 
-# cross-module, plain
+# cross-module, ordinary
 ./zig build-exe --dep dep -OReleaseFast -fllvm \
-  -Mroot=tests-probe/cross-module-inline/root-plain.zig \
-  -Mdep=tests-probe/cross-module-inline/dep-plain.zig \
+  -Mroot=tests-probe/cross-module-inline/root-ordinary.zig \
+  -Mdep=tests-probe/cross-module-inline/dep-ordinary.zig \
   --cache-dir work/cache/local --global-cache-dir work/cache/global \
-  -femit-llvm-ir=work/tmp/scratch/cross-module-inline/cross-plain.ll -fno-emit-bin
+  -femit-llvm-ir=work/tmp/scratch/cross-module-inline/cross-ordinary.ll -fno-emit-bin
 
-# same-module, plain
-./zig build-exe -OReleaseFast -fllvm tests-probe/cross-module-inline/import-file-plain.zig \
+# same-module, ordinary
+./zig build-exe -OReleaseFast -fllvm tests-probe/cross-module-inline/import-file-ordinary.zig \
   --cache-dir work/cache/local --global-cache-dir work/cache/global \
-  -femit-llvm-ir=work/tmp/scratch/cross-module-inline/import-plain.ll -fno-emit-bin
+  -femit-llvm-ir=work/tmp/scratch/cross-module-inline/import-ordinary.ll -fno-emit-bin
 ```
 
 `-femit-llvm-ir` writes the optimized module, which is the only reading that answers "did it
@@ -57,13 +57,13 @@ inline". `--verbose-llvm-ir` writes the unoptimized module and shows a call in e
 |---|---|
 | cross-module `zcall` | no call to the child; its blocks appear inside `comp` (`dep-z.leaf.exit`), and `comp`'s body is line-for-line the same as the same-module arm (53 lines each, after normalizing symbol names and debug metadata) |
 | same-module `zcall` | same body; the only remaining call is the driver's first drive of `comp`, which is the spawn path, not the `zcall` edge |
-| cross-module plain | `run` holds only `shl nuw i32 %0, 1` and `or disjoint`, so both `comp` and `leaf` were inlined |
-| same-module plain | same |
+| cross-module ordinary | `run` holds only `shl nuw i32 %0, 1` and `or disjoint`, so both `comp` and `leaf` were inlined |
+| same-module ordinary | same |
 
 The two controls are also reproduced with the flag order swapped (`-OReleaseFast` after the last
 `-M`): then the cross-module and same-module `zcall` arms both keep `call fastcc i1 @...leaf`. The
 symptom follows the optimize mode, not the module boundary. Stock 0.15.2 gives the same pair of
-readings for the plain arm.
+readings for the ordinary arm.
 
 ## Why the boundary does not matter here
 

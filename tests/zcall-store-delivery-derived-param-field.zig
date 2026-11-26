@@ -31,7 +31,7 @@ zfn idx(v: u32) u32 {
     return v;
 }
 
-zfn bump_plain(p: *Counter) u32 {
+zfn bump_ordinary(p: *Counter) u32 {
     p.hits = zcall idx(3);
     return p.hits;
 }
@@ -49,7 +49,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     var c: Counter = .{ .hits = 0, .misses = 0 };
     {
-        const t = try @spawn(alloc, bump_plain, .{&c});
+        const t = try @spawn(alloc, bump_ordinary, .{&c});
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 3) return error.BadResult;

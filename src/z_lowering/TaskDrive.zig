@@ -27,12 +27,12 @@ const log = FailureChannel.log;
 /// cancel cleanups -- the one body kind no container references (a defer's clone, so only a zfn
 /// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
 /// driver expansion handles every function's drives, and a zfn body reaches its own sites and
-/// cleanups the same way a plain body does (cancel sets canceling + skips already-set branches).
+/// cleanups the same way an ordinary body does (cancel sets canceling + skips already-set branches).
 /// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.
 /// Each z instruction is independent: a step that fails leaves that instruction unexpanded, and
-/// an unlowered z instruction is then named when the body fails -- the unlowered tag on a plain
+/// an unlowered z instruction is then named when the body fails -- the unlowered tag on an ordinary
 /// body, the recorded failure on a zfn body. The backend's `failZUnlowered` arm is a backstop
 /// neither path reaches.
 pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink) FailureChannel.Error!void {
@@ -51,7 +51,7 @@ pub fn expand(pt: Zcu.PerThread, sema: *Sema, sink: *FailureChannel.FailureSink)
         // expansion - use_after_growth).
         const located: InstLoc.LocatedExpansion = InstLoc.locateNextExpansion(sema, expansion_kind, &failed_expansions) orelse break;
         const is_cancel = AirView.tagOf(sema, located.target) == .z_cancel;
-        // A site that refuses is marked and skipped, not propagated: a plain body has no snapshot
+        // A site that refuses is marked and skipped, not propagated: an ordinary body has no snapshot
         // to roll back, so the sites behind it still have to expand, or the set of z instructions
         // left unlowered -- and the tag `Diagnostics.scanUnlowered` names -- would change with the
         // refusal order. The reason is already sticky in the sink, so this round only has to avoid

@@ -1,4 +1,4 @@
-// Boundary survey bnd-errdefer-plain: an errdefer present but never fired, coexisting with zcall.
+// Boundary survey bnd-errdefer-no-suspend: an errdefer present but never fired, coexisting with zcall.
 // Conclusion (2026-09-05 run): PASS (with no error path the errdefer leaves nothing behind; g==1
 // proves it did not run spuriously).
 const std = @import("std");

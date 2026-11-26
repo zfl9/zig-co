@@ -32,5 +32,5 @@ pub fn main() !void {
         return error.ValueMismatch;
     }
     try cancel_one(gpa);
-    std.debug.print("ok spawn-anywhere-plain-fn: {d} canceled\n", .{got});
+    std.debug.print("ok spawn-anywhere-ordinary-fn: {d} canceled\n", .{got});
 }

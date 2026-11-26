@@ -1,12 +1,12 @@
 // error: inline assembly output type
 const Empty = enum {};
 
-fn plain() Empty {
+fn ordinary_fn() Empty {
     return asm volatile (""
         : [e] "=r" (-> Empty),
     );
 }
 
 pub fn main() void {
-    _ = plain();
+    _ = ordinary_fn();
 }

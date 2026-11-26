@@ -43,7 +43,7 @@
    运行位、且 case 列表非空（tag 白名单的 `else => unreachable`、`lowerValue` 走到
    `Builder.intType(0)`、`switchCaseItemRange` 的 `min.?`）。上游自 0.16.0 起在 Sema 按
    `onePossibleValue` 把这种操作数折叠成 `loop`/`block`（`continue` 发射 `repeat`），
-   `switchCaseItemRange` 同时改返回 `?[2]Value`。拉到该形状之后：`tests-probe/void-switch-plain.zig`
+   `switchCaseItemRange` 同时改返回 `?[2]Value`。拉到该形状之后：`tests-probe/void-switch-ordinary.zig`
    转正为 `tests/`，并复核 lowering pass 的零位 loop switch 折叠是否已冗余（先看 `singleValueRef`
    的调用点：它同时覆盖 zfn 体内非 comptime 的零位 ref）。
 

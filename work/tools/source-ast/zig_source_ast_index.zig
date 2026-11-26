@@ -1334,7 +1334,7 @@ test "the first parameter type is a span and anytype is a flag" {
     // argument.
     const source =
         "fn instance(self: *@This(), value: u8) void {}\n" ++
-        "fn plain(value: u8) void {}\n" ++
+        "fn ordinary_fn(value: u8) void {}\n" ++
         "fn generic(value: anytype) void {}\n" ++
         "fn empty() void {}\n";
 
@@ -1347,8 +1347,8 @@ test "the first parameter type is a span and anytype is a flag" {
     try std.testing.expectEqual(@as(usize, 4), index.functions.items.len);
     const instance_span = index.functions.items[0].first_param_type_span;
     try std.testing.expectEqualStrings("*@This()", document.source[instance_span.start..instance_span.end]);
-    const plain_span = index.functions.items[1].first_param_type_span;
-    try std.testing.expectEqualStrings("u8", document.source[plain_span.start..plain_span.end]);
+    const ordinary_fn_span = index.functions.items[1].first_param_type_span;
+    try std.testing.expectEqualStrings("u8", document.source[ordinary_fn_span.start..ordinary_fn_span.end]);
     try std.testing.expect(index.functions.items[2].first_param_is_anytype);
     try std.testing.expectEqual(@as(u32, 0), index.functions.items[2].first_param_type_span.start);
     try std.testing.expect(!index.functions.items[0].first_param_is_anytype);
@@ -1360,7 +1360,7 @@ test "a zfn fact is read off the source keyword" {
     // `main_token`, so the fact has to read the tag. Inferring it from the name or from what the
     // body contains would call an ordinary function a zfn as soon as it yields.
     const source =
-        "fn plain() void {\n" ++
+        "fn ordinary_fn() void {\n" ++
         "    _ = @yield();\n" ++
         "}\n" ++
         "zfn suspending() void {\n" ++

@@ -3,7 +3,7 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// Timing control for `perf-wide-sequence-400.zig`: the same 400 sequential ifs in a plain
+// Timing control for `perf-wide-sequence-400.zig`: the same 400 sequential ifs in an ordinary
 // function, so the z lowering pass never sees the body and the number below it is the frontend's own cost.
 // Compile-heavy by design; select it with `run-probe.sh perf-`.
 fn bulk(x0: u32) u32 {

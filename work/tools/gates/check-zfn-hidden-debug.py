@@ -41,9 +41,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-zfn-hidden-debug"
-# The lowered zfn to pin, and the plain named-parameter function that is its control. `catch-min`
+# The lowered zfn to pin, and the ordinary named-parameter function that is its control. `catch-min`
 # carries both; `basic-params-yield.counter` is the corpus row the hidden-triple shape was recorded
-# on, and it has no plain named-parameter twin.
+# on, and it has no ordinary named-parameter twin.
 CASES = (
     ("basic-params-yield", "basic-params-yield.counter", None),
     ("catch-min", "catch-min.leaf", "catch-min.fallible"),

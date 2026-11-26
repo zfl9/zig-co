@@ -5319,7 +5319,7 @@ pub const FuncGen = struct {
                 .repeat          => return self.airRepeat(inst),
                 // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
                 // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
-                // their arms only reach a plain or a failed body). This tag is not rewritten: a
+                // their arms only reach an ordinary or a failed body). This tag is not rewritten: a
                 // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
                 // head, so a body that still carries one is either an ordinary function (where the
                 // upstream silent stop is correct) or a failed one, whose compile has already

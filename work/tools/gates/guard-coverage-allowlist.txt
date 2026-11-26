@@ -11,11 +11,11 @@
 #   pin: tests/<file>.zig              the positive case asserting the invariant the guard backs up;
 #                                      it must exist and still carry an assertion
 #   pin: source:<path> has("<text>")   the source fact that makes it unreachable
-zcall inner call must be an instruction # the operand is proven a call (pin: tests-reject/rej-zcall-operand-not-call.zig) and the callee a zfn (pin: tests-reject/rej-zcall-plain-callee.zig), so the inner call cannot fold and analyzeCall always appends an instruction
+zcall inner call must be an instruction # the operand is proven a call (pin: tests-reject/rej-zcall-operand-not-call.zig) and the callee a zfn (pin: tests-reject/rej-zcall-ordinary-callee.zig), so the inner call cannot fold and analyzeCall always appends an instruction
 z_spawn inner call must be an instruction # same shape on the spawn side: the target is proven a zfn (pin: tests-reject/rej-spawn-not-zfn.zig), so the inner call the front end adds cannot fold to a value
-zfn callee must be resolvable # the callee is proven a zfn before this lookup (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig), and a zfn value always resolves
-zfn callee must be a function # second step of the same chain on the same resolved value (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
-zfn callee user return type not resolved yet # final step of the same chain: registration happens in funcCommon, and the lookup's own doc calls a miss "should never happen" (pin: tests-reject/rej-zcall-plain-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
+zfn callee must be resolvable # the callee is proven a zfn before this lookup (pin: tests-reject/rej-zcall-ordinary-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig), and a zfn value always resolves
+zfn callee must be a function # second step of the same chain on the same resolved value (pin: tests-reject/rej-zcall-ordinary-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
+zfn callee user return type not resolved yet # final step of the same chain: registration happens in funcCommon, and the lookup's own doc calls a miss "should never happen" (pin: tests-reject/rej-zcall-ordinary-callee.zig, pin: tests-reject/rej-spawn-not-zfn.zig)
 failed to build @Task() type # the call to std.ztask.Task has to fold to a type; the declarations it reads are in this tree (pin: source:lib/std/ztask.zig has("pub fn Task("))
 std.ztask not found # the module ships with the compiler, so the lookup succeeds unless it is removed from the tree (pin: source:lib/std/ztask.zig has("pub fn Task("))
 std.ztask.DriveStatus not found # same lookup, one declaration further in: the enum is declared next to the type it describes (pin: source:lib/std/ztask.zig has("pub const DriveStatus = enum {"))

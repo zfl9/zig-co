@@ -9,9 +9,9 @@ const std = @import("std");
 zfn leaf() u32 {
     return 1;
 }
-fn plain_b() u32 {
+fn ordinary_b() u32 {
     return zcall leaf();
 }
 pub fn main() !void {
-    _ = plain_b();
+    _ = ordinary_b();
 }

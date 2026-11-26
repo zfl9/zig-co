@@ -3,9 +3,9 @@ pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-// plain boundaries inside a zfn plus an anytype generic.
+// ordinary boundaries inside a zfn plus an anytype generic.
 // Inside a zfn, call an ordinary helper in the same segment, then @yield and use the anytype generic
-// result; verifies that the plain boundary and dedup do not interfere.
+// result; verifies that the ordinary boundary and dedup do not interfere.
 fn ordinaryHelper(x: u32) u32 {
     return x * 2;
 }
@@ -30,5 +30,5 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const rt = try @spawn(gpa.allocator(), worker, .{});
     while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 7) return error.PlainGenericAnytypeFail;
+    if (rt.state.done != 7) return error.OrdinaryGenericAnytypeFail;
 }

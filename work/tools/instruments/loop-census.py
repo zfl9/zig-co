@@ -17,7 +17,7 @@ and `print<loops>` (does LoopInfo recognize it), and sorts the lowered zfns into
 
 Lowered zfns are recognized by the shape the pass emits, not by name: a dispatch `switch` over a
 dense case list whose default block is `unreachable`, plus the ABI triple (3-4 erased `ptr`
-parameters). Plain functions have neither. On a module the optimizer has already rewritten the
+parameters). Ordinary functions have neither. On a module the optimizer has already rewritten the
 dispatch is gone (small switches fold into compares), so there the ABI triple alone identifies the
 candidates, which over-counts an ordinary function that happens to take three pointer parameters. The
 name comes from the module, so imported modules' zfns are counted too.

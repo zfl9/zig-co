@@ -5,7 +5,7 @@
 - 探针：`tests-probe/cross-targets/`
 - 驱动：`work/suites/run-cross-targets.sh`（不在常规 `work/run-*.sh` 循环内：它需要 qemu-static 与 Node）
 - 修复：`src/link/MachO/Atom.zig` 的 `x86_64.relaxGotLoad` 与 `x86_64.relaxTlv` 重分类为 `.macho_linker`
-- 钉子：`macos_x86_64_{Debug,ReleaseSafe}_{plain,zprobe,got_load}` 六个 case
+- 钉子：`macos_x86_64_{Debug,ReleaseSafe}_{ordinary,zprobe,got_load}` 六个 case
 
 本文记录矩阵口径、当前结果、回归根因与修复，以及为什么停在 feature 重分类。
 锚点用函数名而不是行号：行号随树漂移，函数名可以直接定位。
@@ -15,11 +15,11 @@
 1. **LLVM 后端的交叉编译主路径正常**：Linux 十个架构 × `gnu`/`musl` × 四个优化档，
    共 **80/80** 构建并用 qemu-static 运行通过；z 探针（普通 `fn` + `zfn` + `@spawn`/`@yield`/`@resume`）
    没有出现目标相关的语义偏差。
-2. **wasm32-wasi 正常**：plain 与 zprobe 各四个优化档，共 **8/8** 构建并在 Node `node:wasi`
-   下运行通过；`wasm32-freestanding` 的 plain/zprobe 也 **8/8** 构建通过。
+2. **wasm32-wasi 正常**：ordinary 与 zprobe 各四个优化档，共 **8/8** 构建并在 Node `node:wasi`
+   下运行通过；`wasm32-freestanding` 的 ordinary/zprobe 也 **8/8** 构建通过。
 3. **Windows 三架构正常构建**：x86_64 / x86 / aarch64 × 四个优化档的 zprobe，再加三个
-   ReleaseSafe plain，共 **15/15** 构建通过；本机没有 wine，未做运行验证。
-4. **macOS aarch64 正常构建**：四个优化档的 zprobe 加 ReleaseSafe plain，共 **5/5** 构建通过；
+   ReleaseSafe ordinary，共 **15/15** 构建通过；本机没有 wine，未做运行验证。
+4. **macOS aarch64 正常构建**：四个优化档的 zprobe 加 ReleaseSafe ordinary，共 **5/5** 构建通过；
    产物有 `LC_MAIN`，arm64 产物带 ad-hoc `LC_CODE_SIGNATURE`。
 5. **唯一确认的回归是 x86_64-macos，已修复**：`Debug`/`ReleaseSafe` 链接阶段编译器 abort，
    `ReleaseFast`/`ReleaseSmall` 正常；上游 0.15.2 同目标四个档都正常。根因不是 z lowering，
@@ -38,8 +38,8 @@
 
 | 文件 | 作用 |
 |---|---|
-| `plain.zig` | 普通函数、循环、导出函数；`main` 返回 `u8`，结果不对返回非 0 |
-| `zprobe.zig` | 普通函数 `sum_plain` + `zfn worker`；`main` 用 `@spawn` 启动，循环 `@resume` 直到终态，校验 `state.done` 的 payload |
+| `ordinary.zig` | 普通函数、循环、导出函数；`main` 返回 `u8`，结果不对返回非 0 |
+| `zprobe.zig` | 普通函数 `sum_ordinary` + `zfn worker`；`main` 用 `@spawn` 启动，循环 `@resume` 直到终态，校验 `state.done` 的 payload |
 | `zprobe_bpf.zig` | 同一 z 逻辑的 `export fn probe` 包装，供 `build-obj` 保留 z 代码 |
 | `macho_got.zig` + `macho_got.c` | Zig 导出的全局加一个 C 读取者，强制产生 `X86_64_RELOC_GOT_LOAD`，只有 GOT relaxation 正常时才能链接 |
 | `run-wasi.js` | Node `node:wasi` 运行器，返回 wasm 程序的真实退出码 |
@@ -68,11 +68,11 @@ Windows / macOS 也跑四档。BPF 只跑 `ReleaseFast`/`ReleaseSmall`，原因�
 | 目标 | 构建 | 运行 | 结果 |
 |---|---|---|---|
 | Linux：x86_64 / x86 / arm / aarch64 / mips(BE/LE) / mips64(BE/LE) / loongarch64 / riscv64，gnu + musl | PASS | qemu-static | **80/80** |
-| wasm32-wasi，plain + zprobe | PASS | Node WASI | **8/8** |
-| wasm32-freestanding，plain + zprobe | PASS | 未跑 | **8/8 build** |
-| Windows：x86_64 / x86 / aarch64，gnu（四档 zprobe + ReleaseSafe plain） | PASS | 无 wine | **15/15 build** |
-| macOS aarch64（四档 zprobe + ReleaseSafe plain） | PASS | 无 runner | **5/5 build** |
-| macOS x86_64（四档 zprobe + Debug/ReleaseSafe plain + Debug/ReleaseSafe GOT-load） | PASS（修复后） | 未跑 | **8/8 build** |
+| wasm32-wasi，ordinary + zprobe | PASS | Node WASI | **8/8** |
+| wasm32-freestanding，ordinary + zprobe | PASS | 未跑 | **8/8 build** |
+| Windows：x86_64 / x86 / aarch64，gnu（四档 zprobe + ReleaseSafe ordinary） | PASS | 无 wine | **15/15 build** |
+| macOS aarch64（四档 zprobe + ReleaseSafe ordinary） | PASS | 无 runner | **5/5 build** |
+| macOS x86_64（四档 zprobe + Debug/ReleaseSafe ordinary + Debug/ReleaseSafe GOT-load） | PASS（修复后） | 未跑 | **8/8 build** |
 | BPF bpfel / bpfeb | `build-obj` PASS；`build-exe` FAIL | 无 runner | **8/8 obj** |
 
 落档时矩阵共 **132 个 case**：Linux 80 + wasm 16 + Windows 15 + macOS 13 + BPF 8。
@@ -109,8 +109,8 @@ z 任务语义在以上目标上没有出现字节序、指针宽度或 ABI 差�
 
 ### 3.2 wasm
 
-- `wasm32-wasi`：plain 与 zprobe 各四档，Node WASI 执行 rc=0。
-- `wasm32-freestanding`：plain 与 zprobe 各四档，`build-exe` 通过；模块导出 `memory` 与 `_start`，
+- `wasm32-wasi`：ordinary 与 zprobe 各四档，Node WASI 执行 rc=0。
+- `wasm32-freestanding`：ordinary 与 zprobe 各四档，`build-exe` 通过；模块导出 `memory` 与 `_start`，
   没有 imports。未在裸 wasm 环境执行。
 - zprobe 在 wasm 上通过，说明 `@spawn`/`@yield`/`@resume` 的 lowering 不依赖宿主 OS 或本地链接器路径。
 
@@ -123,7 +123,7 @@ PE 头分别为 AMD64、I386、ARM64，Subsystem 为 console。未做运行验�
 
 - `aarch64-macos`：四档构建通过；`LC_MAIN` 存在，arm64 产物有 ad-hoc `LC_CODE_SIGNATURE`。
 - `x86_64-macos`：修复前 `ReleaseFast`/`ReleaseSmall` 通过、`Debug`/`ReleaseSafe` 在链接阶段
-  abort；修复后四档 zprobe、`Debug`/`ReleaseSafe` plain 与两个 GOT-load pin 全部构建通过。
+  abort；修复后四档 zprobe、`Debug`/`ReleaseSafe` ordinary 与两个 GOT-load pin 全部构建通过。
   根因见 §4。
 
 ### 3.5 BPF
@@ -132,11 +132,11 @@ PE 头分别为 AMD64、I386、ARM64，Subsystem 为 console。未做运行验�
 
 - `build-exe`：失败，报 `LLVM ERROR: unable to allocate function return #1`；上游 0.15.2 同样失败。
   带 `-fno-compiler-rt` 时进一步落到 `ld.lld: unsupported e_machine value: 247`。
-- `build-obj`：plain 与 z-export 探针在 `ReleaseFast`/`ReleaseSmall` 都能生成 ELF64 eBPF 对象；
+- `build-obj`：ordinary 与 z-export 探针在 `ReleaseFast`/`ReleaseSmall` 都能生成 ELF64 eBPF 对象；
   z 探针能看到 `worker` 与 `probe` 符号及 `@yield` 展开的状态机。
 - `Debug`/`ReleaseSafe` 的 z object 会报 `aggregate returns are not supported`，
   来自 `std.heap.FixedBufferAllocator` / `Allocator` 的聚合返回；这是 LLVM BPF 后端的限制，
-  不是 z lowering 的问题。上游 plain `Debug` 也会因 `abort` builtin 失败。
+  不是 z lowering 的问题。上游 ordinary `Debug` 也会因 `abort` builtin 失败。
 
 ## 4. x86_64-macos 回归
 
@@ -205,7 +205,7 @@ Debug/ReleaseSafe 会引用 panic 路径，因此 `panic_stage` 的 threadlocal 
 
 ### 4.4 上游对照
 
-上游 0.15.2（当时 `/usr/local/bin/zig`）对同样的 plain 探针：x86_64-macos 四档全 PASS，
+上游 0.15.2（当时 `/usr/local/bin/zig`）对同样的 ordinary 探针：x86_64-macos 四档全 PASS，
 aarch64-macos ReleaseSafe PASS。所以这是 fork 的裁剪回归，不是上游 Zig 的既有缺陷。
 
 ### 4.5 修复与代价
@@ -248,7 +248,7 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 ## 6. 验证
 
 ```sh
-# 与回归相关的六个 case（Debug/ReleaseSafe × plain/zprobe/GOT-load）
+# 与回归相关的六个 case（Debug/ReleaseSafe × ordinary/zprobe/GOT-load）
 ./work/suites/run-cross-targets.sh --suite macos --filter macos_x86_64 --modes Debug,ReleaseSafe
 
 # 日常快速门：ReleaseSafe（BPF 仍跑 ReleaseFast/ReleaseSmall）
@@ -265,8 +265,8 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 
 钉子：
 
-- `plain` 的 `std.debug.panic_stage` 就是触发这次回归的 `threadlocal var`，四个
-  Debug/ReleaseSafe plain/zprobe case 覆盖 `relaxTlv`。
+- `ordinary` 的 `std.debug.panic_stage` 就是触发这次回归的 `threadlocal var`，四个
+  Debug/ReleaseSafe ordinary/zprobe case 覆盖 `relaxTlv`。
 - `macho_got.zig` + `macho_got.c` 让 C 对象读取 Zig 导出的全局，强制产生
   `X86_64_RELOC_GOT_LOAD`；`macos_x86_64_{Debug,ReleaseSafe}_got_load` 在旧编译器上链接阶段
   崩溃，在新编译器上链接成功。
@@ -290,6 +290,6 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 | 上游 linker 的同类检查 | `src/link/Elf/Atom.zig`（11 处）、`src/link/Dwarf.zig`（2 处） |
 | `panic_stage` threadlocal | `lib/std/debug.zig` 的 `threadlocal var panic_stage` |
 | 保留 MachO 的设计理由 | `src/dev.zig` 的 `.llvm_only` 分支注释：ad-hoc 签名与增量 |
-| 探针源码 | `tests-probe/cross-targets/{plain,zprobe,zprobe_bpf,macho_got}.zig`，`macho_got.c` |
+| 探针源码 | `tests-probe/cross-targets/{ordinary,zprobe,zprobe_bpf,macho_got}.zig`，`macho_got.c` |
 | WASI 运行器 | `tests-probe/cross-targets/run-wasi.js` |
 | 一键矩阵 | `work/suites/run-cross-targets.sh` |

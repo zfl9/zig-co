@@ -12,10 +12,10 @@ zfn helper(v: u32) u32 {
     _ = @yield();
     return v;
 }
-fn plain(v: u32) u32 {
+fn ordinary_fn(v: u32) u32 {
     return v;
 }
 pub fn main() void {
-    const f: @TypeOf(helper) = plain;
+    const f: @TypeOf(helper) = ordinary_fn;
     _ = f;
 }

@@ -29,8 +29,8 @@ pub fn main() !void {
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 6) {
-        std.debug.print("FAIL plain-method-const-cross: got {d} want 6\n", .{got});
+        std.debug.print("FAIL ordinary-method-const-cross: got {d} want 6\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok plain-method-const-cross: {d}\n", .{got});
+    std.debug.print("ok ordinary-method-const-cross: {d}\n", .{got});
 }

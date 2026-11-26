@@ -1,4 +1,4 @@
-// Boundary survey bnd-defer-plain: defer with no suspend inside (pure cleanup) coexisting with zcall.
+// Boundary survey bnd-defer-no-suspend: defer with no suspend inside (pure cleanup) coexisting with zcall.
 // Conclusion (2026-09-05 run): PASS -- the defer inlined-exit path coexists with flatten chunks,
 // done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
 // Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).

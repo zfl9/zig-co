@@ -12,11 +12,11 @@ pub const ZTaskContext = struct {
 
 var g: u32 = 0;
 
-fn plainAdd(a: u32, b: u32) u32 {
+fn ordinaryAdd(a: u32, b: u32) u32 {
     return a + b;
 }
 
-fn plainNoop() void {}
+fn ordinaryNoop() void {}
 
 zfn leafA() void {
     g = g + 1;
@@ -32,17 +32,17 @@ zfn leafB() void {
 
 zfn comp() void {
     // pre0: an ordinary call (with arguments, the result used immediately without crossing segments)
-    const a = plainAdd(5, 7); // 12
+    const a = ordinaryAdd(5, 7); // 12
     g = a; // 12
     zcall leafA();
     // mid(0): an ordinary call result used intra-segment (m is used only inside the segment)
-    const m = plainAdd(g, 1); // g=22 -> 23
+    const m = ordinaryAdd(g, 1); // g=22 -> 23
     g = m; // 23
-    plainNoop(); // a void call dead value
-    const z = plainAdd(m, 100); // 123, z is used only inside this segment
+    ordinaryNoop(); // a void call dead value
+    const z = ordinaryAdd(m, 100); // 123, z is used only inside this segment
     g = z; // 123
     zcall leafB();
-    g = plainAdd(g, 1); // tail segment: the call result used directly
+    g = ordinaryAdd(g, 1); // tail segment: the call result used directly
 }
 
 pub fn main() !void {

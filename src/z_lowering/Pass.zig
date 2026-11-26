@@ -36,7 +36,7 @@ const FnLoweringRecord = struct {
 /// a body with no frontend z instruction left, so tag presence alone would lose the reason. A
 /// surviving frontend z instruction is reportable unless a successful zfn lowering owns the body:
 /// `AirChecks.checkLowered` already proved its reachable bodies clean, so a leftover there is an
-/// unreachable orphan the backend never visits. Plain bodies never orphan, and their expansions
+/// unreachable orphan the backend never visits. Ordinary bodies never orphan, and their expansions
 /// keep a refused instruction in place; reporting on the recorded failure also covers a future
 /// rewrite that removes it.
 const ExitVerdict = struct {
@@ -56,7 +56,7 @@ fn exitVerdict(
     };
 }
 
-/// Lower one function body, plain or zfn. The exit reports a recorded failure or a live unlowered
+/// Lower one function body, ordinary or zfn. The exit reports a recorded failure or a live unlowered
 /// frontend z instruction at the function source: a fresh Sema error when no earlier analysis error
 /// is recorded, otherwise a debug line and a transitive failure, so an already-failing compilation
 /// gets no second diagnostic. The backend z instruction arms stay as the anti-miscompile backstop
@@ -92,7 +92,7 @@ pub fn lowerFnBody(
     // what makes the per-body counters and the mixed-construct check below correct; the premise
     // lives in a different file, which is why it is stated here rather than assumed.
     for (sema.air_instructions.items(.tag)) |tag| {
-        // A plain body may never carry these (`Air.isZFnOnlyTag`): AstGen admits them in a zfn body
+        // An ordinary body may never carry these (`Air.isZFnOnlyTag`): AstGen admits them in a zfn body
         // alone, zfn cannot be inline so inlining cannot carry them along, and z instructions are
         // banned in comptime blocks. Violation = Sema-side bug, so it is asserted on the AIR the
         // pass receives: nothing between that source-level gate and here re-checks the enclosing
@@ -150,7 +150,7 @@ pub fn lowerFnBody(
     // allocation from the target frame and types its prologue from it, so it can only run once
     // every frame it reads is published -- its own (a worker spawning its own type) and its
     // partner's (a mutual pair, where each member publishes before expanding). The Pass therefore
-    // expands only plain bodies here; a zfn body's drives and spawns are both part of its
+    // expands only ordinary bodies here; a zfn body's drives and spawns are both part of its
     // transaction.
     //
     // The zfn lowering registers the frame type and lays the body down with its prologue, entry
@@ -173,14 +173,14 @@ pub fn lowerFnBody(
             try failures.absorb(err);
         }
     } else {
-        // A plain body has no frame and no snapshot: both expansions rewrite it in place. Drive
+        // An ordinary body has no frame and no snapshot: both expansions rewrite it in place. Drive
         // and spawn touch disjoint z instructions, so their order is not a dependency; a refusal
         // leaves the z instruction and its recorded reason for the exit check below.
         if (record.z_resume_count > 0 or record.z_cancel_count > 0) {
             TaskDrive.expand(pt, sema, &failures) catch |err| try failures.absorb(err);
         }
         if (record.z_spawn_count > 0) {
-            // A plain body has no plan to rebuild and no published frame to prove, so it passes
+            // An ordinary body has no plan to rebuild and no published frame to prove, so it passes
             // `null`: the expansion skips the record, while the in-place rewrites and the recorded
             // refusal are the same either way.
             TaskSpawn.expand(pt, sema, &failures, null) catch |err| try failures.absorb(err);
@@ -196,7 +196,7 @@ pub fn lowerFnBody(
     // A recorded failure reaches the report even when rollback left no z instruction to name. A
     // surviving frontend z instruction reaches it only when no successful zfn lowering owns the
     // body: checkLowered already proved the reachable bodies of a lowered zfn clean, so a leftover
-    // there is an unreachable orphan the backend never visits. Plain bodies never orphan: drive and
+    // there is an unreachable orphan the backend never visits. Ordinary bodies never orphan: drive and
     // spawn refusals happen before the rewrite, so the refused z instruction remains and names the
     // body. The failure-only arm keeps a future rewrite that removes it from passing silently; the
     // pure verdict below pins that rule.
@@ -230,7 +230,7 @@ pub fn lowerFnBody(
 }
 
 // The verdict is pure: pin the two independent reasons to report and the case that must stay quiet.
-// A plain body and an uncommitted zfn share the same inputs because neither owns a lowered body;
+// An ordinary body and an uncommitted zfn share the same inputs because neither owns a lowered body;
 // a lowered zfn with an unreachable orphan is the one shape where a surviving tag is not evidence.
 test "the exit reports every recorded failure and only live unlowered z instructions" {
     const clean_plain = exitVerdict(false, 0, false);
@@ -245,7 +245,7 @@ test "the exit reports every recorded failure and only live unlowered z instruct
     try std.testing.expect(plain_failure.needs_report);
     try std.testing.expect(!plain_failure.has_live_unlowered_tag);
 
-    // A zfn body that no successful lowering owns is classified like a plain body: the surviving
+    // A zfn body that no successful lowering owns is classified like an ordinary body: the surviving
     // tag is live evidence, because no `checkLowered` proved the reachable bodies clean.
     const uncommitted_zfn_tag = exitVerdict(false, 1, false);
     try std.testing.expect(uncommitted_zfn_tag.needs_report);

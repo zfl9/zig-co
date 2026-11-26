@@ -4885,7 +4885,7 @@ fn failWithForIteratorSignature(
     decl_src: LazySrcLoc,
     is_zfor: bool,
 ) CompileError {
-    // The expected shapes are the loop form's: a `zfor` callee is a zfn, and naming the plain
+    // The expected shapes are the loop form's: a `zfor` callee is a zfn, and naming the ordinary
     // `fn` shapes there would send the user to a signature the loop rejects for a second reason.
     const loop_kw = if (is_zfor) "zfor loop" else "for loop";
     const fn_kw = if (is_zfor) "zfn" else "fn";

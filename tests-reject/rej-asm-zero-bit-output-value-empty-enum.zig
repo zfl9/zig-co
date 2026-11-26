@@ -1,7 +1,7 @@
 // error: inline assembly output 'e' has type
 const Empty = enum {};
 
-fn plain() void {
+fn ordinary_fn() void {
     var e: Empty = undefined;
     asm volatile (""
         : [e] "=r" (e),
@@ -9,5 +9,5 @@ fn plain() void {
 }
 
 pub fn main() void {
-    plain();
+    ordinary_fn();
 }

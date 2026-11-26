@@ -7,13 +7,13 @@ zfn leaf(v: u32) u32 {
     _ = @yield();
     return v;
 }
-fn plain(c: *u32, x: u32) u32 {
+fn ordinary_fn(c: *u32, x: u32) u32 {
     c.* += x;
     return c.*;
 }
 zfn worker() u32 {
     var n: u32 = 0;
-    const r1 = plain(&n, zcall leaf(5));
+    const r1 = ordinary_fn(&n, zcall leaf(5));
     return r1;
 }
 pub fn main() !void {

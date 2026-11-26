@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 
 var task_storage: [16384]u8 align(16) = undefined;
 
-fn sum_plain(a: u32, b: u32) u32 {
+fn sum_ordinary(a: u32, b: u32) u32 {
     return a * 3 + b;
 }
 
@@ -30,5 +30,5 @@ pub fn main() u8 {
         .done => |value| value,
         else => return 3,
     };
-    return if (got == 9 and sum_plain(2, 3) == 9) 0 else 1;
+    return if (got == 9 and sum_ordinary(2, 3) == 9) 0 else 1;
 }

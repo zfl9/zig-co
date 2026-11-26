@@ -12,16 +12,16 @@ Timing class (`./work/run-probe.sh -j8 perf-`; numbers live in
 
 | file | shape |
 |---|---|
-| `perf-wide-arms-400.zig` / `-plain` | 400 arms sharing one condition / same shape outside the pass |
-| `perf-wide-sequence-400.zig` / `-plain` | 400 sequential aggregates with a trailing suspension / plain twin |
-| `perf-deep-100-{buried,top,plain}.zig` | 100 nested runtime `if`s; suspend point innermost, after the nest, or absent |
+| `perf-wide-arms-400.zig` / `-ordinary` | 400 arms sharing one condition / same shape outside the pass |
+| `perf-wide-sequence-400.zig` / `-ordinary` | 400 sequential aggregates with a trailing suspension / ordinary twin |
+| `perf-deep-100-{buried,top,ordinary}.zig` | 100 nested runtime `if`s; suspend point innermost, after the nest, or absent |
 | `perf-suspend-point-dense-100.zig` | 100 suspend points in one loop |
 
 Shape probes (each header states its expected result or rejection):
 
 | file | purpose |
 |---|---|
-| `void-switch-plain.zig` | ordinary-function control: the backend's jump-table planning assumes a runtime-bits operand and a non-empty case list, so a zero-bit or `else`-only `loop_switch_br` panics; `tests/zst-loop-switch-*` pins the same shapes inside the pass |
+| `void-switch-ordinary.zig` | ordinary-function control: the backend's jump-table planning assumes a runtime-bits operand and a non-empty case list, so a zero-bit or `else`-only `loop_switch_br` panics; `tests/zst-loop-switch-*` pins the same shapes inside the pass |
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
@@ -89,7 +89,7 @@ need `-lc` for the libc baseline, and each probe takes its workload from argumen
 `./work/suites/run-coroutine-cost.sh [--slow] [keyword...]`; the numbers and their reading
 live in `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`.
 
-`cross-targets/` holds the fixtures the cross-compile matrix builds for other targets: a plain
+`cross-targets/` holds the fixtures the cross-compile matrix builds for other targets: an ordinary
 control, a z probe, its BPF form, the Mach-O GOT-load pair, and the Node WASI runner. Not
 run-probe runnable either: they are compiled for foreign triples, which is what
 `./work/suites/run-cross-targets.sh` does. On the host, `run-probe.sh` would only build them for

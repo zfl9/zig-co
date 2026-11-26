@@ -4,10 +4,10 @@
 // returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
-// weights as its plain twin. A `cold` prong is not a weight -- it is an `llvm.assume` with a
+// weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` with a
 // `"cold"` operand bundle -- and the wide switch puts its eleventh case and its else prong past the
 // first ten-prong hint bag, so both the packing boundary and the block-level marker are exercised.
-// The loop switch reuses `plain_switch`'s case list and hints; its own plain twin is the value
+// The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin is the value
 // control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
 
@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
 };
 
-fn plain_if(x: u32) u32 {
+fn ordinary_if(x: u32) u32 {
     if (x == 0) {
         @branchHint(.unlikely);
         return 1;
@@ -33,7 +33,7 @@ zfn hinted_if(x: u32) u32 {
     return 2;
 }
 
-fn plain_cold_if(x: u32) u32 {
+fn ordinary_cold_if(x: u32) u32 {
     if (x == 0) {
         @branchHint(.cold);
         return 300;
@@ -50,7 +50,7 @@ zfn hinted_cold_if(x: u32) u32 {
     return 301;
 }
 
-fn plain_switch(x: u32) u32 {
+fn ordinary_switch(x: u32) u32 {
     switch (x) {
         0, 5 => {
             @branchHint(.unlikely);
@@ -90,7 +90,7 @@ zfn hinted_switch(x: u32) u32 {
 // Eleven cases plus the else prong need two hint bags. The eleventh case's `.likely` and the
 // else prong's `.cold` are the two prongs in the second bag: a writer that only fills (or a
 // reader that only scans) the first word loses them, and only the IR shows it.
-fn plain_wide_switch(x: u32) u32 {
+fn ordinary_wide_switch(x: u32) u32 {
     switch (x) {
         0 => {
             @branchHint(.unlikely);
@@ -143,7 +143,7 @@ zfn hinted_wide_switch(x: u32) u32 {
     }
 }
 
-fn plain_loop_switch(x: u32) u32 {
+fn ordinary_loop_switch(x: u32) u32 {
     var operand = x;
     var rounds: u32 = 0;
     sw: switch (operand) {
@@ -206,8 +206,8 @@ zfn hinted_loop_switch(x: u32) u32 {
     return rounds;
 }
 
-fn expectPlain(value: u32, want: u32) !void {
-    if (value != want) return error.PlainResult;
+fn expectOrdinary(value: u32, want: u32) !void {
+    if (value != want) return error.OrdinaryResult;
 }
 
 fn expectTask(alloc: std.mem.Allocator, comptime f: anytype, arg: u32, want: u32) !void {
@@ -239,23 +239,23 @@ pub fn main() !void {
     const seven = inputs[6];
     const out_of_range = inputs[7];
 
-    try expectPlain(plain_if(zero), 1);
-    try expectPlain(plain_if(one), 2);
-    try expectPlain(plain_cold_if(zero), 300);
-    try expectPlain(plain_cold_if(one), 301);
-    try expectPlain(plain_switch(zero), 1);
-    try expectPlain(plain_switch(one), 2);
-    try expectPlain(plain_switch(other), 4);
-    try expectPlain(plain_switch(in_range), 3);
-    try expectPlain(plain_switch(five), 1);
-    try expectPlain(plain_loop_switch(zero), 4);
-    try expectPlain(plain_loop_switch(one), 4);
-    try expectPlain(plain_loop_switch(in_range), 4);
-    try expectPlain(plain_loop_switch(out_of_range), 4);
-    try expectPlain(plain_wide_switch(zero), 100);
-    try expectPlain(plain_wide_switch(seven), 107);
-    try expectPlain(plain_wide_switch(ten), 110);
-    try expectPlain(plain_wide_switch(out_of_range), 200);
+    try expectOrdinary(ordinary_if(zero), 1);
+    try expectOrdinary(ordinary_if(one), 2);
+    try expectOrdinary(ordinary_cold_if(zero), 300);
+    try expectOrdinary(ordinary_cold_if(one), 301);
+    try expectOrdinary(ordinary_switch(zero), 1);
+    try expectOrdinary(ordinary_switch(one), 2);
+    try expectOrdinary(ordinary_switch(other), 4);
+    try expectOrdinary(ordinary_switch(in_range), 3);
+    try expectOrdinary(ordinary_switch(five), 1);
+    try expectOrdinary(ordinary_loop_switch(zero), 4);
+    try expectOrdinary(ordinary_loop_switch(one), 4);
+    try expectOrdinary(ordinary_loop_switch(in_range), 4);
+    try expectOrdinary(ordinary_loop_switch(out_of_range), 4);
+    try expectOrdinary(ordinary_wide_switch(zero), 100);
+    try expectOrdinary(ordinary_wide_switch(seven), 107);
+    try expectOrdinary(ordinary_wide_switch(ten), 110);
+    try expectOrdinary(ordinary_wide_switch(out_of_range), 200);
 
     try expectTask(alloc, hinted_if, zero, 1);
     try expectTask(alloc, hinted_if, one, 2);

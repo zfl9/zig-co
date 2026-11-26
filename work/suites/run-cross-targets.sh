@@ -42,7 +42,7 @@
 # Exit codes: 0 all green; 1 any FAIL/CRASH/TIMEOUT (or SKIP with --strict);
 #             2 usage/environment/stale compiler/insufficient disk.
 #
-# Every selected case must be green. The macos_x86_64 Debug/ReleaseSafe plain/zprobe and
+# Every selected case must be green. The macos_x86_64 Debug/ReleaseSafe ordinary/zprobe and
 # GOT-load cases pin the MachO x86_64 TLV/GOT relaxation paths; a failure there is a real
 # regression, not a known one. See
 # docs/discussions/2026-10-27-cross-compile-probe-and-macho-x86_64.md.
@@ -158,7 +158,7 @@ want_suite() {
     return 1
 }
 
-for probe in plain.zig zprobe.zig zprobe_bpf.zig macho_got.zig macho_got.c run-wasi.js; do
+for probe in ordinary.zig zprobe.zig zprobe_bpf.zig macho_got.zig macho_got.c run-wasi.js; do
     [ -f "$PROBE_DIR/$probe" ] || die "probe fixture missing: $PROBE_DIR/$probe"
 done
 
@@ -211,9 +211,9 @@ fi
 
 if want_suite wasm; then
     for mode in "${MODES[@]}"; do
-        add_case "wasm_wasi_${mode}_plain" wasm32-wasi "$mode" plain run node wasm
+        add_case "wasm_wasi_${mode}_ordinary" wasm32-wasi "$mode" ordinary run node wasm
         add_case "wasm_wasi_${mode}_zprobe" wasm32-wasi "$mode" zprobe run node wasm
-        add_case "wasm_freestanding_${mode}_plain" wasm32-freestanding "$mode" plain build "" wasm
+        add_case "wasm_freestanding_${mode}_ordinary" wasm32-freestanding "$mode" ordinary build "" wasm
         add_case "wasm_freestanding_${mode}_zprobe" wasm32-freestanding "$mode" zprobe build "" wasm
     done
 fi
@@ -226,7 +226,7 @@ if want_suite windows; then
             add_case "windows_${arch}_${mode}_zprobe" "$target" "$mode" zprobe build "" "pe:${file_arch}"
         done
         for mode in "${MODES[@]}"; do
-            [ "$mode" = ReleaseSafe ] && add_case "windows_${arch}_ReleaseSafe_plain" "$target" ReleaseSafe plain build "" "pe:${file_arch}"
+            [ "$mode" = ReleaseSafe ] && add_case "windows_${arch}_ReleaseSafe_ordinary" "$target" ReleaseSafe ordinary build "" "pe:${file_arch}"
         done
     done
 fi
@@ -244,7 +244,7 @@ if want_suite macos; then
         for mode in "${MODES[@]}"; do
             case "$arch:$mode" in
                 x86_64:Debug|x86_64:ReleaseSafe|aarch64:ReleaseSafe)
-                    add_case "macos_${arch}_${mode}_plain" "$target" "$mode" plain build "" "macho:${file_arch}"
+                    add_case "macos_${arch}_${mode}_ordinary" "$target" "$mode" ordinary build "" "macho:${file_arch}"
                     ;;
             esac
         done
@@ -267,7 +267,7 @@ if want_suite bpf; then
         target="${endian}-freestanding"
         for mode in ReleaseFast ReleaseSmall; do
             add_case "bpf_${endian}_${mode}_zprobe" "$target" "$mode" zprobe_bpf obj "" bpf
-            add_case "bpf_${endian}_${mode}_plain" "$target" "$mode" plain obj "" bpf
+            add_case "bpf_${endian}_${mode}_ordinary" "$target" "$mode" ordinary obj "" bpf
         done
     done
 fi

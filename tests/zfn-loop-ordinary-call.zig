@@ -3,21 +3,21 @@
 // A while loop plus an ordinary function call inside a zfn (it once crashed in Liveness) --
 // the fix: the loop-head pre-scan only recognizes the zcall modifier (Sema.zig), so an ordinary
 // call no longer triggers
-// loop-head refresh injection. sum = plain(0..2) = 1+2+3 = 6.
+// loop-head refresh injection. sum = ordinary_fn(0..2) = 1+2+3 = 6.
 
 const std = @import("std");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
-fn plain(v: u32) u32 {
+fn ordinary_fn(v: u32) u32 {
     return v + 1;
 }
 zfn mid(n: u32) u32 {
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        sum += plain(i);
+        sum += ordinary_fn(i);
         // A zfn body wants a z element; one suspend per iteration keeps the loop itself the
         // subject (loop + ordinary call inside a zfn).
         _ = @yield();

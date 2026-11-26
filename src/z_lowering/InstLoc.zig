@@ -330,7 +330,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 ///
 /// `AirView.childrenOf` answers the same "which bodies does this container own" for the same three
 /// tags, and `BodyTree.bodyRefById` answers it for every host it tabled. This helper exists because
-/// it is the one that also names the kind, and because it runs on plain function bodies, before any
+/// it is the one that also names the kind, and because it runs on ordinary function bodies, before any
 /// body tree exists; the switch and cleanup arms delegate to `BodyTree` because those reads depend
 /// on nothing the tree owns.
 const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };

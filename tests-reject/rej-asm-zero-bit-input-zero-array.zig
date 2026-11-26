@@ -1,5 +1,5 @@
 // error: inline assembly input 'v' has type
-fn plain(v: [0]u8) void {
+fn ordinary_fn(v: [0]u8) void {
     asm volatile (""
         :
         : [v] "r" (v),
@@ -7,5 +7,5 @@ fn plain(v: [0]u8) void {
 }
 
 pub fn main() void {
-    plain(.{});
+    ordinary_fn(.{});
 }

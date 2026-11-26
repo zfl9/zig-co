@@ -3,9 +3,9 @@
 // boundary stop inlining" from "does the `zcall` lowering add something the inliner refuses".
 //
 //   ./zig build-exe --dep dep -OReleaseFast -fllvm \
-//     -Mroot=tests-probe/cross-module-inline/root-plain.zig \
-//     -Mdep=tests-probe/cross-module-inline/dep-plain.zig \
-//     -femit-llvm-ir=work/tmp/scratch/cross-module-inline/cross-plain.ll -fno-emit-bin
+//     -Mroot=tests-probe/cross-module-inline/root-ordinary.zig \
+//     -Mdep=tests-probe/cross-module-inline/dep-ordinary.zig \
+//     -femit-llvm-ir=work/tmp/scratch/cross-module-inline/cross-ordinary.ll -fno-emit-bin
 //
 // `-OReleaseFast` goes before `-Mroot`: `-M` snapshots the module options, so a trailing `-O`
 // reaches no module and every arm compiles at Debug, where nothing is inlined.

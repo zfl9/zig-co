@@ -120,7 +120,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **定性**：不是缺陷，是一条**已量到成本**的替代判据，只登记、不排期。当前实现按“读回单元”修
 （`DeliveryStep.load` + `singleWrittenCell` + `PromotionReason.delivery_cell`），代价是每个这样的单元
-一个帧槽；实测：`derived-index` 的 zfn `40 → 56` B（`[]u32` 临时量一个 16 B 槽）、`bump_plain`
+一个帧槽；实测：`derived-index` 的 zfn `40 → 56` B（`[]u32` 临时量一个 16 B 槽）、`bump_ordinary`
 `32 → 40`（`*Counter` 临时量一个 8 B 槽），而 `bump_loop`（`64 → 64`）与负向对照（`56 → 56`）都是 `0`
 ——它们的单元原本就被 `crosses_suspend` 提升了。读数与测法在 `perf-baseline.md` §2.33（2026-11-16，改前 `ef756ea4`／改后 `8c2f1048`）。
 
@@ -146,7 +146,7 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 `admittedCellOf`；`markDeliveryCells` 同步收窄：只有确定会走读回路的单元才标进帧（否则白占槽）。
 三条判据互补——右值是 call 结果或运行期算术时只有读回成立；右值是不可变 place 时重放更省。
 
-**若做的验收**：`derived-index` 与 `bump_plain` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数
+**若做的验收**：`derived-index` 与 `bump_ordinary` 的 `frame-bytes` 回到改前（`40`／`32`），`direct` 读数
 不变（`derived-index direct=1`、`derived-param-field direct=2`）；`delivery_cell` 因此在现有语料里
 **不再可达**，必须同批补一例正向形状让读回判据仍有语料（例如单元装的是 main body 里一次 call 的结果），
 外加一例负向对照证明 `local`／`nav` 根的写者**不**走重放；`check-placement-reach.py` 的精确计数与

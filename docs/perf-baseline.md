@@ -127,12 +127,12 @@
   （缓存不跨测复用 ✓ —— 命中缓存会把读数变成 0 秒 ✗）；stage3 二进制自报指纹随构建变 ✓ ⇒ 数字必须与指纹同记 ✓。
   * 命令 ✓：`build/stage3/bin/zig build-exe tests-probe/perf-wide-arms-400.zig --cache-dir work/tmp/scratch/timing-cache-arms --global-cache-dir work/tmp/scratch/timing-gcache -fno-emit-bin`
     （手跑取证落 `work/tmp/scratch/`：`work/tmp` 顶层只允许工具自己的目录，见 `conventions.md` §4.2）
-  * 探针 ✓（`tests-probe/perf-wide-*.zig` ✓，每个带同形 `-plain` 对照 ✓ —— 对照说明代价在 pass 而不在前端 ✓）：
+  * 探针 ✓（`tests-probe/perf-wide-*.zig` ✓，每个带同形 `-ordinary` 对照 ✓ —— 对照说明代价在 pass 而不在前端 ✓）：
     `-arms-400` = 400 臂共用同一条件（`switch_br` 宽容器 ✓，801 AIR bodies ✓）；
     `-sequence-400` = 400 段顺序聚合 + 挂起点、`zcall` 在内（801 bodies ✓）。
 * **读数 ✓**（指纹 `f49c0853` → `a1edaac4` ✓；终态 `2f239bc2` 复测同值 ✓）：
 
-| 形状（`tests-probe/`） | 修复前 ✗ | 修复后 ✓ | 倍数 ✓ | 同形 plain 对照 ✓ |
+| 形状（`tests-probe/`） | 修复前 ✗ | 修复后 ✓ | 倍数 ✓ | 同形 ordinary 对照 ✓ |
 |---|---|---|---|---|
 | `perf-wide-arms-400.zig` | **72.04s** | **5.03s** | 14.3× | 2.53s ✓（修前修后同值 ✓） |
 | `perf-wide-sequence-400.zig` | **133.32s** | **5.71s** | 23.3× | 2.53s ✓ |
@@ -143,12 +143,12 @@
   `useIsLoopCarried` ✓ ⇒ 每对一次“整体扫描用户所在 body” ✓ ≈ 4.6×10⁸ 次哈希查找 ✓。
 * **结论 ✓**：修法 = **求值顺序**（先问廉价半 ✓，布尔等价 ✓、pair 循环未动 ✓）+ **每体预计算的 loop-祖先链**（替代每对爬 owner 链 ✓）。
 * **深层轴（挂起点埋深 vs 挂起点在顶层）✓**：同形同深、只移动挂起点位置；形状由 `work/tools/gen-perf-probe.py deep`
-  生成 ✓（`gen-perf-probe.py deep LEVELS {buried,top,plain}` ✓，`plain` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
+  生成 ✓（`gen-perf-probe.py deep LEVELS {buried,top,ordinary}` ✓，`ordinary` = 同形普通函数 ✓）。包线内（100 层 ✓）可直接测 ✓；
   包线外（400 层 ✓）需临时把 `max_body_nesting` 抬到 1e6 的构建 ✓（本档为此建了两个临时二进制 ✗，用完即回退 ✓）。
-  * **包线内（100 层 ✓，shipped 二进制 `2f239bc2` ✓）**：埋入挂起点 **2.967s** ✓ / 顶层挂起点 **2.966s** ✓ / plain **2.534s** ✓
+  * **包线内（100 层 ✓，shipped 二进制 `2f239bc2` ✓）**：埋入挂起点 **2.967s** ✓ / 顶层挂起点 **2.966s** ✓ / ordinary **2.534s** ✓
     ⇒ 挂起点位置差 **1ms** ✓（pass 自身 ≈0.43s ✓）。记录里同轴的旧对照是 120 层埋入挂起点 5.7s vs 顶层挂起点 4.9s（差 0.8s ✗，异构建 ✓）
     ⇒ 方向一致：深度因子已消失 ✓。
-  * **包线外（400 层 ✓，临时抬包线 ✓）**：埋入挂起点 **78.15s → 5.82s** ✓、顶层挂起点 **105.98s → 5.69s** ✓、plain 2.66s ✓
+  * **包线外（400 层 ✓，临时抬包线 ✓）**：埋入挂起点 **78.15s → 5.82s** ✓、顶层挂起点 **105.98s → 5.69s** ✓、ordinary 2.66s ✓
     ⇒ 13.4× / 18.6× ✓，且两档**收拢到同一条线上** ✓（挂起点埋深不再有代价 ✓）。“前” = 修复前的 `z_lowering.zig` + 抬包线
     （构建 `8f97f4fa` ✓），“后” = 当前树 + 抬包线（构建 `29409612` ✓）✓。
   * **口径提醒 ✗**：记录里 2026-10-15 的 39.3s / 11.4s 来自**另一份已不在树内的形状** ✗ ⇒ 与上表**不可直接比较** ✓；
@@ -200,7 +200,7 @@
 * **改动**（`0cf73c9b` ✓）：`body_of`/`seg_of`/`pos_of` 从哈希表改为按 AIR 索引稠密数组 ✓
   （`InstTable` ✓：`no_value` = 无条目 ✓；越界查询 = 发射期 append 的指令 ✓ 同样答缺席 ✓）⇒ 每对 7 次哈希查找 →
   7 次数组读 ✓（一次查找实测 ≈130–150ns ✓ ⇒ ≈1s ✓，与 arms-400 的 5.03→4.11s 相符 ✓）。
-* **剩余**：arms-400 的 4.11s 里 plain 对照 2.53s ✓ ⇒ pass ≈1.6s；配对循环的**迭代与调用开销**仍在 ✓
+* **剩余**：arms-400 的 4.11s 里 ordinary 对照 2.53s ✓ ⇒ pass ≈1.6s；配对循环的**迭代与调用开销**仍在 ✓
   （1.15M 对 ✓）⇒ ④ 反向边索引（真使用者只有 1628 对 ✓）；挂起点密集形状的屏障扫描仍是 O(成员数) ✓ ⇒ ⑥ ✓。
 
 ### 2.9 溢出配对代价：⑥ 屏障的 value 半边 + ④ 反向边索引 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
@@ -225,7 +225,7 @@
   顺序 = 旧循环顺序 ⇒ 落下的 load 及其顺序**逐位不变**。等价性用临时 `ZIG_CO_AUDIT_USERS_INDEX` 双向差分
   （枚举的边都在索引里、索引里的边都能被 `find` 走查证）证明：538 语料 + 三个热点形状零分歧，对照实现删净。
   收益小于普查外推（那是在 ② 之前的常数上算的；外推 5.03→2.9s 里的“迭代开销”实际很小），但**结构性代价消失**：
-  pass 不再含 O(defs × insts) 项 ⇒ 宽度轴只剩发射本身的线性开销（arms-400：pass ≈1.4s / plain 2.53s）。
+  pass 不再含 O(defs × insts) 项 ⇒ 宽度轴只剩发射本身的线性开销（arms-400：pass ≈1.4s / ordinary 2.53s）。
 * **仍开放**：无（⑥ 的 `.local` 半边、③、包线取值均已在 §2.10 按实测处置 ✓）。
 
 ### 2.10 pass 余量普查与包线取值 ✓（2026-10-18 ✓，本机 WSL2 ✓，Debug ✓）
@@ -236,7 +236,7 @@
 * **相位分解**：arms-400 的 pass 总 **907ms**，其中 `EmittedBody.check` **884ms**（97% ✓）；其余八段合计
   ≈11ms ✓（plan 1.7 / prep 1.4 / tries 0.3 / order 2.5 / spill 0.7 / frame 1.0 / wire 1.1 / emit 2.6 ✓）。
   seq-400 同形（1042/1052ms ✓）；挂起点密集 15.1ms（verify 12.8 ✓）、deep-100 66.5ms（64.5 ✓）。
-  同形 plain 对照的 hook 总时长 16.3ms ⇒ arms-400 的 pass 自身 ≈0.91s ✓（墙上差 1.44s 余下的 ≈0.5s 是前端 ✓）。
+  同形 ordinary 对照的 hook 总时长 16.3ms ⇒ arms-400 的 pass 自身 ≈0.91s ✓（墙上差 1.44s 余下的 ≈0.5s 是前端 ✓）。
 * **宽 × 深矩阵**（全在包线内 ✓，pass 总时长）：`32×4` 17ms / `64×4` 64ms / `100×0` 65ms / `100×4` 146ms /
   `100×16` 366ms / `128×4` 236ms（均以 verify 为主 ✓；墙上 2.8–3.3s 全是前端 ✓）⇒ 包线内无二次项 ✓。
 * **包线**：换算比 **2 体层/源级**（256 档：128 源级 rc=0、129 rc=1 ✓）⇒ `max_body_nesting` 256 → **1024**
@@ -647,7 +647,7 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 
 | 量 | 读数 |
 |---|---|
-| 语料 / reject / 单测 / 门 / probe | **685/685** Debug／**100/100**／**84/84**／**42/42**／**11/12**（唯一 CRASH 是已登记的 `void-switch-probe/void-switch-plain.zig` 零位 loop-switch 对照）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
+| 语料 / reject / 单测 / 门 / probe | **685/685** Debug／**100/100**／**84/84**／**42/42**／**11/12**（唯一 CRASH 是已登记的 `void-switch-probe/void-switch-ordinary.zig` 零位 loop-switch 对照）；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
 | `call-result-placement` 全量合计 | `total=344 direct=**70** stack=**208** frame=66`（同语料对照 `direct=69 stack=209 frame=66`）⇒ **恰好一个站点从 stack 迁移到 direct**，`frame` Δ0；迁移面正是新增钉子 `zcall-store-delivery-global-target`，反向对照 `…-threadlocal-target` 留在 stack |
 | 帧字节（全量 1,197 帧） | **Δ0**：组和 13,030 B、均帧 14.1、`padding` 3,849、`locals` 组 3,509、`spills` 组 1,389 全部与本项之前一致。直投栈槽本来就不占帧，所以该迁移不进帧也不减帧 |
 | `locals-placement` | `total=1,097 frame=540 off_frame=557` ⇒ **Δ0**（`off frame` 同时含 `direct` 与 `stack`，所以本条不移动它） |
@@ -907,8 +907,8 @@ const …”）。
 | 语料 / reject / 单测 / 门 | **699/699** Debug／**100/100**／**41/41**／**43/43**（`pass=43 red=0 skip=0`）；ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑，不隐含通过 |
 | 十五例 store-delivery 钉子 | `derived-param-field` **`direct=0 stack=2` → `direct=2 stack=0`**、`derived-index` **`direct=0 stack=1` → `direct=1 stack=0`**；新钉 `rewritten-cell`（两站点）**`direct=0 stack=2`**；其余十二例逐字段不变 |
 | `call-result-placement` 全量合计 | `total=363 direct=85 stack=210 frame=68`（699 例，285 条计数行）；上一读数 `361/82/211/68`（698 例）。差额 = 三条 load 底站点由 stack 转 direct（+3 direct，−3 stack），负向对照新增两站点（+2 total，+2 stack） |
-| 帧代价（逐例 `frame-bytes`，改前 → 改后） | `derived-index` 的 zfn `locals=8 total=40` → `locals=24 total=56`（**+16**，`[]u32` 临时量一个槽）；`derived-param-field` 的 `bump_plain` `8/32` → `16/40`（**+8**，`*Counter` 临时量）、`bump_loop` `28/64` → `28/64`（**0**：它的单元本来就被 `crosses_suspend` 提升了）；对照 `rewritten-cell` `24/56` → `24/56`（**0**，同上）。所以增长只落在“源里所有读都在同一段、本来没有进帧理由”的单元上 |
-| 字节归属的转移 | 同一次改动把这三个 zfn 的 `stack_bytes` 归零（`derived-index` 20→0、`bump_plain` 12→0、`bump_loop` 4→0），`call-result-placement` 的 caller-side 槽由 `stack=1` 变 `direct`（`direct_bytes` +4）。被提升单元的字节是从栈**搬进**帧（`alloc` 也随之不再发射），被删掉的是 caller-side 槽与 guard 之后的那次拷贝，所以帧增长不是净增存储 |
+| 帧代价（逐例 `frame-bytes`，改前 → 改后） | `derived-index` 的 zfn `locals=8 total=40` → `locals=24 total=56`（**+16**，`[]u32` 临时量一个槽）；`derived-param-field` 的 `bump_ordinary` `8/32` → `16/40`（**+8**，`*Counter` 临时量）、`bump_loop` `28/64` → `28/64`（**0**：它的单元本来就被 `crosses_suspend` 提升了）；对照 `rewritten-cell` `24/56` → `24/56`（**0**，同上）。所以增长只落在“源里所有读都在同一段、本来没有进帧理由”的单元上 |
+| 字节归属的转移 | 同一次改动把这三个 zfn 的 `stack_bytes` 归零（`derived-index` 20→0、`bump_ordinary` 12→0、`bump_loop` 4→0），`call-result-placement` 的 caller-side 槽由 `stack=1` 变 `direct`（`direct_bytes` +4）。被提升单元的字节是从栈**搬进**帧（`alloc` 也随之不再发射），被删掉的是 caller-side 槽与 guard 之后的那次拷贝，所以帧增长不是净增存储 |
 | 单形状指令面 | 投递点从 `field_ptr(slot)` + `load` + `field_ptr(场)` 三条（`derived-param-field`）与 `field_ptr(slot)` + `load` + `slice_elem_ptr` 三条（`derived-index`）取代了原来的 `stack` 拷贝；反向对照仍是 `stack=2` 的入口区槽 |
 
 **读法**：这一项改的是**能力**而不是读数：判据从“底部是值就拒绝”变成“底部是值，但值所读的存储可证明

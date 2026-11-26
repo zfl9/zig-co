@@ -12570,7 +12570,7 @@ const GenZir = struct {
 
         const body_len = astgen.countBodyLenAfterFixupsExtraRefs(body, args.param_insts);
 
-        // z-dialect: zfn must take func_fancy (a plain .func has no bits field to record is_zfn).
+        // z-dialect: zfn must take func_fancy (an ordinary .func has no bits field to record is_zfn).
         const tag: Zir.Inst.Tag, const payload_index: u32 = if (args.cc_ref != .none or
             args.is_var_args or args.noalias_bits != 0 or args.is_noinline or args.is_zfn)
         inst_info: {

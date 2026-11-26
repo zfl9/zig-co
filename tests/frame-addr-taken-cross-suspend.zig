@@ -31,7 +31,7 @@ zfn global_holder() u32 {
     return holder.?.* + 1;
 }
 
-zfn plain_call_arg() u32 {
+zfn ordinary_call_arg() u32 {
     var v: u32 = 5;
     const p = id(&v);
     _ = @yield();
@@ -64,7 +64,7 @@ pub fn main() !void {
         else => return error.GlobalHolderNotDone,
     }
 
-    const t3 = try @spawn(gpa, plain_call_arg, .{});
+    const t3 = try @spawn(gpa, ordinary_call_arg, .{});
     while (t3.state == .yielded) @resume(t3, .{});
     switch (t3.state) {
         .done => |rv| if (rv != 6) return error.CallArgFlowBroke,

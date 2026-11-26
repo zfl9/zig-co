@@ -5,12 +5,12 @@
 // callee shape is the whole answer instead.
 const std = @import("std");
 const ns = struct {
-    fn plain(a: u32, b: u32, c: u32, d: u32, e: u32) void {
+    fn ordinary_fn(a: u32, b: u32, c: u32, d: u32, e: u32) void {
         _ = a + b + c + d + e;
     }
 };
 zfn comp() void {
-    zcall ns.plain();
+    zcall ns.ordinary_fn();
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};

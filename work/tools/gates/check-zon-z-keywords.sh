@@ -14,7 +14,7 @@
 # ZIR/AIR gates never read one. Without this gate the fix is one `unreachable` away from being
 # undone with every other check still green.
 #
-# Shape: fixtures under work/tools/gates/testdata/. The plain one is the positive control -- it must
+# Shape: fixtures under work/tools/gates/testdata/. The ordinary one is the positive control -- it must
 # pass with exit 0, so a reader that refuses everything cannot make the two negative checks vacuous.
 # Each negative fixture must exit non-zero, print its own message, and print no panic.
 #
@@ -46,7 +46,7 @@ if [ ! -x "$ZIG" ]; then
 fi
 
 # Fixtures are the whole input of this gate, so their absence is a failure rather than an empty run.
-for fixture in zon-plain.zon zon-z-call.zon zon-z-fn.zon; do
+for fixture in zon-ordinary.zon zon-z-call.zon zon-z-fn.zon; do
     if [ ! -s "$TESTDATA/$fixture" ]; then
         echo "zon z keywords: FAIL -- missing or empty fixture ${TESTDATA#"$PROJ_ROOT"/}/$fixture" >&2
         exit 1
@@ -92,7 +92,7 @@ run_fixture() {
     esac
 }
 
-run_fixture zon-plain.zon pass
+run_fixture zon-ordinary.zon pass
 run_fixture zon-z-call.zon "reject:keyword 'zcall' is not allowed in ZON"
 # `zfn` rides the shared function-type arm; the wording is upstream's, so the anchor is the part a
 # zfn-specific arm would have to keep if it replaced the shared one.

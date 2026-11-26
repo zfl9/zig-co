@@ -2007,8 +2007,8 @@ pub fn isZFnOnlyTag(tag: Inst.Tag) bool {
 }
 
 /// z-dialect: whether a body of either kind may carry the tag. `@spawn` creates a task and
-/// `@resume`/`@cancel` act on one: none of them touches the enclosing function's own frame, so a
-/// plain body carries them too, where the pass expands them in place.
+/// `@resume`/`@cancel` act on one: none of them touches the enclosing function's own frame, so an
+/// ordinary body carries them too, where the pass expands them in place.
 fn isZAnyBodyTag(tag: Inst.Tag) bool {
     return switch (tag) {
         .z_spawn, .z_resume, .z_cancel => true,

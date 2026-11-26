@@ -7,7 +7,7 @@ pub const ZTaskContext = struct {
 // call snapshot read across a suspend.
 //
 // Evidence chain: the method call c.get() has the AstGen tag field_call
-// (not .call) -- the call-result scan, plainCallRetTy inference and replay short-circuiting were all
+// (not .call) -- the call-result scan, ordinary `.call` result-type inference and replay short-circuiting were all
 // written for .call -> method calls never entered the scan -> the slot was absent -> the guard
 // rejected -> zfn body analysis failed -> a half-built NAV entered linking -> an empty-name symbol
 // symtab assert crash. The fix is the three-part set:

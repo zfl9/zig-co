@@ -1,6 +1,6 @@
 // Root module of the cross-`-M` inlining probe, `zcall` arm: `comp` is a `zfn` whose only call is a
 // `zcall` into another `-M` module. The same source with the dependency imported by path is
-// `import-file-zcall.zig`; the ordinary-function control is `root-plain.zig`.
+// `import-file-zcall.zig`; the ordinary-function control is `root-ordinary.zig`.
 //
 // Reproduction (optimized IR is the only reading that answers "did it inline"; `--verbose-llvm-ir`
 // is unoptimized and cannot):

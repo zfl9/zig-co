@@ -1,7 +1,7 @@
 // error: inline assembly input 'v' has type
 const EmptyStruct = struct {};
 
-fn plain(v: EmptyStruct) void {
+fn ordinary_fn(v: EmptyStruct) void {
     asm volatile (""
         :
         : [v] "r" (v),
@@ -9,5 +9,5 @@ fn plain(v: EmptyStruct) void {
 }
 
 pub fn main() void {
-    plain(.{});
+    ordinary_fn(.{});
 }

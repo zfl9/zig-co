@@ -434,7 +434,7 @@ fn attachZCallCleanup(
 普通 `for` + zfn next 若所在 zfn 没有其他 z 元素，AstGen 的 empty-zfn 错误会先于 Sema 的
 “use zfor”触发。因此把 `zfn must contain zcall or @yield` 改为
 `zfn must contain zcall, zfor or @yield`，把混用消息改为 `zfn cannot mix zcall/zfor and @yield`，
-并同步 `tests-reject/rej-zfn-empty.zig`、`rej-zcall-in-plain-fn.zig`、`rej-mix-yield-zcall.zig`，
+并同步 `tests-reject/rej-zfn-empty.zig`、`rej-zcall-in-ordinary-fn.zig`、`rej-mix-yield-zcall.zig`，
 以及 `rej-zfn-recursive{,-indirect}.zig` 的注释。
 
 ## 6. 测试计划
@@ -507,7 +507,7 @@ fn attachZCallCleanup(
 - 新增保留字 `zfor`；已有代码里叫 `zfor` 的标识符失效（与 `zfn`/`zcall` 同类风险）。
 - tokenizer/Parse/Ast/Render/parser_test 的改动；`tests-reject` 里
   `zfn must contain zcall or @yield`/`zfn cannot mix zcall and @yield` 的措辞要带上 zfor
-  （`rej-zfn-empty.zig`、`rej-zcall-in-plain-fn.zig`、`rej-mix-yield-zcall.zig`
+  （`rej-zfn-empty.zig`、`rej-zcall-in-ordinary-fn.zig`、`rej-mix-yield-zcall.zig`
   与 `rej-zfn-recursive{,-indirect}.zig` 的注释）。
 - 普通 `for` 的源码形态不变；zfor 只增加 z 方言面。
 
