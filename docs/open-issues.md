@@ -64,6 +64,37 @@
 `run-reject.sh`、`run-unit.sh z_lowering`、`gates.sh`，水线按新读数重取（Debug 口径，
 Release 不隐含通过）。
 
+### `DeliveryRoot.held` 改名并校正 `nav` 注释（最高优先级）
+
+**排期**：用户裁定 2026-11-27，与删除 `delivery_cell` 同级最高优先级，下一批 lowering pass
+改动处理；两条可以同批改，但各自成提交。
+
+**裁定**：
+
+- `held` → `constant_or_abi_arg`。这个根只有两个来源：链接期常量地址，以及 zfn 隐藏 ABI
+  三元组；`abi_arg` 是本仓既有词（`BodyPipeline.zig:104`/`:119`、`Delivery.zig:126`、
+  `docs/discussions/2026-10-28-zfn-user-params-and-abi.md`），比泛化的 `hidden arg` 更贴切，
+  也不会和走 `.param` 的用户参数撞。否决 `value`：place/value 是两层（`glossary.md:51`），
+  且 `Emitter.replayDeliveryPlace` 已有局部 `value`，改成它会把 place 叶子读成被交付的值。
+- `nav` 不改名。`runtime_nav_ptr` 还覆盖 dllimport 与 pcrel relocation 的 extern nav
+  （`Sema.zig:33845` 起），TLS 只是主案例；`tls_nav` 会漏掉这些，保留 `nav` 才副实。
+- 注释校正为 runtime-nav 口径：Sema 要求运行时求地址的 nav（TLS、dllimport、pcrel）都在续点
+  重发 `runtime_nav_ptr`，链接期常量 nav 则走 `constant_or_abi_arg` 的常量那一半。涉及
+  `Delivery.zig` 的 `DeliveryRoot.nav` 注释、`compileStoreDestination` 的 threadlocal 段落，
+  以及 `Emitter.emitDeliveryRoot` 的 `.nav` 臂；只改措辞，不改判据。
+
+**改动面**：源码用 `work/tools/rename-identifiers.py` 做纯改名（`Delivery.zig` 直接 map，
+`Emitter.zig` 带 `--allow-undeclared`）；锚点同批扫到 `glossary.md:47`、`maintenance.md:168`/`:335`、
+`perf-baseline.md:45`/`:843`/`:844`/`:873`、
+`docs/discussions/2026-11-11-cfg-infrastructure-review.md:156`、`docs/discussions/2026-11-23-lowering-pass-model.md:195`、
+`check-placement-reach.py`、`tests/zcall-store-delivery-global-field.zig`，以及本文件上一条目里的
+`held` 引用。
+`--verify-sweep held` 会命中大量无关英文词，必须逐文件精确 `--except`，不得整目录豁免。
+
+**验收**：纯改名收口按 `conventions.md` §8.10：`git diff` 逐 hunk 自审 + `work/build.sh` +
+按改动面 keyword 抽样；注释校正不改语义，不触发全量水线。`rg -n 'threadlocal nav|threadlocal global'`
+在 `Delivery.zig`/`Emitter.zig` 中应只剩说明 TLS 是其中一例的句子，不再把根定义成 TLS 专属。
+
 ### lowering pass 长尾过程体的拆分点
 
 **症状**：整文件拆分已完成；`BodyEmission` 落地后 `lowerZFnBodyInner` 的 long-body 读数退出
