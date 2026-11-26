@@ -491,9 +491,9 @@ fn writeSwitchBody(
             "a switch case body needs its case index: owner={d}",
             .{@intFromEnum(owner)},
         ),
-        .switch_else_body => if (case_idx != null) abortCompilation(
+        .switch_else_body => if (case_idx) |idx| abortCompilation(
             "the switch else body has no case index: owner={d} case_idx={d}",
-            .{ @intFromEnum(owner), case_idx.? },
+            .{ @intFromEnum(owner), idx },
         ),
         else => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
     }
@@ -639,6 +639,7 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
     var owner_scan: AirView.BodyCursor = bodyContaining(sema, location).cursor();
     var inserted = false;
     while (owner_scan.next()) |member| {
+        // `next` advanced past the member it just returned, so this is that member's index.
         const pos = owner_scan.pos - 1;
         try rebuilt_body.append(gpa, member);
         if (pos == location.pos) {

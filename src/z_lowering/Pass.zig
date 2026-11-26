@@ -245,13 +245,15 @@ test "the exit reports every recorded failure and only live unlowered z instruct
     try std.testing.expect(plain_failure.needs_report);
     try std.testing.expect(!plain_failure.has_live_unlowered_tag);
 
-    const zfn_tag = exitVerdict(false, 1, false);
-    try std.testing.expect(zfn_tag.needs_report);
-    try std.testing.expect(zfn_tag.has_live_unlowered_tag);
+    // A zfn body that no successful lowering owns is classified like a plain body: the surviving
+    // tag is live evidence, because no `checkLowered` proved the reachable bodies clean.
+    const uncommitted_zfn_tag = exitVerdict(false, 1, false);
+    try std.testing.expect(uncommitted_zfn_tag.needs_report);
+    try std.testing.expect(uncommitted_zfn_tag.has_live_unlowered_tag);
 
-    const rolled_back_zfn = exitVerdict(false, 0, true);
-    try std.testing.expect(rolled_back_zfn.needs_report);
-    try std.testing.expect(!rolled_back_zfn.has_live_unlowered_tag);
+    const rolled_back_zfn_failure = exitVerdict(false, 0, true);
+    try std.testing.expect(rolled_back_zfn_failure.needs_report);
+    try std.testing.expect(!rolled_back_zfn_failure.has_live_unlowered_tag);
 
     const lowered_zfn_orphan = exitVerdict(true, 1, false);
     try std.testing.expect(!lowered_zfn_orphan.needs_report);

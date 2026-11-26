@@ -106,13 +106,16 @@ fn decodeMainBody(extra: []const u32) MainBodyDecode {
     const header_index = @intFromEnum(Air.ExtraIndex.main_block);
     if (header_index >= extra.len) return .main_header_absent;
     const main_idx = extra[header_index];
-    const payload_start = @as(usize, main_idx) + 1;
-    if (payload_start >= extra.len) return .{ .payload_offset_out_of_range = main_idx };
+    // The length word itself has to be readable; the members behind it are checked as a window
+    // below, so an empty body whose length word is the table's last word stays readable.
+    if (main_idx >= extra.len) return .{ .payload_offset_out_of_range = main_idx };
     const body_len = extra[main_idx];
-    if (payload_start + @as(usize, body_len) > extra.len) {
+    // The one bounds rule for an extra window (`AirView.windowFits`), so an empty body at the end of
+    // the table is admitted instead of read as an overrun.
+    if (!AirView.windowFits(extra.len, @as(usize, main_idx) + 1, body_len)) {
         return .{ .body_len_overrun = .{ .main_idx = main_idx, .body_len = body_len } };
     }
-    return .{ .body = @ptrCast(extra[payload_start..][0..body_len]) };
+    return .{ .body = @ptrCast(extra[@as(usize, main_idx) + 1 ..][0..body_len]) };
 }
 
 /// Success-path check of the whole lowered AIR: (1) reference integrity (every operand ref of
@@ -368,7 +371,7 @@ fn assertBodyShape(
                 sema,
                 Air.ZCall,
                 inst,
-                sema.air_instructions.items(.data)[idx].ty_pl.payload,
+                AirView.dataOf(sema, inst).ty_pl.payload,
             ).data;
             if (z_call_payload.cleanup_len != 0) {
                 const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
@@ -422,6 +425,15 @@ test "decodeMainBody widens corrupt header words before slicing" {
             try std.testing.expectEqual(@as(u32, 1), reported.main_idx);
             try std.testing.expectEqual(std.math.maxInt(u32), reported.body_len);
         },
+        else => return error.UnexpectedMainBodyDecode,
+    }
+
+    // An empty main body whose length word is the table's last word is readable: the header says
+    // zero members and no word follows it. Every non-empty payload needs windows past that word.
+    var tail: [4]u32 = .{0} ** 4;
+    tail[header_index] = tail.len - 1;
+    switch (decodeMainBody(&tail)) {
+        .body => |body| try std.testing.expectEqual(@as(usize, 0), body.len),
         else => return error.UnexpectedMainBodyDecode,
     }
 }

@@ -7,10 +7,14 @@
 //! The walk is the one those callers used, so an operand it does not report yields no edge;
 //! `EmissionOrder.build` is where that reach is checked. Each `(def, user)` pair is one edge:
 //! placement counts readers, not operand mentions, so a repeated operand must not become a second
-//! edge. `add` enforces that at the storage boundary. The call-result delivery policy
+//! edge. The call-result delivery policy
 //! is one of those consumers (`collectCallResults`), so no placement path scans the body per
 //! definition any more. The index belongs here as a type; `EmissionOrder` owns the one instance it
 //! builds and every consumer borrows through its cursor.
+//!
+//! The build appends in AIR instruction order, so one definition's list is strictly increasing. That
+//! is the whole duplicate check: `add` compares against the last entry instead of scanning the list,
+//! which keeps a definition read by thousands of instructions linear instead of quadratic.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -36,9 +40,13 @@ pub fn reset(self: *UsersIndex, gpa: std.mem.Allocator, count: u32) Zcu.SemaErro
     for (self.lists.items) |*list| list.* = .empty;
 }
 
-/// Append one reverse edge. A second edge for the same pair is an internal error: placement asks
-/// which instructions read a definition, so a repeated operand counted twice would change the
-/// routing and slot decisions. The builder deduplicates collected operands before calling this.
+/// Append one reverse edge. The builder walks the AIR in ascending instruction order, so one
+/// definition's readers arrive in ascending order too, and that is what makes this check O(1): a
+/// second edge for the same pair, or a builder that stopped iterating in order, both show up as a
+/// user that is not strictly greater than the last one. A repeated operand would change the routing
+/// and slot decisions (placement counts readers, not mentions), so it fails here instead of being
+/// stored twice; the builder also deduplicates one instruction's operands, because a payload may
+/// name the same definition twice at positions that are not sorted.
 pub fn add(
     self: *UsersIndex,
     gpa: std.mem.Allocator,
@@ -51,18 +59,19 @@ pub fn add(
     });
     const list = &self.lists.items[index];
     alwaysAssert(
-        std.mem.indexOfScalar(Air.Inst.Index, list.items, user) == null,
-        "users index edge added twice: def={d} user={d}",
-        .{ index, @intFromEnum(user) },
+        list.items.len == 0 or @intFromEnum(list.items[list.items.len - 1]) < @intFromEnum(user),
+        "users index edge added out of order or twice: def={d} user={d} previous={d}",
+        .{ index, @intFromEnum(user), if (list.items.len == 0) 0 else @intFromEnum(list.items[list.items.len - 1]) },
     );
     try list.append(gpa, user);
 }
 
-/// Iterate one definition's users in insertion order. The builder inserts in AIR instruction order,
-/// which is not the emission order; a caller must not read the first user as the first laid-down
-/// read. The lists are not appended to after the build, but the handle is the same funnel `BodyRef`
-/// is: it stores the definition and every step re-reads the live table, so a slice of it is never
-/// held (and the checker that enforces that funnel sees one shape for both).
+/// Iterate one definition's users in insertion order: ascending by AIR instruction index, because
+/// the builder walks the AIR in that order. A caller must not read the first user as the first
+/// laid-down read; emission position is `EmissionOrder.pos_of`'s answer. The lists are not appended
+/// to after the build, but the handle is the same funnel `BodyRef` is: it stores the definition and
+/// every step re-reads the live table, so a slice of it is never held (and the checker that enforces
+/// that funnel sees one shape for both).
 pub fn cursor(self: *const UsersIndex, def: Air.Inst.Index) Cursor {
     return .{ .table = self, .def = def, .pos = 0 };
 }

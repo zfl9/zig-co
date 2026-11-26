@@ -27,6 +27,7 @@ const StoreByDef = SpliceTables.StoreByDef;
 const ZFnParams = TaskHead.ZFnParams;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
+const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// The material every body position may depend on, laid down before the walk emits anything, plus
@@ -146,21 +147,8 @@ const ParamReaders = struct {
                 .body => |cleanup_body_id| {
                     const first_inst = prologue.firstBodyMember(cleanup_body_id) orelse
                         return prologue.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{cleanup_body_id}));
-                    var group_index: ?usize = null;
-                    for (self.cleanup_groups.items, 0..) |group, index| {
-                        if (group.body_id == cleanup_body_id) {
-                            group_index = index;
-                            break;
-                        }
-                    }
-                    if (group_index == null) {
-                        try self.cleanup_groups.append(prologue.gpa, .{
-                            .body_id = cleanup_body_id,
-                            .first_inst = first_inst,
-                        });
-                        group_index = self.cleanup_groups.items.len - 1;
-                    }
-                    try self.cleanup_groups.items[group_index.?].readers.append(prologue.gpa, user);
+                    const group_index = try self.cleanupGroupFor(prologue, cleanup_body_id, first_inst);
+                    try self.cleanup_groups.items[group_index].readers.append(prologue.gpa, user);
                 },
                 .not_cleanup => {
                     if (prologue.readerRepeatsWithinDrive(user)) {
@@ -172,6 +160,41 @@ const ParamReaders = struct {
             }
         }
         return;
+    }
+
+    /// Index of the cleanup group for one cleanup body, appending the group when this is its first
+    /// reader. `first_inst` is where the group's load is laid down, so it is only read while the
+    /// group is created.
+    fn cleanupGroupFor(
+        self: *ParamReaders,
+        prologue: *BodyPrologue,
+        cleanup_body_id: u32,
+        first_inst: Air.Inst.Index,
+    ) std.mem.Allocator.Error!usize {
+        for (self.cleanup_groups.items, 0..) |group, index| {
+            if (group.body_id == cleanup_body_id) return index;
+        }
+        try self.cleanup_groups.append(prologue.gpa, .{
+            .body_id = cleanup_body_id,
+            .first_inst = first_inst,
+        });
+        return self.cleanup_groups.items.len - 1;
+    }
+
+    /// Index of the cycle group for one container, appending a group rooted at `root_node` when this
+    /// is its first reader. The caller compares the group's recorded root with its own reader's: one
+    /// container reached from two drive entries cannot carry a single preheader load.
+    fn cycleGroupFor(
+        self: *ParamReaders,
+        prologue: *BodyPrologue,
+        container: Air.Inst.Index,
+        root_node: u32,
+    ) std.mem.Allocator.Error!usize {
+        for (self.groups.items, 0..) |group, index| {
+            if (group.container == container) return index;
+        }
+        try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
+        return self.groups.items.len - 1;
     }
 
     /// Turn the cycle readers into one group per container and decide whether their preheader
@@ -214,26 +237,15 @@ const ParamReaders = struct {
                 reason = .root_inside_container;
             }
             if (reason == .admissible) {
-                var group_index: ?usize = null;
-                for (self.groups.items, 0..) |*group, index| {
-                    if (group.container == container) {
-                        group_index = index;
-                        break;
-                    }
-                }
-                if (group_index) |index| {
-                    // One container, one load: every reader share of it must come from the same drive
-                    // entry, or the first reader's load is not guaranteed to have run on the other
-                    // reader's path.
-                    if (self.groups.items[index].root_node != root_node) {
-                        reason = .root_conflict;
-                    }
-                } else {
-                    try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
-                    group_index = self.groups.items.len - 1;
+                const group_index = try self.cycleGroupFor(prologue, container, root_node);
+                // One container, one load: every reader share of it must come from the same drive
+                // entry, or the first reader's load is not guaranteed to have run on the other
+                // reader's path.
+                if (self.groups.items[group_index].root_node != root_node) {
+                    reason = .root_conflict;
                 }
                 if (reason == .admissible) {
-                    try self.groups.items[group_index.?].readers.append(prologue.gpa, user);
+                    try self.groups.items[group_index].readers.append(prologue.gpa, user);
                 }
             }
             try self.root_decisions.append(prologue.gpa, .{
@@ -381,7 +393,11 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
                 AirView.dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu),
             )).toIntern()),
             self.frame_ptr_inst.toRef(),
-            self.tables.alloc_frame.get(alloc_inst).?,
+            requirePresent(
+                self.tables.alloc_frame.get(alloc_inst),
+                "a promoted local without a frame slot: alloc_inst={d}",
+                .{@intFromEnum(alloc_inst)},
+            ),
         );
         try self.emitted_body.append(self.gpa, slot_ptr);
         try self.redirectUses(inst_count, alloc_inst, slot_ptr.toRef(), .alloc_rewrite);
@@ -666,10 +682,11 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (self.spill.defs.items) |def| {
-        const def_ty = self.spill.ty_of.get(def).?;
-        // Both tables hold an entry for every definition: `SpillAnalysis.analyze` asserts the type has
-        // runtime bits before admitting one, and `SlotLayout.init` reserves a slot for each.
-        const slot = self.spill.slot_of.get(def).?;
+        // Both tables hold an entry for every definition: `SpillAnalysis.analyze` admits a type only
+        // after proving it has runtime bits, and `SlotLayout.init` reserves a slot for each. A miss
+        // is those two steps disagreeing, so it names the definition rather than loading through null.
+        const def_ty = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
+        const slot = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
@@ -826,7 +843,11 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
-                self.tables.value_container_frame.get(block_inst).?,
+                requirePresent(
+                    self.tables.value_container_frame.get(block_inst),
+                    "a framed value container without a slot: inst={d}",
+                    .{@intFromEnum(block_inst)},
+                ),
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
@@ -840,7 +861,11 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.tables.call_result_frame_requests.items) |z_inst| {
-        const site = self.tables.call_site_of.get(z_inst).?;
+        const site = requirePresent(
+            self.tables.call_site_of.get(z_inst),
+            "a call-result request without a call-site record: inst={d}",
+            .{@intFromEnum(z_inst)},
+        );
         const callee_result_ty = site.callee_result_ty;
         const slot_ptr: Air.Inst.Index = blk: {
             if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
@@ -854,7 +879,11 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, callee_result_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
-                self.tables.call_result_frame.get(z_inst).?,
+                requirePresent(
+                    self.tables.call_result_frame.get(z_inst),
+                    "a framed call result without a slot: inst={d}",
+                    .{@intFromEnum(z_inst)},
+                ),
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
@@ -875,9 +904,16 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
         const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
+            // The access pointer was issued only when some yield reads straight from the payload;
+            // this branch is that set, so a null here is `payloadStatePointer` disagreeing with
+            // `yield_direct` rather than a yield without a value.
             const payload_ptr = try TaskHead.emitResumingPayloadPtr(
                 self.writer,
-                direct_state_ptr.?,
+                requirePresent(
+                    direct_state_ptr,
+                    "a direct yield read without the payload access: inst={d}",
+                    .{@intFromEnum(inst)},
+                ),
                 yield_ptr_ty_ref,
             );
             try self.emitted_body.append(self.gpa, payload_ptr);
@@ -886,7 +922,11 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             const field_ptr = try self.writer.appendStructFieldPtr(
                 yield_ptr_ty_ref,
                 self.frame_ptr_inst.toRef(),
-                self.tables.yield_frame.get(inst).?,
+                requirePresent(
+                    self.tables.yield_frame.get(inst),
+                    "a framed yield value without a slot: inst={d}",
+                    .{@intFromEnum(inst)},
+                ),
             );
             try self.emitted_body.append(self.gpa, field_ptr);
             break :frame_slot field_ptr;
@@ -926,10 +966,15 @@ pub fn placeZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// the payload instead of going through a frame slot (the resume value save fills that slot).
 fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaError!?Air.Inst.Index {
     if (self.layout.yield_direct.count() == 0) return null;
+    const task_ty = requirePresent(
+        self.tables.task_ty,
+        "a yield payload read without a task type",
+        .{},
+    );
     const access = try TaskHead.emitStateAccess(
         self.pt,
         self.writer,
-        self.tables.task_ty.?,
+        task_ty,
         task_arg.toRef(),
     );
     try self.emitted_body.appendSlice(self.gpa, &access.insts());

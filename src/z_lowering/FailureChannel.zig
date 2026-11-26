@@ -46,13 +46,28 @@ pub fn abortCompilation(comptime fmt: []const u8, args: anytype) noreturn {
 /// so a no-argument call site spells the empty tuple: `alwaysAssert(ok, "...", .{})`, the same
 /// signature `abortCompilation` already has.
 ///
-/// Naming: `abortCompilation` and `alwaysAssert` are the exported assertion primitives, and
-/// higher-level helpers may keep the `assert*` prefix (`assertBodyShape`, `assertMatches`).
-/// `debugAssert` is the file-local alias described below, not part of that export surface until a
-/// pass module has a real caller. `assert*` says "this must hold or the compiler is broken";
-/// `check*` says "decide, and the caller answers with a failure on a no".
+/// Naming: `abortCompilation`, `alwaysAssert` and `requirePresent` are the exported assertion
+/// primitives, and higher-level helpers may keep the `assert*` prefix (`assertBodyShape`,
+/// `assertMatches`). `debugAssert` is the file-local alias described below, not part of that export
+/// surface until a pass module has a real caller. `assert*` says "this must hold or the compiler is
+/// broken"; `check*` says "decide, and the caller answers with a failure on a no".
 pub fn alwaysAssert(ok: bool, comptime why: []const u8, args: anytype) void {
     if (!ok) abortCompilation(why, args);
+}
+
+/// Always-on unwrap of an optional whose absence is a compiler bug: the value-position form of
+/// `alwaysAssert`. The pass bans `unreachable` (undefined behaviour in a Release-built compiler),
+/// and `x.?` is exactly `x orelse unreachable`, so every "this lookup cannot miss" site spells the
+/// miss here instead: the caller passes the fact that would have made the value present, and the
+/// crash names it. `check*` sites whose miss is a program shape keep returning `null` and letting
+/// the caller refuse -- this helper is for the other half, where the shape is already proved and a
+/// miss means two of the pass's own tables disagree.
+pub fn requirePresent(optional: anytype, comptime why: []const u8, args: anytype) @typeInfo(@TypeOf(optional)).optional.child {
+    comptime switch (@typeInfo(@TypeOf(optional))) {
+        .optional => {},
+        else => @compileError("requirePresent expects an optional, found " ++ @typeName(@TypeOf(optional))),
+    };
+    return optional orelse abortCompilation(why, args);
 }
 
 /// Debug-only alias of `std.debug.assert`. Use it only where the check sits on a measured hot
@@ -416,6 +431,15 @@ pub fn logLoweredAirViolation(
 ) Failure.Internal.Check.LoweredAirViolation {
     log.debug("self-check: {s} " ++ fmt, .{violation.token()} ++ args);
     return violation;
+}
+
+// The value-position primitive: a present optional answers its payload; the absent side aborts,
+// which a test cannot provoke (and should not), so the success path is what a unit test pins.
+test "requirePresent answers the payload it was handed" {
+    try std.testing.expectEqual(@as(u32, 7), requirePresent(@as(?u32, 7), "test: unexpected miss", .{}));
+    const local: u8 = 3;
+    const pointer: ?*const u8 = &local;
+    try std.testing.expectEqual(@as(*const u8, &local), requirePresent(pointer, "test: unexpected miss", .{}));
 }
 
 // The failure model has two top-level classes; the payloads below them choose wording and debug

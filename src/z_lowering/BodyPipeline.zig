@@ -30,10 +30,13 @@ const BaseRefs = TaskHead.BaseRefs;
 const ZFnParams = TaskHead.ZFnParams;
 const FrameSignature = SlotLayout.FrameSignature;
 const LoadsBefore = SpliceTables.LoadsBefore;
+const RefReader = Operands.RefReader;
 const RefRewriter = Operands.RefRewriter;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
@@ -334,7 +337,7 @@ fn lowerZFnBodyInner(
             .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
         );
     }
-    try lowerTries(&session);
+    try lowerTries(&session, &tables);
     try PlanSession.buildEmissionAnalysis(&session);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
@@ -608,12 +611,19 @@ const BodyEmission = struct {
         const child_slot = if (frame.window(.child).len() == 0) 0 else frame.childSlot();
         // Entry dispatch: the pc is a dense index, so the table is the entry label plus every
         // continuation, in suspend-point order, and case k jumps to the k'th entry of that table.
-        // checkPlan proved every site carries a continuation label, so the unwrap below cannot trap.
+        // checkPlan proved every site carries a continuation label, so the lookup cannot miss; a
+        // miss here would be the plan and its own audit disagreeing, which is not a program shape.
         const entry_label = self.session.plan.body_label_of.items[0];
         var dispatch_labels: std.ArrayListUnmanaged(u32) = .empty;
         defer dispatch_labels.deinit(gpa);
         try dispatch_labels.append(gpa, entry_label);
-        for (self.session.plan.suspend_points.items) |suspend_point| try dispatch_labels.append(gpa, self.session.plan.continuation_label_of.get(suspend_point).?);
+        for (self.session.plan.suspend_points.items) |suspend_point| {
+            try dispatch_labels.append(gpa, requirePresent(
+                self.session.plan.continuation_label_of.get(suspend_point),
+                "suspend point without a continuation label: inst={d}",
+                .{@intFromEnum(suspend_point)},
+            ));
+        }
         const entry = try FrameLayout.emitEntryDispatch(
             &self.writer,
             self.frame_access.pc_ptr_inst.toRef(),
@@ -720,7 +730,7 @@ const BodyEmission = struct {
 /// the value an ordinary register value the cross-suspend analysis can carry. The instruction
 /// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
 /// lays the path down with the rest of the body.
-fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
+fn lowerTries(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!void {
     const pt = session.pt;
     const sema = session.sema;
     const body_tree = &session.body_tree;
@@ -770,30 +780,50 @@ fn lowerTries(session: *PlanSession) FailureChannel.Error!void {
         });
         try plan.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
     }
-    // The stand-ins are not body members, so the shared walker is handed each candidate user
-    // explicitly. A user outside every body is never emitted, and its operand is left alone.
-    var walker: RefRewriter = .{ .sema = sema };
+    // The stand-ins are not body members, so every instruction has to be asked whether it names a
+    // try. One read-only pass collects each instruction's operands; the writable walk then runs only
+    // for the pairs that actually name one, because a rewrite per try would walk the whole AIR once
+    // per try. A user outside every body is never emitted, and its operand is left alone.
+    var reader: RefReader = .{ .sema = sema };
+    var rewriter: RefRewriter = .{ .sema = sema };
+    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer collected.deinit(gpa);
     const live_count: u32 = @intCast(sema.air_instructions.len);
-    for (tries.items) |inst| {
-        const payload = plan.lowered_try_of.get(inst).?.payload_inst;
-        for (0..live_count) |user_idx| {
-            const user: Air.Inst.Index = @enumFromInt(user_idx);
-            if (user == inst) continue;
-            // One walk answers both questions: the replacement reports whether it found the
-            // instruction, so a hit rewrites the operand and a miss leaves it alone. The
-            // membership pre-walk this replaced only repeated the traversal.
-            const outcome = try Operands.walk(&walker, user, .{
-                .replace = .{ .old = inst, .new = payload.toRef() },
+    for (0..live_count) |user_idx| {
+        const user: Air.Inst.Index = @enumFromInt(user_idx);
+        collected.clearRetainingCapacity();
+        const collected_outcome = try Operands.walk(&reader, user, .{ .collect = &collected });
+        if (!collected_outcome.ok) {
+            return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
+        }
+        for (collected.items) |operand| {
+            if (operand == user) continue; // a self-reference is not a use the rewrite could drop
+            const lowered = plan.lowered_try_of.get(operand) orelse continue;
+            const outcome = try Operands.walk(&rewriter, user, .{
+                .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
             });
             if (!outcome.ok) {
                 return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
             }
-            if (!outcome.found) {
-                if (Operands.findRefPayloadOffset(sema, user, inst)) |word| {
-                    Operands.reportMissedRef(sema, user, inst, word);
-                    return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
-                }
-            }
+            // The collect walk just reported this operand, so the replace walk has to find it: the
+            // two walks share one arm list, and an answer that differed would send the rewrite to a
+            // different instruction than the one that was read.
+            alwaysAssert(outcome.found, "a collected operand was not replaced: use_inst={d} def_inst={d}", .{
+                @intFromEnum(user), @intFromEnum(operand),
+            });
+            // A `z_call` keeps its arguments on the inner call, and the site copied them when it
+            // was decoded. The walk above reaches that inner table, so the copy is relinked with it:
+            // the same pairing `BodyPrologue.redirectRead` performs for the prologue's rewrites, and
+            // the one place where a call argument could otherwise be left naming the try.
+            if (tables.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
         }
+        // A payload word the walk does not report can still name a try. Asking the raw window for the
+        // whole replacement set answers that in one scan per instruction, where a probe per try would
+        // re-scan the same payload once per try; a hit the walk did not report is its blind spot and
+        // the body is refused instead of shipping a use of an instruction nothing lays down.
+        const hit = Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of) orelse continue;
+        if (std.mem.indexOfScalar(Air.Inst.Index, collected.items, hit.target) != null) continue;
+        Operands.reportMissedRef(sema, user, hit.target, hit.offset);
+        return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
     }
 }

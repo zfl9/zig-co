@@ -996,6 +996,32 @@ pub fn findRefPayloadOffset(sema: *const Sema, user: Air.Inst.Index, target: Air
     return null;
 }
 
+/// One payload word that names a target from a caller's set. Private because every caller takes it
+/// from `findPayloadRefIn`'s return value and reads the two fields; naming the type adds an export
+/// with no external user.
+const PayloadHit = struct {
+    target: Air.Inst.Index,
+    /// Byte offset of the word from the start of the payload, as `reportMissedRef` prints it.
+    offset: u8,
+};
+
+/// The first payload word of `user` that decodes as a reference to a live instruction in `targets`.
+/// One payload scan answers the whole set, which is what a rewrite over several replaced instructions
+/// needs: probing per target re-scans the same window once per target. `findRefPayloadOffset` is the
+/// single-target form and `scanMissedRefs` the whole-body one. `targets` is anything that answers
+/// `contains(Air.Inst.Index) bool` for the sets the pass already keeps (a hash map keyed by target).
+///
+/// A hit says the word decodes as such a reference, not that the walk enumerates it as an operand:
+/// the caller compares it against the walk's answer and refuses on the difference, exactly as the
+/// single-target probe's callers do.
+pub fn findPayloadRefIn(sema: *const Sema, user: Air.Inst.Index, targets: anytype) ?PayloadHit {
+    var refs = payloadRefs(sema, user, @intCast(sema.air_instructions.len));
+    while (refs.next()) |candidate| {
+        if (targets.contains(candidate.target)) return .{ .target = candidate.target, .offset = candidate.offset };
+    }
+    return null;
+}
+
 /// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
 /// liveness and spill rules decide on, so a hit is an internal invariant break: the caller takes its
 /// conservative action on the same hit, and this reports it. The level is `err` rather than `warn`

@@ -298,6 +298,9 @@ pub const BodyRef = struct {
 /// enumerate-style loops need no separate counter.
 pub const BodyCursor = struct {
     body: BodyRef,
+    /// Next member to read: `next` hands out `body[pos]` and advances, so after it returns a member
+    /// that member's index is `pos - 1`. Callers that need the index of the member they are looking
+    /// at (`InstLoc.spliceAtLoc`) read it that way rather than re-scanning the body.
     pos: u32,
     end: u32,
 

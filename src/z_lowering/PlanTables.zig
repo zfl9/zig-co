@@ -13,6 +13,7 @@ const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
+const requirePresent = FailureChannel.requirePresent;
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
@@ -150,7 +151,8 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
 fn collectZeroWidthCalls(self: *PlanTables, pt: Zcu.PerThread, sema: *const Sema) Zcu.SemaError!void {
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
-        const site = self.call_site_of.get(z_inst.*).?;
+        // The iterator walks this table's own keys, so a miss is iteration and storage disagreeing.
+        const site = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
         if (site.callee_result_ty.hasRuntimeBits(pt.zcu)) continue;
         try self.zero_width_calls.put(sema.gpa, z_inst.*, {});
     }
@@ -302,7 +304,7 @@ pub fn collectCallResults(
     const gpa = sema.gpa;
     var call_site_it = self.call_site_of.keyIterator();
     while (call_site_it.next()) |z_inst| {
-        const site = self.call_site_of.get(z_inst.*).?;
+        const site = requirePresent(self.call_site_of.get(z_inst.*), "call-site key without a record: inst={d}", .{@intFromEnum(z_inst.*)});
         // A result with no runtime bits took the value path in `collectSites`; it has no
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
@@ -355,7 +357,8 @@ pub fn collectCallResults(
             // it exist -- the safety check on a dispatch operand is one -- because those
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
-            switch (last_delivery_shape.?) {
+            // `delivery_uses == 1` was counted while a shape was assigned, so the slot is filled.
+            switch (requirePresent(last_delivery_shape, "a delivery use without a consumer shape: inst={d}", .{@intFromEnum(z_inst.*)})) {
                 .dispatch => |dispatch_inst| {
                     if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
                         try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);

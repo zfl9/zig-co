@@ -63,12 +63,16 @@ pub fn enumFieldRef(pt: Zcu.PerThread, enum_ty: Type, field_idx: u32) std.mem.Al
     return Air.internedToRef((try pt.enumValueFieldIndex(enum_ty, field_idx)).toIntern());
 }
 
-/// Pointer type for storage whose address carries the pointee's own alignment. The allocation base
-/// is aligned to the task's and the frame's alignment, and the frame offset is padded so the frame
-/// starts aligned, so a typed frame field yields a naturally aligned address. Most typed-field
-/// derivations call this helper; `TaskHead` and `TaskSpawn` use it at some sites and the same shape
-/// through the upstream `pt.singleMutPtrType` at the rest, and byte arithmetic uses a deliberately
-/// wide `[*]u8` pointer before the final bitcast.
+/// Pointer type for storage whose address carries the pointee's own alignment: the pass's one spelling
+/// of an `*T` derivation, and the same shape as upstream's `pt.singleMutPtrType` (a pointer type whose
+/// child is `pointee`, with no alignment override). It is kept as a named helper because the *intent*
+/// is the contract here: the allocation base is aligned to the task's and the frame's alignment, and
+/// the frame offset is padded so the frame starts aligned, so a typed frame field yields a naturally
+/// aligned address. Every `*T` the pass derives -- the frame access, each frame field, the task/state/
+/// cancel pointers, the child-frame casts and the backfilled allocation arguments -- is spelled through
+/// this helper, so a later change to the derived shape cannot leave half the sites on the old one. Byte
+/// arithmetic uses a deliberately wide `[*]u8` pointer before the final bitcast, which is a different
+/// derivation and says so.
 ///
 /// Promising less than the address offers is not merely wasteful -- LLVM treats an atomic or vector
 /// access through a byte-aligned pointer as unaligned -- so `EmittedBody`'s slot-align check rejects

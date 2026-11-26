@@ -32,6 +32,7 @@ const SwitchCasePlan = AirWriter.SwitchCasePlan;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
+const requirePresent = FailureChannel.requirePresent;
 
 /// Recursive emission over a plan. One walk covers every body the plan can hold: `block`
 /// bodies inline, `cond_br` arms as branches, suspend points cut at each z instruction, loops
@@ -257,10 +258,15 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     // stands in the entry zone, so the pointer is this drive's even when the callee finishes in
     // a later one.
     if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| return self.loopSwitchSlot(dispatch_inst).toRef();
-    if (self.result_ptr == null) return null;
-    const target = self.tables.call_result_target.get(z_inst) orelse return self.result_ptr.?.ref;
+    // Every collected site has exactly one placement: `collectCallResults` puts it in
+    // `call_result_target` or in `call_result_frame_requests`, and the layout settles every request
+    // above. A site in neither table is the two halves disagreeing, not a destination, so the miss
+    // fails here instead of quietly delivering into the shared result location.
+    const target = self.tables.call_result_target.get(z_inst) orelse
+        abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
+    const result_ptr = requirePresent(self.result_ptr, "call result delivered to the result location without one: inst={d}", .{@intFromEnum(z_inst)});
     return switch (target) {
-        .result => self.result_ptr.?.ref,
+        .result => result_ptr.ref,
         .container => |container_inst| blk: {
             const slot = try self.valueContainerPtr(container_inst);
             if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
@@ -419,7 +425,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 /// `task_ty` comes from the site's caller, which reports a missing task type once for every
 /// read of that plan entry rather than once per guard.
 fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
-    const task_ptr_ty_ref = Air.internedToRef((try self.pt.singleMutPtrType(task_ty)).toIntern());
+    const task_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, task_ty)).toIntern());
     const task_cast = try self.writer.appendBitcast(task_ptr_ty_ref, self.task_arg_ref);
     const cancel = try TaskHead.emitCancelAccess(self.pt, &self.writer, task_cast.toRef());
     try self.emitted_body.appendSlice(self.gpa, &.{ task_cast, cancel.ptr_inst, cancel.load_inst });

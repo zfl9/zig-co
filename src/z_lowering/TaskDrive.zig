@@ -1,9 +1,9 @@
 //! Drive input decode and expansion in the lowering pass.
 //!
-//! Task and head field pointers promise the pointee's ABI alignment. This file derives them through
-//! `TypeFacts.naturalPtrType`; `TaskHead` and `TaskSpawn` use that helper at some sites and the same
-//! shape through the upstream `pt.singleMutPtrType` at the rest. Keeping the promise spelled out at
-//! each derivation site prevents a byte-aligned pointer from reaching an atomic or vector access.
+//! Task and head field pointers promise the pointee's ABI alignment, so every `*T` this and its
+//! neighbours derive goes through `TypeFacts.naturalPtrType`: a byte-aligned pointer reaching an
+//! atomic or vector access is the failure the helper exists to prevent, and one spelling is what
+//! keeps a new derivation site from quietly choosing the other shape.
 
 const std = @import("std");
 const Air = @import("../Air.zig");

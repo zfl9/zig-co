@@ -20,6 +20,7 @@ const SpillRecord = @import("./SpillRecord.zig");
 const FrameSlotSource = FrameLayout.FrameSlotSource;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
+const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
 
 /// Where a value the pass had to place ended up. These three are the whole vocabulary of the
@@ -222,7 +223,10 @@ fn callResult(
     var requested_bytes: u64 = 0;
     var target_it = tables.call_result_target.iterator();
     while (target_it.next()) |entry| {
-        const result_bytes = try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        // Both tables are keyed by collected `z_call` sites, so a miss is the collection and this
+        // reading disagreeing; the size is the site's own delivered type.
+        const site = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "call-result target without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
         const tally = call.tallyPtr(.direct);
         tally.count += 1;
@@ -230,14 +234,16 @@ fn callResult(
     }
     var dispatch_it = tables.dispatch_delivery.iterator();
     while (dispatch_it.next()) |entry| {
-        const result_bytes = try tables.call_site_of.get(entry.key_ptr.*).?.callee_result_ty.abiSizeSema(pt);
+        const site = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "dispatch delivery without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
+        const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         // The dispatch is already in the request list below, so only the direct tally counts it here.
         const tally = call.tallyPtr(.direct);
         tally.count += 1;
         tally.bytes += result_bytes;
     }
     for (tables.call_result_frame_requests.items) |z_inst| {
-        const result_bytes = try tables.call_site_of.get(z_inst).?.callee_result_ty.abiSizeSema(pt);
+        const site = requirePresent(tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
+        const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
         requested_bytes += result_bytes;
         if (!layout.call_result_stack.contains(z_inst)) continue;
         const tally = call.tallyPtr(.stack);

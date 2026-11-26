@@ -74,9 +74,10 @@ pub fn decode(
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     AirView.assertExtraWindowFits(sema, inner_call_inst, call_extra.end, extra_idx);
-    const call_arg_refs: []const Air.Inst.Ref =
-        @ptrCast(sema.air_extra.items[call_extra.end..][0..extra_idx]);
-    const user_arg_refs: []const Air.Inst.Ref = call_arg_refs[0 .. extra_idx - TaskHead.z_hidden_param_count];
+    // The argument table is read after the callee is brought up to date below, not here: that call
+    // re-enters Sema (`ensureFuncBodyUpToDate`), and a slice of `air_extra` held across it would be
+    // valid only because the callee owns its own tables -- a premise this file does not establish.
+    const user_arg_len = extra_idx - TaskHead.z_hidden_param_count;
     const callee_ref = call_op.operand;
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
     // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
@@ -104,7 +105,7 @@ pub fn decode(
     if (callee_info.param_types.len < TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    if (user_arg_refs.len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
+    if (user_arg_len != callee_info.param_types.len - TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
     var site: CallSite = .{
@@ -155,10 +156,13 @@ pub fn decode(
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     };
     // The argument list is filled last because nothing before this point reads it; if a refusal or
-    // an allocation error follows, the `errdefer` above releases it. Only the user prefix is kept:
-    // the hidden trailing parameters are named by position in the ABI, not by the call site, so
-    // pairing each argument with its callee parameter type here makes the record exact.
-    try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_refs.len));
+    // an allocation error follows, the `errdefer` above releases it. The slice is taken here, after
+    // the last Sema re-entry above. Only the user prefix is kept: the hidden trailing parameters are
+    // named by position in the ABI, not by the call site, so pairing each argument with its callee
+    // parameter type here makes the record exact.
+    const call_arg_refs: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[call_extra.end..][0..extra_idx]);
+    const user_arg_refs = call_arg_refs[0..user_arg_len];
+    try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_len));
     for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count]) |arg_ref, param_ty| {
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }

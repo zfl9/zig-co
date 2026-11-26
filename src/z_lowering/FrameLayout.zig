@@ -45,6 +45,11 @@ const FrameLayout = @This();
 /// one of them: their start and width are the path every slot-counting site walks (`param_base`),
 /// never a window to be sliced. Public because `PlacementAudit` pins its reported group fields
 /// against these members.
+///
+/// `Group`'s values index `start_of` and are read in the append order below (`window` takes the
+/// next present group as this group's end). They are *not* the append ranks: `AppendRank` also
+/// numbers the fixed prefix, so the two enums carry different numbers for the same group, and the
+/// comptime check beside `AppendRank` is the one place the relation between them is proved.
 pub const Group = enum {
     /// Frame-resident local storage, one slot per `FrameSlotSource`.
     locals,
@@ -80,9 +85,8 @@ start_of: [@typeInfo(Group).@"enum".fields.len]?u32 = @splat(null),
 /// Width of the parameter group. The pc opens the slot list and `param_base` is the constant that
 /// separates it from the parameters, so this count is the only number the group needs.
 param_count: u32 = 0,
-/// Highest group rank appended so far (pc = 0, params = 1, locals = 2, child = 3); later
-/// appends must not move backwards.
-group_rank: u8 = 0,
+/// Highest group in the append order, so a later append cannot move backwards (see `AppendRank`).
+append_rank: AppendRank = .pc,
 
 /// Why a frame slot exists: the analysis that placed the value into the locals group. Every slot
 /// after the parameters is one of these, so the group's field count is the sum of these counts and
@@ -119,9 +123,33 @@ pub fn deinit(self: *FrameLayout, gpa: std.mem.Allocator) void {
     self.local_sources.deinit(gpa);
 }
 
-fn advance(self: *FrameLayout, rank: u8) void {
-    alwaysAssert(self.group_rank <= rank, "frame layout group order moved backwards", .{});
-    self.group_rank = rank;
+/// The order appends are made in: the fixed prefix first, then the two optional groups in the rank
+/// order `window` depends on. A separate enum from `Group` on purpose: `Group` indexes `start_of`
+/// and starts at the locals group, so a shared number would make `advance` accept the locals group
+/// as rank 0 and silently pass every later append.
+const AppendRank = enum(u8) { pc, params, locals, child };
+
+comptime {
+    // `window` reads the next present group as this group's end, so `Group` must list its members in
+    // append order. Every `Group` member names an `AppendRank` member (`@field` fails the build
+    // otherwise), and this proves the order too.
+    var previous: u8 = 0;
+    for (@typeInfo(Group).@"enum".fields, 0..) |field, index| {
+        const rank = @intFromEnum(@field(AppendRank, field.name));
+        if (index != 0 and rank <= previous) {
+            @compileError("FrameLayout.Group is not in AppendRank order at " ++ field.name);
+        }
+        previous = rank;
+    }
+}
+
+fn advance(self: *FrameLayout, rank: AppendRank) void {
+    alwaysAssert(
+        @intFromEnum(self.append_rank) <= @intFromEnum(rank),
+        "frame layout group order moved backwards: at={s} next={s}",
+        .{ @tagName(self.append_rank), @tagName(rank) },
+    );
+    self.append_rank = rank;
 }
 
 fn appendSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
@@ -181,12 +209,12 @@ pub fn requireSlotAlign(
 
 pub fn appendPcSlot(self: *FrameLayout, gpa: std.mem.Allocator, pc_ty: InternPool.Index) !void {
     alwaysAssert(self.types.items.len == 0, "frame layout pc must open the slot list", .{});
-    self.advance(0);
+    self.advance(.pc);
     _ = try self.appendSlot(gpa, pc_ty);
 }
 
 pub fn appendParamSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !void {
-    self.advance(1);
+    self.advance(.params);
     _ = try self.appendSlot(gpa, ty);
     self.param_count += 1;
 }
@@ -209,14 +237,14 @@ pub fn appendLocalSlot(
     source: FrameSlotSource,
 ) !u32 {
     try self.local_sources.ensureUnusedCapacity(gpa, 1);
-    self.advance(2);
+    self.advance(.locals);
     _ = self.openGroup(.locals);
     self.local_sources.appendAssumeCapacity(source);
     return self.appendSlot(gpa, ty);
 }
 
 pub fn appendChildSlot(self: *FrameLayout, gpa: std.mem.Allocator, ty: InternPool.Index) !u32 {
-    self.advance(3);
+    self.advance(.child);
     _ = self.openGroup(.child);
     return self.appendSlot(gpa, ty);
 }
@@ -606,7 +634,7 @@ test "frame layout numbers the slots in group order and reaches all four ranks" 
     try std.testing.expectEqual(@as(u32, 4), spilled_index);
     try std.testing.expectEqual(@as(u32, 5), child_index);
     try std.testing.expectEqual(child_index, layout.childSlot());
-    try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
+    try std.testing.expectEqual(AppendRank.child, layout.append_rank);
     // The two locals share one group whatever asked for them, and the sources record which
     // decision did: that list is the group's provenance, so a reader can tell a spilled value
     // from a promoted local without a second table.
@@ -735,5 +763,5 @@ test "frame layout keeps a repeated rank and the first group start where it was"
     // The pc occupies field zero, so the child zone starts at slot four, not three.
     const child_index = try layout.appendChildSlot(gpa, .u32_type);
     try std.testing.expectEqual(@as(u32, 4), child_index);
-    try std.testing.expectEqual(@as(u8, 3), layout.group_rank);
+    try std.testing.expectEqual(AppendRank.child, layout.append_rank);
 }

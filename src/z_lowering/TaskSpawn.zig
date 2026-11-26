@@ -150,14 +150,16 @@ const SpawnSite = struct {
     /// The compilation's DriveStatus enum, read during decode so the yielded comparison cannot
     /// refuse after the prologue has already been appended.
     drive_status_ty: Type,
-    /// The allocator try-unwrap join's success value (`[]u8`) and the payload of the `.call` that
-    /// produced it: two of its hidden arguments are backfilled with the allocation shape once the
-    /// frame is measured. This is `Air.ZSpawn.allocation` decoded, and the `alloc_*` prefix is the
-    /// task head's own word for the shape (`alloc_align` is a field name `TaskHead.resolve` proves),
-    /// so the family stays spelled the way the ABI spells it. It never means the `.alloc`
-    /// instruction, which no spawn expansion appends.
+    /// The allocator try-unwrap join's success value (`[]u8`). This is `Air.ZSpawn.allocation`
+    /// decoded, and the `alloc_*` prefix is the task head's own word for the shape (`alloc_align` is
+    /// a field name `TaskHead.resolve` proves), so the family stays spelled the way the ABI spells
+    /// it. It never means the `.alloc` instruction, which no spawn expansion appends.
     alloc_ref: Air.Inst.Ref,
-    alloc_call_payload: u32,
+    /// First argument word of the `.call` that produced the allocation: `std.ztask.spawn_alloc`'s
+    /// three arguments are the allocator Sema resolved and the two placeholders (`size = 0`,
+    /// `align = 1`) the expansion fills once the frame is measured. Storing the args' start rather
+    /// than the payload's keeps the writes off `Air.Call`'s header width.
+    alloc_call_args: u32,
     /// The context construction Sema decided on: either a value to store (`.none` function), or the
     /// `init` function to call (its receiver is the head's own ctx field).
     ctx_ref: Air.Inst.Ref,
@@ -197,7 +199,10 @@ const SpawnSite = struct {
     ) FailureChannel.Error!SpawnSite {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
-        const view = AirView.of(sema);
+        // No slice or view of the AIR survives a call below: `resolveChildFrameType` re-enters Sema
+        // through `ensureFuncBodyUpToDate`, and the validity of a borrowed operand table must not
+        // depend on the callee owning its own tables. Sizes are values; the tables are re-taken at
+        // the point they are read.
         const z_inst_ty = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(sink, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
@@ -209,7 +214,6 @@ const SpawnSite = struct {
         const init_args_len: usize = @intCast(spawn_extra.data.init_args_len);
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(sink, "init-args-without-init", null);
         AirView.assertExtraWindowFits(sema, z_inst, spawn_extra.end, init_args_len);
-        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
         // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
         // wrapper z instruction; its callee and user arguments are the site's argument table.
         const inner_call_inst = first_call.toIndexAllowNone() orelse
@@ -221,8 +225,7 @@ const SpawnSite = struct {
         const arg_count: usize = inner_call_extra.data.args_len;
         if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
         AirView.assertExtraWindowFits(sema, inner_call_inst, inner_call_extra.end, arg_count);
-        const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_extra.end..][0..arg_count]);
-        const user_arg_refs = inner_call_args[0 .. arg_count - TaskHead.z_hidden_param_count];
+        const user_arg_len = arg_count - TaskHead.z_hidden_param_count;
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
         // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
         // this pass runs on the runtime body, and every way into a z body refuses a comptime block
@@ -246,8 +249,13 @@ const SpawnSite = struct {
         const declared_param_count = (zcu.typeToFunc(callee_func_ty) orelse
             return spawnRefusal(sink, "callee-func-type-unavailable", null)).param_types.len;
         if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
-        if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_refs.len) return spawnRefusal(sink, "user-arg-count", null);
+        if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
         const frame_ty = try resolveChildFrameType(pt, callee_value.toIntern(), sink);
+        // The callee analysis above is the last re-entry into Sema; the two argument tables are
+        // taken here, from the offsets the payload holds, and read by the loops below.
+        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
+        const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_extra.end..][0..arg_count]);
+        const user_arg_refs = inner_call_args[0..user_arg_len];
         // The callee's user return type is registered by its body analysis, which the frame
         // resolution above has just ensured; read it after that ensure, under the registry's own
         // lock. Sema checked the same value against the spawn Result when it built the site, so a
@@ -313,12 +321,13 @@ const SpawnSite = struct {
         const alloc_call_payload = AirView.dataOf(sema, alloc_call_inst).pl_op.payload;
         const alloc_call_extra = AirView.headerOf(sema, Air.Call, alloc_call_inst, alloc_call_payload);
         if (alloc_call_extra.data.args_len != 3) return spawnRefusal(sink, "alloc-call-arg-count", null);
-        // The expansion fills the three argument slots in place below (`payload + 2`/`+3`),
-        // so the whole header-plus-args window, not just the count word, has to fit.
+        // The expansion fills the size and alignment arguments in place below, so the whole
+        // header-plus-args window, not just the count word, has to fit.
         AirView.assertExtraWindowFits(sema, alloc_call_inst, alloc_call_extra.end, 3);
+        const alloc_call_args: u32 = @intCast(alloc_call_extra.end);
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
-        if (view.typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
+        if (AirView.of(sema).typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
         // Locate (all must hit in the same body with alloc < first call < z instruction;
         // block-nested owners consistent). The z instruction's own location is the one the search
         // handed the caller, so the three parts are compared against one answer this file derived.
@@ -359,7 +368,7 @@ const SpawnSite = struct {
             .state_tag_ty = head.state_tag_ty,
             .drive_status_ty = drive_status_ty,
             .alloc_ref = alloc_ref,
-            .alloc_call_payload = alloc_call_payload,
+            .alloc_call_args = alloc_call_args,
             .ctx_ref = ctx_ref,
             .init_fn_ref = init_fn_ref,
             .inner_call_inst = inner_call_inst,
@@ -497,19 +506,22 @@ fn expandSpawnOne(
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
     const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr_inst, &task_init_insts);
-    // Backfill hidden slots (write by index; extra reallocation never affects indices).
+    // Fill `spawn_alloc`'s two placeholder arguments (write by index; extra reallocation never
+    // affects indices). The first argument is the allocator Sema resolved and stays as it is.
     {
+        const size_arg = site.alloc_call_args + 1;
+        const align_arg = site.alloc_call_args + 2;
         const usize_ty = Type.fromInterned(.usize_type);
         const total_ref = Air.internedToRef((try pt.intValue(
             usize_ty,
             site.frame_start + site.frame_size,
         )).toIntern());
         const extra_items = sema.air_extra.items;
-        extra_items[site.alloc_call_payload + 2] = @intFromEnum(total_ref);
+        extra_items[size_arg] = @intFromEnum(total_ref);
         // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into
         // the Sema placeholder like the total.
         const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
-        extra_items[site.alloc_call_payload + 3] = @intFromEnum(alloc_align_ref);
+        extra_items[align_arg] = @intFromEnum(alloc_align_ref);
     }
     // The first drive is the erased entry call, not the carrier Sema left in the block flow: the
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
@@ -626,10 +638,10 @@ fn emitSpawnHead(
     const u16_ty = Type.fromInterned(.u16_type);
     const u32_ty = Type.fromInterned(.u32_type);
     const u8_ty = Type.fromInterned(.u8_type);
-    const u8_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u8_ty)).toIntern());
-    const u16_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u16_ty)).toIntern());
-    const u32_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(u32_ty)).toIntern());
-    const state_ptr_ty_ref = Air.internedToRef((try pt.singleMutPtrType(site.state_union_ty)).toIntern());
+    const u8_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u8_ty)).toIntern());
+    const u16_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u16_ty)).toIntern());
+    const u32_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, u32_ty)).toIntern());
+    const state_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.state_union_ty)).toIntern());
     const task_ptr_ty_ref = Air.internedToRef(site.error_union_ty.errorUnionPayload(zcu).toIntern());
     const spawning_tag = try TypeFacts.enumFieldRef(pt, site.state_tag_ty, TaskStateIndex.spawning);
     // The slice-head address: the `[]u8` the alloc join produced points at byte zero of the
@@ -655,7 +667,7 @@ fn emitSpawnHead(
     // defined in one place.
     const entry_ty = site.task_ty.fieldType(TaskHeadLayout.entry, zcu);
     const entry_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(entry_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, entry_ty)).toIntern()),
         task_inst.toRef(),
         TaskHeadLayout.entry,
     );
@@ -791,7 +803,7 @@ fn emitSpawnFrame(
     const frame_erased_ptr_inst = try writer.appendBitcast(anyopaque_ptr_ty_ref, frame_bytes_inst.toRef());
     try out.append(gpa, frame_erased_ptr_inst);
     const frame_typed_ptr_inst = try writer.appendBitcast(
-        Air.internedToRef((try pt.singleMutPtrType(site.frame_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.frame_ty)).toIntern()),
         frame_erased_ptr_inst.toRef(),
     );
     try out.append(gpa, frame_typed_ptr_inst);
@@ -841,7 +853,7 @@ fn emitSpawnResultOperand(
         return Air.internedToRef((try pt.nullValue(opt_anyopaque_ty)).toIntern());
     }
     const result_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try pt.singleMutPtrType(site.callee_result_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, site.callee_result_ty)).toIntern()),
         state_ptr_inst.toRef(),
         TaskStateIndex.done,
     );
