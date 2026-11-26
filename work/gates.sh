@@ -59,7 +59,7 @@ declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 quick_names=(
     annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
     build-config build-summary unused-decls source-layout test-registration test-scope
-    source-set-rebase borrows view-liveness zir-lockstep spec-refs source-doc-refs import-boundaries
+    source-set-rebase borrows view-liveness unwrap zir-lockstep spec-refs source-doc-refs import-boundaries
     pub-visibility log-schema failure-origins air-data walk body-containers
     suspension-graph-arms role-coverage tag-placement terminator-arms source-ast source-parsing
 )
@@ -367,6 +367,14 @@ gate borrows python3 "$G/check-borrow-lifetimes.py" "$PROJ_ROOT/src/z_lowering.z
 # the right bytes in Debug). It reports 0 today, so it is cheap: it parses one file
 # (work/tools/gates/check-air-view-liveness.py).
 gate view-liveness python3 "$G/check-air-view-liveness.py"
+# `.?` and `unreachable` are the same promise -- "this cannot happen" -- and a Release-built
+# compiler stops checking either, so the code after the guard runs on freed or uninitialized memory
+# instead of panicking. The ban on `unreachable` was written down and the other spelling grew back:
+# the count went from 0 to 26 without a red gate. The scan reads the whole pass set with comments and
+# literals blanked, exempts `test` declarations through the source index's own spans, and proves the
+# exemption still has both halves (tests to skip, code outside) so it cannot silence itself
+# (work/tools/gates/check-optional-unwraps.py).
+gate unwrap python3 "$G/check-optional-unwraps.py"
 # The ZIR payload tables must stay in positional lockstep. The compiler
 # build asserts this too, but that costs a full rebuild and says nothing about a candidate patch
 # that has not been built yet -- which is exactly the port-diff review case.

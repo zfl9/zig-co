@@ -158,6 +158,42 @@ PY
 expect_red view_liveness "BodyPipeline.zig:$view_capture_line: .*is read at line $view_read_line " \
     python3 "$TOOLS/check-air-view-liveness.py" "$T/view_liveness/z_lowering.zig"
 
+# 1e. check-optional-unwraps: both spellings of "this cannot happen" in a Release-built compiler.
+# They are one rule, so they are one gate and two red cases: a gate that catches `.?` and not
+# `unreachable` would have let the ban's original failure mode back in.
+clone_lowering unwrap
+cat >>"$T/unwrap/z_lowering.zig" <<'EOF'
+
+fn unwrap_probe(optional: ?u32) u32 {
+    return optional.?;
+}
+EOF
+expect_red unwrap 'optional_unwraps=1' python3 "$TOOLS/check-optional-unwraps.py" \
+    --facade "$T/unwrap/z_lowering.zig"
+
+clone_lowering unreachable_spelling
+cat >>"$T/unreachable_spelling/z_lowering.zig" <<'EOF'
+
+fn unreachable_probe() noreturn {
+    unreachable;
+}
+EOF
+expect_red unreachable_spelling 'unreachable=1' python3 "$TOOLS/check-optional-unwraps.py" \
+    --facade "$T/unreachable_spelling/z_lowering.zig"
+
+# The other half is the exemption: a `test` block is not a shipped path, and the unit tests unwrap
+# values they just stored. A rule that flags them would be switched off by the next test edit.
+clone_lowering unwrap_in_test
+cat >>"$T/unwrap_in_test/z_lowering.zig" <<'EOF'
+
+test "an unwrap inside a test declaration stays green" {
+    const optional: ?u32 = 7;
+    try std.testing.expectEqual(@as(u32, 7), optional.?);
+}
+EOF
+expect_green unwrap_in_test python3 "$TOOLS/check-optional-unwraps.py" \
+    --facade "$T/unwrap_in_test/z_lowering.zig"
+
 # 1d. tidy --unused-decls: a file-scope declaration nothing in its own file names. Zig has no
 # package privacy, so a private declaration is reachable only from its own file; the probe is one
 # dead table and one dead namespace import beside a live helper and a live table. Both red cases run
