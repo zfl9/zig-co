@@ -165,9 +165,10 @@ zfn session(ctx: *Ctx) u32 {
 * 位置限制与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`/`errdefer`、comptime 块里；leaf
   与 `zfor` 互斥；`inline zfor` 拒绝（挂起循环不按索引展开）✓。
 
-钉子：`tests/zfor-*.zig`（13 例：leaf/compositor `next`、值操作数快照/借用、`&place`/指针
-借用、`0..`、`else`、空体、payload 跨 zcall、嵌套、泛型实例、`Self`/`*const Self`、取消、
-资源 `defer`、`?E!T`）与 `tests-reject/rej-zfor-*.zig`（17 例）、`rej-for-next-zfn.zig`。
+钉子：`tests/zfor-*.zig`（14 例：leaf/compositor `next`、值操作数快照/借用、`&place`/指针
+借用、返回指针的 call 跨挂起、`0..`、`else`、空体、payload 跨 zcall、嵌套、泛型实例、
+`Self`/`*const Self`、取消、资源 `defer`、`?E!T`）与 `tests-reject/rej-zfor-*.zig`（17 例）、
+`rej-for-next-zfn.zig`。
 
 > `nosuspend` 关键字（连同裸 `suspend`/`resume`）是 async/await 时代的遗留语料 ✓，与本方言原语**无关** ✗：
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`

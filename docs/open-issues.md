@@ -256,7 +256,8 @@ body→operand→contains→pos_of→switch 是可顺手压平的小项，不排
 
 **验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
 `tests-probe/iterator{,-reject}/`（19/18 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
-（13/17 例）、`tests/iterator-zfn-suspend.zig` 与对应套件入口。
+（14/17 例）、`tests/iterator-zfn-suspend.zig`、`zfor-pointer-operand-cross-suspend` 的
+`placement-reach` 放置读数与对应套件入口。
 
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 

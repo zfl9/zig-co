@@ -570,11 +570,13 @@ value operand（复制进 `iterator_slot`）/ pointer operand（借用 pointee�
 
 ### 9.2 语料
 
-- 正例 `tests/zfor-*.zig` 13 例：leaf `next`、compositor `next`、值操作数/`iterator_slot` 快照与
-  指针借用、`&place` + `Self`/`*const Self`、`0..` 索引与 `else`、空循环体与 `break`、payload
-  跨体内 zcall、嵌套与顺序两个站点、泛型消费者的两个实例、`Self`/`*const Self` 接收者、取消清理、
-  资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。值操作数复制与
-  `zfor (&it)` 借用跨挂起由 `zfor-operand-forms.zig` 钉住（Debug/ReleaseSafe/ReleaseFast）。
+- 正例 `tests/zfor-*.zig` 14 例：leaf `next`、compositor `next`、值操作数/`iterator_slot` 快照与
+  指针借用、返回指针的 call 跨挂起、`&place` + `Self`/`*const Self`、`0..` 索引与 `else`、空循环体与
+  `break`、payload 跨体内 zcall、嵌套与顺序两个站点、泛型消费者的两个实例、`Self`/`*const Self`
+  接收者、取消清理、资源 `defer`（耗尽/break/return）、`?E!T` payload 的 `if`/`try` 两条路径。
+  值操作数复制与 `zfor (&it)` 借用跨挂起由 `zfor-operand-forms.zig` 钉住；返回指针的 call 的指针
+  借用跨挂起由 `zfor-pointer-operand-cross-suspend.zig` 钉住（frame 放置，`placement-reach` 的
+  exact pin）。
 - 反例 `tests-reject/rej-zfor-*.zig` 17 例与 `rej-for-next-zfn.zig`（普通 `for` 配 zfn `next`）。
   旧规则下的值类型 place `zfor (it)` 三例已转为 `zfor-operand-forms.zig` 的正例（`*Self`、
   `*const` 来源与 `Self` 三个接收者）。跨文件非 `pub` 的 zfn `next` 由

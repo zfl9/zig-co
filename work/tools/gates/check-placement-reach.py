@@ -70,6 +70,9 @@ no `zcall`, so it prints no count line, and the value assertion is the only obse
 `tests/zcall-operand-read-direct.zig` pins the register-value placement for a value read only as a
 `zcall` operand: the read happens before the suspension, so the value must stay direct and the frame
 count must stay zero. A spill here still runs correctly for this shape; only the count line shows it.
+`tests/zfor-pointer-operand-cross-suspend.zig` pins the other side: the `zfor` condition's `zcall` is
+a suspension the loop carries back around, so the pointer `getPtr()` returns must take the frame
+slot; the case pins the placement sum and the one `register-value` crossing event.
 
 Blind spots, by construction:
   * the gate proves a placement is reachable, not that it is chosen whenever it applies, so a rule
@@ -108,6 +111,7 @@ CASES = (
     "switch-continue-resume-value-operand-cross-suspend",
     "zcall-try-after-later-call",
     "zcall-operand-read-direct",
+    "zfor-pointer-operand-cross-suspend",
     "zcall-store-delivery-prologue-stable",
     "zcall-store-delivery-param-target",
     "zcall-store-delivery-param-target-loop",
@@ -160,6 +164,12 @@ EXACT_SHAPES = (
     # operand read is the one this pin is about, and it must not add a frame slot.
     ("zcall-operand-read-direct", REGISTER_VALUE_LINE, ("direct", "frame"),
      {"direct": 3, "frame": 0}),
+    # The `zfor` condition's `zcall` is a suspension the loop carries back around, so the pointer
+    # operand's register value must take a frame slot. The worker contributes direct=11 frame=1;
+    # the leaf `next` contributes direct=11 frame=2 for its own values, so the case sums to
+    # direct=22 frame=3. Losing the pointer's slot reads frame=2.
+    ("zfor-pointer-operand-cross-suspend", REGISTER_VALUE_LINE, ("direct", "frame"),
+     {"direct": 22, "frame": 3}),
     # A store delivery is `direct` when the delivery can name the destination after the continuation
     # label, and the count line is the only observable that separates the answers: every one of these
     # cases stores the same value through a same-typed pointer, so a rule that admitted them all -- or
@@ -281,6 +291,15 @@ def main() -> int:
         for name, expected in want.items():
             if got[name] != expected:
                 faults.append(f"{case}: {name}={got[name]}, want {expected}")
+    pointer_events = pins.text("zfor-pointer-operand-cross-suspend").count(
+        "live-across-suspend: kind=register_value"
+    )
+    print(f"zfor-pointer-operand-cross-suspend: register_value_events={pointer_events}")
+    if pointer_events != 1:
+        faults.append(
+            "zfor-pointer-operand-cross-suspend: expected one register-value crossing event, "
+            f"got {pointer_events}"
+        )
     if gaps:
         sys.exit(f"placement gap: no slot reached {', '.join(gaps)}")
     if faults:
