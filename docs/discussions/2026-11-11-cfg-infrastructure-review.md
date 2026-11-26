@@ -248,9 +248,8 @@ return self.classifyReadToRead(pos_of, a, b).crossing == .none or
     self.classifyReadToRead(pos_of, b, a).crossing == .none;
 ```
 
-The full answer also carries `reachable` (a read the anchor never reaches is placed
-by emission order, and only the placement event needs that bit), so the state this
-predicate asks about is the `crossing` field.
+完整答案还带 `reachable`：锚点根本到不了的读按发射序放置，只有放置事件需要这一位；
+所以这个谓词问的状态是 `crossing` 字段。
 
 它是读/读查询的双向析取：只要求**某个方向**没有一条跨挂起的路径。两侧都是读，所以起点就是读
 本身：不把挂起点上的读移到 continuation，不剪绕回该读的路径，也不扣它自己的 suspend bit。读
