@@ -155,6 +155,13 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
 
 /// Lay down the reads that belong where an instruction is used. A stand-in the lowering created
 /// is not a body member, so `appendWithReads` has to call this for it too.
+///
+/// The reads go in front of the instruction and behind any label already emitted for this position,
+/// because a suspend point's continuation label is laid down by that point's own emitter -- the
+/// member before this one -- while these loads belong to this member. `BodyPrologue`'s parameter
+/// preheader is placed on that order: a drive that resumes at a container member's label runs the
+/// load registered on it. Emitting the loads before the label would make the preheader skip-able by
+/// exactly the drives it was placed for.
 fn emitLoadsFor(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
     const loads = self.loads_before.get(inst) orelse return;
     try self.emitted_body.appendSlice(self.gpa, loads);

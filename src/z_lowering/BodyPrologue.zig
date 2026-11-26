@@ -232,7 +232,13 @@ const ParamReaders = struct {
                 .multiple, .none => reason = .root_not_single,
             }
             // A root inside the container means a drive can resume there without running the
-            // container's own instruction; a load hung on the container would not have run.
+            // container's own instruction; a load hung on the container would not have run. The
+            // comparison is strict for the other side: a root *at* the container is admissible,
+            // because a suspend point's continuation label is laid down by that point's own emitter,
+            // ahead of the `loads_before` entry registered on the member that follows it. A drive
+            // entering at the label therefore runs the preheader load before the container's body.
+            // That order is an emitter invariant, not a property of this file: moving either side of
+            // it makes equality as unsafe as a root further inside.
             if (reason == .admissible and container_node < root_node) {
                 reason = .root_inside_container;
             }
