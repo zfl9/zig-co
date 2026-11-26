@@ -153,7 +153,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
 - **结构门是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
   `red` 跑了并拒绝（各门自己印原因，汇总行后列出名字）；`skip` 跑不了（只有读 reject transcript 的
-  `annot`／`dup`／`z-unlowered` 会，缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
+  `annot`／`dup`／`z-unlowered` 会：缺**主** transcript 时；`annot`／`dup` 另读 iterator transcript，
+  缺它判红而不是 skip）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
   不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
   `./work/gates.sh --quick` 只跑低成本的源码形状档（成员由 `--list --quick` 给出，汇总多一行
@@ -205,7 +206,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | 问“这段文本去掉注释后说什么” | `work/tools/lib/strip_comments.py`（保字节长度，行号可直出）；**不是**结构问题的答案 |
 | 问某个函数／某个文件的规模与形状（函数体行数、注释占比、switch 臂占多少行、if／循环／switch 的分支嵌套、重复调用） | `python3 work/tools/instruments/source-metrics.py [FILE...]`：函数体、switch 臂、循环体、`if` 两支与 switch 臂目标的 span 来自 `source-ast/`，注释/空白拆分来自 `lib/strip_comments.py`；**禁止**用 `wc -l` 或在缩进上猜函数体边界与嵌套深度当读数 |
 | 问某个模块的入口／内部目录边界（`foo.zig` 与 `foo/*.zig` 谁能 import 谁） | `python3 work/tools/gates/check-import-boundaries.py`：门面与内部文件从树和上游基线推导，import 路径从 `source-ast/` 的 `call` 事实读取；**禁止**手写文件名白名单或用正则猜 import 边界 |
-| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/tools/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/tools/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：只有 receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、以及局部类型别名/`comptime` 类型参数上的成员读），静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间），所以红行是真实余量；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
+| 问某条 `pub` 声明是否被别的文件使用（模块导出面是否最小） | 门 `pub-visibility`（`python3 work/tools/gates/check-pub-visibility.py`）判红；要动手就用 `python3 work/tools/audit-pub-visibility.py [--apply] [-v]`。声明与引用都来自 `source-ast` 的事实（只有成员/被调名算引用，注释与声明头不算），判定一侧保守：receiver 是函数内局部绑定时留 `pub`（实例上调用的方法、局部类型别名/`comptime` 类型参数上的成员读），namespace 级 `const`/`var`（文件根或容器内，静态存储）的声明类型无法解析时也按名字保留；声明类型能解析时（注解，或推断声明的 initializer）调用同静态函数一样严格解析到该容器成员（值接收者的成员读是字段访问，不算声明引用）。静态函数、容器与 `const`/`var` 在任意嵌套深度都必须是解析到该声明的 `NS.name`（解析会跟踪别名，含 builder 的 `return struct` 命名空间），所以红行是真实余量；函数、容器、文件根与容器内的 `const`/`var` 都从声明 span 读（桥发布成员的 `kind` 与 owner），文件根 `pub const Foo = @This();` 别名单独按 span 拦 |
 | 问某个文件根声明（`const`／`var`／`fn`／import）是否已无代码引用 | `python3 work/tools/tidy-zig-layout.py --unused-decls`（门 `unused-decls`）：Zig 没有包级私有，私有声明只能被本文件引用，所以 helper、数据表与 import 是同一条规则；引用取自 token 扫描（注释与字符串不算），并对“只被另一个死声明引用”迭代到不动点；`extern` 照常判（它只声明“符号在别处定义”，不赋予任何可见性——`extern fn f` 与 `fn f` 一样是文件私有的，除非本文件自己调它）；`export` 豁免但不是因为可见性，而是因为它的消费者是链接器，“本文件没有名字引用它”不构成未使用的证据；这与 `pub-visibility` 的判据是两个问题：那边不豁免 `export`，一个没有别的文件叫过的 `pub export fn` 在那里会被报为多余的 `pub`（去掉 `pub` 后符号照旧导出）；发现即退出 1 |
 | 问某条声明是否还用 typed literal 写（`var layout = SlotLayout{};` 而非 `var layout: SlotLayout = .{};`） | `python3 work/tools/tidy-zig-layout.py --literal-check` 逐条报出并退出 1，动手用 `--literal-types --apply`。声明与字面量都来自 `source-ast` 的 `initializers` 事实（`type_span`／`brace_span`／`annotation_span`／`inferred_length`／`anonymous_type`），**禁止**用正则找 `Foo{`；四条边界靠事实判：`[_]T` 的推断长度不能进标注、就地声明的容器类型无名可搬、标注与字面量类型不一致不是同一个 coercion、类型与花括号之间有注释（改写会删掉那个区间） |
 | 问内部模块的单测是否仍会被 `test-unit` 注册 | 门 `test-registration`（`python3 work/tools/gates/check-test-registration.py`）：内部文件集从目录推导，注册面从门面 `test` 块的 `@import` call 事实读取；少一个 import 就是该模块的测试静默掉出套件，必须红 |
@@ -214,9 +215,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests/ 全量矩阵 | `./work/run-tests.sh [kw...]`（内部先跑 `gen-case-batches.py` 生成批量根与 plan） |
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
-| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
+| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺主 reject transcript 时退 2 并标 SKIP；`annot`／`dup` 另读 iterator transcript，缺它判红；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.py [-v]` |
-| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
+| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，同时读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
 | 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`） |
 | 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`） |
 | cache 组锁（互斥、释放后重取、嵌套只继承父锁） | `./work/tools/gates/check-cache-lock.sh`（门 `cache-lock`） |
@@ -290,7 +291,8 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 - 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
   `run-unit.sh` 的并行度属于 `zig build test-unit`。依赖单向：引擎不反向依赖任何薄壳。
   **读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三门随 `gates.sh` 跑
-  （它读 `work/log/run-reject` 这份 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
+  （前两门读 `work/log/run-reject` 与 `work/log/run-iterator-reject` 两份 transcript），所以 `run-*.sh`
+  只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
