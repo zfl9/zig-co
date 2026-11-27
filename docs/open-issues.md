@@ -133,35 +133,6 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 `call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
 `run-unit.sh z_lowering`。
 
-### `tests/` 的 GPA 用例缺泄漏判定（统一迁到 `Heap`）
-
-**现状（2026-11-27 读数）**：`tests/` 718 例里 41 例直接持 `std.heap.GeneralPurposeAllocator`：
-3 例检查 `deinit() == .leak`（`task-free`、`task-ctx-refcount`、`task-ctx-recover-small-align`），
-其余 38 例把判定丢掉——17 例完全不 deinit，21 例 `defer gpa.deinit()`／`defer _ = gpa.deinit()`
-丢弃结论。659 例已持 `Heap` 并在退出时检查；706 例 `@spawn` 里只有 2 例 OOM 不 free
-（`task-oom`、`spawn-oom-handling`），12 例没有 spawn。
-
-**机理**：`tests/lib/Heap.zig` 的 `deinit` 把仍存活的分配判成失败（调试分配器先打印分配栈）；
-直接持 GPA 而丢弃 `deinit` 的返回值等于不设防，漏掉的 `free` 只在进程退出时被静默回收，
-lowering 的 `free` 缺陷没有用例能报。
-
-**修法**：41 例统一到 `Heap`（`var heap: Heap = .{}; defer heap.deinit(); const alloc = heap.allocator();`），
-删掉 `defer gpa.deinit()`／`defer _ = …`，3 例的显式 `== .leak` 检查由 `Heap.deinit` 接手。
-逐例确认：`heap` 声明在 task 的 `defer free` 之前（defer 后进先出）；句柄停在 `.yielded` 的用
-`tests/lib/task.zig` 的 `settle_and_free`；OOM 例不补 free；`task-ctx-refcount` 的第二次释放
-留在 hook 内。13 个 `zcall-store-delivery-*` 与 `zcall-pc-store`／`zcall-tail-*` 各有精确计数门钉，
-改完复跑 `placement-reach`／`alloc-storage-reach`／`zcall-pc-store`／`zcall-tail-cancel`。
-
-**范围外（已判不做，见 `closed-issues.md`）**：`tests-probe/` 子目录的 78 个夹具不是任何套件的
-语料（`run.sh` 只扫顶层）；`coroutine-cost/` 的分配器就是被测面，`cross-targets/` 用静态
-`FixedBufferAllocator`。`tests-bug/` 为空，新用例持 `Heap` 由 `conventions.md` §3 约束。
-
-**验收**：全量 718/718、`gates.sh` 48/48；在任一迁好的用例里抽掉 `free`，`Heap.deinit` 报出该
-`@spawn` 的分配栈并失败（负向验证一次）。
-
-**回归钉**：`placement-reach` 的十六例 store-delivery、`alloc-storage-reach`、`zcall-pc-store`、
-`zcall-tail-cancel`；`run-tests.sh zcall`／`zfor`／`task`。
-
 ## 2. 当前水线（唯一基准）
 
 指纹 `f4b2929a7e6fcbf34bae502caae09c1a236f6065b50bbae70c9e17ed0b75ee7f`
