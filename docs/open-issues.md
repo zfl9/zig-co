@@ -11,35 +11,19 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### 帧槽 load 尚未按执行位置共享（spill 与 resume value）
-
-**定性**：不是缺陷，是一条**已确认的优化缺口**，排期执行。跨挂起点的 register value 按“每个需要 load
-的 crossing user 一条 frame load”落，`@yield` resume value 同样按 reader 各一条；`ParamReaders` 的
-“每组一条 load”只服务形参。三条路共用 `loads_before`／`redirectRead`／`assertSplicesLaid`，差别在
-**分组判据**，不在发射能力。形参槽在 body 之前由调用者写好，spill 槽的写点在 body 内部；后者不涉及
-指针别名或逃逸（槽的地址从不出现在 AIR 操作数里，`slot_of` 只有三个读者），设计记录 §6.0 逐条列出。
-
-**本次范围与裁定**（用户裁定 2026-11-28）：纳入 `register_value` 与 `resume_value` 两个
-`FrameSlotSource`；`alloc`／`call_result`／`value_container` 不做（判词与重开判据在
-`closed-issues.md`）；分支汇合的共同支配点（规则 C）不做（同上）；cleanup body 里的 spill user 保持
-per-user load，按判据缺失记录（不做理由在本文档）。
-
-**设计与实现顺序、分组规则（A 同体同段／B 容器 preheader）、三条守卫（槽私有性；锚点→组员无挂起点；
-store 支配锚点）、读数与门、钉子与早期信号**：
-`discussions/2026-11-28-frame-slot-load-sharing.md`。落地后规则进 `maintenance.md`、读数进
-`perf-baseline.md`，本条目随之关闭。
+（当前无 open 条目。）
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f4b2929a7e6fcbf34bae502caae09c1a236f6065b50bbae70c9e17ed0b75ee7f`
+指纹 `4664be42e021becbdd5afd8582ad2bd0a3cd6a9fd17d62dd137b22e792ca3cf1`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-27）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **722/722 PASS**；`./work/run-reject.sh` **123/123 REJECT**；
+本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+全量 `./work/run-tests.sh` **731/731 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **120/120**（`z_lowering` 过滤 **71/71**）；
-`./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**138/138**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
+`./work/gates.sh` **pass=49 red=0 skip=0 (total=49)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**140/140**；形状矩阵 `./work/run-shape.sh` 本指纹未复跑。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
@@ -49,7 +33,7 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 48：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 49（新增 `spill-load`）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应

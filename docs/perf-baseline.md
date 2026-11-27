@@ -995,3 +995,39 @@ comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所�
 
 语料含本项新增的 6 个钉子（8 个 def / 13 个 use）；扣掉它们，落地前的 722 例语料是
 **325 个 def / 409 uses / 409 loads**，比值同为 1.000。
+
+### 2.37 帧槽 load 按执行位置共享：同体分组 ＋ 容器 preheader ＋ resume value（2026-11-28，本机，Debug）
+
+**口径**：指纹 `4664be42`（最终树；`cat build/stage3/.source-stamp`）。同语料、同一批量口径的
+**改前／改后各一次**全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（731 例、
+85 个 unit）：改后是最终树（`run-tests-1128-023319`）；改前是把 `BodyPrologue.groupReaders` 临时退化
+成“每个 reader 一条 load、不 hoist”的同一棵树（`run-tests-1128-024353`，测完即从
+`git restore --source=HEAD` 复原并重建）。两次的 case 集与 unit 组成完全一致，所以下面的
+Δ 只来自分组。`spill-load:` 行按 `def`/`anchor_kind`/`uses`/`loads` 求和；放置读数按各事件求和。
+
+| 量 | 改前（每 reader 一条） | 改后（分组） |
+|---|---|---|
+| `spill-load` 行数（落槽 def） | **345** | **345** |
+| reader 数（`uses=` 之和） | **438** | **438** |
+| load 数（`loads=` 之和） | **438** | **403** |
+| `uses/loads` | **1.000** | **1.087** |
+| `anchor_kind` 分布 | `def_reader` 334 ／ `continuation` 11 | `def_reader` 311 ／ `continuation` 9 ／ `body_first` 22 ／ `container` 3 |
+| `frame-bytes` | pc 1324 ／ params 4254 ／ locals 7376 ／ child 4809 ／ total **22305** ／ align 5645 | **同左，逐项相同** |
+| `alloc-placement` | total 799 ／ stack 129 ／ frame 670 ／ 959 ／ 4656 | **同左** |
+| `register-value-placement` | total 8621 ／ direct 8287 ／ frame 334 ／ 47752 ／ 2193 | **同左** |
+| `locals-placement` | total 10077 ／ direct 8430 ／ stack 525 ／ frame 1122 ／ 48331 ／ 3117 ／ 7376 ／ max_slot_bytes 3945 | **同左** |
+| `resume-value-placement` | total 70 ／ direct 59 ／ frame 11 ／ 238 ／ 41 | **同左** |
+
+**读法**：sharing 只动 `load` 的落点，所以四个放置读数与帧字节逐项 Δ0（这是“没动到语义”的判据），
+省下的是 **35 条静态 load（−8.0%）**：其中 23 组是 body 内共享（`body_first` 22 ＋ `container` 3，
+每个容器组替掉的是“每次迭代每 reader 一条”），9 条 resume value 的 load 仍是未共享形态
+（`continuation`），`def_reader` 311 是“同段只有它自己”的 reader——它们本来就只有一条。
+`uses/loads` 的语料读法是分析次数口径（批量 unit 会共享泛型实例），跨语料规模不可直接相减；
+同一语料、同一 unit 组成的配对读数才是本表的判据。
+
+**同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **731/731 PASS**；
+`./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` **72/72**）；
+`./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh` **18/18 REJECT**；
+`./work/gates.sh` **pass=49 red=0 skip=0 (total=49)**；牙齿
+`./work/tools/gates/sweep-gate-teeth.sh` **140/140**。发布档（ReleaseSafe／ReleaseFast）本指纹未复跑，
+不隐含通过；本项只动 load 落点，但收口读数仍只覆盖 Debug。

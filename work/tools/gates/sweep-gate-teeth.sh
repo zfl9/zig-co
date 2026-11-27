@@ -2604,10 +2604,10 @@ PY
         python3 "$TOOLS/check-spill-load.py" "$T/spill_load"
 fi
 
-# Spill-load placement: a body that lays fewer loads than its count line claims. The slot is found
-# the way the gate finds it -- one frame field written once and read twice -- and one of its two
-# loads is removed, which is the shape a grouping change leaves behind when one member never gets
-# its redirect.
+# Spill-load placement: a body that lays more loads than its count line claims. The slot is found the
+# way the gate finds it -- one frame field written once and read -- and a second copy of that load is
+# inserted, which is the shape a grouping change leaves behind when one member gets its own load
+# instead of the group's.
 prepare spill_load_ir
 spill_run=""
 for candidate in "$PROJ_ROOT"/work/log/gate-spill-load/run-tests-*; do
@@ -2619,34 +2619,34 @@ if [ -z "$spill_run" ]; then
     skip=$((skip + 1))
 else
     cp -R "$spill_run/." "$T/spill_load_ir/"
-    python3 - "$T/spill_load_ir" <<'PY'
-import pathlib, re, sys
+    python3 - "$T/spill_load_ir" "$TOOLS/check-spill-load.py" <<'PY'
+import importlib.util, pathlib, re, sys
+# Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
+# in its own body, which is too late for its own compilation.
+sys.dont_write_bytecode = True
 root = pathlib.Path(sys.argv[1])
-load = re.compile(r"^\s*(%[-A-Za-z$._0-9]+) = load [^,\n]*, ptr (%[-A-Za-z$._0-9]+)")
-store = re.compile(r"^\s*store\b[^\n]*\bptr (%[-A-Za-z$._0-9]+)")
+spec = importlib.util.spec_from_file_location("spill_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
 worker = re.compile(r"^define [^\n]*@zfn-spill-load-body-first\.worker\([^\n]*\{$")
 for ir_path in sorted(root.glob("t_*.pre.ll")):
     lines = ir_path.read_text(errors="replace").splitlines(True)
     start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
     if start is None:
         continue
-    end = next(index for index in range(start, len(lines)) if lines[index] == "}\n")
-    # The body-first pin carries one slot, written once and read twice: removing the second load is
-    # the shape a broken grouping leaves behind, and the module holds hundreds of unrelated slots
-    # that the same shape test would otherwise find first.
-    stores = {}
-    loads = {}
-    for index in range(start, end):
-        found = store.match(lines[index])
-        if found is not None:
-            stores[found.group(1)] = stores.get(found.group(1), 0) + 1
-        found = load.match(lines[index])
-        if found is not None:
-            loads.setdefault(found.group(2), []).append(index)
-    candidates = [slot for slot, indexes in loads.items() if stores.get(slot) == 1 and len(indexes) == 2]
+    # The slot is read through the gate's own derivation, so the doctored field is the field the gate
+    # counts. A hand-written copy of that rule picked the program counter first, which the gate drops
+    # by identity, and the mutation then read as green.
+    body = gate.function_body("".join(lines), "zfn-spill-load-body-first.worker")
+    access = gate.field_access(body)
+    candidates = [field for field, (stores, loads) in access.items() if len(stores) == 1 and len(loads) == 1]
     if not candidates:
-        sys.exit("the fixture case no longer has a one-store, two-load slot")
-    del lines[loads[candidates[0]][-1]]
+        sys.exit("the fixture case no longer has a one-store, one-load slot")
+    _, line_index = access[candidates[0]][1][0]
+    # `function_body` starts right after the define line's `{`, so its first `splitlines` entry is the
+    # empty remainder of that line and body line `i` is file line `start + i`.
+    target = start + line_index
+    lines.insert(target + 1, lines[target])
     ir_path.write_text("".join(lines))
     break
 else:

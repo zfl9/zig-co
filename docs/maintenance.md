@@ -355,6 +355,47 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。
 
+#### 1.2.9 改帧槽 load 放置
+
+跨挂起值的帧槽 load 不归帧版式管，它按 **reader 的执行位置**分组：同一 body 的 reader 共用 body 内
+最早那个 reader 上的一条 load，drive 内重复且共享环容器的组改用容器 preheader，证明不出来的组退回
+每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）与
+`resume_value` 的落槽半边（`BodyPrologue.placeGroupedYieldReads`）；其余三个来源不共享
+（判词在 `closed-issues.md`）。改这条规则时同步：
+
+- `SuspensionGraph.anchorReachesInSegment`：单向判据（`classifyReadToRead(pos_of, anchor, reader)
+  .crossing == .none`），回答“锚点到组员之间有没有挂起点”。**不要**用对称的 `isSameSegment` 替代：
+  它答的是“两条读能不能同段”，第二个方向对“load 压在锚点上”这件事没有意义。`unknown` 与
+  “锚点到不了 reader”都算跨挂起（各付一条 load）。单测钉方向、挂起点上的 reader 与不可达 reader。
+- `BodyPrologue.groupReaders`：按 `pos_of` 排序（`UsersIndex` 给的是指令序，不是发射序），按
+  `readerBodyId` 分 body 组，`anchorReachesInSegment(anchor, reader)` 为假时开新组。body 组内不需
+  额外的位置判据：AIR 操作数只能引用更早铺下的指令，所以每个 reader 都在 def 的 store 之后。
+- `BodyPrologue.preheaderFor`：三条证明同时在手才允许把组锚点换成容器——每个组员
+  `hasCycleWithinDrive`（清理体先按 `cleanupOwner` 排除，`cycleContainer` 会拒绝该链）、所有组员
+  `cycleContainer` 相同（最外层环）、`def_node < container_node`（store 在容器指令之前，容器体内的
+  def 因此被拒）、`driveRootSet` 单根且 `container_node >= root`（root 严格在容器内即拒），以及
+  `anchorReachesInSegment(container, member)` 对每个非容器自身组员成立。`loop_switch_br` 自己是容器
+  时该组员跳过这条查询（它不是读，且派发跳回头部会重跑它前面的 load）。
+- `BodyPrologue.emitSpills` / `placeGroupedYieldReads`：每锚点一条 `appendLoad` +
+  `loads_before.add` + 全组 `redirectRead`。`redirectRead` 内置“必须替换到引用”的 `alwaysAssert`，
+  所以 load 不可能没使用者；`assertSplicesLaid` 仍对“登记的总数 == 铺下的条数”兜底。
+- reader 过滤只有一份：`BodyPrologue.isEmittedRead`（`emitsNothing`、`store_filled`、容器投递的
+  `br`）。两条放置路径都走它；新增一种“不是 reader”的形状时改这里，不要在两处各写一遍。
+- `resume_value` 的 `yield_direct` 半边**不分组**：它的存储是 driver 每次 dispatch 重写的 payload，
+  只有“写它的那一段”里的读能用它，per-reader 放置就是那条判据的答案。`yield_frame` 半边与
+  register value 共用引擎，未共享的锚点报 `continuation`（槽的唯一写点是 yield 续点）。
+- 日志：`spill-load` 逐 def 一行（`def`/`anchor`/`anchor_kind`/`uses`/`loads`），只在至少一条 load
+  时打印；`anchor_kind` 是闭集 `def_reader`／`continuation`／`body_first`／`container`，一个 def 的
+  load 分处多个锚点时报最早的那条。发射条件改了就同时改 `check-log-schema.py` 与
+  `failure-handling.md` 的清单。
+- 测试与门：`work/tools/gates/check-spill-load.py`（门 `spill-load`）读 9 个 pin 的 pre-opt IR 与
+  计数行，断言“每条 spill load 都被读”“IR 的静态 load 数 == 计数行”“组锚点在 def 之后”以及每个
+  pin 的 `(uses, loads, anchor_kind)` 与落点（reader／preheader）；`tests/zfn-spill-load-*` 是
+  正反成对的语料（同段、夹 `@yield`、夹 `zcall`、两 `if` 臂、循环内、容器内 def、以及三个
+  resume value 变体）。“def 在容器内、user 在容器外”对寄存器值构造不出来（操作数只能引用更早的
+  指令、body 指令连续、作用域不离开 body），位置判据因此没有自己的红例；同侧由“容器内 def 的
+  load 留在容器内”那条 pin 钉住。
+
 ### 1.3 旧清单审计
 
 这张表把已退役设计稿里的维护条目逐条定性。**“已退役”不是建议：现行代码里
@@ -405,3 +446,4 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
+| 帧槽 load 的分组与锚点漂移 | `spill-load` 门（`check-spill-load.py`，九个 pin 的 `(uses, loads, anchor_kind)` 与 IR 静态 load 数）＋ `tests/zfn-spill-load-*`；`SuspensionGraph.anchorReachesInSegment` 单测 |

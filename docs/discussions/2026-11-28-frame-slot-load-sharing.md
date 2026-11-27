@@ -12,8 +12,9 @@
 
 ## 1. 结论摘要
 
-- **优化缺口不是缺陷**：跨挂起的 register value 目前按“每个需要 load 的 crossing user 一条 frame
-  load”落，同一 segment 内 N 个 use ＝ N 条 load。这个数是可观测的、线性于 use 数的缺口。
+- **优化缺口不是缺陷**：跨挂起的 register value 曾按“每个需要 load 的 crossing reader 一条 frame
+  load”落，同一 segment 内 N 个 reader ＝ N 条 load。现在同一 segment 的 reader 共用一条 load；
+  配对读数是 load 438 → 403（`uses/loads` 1.000 → 1.087），见 `perf-baseline.md` §2.37。
 - **后端不能代劳**：zfn ABI 的三个隐藏指针（task／frame／result）指向同一块分配的三个区间，ABI
   **刻意不声明 `noalias`**（理由在 `EmittedBody.assertHiddenRegionsStayTyped` 的 doc），且相邻 use 之间
   常隔 `zcall`、cancel 门、`zspawn` 这类调用与 store。多读一次帧槽 LLVM 既不能证明同址也不能跨调用
@@ -24,10 +25,10 @@
   跑第一句之前就由调用者写好，spill 槽的写点在 body 内部。后者并不比前者难：槽的地址从不出现在
   AIR 操作数里，所以没有指针别名、逃逸或“第二个写者”的形状，见 §6.0。
 - **判据比条目里写的多一条**：`@yield`／`zcall` 的续点是 drive 的**重新进入点**，挂在锚点上的 load 在
-  resume 驱动里不执行，所以“组员必须能从锚点一次到达而不穿挂起点”是硬条件，不是优化。条目里“两个 use
-  之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。
+  resume 驱动里不执行，所以“组员必须能从锚点一次到达而不穿挂起点”是硬条件，不是优化。条目里“两个
+  reader 之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。
 - 本次落 **两级规则**（同体分组、容器 preheader），两级都只在“能证明”的分组上共享，证明不出来一律
-  回退到 per-user load。回退是恒等变换，不是次优解。
+  回退到 per-reader load。回退是恒等变换，不是次优解。
 - 覆盖面：本次把 `register_value` 与 `resume_value` 两个帧槽来源一起纳入（用户裁定 2026-11-28）。
   `alloc`／`call_result`／`value_container` 三个来源不做，判词与重开判据在 `docs/closed-issues.md`。
 
@@ -35,14 +36,18 @@
 
 - `SpillAnalysis.analyze` 只回答“这个 def 要不要帧槽”，不记录 load 的锚点。
 - `BodyPrologue.emitSpills` 为每个 spill def 在序言发一次 field pointer、在 def 的发射点发一次
-  `store`（`store_by_def`），然后遍历 users：对每个 `liveAcrossSuspend` 为真的 user 调
-  `loadRedirect`，后者 `appendLoad` 并以**该 user**为键登记进 `loads_before`。
-- `Emitter.emitLoadsFor` 在 user 之前发出登记给它的 load。于是同一 segment 内 N 个需要 load 的
-  crossing user 就是 N 条 load；循环体里的一条 user 每轮执行，load 也每轮执行。
-- users index 对一条指令内重复出现的同一个 def 只算一个 user，所以 `x + x` 是 1 条 load、2 次使用，
+  `store`（`store_by_def`），然后把每个 `liveAcrossSuspend` 为真的 reader 收进一组：组锚点由
+  `groupReaders`（同体最早 reader）与 `preheaderFor`（环容器 preheader）决定，每条 load 以**锚点**为
+  键登记进 `loads_before`，组内每个成员都 `redirectRead`。
+- `Emitter.emitLoadsFor` 在锚点之前发出登记给它的 load。于是同一 segment 内 N 个 reader 共用一条
+  load；不共享的形态仍是一 reader 一条，`uses/loads` 的差就是共享规模。
+- users index 对一条指令内重复出现的同一个 def 只算一个 user，所以 `x + x` 是 1 个 reader、2 次使用，
   不是 2 条 load。**收益只来自跨不同 user 的共享**，验收时不要拿 `x + x` 当正例。
-- `ParamReaders` 是现成的对照：它按 cleanup entry／cycle preheader／prologue 分组，每组一条 load，
-  `redirectRead` 全组 reader，并由 `redirectUses`／`auditUses` 证明没有漏掉的 use。
+- `ParamReaders` 是现成的对照，也是引擎抽象没有合进去的那一半：它按 cleanup entry／cycle preheader／
+  prologue 分组，每组一条 load，`redirectRead` 全组 reader，并由 `redirectUses`／`auditUses` 证明没有
+  漏掉的 use。它的四态分类读的是“reader 的执行上下文”（cleanup 属主、drive 根集合），与 spill 分组
+  的证据不同，所以两边共用的是 `loads_before`／`redirectRead`／`assertSplicesLaid` 这条发射引擎，
+  不是同一个 `classify`。
 
 ## 3. 三个单位与唯一不变量
 
@@ -201,64 +206,71 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 不是容器）**；一个把这两种情况混在一起、对容器内 def 也挂容器锚点的实现，会在第二次迭代读到上一轮的
 值。
 
-## 7. 复用顺序与可用的对照
+## 7. 复用形状与可用的对照
 
-三级规则里，“证明与谁共用”是策略，“怎么铺”是引擎。落点建议：
+三级规则里，“证明与谁共用”是策略，“怎么铺”是引擎。落地后的分工：
 
-- 策略按 source 分，写在 `BodyPrologue` 内：`register_value` 与 `resume_value` 各有自己的 collect 与
-  位置守卫（两者的判据差异见 §9，守卫本身见 §6），**不合并成一个内部 `switch (source)` 的大函数**。
-- 引擎抽一份（`Group` 表 ＋ 每锚点一条 load ＋ 全组 `redirectRead` ＋ 每锚点审计行 ＋ 每个组员
-  断言），`ParamReaders` 与新的 spill 分组共用。`ParamReaders` 的 cleanup／cycle 分类**不进**引擎：
-  它回答的“reader 的执行上下文”两种 source 的证据不同。
-- 复用 `loads_before`／`redirectRead`／`assertSplicesLaid` 一行都不新加机制。锚点必须是
-  `emission_order.order` 里的指令（规则 A 的锚点是 user，规则 B 的是容器，两者都在）；若将来引入
+- 策略按 source 分，写在 `BodyPrologue` 内：`register_value`（`emitSpills`）与 `resume_value`
+  （`placeGroupedYieldReads`）各有自己的 collect，共用 `groupReaders`／`preheaderFor`（两者的位置
+  判据差异见 §9，守卫本身见 §6），**没有**合并成一个内部 `switch (source)` 的大函数。
+- 引擎抽一份：`ReadGroup`/`ReadGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
+  全组 `redirectRead` ＋ 每 def 一行 `spill-load`；`redirectRead` 的 `alwaysAssert` 就是“每个组员的
+  重定向真的落到了引用”那条断言。`ParamReaders` 没并进来：它的 cleanup／cycle 分类回答的“reader 的
+  执行上下文”与 spill 的两种 source 证据不同，并进来只会让两套判据共用一个外壳。
+- 复用 `loads_before`／`redirectRead`／`assertSplicesLaid` 一行都没新加机制。锚点必须是
+  `emission_order.order` 里的指令（规则 A 的锚点是 reader，规则 B 的是容器，两者都在）；若将来引入
   “pass 自建指令当锚点”，`assertSplicesLaid` 与 `emitLoadsFor` 的假设会被打破，需要重新设计。
 
-**图上的新增查询**：`SuspensionGraph` 需要一个单向判据“从 `anchor` 到 `user` 的每条路径都不经过挂起点”，
-实现上就是 `classifyReadToRead(pos_of, anchor, user).crossing == .none`（两侧都是读，起点取 `anchor` 本身、
-不剪回边），**不需要新分析**；但它必须是一个命名查询（例如 `anchorReachesInSegment`），因为
-`isSameSegment` 的对称语义不是这个问题 —— 直接拿 `isSameSegment` 会把“user 在锚点之前”和“只有反向
-无挂起点”两种形状读成可服务。
+**图上的新增查询**：`SuspensionGraph.anchorReachesInSegment`，实现就是
+`classifyReadToRead(pos_of, anchor, reader).crossing == .none`（两侧都是读，起点取锚点本身、不剪回边），
+不新增分析。它必须是一个命名查询而不是 `isSameSegment`：后者答的是“两条读能不能同段”（对称，且
+第二个方向指“reader 能不能回到锚点”），而 load 只站在锚点这一侧。
 
-## 8. 读数与门（先读数，后优化）
+## 8. 读数与门
 
-顺序不可换：先只加读数、不动发射，才能把“优化发生了”和“漏了一个 use”分开。
+第一步只加读数、不动发射，才能把“优化发生了”和“漏了一个 use”分开；这一步先单独落地，后续两级
+各自带读数与钉子。
 
 **事件**：`spill-load: def=… anchor=… anchor_kind=… uses=… loads=…`，per-def 一行，只在至少一条
-load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor_kind` 取闭集
-`def_reader`（per-user 回退）／`body_first`（规则 A）／`container`（规则 B）／`continuation`
-（`resume_value` 的续点锚），回退形态也要报——否则“没共享”与“没读数”分不开。需要同步：
+load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor_kind` 是闭集：`def_reader`
+（register value 的 per-reader 回退）／`continuation`（resume value 的 per-reader 回退：槽在 yield
+续点之后才被填）／`body_first`（规则 A）／`container`（规则 B）。回退形态也要报——否则“没共享”与
+“没读数”分不开。一个 def 的 load 分处多个锚点时，这一行报最早的那条（按发射位置）。同步面：
 `work/tools/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
 诊断行清单。
 
 **口径**：每个 def 的 `uses/loads` 比值，聚合到语料级；这是唯一的收益观测面。
-`register-value-placement` 数的是**放置**不是 load，不能拿来当验收。
+`register-value-placement` 数的是**放置**不是 load，不能拿来当验收。语料合计是**分析次数**口径
+（批量 unit 会共享泛型实例），跨语料规模不可直接相减；判据是同一 case 集与 unit 组成的配对读数。
 
-**门**：新建 `work/tools/gates/check-spill-load.py`（挂 `work/gates.sh`），形状照
-`check-zfn-param-load.py`：读 pre-opt IR ＋ 读 `spill-load` 计数行，并保留它已经踩出来的两条要求 ——
-每条 spill load 的结果必须被读（死 load 即红）、同一锚点上的 load 数精确。`sweep-gate-teeth.sh` 加一个
-red-path 案例（它覆盖能注入输入的源-reading 门，新门正在其中）。
+**门**：`work/tools/gates/check-spill-load.py`（挂 `work/gates.sh` 的 `spill-load`），形状照
+`check-zfn-param-load.py`：读九个 pin 的 pre-opt IR ＋ `spill-load` 计数行，保留它踩出来的两条要求
+（每条 spill load 的结果必须被读；静态 load 数与计数行精确相等），再加“`anchor` 在 `def` 之后”
+（位置判据，两个字段都是指令号，所以这条就是 `anchor > def`）与每个 pin 的 `(uses, loads,
+anchor_kind)` 与落点（reader／preheader）。`sweep-gate-teeth.sh` 有两条 red-path 案例：删掉计数行，
+以及给 IR 里该槽补一条 load。
 
-**钉子**（正反成对）：
+**钉子**（正反成对，文件名 `tests/zfn-spill-load-*`）：
 
-1. 同一 body、锚点与组员之间无挂起点的两个 crossing user → 现状 2 条，规则 A 之后 1 条；
-2. 两个 use 之间夹 `@yield`／`zcall`（同 body）→ **保持 2 条**（§6.1 进入点守卫，这是错码线）；
-3. use 分散在两个 `if` 臂 → 保持 2 条（规则 A／B 都不覆盖，作为“不硬凑共享”的反向钉）；
-4. 循环内一个 use、每轮一遍 → 保持 1 条（防把它提到环外或拆成多条）；
-5. def 在容器 body 内、use 也在容器 body 内 → 走规则 A 的 user 锚点，**不挂容器锚点**（§6.2 位置守卫
-   的负钉子：挂到容器上会在第二次迭代读到上一轮的值）；
-6. def 在容器内、user 在容器之外（能走到容器 join 的形状）→ 不得挂容器锚点（同一守卫的另一侧）；
+1. 同一 body、锚点与组员之间无挂起点的两个 crossing user → 1 条（`body_first`）；
+2. 两个 use 之间夹 `@yield` → **保持 2 条**（§6.1 进入点守卫，这是错码线）；
+3. 两个 use 之间夹 `zcall` → **保持 2 条**（同一个守卫；`zcall` 的续点也是 drive 入口）；
+4. use 分散在两个 `if` 臂 → 保持 2 条（规则 A／B 都不覆盖，作为“不硬凑共享”的反向钉）；
+5. 循环内两个 use、def 在环外 → 1 条 `container`（规则 B 的 preheader）；
+6. def 在容器 body 内、use 也在容器 body 内 → 锚点仍是组内最早 reader，**不挂容器锚点**（§6.2 位置
+   守卫的负钉子：挂到容器上会在第二次迭代读到上一轮的值）；
 7. 每个组员的 `redirectRead` 必须替换到引用（`alwaysAssert` 已内置），门再断言每条 load 都有使用者。
 
-`resume_value` 纳入后追加：resume save 是 `Emitter.emitYield` 在 continuation label 之后发的
-`payload load → slot store`（`emitYieldResumeSave`），所以它的写点是**续点**，“store 支配锚点”由构造
-直接成立（每 drive 一次），§6.2 的位置判据对它没有可失败的形状；§6.1 仍然适用——组员必须与紧邻的
-那个 yield 处在同一段。钉子取“同一续点后的两个 use 共享一条 load”与“两个 use 分居两个 yield
-两侧 → 各一条”。
+`resume_value` 的两个钉子：同一续点后的两个 use 共享一条 load（`body_first`）；两个 use 分居两个
+yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内两个 use、yield 在环外”→ 1 条 `container`。
+`yield_direct` 半边不分组（见 §9）。
+
+“def 在容器内、user 在容器之外”这一形状**构造不出来**：AIR 操作数只能引用更早铺下的指令，body 的
+指令连续，寄存器值的作用域不离开它的 body。位置判据因此没有自己的红例；同侧由第 6 条钉子钉住。
 
 **收口**（`docs/maintenance.md` §1.4 的“改放置判据”档）：全量 `run-tests` ＋ `run-reject` ＋
 `run-unit` ＋ `gates`，逐项对照 `alloc-placement`／`register-value-placement`／`locals-placement`／
-`frame-bytes` 读数（预期 Δ0；若变了要解释），收口前补 ReleaseSafe／ReleaseFast。
+`frame-bytes` 读数（同语料配对读数：全项 Δ0），收口前补 ReleaseSafe／ReleaseFast。
 
 ## 9. 两个 source 的判据差异
 
@@ -270,34 +282,40 @@ red-path 案例（它覆盖能注入输入的源-reading 门，新门正在其�
 | 与形参的关系 | 写点在 body 内，形参在 body 前 | 写点在 drive 入口，**与形参同形** |
 | 是否可共用引擎 | 是 | 是 |
 
-`resume_value` 的 slot 指针目前由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支）；共享 load
-需要一条**跨 use 复用**的 slot 指针，而不是每个 reader 一条。这是本次唯一需要扩展现有 `placeReads`
-调用形状的地方 —— `placeReads` 现在按 source 走两条路径（`.slot` / `.single`），共享落地后 `.slot`
-一侧要能接受“一组 use 共用一条 load”，不是每个 use 一条。
+`resume_value` 的 slot 指针由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
+「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`placeReads` 继续服务
+`yield_direct`（payload 只在那一段有效，per-reader 放置就是那条判据的答案）与容器／调用结果；
+`yield_frame` 走 `placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与
+`isEmittedRead` 这个 reader 过滤。
 
-## 10. 推进顺序（每步可独立停在绿色状态）
+## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 
-1. **读数**：`spill-load` 事件 ＋ 聚合口径 ＋ 现有语料上的基线（多少 def、多少 uses、多少 loads，
-   以及其中多少组的锚点与组员之间有挂起点而必须拆开）。零语义改动。
-2. **规则 A**（`register_value`）：同体分组。频率中性，正／负钉子 ＋ 门 pin。落完重测四条放置读数，
-   预期 `frame-bytes` Δ0。
-3. **规则 A**（`resume_value`）：判据比 spill 简单（§9），复用同一引擎，验证引擎抽象站得住。
-4. **规则 B**：容器 preheader ＋ 位置守卫。这一级才动执行频率，先在读数上确认“规则 A 之后还有多少
-   def 是多 load 且落在环上”，再决定值不值得做。
-5. **收口**：`docs/maintenance.md` 加一节（同 §1.2.8 的格式，条目名是改帧槽 load 放置）、`glossary`
-   的 `spill` 行补一句 load 共享、`perf-baseline.md` 记一行读数、`open-issues.md` 清条目。
+1. **读数**：`spill-load` 事件（per def 一行，`anchor_kind` 闭集）＋ 门 `spill-load`
+   （`work/tools/gates/check-spill-load.py`）＋ 六个 register value 钉子。零语义改动，语料读数进
+   `perf-baseline.md` §2.36。
+2. **规则 A**（`register_value`）：`BodyPrologue.groupReaders` 按 body 分组，锚点取组内最早 reader；
+   新增单向查询 `SuspensionGraph.anchorReachesInSegment`（带单测）。频率中性，`frame-bytes` Δ0。
+3. **规则 A**（`resume_value`）：`BodyPrologue.placeGroupedYieldReads` 复用同一引擎，`yield_frame`
+   半边分组、`yield_direct` 半边保持 per-reader（§9）；未共享锚点报 `continuation`。三个钉子。
+4. **规则 B**：`BodyPrologue.preheaderFor`（三条证明 ＋ 位置守卫 ＋ 入口守卫），把重复组的锚点换成
+   最外层环容器。
+5. **收口**：`maintenance.md` §1.2.9（规则与同步点）、`glossary.md` 的 `spill` 行、`perf-baseline.md`
+   §2.37（配对读数）、`open-issues.md` 清条目。配对读数：`uses/loads` 1.000 → 1.087，load 438 → 403，
+   四条放置读数与帧字节逐项 Δ0。
 
-## 11. 早期信号（“做到半路发现行不通”的判据）
+## 11. 早期信号的实测结论
 
-- **信号 1**：规则 A 的正例（同 body 两 user）在现有语料里一个都找不到。那说明“同一 segment 多
-  use”不是真实形状，条目价值只落在规则 B，应重新排期而不是硬做。**第一步的读数必须先跑。**
-- **信号 2**：规则 A 之后 `frame-bytes` 或任一条放置计数变化。说明锚点动到了发射序，回退。
-- **信号 3**：需要给 `loads_before` 引入“锚点不在 `emission_order.order` 里”的新形状。那超出
-  `assertSplicesLaid` 与 `emitLoadsFor` 的现有假设，停下来重新设计。
-- **信号 4**：锚点与组员之间夹了挂起点仍被共享，或对容器 body 内的 def 挂了容器锚点。这两条都是
-  错码而不是慢，所以 §8 的钉子 2 与 5 是硬门。
-- **信号 5**：语料里“同 body crossing user”绝大多数成对跨挂起点。那规则 A 的收益接近零（每组只剩一条
-  use），应按读数重新排期，而不是放宽 §6.1。
+- **信号 1**（同 body 两 user 在语料里找不到）：语料里有（`body_first` 22 组、`container` 3 组），
+  且用户的裁定是“语料盈利与否不是权威判据”：理论上存在收益且 ROI 不低就做。信号 1 因此不作为
+  否决条件，只作为“收益有多大”的读数。
+- **信号 2**（`frame-bytes` 或放置计数变化）：未发生；同一语料、同一 unit 组成的配对读数逐项 Δ0
+  （§2.37）。
+- **信号 3**（`loads_before` 需要“锚点不在发射序里”的新形状）：未发生。锚点只有两类：reader 与容器
+  指令，两者都在 `emission_order.order` 里。
+- **信号 4**（锚点与组员之间夹挂起点仍共享，或对容器内 def 挂容器锚点）：钉子 2（`@yield`／`zcall`
+  夹在中间）与 5（容器内 def）守住，门里各有一条精确计数。
+- **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
+  两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
 ## 12. cleanup body 的 spill user：判据缺失（本次不做）
 
@@ -308,7 +326,7 @@ spill user 保持 per-user load，`spill-load` 事件据实报 `anchor_kind=def_
 
 ## 13. 与 `open-issues.md` 的关系
 
-本条目的症状、机理与验收在本文；`open-issues.md` 只留一个入口锚点（条目标题 ＋ 一段“现状与判据在
-这里 ＋ 本次裁定”的摘要，指向本文）。落地后按 `docs/README.md` 的关闭规则处理：规则进
-`docs/maintenance.md` 与源码注释，读数进 `perf-baseline.md`，机制叙述留在本文（本文随当前树更新，
-不是冻结快照）。
+本条目的症状、机理与验收在本文；`open-issues.md` 曾有它的入口锚点。规则已落进
+`docs/maintenance.md` §1.2.9、`glossary.md` 的 `spill` 行与 `src/z_lowering/BodyPrologue.zig` /
+`src/z_lowering/SuspensionGraph.zig` 的注释，读数在 `perf-baseline.md` §2.36／§2.37，入口锚点随之
+关闭。机制叙述留在本文（本文随当前树更新，不是冻结快照）。
