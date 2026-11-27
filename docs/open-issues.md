@@ -266,15 +266,15 @@ resume 值的少数用例保留自己的驱动序列。句柄存进结构体、�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `c0b30ca66242c16bc1598d96c68588d40c5d70f8da3fbad65e0358ff86abf2e0`
+指纹 `f11b55e6ac4aecaf74d2bf7056a3e078e058f72c855f06d4db5f4bd5480e57b2`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-26）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **716/716 PASS**；`./work/run-reject.sh` **118/118 REJECT**；
+本指纹上的读数（2026-11-27）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+全量 `./work/run-tests.sh` **718/718 PASS**；`./work/run-reject.sh` **118/118 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
+**18/18 REJECT**；`./work/run-unit.sh` **120/120**（`z_lowering` 过滤 **71/71**）；
 `./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**132/132**。
+**138/138**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。上一指纹
 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
@@ -292,10 +292,11 @@ transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径
 
 十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
 `global-target`／`global-field`／`param-target`／`param-target-loop`／`derived-field`／
-`derived-param-cast`／`derived-param-field`（**`direct=2`**）／`derived-index`（**`direct=1`**）／
-`threadlocal-target`／`threadlocal-field` 与三条线程投递（`threadlocal-folded-const`、
-`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均 **`direct=1`**；反向对照 `rewritten-cell`
-（单元写两次）**`direct=0 stack=2`**，`derived-index-runtime`（运行期索引）**`direct=0 stack=1`**。
+`derived-param-cast`／`threadlocal-target`／`threadlocal-field` 与三条线程投递
+（`threadlocal-folded-const`、`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均
+**`direct=1`**；目的地底部是 load 的四例退回 caller-side slot——`derived-param-field`
+**`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**，反向对照 `rewritten-cell`
+**`direct=0 stack=2`**、`derived-index-runtime` **`direct=0 stack=1`**。
 
 逐例帧字节、`max_slot_bytes` 与语料级聚合（`call-result-placement`、`frame-bytes`）不在本节的报数口径内：
 它们随仪器重取，落在 `perf-baseline.md`。`ZIG_CO_NO_BATCH=1` 同理**不是第二遍水线**（用户裁定 2026-11-09），

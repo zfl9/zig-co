@@ -43,8 +43,8 @@
 | 线程契约写成 §6.9，`place`／`value` 成词 | **`call-result-placement total=357 direct=78 stack=211 frame=68`**（2026-11-15，`d43a1a45`，Debug，694 例） | `z-spec.md` §6.9 的 R1–R6、`glossary.md` 的 place／value 两条、两个 `*-threadlocal-frozen-arg.zig` 钉子；发射未变，读数只增一例；机制与偏差见 §2.30 |
 | 直投 store 的投放点在重写后不再二次走查（步骤列表） | **`call-result-placement total=359 direct=80 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，696 例） | 准入编步骤、发射按位置重放，`StoreDestinationOrigin` 三个 tag；`derived-param-cast` 转正；读数与口径见 §2.31 |
 | store 目的地的两条组合钉子（全局字段 / `threadlocal` 字段） | **`total=361 direct=82 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，698 例） | 只加语料、编译器未改；`global-field` 走 `.field` 递推的 `constant_or_abi_arg` 根，`threadlocal-field` 是 `nav` 根 + `field_ptr` 步骤；读数见 §2.32 |
-| load 底 place 的准入（单写单元进帧 + `load` 步骤） | **`call-result-placement total=363 direct=85 stack=210 frame=68`**（2026-11-16，`8c2f1048`，Debug，699 例） | `singleWrittenCell` + `PromotionReason.delivery_cell` + `DeliveryStep.load`／`slice_elem_ptr`：`derived-param-field` 转 `direct=2`、`derived-index` 转 `direct=1`，反向对照 `rewritten-cell` 留 `stack=2`；帧代价与逐例读数见 §2.33 |
-| 单写单元的挂起前置条件 + 运行期索引反向对照 | **`call-result-placement total=364 direct=85 stack=211 frame=68`**（2026-11-16，`f1ac2d59`，Debug，700 例） | `singleWrittenCell` 的写点还要早于每个挂起点（cleanup body 的位置比较看不见“读先于写”）；新钉 `derived-index-runtime` 留 `direct=0 stack=1`；其余十五条逐字段不变，见 §2.34 |
+| load 底 place 的准入（单写单元进帧 + `load` 步骤） | **`call-result-placement total=363 direct=85 stack=210 frame=68`**（2026-11-16，`8c2f1048`，Debug，699 例） | `singleWrittenCell` + `PromotionReason.delivery_cell` + `DeliveryStep.load`／`slice_elem_ptr`：`derived-param-field` 转 `direct=2`、`derived-index` 转 `direct=1`，反向对照 `rewritten-cell` 留 `stack=2`；帧代价与逐例读数见 §2.33；该机制已删除，见 §2.35 |
+| 单写单元的挂起前置条件 + 运行期索引反向对照 | **`call-result-placement total=364 direct=85 stack=211 frame=68`**（2026-11-16，`f1ac2d59`，Debug，700 例） | `singleWrittenCell` 的写点还要早于每个挂起点（cleanup body 的位置比较看不见“读先于写”）；新钉 `derived-index-runtime` 留 `direct=0 stack=1`；其余十五条逐字段不变，见 §2.34；该机制已删除，见 §2.35 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
 
 > §2.1–§2.12 是**按时间追加的快照**，不是“当前值”；新测量追加到末尾，旧快照不改写。
@@ -949,3 +949,30 @@ place”的形状，本规则要覆盖任意单写值，边界写在 `maintenanc
 cleanup body 与 entry walk 的边界，而注释/spec 的措辞覆盖了那个边界。补上挂起条件后，规则的实际
 判据与文档一致；运行期索引的反向对照则把 `slice_elem_ptr` 的 comptime 条件从“只在代码里”变成
 “有计数行钉住”。
+
+### 2.35 退役 `delivery_cell`：load 底的 place 退回 caller-side slot（2026-11-27，本机，Debug）
+
+**口径**：指纹 `f11b55e6`；全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（718 例，
+85 个 unit；`run-tests-1127-135746`）、`./work/run-reject.sh`（118；`run-reject-1127-134807`）、
+`./work/run-unit.sh`（120；`run-unit-1127-134916`）、`./work/suites/run-iterator{,-reject}.sh`（19／18）、
+`./work/gates.sh`（48；`run-gates-1127-135128`）、`./work/tools/gates/sweep-gate-teeth.sh`（138）。
+语料级 `call-result-placement` 由同一批量日志求和（321 条计数行）。逐例帧读数用
+`ZIG_CO_NO_BATCH=1` 单独重跑四个形状；该次运行随后被全量运行按套件保留规则剪掉，读数如下表。
+
+本项把 §2.33／§2.34 的准入整条删除：`singleWrittenCell` 的证明、`PromotionReason.delivery_cell`
+的帧提升、`DeliveryStep.load` 的重放步骤与 `PlanTables.delivery_cells` 的标记。`compileDeliveryPlace`
+现在拒绝一切底部是值的 place（load、call 结果、运行期算术），只保留 `field_ptr`／`bitcast` 与
+comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所以这是能力回退，不是语义改动。
+
+| 量 | 读数 |
+|---|---|
+| 语料 / reject / 单测 / 门 / 牙齿 | **718/718** Debug／**118/118**／**120/120**（`z_lowering` 71/71）／**48/48**（`pass=48 red=0 skip=0`）／**138/138**；ReleaseSafe／ReleaseFast／ReleaseSmall 未复跑，不隐含通过 |
+| store-delivery 钉子 | `derived-param-field` **`direct=2 stack=0` → `direct=0 stack=2`**；`derived-index` **`direct=1 stack=0` → `direct=0 stack=1`**；负向两例保持 `direct=0`（`derived-index-runtime` `stack=1`、`rewritten-cell` `stack=2`），拒绝点由“单元写两次／运行期索引”前移到“place 底部是 load” |
+| `call-result-placement` 全量合计 | `total=405 direct=84 stack=252 frame=69`（718 例，321 条计数行）；与 §2.34 的 `364/85/211/68`（700 例）不可直接相减，语料多 18 例。本项只改判 3 个站点（由上表逐例读数钉住），total 与 frame 不变 |
+| 帧读数（逐例 `frame-bytes`，§2.33 改后 → 本项） | `derived-index` 的 zfn `locals=24 total=56` → **`8/40`**；`derived-param-field` 的 `bump_ordinary` `16/40` → **`8/32`**，`bump_loop` `28/64` Δ0；`rewritten-cell` `24/56` Δ0。三个 zfn 回到 §2.33 的改前值，帧增长消失 |
+| 单测面 | `isCalleeFilledStore` 随 `singleWrittenCell` 删除，单测少一条：**120/120**（`z_lowering` 71/71），前读数 121/121（72/72） |
+| 放置词表 | `PROMOTION_REASONS` 只剩 `crosses_suspend`／`address_escape`；`alloc-promotion: reason=delivery_cell` 不再可达，`alloc-promotion-also` 的其余两项不变 |
+
+**读法**：这一项把一处“为 3 个站点维持 200 行证明”的准入退回成拒绝：价值断言不受影响（回退路径
+本来就由两个负向钉覆盖），代价是这 3 个站点各付一次 caller-side 槽与拷贝，收益是常驻帧少 8–16 B
+且最脆的一段判据消失。§2.33 的“搬迁不是净增”因此不再适用于这三个单元：帧字节确实变小了。
