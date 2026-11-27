@@ -25,8 +25,12 @@ zfn outer() u32 {
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    defer {
+        if (gpa_state.deinit() == .leak) @panic("leak");
+    }
     const allocator = gpa_state.allocator();
     const task = try @spawn(allocator, outer, .{});
+    defer task.free(allocator);
     while (task.state == .yielded) @resume(task, .{});
     switch (task.state) {
         .done => |value| if (value != marker) return error.BadResult,

@@ -315,7 +315,11 @@ zfn suspend_point_dense(x0: u32) u32 {
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const rt = try @spawn(gpa.allocator(), suspend_point_dense, .{7});
-    while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("ok {d}\n", .{rt.state.done});
+    defer {
+        if (gpa.deinit() == .leak) @panic("leak");
+    }
+    const task = try @spawn(gpa.allocator(), suspend_point_dense, .{7});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    std.debug.print("ok {d}\n", .{task.state.done});
 }

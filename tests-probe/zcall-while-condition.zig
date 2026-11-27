@@ -26,9 +26,13 @@ zfn worker() u32 {
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer {
+        if (gpa.deinit() == .leak) @panic("leak");
+    }
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 2) return error.ValueMismatch;
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 2) return error.ValueMismatch;
     if (g_calls != 3) return error.CallCount;
 }

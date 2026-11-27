@@ -33,9 +33,13 @@ zfn alignedLocal(x: u32) u32 {
 
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    defer {
+        if (gpa_state.deinit() == .leak) @panic("leak");
+    }
     const a = gpa_state.allocator();
     inline for (.{ .{ base, 2 }, .{ zeroLocal, 1 }, .{ alignedLocal, 1 } }) |case| {
         const t = try @spawn(a, case[0], .{case[1]});
+        defer t.free(a);
         while (t.state == .yielded) @resume(t, .{});
         switch (t.state) {
             .done => |v| if (v != 2) return error.BadResult,

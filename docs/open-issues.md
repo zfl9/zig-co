@@ -366,9 +366,11 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 **现状（2026-11-27 读数）**：`tests/`、`tests-bug/`、`tests-probe/` 共 841 例（不含
 `tests/lib/`）。`tests/` 的 717 例里 657 例持有 `Heap`、659 例调用其 `deinit`（多出的两例
 原本就调用 GPA 的 `deinit` 并检查返回值），705 例 `@spawn` 全部 `free`；余下 12 例没有
-`spawn`。其余语料保留 22 例旧 GPA（16 例在 `tests-probe/`），其中 12 例没有 `deinit`；
-`tests-probe/` 另有 16 例 spawn 没有 `free`，`tests-bug/` 的一例是 ICE 铁证，保持原样，
-修好转正时再回收。
+`spawn`。`tests-probe/` 的 14 例 run-probe 语料已同步回收（堆在 `defer` 里查 `.leak`，
+越界返回用 `@panic`，task 逐个 `free`）；余下 6 例 spawn 没有 `free`、2 例旧 GPA 没有
+`deinit`，都是 `multi-module-context/`／`cross-module-inline/`／`cross-targets/` 的手工测量
+或交叉编译夹具，不进 `run-probe.sh`。`tests-bug/` 的一例是 ICE 铁证，保持原样，修好转正时
+再回收。
 
 短进程让泄漏不可见，代价是语料从不执行 `free`／`deinit` 这两条路径，那里的 lowering 缺陷没有
 用例能报。`tests/` 现在每条持有堆的用例都在退出时检查，泄漏会打印分配栈并让该例失败。
