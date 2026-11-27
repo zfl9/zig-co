@@ -77,25 +77,6 @@
 就是“每个 use 都被覆盖”的证明结构，不需要新的支配/segment 分组分析。参数路径已经证明这条优化可
 做，但形参的 store 固定在入口、只写一次；普通 spill 的 def 可以在任意位置，分组证明的面更大。
 
-### lowering pass 模块边界与 API 组织复审（余项记录）
-
-**来源**：2026-11-20 按 `docs/conventions.md` §2.2 对 `src/z_lowering/*.zig` 的只读盘点；可落地的
-修正已落到源码与门（`PlanTables` 类型 doc、`SpillRecord` 的 record 语义与 `resetPreservingSlots`
-的结构化重置、跨文件 token 的 `pub` 与调用方类型注解、`FailureChannel` 的 `@ptrCast` 布局 pin、
-users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），下面只留未排期的判断。
-
-**余项（记录，不排期）**：
-
-- 低优先级命名／归属疑点经判断不值得单独改动：`AirChecks` 的 snapshot 事务、`AirWriter.logAllocStore`
-  的 `*Sema` 形参、`FrameLayout` 的文件头、`Diagnostics` 对 `BodyTree.max_body_nesting` 的反向
-  依赖、`Failure.Internal.Check` 的自由文本。
-- 容器下降的多处复制按 `body-containers`／`walk`／`suspension-graph-arms` 门维护，不合并；
-  `SlotLayout` 与 `FrameLayout` 的术语边界已在 `glossary.md` 的两行里，不因文件名相似合并。
-
-**验收**：余项均不改变语义；任何触及放置归属的改动按放置类回归钉取
-`call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
-`run-unit.sh z_lowering`。
-
 ## 2. 当前水线（唯一基准）
 
 指纹 `f4b2929a7e6fcbf34bae502caae09c1a236f6065b50bbae70c9e17ed0b75ee7f`
