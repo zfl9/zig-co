@@ -709,57 +709,93 @@ pub fn assertAllocPlacements(
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
     for (body) |inst| {
-        collected.clearRetainingCapacity();
-        const outcome = try Operands.walk(&walker, inst, .{ .collect = &collected });
-        if (!outcome.ok) abortCompilation(
-            "the emitted body holds a tag the operand walk cannot read: tag={s}",
-            .{@tagName(AirView.tagOf(sema, inst))},
-        );
-        for (collected.items) |operand| {
-            if (!layout.alloc_stack.contains(operand)) continue;
-            if (emission_order.pos_of.contains(inst)) {
-                // An escaping use has no same-segment exception: the holder can read the address
-                // after this drive, whatever segment the use itself runs in. The question is asked
-                // of the tag alone, which is what makes the guard independent of the site: an ordinary
-                // call is `escape` in the table, and the one call that is not an escape -- a spawn's
-                // first drive -- has already been replaced by `expand` with the erased entry
-                // call, whose operands are the task, the frame and the result location. So a call
-                // left in this body is an ordinary one, and the table's answer covers it.
-                const tag = AirView.tagOf(sema, inst);
-                if (AllocStorage.escapesByTagAlone(tag)) abortCompilation(
-                    "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
-                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
-                );
-                if (graph.crossesSuspend(&emission_order.pos_of, operand, inst)) abortCompilation(
-                    "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
-                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(tag) },
-                );
-                continue;
-            }
-            switch (AirView.tagOf(sema, inst)) {
-                .store, .store_safe => {
-                    const bin = AirView.dataOf(sema, inst).bin_op;
-                    // The appended stores the pass builds write the address *value* into a slot; a
-                    // store whose destination is the stack local itself would be an access this
-                    // check cannot classify (it has no graph node), so it is refused here too.
-                    if (bin.lhs.toIndexAllowNone()) |lhs| {
-                        if (lhs == operand) abortCompilation(
-                            "a stack local's storage is a pass-appended store target: alloc_inst={d} store={d}",
-                            .{ @intFromEnum(operand), @intFromEnum(inst) },
-                        );
-                    }
-                    if (bin.rhs.toIndexAllowNone() == operand) continue;
-                    abortCompilation(
-                        "a stack local is a pass-appended store operand but not its value: alloc_inst={d} store={d}",
-                        .{ @intFromEnum(operand), @intFromEnum(inst) },
-                    );
-                },
-                else => abortCompilation(
-                    "a stack local is used by a pass-appended tag: alloc_inst={d} use={d} tag={s}",
-                    .{ @intFromEnum(operand), @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)) },
-                ),
-            }
+        try assertStackUsesOf(sema, layout, emission_order, graph, &walker, &collected, inst);
+    }
+}
+
+/// Ask the placement's own criterion about every operand of one instruction that names a stack
+/// local. The walk is the one the placement used, so an instruction whose operand list it cannot
+/// decode is the internal contradiction the entry point's doc describes, not a program shape.
+fn assertStackUsesOf(
+    sema: *const Sema,
+    layout: *const SlotLayout,
+    emission_order: *const EmissionOrder,
+    graph: *SuspensionGraph,
+    walker: *RefReader,
+    collected: *std.ArrayListUnmanaged(Air.Inst.Index),
+    inst: Air.Inst.Index,
+) Zcu.SemaError!void {
+    collected.clearRetainingCapacity();
+    const outcome = try Operands.walk(walker, inst, .{ .collect = collected });
+    if (!outcome.ok) abortCompilation(
+        "the emitted body holds a tag the operand walk cannot read: tag={s}",
+        .{@tagName(AirView.tagOf(sema, inst))},
+    );
+    for (collected.items) |operand| {
+        if (!layout.alloc_stack.contains(operand)) continue;
+        // The two verdicts ask different questions: only an instruction the emitter laid down has
+        // a node in the emission order, so only that one can be asked about its segment.
+        if (emission_order.pos_of.contains(inst)) {
+            assertLaidDownStackUse(sema, emission_order, graph, operand, inst);
+        } else {
+            assertAppendedStackUse(sema, operand, inst);
         }
+    }
+}
+
+/// A stack local named by a laid-down instruction must stay in the segment that established it.
+/// The graph node is what makes the placement's own segment query askable again here.
+fn assertLaidDownStackUse(
+    sema: *const Sema,
+    emission_order: *const EmissionOrder,
+    graph: *SuspensionGraph,
+    operand: Air.Inst.Index,
+    use: Air.Inst.Index,
+) void {
+    // An escaping use has no same-segment exception: the holder can read the address
+    // after this drive, whatever segment the use itself runs in. The question is asked
+    // of the tag alone, which is what makes the guard independent of the site: an ordinary
+    // call is `escape` in the table, and the one call that is not an escape -- a spawn's
+    // first drive -- has already been replaced by `expand` with the erased entry
+    // call, whose operands are the task, the frame and the result location. So a call
+    // left in this body is an ordinary one, and the table's answer covers it.
+    const tag = AirView.tagOf(sema, use);
+    if (AllocStorage.escapesByTagAlone(tag)) abortCompilation(
+        "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
+        .{ @intFromEnum(operand), @intFromEnum(use), @tagName(tag) },
+    );
+    if (graph.crossesSuspend(&emission_order.pos_of, operand, use)) abortCompilation(
+        "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
+        .{ @intFromEnum(operand), @intFromEnum(use), @tagName(tag) },
+    );
+}
+
+/// A stack local named by an instruction the emitter appended has no graph node to ask about, so
+/// only the one shape the pass writes is allowed: a store that writes the address value into a
+/// slot. Anything else is the access this assertion exists to catch.
+fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, use: Air.Inst.Index) void {
+    switch (AirView.tagOf(sema, use)) {
+        .store, .store_safe => {
+            const bin = AirView.dataOf(sema, use).bin_op;
+            // The appended stores the pass builds write the address *value* into a slot; a
+            // store whose destination is the stack local itself would be an access this
+            // check cannot classify (it has no graph node), so it is refused here too.
+            if (bin.lhs.toIndexAllowNone()) |lhs| {
+                if (lhs == operand) abortCompilation(
+                    "a stack local's storage is a pass-appended store target: alloc_inst={d} store={d}",
+                    .{ @intFromEnum(operand), @intFromEnum(use) },
+                );
+            }
+            if (bin.rhs.toIndexAllowNone() == operand) return;
+            abortCompilation(
+                "a stack local is a pass-appended store operand but not its value: alloc_inst={d} store={d}",
+                .{ @intFromEnum(operand), @intFromEnum(use) },
+            );
+        },
+        else => abortCompilation(
+            "a stack local is used by a pass-appended tag: alloc_inst={d} use={d} tag={s}",
+            .{ @intFromEnum(operand), @intFromEnum(use), @tagName(AirView.tagOf(sema, use)) },
+        ),
     }
 }
 
