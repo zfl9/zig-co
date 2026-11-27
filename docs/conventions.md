@@ -347,8 +347,10 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 - **新用例回收自己持有的内存**：堆用 `tests/lib/Heap.zig`，`deinit` 把仍存活的分配判成失败——
   `std.testing.allocator` 的泄露检查属于 test runner，矩阵是 `build-exe` + 运行二进制，够不到它；
   堆在底层是同一个 `DebugAllocator`，所以用例自己就能问同一个问题。task 用
-  `defer task.free(alloc)`，它要求任务已达 `.done` 或 `.canceled`（`free` 的 Debug 断言），
-  中途停下的用例先 `@cancel` 或驱动到终态。存量语料的回收面见 `open-issues.md`。
+  `defer task.free(alloc)`（`free` 要求任务已达 `.done`／`.canceled`）；没有用户驱动循环、
+  需要清理停在 `.yielded` 的句柄时用 `tests/lib/task.zig` 的 `settleAndFree`：它先取消并驱动
+  到终态再释放。带语义化 resume 值的用例保留自己的驱动序列。存量语料的回收面见
+  `open-issues.md`。
 - **spawn 返回值叫任务句柄**：`@spawn` 返回的是 `task = [task_head, root_frame]` 的句柄，
   变量名用 `task`／`t` 系（`task`、`t`、`t1`／`t2`、`task_a`／`task_b`），不要叫 `root`／`rt`；
   `root` 只指 root zfn 与 root zfn frame。注释和打印串保持原样。

@@ -4,6 +4,7 @@
 // address, and a stack slot owned by a resume that already returned would answer with stale bytes.
 // RUN=0 (done payload == 5, hand-computed; the holder is `const` because it is only ever read).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -22,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, comp, .{});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

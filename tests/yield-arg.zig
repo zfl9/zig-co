@@ -2,6 +2,7 @@
 // immediately following chunk.
 // Expect: link succeeds, RUN=0; after resume(41) out == 41 and state == .done.
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -18,7 +19,7 @@ pub fn main() !void {
     defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), leaf, .{&out});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     @resume(t, 41);
     if (out != 41) return error.BadArg;
     switch (t.state) {

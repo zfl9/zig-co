@@ -2,6 +2,7 @@
 // an arm plus a suspend in the same arm.
 // Goal: force the loop_switch_br tag out (the switch is the direct loop body with non-empty merges).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,7 +25,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{1});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

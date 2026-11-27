@@ -1,6 +1,7 @@
 // zero-width yield value shape: ResumeArg=struct{} with a real use point (return).
 // Expect: PASS, RUN=0 (resume(.{}) -> done).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 const U = struct {};
 pub const ZTaskContext = struct {
@@ -17,7 +18,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

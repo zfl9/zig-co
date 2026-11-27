@@ -2,6 +2,7 @@
 // cross-suspend use (the frame slot survives the suspend).
 // Expect: PASS, RUN=0 (k=1 -> resume -> done(111); k=0 -> straight to done(101)).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,7 +26,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{ 1, 5 });
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -38,7 +39,7 @@ pub fn main() !void {
         else => return error.NotDone,
     }
     const t2 = try @spawn(alloc, leaf, .{ 0, 5 });
-    defer t2.free(alloc);
+    defer settleAndFree(t2, alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != 101) return error.BadVal2;

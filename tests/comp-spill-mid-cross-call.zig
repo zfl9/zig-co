@@ -3,6 +3,7 @@
 // return y+g reads the old cross-segment value: 22+1111=1133.
 // Expect: link succeeds, RUN=0 (done payload == 1133).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -31,7 +32,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

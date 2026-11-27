@@ -2,6 +2,7 @@
 // Observable: the leaf yields twice; three main resumes sink and float level by level.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -29,7 +30,7 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), outer, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

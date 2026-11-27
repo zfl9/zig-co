@@ -18,8 +18,6 @@ pub fn main() !void {
     const t2 = try @spawn(gpa.allocator(), gen, .{ i64, @as(i64, 2) });
     defer t2.free(gpa.allocator());
     _ = .{ t1, t2 };
-    @cancel(t1, {});
     while (t1.state == .yielded) @resume(t1, {});
-    @cancel(t2, {});
     while (t2.state == .yielded) @resume(t2, {});
 }

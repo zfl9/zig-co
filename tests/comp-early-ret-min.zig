@@ -2,6 +2,7 @@
 // the main path plus a tail-segment ret.
 // Expect: PASS, RUN=0 (c=false -> done(999); c=true -> yield -> done(1)).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{false});
-    defer t1.free(alloc);
+    defer settleAndFree(t1, alloc);
     switch (t1.state) {
         .done => |v| {
             if (v != 999) return error.BadEarly;
@@ -32,7 +33,7 @@ pub fn main() !void {
         else => return error.NotDoneEarly,
     }
     const t2 = try @spawn(alloc, comp, .{true});
-    defer t2.free(alloc);
+    defer settleAndFree(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -34,13 +35,13 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     // The break path: 1 -> 2 -> out of the switch.
     const left = try @spawn(alloc, machine, .{1});
-    defer left.free(alloc);
+    defer settleAndFree(left, alloc);
     if (left.state != .yielded) return error.SnapshotViolation;
     @resume(left, .{});
     if (left.state.done != 2) return error.SnapshotViolation;
     // The re-dispatch path: 0 -> 1 -> 3 -> out of the switch.
     const redone = try @spawn(alloc, machine, .{0});
-    defer redone.free(alloc);
+    defer settleAndFree(redone, alloc);
     if (redone.state != .yielded) return error.SnapshotViolation;
     @resume(redone, .{});
     if (redone.state.done != 3) return error.SnapshotViolation;

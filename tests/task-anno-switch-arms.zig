@@ -1,5 +1,6 @@
 // Expect: Sema passes (*@Task() annotation plus all switch branches) -> TODO (LLVM).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 zfn leaf() void {
@@ -10,7 +11,7 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const t: *@Task() = try @spawn(gpa.allocator(), leaf, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .spawning => {},
         .yielded => {},
@@ -18,6 +19,4 @@ pub fn main() !void {
         .done => {},
         .canceled => {},
     }
-    @cancel(t, {});
-    while (t.state == .yielded) @resume(t, {});
 }

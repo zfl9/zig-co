@@ -2,6 +2,7 @@
 // across segments).
 // Expect: PASS, RUN=0 (after resume g==10 and done).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{Zero}!void;
@@ -24,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{5});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -38,7 +39,7 @@ pub fn main() !void {
     // Error path: on first entry it takes the try_body error return -> converges to DONE
     // (error.Zero), never suspends.
     const t2 = try @spawn(alloc, leaf, .{0});
-    defer t2.free(alloc);
+    defer settleAndFree(t2, alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != error.Zero) return error.BadErr;

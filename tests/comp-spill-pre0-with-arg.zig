@@ -5,6 +5,7 @@
 // Numeric: x=5; leafA tail g=11; leafB(100) head 111 -> tail 1111; 5+22+1111=1138.
 // Expect: link succeeds, RUN=0 (done payload == 1138).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -34,7 +35,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

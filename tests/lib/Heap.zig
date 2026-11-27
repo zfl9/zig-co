@@ -9,7 +9,8 @@
 //! reclaimed silently when the process ends.
 //!
 //! Usage: the heap goes first so its `deinit` runs after every task handle's own `defer` (defers
-//! run last-in, first-out), and the task is freed only once it reaches `.done` or `.canceled`:
+//! run last-in, first-out). Task cleanup is a separate concern: use `lib/task.zig` when a handle
+//! needs to be settled before it is freed.
 //!
 //! ```zig
 //! var heap: Heap = .{};

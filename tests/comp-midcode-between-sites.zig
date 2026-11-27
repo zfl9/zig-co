@@ -6,6 +6,7 @@
 // only on the first drive.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -42,7 +43,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 40;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     // spawn first drive: pre0 (40+1=41) -> leafA head (42) -> yield
     switch (t.state) {
         .yielded => {},

@@ -1,4 +1,5 @@
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,7 +18,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, caller, .{});
-    defer task.free(alloc);
+    defer settleAndFree(task, alloc);
     // Single yield chain finishes on the first resume; ldone via state re-read
     // (re-driving a done task is UB).
     @resume(task, .{});

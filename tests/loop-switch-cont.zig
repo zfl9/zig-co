@@ -1,6 +1,7 @@
 // loop_switch true shape: continue inside the switch returns to the loop (Sema emits loop_switch_br).
 // Expect: PASS, RUN=0 (k=1 -> 3 resumes -> done(30); k=0 -> straight to done(30)).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -32,7 +33,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{1});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -57,7 +58,7 @@ pub fn main() !void {
     if (g != 30) return error.BadG;
     g = 0;
     const t2 = try @spawn(alloc, leaf, .{0});
-    defer t2.free(alloc);
+    defer settleAndFree(t2, alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != 30) return error.BadVal2;

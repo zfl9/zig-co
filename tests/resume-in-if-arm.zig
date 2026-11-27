@@ -2,6 +2,7 @@
 // The drive search reaches cond arms, so this lowers and runs -- which is what makes the switch-arm
 // case a statement about switch arms rather than about arms in general.
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -21,7 +22,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, counter, .{3});
-    defer task.free(alloc);
+    defer settleAndFree(task, alloc);
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         if (i == 0) {

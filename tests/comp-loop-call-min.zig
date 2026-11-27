@@ -2,6 +2,7 @@
 // (var framing already proven; isomorphic to the leaf loop shape).
 // Expect: PASS, RUN=0 (n=2: done(2) after two yields, g==2).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,7 +27,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{2});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     @resume(t, .{});
     switch (t.state) {
         .yielded => {},

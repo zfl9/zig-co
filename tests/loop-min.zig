@@ -2,6 +2,7 @@
 // counter across iterations (memory naturally survives).
 // Expect: PASS, RUN=0 (n=3 -> 3 resumes -> done(300), g=3).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{3});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     // A block-level @resume inside main does not expand (the TaskDrive.expand top-level scan
     // limitation); three explicit calls here.
     switch (t.state) {

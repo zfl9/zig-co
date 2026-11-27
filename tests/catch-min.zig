@@ -2,6 +2,7 @@
 // cond/block, no try_body).
 // Expect: PASS, RUN=0 (v=5 -> a=10 -> 11; v=0 -> a=0 -> 1).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,7 +26,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{5});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -39,7 +40,7 @@ pub fn main() !void {
     }
     if (g != 10) return error.BadG;
     const t2 = try @spawn(alloc, leaf, .{0});
-    defer t2.free(alloc);
+    defer settleAndFree(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,

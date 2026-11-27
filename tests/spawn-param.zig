@@ -1,5 +1,6 @@
 // Expect: link succeeds + RUN=0 (user arguments enter frame slots).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 zfn leaf(out: *u32) void {
@@ -12,8 +13,6 @@ pub fn main() !void {
     defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), leaf, .{&out});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     if (out != 7) return error.BadResult;
-    @cancel(t, {});
-    while (t.state == .yielded) @resume(t, {});
 }

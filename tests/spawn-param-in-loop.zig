@@ -5,6 +5,7 @@
 // dominate it on every drive -- a store left naming the `.arg` would hand the child `undef` and the
 // increment would land nowhere observable.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 zfn child(p: *u32) void {
     p.* += 1;

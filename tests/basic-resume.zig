@@ -1,4 +1,5 @@
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = void;
@@ -13,7 +14,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{3});
-    defer task.free(alloc);
+    defer settleAndFree(task, alloc);
     @resume(task, .{});
     // First resume completes; ldone via state re-read (re-driving done is UB,
     // so the second signal read of the original is inexpressible).

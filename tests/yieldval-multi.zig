@@ -2,6 +2,7 @@
 // segments (v1 used in seg2; a different payload per resume).
 // Expect: PASS, RUN=0 (resume(10) -> v1=10; resume(20) -> v2=20; return 30).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -18,7 +19,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

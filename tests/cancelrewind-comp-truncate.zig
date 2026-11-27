@@ -5,6 +5,7 @@
 // straight ret .done (leafB never runs, g stops at 11); end state .canceled.
 // Expect: link succeeds, RUN=0 (g==11 and state==.canceled).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -32,7 +33,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

@@ -3,6 +3,7 @@
 // Expect: PASS, RUN=0 (out == 5+1111, the same leaf-side semantics as loc1b; a single leaf here g:
 // 0->1->11, x=5, out=16).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = void;
@@ -23,7 +24,7 @@ pub fn main() !void {
     var out: u32 = 0;
     g = 0;
     const t = try @spawn(alloc, leaf, .{&out});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

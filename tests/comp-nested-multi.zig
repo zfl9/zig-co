@@ -1,6 +1,7 @@
 // Nested comp probe 2: a doubly-suspended outer level (two serial zcall inner plus accumulating results).
 // Expect: PASS (d0 yield g=1 -> d1 yield g=11 -> d2 done=17).
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -27,7 +28,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, outer, .{@as(u32, 1)});
-    defer t.free(alloc);
+    defer settleAndFree(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded0,

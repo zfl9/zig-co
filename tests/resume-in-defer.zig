@@ -1,4 +1,5 @@
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,7 +25,7 @@ pub fn main() !void {
     defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{@as(u32, 41)});
-    defer t.free(a);
+    defer settleAndFree(t, a);
     _ = driver(t);
     switch (t.state) {
         .done => |v| if (v != 42) return error.Want42,

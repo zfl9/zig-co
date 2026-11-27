@@ -5,6 +5,7 @@
 // g=34 -> leafB head: g=134 yield -> leafB tail: g=1134 -> tail segment return g+7=1141.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const settleAndFree = @import("lib/task.zig").settleAndFree;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -41,7 +42,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 5;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer t.free(gpa.allocator());
+    defer settleAndFree(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,
