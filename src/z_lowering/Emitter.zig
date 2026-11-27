@@ -271,9 +271,16 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     // fails here instead of quietly delivering into the shared result location.
     const target = self.tables.call_result_target.get(z_inst) orelse
         abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
-    const result_ptr: ResultPointer = requirePresent(self.result_ptr, "call result delivered to the result location without one: inst={d}", .{@intFromEnum(z_inst)});
     return switch (target) {
-        .result => result_ptr.ref,
+        // The function's own result location is the default destination, and this arm is the only
+        // one that names it: a `void` body has none, while `.container` and `.store` hand the
+        // callee storage they resolve themselves. The lookup therefore belongs here rather than
+        // above the switch, where a `void` caller would be asked for a destination it never uses.
+        .result => requirePresent(
+            self.result_ptr,
+            "call result delivered to the result location without one: inst={d}",
+            .{@intFromEnum(z_inst)},
+        ).ref,
         .container => |container_inst| blk: {
             const slot = try self.valueContainerPtr(container_inst);
             if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
