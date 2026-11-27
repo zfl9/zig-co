@@ -41,10 +41,10 @@ the three thread deliveries below): a store delivery is `direct` when the delive
 destination after the call site's continuation label -- either the prologue already redirected the
 store's operand at a slot pointer it emits above every continuation, or the admission compiled the
 place into steps (`DeliveryPlace`: a constant address, a parameter's frame slot, a promoted
-local's slot, a `runtime_nav_ptr`, a single-written cell read back, and the projections, casts and
-element views over them) and the emitter replays them there -- and it stays on the caller-side
-slot when the place bottoms out in a loaded value the admission cannot prove stable, and when an
-element view's index is a runtime value. All sixteen store one value through one same-typed
+local's slot, a `runtime_nav_ptr`, and the projections, casts and comptime element views over
+them) and the emitter replays them there -- and it stays on the caller-side slot when the place
+bottoms out in a value, such as a load, which cannot be derived again at the continuation. All
+sixteen store one value through one same-typed
 pointer, so their value assertions cannot tell which answer the rule gave. The value assertions in the pins are not the pin for these placements: a reissued
 stack alloca may still hold the bytes an earlier drive wrote, so a misplaced value can read back
 correctly. The count line is the observable, and each pin is a minimal shape whose counts change
@@ -53,11 +53,12 @@ only when the rule or the test does.
 The thirteen logic shapes cover every origin a destination can have and every step kind: an `alloc`
 the prologue redirected (`.operand`), a constant address (`held` root, bare and through the
 interned `field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast`
-step), a promoted local's slot with a field projection (`local` root), a `runtime_nav_ptr` (`nav`
-root, bare and with a field projection), a single-written cell read back through a `load` (one
-behind a `param` root and a field projection, one behind a `slice_elem_ptr` step), and the two
-shapes still on the caller-side slot: the cell written twice, and the element view whose index the
-first drive computed (a runtime index cannot be replayed).
+step), a promoted local's slot with a field projection (`local` root), and a `runtime_nav_ptr`
+(`nav` root, bare and with a field projection). The four shapes still on the caller-side slot all
+bottom out in a load -- a value rather than a place the delivery can derive again: a field of a
+parameter through the temporary Sema materialized for it, a comptime element of a slice parameter,
+the same element at a runtime index, and a cell whose pointer local is rewritten between the two
+stores.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -179,39 +180,39 @@ EXACT_SHAPES = (
     # steps -- `global-target` is a constant address (a `held` root, no step), the two `param-target`
     # cases are a parameter's frame slot (a `param` root; once outside a loop, once as a cycle
     # reader), `derived-param-cast` is that root plus a `bitcast` step, `derived-field` is a promoted
-    # local's slot (`local` root) plus a field projection, `derived-param-field` and `derived-index`
-    # are a single-written cell read back through a `load` (the latter also has a `slice_elem_ptr`
-    # step with a comptime index), and `threadlocal-target` is a `runtime_nav_ptr` root whose address
-    # belongs to the thread running the drive. The shapes still on the caller-side slot are the cell
-    # written twice (`rewritten-cell`) and the element view with a runtime index
-    # (`derived-index-runtime`): the first has no single value to replay, the second's index is a
-    # value the first drive computed.
+    # local's slot (`local` root) plus a field projection, and `threadlocal-target` is a
+    # `runtime_nav_ptr` root whose address belongs to the thread running the drive. The four shapes
+    # still on the caller-side slot all bottom out in a load -- a value, not a place the delivery can
+    # derive again: a field of a parameter through its materialized temporary (`derived-param-field`),
+    # a slice element at a comptime index (`derived-index`), the same at a runtime index
+    # (`derived-index-runtime`), and a cell whose pointer local is rewritten between the two stores
+    # (`rewritten-cell`).
     ("zcall-store-delivery-prologue-stable", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-param-target-loop", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
-    # A field of a parameter through the temporary Sema materialized: the cell's single write is in
-    # the main body, so the replay is `field_ptr(slot)` + `load` + field projection. Both zfns read
-    # the same cell shape (the loop one is promoted for its own reads as well).
+    # A field of a parameter through the temporary Sema materialized: the destination bottoms out in
+    # a load of that cell, which is a value rather than a place the delivery can derive again, so
+    # both zfns keep the caller-side slot.
     ("zcall-store-delivery-derived-param-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 2, "stack": 0, "frame": 0}),
+     {"direct": 0, "stack": 2, "frame": 0}),
     # A cast over a parameter's frame slot: the place is the parameter leaf (a `param` root) with a
-    # `bitcast` step on top, which is the shape that used to reach the emitter's refusal arm as a
-    # `.load` after the prologue rewrote the leaf.
+    # `bitcast` step on top, which is the shape that would reach the emitter's refusal arm as a
+    # `.load` if the place were decoded after the prologue rewrote the leaf.
     ("zcall-store-delivery-derived-param-cast", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
-    # An element of a slice parameter: the slice temporary is single-written too, and the element
-    # step carries a comptime index, so the replay is `field_ptr(slot)` + `load` + `slice_elem_ptr`.
+    # An element of a slice parameter: the place bottoms out in a load of the slice temporary, so
+    # the site keeps the caller-side slot.
     ("zcall-store-delivery-derived-index", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
-     {"direct": 1, "stack": 0, "frame": 0}),
-    # The same single-written cell with a runtime index: only a comptime index can be replayed
-    # (a runtime one is a value the first drive computed), so the site stays on the caller-side slot.
+     {"direct": 0, "stack": 1, "frame": 0}),
+    # The same load-bottomed place at a runtime index: refused at the load, like the comptime one.
     ("zcall-store-delivery-derived-index-runtime", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 1, "frame": 0}),
-    # The negative control: the destination's cell is written twice (`cur = p; ... cur = q;`), so no
-    # single value exists to replay and both sites keep the caller-side slot.
+    # The negative control: the destination's cell is named by a pointer local that is rewritten
+    # between the two stores, so the place bottoms out in a load of a cell the delivery cannot
+    # derive again and both sites keep the caller-side slot.
     ("zcall-store-delivery-rewritten-cell", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 0, "stack": 2, "frame": 0}),
     ("zcall-store-delivery-derived-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,

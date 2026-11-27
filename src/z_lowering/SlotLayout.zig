@@ -44,9 +44,8 @@ const log = FailureChannel.log;
 ///    later slot index is derived from this prefix, so nothing may precede it.
 /// 2. `placeLoopSwitchOperands`: an entry-zone alloca per non-zero-width loop-switch operand.
 /// 3. `placeValueContainers`: a container's slot or entry-zone alloca, decided per container.
-/// 4. `promoteLocals`: `Delivery.markDeliveryCells` and the alloc promotion loop, which fills
-///    `alloc_frame` -- nothing may compile a delivery destination before this, because the `alloc`
-///    leaf of a place reads this table.
+/// 4. `promoteLocals`: the alloc promotion loop, which fills `alloc_frame` -- nothing may compile
+///    a delivery destination before this, because the `alloc` leaf of a place reads this table.
 /// 5. `settleDeliveryPolicy`: `Delivery.settleStoreDeliveries`, the only reader of `alloc_frame`
 ///    outside the prologue and the first writer of `store_filled` (ordinary store targets), whose
 ///    phase check lives beside the step table it fills, followed by `collectCallTails`, which reads
@@ -220,7 +219,6 @@ const LayoutBuild = struct {
     }
 
     /// Promote each `alloc` whose accesses stay in one segment and reserve a frame slot for the rest.
-    /// `Delivery.markDeliveryCells` belongs here: its marks are inputs to the promotion decision.
     fn promoteLocals(self: *LayoutBuild) Zcu.SemaError!void {
         const zcu = self.pt.zcu;
         const gpa = self.sema.gpa;
@@ -231,13 +229,6 @@ const LayoutBuild = struct {
         // count below is the measurement that judges it. The decision and its slot are recorded in the
         // same pass because `decidePlacement` reads the emission order and the graph, never the tables
         // this loop writes: no local's decision depends on an earlier local's slot.
-        //
-        // The delivery cells are marked first and passed into the decision: the mark is the fact
-        // that a delivery re-reads the cell after a suspension (`DeliveryStep.load`), so the local
-        // has a crossing even though every source read fits one segment. A mark the admission then
-        // refuses costs one frame slot; the walk follows exactly the steps the compiler accepts so
-        // that cost stays a shape the compiler can reach.
-        try Delivery.markDeliveryCells(self.sema, self.session, self.tables);
         var spawn_first_calls = try self.session.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
         var walker: RefReader = .{ .sema = self.sema };
@@ -249,7 +240,6 @@ const LayoutBuild = struct {
                 .spawn_first_calls = &spawn_first_calls,
                 .walker = &walker,
                 .alloc_inst = inst,
-                .delivery_cell = self.tables.delivery_cells.contains(inst),
             })) {
                 .stack => try self.layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {

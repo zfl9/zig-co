@@ -36,10 +36,6 @@ const PromotionReason = enum {
     /// where the holder looks, wherever the address went. A drive argument is not in this set: it
     /// is checked against the drive's own segment, and a later-segment use is UB under spec 6.7.
     address_escape,
-    /// A cell a store delivery reads back after the continuation label. Its single write makes
-    /// the read stable, but the bytes still have to outlive the suspension, and only the frame
-    /// does: the stack alloca is issued once, on the drive that reached it.
-    delivery_cell,
 };
 
 /// Where a local's storage lives, with the reason a frame placement carries. The union makes the
@@ -680,16 +676,13 @@ const Flow = struct {
     }
 
     /// Return the placement the closure reached: `.stack` when no rule held, `.frame` with the most
-    /// severe reason otherwise. Severity is the reporting order escape > crossing > delivery, so a
-    /// real escape is never hidden behind a synthetic delivery access just because the delivery is
-    /// noted at the allocation instruction.
+    /// severe reason otherwise. Severity is the reporting order escape > crossing, so a real escape
+    /// is never hidden behind a crossing that a derived address happens to reach first.
     fn decide(self: *Flow) Placement {
         const primary: ?PromotionReason = if (self.fired_reasons.contains(.address_escape))
             .address_escape
         else if (self.fired_reasons.contains(.crosses_suspend))
             .crosses_suspend
-        else if (self.fired_reasons.contains(.delivery_cell))
-            .delivery_cell
         else
             null;
         const reason = primary orelse return .stack;
@@ -713,7 +706,6 @@ const DecisionInput = struct {
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
     walker: *RefReader,
     alloc_inst: Air.Inst.Index,
-    delivery_cell: bool,
 };
 
 /// Place a local: `.stack` when the address-flow closure finds no reason to promote it, `.frame`
@@ -742,11 +734,6 @@ pub fn decidePlacement(input: DecisionInput) Zcu.SemaError!Placement {
         input.alloc_inst,
     );
     defer flow.deinit();
-    // The delivery re-reads this cell after the continuation label, which is an access the
-    // source does not have: a suspended read that a resumed segment performs, exactly the shape
-    // the crossing rule exists for. It is noted at the allocation because the source has no use
-    // to attach it to; `decide` ranks it below a real escape or crossing found by the walk.
-    if (input.delivery_cell) flow.note(.delivery_cell);
     try flow.solve();
     return flow.decide();
 }
@@ -784,9 +771,6 @@ test "the primary promotion reason follows rule severity" {
         .alloc_inst = @enumFromInt(0),
     };
     try std.testing.expectEqual(Placement.stack, flow.decide());
-
-    flow.note(.delivery_cell);
-    try std.testing.expectEqual(Placement{ .frame = .delivery_cell }, flow.decide());
 
     flow.note(.crosses_suspend);
     try std.testing.expectEqual(Placement{ .frame = .crosses_suspend }, flow.decide());

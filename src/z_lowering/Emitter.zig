@@ -335,13 +335,6 @@ fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.I
                 try self.emitted_body.append(self.gpa, cast_inst);
                 break :blk cast_inst.toRef();
             },
-            // The cell is frame storage with a single write the main body ran before the first
-            // suspension, so reading it here names the value the source's own read saw.
-            .load => |ty| blk: {
-                const load_inst = try self.writer.appendLoad(ty, value);
-                try self.emitted_body.append(self.gpa, load_inst);
-                break :blk load_inst.toRef();
-            },
             // The comptime index is the same on every drive, so the same offset lands in this
             // drive's element.
             .slice_elem_ptr => |projection| blk: {

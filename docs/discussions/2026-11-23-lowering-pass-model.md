@@ -488,7 +488,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 #### `Delivery.zig`（771 行，8 pub，1 test）
 - **职责**：投递准入：`CallResultTarget`（联合三变体 ＋ dispatch 那档在 `PlanTables`）、
   `DeliveryPlace`（根 ＋ 步骤）、公开入口 `settleStoreDeliveries`（内部私有的
-  `compileStoreDestination`/`compileDeliveryPlace`）与 `markDeliveryCells`、`singleWrittenCell`、
+  `compileStoreDestination`/`compileDeliveryPlace`）与
   `targetAcceptsCalleeResult`/`dispatchAcceptsCalleeResult`。
 - **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）；记录消费形状（`PlanTables.collectCallResults`）。
 - **牵动**：`placement-reach` 的十六例、`perf-baseline.md` §2.33/§2.34 的读数。
@@ -501,7 +501,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   `Delivery` 的公开入口，不拥有它的对象。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  value container → `Delivery.markDeliveryCells` ＋ 局部提升 → `Delivery.settleStoreDeliveries` →
+  value container → 局部提升 → `Delivery.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**调用顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
   call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。`FrameSignature.assertMatches`
@@ -521,7 +521,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   输入结构（`State`/`UseRole`/`Placement`/`PromotionReason`/`Flow`/`DecisionInput`）都是文件私有——
   它们是**同一个论证的内部词汇**，外部的问法只有一个："这个局部放在哪、为什么"（`decidePlacement`）。
   spawn 首驱集合由 `EmissionOrder.collectSpawnFirstCalls` 提供，不在本文件解码。主理由按严重度
-  `address_escape` > `crosses_suspend` > `delivery_cell` 选取，其余理由进 `alloc-promotion-also`。
+  `address_escape` > `crosses_suspend` 选取，其余理由进 `alloc-promotion-also`。
 - **不做**：值级 spill、投递。
 - **牵动**：`role-coverage`、`alloc-storage-reach`、`log-schema` 的 `PROMOTION_REASONS`。
 - **第一处**：`useRole` 的 tag 表（判决的第一个权威）与 `Flow.classify` 的逐 tag 表

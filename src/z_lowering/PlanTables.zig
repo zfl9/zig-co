@@ -54,9 +54,6 @@ store_filled: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// `DeliveryPlace.step_pos`/`step_count`. The admission appends and the emitter replays by
 /// position, so the place whose steps the delivery derives cannot change under a later rewrite.
 delivery_steps: std.ArrayListUnmanaged(DeliveryStep) = .empty,
-/// Cells a store delivery reads back after the label (`DeliveryStep.load`), marked before the
-/// frame layout because the mark is what keeps their bytes there (`singleWrittenCell`).
-delivery_cells: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// Call sites whose result the loop switch's own slot holds; the value names the
 /// `switch_dispatch` whose store the callee's write replaces. Filled when the site is collected;
 /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
@@ -130,7 +127,6 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.call_result_target.deinit(gpa);
     self.store_filled.deinit(gpa);
     self.delivery_steps.deinit(gpa);
-    self.delivery_cells.deinit(gpa);
     self.dispatch_delivery.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.call_result_frame_requests.deinit(gpa);

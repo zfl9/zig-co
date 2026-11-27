@@ -439,8 +439,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `ret-store` / `spill-def`。spawn 参数槽不写这个事件：它的存入值是参数元组的 `struct_field_val`，
   不是 `alloc` 本身，检查没有可报的地址。`reason=` 就是判断"某个保守选择是真缺口还是冗余"时用的
   分类，所以这些名字是分析的一部分，不是装饰。`reason=` 的取值只有 `crosses_suspend`／
-  `address_escape`／`delivery_cell`，主理由按严重度 `address_escape` > `crosses_suspend` >
-  `delivery_cell` 选取；其余已触发的理由进 `alloc-promotion-also`。`log-schema` 的
+  `address_escape`，主理由按严重度 `address_escape` > `crosses_suspend` 选取；其余已触发的
+  理由进 `alloc-promotion-also`。`log-schema` 的
   `PROMOTION_REASONS` 断言源码 enum、`.note` 生产者与
   词表相等。alloc 或使用不在发射序里不是 reason：那是 body 收集与走查不一致的内部不变量，
   `abortCompilation` 报 ICE。

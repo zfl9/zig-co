@@ -9,7 +9,6 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
 const alwaysAssert = FailureChannel.alwaysAssert;
 
@@ -92,21 +91,15 @@ pub const DeliveryRoot = union(enum) {
 /// One derivation over the `DeliveryRoot`, or over the step before it. The emitter appends these in
 /// list order after the continuation label, so the last one is the destination.
 ///
-/// Not every step is pointer arithmetic: a destination may be read out of a cell first (`load`) or
-/// viewed as an element of a slice (`slice_elem_ptr`). Both are still pure over storage the drive
-/// already names -- a load only when the admission proved the cell stable (see `admittedCellOf`),
-/// and an element view only when its index is comptime, since a runtime index is a value the first
-/// drive computed.
+/// Both steps are pointer arithmetic over storage the drive already names. A destination that
+/// bottoms out in a value is refused instead of replayed: recomputing it would name what the first
+/// drive computed. An element view is pure only over a comptime index, for the same reason.
 pub const DeliveryStep = union(enum) {
     /// A field projection over the previous step, carrying the pointer type it claims and the field
     /// index inside it.
     field_ptr: FieldProjection,
     /// A cast of the previous step.
     bitcast: Air.Inst.Ref,
-    /// A read of the storage the previous step names, carrying the type the read claims. The cell is
-    /// frame storage with a single write the main body runs before any suspension can, so the bytes
-    /// this drive reads are the ones the source's own read saw.
-    load: Air.Inst.Ref,
     /// An element view over a slice value the previous step produced.
     slice_elem_ptr: ElemProjection,
 };
@@ -188,9 +181,9 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// 2. `.rederived`, for every other place the pass derives again at that point. The leaves are an
 ///    interned constant address (`nav`/`uav`, and the `field`/`eu_payload`/`opt_payload` projections
 ///    off them, which only add a fixed byte offset), a parameter's frame slot, a promoted local's
-///    slot, and a `runtime_nav_ptr`; every step over one is pure -- a projection, a cast, a
-///    single-written cell's `load` (see `singleWrittenCell`), or a slice element view with a
-///    comptime index -- so the replay cannot name a value the first drive computed.
+///    slot, and a `runtime_nav_ptr`; every step over one is pure -- a projection, a cast, or a
+///    slice element view with a comptime index -- so the replay cannot name a value the first
+///    drive computed.
 ///    `compileDeliveryPlace` compiles the place into steps and `Emitter.replayDeliveryPlace` appends
 ///    them after the label, so the address is the one this drive derives.
 ///
@@ -209,15 +202,11 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// slot pointer exists to send its uses at) and the body lays its `alloc` down where the source wrote
 /// it, so the delivery would read a pointer into the first drive's stack.
 ///
-/// A place that bottoms out in a *value* is refused unless the value reads back from storage this
-/// pass can prove unchanged: a load is admitted when its cell is single-written (`singleWrittenCell`)
-/// and therefore promoted into the frame, because then every drive reads what the source's own read
-/// saw -- the two corpus shapes are `p.hits` through the temporary Sema materializes for a pointer
-/// parameter and `arr[1]`, and both replay `field_ptr` + `load` + the step over the value. A call
-/// result, arithmetic on runtime values, and a load of a cell with more than one write are refused:
-/// their value depends on what ran, not on storage the delivery can name again. An element view is
-/// admitted only over a comptime index, since a runtime index is a value the first drive computed
-/// (`tests/zcall-store-delivery-rewritten-cell.zig` is the negative control).
+/// A place that bottoms out in a *value* is refused: a load, a call result and arithmetic on runtime
+/// values all depend on what ran, so replaying them would name what the first drive computed rather
+/// than storage the delivery can derive again. An element view is admitted only over a comptime
+/// index for the same reason. `tests/zcall-store-delivery-rewritten-cell.zig` and
+/// `tests/zcall-store-delivery-derived-index-runtime.zig` are the negative controls.
 ///
 /// A hidden `.arg` is a leaf inside a chain but never the destination itself. As a leaf it is the
 /// drive's own frame pointer -- the pointer a promoted local's slot is projected off -- while as a
@@ -406,18 +395,6 @@ fn compileDeliveryPlace(
             try tables.delivery_steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
             break :blk base;
         },
-        // A read of a cell the admission proved stable: the single write ran in the main body,
-        // before any suspension could, so the frame holds the value on every drive and re-reading
-        // it after the label yields what the source's own read saw. The pointer chain compiles like
-        // any other place, so a cast over the cell replays before the read.
-        .load => blk: {
-            const load = AirView.dataOf(sema, dest_inst).ty_op;
-            _ = admittedCellOf(sema, tables, load.operand) orelse return null;
-            const base = try compileDeliveryPlace(sema, tables, user_params, load.operand) orelse
-                return null;
-            try tables.delivery_steps.append(sema.gpa, .{ .load = load.ty });
-            break :blk base;
-        },
         // An element view over a slice value the steps derive. The index must be comptime: a runtime
         // index is a value the first drive computed, and replaying it would name that drive's.
         .slice_elem_ptr => blk: {
@@ -444,210 +421,6 @@ fn compileDeliveryPlace(
             DeliveryRoot{ .held = ref },
         else => null,
     };
-}
-
-/// The cell a load's pointer names, when the admission proved it stable; null otherwise. The proof
-/// runs once, before the frame is laid out (`markDeliveryCells`), and answers two things at once:
-/// the cell has one write the main body runs before any suspension, and no use hands its address to
-/// anything that could write it. The frame slot is the other half -- `compileStoreDestination`
-/// requires the cell in `alloc_frame`, because a stack cell's bytes belong to the drive that issued
-/// the alloca.
-fn admittedCellOf(
-    sema: *const Sema,
-    tables: *const PlanTables,
-    ref: Air.Inst.Ref,
-) ?Air.Inst.Index {
-    const inst = ref.toIndexAllowNone() orelse return null;
-    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return admittedCellOf(sema, tables, field_ptr.base);
-    return switch (AirView.tagOf(sema, inst)) {
-        .bitcast => admittedCellOf(sema, tables, AirView.dataOf(sema, inst).ty_op.operand),
-        .alloc => if (tables.alloc_frame.contains(inst) and tables.delivery_cells.contains(inst))
-            inst
-        else
-            null,
-        else => null,
-    };
-}
-
-/// Whether the callee's own write replaces `store_inst`: the stored value is a call result whose
-/// single consumer is that store, so no write runs here on this drive -- the callee writes the
-/// destination at its own continuation. `singleWrittenCell` asks this of the one write it is
-/// willing to accept, because a cell filled that way holds nothing on a fresh drive.
-fn isCalleeFilledStore(
-    tables: *const PlanTables,
-    stored: Air.Inst.Ref,
-    store_inst: Air.Inst.Index,
-) bool {
-    const producer = stored.toIndexAllowNone() orelse return false;
-    const target = tables.call_result_target.get(producer) orelse return false;
-    return switch (target) {
-        .store => |delivery| delivery.store_inst == store_inst,
-        else => false,
-    };
-}
-
-/// The `alloc` a load's pointer names, through the casts and projections the place compiler
-/// replays; null when the pointer bottoms out in anything else. The question is structural -- it
-/// names a cell candidate -- so it does not consult the frame: `singleWrittenCell` and then the
-/// layout decide whether the cell qualifies.
-fn structuralLoadCellOf(sema: *const Sema, ref: Air.Inst.Ref) ?Air.Inst.Index {
-    const inst = ref.toIndexAllowNone() orelse return null;
-    if (AirView.fieldPtrOf(sema, inst)) |field_ptr| return structuralLoadCellOf(sema, field_ptr.base);
-    return switch (AirView.tagOf(sema, inst)) {
-        .bitcast => structuralLoadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand),
-        .alloc => inst,
-        else => null,
-    };
-}
-
-/// Whether `cell` holds the same bytes on every drive: exactly one write, in the main body and
-/// earlier in emission order than every read, with no use that could write it behind the analysis's
-/// back.
-///
-/// The main body is the fact that makes it stable, and the two position checks below are its proof:
-/// the write has to precede every read in the emission order and every suspend point. The first
-/// refuses a read that runs before the bytes exist; the second is what makes "the write is ahead of
-/// every suspension" true, so it runs on every fresh drive before a continuation can be entered.
-/// Neither check is redundant with the body test: a child-body write is a per-iteration value
-/// (`while ... { cell = ... }`), a write after a suspend point is only reached on the drive that
-/// continues past it, and a read before the write is storage the write has not reached yet. The
-/// suspension check is the one a position test alone cannot replace: a cleanup body is recorded at
-/// the end of the emission order, so its read compares greater than every body-0 instruction even
-/// when it runs first.
-///
-/// The users walk fails closed: a tag it has not been taught refuses the cell, because accepting one
-/// would leave a way for a later write to change the value between the source's read and the
-/// delivery's. It is not `AllocStorage`'s flow: that asks where the storage lives and answers from
-/// the roles of the same users, while this asks whether the contents ever change. Neither question
-/// is the other's input.
-fn singleWrittenCell(
-    sema: *const Sema,
-    session: *const PlanSession,
-    tables: *const PlanTables,
-    cell: Air.Inst.Index,
-) Zcu.SemaError!bool {
-    const emission_order = &session.emission_order;
-    var work: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer work.deinit(sema.gpa);
-    var reads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer reads.deinit(sema.gpa);
-    try work.append(sema.gpa, cell);
-    var write: ?Air.Inst.Index = null;
-    while (work.pop()) |value| {
-        var user_cursor = emission_order.users.cursor(value);
-        while (user_cursor.next()) |user| {
-            const user_tag = AirView.tagOf(sema, user);
-            switch (user_tag) {
-                .load => {
-                    if (AirView.dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
-                    try reads.append(sema.gpa, user);
-                },
-                // A store through the cell is the one write; through a projection or a cast of it,
-                // a partial write the replay cannot reproduce; as its stored value, an escape. The
-                // comparison is against the cell itself, not the value being walked, so a partial
-                // write cannot pass as the full one.
-                .store, .store_safe => {
-                    const stored = AirView.dataOf(sema, user).bin_op;
-                    if (stored.lhs.toIndexAllowNone() != cell) return false;
-                    // A store the callee fills is not a write this drive runs: the callee writes
-                    // the cell at its own continuation. The position checks below already rule that
-                    // out once a later read exists; state it here so the proof does not rest on
-                    // that indirect argument.
-                    if (isCalleeFilledStore(tables, stored.rhs, user)) return false;
-                    if (write != null) return false;
-                    write = user;
-                },
-                .bitcast => {
-                    if (AirView.dataOf(sema, user).ty_op.operand.toIndexAllowNone() != value) return false;
-                    try work.append(sema.gpa, user);
-                },
-                .struct_field_ptr,
-                .struct_field_ptr_index_0,
-                .struct_field_ptr_index_1,
-                .struct_field_ptr_index_2,
-                .struct_field_ptr_index_3,
-                => {
-                    const field_ptr = AirView.fieldPtrOf(sema, user) orelse return false;
-                    if (field_ptr.base.toIndexAllowNone() != value) return false;
-                    try work.append(sema.gpa, user);
-                },
-                // Debug records name the value and the emitter drops them.
-                .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
-                // Everything else -- a call argument, assembly, an atomic, a byte copy, a return --
-                // is a holder this rule cannot follow, so the cell is not provably single-written.
-                else => return false,
-            }
-        }
-    }
-    const write_inst = write orelse return false;
-    if ((session.body_tree.body_of.get(write_inst) orelse return false) != 0) return false;
-    const write_pos = emission_order.pos_of.get(write_inst) orelse return false;
-    for (reads.items) |read| {
-        const read_pos = emission_order.pos_of.get(read) orelse return false;
-        if (read_pos < write_pos) return false;
-    }
-    for (emission_order.suspend_points.items) |suspend_inst| {
-        const suspend_pos = emission_order.pos_of.get(suspend_inst) orelse return false;
-        if (suspend_pos < write_pos) return false;
-    }
-    return true;
-}
-
-/// Mark the cells a store delivery reads back after the label, so the alloc loop keeps their bytes
-/// in the frame. Without the mark such a cell has no reason to be promoted: its source reads all
-/// fit in one segment, so `AllocStorage` answers `.stack`, and the replay would read the first
-/// drive's stack.
-///
-/// The walk mirrors `compileDeliveryPlace`'s structural cases and stops at anything else: a mark
-/// only says "the admission can reach this cell", and the admission still proves the cell stable
-/// (`admittedCellOf`). Over-marking costs one frame slot, which is why the walk follows exactly the
-/// steps the compiler accepts rather than a looser shape.
-pub fn markDeliveryCells(
-    sema: *const Sema,
-    session: *const PlanSession,
-    tables: *PlanTables,
-) Zcu.SemaError!void {
-    // The marks feed the promotion decision: after `alloc_frame` is populated that decision is
-    // already made, and a late call would leave marks no slot was reserved for.
-    alwaysAssert(
-        tables.alloc_frame.count() == 0 and tables.delivery_cells.count() == 0,
-        "delivery cells marked after local placement: marked={d} framed={d}",
-        .{ tables.delivery_cells.count(), tables.alloc_frame.count() },
-    );
-    var target_it = tables.call_result_target.iterator();
-    while (target_it.next()) |entry| {
-        const store_inst = switch (entry.value_ptr.*) {
-            .store => |delivery| delivery.store_inst,
-            else => continue,
-        };
-        try markDeliveryCellsOf(sema, session, tables, AirView.dataOf(sema, store_inst).bin_op.lhs);
-    }
-}
-
-fn markDeliveryCellsOf(
-    sema: *const Sema,
-    session: *const PlanSession,
-    tables: *PlanTables,
-    ref: Air.Inst.Ref,
-) Zcu.SemaError!void {
-    const inst = ref.toIndexAllowNone() orelse return;
-    if (AirView.fieldPtrOf(sema, inst)) |field_ptr|
-        return markDeliveryCellsOf(sema, session, tables, field_ptr.base);
-    switch (AirView.tagOf(sema, inst)) {
-        .bitcast => try markDeliveryCellsOf(sema, session, tables, AirView.dataOf(sema, inst).ty_op.operand),
-        .slice_elem_ptr => {
-            const elem = AirView.dataOf(sema, inst).ty_pl;
-            const bin = AirView.headerOf(sema, Air.Bin, inst, elem.payload).data;
-            if (bin.rhs.toInternedAllowNone() == null) return;
-            try markDeliveryCellsOf(sema, session, tables, bin.lhs);
-        },
-        .load => {
-            const cell = structuralLoadCellOf(sema, AirView.dataOf(sema, inst).ty_op.operand) orelse return;
-            if (!try singleWrittenCell(sema, session, tables, cell)) return;
-            try tables.delivery_cells.put(sema.gpa, cell, {});
-        },
-        else => {},
-    }
 }
 
 /// Whether an interned constant pointer names the same address in every drive: the constant leaf of
@@ -740,30 +513,4 @@ pub fn dispatchAcceptsCalleeResult(
     const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
     const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
     return operand_ty.toIntern() == callee_result_ty.toIntern();
-}
-
-// The recognition reads one table, so the cases that make it a decision are pinned rather than
-// left to the corpus: a store the callee fills must be told apart from an ordinary store into the
-// same destination, from a non-store target, and from a stored value no call result produces.
-test "a callee-filled store is recognized by the target's own store instruction" {
-    const gpa = std.testing.allocator;
-    var tables: PlanTables = .{};
-    defer tables.deinit(gpa);
-    const store_inst: Air.Inst.Index = @enumFromInt(4);
-    const other_store: Air.Inst.Index = @enumFromInt(5);
-    const producer: Air.Inst.Index = @enumFromInt(6);
-    try tables.call_result_target.put(gpa, producer, .{ .store = .{
-        .store_inst = store_inst,
-        .destination_origin = .undecided,
-    } });
-
-    try std.testing.expect(isCalleeFilledStore(&tables, producer.toRef(), store_inst));
-    // An ordinary store into another destination still runs its own write.
-    try std.testing.expect(!isCalleeFilledStore(&tables, producer.toRef(), other_store));
-    // A constant cannot name a call result's producer.
-    try std.testing.expect(!isCalleeFilledStore(&tables, .void_value, store_inst));
-    // A target that is not a store reads the result without replacing a write.
-    const result_producer: Air.Inst.Index = @enumFromInt(7);
-    try tables.call_result_target.put(gpa, result_producer, .result);
-    try std.testing.expect(!isCalleeFilledStore(&tables, result_producer.toRef(), store_inst));
 }

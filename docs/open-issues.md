@@ -11,63 +11,9 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### 删除 `delivery_cell` 机制（最高优先级）
-
-**排期**：用户裁定 2026-11-27，**当前 open 条目中优先级最高**，下一批 lowering pass 改动处理。
-动作是整条删除，不再按“重放写者省帧槽”的替代方案排期；若将来仍要保住这些 `direct` 站点，
-按新条目重新裁定。
-
-**现状**：`store delivery` 的目的地底部是 Sema 为形参物化的一次性 cell（`p_temp = p`、
-`arr_temp = arr`）。`DeliveryStep.load` + `singleWrittenCell` + `PromotionReason.delivery_cell`
-让该 cell 进帧，换得 3 个站点从 caller-side `stack` 变 `direct`（`derived-param-field` 两站点、
-`derived-index` 一站点）。读数（2026-11-16，Debug，699/700 例，`perf-baseline.md` §2.33/§2.34）：
-`call-result-placement total=364 direct=85 stack=211 frame=68`，这 3 个站点占 direct 的 3/85；
-帧字节 `derived-index` 40→56 B、`bump_ordinary` 32→40 B、`bump_loop` Δ0。
-
-**裁定理由**：
-
-- 不是正确性机制：准入失败就退 caller-side slot，该路径本身由负向钉证明结果正确；删除去掉的
-  是一条优化，不是一种保护。
-- 帧字节方向不利：+8/+16 B 是常驻 `locals`，换掉的是每驱入口区栈槽与一次拷贝。
-  `perf-baseline.md` §2.33 的“搬迁不是净增”按帧＋栈总量成立，不改变常驻帧变大的事实。
-- 覆盖面太小：3/85 direct、3/364 total；全量 700 例中只有 2 个单元因此新进帧。
-- 维护成本集中在最脆的一段：`singleWrittenCell` 要同时证明单写、写在所有读之前、写在所有挂起
-  之前，并对未知 tag fail-closed；cleanup body 在发射序尾部还会让位置比较与执行顺序相反。
-  判据与管道约 200 行源码，为 3 个站点维持这种证明不划算。
-- 窄替代已写明但不另立 open 条目：`held` / `param` 根可重放写者右值而零 cell 槽，且这两个正向
-  形状正是那两类；若它也不值得单独立项，直接删除更干净。
-
-**删除后的形状**：`AllocStorage.PromotionReason` 只剩 `crosses_suspend` 与 `address_escape`，
-`decidePlacement` 不再接收合成标记；`Delivery` 只剩交付准入与地点派生（`CallResultTarget`、
-`StoreDestinationOrigin`、`DeliveryPlace` 的 `held`/`local`/`param`/`nav` 根及 `field_ptr`/
-`bitcast`/`slice_elem_ptr` 步骤），不再证明 cell 内容稳定性，也不向局部提升输出理由。
-
-**删除面**：
-
-- `Delivery.zig`：`DeliveryStep.load`、`compileDeliveryPlace` 的 `.load` 分支、`admittedCellOf`、
-  `structuralLoadCellOf`、`singleWrittenCell`、`markDeliveryCells` / `markDeliveryCellsOf`，以及
-  `StoreDeliveryAdmission` 的相位断言中只服务该判据的部分；
-- `Emitter.zig`：`replayDeliveryPlace` 的 `.load` 臂；
-- `PlanTables.zig`：`delivery_cells` 表及其 deinit 与注释；
-- `AllocStorage.zig`：`PromotionReason.delivery_cell`、`DecisionInput.delivery_cell`、
-  `decidePlacement` 的 `.note`、主理由严重度分支中的该成员及其单测；
-- `SlotLayout.zig`：`markDeliveryCells` 调用与 `.delivery_cell` 实参；
-- 门与语料：`check-log-schema.py` 的 `PROMOTION_REASONS`、`check-placement-reach.py` 的 3 个正向钉
-  与 2 个负向钉、`sweep-gate-teeth.sh` 的牙齿、两个 `zcall-store-delivery-*` 用例的说明；
-  `maintenance.md`、`failure-handling.md`、`glossary.md`、`perf-baseline.md` 与讨论档中对该理由
-  和该步骤的现行描述同批改。
-
-**验收**：3 个正向钉改为 caller-side slot（`derived-param-field` `direct=2 stack=0` →
-`direct=0 stack=2`，`derived-index` `direct=1 stack=0` → `direct=0 stack=1`）；负向两例保留为
-普通 stack 钉；`alloc-promotion: reason=delivery_cell` 不再可达，词表删除一项，
-`alloc-promotion-also` 的其余理由保持原样。重建后按改动面跑 `run-tests.sh zcall`、
-`run-reject.sh`、`run-unit.sh z_lowering`、`gates.sh`，水线按新读数重取（Debug 口径，
-Release 不隐含通过）。
-
 ### `DeliveryRoot.held` 改名并校正 `nav` 注释（最高优先级）
 
-**排期**：用户裁定 2026-11-27，与删除 `delivery_cell` 同级最高优先级，下一批 lowering pass
-改动处理；两条可以同批改，但各自成提交。
+**排期**：用户裁定 2026-11-27，当前 open 条目中优先级最高，下一批 lowering pass 改动处理。
 
 **裁定**：
 
@@ -87,8 +33,7 @@ Release 不隐含通过）。
 `Emitter.zig` 带 `--allow-undeclared`）；锚点同批扫到 `glossary.md:47`、`maintenance.md:168`/`:335`、
 `perf-baseline.md:45`/`:843`/`:844`/`:873`、
 `docs/discussions/2026-11-11-cfg-infrastructure-review.md:156`、`docs/discussions/2026-11-23-lowering-pass-model.md:195`、
-`check-placement-reach.py`、`tests/zcall-store-delivery-global-field.zig`，以及本文件上一条目里的
-`held` 引用。
+`check-placement-reach.py` 与 `tests/zcall-store-delivery-global-field.zig`。
 `--verify-sweep held` 会命中大量无关英文词，必须逐文件精确 `--except`，不得整目录豁免。
 
 **验收**：纯改名收口按 `conventions.md` §8.10：`git diff` 逐 hunk 自审 + `work/build.sh` +

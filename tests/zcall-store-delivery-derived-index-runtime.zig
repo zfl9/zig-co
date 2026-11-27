@@ -1,16 +1,19 @@
-// A `zcall` result whose only consumer is a store through a slice element indexed at runtime: the
-// negative control for the `slice_elem_ptr` step's comptime-index rule (`direct=0 stack=1`).
+// A `zcall` result whose only consumer is a store through a slice element indexed at runtime
+// (`direct=0 stack=1`).
 //
-// The place is `&arr[i]`, and its instruction bottoms out in a load of the temporary the source
-// materialized for `arr` -- the single-written cell `tests/zcall-store-delivery-derived-index.zig`
-// pins as `direct`, with `slice_elem_ptr(1)` as the step. The index is the step's other half: a
-// runtime index is a value the first drive computed, so replaying it after the continuation would
-// name that drive's element. `compileDeliveryPlace` therefore refuses the step, and this site keeps
-// the caller-side slot. Without this case a rule that replayed any index would still store 42
-// through the caller-side slot on the ordinary path and stay green.
+// The place is `&arr[i]`, and its instruction (`slice_elem_ptr`) bottoms out in a load of the
+// temporary the source materialized for `arr`. A loaded value is not a place the delivery can
+// derive again after the continuation label, so `compileDeliveryPlace` refuses it before the index
+// is reached, and this site keeps the caller-side slot -- the same answer as the comptime-index
+// shape `tests/zcall-store-delivery-derived-index.zig`. The step compiler still refuses a runtime
+// index as a value the first drive computed; that guard is fail-closed for any place whose slice
+// value is itself a root.
 //
-// Contrast `...-derived-index.zig` (comptime index, `direct=1`) and `...-rewritten-cell.zig` (the
-// other negative control: a cell with two writes). Expect: 42.
+// Without this case a rule that replayed the slice temporary would still store 42 through the
+// caller-side slot on the ordinary path and stay green.
+//
+// Contrast `...-derived-index.zig` (comptime index, also on the caller-side slot) and
+// `...-rewritten-cell.zig` (a pointer local rewritten between two stores). Expect: 42.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

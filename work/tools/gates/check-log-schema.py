@@ -87,7 +87,7 @@ EVENTS = {
 SUBJECT_EVENTS = {"abi-size-fail", "failure", "self-check", "spawn-refusal"}
 # The promotion reasons the pass may print. The enum in `z_lowering.zig` and at least one `.note`
 # producer must name exactly these; a member the counts cannot print is a dead rule in the schema.
-PROMOTION_REASONS = {"crosses_suspend", "address_escape", "delivery_cell"}
+PROMOTION_REASONS = {"crosses_suspend", "address_escape"}
 # The enum now owns `AllocStorage.zig`: the file is that type, so the declaration is file-root.
 # Anchoring on `PromotionReason` would match a decoy added earlier, so the pattern still requires the
 # `enum` body and its `};`; the member scan stays inside that body.

@@ -349,7 +349,7 @@ while (round < 4) : (round += 1) {
   `solve`/`noteCrossesSuspend`/`merge`/`classify`/`trackedOperandState`；
   `AllocStorage.useRole` 的角色表与 `AllocStorage.joinState` 的显式合并各自独立，spawn 首驱集合由
   `EmissionOrder.SpawnFirstCalls` 从发射序解码一次传入。`decide` 按严重度选主理由：
-  `address_escape` > `crosses_suspend` > `delivery_cell`，所以合成投放访问不会盖住真实逃逸。
+  `address_escape` > `crosses_suspend`，所以真实逃逸不会被派生的读穿越盖住。
 * `AllocStorage.decidePlacement`：由 `AllocStorage.Flow` 给出 `AllocStorage.Placement`（`.stack` 留栈，
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
   剩下的由下面的帧循环分配 `alloc_frame`。
