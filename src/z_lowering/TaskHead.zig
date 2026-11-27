@@ -459,9 +459,10 @@ const TerminalSequence = struct {
 /// then inserts a placeholder, keeping one shape for both cases).
 ///
 /// The signature is not re-read here, and neither is the declaration looked up: `getZTaskInfo`
-/// discovers `on_finish` (public declarations first, then private ones), validates it (argument
-/// count, `*@This()`, `*@Task()`, void return, no comptime/generic/variadic parameters, not a
-/// `zfn`), and publishes its nav plus the interned function value's pointer type beside
+/// discovers `on_finish` by name in the context namespace (requiring an accessible declaration)
+/// and validates it (argument count, `*@This()`, `*@Task()`, void return, no
+/// comptime/generic/variadic parameters, not a `zfn`) before publishing its nav plus the
+/// interned function value's pointer type beside
 /// `z_ctx_ty`. That call belongs to the sites that create, drive, suspend, or observe a
 /// task -- every `@spawn`, `@yield`, `@task`, `@resume` and `@cancel` -- so a lowered body was
 /// created by a `@spawn` whose analysis validated the hooks before the body could even be analyzed.

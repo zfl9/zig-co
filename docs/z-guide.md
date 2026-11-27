@@ -53,17 +53,20 @@ pub fn main() !void {
 
 ## 3. 声明钩子：`ZContext`
 
-在**root 文件**声明 ✓（**只声明类型与常量、没有方法** ✓）
+在**root 文件**声明 ✓（**固定名字 + 运行时字段；下面四个 decl 之外的声明不是方言钩子** ✓）
 
 ```zig
 pub const ZContext = struct {
     pub const Result = u32;          // 任务的返回值类型（决定 state.done 的载荷）
     pub const ResumeArg = struct {};     // @resume 传进来的参数类型
+    // 可选钩子在下文给出：pub fn init(...) void / pub fn on_finish(...) void
 };
 ```
 
 * 只认**编译根模块**里的那一份 —— 与 `std_options` 同理：被 `@import` 的模块里再声明一份**不会生效**，
-  也**不报错**（只是被忽略）✓；
+  也**不报错**（只是被忽略）✓；编译器只按 `Result`／`ResumeArg`／`init`／`on_finish` 四个名字发现契约，
+  逐项缺省、签名校验与消费者见 `z-spec.md` §1.3.1 ✓；发现的声明必须可从分析所在文件访问，
+  跨文件场景的非 `pub` 声明会被拒，因此钩子一律写 `pub` ✓；
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ZContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；

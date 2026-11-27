@@ -67,6 +67,15 @@ pub const DriveStatus = enum {
 /// Root context used when the compilation declares no `ZContext`. Carrying the two
 /// type declarations here lets the template read them unconditionally; Sema checks
 /// user-declared contexts before instantiation.
+///
+/// Sema recognizes exactly four declaration names on the root `ZContext`: `Result` and
+/// `ResumeArg` (types, each falling back per name to the matching declaration here) plus
+/// `init` and `on_finish` (optional hooks). Discovery is a namespace lookup, so a declared
+/// name must be accessible from the analyzing file; hooks have to be `pub` because analysis
+/// is not tied to the root file. This type declares no hooks on purpose: without a user
+/// context there is no constructor call and no terminal call, while a context that declares
+/// either hook is validated by Sema and consumed by lowering. Any other declaration name is
+/// ordinary Zig and never activates dialect behavior.
 pub const DefaultContext = struct {
     pub const Result = void;
     pub const ResumeArg = void;
