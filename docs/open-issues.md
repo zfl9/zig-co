@@ -11,71 +11,23 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### 普通 spill 的 load 尚未按 segment 共享
+### 帧槽 load 尚未按执行位置共享（spill 与 resume value）
 
-**定性**：不是缺陷，是一条**已确认的优化缺口**，排期执行。跨挂起点的 register value 现在按
-“每个需要 load 的 crossing user 一条 load”落；`ParamReaders` 的“每个 reader root 一条 load”只服务
-形参。两条路共用 `loads_before`/`redirectRead`，差别在分组与锚点证明，不在发射能力。
+**定性**：不是缺陷，是一条**已确认的优化缺口**，排期执行。跨挂起点的 register value 按“每个需要 load
+的 crossing user 一条 frame load”落，`@yield` resume value 同样按 reader 各一条；`ParamReaders` 的
+“每组一条 load”只服务形参。三条路共用 `loads_before`／`redirectRead`／`assertSplicesLaid`，差别在
+**分组判据**，不在发射能力。形参槽在 body 之前由调用者写好，spill 槽的写点在 body 内部且可能重执行，
+这就是 spill 侧多出的一层证明。
 
-**排期**：lowering pass 优化队列的下一项，随下一批 lowering pass 改动启动；顺序是“读数与门 →
-分组发射 → 审计与验收”，不与语义或拒绝面同批。先有读数，才能证明共享确实发生，也才能把“漏了
-一个 use”与“优化了但没人看见”分开。
+**本次范围与裁定**（用户裁定 2026-11-28）：纳入 `register_value` 与 `resume_value` 两个
+`FrameSlotSource`；`alloc`／`call_result`／`value_container` 不做（判词与重开判据在
+`closed-issues.md`）；分支汇合的共同支配点（规则 C）不做（同上）；cleanup body 里的 spill user 保持
+per-user load，按判据缺失记录（不做理由在本文档）。
 
-**现状与机理**：
-
-- `SpillAnalysis.analyze` 只回答“这个 def 要不要帧槽”，不记录 load 的锚点；
-- `BodyPrologue.emitSpills` 为每个 spill def 在 prologue 发一次 field pointer、在 def 的发射点发一次
-  `store`，然后遍历 users：对每个 `SuspensionGraph.liveAcrossSuspend` 的 user 调 `loadRedirect`；
-  后者 `appendLoad`，并以**该 user** 为键把 load 登记进 `loads_before`；
-- `Emitter.emitLoadsFor` 在 user 前发出登记给它的 load。于是同一 segment 内 N 个需要 load 的
-  crossing user 就是 N 条 load；循环体里的一条 user 每轮执行，load 也每轮执行。users index 对一
-  条指令内重复出现的同一个 def 只算一个 user，所以 `x + x` 是 1 条 load、2 次使用，不是 2 条 load。
-- `ParamReaders` 是现成的对照：它按 cleanup entry / cycle preheader / prologue 分组，每组一条 load，
-  `redirectRead` 全组 reader，并由 `redirectUses`/`auditUses` 证明没有漏掉的 use。spill 路径没有这层
-  分组。
-
-**边界（不能简单把 load 提到循环外）**：
-
-- load 必须在 def 的 spill store 之后，且在每个被服务 user 之前的最后一个挂起点之后。把 load 放到
-  `zfor` 条件之前（循环 preheader）会让加载出来的 register 值自己跨过条件的 zcall；这个值之后又
-  需要帧槽，优化不成立。
-- 两个 use 之间若隔了 `@yield`/`zcall`，它们不在同一 segment，不能共用一条 load；分组判据是
-  `SuspensionGraph.isSameSegment`（`classifyReadToRead`），不是“同一个 body”。`SlotLayout` 已经用
-  这条判据比较容器 reader 的 segment，可以直接沿用。
-- 共用 load 的锚点必须支配组内所有 user，且在 store 之后；use 分散在不同分支时，要么选 common
-  dominator（`EmissionOrder`/`DefinitionVisibility` 的支配区间），要么退回 per-user load。
-- 每轮只有一条 use 时，现状已经是最小值：值必须在挂起之后重新从帧里读，不能省成“循环外一条”。
-
-**落地步骤**：
-
-- 先加读数与牙齿：在现有语料上记录 `spill-load`（def / anchor / uses / loads），并补一个两 use 同
-  segment 的正例、一个跨 `@yield`/`zcall` 的负例；读数与门先落地，避免“优化了但没人能看见”。
-- 在 `SpillAnalysis`/`BodyPrologue` 之间加一层 `SpillReaders` 式分组（或把 `ParamReaders` 的分组
-  抽成共用形状）：收集 crossing user，按 `(segment, common dominator)` 分组，每组在锚点发一条 load，
-  组内 user 全部 `redirectRead` 到它；无法证明支配、或组内被挂起点分开的，保留 per-user load。
-- 保持 `store_by_def`/slot pointer 不变；锚点 load 必须在 store 之后；支配与 segment 的证明来自
-  `EmissionOrder`/`DefinitionVisibility` 与 `SuspensionGraph`。
-- 加一个与 `param-load` 同形的审计/读数（例如 `spill-load: def=… anchor=… uses=… loads=…`），否则
-  “共享了”和“漏了一个 use”都无法从现有 `register-value-placement` 看出来；现有计数的是放置，不是
-  load。
-- 门：`placement-reach`/`frame-bytes` 不含 load 计数，共享 load 的读数需要新门或扩展现有门的精确
-  计数；语义不变，改动面在 AIR 的 load 数与发射序。
-
-**验收与回归钉**：
-
-- 一个 def 在同一 segment 里有两个 crossing user（两条指令）：现状 AIR 2 条 load，优化后 1 条、
-  两处读同一条；
-- 负向一例：两个 use 之间夹 `@yield`/`zcall`，必须保持 2 条 load；
-- 分支一例：use 分散在不同臂，要么由 common dominator 共享一条，要么各自 load；由支配证明决定，
-  不能只看“同一个 body”；
-- `run-unit.sh z_lowering`；新门；按改动面取 `run-tests.sh` keyword；收口时全量；
-- 若 load 共享不改变帧槽（应当不），`frame-bytes`/`placement-reach` 读数不变；若改变发射序，更新
-  对应精确计数与水线。
-
-**现状与代价（为什么值得排期）**：每个需要 load 的 crossing user 一条 frame load，重复 use 的 load
-数随 use 数线性增长；换来的是判据只有一条（user × crossing），`loads_before` 的 per-user 映射本身
-就是“每个 use 都被覆盖”的证明结构，不需要新的支配/segment 分组分析。参数路径已经证明这条优化可
-做，但形参的 store 固定在入口、只写一次；普通 spill 的 def 可以在任意位置，分组证明的面更大。
+**设计与实现顺序、分组规则（A 同体同段／B 容器 preheader）、两条守卫（锚点→组员无挂起点；store 支配
+且不重执行）、读数与门、钉子与早期信号**：
+`discussions/2026-11-28-frame-slot-load-sharing.md`。落地后规则进 `maintenance.md`、读数进
+`perf-baseline.md`，本条目随之关闭。
 
 ## 2. 当前水线（唯一基准）
 
