@@ -14,13 +14,13 @@ zfn caller() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, caller, .{});
+    const task = try @spawn(alloc, caller, .{});
     // Single yield chain finishes on the first resume; ldone via state re-read
     // (re-driving a done task is UB).
-    @resume(root, .{});
-    switch (root.state) {
+    @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.NotDone,
     }
-    if (root.state.done != 42) return error.Want42;
+    if (task.state.done != 42) return error.Want42;
 }

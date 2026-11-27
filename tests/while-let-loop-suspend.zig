@@ -22,8 +22,8 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.WrongResult;
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 6) return error.WrongResult;
 }

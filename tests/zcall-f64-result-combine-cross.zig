@@ -20,8 +20,8 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const a = gpa.allocator();
-    const r = try @spawn(a, root, .{});
-    defer r.free(a);
-    while (r.state == .yielded) @resume(r, .{});
-    if (r.state.done != 2) return error.Want2;
+    const t = try @spawn(a, root, .{});
+    defer t.free(a);
+    while (t.state == .yielded) @resume(t, .{});
+    if (t.state.done != 2) return error.Want2;
 }

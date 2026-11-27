@@ -34,9 +34,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{@as(u32, 77)});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, worker, .{@as(u32, 77)});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // worker(77): maybe(77) = error.TooBig -> v = 111 -> 112
-    if (rt.state.done != 112) return error.Want112;
+    if (task.state.done != 112) return error.Want112;
 }

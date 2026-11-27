@@ -22,12 +22,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     var src = [_]u32{ 10, 20, 30 };
-    const rt = try @spawn(gpa.allocator(), probe2, .{ &src, @as(u32, 1), @as(u32, 2) });
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 10) {
-        std.debug.print("FAIL outer-def-region-resume: got {d}\n", .{rt.state.done});
+    const task = try @spawn(gpa.allocator(), probe2, .{ &src, @as(u32, 1), @as(u32, 2) });
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 10) {
+        std.debug.print("FAIL outer-def-region-resume: got {d}\n", .{task.state.done});
         return error.Want10;
     }
-    std.debug.print("ok outer-def-region-resume: {d}\n", .{rt.state.done});
+    std.debug.print("ok outer-def-region-resume: {d}\n", .{task.state.done});
 }

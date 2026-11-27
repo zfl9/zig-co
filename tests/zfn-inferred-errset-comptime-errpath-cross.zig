@@ -16,17 +16,17 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const a = gpa.allocator();
-    const r1 = try @spawn(a, worker, .{ u32, 0 });
-    defer r1.free(a);
-    while (r1.state == .yielded) @resume(r1, .{});
-    if (r1.state.done) |v| {
+    const t1 = try @spawn(a, worker, .{ u32, 0 });
+    defer t1.free(a);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if (t1.state.done) |v| {
         _ = v;
         return error.ExpectedFailed;
     } else |err| {
         if (err != error.Failed) return error.WrongError;
     }
-    const r2 = try @spawn(a, worker, .{ u32, 21 });
-    defer r2.free(a);
-    while (r2.state == .yielded) @resume(r2, .{});
-    if ((try r2.state.done) != 21) return error.U32ErrunionFail;
+    const t2 = try @spawn(a, worker, .{ u32, 21 });
+    defer t2.free(a);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if ((try t2.state.done) != 21) return error.U32ErrunionFail;
 }

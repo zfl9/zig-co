@@ -30,13 +30,13 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     // maybe(5)=10 succeeds -> b=10, w=20 -> 30
-    const rt = try @spawn(alloc, chef, .{5});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 30) return error.Want30;
+    const task = try @spawn(alloc, chef, .{5});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 30) return error.Want30;
     // maybe(20) -> error.TooBig -> catch 7 -> b=7, w=14 -> 21
-    const rt2 = try @spawn(alloc, chef, .{20});
-    defer rt2.free(alloc);
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != 21) return error.Want21;
+    const t2 = try @spawn(alloc, chef, .{20});
+    defer t2.free(alloc);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 21) return error.Want21;
 }

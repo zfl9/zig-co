@@ -29,10 +29,10 @@ pub fn main() !void {
     defer gpa.deinit();
     const a = gpa.allocator();
     for ([_]u32{ 0, 1, 2 }) |n| {
-        const r = try @spawn(a, pick, .{n});
-        defer r.free(a);
-        while (r.state == .yielded) @resume(r, .{});
+        const t = try @spawn(a, pick, .{n});
+        defer t.free(a);
+        while (t.state == .yielded) @resume(t, .{});
         const expect: u32 = if (n == 0) 10 else if (n == 1) 21 else 32;
-        if (r.state.done != expect) return error.SwitchMismatch;
+        if (t.state.done != expect) return error.SwitchMismatch;
     }
 }

@@ -21,14 +21,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, root, .{});
+    defer task.free(alloc);
     // 2 yields in the leaf, 2 drives (the spawn runs to the first yield).
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
     }
     std.debug.print("resumes={d}\n", .{n});
-    if (rt.state.done != 44) return error.ValueMismatch;
+    if (task.state.done != 44) return error.ValueMismatch;
 }

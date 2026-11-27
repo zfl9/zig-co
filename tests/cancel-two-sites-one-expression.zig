@@ -94,29 +94,29 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     {
-        const rt = try @spawn(alloc, cancel_at_first_site, .{});
+        const task = try @spawn(alloc, cancel_at_first_site, .{});
         // Spawn drove to the first site's yield, so the cancel lands there.
-        if (rt.state != .yielded) return error.WantParkedAtFirstSite;
-        @cancel(rt, .{});
-        while (rt.state == .yielded) @resume(rt, .{});
-        if (rt.state != .canceled) return error.WantCanceledAtFirst;
+        if (task.state != .yielded) return error.WantParkedAtFirstSite;
+        @cancel(task, .{});
+        while (task.state == .yielded) @resume(task, .{});
+        if (task.state != .canceled) return error.WantCanceledAtFirst;
         if (g_a_tail != 0) return error.FirstTailRan;
         // The leaf still returns -- cancel is cooperative -- so its own defer runs.
         if (g_a_leaf_defer != 1) return error.LeafDeferSkipped;
-        rt.free(alloc);
+        task.free(alloc);
     }
 
     {
-        const rt = try @spawn(alloc, cancel_at_second_site, .{});
+        const task = try @spawn(alloc, cancel_at_second_site, .{});
         // One resume lets `leaf_f` return and drives the body into the second site, where it parks.
-        if (rt.state != .yielded) return error.WantParkedAtFirstSite;
-        @resume(rt, .{});
-        if (rt.state != .yielded) return error.WantParkedAtSecondSite;
+        if (task.state != .yielded) return error.WantParkedAtFirstSite;
+        @resume(task, .{});
+        if (task.state != .yielded) return error.WantParkedAtSecondSite;
         if (g_b_leaf_f_defer != 1) return error.FirstLeafDeferMissing;
         if (g_b_leaf_g_defer != 0) return error.SecondLeafDeferEarly;
-        @cancel(rt, .{});
-        while (rt.state == .yielded) @resume(rt, .{});
-        if (rt.state != .canceled) return error.WantCanceledAtSecond;
+        @cancel(task, .{});
+        while (task.state == .yielded) @resume(task, .{});
+        if (task.state != .canceled) return error.WantCanceledAtSecond;
         if (g_b_tail != 0) return error.SecondTailRan;
         // `g` was parked and unwinds through its own return path, so its defer runs too.
         if (g_b_leaf_g_defer != 1) return error.SecondLeafDeferMissing;
@@ -124,7 +124,7 @@ pub fn main() !void {
         if (g_b_cleanup_saw != 30) return error.CleanupSawWrongFirstResult;
         if (g_b_outer_defer != 1) return error.OuterDeferMissing;
         if (g_b_after_defer != 0) return error.UnregisteredDeferRan;
-        rt.free(alloc);
+        task.free(alloc);
     }
 
     std.debug.print("ok cancel-two-sites-one-expression: a_leaf_defer={d} b_cleanup_saw={d}\n", .{

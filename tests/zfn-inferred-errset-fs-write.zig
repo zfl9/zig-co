@@ -19,8 +19,8 @@ zfn logger(path: []const u8, msg: []const u8) !void {
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, logger, .{ "r2-fs-test.txt", "hello from zfn\n" });
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa, logger, .{ "r2-fs-test.txt", "hello from zfn\n" });
+    while (task.state == .yielded) @resume(task, .{});
     // verify the file content
     const content = try std.fs.cwd().readFileAlloc(gpa, "r2-fs-test.txt", 1024);
     defer gpa.free(content);

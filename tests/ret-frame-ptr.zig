@@ -16,10 +16,10 @@ zfn job() *P {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got = rt.state.done.x;
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got = task.state.done.x;
     if (got != 42) {
         std.debug.print("FAIL ret-frame-ptr: got {d}\n", .{got});
         return error.SnapshotViolation;

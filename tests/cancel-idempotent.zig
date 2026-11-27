@@ -24,18 +24,18 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, cooperator, .{});
-    defer rt.free(gpa);
-    if (rt.state != .yielded) return error.WantYieldedAfterSpawn;
+    const task = try @spawn(gpa, cooperator, .{});
+    defer task.free(gpa);
+    if (task.state != .yielded) return error.WantYieldedAfterSpawn;
     if (g_parks != 1) return error.FirstParkMissing;
-    @cancel(rt, .{});
-    if (rt.state != .yielded) return error.WantYieldedAfterCancel;
+    @cancel(task, .{});
+    if (task.state != .yielded) return error.WantYieldedAfterCancel;
     if (g_parks != 2) return error.CancelDidNotResume;
     const parks_after_cancel = g_parks;
-    @cancel(rt, .{});
+    @cancel(task, .{});
     if (g_parks != parks_after_cancel) return error.SecondCancelDrove;
-    if (rt.state != .yielded) return error.SecondCancelMovedState;
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
-    std.debug.print("ok cancel-idempotent: parks={d} state={s}\n", .{ g_parks, @tagName(rt.state) });
+    if (task.state != .yielded) return error.SecondCancelMovedState;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
+    std.debug.print("ok cancel-idempotent: parks={d} state={s}\n", .{ g_parks, @tagName(task.state) });
 }

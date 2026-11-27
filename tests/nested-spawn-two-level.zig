@@ -36,10 +36,10 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, mid, .{gpa});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = try rt.state.done;
+    const task = try @spawn(gpa, mid, .{gpa});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = try task.state.done;
     if (got != 111) {
         std.debug.print("FAIL p01: got {d} want 111\n", .{got});
         return error.SnapshotViolation;

@@ -31,10 +31,10 @@ pub fn main() !void {
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var buf: u32 = 0;
-    const rt = try @spawn(gpa, orchestrator, .{&buf});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (buf != 999 or rt.state.done != 999) {
+    const task = try @spawn(gpa, orchestrator, .{&buf});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    if (buf != 999 or task.state.done != 999) {
         return error.Want999;
     }
     std.debug.print("ok: ptr through zcall\n", .{});

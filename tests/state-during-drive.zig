@@ -39,8 +39,8 @@ zfn probe() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), probe, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 42) return error.StateDuringRunWant42;
+    const task = try @spawn(gpa.allocator(), probe, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 42) return error.StateDuringRunWant42;
 }

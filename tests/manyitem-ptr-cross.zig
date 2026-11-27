@@ -16,10 +16,10 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = rt.state.done;
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = task.state.done;
     if (got != 60) {
         std.debug.print("FAIL manyitem-ptr-cross: got {d} want 60\n", .{got});
         return error.SnapshotViolation;

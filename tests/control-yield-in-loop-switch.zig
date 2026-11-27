@@ -30,14 +30,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     var round: usize = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         round += 1;
         if (round > 500) return error.TooManyRounds;
     }
-    if (rt.state.done != 36) return error.ValueMismatch;
-    std.debug.print("r:{d}\n", .{rt.state.done});
+    if (task.state.done != 36) return error.ValueMismatch;
+    std.debug.print("r:{d}\n", .{task.state.done});
 }

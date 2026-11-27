@@ -33,10 +33,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, caller, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, caller, .{});
+    defer task.free(alloc);
     // The bare suspension this case was written with now rides the `yield_leaf` call
     // (mixing the two is banned), so `caller` stays a pure compositor.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 151) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 151) return error.ValueMismatch;
 }

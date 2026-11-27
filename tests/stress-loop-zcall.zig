@@ -22,9 +22,9 @@ zfn loop_call(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < n) : (i += 1) {
-        const r = zcall leaf(i);
+        const t = zcall leaf(i);
         _ = zcall yield_leaf();
-        acc += r;
+        acc += t;
     }
     return acc;
 }
@@ -32,14 +32,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const r = try @spawn(alloc, loop_call, .{100});
-    defer r.free(alloc);
+    const t = try @spawn(alloc, loop_call, .{100});
+    defer t.free(alloc);
     var n: usize = 0;
-    while (r.state == .yielded) {
-        @resume(r, .{});
+    while (t.state == .yielded) {
+        @resume(t, .{});
         n += 1;
         if (n > 500) return error.TooManyResumes;
     }
-    if (r.state.done != 4950) return error.ValueMismatch;
+    if (t.state.done != 4950) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

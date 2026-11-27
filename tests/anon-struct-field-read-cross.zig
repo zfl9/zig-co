@@ -22,12 +22,12 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("ok: {d}\n", .{rt.state.done});
-    if (rt.state.done != 5009) {
-        std.debug.print("FAIL anon-struct-field-read-cross: got {d} want 5009\n", .{rt.state.done});
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    std.debug.print("ok: {d}\n", .{task.state.done});
+    if (task.state.done != 5009) {
+        std.debug.print("FAIL anon-struct-field-read-cross: got {d} want 5009\n", .{task.state.done});
         return error.SnapshotViolation;
     }
 }

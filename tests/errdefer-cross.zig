@@ -16,10 +16,10 @@ zfn job() E4!u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done) |_| {
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done) |_| {
         std.debug.print("FAIL errdefer-cross: expected error\n", .{});
         return error.SnapshotViolation;
     } else |e| {

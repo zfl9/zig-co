@@ -22,9 +22,9 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     // 1+10=11, +2+20=33, +3+30=66
-    if (rt.state.done != 66) return error.MultiPtrFail;
+    if (task.state.done != 66) return error.MultiPtrFail;
 }

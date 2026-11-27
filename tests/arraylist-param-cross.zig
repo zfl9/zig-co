@@ -22,8 +22,8 @@ pub fn main() !void {
     try list.append(gpa, 10);
     try list.append(gpa, 20);
     try list.append(gpa, 30);
-    const rt = try @spawn(gpa, sum_list, .{list});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 60) return error.Want60;
+    const task = try @spawn(gpa, sum_list, .{list});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 60) return error.Want60;
     std.debug.print("ok: ArrayList param\n", .{});
 }

@@ -21,12 +21,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    @cancel(task, .{});
     // The cancel path converges to done; re-driving done is UB.
-    while (rt.state == .yielded) @resume(rt, .{});
-    switch (rt.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done, .canceled => {},
         else => return error.NotConverged,
     }

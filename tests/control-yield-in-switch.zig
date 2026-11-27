@@ -22,16 +22,16 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     // tag=1 takes two yields; drive exactly to completion (re-driving done is UB).
-    const rt = try @spawn(alloc, worker, .{1});
-    @resume(rt, .{});
-    switch (rt.state) {
+    const task = try @spawn(alloc, worker, .{1});
+    @resume(task, .{});
+    switch (task.state) {
         .yielded => {},
         else => return error.NotYielded1,
     }
-    @resume(rt, .{});
-    switch (rt.state) {
+    @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.NotDone,
     }
-    if (rt.state.done != 200) return error.ValueMismatch;
+    if (task.state.done != 200) return error.ValueMismatch;
 }

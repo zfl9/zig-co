@@ -34,14 +34,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, chef, .{5});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, chef, .{5});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
         if (n > 8) return error.TooManyResumes;
     }
     // chef(5): a = maybe(5) = 10, used across two @yields
-    if ((try rt.state.done) != 10) return error.Want10;
+    if ((try task.state.done) != 10) return error.Want10;
 }

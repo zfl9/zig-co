@@ -21,11 +21,11 @@ pub fn main() !void {
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
-    const rt = try @spawn(gpa, fill_slice, .{&buf});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa, fill_slice, .{&buf});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
     // the returned slice should point at main's buf (the write-back takes effect)
-    const s = rt.state.done;
+    const s = task.state.done;
     if (s.len != 4) return error.LenWant4;
     var ok = true;
     for (s) |v| {

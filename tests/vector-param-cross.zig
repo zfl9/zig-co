@@ -22,10 +22,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, job, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, job, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // {10, 20, 30, 40} -> {11, 22, 33, 44} -> 11 * 100000 + 44
-    if (rt.state.done != 1100044) return error.Want1100044;
-    std.debug.print("ok {d}\n", .{rt.state.done});
+    if (task.state.done != 1100044) return error.Want1100044;
+    std.debug.print("ok {d}\n", .{task.state.done});
 }

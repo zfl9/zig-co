@@ -11,11 +11,11 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const root = try @spawn(alloc, counter, .{});
-    defer root.free(alloc);
+    const task = try @spawn(alloc, counter, .{});
+    defer task.free(alloc);
     // Drive while suspended; re-driving a done task is UB, so assert via state reads.
-    while (root.state == .yielded) @resume(root, .{});
-    switch (root.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.LdoneBroken,
     }

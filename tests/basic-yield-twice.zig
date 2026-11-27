@@ -13,10 +13,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, counter, .{21});
-    defer root.free(alloc);
+    const task = try @spawn(alloc, counter, .{21});
+    defer task.free(alloc);
     // resume 1 -> suspends at z_yield#2; resume 2 -> finishes.
     // (The original third resume re-drove done; re-driving done is UB now.)
-    while (root.state == .yielded) @resume(root, .{});
-    if (root.state.done != 42) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 42) return error.ValueMismatch;
 }

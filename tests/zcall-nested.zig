@@ -21,11 +21,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, root, .{});
+    defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (task.state == .yielded) @resume(task, .{});
     // leaf(21)*2=42 -> mid +1=43 -> root +1=44
-    if (rt.state.done != 44) return error.Want44;
-    std.debug.print("ok {d}\n", .{rt.state.done});
+    if (task.state.done != 44) return error.Want44;
+    std.debug.print("ok {d}\n", .{task.state.done});
 }

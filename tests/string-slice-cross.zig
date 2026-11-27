@@ -28,8 +28,8 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if ((try rt.state.done) != 54) return error.Want54;
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if ((try task.state.done) != 54) return error.Want54;
 }

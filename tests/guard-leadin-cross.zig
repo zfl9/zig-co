@@ -48,16 +48,16 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt_a = try @spawn(alloc, guard_between, .{@as(u32, 5)});
-    defer rt_a.free(alloc);
-    while (rt_a.state == .yielded) @resume(rt_a, .{});
-    if (rt_a.state.done != 5) return error.WantGuardBetween;
-    const rt_b = try @spawn(alloc, scope_wrapped, .{@as(u32, 5)});
-    defer rt_b.free(alloc);
-    while (rt_b.state == .yielded) @resume(rt_b, .{});
-    if (rt_b.state.done != 5) return error.WantScopeWrapped;
-    const rt_c = try @spawn(alloc, cross_value_arg, .{@as(u32, 5)});
-    defer rt_c.free(alloc);
-    while (rt_c.state == .yielded) @resume(rt_c, .{});
-    if (rt_c.state.done != 5) return error.WantCrossValueArg;
+    const task_a = try @spawn(alloc, guard_between, .{@as(u32, 5)});
+    defer task_a.free(alloc);
+    while (task_a.state == .yielded) @resume(task_a, .{});
+    if (task_a.state.done != 5) return error.WantGuardBetween;
+    const task_b = try @spawn(alloc, scope_wrapped, .{@as(u32, 5)});
+    defer task_b.free(alloc);
+    while (task_b.state == .yielded) @resume(task_b, .{});
+    if (task_b.state.done != 5) return error.WantScopeWrapped;
+    const task_c = try @spawn(alloc, cross_value_arg, .{@as(u32, 5)});
+    defer task_c.free(alloc);
+    while (task_c.state == .yielded) @resume(task_c, .{});
+    if (task_c.state.done != 5) return error.WantCrossValueArg;
 }

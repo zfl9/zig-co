@@ -22,10 +22,10 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, read_marker, .{});
-    defer rt.free(gpa);
+    const task = try @spawn(gpa, read_marker, .{});
+    defer task.free(gpa);
     // Written before the first lowered zfn call, so it is observable without any resume.
-    if (rt.ctx.marker != 0x5A5A5A5A) return error.CtxNotDefault;
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 0x5A5A5A5A) return error.CtxLostAcrossResume;
+    if (task.ctx.marker != 0x5A5A5A5A) return error.CtxNotDefault;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 0x5A5A5A5A) return error.CtxLostAcrossResume;
 }

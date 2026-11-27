@@ -42,10 +42,10 @@ zfn canceling() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, machine, .{});
-    if (root.state != .yielded) return error.SnapshotViolation;
-    @resume(root, .{});
-    if (root.state.done != 11) return error.SnapshotViolation;
+    const task = try @spawn(alloc, machine, .{});
+    if (task.state != .yielded) return error.SnapshotViolation;
+    @resume(task, .{});
+    if (task.state.done != 11) return error.SnapshotViolation;
 
     const victim = try @spawn(alloc, canceling, .{});
     @cancel(victim, .{});

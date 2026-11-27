@@ -22,19 +22,19 @@ zfn linear(v: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, linear, .{7});
+    const task = try @spawn(alloc, linear, .{7});
     // @spawn has already run to the first @yield. The first @resume continues:
     // runs acc+=1 -> suspends at the second @yield.
-    @resume(rt, .{});
-    switch (rt.state) {
+    @resume(task, .{});
+    switch (task.state) {
         .yielded => {},
         else => return error.R0WantYielded,
     }
     // The second @resume continues: acc+=10 -> return 18 -> done, result ready.
-    @resume(rt, .{});
-    switch (rt.state) {
+    @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.R1WantDone,
     }
-    if (rt.state.done != 18) return error.ResultWant18;
+    if (task.state.done != 18) return error.ResultWant18;
 }

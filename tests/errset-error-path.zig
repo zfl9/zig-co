@@ -26,10 +26,10 @@ zfn job() E2!u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const raw = rt.state.done;
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const raw = task.state.done;
     if (raw) |v| {
         std.debug.print(
             "errset-error-path: BUG payload={d} type={s} (should take the error path)\n",

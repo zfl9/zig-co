@@ -96,10 +96,10 @@ pub fn main() !void {
     // three resumes, one per level, which is what makes n = 0, 1 and 2 address the three park points.
     {
         reset();
-        const rt = try @spawn(alloc, nested, .{});
+        const task = try @spawn(alloc, nested, .{});
         var drives: u32 = 1;
-        while (rt.state == .yielded) : (drives += 1) @resume(rt, .{});
-        switch (rt.state) {
+        while (task.state == .yielded) : (drives += 1) @resume(task, .{});
+        switch (task.state) {
             .done => |value| {
                 if (value != 1060) return error.Want1060;
                 if (drives != 4) return error.WantFourDrives;
@@ -107,7 +107,7 @@ pub fn main() !void {
             else => return error.WantDone,
         }
         try expectCounts(.{ .h = 1, .g = 1, .f = 1, .tail = 1 });
-        rt.free(alloc);
+        task.free(alloc);
     }
 
     // The three park points, in evaluation order. `n` resumes are taken before the cancel, so the
@@ -128,24 +128,24 @@ pub fn main() !void {
         .{ .resumes = 2, .level = "f", .want = .{ .h = 1, .g = 1, .f = 1, .tail = 0 } },
     }) |point| {
         reset();
-        const rt = try @spawn(alloc, nested, .{});
+        const task = try @spawn(alloc, nested, .{});
         var taken: u32 = 0;
         while (taken < point.resumes) : (taken += 1) {
-            if (rt.state != .yielded) return error.CancelProbeNotParked;
-            @resume(rt, .{});
+            if (task.state != .yielded) return error.CancelProbeNotParked;
+            @resume(task, .{});
         }
-        if (rt.state != .yielded) return error.CancelProbeNotParked;
-        @cancel(rt, .{});
-        while (rt.state == .yielded) @resume(rt, .{});
-        if (rt.state != .canceled) {
-            std.debug.print("parked at {s}: final state {s}\n", .{ point.level, @tagName(rt.state) });
+        if (task.state != .yielded) return error.CancelProbeNotParked;
+        @cancel(task, .{});
+        while (task.state == .yielded) @resume(task, .{});
+        if (task.state != .canceled) {
+            std.debug.print("parked at {s}: final state {s}\n", .{ point.level, @tagName(task.state) });
             return error.WantCanceled;
         }
         expectCounts(point.want) catch |err| {
             std.debug.print("parked at {s}: ", .{point.level});
             return err;
         };
-        rt.free(alloc);
+        task.free(alloc);
     }
 
     std.debug.print("ok cancel-nested-arg-three-levels: value=1060 drives=4 parks=3\n", .{});

@@ -41,10 +41,10 @@ pub fn main() !void {
     const inner = gpa.allocator();
     var fa = FailAlloc{ .inner = inner, .fail_after = 0 };
     const fa_alloc = fa.allocator();
-    const r = @spawn(fa_alloc, worker, .{@as(u32, 1)}) catch |e| {
+    const t = @spawn(fa_alloc, worker, .{@as(u32, 1)}) catch |e| {
         if (e != error.OutOfMemory) return error.WantOOM;
         return;
     };
-    _ = r;
+    _ = t;
     return error.ShouldOOM;
 }

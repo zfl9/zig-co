@@ -19,12 +19,12 @@ pub fn main() !void {
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var buf: [8]u32 = undefined;
-    const rt = try @spawn(gpa, fill, .{ &buf, @as(usize, 8) });
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 8 or buf[7] != 14) {
-        std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] });
+    const task = try @spawn(gpa, fill, .{ &buf, @as(usize, 8) });
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 8 or buf[7] != 14) {
+        std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ task.state.done, buf[7] });
         return error.SnapshotViolation;
     }
-    std.debug.print("ok comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] });
+    std.debug.print("ok comptime-const-arg: {d} {d}\n", .{ task.state.done, buf[7] });
 }

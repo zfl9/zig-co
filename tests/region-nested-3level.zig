@@ -28,12 +28,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     var src = [_]u32{ 1, 2, 3, 4 };
-    const rt = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 8) {
-        std.debug.print("FAIL region-nested-3level: got {d}\n", .{rt.state.done});
+    const task = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 8) {
+        std.debug.print("FAIL region-nested-3level: got {d}\n", .{task.state.done});
         return error.Want8;
     }
-    std.debug.print("ok region-nested-3level: {d}\n", .{rt.state.done});
+    std.debug.print("ok region-nested-3level: {d}\n", .{task.state.done});
 }

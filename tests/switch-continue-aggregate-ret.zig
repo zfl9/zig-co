@@ -23,9 +23,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, machine, .{});
-    defer root.free(alloc);
-    while (root.state == .yielded) @resume(root, .{});
-    const done = root.state.done;
+    const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    const done = task.state.done;
     if (done[0] != 7 or done[1] != 9) return error.SnapshotViolation;
 }

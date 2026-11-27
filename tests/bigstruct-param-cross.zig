@@ -59,10 +59,10 @@ pub fn main() !void {
         .q = 17,
         .r = 18,
     };
-    const rt = try @spawn(gpa, bigsum, .{big});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa, bigsum, .{big});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
     // sum(1..18) = 171
-    if (rt.state.done != 171) return error.Want171;
+    if (task.state.done != 171) return error.Want171;
     std.debug.print("ok: big struct param\n", .{});
 }

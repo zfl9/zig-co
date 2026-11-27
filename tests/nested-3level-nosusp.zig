@@ -26,15 +26,15 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{3});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, root, .{3});
+    defer task.free(alloc);
     // Only the leaf suspends: two resumes, the middle and top levels just re-drive.
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
     }
     std.debug.print("resumes={d}\n", .{n});
     if (n != 2) return error.ExpectedTwoResumes;
-    if (rt.state.done != 8) return error.ValueMismatch;
+    if (task.state.done != 8) return error.ValueMismatch;
 }

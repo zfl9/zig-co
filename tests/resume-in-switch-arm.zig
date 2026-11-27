@@ -19,16 +19,16 @@ zfn counter(limit: u32) u32 {
 fn drive(which: u32) !u32 {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa_state.allocator();
-    const rt = try @spawn(alloc, counter, .{@as(u32, 3)});
+    const task = try @spawn(alloc, counter, .{@as(u32, 3)});
     switch (which) {
-        0 => @resume(rt, .{}),
-        1, 2 => @resume(rt, .{}),
-        3...5 => @resume(rt, .{}),
-        else => @resume(rt, .{}),
+        0 => @resume(task, .{}),
+        1, 2 => @resume(task, .{}),
+        3...5 => @resume(task, .{}),
+        else => @resume(task, .{}),
     }
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
-    return rt.state.done;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
+    return task.state.done;
 }
 
 pub fn main() !void {

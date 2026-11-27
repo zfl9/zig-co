@@ -26,12 +26,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     var src = [_]u32{ 5, 20, 30, 40 };
-    const rt = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 10) {
-        std.debug.print("FAIL region-dual-container: got {d}\n", .{rt.state.done});
+    const task = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 10) {
+        std.debug.print("FAIL region-dual-container: got {d}\n", .{task.state.done});
         return error.Want10;
     }
-    std.debug.print("ok region-dual-container: {d}\n", .{rt.state.done});
+    std.debug.print("ok region-dual-container: {d}\n", .{task.state.done});
 }

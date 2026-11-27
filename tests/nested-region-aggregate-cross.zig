@@ -38,13 +38,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 30) {
-        std.debug.print("got {d}\n", .{rt.state.done});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 30) {
+        std.debug.print("got {d}\n", .{task.state.done});
         return error.Want30;
     }
-    std.debug.print("ok {d}\n", .{rt.state.done});
+    std.debug.print("ok {d}\n", .{task.state.done});
 }

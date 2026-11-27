@@ -16,9 +16,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 51) return error.Want51;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 51) return error.Want51;
 }

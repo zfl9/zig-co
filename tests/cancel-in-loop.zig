@@ -30,12 +30,12 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    @resume(rt, .{}); // leaf suspends
-    @cancel(rt, .{}); // cancel during the suspend
+    const task = try @spawn(alloc, worker, .{});
+    @resume(task, .{}); // leaf suspends
+    @cancel(task, .{}); // cancel during the suspend
     // leaf finishes -> checks canceled -> returns early; re-driving done is UB.
-    while (rt.state == .yielded) @resume(rt, .{});
-    switch (rt.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .canceled => {},
         else => return error.WantCanceled,
     }

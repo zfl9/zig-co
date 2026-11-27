@@ -19,12 +19,12 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, job, .{});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done.a != 3 or rt.state.done.b != 4) {
-        std.debug.print("FAIL p02: got {any}\n", .{rt.state.done});
+    const task = try @spawn(gpa, job, .{});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done.a != 3 or task.state.done.b != 4) {
+        std.debug.print("FAIL p02: got {any}\n", .{task.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok p02: {d},{d}\n", .{ rt.state.done.a, rt.state.done.b });
+    std.debug.print("ok p02: {d},{d}\n", .{ task.state.done.a, task.state.done.b });
 }

@@ -32,8 +32,8 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{@as(bool, true)});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 2) return error.SnapshotViolation;
+    const task = try @spawn(alloc, worker, .{@as(bool, true)});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 2) return error.SnapshotViolation;
 }

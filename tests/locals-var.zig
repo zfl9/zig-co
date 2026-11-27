@@ -25,8 +25,8 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, caller, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.ValueMismatch;
+    const task = try @spawn(alloc, caller, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 6) return error.ValueMismatch;
 }

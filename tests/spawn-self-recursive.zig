@@ -31,10 +31,10 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const root = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
-    defer root.free(gpa);
-    while (root.state == .yielded) @resume(root, .{});
-    const got: u32 = try root.state.done;
+    const task = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = try task.state.done;
     // 3 + 2 + 1 + 0
     if (got != 6) {
         std.debug.print("FAIL spawn-self-recursive: got {d} want 6\n", .{got});

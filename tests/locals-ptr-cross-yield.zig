@@ -18,12 +18,12 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
+    const task = try @spawn(alloc, worker, .{});
     // One yield: one drive completes (re-driving done is UB).
-    @resume(rt, .{});
-    switch (rt.state) {
+    @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.NotDone,
     }
-    if (rt.state.done != 20) return error.ValueMismatch;
+    if (task.state.done != 20) return error.ValueMismatch;
 }

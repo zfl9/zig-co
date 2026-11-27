@@ -37,12 +37,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const a = gpa.allocator();
-    const rt1 = try @spawn(a, worker, .{ u32, 42 });
-    defer rt1.free(a);
-    while (rt1.state == .yielded) @resume(rt1, .{});
-    if (rt1.state.done != 42) return error.U32Mismatch;
-    const rt2 = try @spawn(a, root, .{});
-    defer rt2.free(a);
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != 16) return error.U16U8Mismatch; // 7+9
+    const t1 = try @spawn(a, worker, .{ u32, 42 });
+    defer t1.free(a);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if (t1.state.done != 42) return error.U32Mismatch;
+    const t2 = try @spawn(a, root, .{});
+    defer t2.free(a);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 16) return error.U16U8Mismatch; // 7+9
 }

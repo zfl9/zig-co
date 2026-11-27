@@ -24,13 +24,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
     }
     std.debug.print("t:{d}\n", .{n}); // spawn consumes suspend 1, n=1
-    if (rt.state.done != 18) return error.ValueMismatch;
+    if (task.state.done != 18) return error.ValueMismatch;
 }

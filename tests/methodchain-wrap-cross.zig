@@ -32,10 +32,10 @@ zfn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = try rt.state.done;
+    const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = try task.state.done;
     if (got != 42) return error.Bad;
     std.debug.print("ok methodchain-wrap-cross: {d}\n", .{got});
 }

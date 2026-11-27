@@ -12,12 +12,12 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const root = try @spawn(alloc, counter, .{3});
-    defer root.free(alloc);
-    @resume(root, .{});
+    const task = try @spawn(alloc, counter, .{3});
+    defer task.free(alloc);
+    @resume(task, .{});
     // First resume completes; ldone via state re-read (re-driving done is UB,
     // so the second signal read of the original is inexpressible).
-    switch (root.state) {
+    switch (task.state) {
         .done => {},
         else => return error.FirstResumeShouldComplete,
     }

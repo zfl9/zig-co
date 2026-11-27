@@ -26,13 +26,13 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     const expected: u32 = 5009;
-    if (rt.state.done != expected) {
-        std.debug.print("FAIL opt-unwrap-field-snapshot: got {d} want 5009\n", .{rt.state.done});
+    if (task.state.done != expected) {
+        std.debug.print("FAIL opt-unwrap-field-snapshot: got {d} want 5009\n", .{task.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok opt-unwrap-field-snapshot: {d}\n", .{rt.state.done});
+    std.debug.print("ok opt-unwrap-field-snapshot: {d}\n", .{task.state.done});
 }

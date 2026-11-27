@@ -21,8 +21,8 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 7) return error.CallbackCrossFail;
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 7) return error.CallbackCrossFail;
 }

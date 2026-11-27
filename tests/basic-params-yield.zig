@@ -12,11 +12,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, counter, .{3});
-    defer root.free(alloc);
+    const task = try @spawn(alloc, counter, .{3});
+    defer task.free(alloc);
     // Drive while suspended; re-driving a done task is UB, so assert via state reads.
-    while (root.state == .yielded) @resume(root, .{});
-    switch (root.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.LdoneBroken,
     }

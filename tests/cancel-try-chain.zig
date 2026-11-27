@@ -55,11 +55,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, comp_caller, .{});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    const task = try @spawn(alloc, comp_caller, .{});
+    defer task.free(alloc);
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
     if (leaf_err_seen != 1) return error.LeafNeverReturnedError;
     if (leaf_tail != 0) return error.LeafTailRan;
     if (inner_tail != 0) return error.InnerTailRan;

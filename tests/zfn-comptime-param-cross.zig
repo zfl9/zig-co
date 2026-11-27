@@ -25,13 +25,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, rep, .{ 3, 5 });
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 15) return error.ComptimeValueMismatch;
+    const task = try @spawn(alloc, rep, .{ 3, 5 });
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 15) return error.ComptimeValueMismatch;
     // A mixed shape: comptime type + comptime value + runtime value on the same fn
-    const rt2 = try @spawn(alloc, mixed, .{ u8, 100, 55 });
-    defer rt2.free(alloc);
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != 155) return error.MixedComptimeMismatch;
+    const t2 = try @spawn(alloc, mixed, .{ u8, 100, 55 });
+    defer t2.free(alloc);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 155) return error.MixedComptimeMismatch;
 }

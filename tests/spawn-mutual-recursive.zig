@@ -41,10 +41,10 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     // even(4) -> odd(3) -> even(2) -> odd(1) -> even(0) = 1, so a wrong parity or a level that
     // failed to spawn returns the odd base instead.
-    const root = try @spawn(gpa, even_level, .{ gpa, @as(u32, 4) });
-    defer root.free(gpa);
-    while (root.state == .yielded) @resume(root, .{});
-    const got: u32 = try root.state.done;
+    const task = try @spawn(gpa, even_level, .{ gpa, @as(u32, 4) });
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = try task.state.done;
     if (got != 1) {
         std.debug.print("FAIL spawn-mutual-recursive: got {d} want 1\n", .{got});
         return error.SnapshotViolation;

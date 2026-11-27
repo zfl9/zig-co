@@ -29,10 +29,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // leaf(1) finishes -> worker suspends in leaf(2); leaf(2) finishes -> return ->
     // d3 d2 d1. Drive exactly to completion (re-driving done is UB).
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 30) return error.Want30;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 30) return error.Want30;
 }

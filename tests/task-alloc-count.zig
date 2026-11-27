@@ -39,17 +39,17 @@ zfn worker(n: u32) u32 {
     return n + 1;
 }
 pub fn main() !void {
-    const rt = @spawn(count_alloc, worker, .{41}) catch return;
+    const task = @spawn(count_alloc, worker, .{41}) catch return;
     // One suspension; drive exactly to completion (signals are gone).
-    while (rt.state == .yielded) @resume(rt, .{});
-    std.debug.print("calls={d} len={d} r={d}\n", .{ calls, last_len, rt.state.done });
+    while (task.state == .yielded) @resume(task, .{});
+    std.debug.print("calls={d} len={d} r={d}\n", .{ calls, last_len, task.state.done });
     if (calls != 1) return error.AllocOnce;
     if (last_len == 0) return error.FrameNonzero;
-    if (rt.state.done != 42) return error.ValueMismatch;
+    if (task.state.done != 42) return error.ValueMismatch;
     // A task frame is never reclaimed: here it is freed explicitly to avoid a leak.
     // The head carries the length exactly so that the freeing side needs no side channel (the spawn
     // scope is gone by then), and the allocator-reported length stays as the cross-check.
-    if (rt.alloc_size != last_len) return error.AllocSizeMismatch;
-    const bytes: []u8 = @as([*]u8, @ptrCast(rt))[0..rt.alloc_size];
+    if (task.alloc_size != last_len) return error.AllocSizeMismatch;
+    const bytes: []u8 = @as([*]u8, @ptrCast(task))[0..task.alloc_size];
     count_alloc.free(bytes);
 }

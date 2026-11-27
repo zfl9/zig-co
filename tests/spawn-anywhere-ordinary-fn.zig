@@ -14,17 +14,17 @@ zfn leaf(v: u32) u32 {
     return v * 3;
 }
 fn drive_one(alloc: std.mem.Allocator, v: u32) !u32 {
-    const rt = try @spawn(alloc, leaf, .{v});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    return rt.state.done;
+    const task = try @spawn(alloc, leaf, .{v});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    return task.state.done;
 }
 fn cancel_one(alloc: std.mem.Allocator) !void {
-    const rt = try @spawn(alloc, leaf, .{9});
-    defer rt.free(alloc);
-    if (rt.state != .yielded) return error.WantParkedChild;
-    @cancel(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    const task = try @spawn(alloc, leaf, .{9});
+    defer task.free(alloc);
+    if (task.state != .yielded) return error.WantParkedChild;
+    @cancel(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
 }
 pub fn main() !void {
     var gpa_state: Heap = .{};

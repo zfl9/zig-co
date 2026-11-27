@@ -33,11 +33,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
-    const res = rt.state.done catch return error.Want42Done;
+    const task = try @spawn(alloc, root, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
+    const res = task.state.done catch return error.Want42Done;
     if (res != 42) return error.Want42Done;
     if (got != 42) return error.Want42Got;
     std.debug.print("ok zcall-try-of-comp got={d}\n", .{got});

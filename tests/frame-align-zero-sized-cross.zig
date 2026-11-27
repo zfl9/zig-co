@@ -26,20 +26,20 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     // The frame holds pc(u8) + a(u32) + z([0]u8, align 64, no bytes) + b(u32) + a usize
     // spill. Honoring z's declared alignment pads the frame to 128 bytes; the head (24 for this
     // Result=u32 shape) is padded to the frame alignment (64), so the one allocation is 64 + 128 = 192.
     // A layout that skipped zero-bit fields before reading their alignment sized the frame
     // at 24 (allocation 88) while LLVM laid out 128 -- under-allocation a tight allocator
     // would turn into corruption. This pins the size, like task-head-layout pins the head.
-    if (rt.alloc_align != 64 or rt.alloc_size != 192) {
-        std.debug.print("FAIL frame-align-zero-sized-cross: alloc_align={d} alloc_size={d} want 64/192\n", .{ rt.alloc_align, rt.alloc_size });
+    if (task.alloc_align != 64 or task.alloc_size != 192) {
+        std.debug.print("FAIL frame-align-zero-sized-cross: alloc_align={d} alloc_size={d} want 64/192\n", .{ task.alloc_align, task.alloc_size });
         return error.BadAllocSize;
     }
-    const got: u32 = rt.state.done;
+    const got: u32 = task.state.done;
     if (got != 0x33333336) {
         std.debug.print("FAIL frame-align-zero-sized-cross: got {x} want 33333336\n", .{got});
         return error.BadResult;

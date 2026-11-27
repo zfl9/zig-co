@@ -24,9 +24,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // The spawn runs to the yield; one drive completes the task.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 33) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 33) return error.ValueMismatch;
 }

@@ -34,10 +34,10 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got = rt.state.done;
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got = task.state.done;
     if (got != 5009) {
         std.debug.print("FAIL: want 5009, got {d}\n", .{got});
         return error.SnapshotViolation;

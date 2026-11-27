@@ -349,6 +349,9 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   堆在底层是同一个 `DebugAllocator`，所以用例自己就能问同一个问题。task 用
   `defer task.free(alloc)`，它要求任务已达 `.done` 或 `.canceled`（`free` 的 Debug 断言），
   中途停下的用例先 `@cancel` 或驱动到终态。存量语料的回收面见 `open-issues.md`。
+- **spawn 返回值叫任务句柄**：`@spawn` 返回的是 `task = [task_head, root_frame]` 的句柄，
+  变量名用 `task`／`t` 系（`task`、`t`、`t1`／`t2`、`task_a`／`task_b`），不要叫 `root`／`rt`；
+  `root` 只指 root zfn 与 root zfn frame。注释和打印串保持原样。
 - 转正模板见 `tests/zfn-generic-anytype-cross.zig`（头部注释写场景语义与覆盖点，main 内断言期望值）。
 - 探针五态分拣：ok+值对→转 tests/；优雅拒→tests-reject/；错值/崩→
   tests-bug/（记根因与路线）；废案→直接删，不留无断言文件。

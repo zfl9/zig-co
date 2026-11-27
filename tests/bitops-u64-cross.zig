@@ -24,9 +24,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // m = 0x0F0FF0FF_F0FF0F0F ; just sanity non-zero
-    if (rt.state.done == 0) return error.WantNonzero;
+    if (task.state.done == 0) return error.WantNonzero;
 }

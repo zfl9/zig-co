@@ -40,24 +40,24 @@ pub fn main() !void {
     // double pointer
     var a: u32 = 10;
     var pa: *u32 = &a;
-    const r1 = try @spawn(gpa, twostar, .{&pa});
-    defer r1.free(gpa);
-    while (r1.state == .yielded) @resume(r1, .{});
-    if (r1.state.done != 11 or a != 11) return error.TwostarWant11;
+    const t1 = try @spawn(gpa, twostar, .{&pa});
+    defer t1.free(gpa);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if (t1.state.done != 11 or a != 11) return error.TwostarWant11;
 
     // const pointer
     const b: u32 = 77;
-    const r2 = try @spawn(gpa, const_ptr, .{&b});
-    defer r2.free(gpa);
-    while (r2.state == .yielded) @resume(r2, .{});
-    if (r2.state.done != 77) return error.ConstPtrWant77;
+    const t2 = try @spawn(gpa, const_ptr, .{&b});
+    defer t2.free(gpa);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 77) return error.ConstPtrWant77;
 
     // optional pointer
     var c: u32 = 5;
-    const r3 = try @spawn(gpa, opt_ptr, .{&c});
-    defer r3.free(gpa);
-    while (r3.state == .yielded) @resume(r3, .{});
-    if (r3.state.done != 105 or c != 105) return error.OptPtrWant105;
+    const t3 = try @spawn(gpa, opt_ptr, .{&c});
+    defer t3.free(gpa);
+    while (t3.state == .yielded) @resume(t3, .{});
+    if (t3.state.done != 105 or c != 105) return error.OptPtrWant105;
     const r3n = try @spawn(gpa, opt_ptr, .{null});
     defer r3n.free(gpa);
     while (r3n.state == .yielded) @resume(r3n, .{});

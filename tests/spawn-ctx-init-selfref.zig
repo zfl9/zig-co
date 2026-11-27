@@ -40,12 +40,12 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const root = try @spawn(gpa, worker, .{}, .{4242});
-    defer root.free(gpa);
+    const task = try @spawn(gpa, worker, .{}, .{4242});
+    defer task.free(gpa);
     if (!selfref_ok) return error.NodeNotSelfLinked;
     // Read back after the suspension, from outside the worker entirely.
-    const node = &root.ctx.node;
+    const node = &task.ctx.node;
     if (node.prev != node or node.next != node) return error.LinksDriftedWhileParked;
-    if (root.ctx.seed != 4242) return error.ConstructorArgumentLost;
-    while (root.state == .yielded) @resume(root, .{});
+    if (task.ctx.seed != 4242) return error.ConstructorArgumentLost;
+    while (task.state == .yielded) @resume(task, .{});
 }

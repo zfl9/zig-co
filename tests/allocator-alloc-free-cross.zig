@@ -24,9 +24,9 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const rt = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = try rt.state.done;
+    const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = try task.state.done;
     if (got != 42) {
         std.debug.print("FAIL allocator-alloc-free-cross: got {d} want 42\n", .{got});
         return error.SnapshotViolation;

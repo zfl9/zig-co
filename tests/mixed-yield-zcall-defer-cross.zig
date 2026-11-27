@@ -43,12 +43,12 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     // leaf 1->2, leaf 2->3: sum=0+2=2 yield, +3=5 yield, +10=15 yield,
     // +20=35; after return evaluates 35 the defer runs (sink=100) and the errdefer does not.
-    if (rt.state.done != 35) return error.MixedDeferFail;
+    if (task.state.done != 35) return error.MixedDeferFail;
     if (defer_sink != 100) return error.MixedDeferNotExecuted;
     if (errdefer_sink != 0) return error.MixedErrdeferWronglyExecuted;
     std.debug.print("ok mixed-yield-zcall-defer: 35 + defer100/errdefer0\n", .{});

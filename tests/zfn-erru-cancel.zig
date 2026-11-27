@@ -21,11 +21,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, canc, .{4});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
+    const task = try @spawn(alloc, canc, .{4});
+    defer task.free(alloc);
+    @cancel(task, .{});
     // Drive exactly to completion (re-driving done is UB). The state, not the payload, is the
     // observable contract for a canceled task.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.ExpectedCanceled;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.ExpectedCanceled;
 }

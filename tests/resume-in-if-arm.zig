@@ -18,15 +18,15 @@ zfn counter(limit: u32) void {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, counter, .{3});
+    const task = try @spawn(alloc, counter, .{3});
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         if (i == 0) {
-            @resume(root, .{});
+            @resume(task, .{});
         } else {
-            @resume(root, .{});
+            @resume(task, .{});
         }
     }
-    std.debug.assert(root.state == .done);
+    std.debug.assert(task.state == .done);
     std.debug.print("resume-in-if-arm ok\n", .{});
 }

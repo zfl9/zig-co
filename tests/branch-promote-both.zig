@@ -31,16 +31,16 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt1 = try @spawn(alloc, worker, .{true});
-    defer rt1.free(alloc);
-    const rt2 = try @spawn(alloc, worker, .{false});
-    defer rt2.free(alloc);
+    const t1 = try @spawn(alloc, worker, .{true});
+    defer t1.free(alloc);
+    const t2 = try @spawn(alloc, worker, .{false});
+    defer t2.free(alloc);
     // True branch: 2 suspends; false branch: 3 suspends. Drive each exactly
     // to completion (re-driving done is UB; the original extra resumes re-drove).
-    while (rt1.state == .yielded) @resume(rt1, .{});
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    std.debug.print("VAL[rt1]={d}\n", .{rt1.state.done});
-    if (rt1.state.done != 10) return error.ValueMismatch1;
-    std.debug.print("VAL[rt2]={d}\n", .{rt2.state.done});
-    if (rt2.state.done != 20) return error.ValueMismatch2;
+    while (t1.state == .yielded) @resume(t1, .{});
+    while (t2.state == .yielded) @resume(t2, .{});
+    std.debug.print("VAL[rt1]={d}\n", .{t1.state.done});
+    if (t1.state.done != 10) return error.ValueMismatch1;
+    std.debug.print("VAL[rt2]={d}\n", .{t2.state.done});
+    if (t2.state.done != 20) return error.ValueMismatch2;
 }

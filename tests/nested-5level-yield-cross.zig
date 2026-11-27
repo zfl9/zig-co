@@ -45,8 +45,8 @@ zfn worker(x: u32) u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{5});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.FiveLevelFail;
+    const task = try @spawn(gpa.allocator(), worker, .{5});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 6) return error.FiveLevelFail;
 }

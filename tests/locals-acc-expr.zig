@@ -22,9 +22,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, caller, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, caller, .{});
+    defer task.free(alloc);
     // NOTE: two zcall sites (multi-site compositors NYI); migrates as-is.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 151) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 151) return error.ValueMismatch;
 }

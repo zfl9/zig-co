@@ -21,13 +21,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, rep, .{5});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, rep, .{5});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
         if (n > 5) return error.TooManyResumes;
     }
-    if (rt.state.done != 15) return error.Want15;
+    if (task.state.done != 15) return error.Want15;
 }

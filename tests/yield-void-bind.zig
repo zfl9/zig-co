@@ -15,12 +15,12 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, job, .{});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 5) {
-        std.debug.print("FAIL yield-void-bind: {d}\n", .{rt.state.done});
+    const task = try @spawn(gpa, job, .{});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 5) {
+        std.debug.print("FAIL yield-void-bind: {d}\n", .{task.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok yield-void-bind: {d}\n", .{rt.state.done});
+    std.debug.print("ok yield-void-bind: {d}\n", .{task.state.done});
 }

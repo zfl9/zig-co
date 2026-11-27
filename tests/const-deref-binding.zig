@@ -24,11 +24,11 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
     // No yield: already done if it compiles (re-driving done is UB).
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = rt.state.done;
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = task.state.done;
     // p is a *u8 over a u32: the deref yields the low byte of 0x1234 (0x34 = 52) on this target,
     // and what this case pins is the deref's type (a first-order slot read, not a value deref).
     if (got != 0x34) {

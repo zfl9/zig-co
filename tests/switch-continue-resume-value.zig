@@ -26,12 +26,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, machine, .{});
-    defer root.free(alloc);
+    const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (root.state == .yielded) {
+    while (task.state == .yielded) {
         n += 1;
-        @resume(root, if (n == 2) 41 else 7);
+        @resume(task, if (n == 2) 41 else 7);
     }
-    if (root.state.done != 7) return error.SnapshotViolation;
+    if (task.state.done != 7) return error.SnapshotViolation;
 }

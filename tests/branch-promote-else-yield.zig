@@ -29,14 +29,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt1 = try @spawn(alloc, worker, .{true});
-    defer rt1.free(alloc);
-    const rt2 = try @spawn(alloc, worker, .{false});
-    defer rt2.free(alloc);
+    const t1 = try @spawn(alloc, worker, .{true});
+    defer t1.free(alloc);
+    const t2 = try @spawn(alloc, worker, .{false});
+    defer t2.free(alloc);
     // Each branch suspends once; drive each exactly to completion (re-driving
     // done is UB; the original extra resumes re-drove).
-    while (rt1.state == .yielded) @resume(rt1, .{});
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt1.state.done != 10) return error.ValueMismatch1;
-    if (rt2.state.done != 22) return error.ValueMismatch2;
+    while (t1.state == .yielded) @resume(t1, .{});
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t1.state.done != 10) return error.ValueMismatch1;
+    if (t2.state.done != 22) return error.ValueMismatch2;
 }

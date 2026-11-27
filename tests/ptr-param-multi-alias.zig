@@ -32,19 +32,19 @@ pub fn main() !void {
     // two-pointer swap
     var x: u32 = 3;
     var y: u32 = 5;
-    const r1 = try @spawn(gpa, swap, .{ &x, &y });
-    defer r1.free(gpa);
-    while (r1.state == .yielded) @resume(r1, .{});
-    if (x != 5 or y != 3 or r1.state.done != 8) {
+    const t1 = try @spawn(gpa, swap, .{ &x, &y });
+    defer t1.free(gpa);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if (x != 5 or y != 3 or t1.state.done != 8) {
         return error.SwapWant538;
     }
 
     // same-target alias
     var z: u32 = 0;
-    const r2 = try @spawn(gpa, same_target, .{ &z, &z });
-    defer r2.free(gpa);
-    while (r2.state == .yielded) @resume(r2, .{});
-    if (z != 11 or r2.state.done != 11) {
+    const t2 = try @spawn(gpa, same_target, .{ &z, &z });
+    defer t2.free(gpa);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (z != 11 or t2.state.done != 11) {
         return error.AliasWant11;
     }
 

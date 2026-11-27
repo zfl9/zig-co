@@ -56,20 +56,20 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     {
-        const rt = try @spawn(alloc, worker_forwarded, .{5});
-        defer rt.free(alloc);
-        if (rt.state != .yielded) return error.WantParkedForwarded;
-        @cancel(rt, .{});
-        while (rt.state == .yielded) @resume(rt, .{});
-        if (rt.state != .canceled) return error.WantCanceledForwarded;
+        const task = try @spawn(alloc, worker_forwarded, .{5});
+        defer task.free(alloc);
+        if (task.state != .yielded) return error.WantParkedForwarded;
+        @cancel(task, .{});
+        while (task.state == .yielded) @resume(task, .{});
+        if (task.state != .canceled) return error.WantCanceledForwarded;
     }
     {
-        const rt = try @spawn(alloc, worker_computed, .{5});
-        defer rt.free(alloc);
-        if (rt.state != .yielded) return error.WantParkedComputed;
-        @cancel(rt, .{});
-        while (rt.state == .yielded) @resume(rt, .{});
-        if (rt.state != .canceled) return error.WantCanceledComputed;
+        const task = try @spawn(alloc, worker_computed, .{5});
+        defer task.free(alloc);
+        if (task.state != .yielded) return error.WantParkedComputed;
+        @cancel(task, .{});
+        while (task.state == .yielded) @resume(task, .{});
+        if (task.state != .canceled) return error.WantCanceledComputed;
     }
     // `leaf` delivered 6 (v + 1) through the forwarding compositor, so the cleanup read this drive's
     // result. The computed compositor never ran its own delivery, so its caller's location still

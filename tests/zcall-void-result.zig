@@ -25,10 +25,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // leaf suspends -> leaf prints L on completion, worker suspends -> worker prints
     // W on completion. Drive exactly to completion (signals are gone).
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 3) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 3) return error.ValueMismatch;
 }

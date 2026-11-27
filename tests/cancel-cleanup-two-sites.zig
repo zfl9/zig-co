@@ -46,17 +46,17 @@ zfn worker(a: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{0});
+    const task = try @spawn(alloc, worker, .{0});
     // One resume parks the leaf's yield, the next lets the leaf return and the done path continue.
     // Two resumes therefore leave the body parked inside the third site's leaf.
     for (0..2) |_| {
-        if (rt.state != .yielded) return error.WantParked;
-        @resume(rt, .{});
+        if (task.state != .yielded) return error.WantParked;
+        @resume(task, .{});
     }
-    if (rt.state != .yielded) return error.WantParkedAtThird;
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    if (task.state != .yielded) return error.WantParkedAtThird;
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
     if (g_first != 1) return error.OuterDeferMissing;
     if (g_second != 10) return error.SecondBlockDeferMissing;
     if (g_third != 100) return error.ThirdDeferMissing;

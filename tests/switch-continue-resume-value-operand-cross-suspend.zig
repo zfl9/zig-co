@@ -27,12 +27,12 @@ zfn machine() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, machine, .{});
-    if (root.state != .yielded) return error.WantYield1;
-    @resume(root, .done);
-    if (root.state != .yielded) return error.WantYield2;
-    @resume(root, .start);
-    switch (root.state) {
+    const task = try @spawn(alloc, machine, .{});
+    if (task.state != .yielded) return error.WantYield1;
+    @resume(task, .done);
+    if (task.state != .yielded) return error.WantYield2;
+    @resume(task, .start);
+    switch (task.state) {
         .done => |value| if (value != 1) return error.BadResult,
         else => return error.WantDone,
     }

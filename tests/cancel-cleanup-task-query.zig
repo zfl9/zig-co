@@ -27,11 +27,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{5});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    const task = try @spawn(alloc, worker, .{5});
+    defer task.free(alloc);
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
     // The cleanup runs on the cancel arm, where the flag is set: the read there has to name the
     // task the cleanup belongs to, so the counter rises exactly once.
     if (g_saw_canceling != 1) return error.CancelCleanupTaskQuerySkipped;

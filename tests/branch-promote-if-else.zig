@@ -22,9 +22,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{true});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{true});
+    defer task.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 10) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 10) return error.ValueMismatch;
 }

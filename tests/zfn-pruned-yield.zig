@@ -24,9 +24,9 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
-    const rt = try @spawn(alloc, leaf, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
-    if (rt.state.done != 7) return error.WantSeven;
+    const task = try @spawn(alloc, leaf, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
+    if (task.state.done != 7) return error.WantSeven;
 }

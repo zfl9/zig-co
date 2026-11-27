@@ -81,9 +81,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const r = try @spawn(alloc, big_frame, .{});
-    defer r.free(alloc);
-    while (r.state == .yielded) @resume(r, .{});
-    if (r.state.done != 495) return error.ValueMismatch;
+    const t = try @spawn(alloc, big_frame, .{});
+    defer t.free(alloc);
+    while (t.state == .yielded) @resume(t, .{});
+    if (t.state.done != 495) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

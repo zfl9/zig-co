@@ -16,10 +16,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     var v: @Vector(4, u32) = .{ 100, 200, 300, 400 };
     _ = &v;
-    const rt = try @spawn(alloc, inner, .{v});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, inner, .{v});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // 100 + 400
-    if (rt.state.done != 500) return error.Want500;
-    std.debug.print("ok {d}\n", .{rt.state.done});
+    if (task.state.done != 500) return error.Want500;
+    std.debug.print("ok {d}\n", .{task.state.done});
 }

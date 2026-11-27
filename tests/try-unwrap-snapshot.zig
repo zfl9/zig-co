@@ -27,11 +27,11 @@ zfn job() E!u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), job, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), job, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     const expected: u32 = 5009;
-    const got: u32 = try rt.state.done;
+    const got: u32 = try task.state.done;
     if (got != expected) {
         std.debug.print("FAIL try-unwrap-snapshot: got {d} want 5009\n", .{got});
         return error.SnapshotViolation;

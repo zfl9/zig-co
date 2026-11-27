@@ -28,11 +28,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, outer, .{});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    const task = try @spawn(alloc, outer, .{});
+    defer task.free(alloc);
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
     if (g_o != 1) return error.OuterDeferSkipped;
     if (g_m != 1) return error.MiddleDeferSkipped;
 }

@@ -22,15 +22,15 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, nested, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, nested, .{});
+    defer task.free(alloc);
     // 12 yields in nested loops, 12 drives (the spawn runs to the first yield).
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
         if (n > 200) return error.TooManyRounds;
     }
     std.debug.print("n={d}\n", .{n});
-    if (rt.state.done != 12) return error.ValueMismatch;
+    if (task.state.done != 12) return error.ValueMismatch;
 }

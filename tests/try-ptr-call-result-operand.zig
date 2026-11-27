@@ -34,14 +34,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{41});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{41});
+    defer task.free(alloc);
     var resumes: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         resumes += 1;
         if (resumes > 8) return error.TooManyResumes;
     }
-    std.debug.print("value={d}\n", .{try rt.state.done});
-    if ((try rt.state.done) != 42) return error.ValueMismatch;
+    std.debug.print("value={d}\n", .{try task.state.done});
+    if ((try task.state.done) != 42) return error.ValueMismatch;
 }

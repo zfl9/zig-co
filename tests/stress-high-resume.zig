@@ -19,14 +19,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const r = try @spawn(alloc, counter, .{300});
-    defer r.free(alloc);
+    const t = try @spawn(alloc, counter, .{300});
+    defer t.free(alloc);
     var n: usize = 0;
-    while (r.state == .yielded) {
-        @resume(r, .{});
+    while (t.state == .yielded) {
+        @resume(t, .{});
         n += 1;
         if (n > 1000) return error.TooManyResumes;
     }
-    if (r.state.done != 44850) return error.ValueMismatch;
+    if (t.state.done != 44850) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

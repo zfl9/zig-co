@@ -25,9 +25,9 @@ zfn worker(alloc2: std.mem.Allocator, a: u32) anyerror![]u8 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{ alloc, @as(u32, 21) });
-    while (rt.state == .yielded) @resume(rt, .{});
-    const s = try rt.state.done;
+    const task = try @spawn(alloc, worker, .{ alloc, @as(u32, 21) });
+    while (task.state == .yielded) @resume(task, .{});
+    const s = try task.state.done;
     defer alloc.free(s);
     if (!std.mem.eql(u8, s, "21-42!")) return error.ContentMismatch;
 }

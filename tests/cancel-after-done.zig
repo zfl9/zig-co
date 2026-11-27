@@ -34,21 +34,21 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const gpa = heap.allocator();
-    const rt = try @spawn(gpa, driver, .{gpa});
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
+    const task = try @spawn(gpa, driver, .{gpa});
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
     if (g_defer != 1) return error.DeferSkipped;
     if (g_tail != 1) return error.TailSkipped;
-    @cancel(rt, .{});
-    if (rt.state != .done) return error.CancelMovedTerminalState;
-    if (rt.canceling) return error.CancelFlaggedTerminalTask;
+    @cancel(task, .{});
+    if (task.state != .done) return error.CancelMovedTerminalState;
+    if (task.canceling) return error.CancelFlaggedTerminalTask;
     if (g_defer != 1) return error.CancelRanDeferAgain;
     if (g_tail != 1) return error.CancelReranTail;
-    const got: u32 = try rt.state.done;
+    const got: u32 = try task.state.done;
     if (got != 1) {
         std.debug.print("FAIL: got {d} want 1\n", .{got});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok cancel-after-done: state={s} defer={d} tail={d}\n", .{ @tagName(rt.state), g_defer, g_tail });
+    std.debug.print("ok cancel-after-done: state={s} defer={d} tail={d}\n", .{ @tagName(task.state), g_defer, g_tail });
 }

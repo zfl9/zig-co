@@ -27,13 +27,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, heartbeat, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, heartbeat, .{});
+    defer task.free(alloc);
     var round: u32 = 0;
-    while (rt.state == .yielded) {
+    while (task.state == .yielded) {
         round += 1;
         if (round > 100) return error.Stuck;
-        @resume(rt, .{});
+        @resume(task, .{});
         if (round == 5) g_stop = true; // notify stop at round 5
     }
     // Timing: g_stop is set only after round 5's resume returns -> the loop condition inside that

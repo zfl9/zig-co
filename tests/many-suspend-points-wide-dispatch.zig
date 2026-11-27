@@ -28,11 +28,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, many_suspend_points, .{7});
-    defer root.free(alloc);
-    while (root.state == .yielded) {
-        @resume(root, .{});
+    const task = try @spawn(alloc, many_suspend_points, .{7});
+    defer task.free(alloc);
+    while (task.state == .yielded) {
+        @resume(task, .{});
     }
-    std.debug.print("done={d}\n", .{root.state.done});
-    if (root.state.done != 8) return error.ValueMismatch;
+    std.debug.print("done={d}\n", .{task.state.done});
+    if (task.state.done != 8) return error.ValueMismatch;
 }

@@ -20,9 +20,9 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const arr = [_]u8{ 1, 2, 3 };
-    const rt = try @spawn(alloc, gen, .{ u8, &arr });
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, gen, .{ u8, &arr });
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // Generic instance semantics: len of []const u8 = 3
-    if (rt.state.done != 3) return error.GenericResultMismatch;
+    if (task.state.done != 3) return error.GenericResultMismatch;
 }

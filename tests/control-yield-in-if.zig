@@ -19,23 +19,23 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     // Interleaved driving: the true branch yields once, the false branch twice.
     // (Re-driving a done task is UB, so each task is driven exactly to completion.)
-    const rt1 = try @spawn(alloc, worker, .{true});
-    const rt2 = try @spawn(alloc, worker, .{false});
-    @resume(rt1, .{});
-    switch (rt1.state) {
+    const t1 = try @spawn(alloc, worker, .{true});
+    const t2 = try @spawn(alloc, worker, .{false});
+    @resume(t1, .{});
+    switch (t1.state) {
         .done => {},
         else => return error.Rt1NotDone,
     }
-    @resume(rt2, .{});
-    switch (rt2.state) {
+    @resume(t2, .{});
+    switch (t2.state) {
         .yielded => {},
         else => return error.Rt2NotYielded,
     }
-    @resume(rt2, .{});
-    switch (rt2.state) {
+    @resume(t2, .{});
+    switch (t2.state) {
         .done => {},
         else => return error.Rt2NotDone,
     }
-    if (rt1.state.done != 11) return error.ValueMismatch1;
-    if (rt2.state.done != 22) return error.ValueMismatch2;
+    if (t1.state.done != 11) return error.ValueMismatch1;
+    if (t2.state.done != 22) return error.ValueMismatch2;
 }

@@ -28,10 +28,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // One suspension (the sync leaf consumes none); drive exactly to completion.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 21) return error.ValueMismatch;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 21) return error.ValueMismatch;
 }
 // Regression pin: the registration order of a var/const defined after a zcall and a cross-suspend chain

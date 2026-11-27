@@ -34,10 +34,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
+    const task = try @spawn(alloc, root, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
     if (arm_runs != 1) return error.ArmNeverRan;
     if (got != 0) return error.WantZero;
     std.debug.print("ok zcall-catch-omit-capture arm_runs={d}\n", .{arm_runs});

@@ -17,10 +17,10 @@ zfn job() u32 {
 pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
-    const rt = try @spawn(gpa_state.allocator(), job, .{});
-    defer rt.free(gpa_state.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = rt.state.done;
+    const task = try @spawn(gpa_state.allocator(), job, .{});
+    defer task.free(gpa_state.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = task.state.done;
     if (got != 507) {
         std.debug.print("FAIL struct-value-cross: got {d} want 507\n", .{got});
         return error.SnapshotViolation;

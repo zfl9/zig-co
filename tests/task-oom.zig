@@ -28,11 +28,11 @@ zfn counter() u32 {
     return 7;
 }
 pub fn main() !void {
-    const r = @spawn(failing_alloc, counter, .{}) catch |e| {
+    const t = @spawn(failing_alloc, counter, .{}) catch |e| {
         std.debug.print("oom: {s}\n", .{@errorName(e)});
         if (e == error.OutOfMemory) return;
         @panic("unexpected error");
     };
-    _ = r;
+    _ = t;
     @panic("spawn should have failed with OutOfMemory");
 }

@@ -34,18 +34,18 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, a, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, a, .{});
+    defer task.free(alloc);
     // @spawn consumes a's first suspend (leaf's @yield is consumed inside a's first drive by the zcall loop)
     // s1: leaf executes again -> constructs zcall leaf2 -> leaf2's first drive suspends at @yield
     // s2: leaf2 finishes its re-drive -> leaf's cancel check (canceled) -> a's cancel check
     // (canceled) -> finishes
     // s3: already done
-    @cancel(rt, .{});
+    @cancel(task, .{});
     // Drive to completion (drive counts differ from the signal era: cancel itself
     // drives; re-driving done is UB).
-    while (rt.state == .yielded) @resume(rt, .{});
-    switch (rt.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done, .canceled => {},
         else => return error.NotConverged,
     }

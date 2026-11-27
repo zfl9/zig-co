@@ -21,16 +21,16 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    @cancel(rt, .{}); // cancel during the suspend (ztask: cancel sets the flag)
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    @cancel(task, .{}); // cancel during the suspend (ztask: cancel sets the flag)
     // Resume: sees canceled -> returns early with 0; re-driving done is UB.
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (task.state == .yielded) @resume(task, .{});
     // Resume: the zfn senses canceling and returns early; the runtime finale is the terminal
     // `.canceled` state (mutually exclusive with `.done`), so the returned 0 is discarded by
     // design. The observation is what this case pins (the state translation itself is
     // tests/cancel-final-state.zig).
-    switch (rt.state) {
+    switch (task.state) {
         .canceled => {},
         else => return error.WantCanceled,
     }

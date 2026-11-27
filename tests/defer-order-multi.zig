@@ -27,10 +27,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 5) return error.Want5;
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 5) return error.Want5;
     // C runs at worker end, A after C, B ran early
     if (!std.mem.eql(u8, order[0..oi], "BCA")) return error.OrderMismatch;
 }

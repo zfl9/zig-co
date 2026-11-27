@@ -22,9 +22,9 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const x: E!u32 = 42;
-    const root = try @spawn(alloc, worker, .{x});
-    defer root.free(alloc);
-    while (root.state == .yielded) @resume(root, .{});
-    std.debug.print("value={d}\n", .{try root.state.done});
-    if ((try root.state.done) != 42) return error.ValueMismatch;
+    const task = try @spawn(alloc, worker, .{x});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    std.debug.print("value={d}\n", .{try task.state.done});
+    if ((try task.state.done) != 42) return error.ValueMismatch;
 }

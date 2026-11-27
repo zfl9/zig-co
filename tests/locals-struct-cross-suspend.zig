@@ -19,11 +19,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (task.state == .yielded) @resume(task, .{});
     // p.a=1+5=6, p.b=2+7=9 -- both frame slots survive their own segment
-    if (rt.state.done.a != 6) return error.WantA6;
-    if (rt.state.done.b != 9) return error.WantB9;
+    if (task.state.done.a != 6) return error.WantA6;
+    if (task.state.done.b != 9) return error.WantB9;
 }

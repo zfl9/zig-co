@@ -21,13 +21,13 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     // i=0: v=1 sum=1 yield 1->2; i=1: v=2 sum=4 yield 6; i=2: v=3 sum=9 yield 12
-    if (rt.state.done != 12) {
-        std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{rt.state.done});
+    if (task.state.done != 12) {
+        std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{task.state.done});
         return error.InlineForComptimeVarFail;
     }
-    std.debug.print("ok inlinefor-comptime-var: {d}\n", .{rt.state.done});
+    std.debug.print("ok inlinefor-comptime-var: {d}\n", .{task.state.done});
 }

@@ -16,11 +16,11 @@ zfn root(n: u32) u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{0});
+    const task = try @spawn(alloc, root, .{0});
     // No suspend taken: already done, no drive allowed (re-driving done is UB).
-    switch (rt.state) {
+    switch (task.state) {
         .done => {},
         else => return error.NotImmediatelyDone,
     }
-    if (rt.state.done != 7) return error.ValueMismatch;
+    if (task.state.done != 7) return error.ValueMismatch;
 }

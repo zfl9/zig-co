@@ -19,10 +19,10 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, fmt_msg, .{ 7, "worker" });
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa, fmt_msg, .{ 7, "worker" });
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
     // "[7] worker status=14" = 20 chars
-    if (rt.state.done != 20) return error.Want20;
+    if (task.state.done != 20) return error.Want20;
     std.debug.print("ok: bufPrint\n", .{});
 }

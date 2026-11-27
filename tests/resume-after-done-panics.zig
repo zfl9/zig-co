@@ -39,11 +39,11 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.NotDone;
+    const task = try @spawn(alloc, worker, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.NotDone;
     armed = true;
-    @resume(rt, .{}); // must trip the drive guard, not silently re-run
+    @resume(task, .{}); // must trip the drive guard, not silently re-run
     // The guard never returns; reaching this line means it did not fire.
     std.process.exit(3);
 }

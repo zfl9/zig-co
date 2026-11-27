@@ -121,9 +121,9 @@ zfn worker() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), worker, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa.allocator(), worker, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
     // sum(0..79)=3160; each crossing adds 1 to 8 values, so +16 -> 3176
-    if (rt.state.done != 3176) return error.WideFrameMismatch;
+    if (task.state.done != 3176) return error.WideFrameMismatch;
 }

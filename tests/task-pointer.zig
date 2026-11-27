@@ -26,13 +26,13 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, caller, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, caller, .{});
+    defer task.free(alloc);
     // One suspension (leaf's yield); drive exactly to completion (re-driving done
     // is UB, so the original second resume is inexpressible).
-    while (rt.state == .yielded) @resume(rt, .{});
-    const expect = @intFromPtr(rt);
+    while (task.state == .yielded) @resume(task, .{});
+    const expect = @intFromPtr(task);
     if (seen_leaf != expect) return error.LeafTaskMustBeRoot;
     if (seen_parent != expect) return error.ParentTaskMustBeRoot;
-    if (rt.state.done != 42) return error.Want42;
+    if (task.state.done != 42) return error.Want42;
 }

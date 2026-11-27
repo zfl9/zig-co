@@ -25,11 +25,11 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, mid, .{ "axbxcx", 3 });
-    defer rt.free(gpa);
+    const task = try @spawn(gpa, mid, .{ "axbxcx", 3 });
+    defer task.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: usize = rt.state.done;
+    while (task.state == .yielded) @resume(task, .{});
+    const got: usize = task.state.done;
     if (got != 3) {
         std.debug.print("FAIL zfn-loop-std-call: total={d} want 3\n", .{got});
         return error.SnapshotViolation;

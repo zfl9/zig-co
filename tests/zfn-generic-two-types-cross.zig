@@ -21,12 +21,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const a = gpa.allocator();
-    const r1 = try @spawn(a, f, .{ u32, f64, @as(u32, 1), @as(f64, 2.5) });
-    defer r1.free(a);
-    while (r1.state == .yielded) @resume(r1, .{});
-    if (r1.state.done != 2.5) return error.Want25;
-    const r2 = try @spawn(a, root, .{});
-    defer r2.free(a);
-    while (r2.state == .yielded) @resume(r2, .{});
-    if (r2.state.done != 20) return error.RootWant20;
+    const t1 = try @spawn(a, f, .{ u32, f64, @as(u32, 1), @as(f64, 2.5) });
+    defer t1.free(a);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if (t1.state.done != 2.5) return error.Want25;
+    const t2 = try @spawn(a, root, .{});
+    defer t2.free(a);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 20) return error.RootWant20;
 }

@@ -29,12 +29,12 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, driver, .{}); // runs to the first suspend point (worker's z_yield #1)
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, driver, .{}); // runs to the first suspend point (worker's z_yield #1)
+    defer task.free(alloc);
     var resumes: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         resumes += 1;
     }
-    if (rt.state.done != 13) return error.ValueMismatch;
+    if (task.state.done != 13) return error.ValueMismatch;
 }

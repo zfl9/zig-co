@@ -55,9 +55,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, root, .{});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 55) return error.Want55;
-    std.debug.print("ok zcall-method-syntax done={d}\n", .{rt.state.done});
+    const task = try @spawn(alloc, root, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 55) return error.Want55;
+    std.debug.print("ok zcall-method-syntax done={d}\n", .{task.state.done});
 }

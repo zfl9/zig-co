@@ -24,9 +24,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{7});
-    defer rt.free(alloc);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, worker, .{7});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
     // worker(7): r = id(7) = 7, returned directly through the dispatch join
-    if ((try rt.state.done) != 7) return error.Want7;
+    if ((try task.state.done) != 7) return error.Want7;
 }

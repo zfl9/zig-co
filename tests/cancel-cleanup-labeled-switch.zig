@@ -31,11 +31,11 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{5});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .canceled) return error.WantCanceled;
+    const task = try @spawn(alloc, worker, .{5});
+    defer task.free(alloc);
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .canceled) return error.WantCanceled;
     // The cleanup runs on the cancel arm, so the switch has to walk both arms there: `.a` hands its
     // operand back through the slot, and the body reached that way raises the counter once.
     if (g_tail != 1) return error.CancelCleanupSwitchSkipped;

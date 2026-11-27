@@ -14,14 +14,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // Spawn already consumed the @yield -> one drive finishes; ldone is observed
     // via state re-reads (re-driving a done task is UB, so re-entry is inexpressible).
-    while (rt.state == .yielded) @resume(rt, .{});
-    switch (rt.state) {
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.NotDone,
     }
-    if (rt.state.done != 7) return error.ValueMismatch;
+    if (task.state.done != 7) return error.ValueMismatch;
 }

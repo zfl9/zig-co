@@ -28,10 +28,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, machine, .{});
-    defer root.free(alloc);
-    while (root.state == .yielded) @resume(root, .{});
-    switch (root.state) {
+    const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    switch (task.state) {
         .done => {},
         else => return error.LdoneBroken,
     }

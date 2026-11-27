@@ -20,10 +20,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     var buf: [2]u32 = .{ 5, 0 };
-    const rt = try @spawn(gpa.allocator(), job, .{buf[0..]});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = rt.state.done;
+    const task = try @spawn(gpa.allocator(), job, .{buf[0..]});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = task.state.done;
     if (got != 59 or buf[1] != 9) {
         std.debug.print("FAIL slice-param-mut-cross: got {d} buf[1]={d}\n", .{ got, buf[1] });
         return error.SnapshotViolation;

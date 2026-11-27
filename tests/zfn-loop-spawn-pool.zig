@@ -31,10 +31,10 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const rt = try @spawn(gpa, leaf, .{i + 1});
-        defer rt.free(gpa);
-        while (rt.state == .yielded) @resume(rt, .{});
-        sum += try rt.state.done;
+        const task = try @spawn(gpa, leaf, .{i + 1});
+        defer task.free(gpa);
+        while (task.state == .yielded) @resume(task, .{});
+        sum += try task.state.done;
     }
     return sum;
 }
@@ -42,11 +42,11 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, mid, .{ gpa, 4 });
-    defer rt.free(gpa);
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(gpa, mid, .{ gpa, 4 });
+    defer task.free(gpa);
+    while (task.state == .yielded) @resume(task, .{});
     // sum = (1+2+3+4)*10 = 100
-    const got: u32 = try rt.state.done;
+    const got: u32 = try task.state.done;
     if (got != 100) std.debug.panic("sum want 100, got {d}", .{got});
     std.debug.print("ok: {d}\n", .{got});
 }

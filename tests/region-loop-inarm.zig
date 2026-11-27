@@ -22,12 +22,12 @@ zfn probe() u32 {
 pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
-    const rt = try @spawn(gpa.allocator(), probe, .{});
-    defer rt.free(gpa.allocator());
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 8) {
-        std.debug.print("FAIL region-loop-inarm: got {d}\n", .{rt.state.done});
+    const task = try @spawn(gpa.allocator(), probe, .{});
+    defer task.free(gpa.allocator());
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 8) {
+        std.debug.print("FAIL region-loop-inarm: got {d}\n", .{task.state.done});
         return error.Want8;
     }
-    std.debug.print("ok region-loop-inarm: {d}\n", .{rt.state.done});
+    std.debug.print("ok region-loop-inarm: {d}\n", .{task.state.done});
 }

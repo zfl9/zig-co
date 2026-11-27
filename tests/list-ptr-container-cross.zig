@@ -22,9 +22,9 @@ pub fn main() !void {
     defer list.deinit(gpa);
     try list.append(gpa, 10);
     try list.append(gpa, 20);
-    const r = try @spawn(gpa, list_ptr, .{ gpa, &list });
-    while (r.state == .yielded) @resume(r, .{});
-    const v: u32 = try r.state.done;
+    const t = try @spawn(gpa, list_ptr, .{ gpa, &list });
+    while (t.state == .yielded) @resume(t, .{});
+    const v: u32 = try t.state.done;
     // 10+20+42 = 72
     if (v != 72) return error.ListPtrWant72;
     if (list.items.len != 3) return error.ListLenWant3;

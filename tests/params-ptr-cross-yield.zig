@@ -16,13 +16,13 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     var x: u32 = 0;
-    const rt = try @spawn(alloc, worker, .{&x});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{&x});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
     }
-    std.debug.print("t:{d} x={d} r={d}\n", .{ n, x, rt.state.done });
-    if (x != 15 or rt.state.done != 15) return error.PointerParamMismatch;
+    std.debug.print("t:{d} x={d} r={d}\n", .{ n, x, task.state.done });
+    if (x != 15 or task.state.done != 15) return error.PointerParamMismatch;
 }

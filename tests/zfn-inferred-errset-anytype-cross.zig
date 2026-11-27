@@ -25,8 +25,8 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const a = gpa.allocator();
-    const r1 = try @spawn(a, worker, .{@as(u32, 21)});
-    defer r1.free(a);
-    while (r1.state == .yielded) @resume(r1, .{});
-    if ((try r1.state.done) != 42) return error.U32ErrunionFail;
+    const t1 = try @spawn(a, worker, .{@as(u32, 21)});
+    defer t1.free(a);
+    while (t1.state == .yielded) @resume(t1, .{});
+    if ((try t1.state.done) != 42) return error.U32ErrunionFail;
 }

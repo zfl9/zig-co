@@ -19,9 +19,9 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // Single leaf yield finishes on the first resume; re-driving done is UB.
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 9) return error.DiscardMustReturnOwnValue;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 9) return error.DiscardMustReturnOwnValue;
 }

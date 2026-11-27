@@ -36,29 +36,29 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     // The success chain: top(0) -> mid(0+1=1) -> leaf(1*2=2) -> 2+1=3; after the return, each segment yields
-    const rt = try @spawn(alloc, top, .{0});
-    defer rt.free(alloc);
+    const task = try @spawn(alloc, top, .{0});
+    defer task.free(alloc);
     var n: u32 = 0;
-    while (rt.state == .yielded) {
-        @resume(rt, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
         if (n > 10) return error.TooManyResumes;
     }
-    if (rt.state.done) |v| {
+    if (task.state.done) |v| {
         if (v != 3) return error.NestedOkWant3;
     } else |_| {
         return error.NestedOkUnexpectedError;
     }
     // The error chain: top(30) -> mid(31*2=62) -> leaf(62>20) -> error.TooDeep propagates
-    const rt2 = try @spawn(alloc, top, .{30});
-    defer rt2.free(alloc);
+    const t2 = try @spawn(alloc, top, .{30});
+    defer t2.free(alloc);
     var m: u32 = 0;
-    while (rt2.state == .yielded) {
-        @resume(rt2, .{});
+    while (t2.state == .yielded) {
+        @resume(t2, .{});
         m += 1;
         if (m > 10) return error.TooManyResumes2;
     }
-    if (rt2.state.done) |_| {
+    if (t2.state.done) |_| {
         return error.NestedErrExpectedError;
     } else |e| {
         if (e != error.TooDeep) return error.NestedErrWrongError;

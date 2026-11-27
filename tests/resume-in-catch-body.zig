@@ -25,15 +25,15 @@ fn boom(fail: bool) !void {
 fn drive(fail: bool) !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, counter, .{2});
+    const task = try @spawn(alloc, counter, .{2});
     boom(fail) catch {
-        @resume(root, .{});
+        @resume(task, .{});
     };
     boom(!fail) catch {
-        @resume(root, .{});
+        @resume(task, .{});
     };
-    @resume(root, .{});
-    std.debug.assert(root.state == .done);
+    @resume(task, .{});
+    std.debug.assert(task.state == .done);
 }
 
 pub fn main() !void {

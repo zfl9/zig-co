@@ -22,18 +22,18 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     // Scenario A: cancel during the suspend -> propagation (worker finishes early, no printing)
-    const rt = try @spawn(alloc, worker, .{});
-    defer rt.free(alloc);
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
+    const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
+    @cancel(task, .{});
+    while (task.state == .yielded) @resume(task, .{});
 }
 // Scenario B: no cancel -> the normal path (prints no-cancel)
 pub fn main2() !void {
     var gpa2: Heap = .{};
     defer gpa2.deinit();
     const alloc2 = gpa2.allocator();
-    const rt2 = try @spawn(alloc2, worker, .{});
-    defer rt2.free(alloc2);
-    while (rt2.state == .yielded) @resume(rt2, .{});
-    if (rt2.state.done != 8) return error.ValueMismatch;
+    const t2 = try @spawn(alloc2, worker, .{});
+    defer t2.free(alloc2);
+    while (t2.state == .yielded) @resume(t2, .{});
+    if (t2.state.done != 8) return error.ValueMismatch;
 }

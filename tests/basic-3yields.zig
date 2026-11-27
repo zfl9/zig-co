@@ -18,14 +18,14 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = try @spawn(alloc, worker, .{3});
-    defer root.free(alloc);
+    const task = try @spawn(alloc, worker, .{3});
+    defer task.free(alloc);
     var n: u32 = 0;
     // Each drive passes one yield; the final drive completes the task.
-    while (root.state == .yielded) {
-        @resume(root, .{});
+    while (task.state == .yielded) {
+        @resume(task, .{});
         n += 1;
     }
     std.debug.print("yields={d}\n", .{n});
-    if (root.state.done != 3) return error.ValueMismatch;
+    if (task.state.done != 3) return error.ValueMismatch;
 }

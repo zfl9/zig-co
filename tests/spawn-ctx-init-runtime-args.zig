@@ -41,11 +41,11 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const root = try @spawn(gpa, worker, .{}, .{ make_addend(), @sizeOf(u64) });
-    defer root.free(gpa);
+    const task = try @spawn(gpa, worker, .{}, .{ make_addend(), @sizeOf(u64) });
+    defer task.free(gpa);
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;
-    if (root.ctx.total != 21) return error.HeadDisagreesWithZfn;
-    while (root.state == .yielded) @resume(root, .{});
+    if (task.ctx.total != 21) return error.HeadDisagreesWithZfn;
+    while (task.state == .yielded) @resume(task, .{});
 }

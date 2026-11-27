@@ -59,23 +59,23 @@ zfn vector_worker(v: @Vector(4, u32)) void {
 pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
     const head_align = @alignOf(@Task());
-    const rt = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
-    while (rt.state == .yielded) @resume(rt, .{});
-    const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, rt.alloc_align));
+    const task = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
+    while (task.state == .yielded) @resume(task, .{});
+    const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, task.alloc_align));
     std.debug.print("allocs={d} align={d} head_align={d} vec_align={d} alloc_align={d} " ++
         "frame_start={d} alloc_size={d} head={d}\n", .{
-        allocs, last_align, head_align, vec_align, rt.alloc_align, frame_start, rt.alloc_size, @sizeOf(@Task()),
+        allocs, last_align, head_align, vec_align, task.alloc_align, frame_start, task.alloc_size, @sizeOf(@Task()),
     });
     if (allocs != 1) return error.AllocOnce;
     if (last_align < head_align) return error.HeadAlignUncovered;
     if (last_align < vec_align) return error.FrameAlignUncovered;
-    if (@intFromPtr(rt) % last_align != 0) return error.BaseNotAligned;
-    if (last_align != rt.alloc_align) return error.StoredAlignMismatch;
-    if (!std.math.isPowerOfTwo(rt.alloc_align)) return error.AlignNotPowerOfTwo;
+    if (@intFromPtr(task) % last_align != 0) return error.BaseNotAligned;
+    if (last_align != task.alloc_align) return error.StoredAlignMismatch;
+    if (!std.math.isPowerOfTwo(task.alloc_align)) return error.AlignNotPowerOfTwo;
     if (frame_start < @sizeOf(@Task())) return error.FrameOffsetInsideHead;
     if (frame_start % vec_align != 0) return error.FrameOffsetMisaligned;
-    if (rt.alloc_size != last_len) return error.AllocSizeMismatch;
-    if (rt.alloc_size < frame_start) return error.AllocSizeBelowFrameOffset;
+    if (task.alloc_size != last_len) return error.AllocSizeMismatch;
+    if (task.alloc_size < frame_start) return error.AllocSizeBelowFrameOffset;
     if (slot_misaligned) return error.FrameSlotMisaligned;
     std.debug.print("ok spawn-align-request\n", .{});
 }

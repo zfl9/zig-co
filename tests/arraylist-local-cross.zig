@@ -31,7 +31,7 @@ zfn worker(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
-    const rt = try @spawn(alloc, worker, .{alloc});
-    while (rt.state == .yielded) @resume(rt, .{});
-    if ((try rt.state.done) != 42) return error.Want42;
+    const task = try @spawn(alloc, worker, .{alloc});
+    while (task.state == .yielded) @resume(task, .{});
+    if ((try task.state.done) != 42) return error.Want42;
 }

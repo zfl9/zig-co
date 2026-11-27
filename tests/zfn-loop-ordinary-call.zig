@@ -29,9 +29,9 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
-    const rt = try @spawn(gpa, mid, .{3});
-    defer rt.free(gpa);
+    const task = try @spawn(gpa, mid, .{3});
+    defer task.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state.done != 6) return error.Bad;
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state.done != 6) return error.Bad;
 }

@@ -26,9 +26,9 @@ pub fn main() !void {
     // Move the cursor eight bytes off the grid: a spawn that asks for the head's 8 now hands the
     // frame a base that is only 8 aligned, while a request for 64 still gets what the frame needs.
     _ = try fba.allocator().alloc(u8, 8);
-    const rt = try @spawn(fba.allocator(), job, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
-    const got: u32 = rt.state.done;
+    const task = try @spawn(fba.allocator(), job, .{});
+    while (task.state == .yielded) @resume(task, .{});
+    const got: u32 = task.state.done;
     if (got != 0) return error.AlignmentViolation;
     std.debug.print("ok frame-align-hostile-alloc: the allocation request covered the frame\n", .{});
 }
