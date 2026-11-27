@@ -3,6 +3,7 @@
 // and the same with a declared `align(64)`. The `frame-bytes:` debug line of each body is the
 // reading; `docs/perf-baseline.md` §2.17 quotes it.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 const Aligned = struct { u: u0 align(64) };
@@ -32,10 +33,8 @@ zfn alignedLocal(x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    defer {
-        if (gpa_state.deinit() == .leak) @panic("leak");
-    }
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     inline for (.{ .{ base, 2 }, .{ zeroLocal, 1 }, .{ alignedLocal, 1 } }) |case| {
         const t = try @spawn(a, case[0], .{case[1]});

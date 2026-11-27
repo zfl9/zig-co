@@ -366,8 +366,9 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 **现状（2026-11-27 读数）**：`tests/`、`tests-bug/`、`tests-probe/` 共 841 例（不含
 `tests/lib/`）。`tests/` 的 717 例里 657 例持有 `Heap`、659 例调用其 `deinit`（多出的两例
 原本就调用 GPA 的 `deinit` 并检查返回值），705 例 `@spawn` 全部 `free`；余下 12 例没有
-`spawn`。`tests-probe/` 的 14 例 run-probe 语料已同步回收（堆在 `defer` 里查 `.leak`，
-越界返回用 `@panic`，task 逐个 `free`）；余下 6 例 spawn 没有 `free`、2 例旧 GPA 没有
+`spawn`。`tests-probe/` 的 14 例 run-probe 语料已同步回收：`tests-probe/lib` symlink 到
+`../tests/lib`，探针直接 import 同一个 `Heap`（`defer deinit` 在任务 `defer free` 之前声明，
+因此最后执行），task 逐个 `free`；余下 6 例 spawn 没有 `free`、2 例旧 GPA 没有
 `deinit`，都是 `multi-module-context/`／`cross-module-inline/`／`cross-targets/` 的手工测量
 或交叉编译夹具，不进 `run-probe.sh`。`tests-bug/` 的一例是 ICE 铁证，保持原样，修好转正时
 再回收。

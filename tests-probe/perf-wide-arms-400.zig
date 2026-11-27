@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -1215,10 +1216,8 @@ zfn capped(x0: u32) u32 {
     return x;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer {
-        if (gpa.deinit() == .leak) @panic("leak");
-    }
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), capped, .{7});
     defer task.free(gpa.allocator());
     while (task.state == .yielded) @resume(task, .{});

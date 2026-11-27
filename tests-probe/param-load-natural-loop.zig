@@ -8,6 +8,7 @@
 //
 // The value check keeps the fixture a plain probe when it is not being edited.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,10 +26,8 @@ zfn worker(n: u32, k: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer {
-        if (gpa.deinit() == .leak) @panic("leak");
-    }
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{ 8, 3 });
     defer t.free(alloc);

@@ -2,6 +2,7 @@
 // runtime-bit type, so direct delivery should thread the same result location through every
 // layer and end at the spawned task's state.done payload. Expect the marker value unchanged.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const marker: u32 = 0xA11A5;
 
@@ -24,10 +25,8 @@ zfn outer() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    defer {
-        if (gpa_state.deinit() == .leak) @panic("leak");
-    }
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const allocator = gpa_state.allocator();
     const task = try @spawn(allocator, outer, .{});
     defer task.free(allocator);

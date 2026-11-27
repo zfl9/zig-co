@@ -2,6 +2,7 @@
 // re-entered after the callee completes, reusing the same child frame. The
 // consumer is a compositor, the callee is a leaf that suspends once per call.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,10 +27,8 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer {
-        if (gpa.deinit() == .leak) @panic("leak");
-    }
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
