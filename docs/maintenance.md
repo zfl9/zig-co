@@ -316,7 +316,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的放置。
 - **投放点的重发不是第五种放置**：`Emitter.replayDeliveryPlace` 在 continuation 上重发
-  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`load`／`slice_elem_ptr`），形参根
+  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`slice_elem_ptr`），形参根
   自己发 `field_ptr` + `load`
   （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。这些指令都不登记
   进 `loads_before`、不进入四态决策、也不被 all-uses sweep 看见。它们的存在由
