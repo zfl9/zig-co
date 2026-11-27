@@ -65,11 +65,11 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/log/gate-spill-load"
 # case, expected (uses, loads) per `spill-load` line, expected anchor_kind, expected load placement.
 CASES = (
-    ("zfn-spill-load-body-first", ((2, 2),), "def_reader", "reader"),
+    ("zfn-spill-load-body-first", ((2, 1),), "body_first", "reader"),
     ("zfn-spill-load-yield-between", ((2, 2), (1, 1)), "def_reader", "reader"),
     ("zfn-spill-load-zcall-between", ((2, 2), (1, 1)), "def_reader", "reader"),
     ("zfn-spill-load-if-arms", ((2, 2),), "def_reader", "reader"),
-    ("zfn-spill-load-loop-body", ((2, 2),), "def_reader", "reader"),
+    ("zfn-spill-load-loop-body", ((2, 1),), "body_first", "reader"),
     ("zfn-spill-load-container-def", ((1, 1),), "def_reader", "reader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}

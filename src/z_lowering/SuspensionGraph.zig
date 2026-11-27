@@ -521,6 +521,22 @@ pub fn isSameSegment(
         self.classifyReadToRead(pos_of, b, a).crossing == .none;
 }
 
+/// Whether `anchor` reaches `reader` with no suspension on the way: the one-way form of
+/// `isSameSegment`, and the question a shared load asks. A load laid down at `anchor` runs only on
+/// the paths that pass through it, so a reader the anchor reaches without crossing a suspend
+/// has the load's value on every path; `isSameSegment` answers a different question -- whether one
+/// segment holds both reads -- and its second direction says nothing about a load that sits at the
+/// anchor. `unknown` and an unreachable reader count as a crossing, so a pair the graph cannot
+/// prove is served by its own load.
+pub fn anchorReachesInSegment(
+    self: *SuspensionGraph,
+    pos_of: *const InstTable,
+    anchor: Air.Inst.Index,
+    reader: Air.Inst.Index,
+) bool {
+    return self.classifyReadToRead(pos_of, anchor, reader).crossing == .none;
+}
+
 /// The node a definition's live range becomes available at: a suspend point delivers its value
 /// only after the resume, so the first instruction of the new segment is where its storage first
 /// holds the value. `null` when that suspend point has no continuation the emitter wrote, which
@@ -1351,6 +1367,42 @@ test "a read at a suspend point is not in its continuation's segment" {
         &fixture.pos_of,
         @enumFromInt(0),
         @enumFromInt(3),
+    ));
+}
+
+test "an anchor reaches a reader only past no suspend point" {
+    const gpa = std.testing.allocator;
+    // 0 read -> 1 read at the suspend point -> 2 continuation -> 3 read after the resume.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    // A reader at the suspend point executes before the suspension, so the anchor before it serves
+    // it; the reader after the resume is a drive entry of its own and may not name that load.
+    try std.testing.expect(fixture.graph.anchorReachesInSegment(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(1),
+    ));
+    try std.testing.expect(!fixture.graph.anchorReachesInSegment(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(3),
+    ));
+    // From the continuation the read after the resume is in the segment, and the reverse direction
+    // is not: the question is one-way, and a reader the anchor cannot reach at all is a crossing
+    // rather than an answer.
+    try std.testing.expect(fixture.graph.anchorReachesInSegment(
+        &fixture.pos_of,
+        @enumFromInt(2),
+        @enumFromInt(3),
+    ));
+    try std.testing.expect(!fixture.graph.anchorReachesInSegment(
+        &fixture.pos_of,
+        @enumFromInt(3),
+        @enumFromInt(2),
     ));
 }
 

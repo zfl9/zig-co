@@ -9,6 +9,7 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const InstTable = @import("./InstTable.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
@@ -678,10 +679,134 @@ fn redirectRead(
     return;
 }
 
+/// Where a grouped load is anchored, and why. The token is the `spill-load` event's
+/// `anchor_kind`, so these four names are a closed vocabulary a transcript reader may switch on.
+///
+/// `def_reader` and `continuation` are the unshared form of the two sources this walk groups: the
+/// load sits at the one reader that consumes it. A register value's slot is filled where the value
+/// is defined and read where each reader runs, so an unshared load names that reader; a resume
+/// value's only write point is the yield's continuation, so an unshared load is the read after it.
+/// The other two carry more than one reader: `body_first` is the earliest reader of one body,
+/// `container` is the preheader of a cycle container.
+const ReadAnchorKind = enum {
+    def_reader,
+    continuation,
+    body_first,
+    container,
+
+    fn token(self: ReadAnchorKind) []const u8 {
+        return switch (self) {
+            .def_reader => "def_reader",
+            .continuation => "continuation",
+            .body_first => "body_first",
+            .container => "container",
+        };
+    }
+};
+
+/// One load and the readers it serves. `anchor` is the instruction the load is registered on --
+/// the group's earliest reader, the cycle container whose preheader carries it, or the one reader
+/// of an unshared load -- and every member is redirected to that load.
+const ReadGroup = struct {
+    anchor: Air.Inst.Index,
+    kind: ReadAnchorKind,
+    members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+
+/// One definition's readers split into the groups their loads serve. The groups are built from the
+/// readers' emission positions, so a later group's anchor is a later point in the emission order.
+const ReadGroups = struct {
+    groups: std.ArrayListUnmanaged(ReadGroup) = .empty,
+
+    fn deinit(self: *ReadGroups, gpa: std.mem.Allocator) void {
+        for (self.groups.items) |*group| group.members.deinit(gpa);
+        self.groups.deinit(gpa);
+    }
+
+    fn totalMembers(self: *const ReadGroups) u32 {
+        var total: u32 = 0;
+        for (self.groups.items) |group| total += @intCast(group.members.items.len);
+        return total;
+    }
+
+    /// The group whose anchor the emitter reaches first, which is what the `spill-load` event
+    /// names. Comparing anchors rather than taking the first group keeps the answer independent of
+    /// the order the groups were created in (a preheader group is created after the body group it
+    /// shares the definition with).
+    fn firstGroup(self: *const ReadGroups, pos_of: *const InstTable) ?usize {
+        const no_node = EmissionOrder.no_node;
+        var best: ?usize = null;
+        var best_node: u32 = no_node;
+        for (self.groups.items, 0..) |group, index| {
+            const node = pos_of.get(group.anchor) orelse
+                abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
+                    @intFromEnum(group.anchor),
+                });
+            if (best_node != no_node and best_node <= node) continue;
+            best = index;
+            best_node = node;
+        }
+        return best;
+    }
+};
+
+/// Split one definition's crossing readers into the groups their loads serve: one group per body,
+/// anchored at that body's earliest reader, plus one group per reader the anchor cannot serve.
+///
+/// Readers are sorted by emission position and grouped by body: a body's members execute in
+/// emission order, so its earliest reader runs before every later one and one load there serves
+/// all of them at the same frequency. A reader the emission flow can reach from that anchor only
+/// through a suspension starts a new group: a drive that resumes at a continuation enters after
+/// the earlier anchor, so the group's load would not have run on that reader's path.
+fn groupReaders(
+    self: *BodyPrologue,
+    readers: []Air.Inst.Index,
+    unshared: ReadAnchorKind,
+) FailureChannel.Error!ReadGroups {
+    const pos_of = &self.emission_order.pos_of;
+    // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
+    // index reports readers in instruction order, which is not emission order once a container's
+    // bodies are laid between its members.
+    std.mem.sort(Air.Inst.Index, readers, pos_of, struct {
+        fn lessThan(table: *const InstTable, a: Air.Inst.Index, b: Air.Inst.Index) bool {
+            const a_node = table.get(a) orelse
+                abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(a)});
+            const b_node = table.get(b) orelse
+                abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(b)});
+            return a_node < b_node;
+        }
+    }.lessThan);
+    var groups: ReadGroups = .{};
+    errdefer groups.deinit(self.gpa);
+    // The latest group opened for each body. Readers of one body arrive in emission order, so this
+    // is the only group a new reader can join; testing every group of that body again would ask the
+    // same question of anchors the new reader is even further from.
+    var latest_of_body: std.AutoHashMapUnmanaged(u32, usize) = .empty;
+    defer latest_of_body.deinit(self.gpa);
+    for (readers) |reader| {
+        const body_id = self.readerBodyId(reader);
+        if (latest_of_body.get(body_id)) |index| {
+            const group = &groups.groups.items[index];
+            if (self.graph.anchorReachesInSegment(pos_of, group.anchor, reader)) {
+                try group.members.append(self.gpa, reader);
+                continue;
+            }
+        }
+        try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = unshared });
+        try latest_of_body.put(self.gpa, body_id, groups.groups.items.len - 1);
+        try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
+    }
+    for (groups.groups.items) |*group| {
+        if (group.members.items.len > 1) group.kind = .body_first;
+    }
+    return groups;
+}
+
 /// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
-/// it; the emitter replays that store where the definition is laid down. Each reader a suspension
-/// separates from the definition then points at a fresh load of the slot, registered where that
-/// reader is emitted.
+/// it; the emitter replays that store where the definition is laid down. The readers a suspension
+/// separates from the definition then name the loads that read the slot back, and those loads are
+/// grouped by where their readers run (see `groupReaders`): one load per body segment, and one per
+/// reader the group's anchor cannot serve.
 ///
 /// The `spill-load` event is the only measurement of how many loads one definition costs: the
 /// placement counts say which values took a frame slot, not how often the slot is read back. One
@@ -710,47 +835,53 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
         try self.store_by_def.set(self.gpa, def, store);
-        var spill_walker: RefRewriter = .{ .sema = self.sema };
+        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer readers.deinit(self.gpa);
         var user_cursor = self.emission_order.users.cursor(def);
-        var use_count: u32 = 0;
-        var load_count: u32 = 0;
-        var first_anchor: ?Air.Inst.Index = null;
-        var first_anchor_node: u32 = EmissionOrder.no_node;
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The spill set was derived from this same predicate, so a read it does not report is
-            // left alone and a read it reports is rewritten: the two passes have to agree, or a
+            // left alone and a read it reports is redirected: the two passes have to agree, or a
             // read would use the original value across the suspension the slot exists to survive.
             // The index holds laid-down users only, so a read without a node is the index and the
             // node table disagreeing, not a read to skip.
-            const user_node = self.emission_order.pos_of.get(user) orelse
-                abortCompilation("a read the users index reported has no node", .{});
+            alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
             // derived the set without it; `placeReads` skips the same set.
             if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
-            self.loadRedirect(&spill_walker, user, def, def_ty, slot_ptr) catch |err| switch (err) {
-                error.ZLoweringFail => {
-                    log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
-                    return err;
-                },
-                else => return err,
-            };
-            use_count += 1;
-            load_count += 1;
-            // The event names one anchor. A per-reader load makes that the reader itself, so the
-            // first one by emission position is the answer that does not depend on the order the
-            // users index happened to report them in.
-            if (first_anchor_node == EmissionOrder.no_node or user_node < first_anchor_node) {
-                first_anchor = user;
-                first_anchor_node = user_node;
+            try readers.append(self.gpa, user);
+        }
+        if (readers.items.len == 0) continue;
+        var groups = try self.groupReaders(readers.items, .def_reader);
+        defer groups.deinit(self.gpa);
+        var spill_walker: RefRewriter = .{ .sema = self.sema };
+        const load_ty_ref = Air.internedToRef(def_ty.toIntern());
+        for (groups.groups.items) |group| {
+            const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
+            try self.loads_before.add(self.gpa, group.anchor, load);
+            for (group.members.items) |user| {
+                self.redirectRead(&spill_walker, user, def, load.toRef()) catch |err| switch (err) {
+                    error.ZLoweringFail => {
+                        log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
+                        return err;
+                    },
+                    else => return err,
+                };
             }
         }
-        if (first_anchor) |anchor| {
-            log.debug("spill-load: def={d} anchor={d} anchor_kind=def_reader uses={d} loads={d}", .{
-                @intFromEnum(def), @intFromEnum(anchor), use_count, load_count,
-            });
-        }
+        const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+            "a spilled definition with readers has no load group: inst={d}",
+            .{@intFromEnum(def)},
+        );
+        const first_group = groups.groups.items[first];
+        log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+            @intFromEnum(def),
+            @intFromEnum(first_group.anchor),
+            first_group.kind.token(),
+            groups.totalMembers(),
+            @as(u32, @intCast(groups.groups.items.len)),
+        });
     }
 }
 
