@@ -20,19 +20,22 @@ def emit_prologue(zfn: bool = True) -> None:
     print('const std = @import("std");')
     if not zfn:
         return
+    print('const Heap = @import("lib/Heap.zig");')
     print("pub const ZContext = struct {")
     print("    pub const Result = u32;")
-    print("    pub const ResumeArg = struct {};")
+    print("    pub const ResumeArg = void;")
     print("};")
 
 
 def emit_spawn_main(zfn_name: str) -> None:
     """Drive the probe to completion, so a run measures the resume path instead of one spawn."""
     print("pub fn main() !void {")
-    print("    var gpa = std.heap.GeneralPurposeAllocator(.{}){};")
-    print(f"    const rt = try @spawn(gpa.allocator(), {zfn_name}, .{{7}});")
-    print("    while (rt.state == .yielded) @resume(rt, .{});")
-    print('    std.debug.print("ok {d}\\n", .{rt.state.done});')
+    print("    var gpa: Heap = .{};")
+    print("    defer gpa.deinit();")
+    print(f"    const task = try @spawn(gpa.allocator(), {zfn_name}, .{{7}});")
+    print("    defer task.free(gpa.allocator());")
+    print("    while (task.state == .yielded) @resume(task, {});")
+    print('    std.debug.print("ok {d}\\n", .{task.state.done});')
     print("}")
 
 
@@ -83,7 +86,7 @@ def emit_deep(argv: list[str]) -> None:
     print("    var x = x0;")
     print("\n".join(wrap(levels, suspend_inside, width)))
     if suspend_after:
-        print("    _ = @yield();")
+        print("    @yield();")
     print("    return x;")
     print("}")
     if declares_zfn:
@@ -104,7 +107,7 @@ def wrap(levels: int, suspend_inside: bool, width: int) -> list[str]:
     # whose values never change gives the crossing analysis almost nothing to ask about.
     out.append(f"    {'    ' * levels}x +%= 1;")
     if suspend_inside:
-        out.append(f"    {'    ' * levels}_ = @yield();")
+        out.append(f"    {'    ' * levels}@yield();")
     for k in reversed(range(levels)):
         out.append(f"    {'    ' * k}}}")
     return out
@@ -133,7 +136,7 @@ def emit_suspend_point(argv: list[str]) -> None:
     for k in range(suspend_points):
         print(f"        const v{k} = acc +% {k + 1};")
         print(f"        acc = v{k};")
-        print("        _ = @yield();")
+        print("        @yield();")
     print("    }")
     print("    return acc;")
     print("}")

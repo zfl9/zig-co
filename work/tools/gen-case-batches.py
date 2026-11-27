@@ -141,9 +141,10 @@ def context_contract(record, source: SourceText) -> tuple[str, str] | None:
         declared[field["name"]] = normalize_type(field["type_text"] or "")
     # A nested container inside the context is neither a field nor a member, so the two lists above
     # cannot see it. Its own container fact names the context as parent, which is the check -- and
-    # the empty form is not a refusal: `pub const ResumeArg = struct {};` is the spelling most of
-    # the corpus uses, and its type is exactly `struct{}`, which `safe_type` accepts. A container
-    # with fields, or a nested declaration under any other name, stays a refusal.
+    # the empty form is not a refusal: `pub const ResumeArg = struct {};` is a zero-sized type that
+    # `safe_type` accepts, so an older case written that way still batches. The corpus spells the
+    # same contract as `void`; a container with fields, or a nested declaration under any other
+    # name, stays a refusal.
     for nested in (c for c in record["containers"] if c["parent"] == context["id"]):
         if nested["name"] not in CONTEXT_FIELDS or nested["name"] in declared:
             return None

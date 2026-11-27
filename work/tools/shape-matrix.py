@@ -199,11 +199,11 @@ const std = @import("std");
 
 pub const ZContext = struct {{
     pub const Result = {rt};
-    pub const ResumeArg = struct {{}};
+    pub const ResumeArg = void;
 }};
 
 zfn callee(v: u32) {rt} {{
-    _ = @yield();
+    @yield();
     {discard}{callee}
 }}
 
@@ -213,9 +213,11 @@ zfn worker(flag: bool) {rt} {{
 
 pub fn main() !void {{
     var gpa = std.heap.GeneralPurposeAllocator(.{{}}){{}};
+    defer _ = gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{{true}});
-    while (rt.state == .yielded) @resume(rt, .{{}});
+    defer rt.free(alloc);
+    while (rt.state == .yielded) @resume(rt, {{}});
     {check}
 }}
 """
