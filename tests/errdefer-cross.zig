@@ -5,7 +5,7 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // errdefer modifies a global plus an error-path return across a suspend (the errdefer should fire when the
-// task's error propagates). Expect: error.Trigger (rt.result presentation of the error) and g_ev==100.
+// task's error propagates). Expect: error.Trigger (`task.state.done` presentation of the error) and g_ev==100.
 var g_ev: u32 = 0;
 const E4 = error{Trigger};
 zfn job() E4!u32 {

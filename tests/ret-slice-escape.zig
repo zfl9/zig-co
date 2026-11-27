@@ -1,7 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // [High-risk shape] A zfn returns a slice into its own frame buffer -- after the task finishes
-// main reads rt.result, which points at freed or reused frame memory. Measure the current behavior
+// main reads `task.state.done`, which points at freed or reused frame memory. Measure the current behavior
 // (it may crash, read garbage or
 // happen to work -- either way a semantic decision is needed: reject it, or document the lifetime).
 

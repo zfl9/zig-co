@@ -24,6 +24,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
-    std.debug.print("VAL[rt]={d}\n", .{task.state.done});
+    std.debug.print("VAL[task]={d}\n", .{task.state.done});
     if (task.state.done != 44) return error.ValueMismatch;
 }

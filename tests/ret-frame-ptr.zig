@@ -1,7 +1,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // [High-risk shape] A zfn returns a pointer into its own frame's struct (escape). Under the task-frame
-// lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
+// lifetime contract (held by the task) it should still be valid -- measure the current behavior and document it.
 // Expect: 42.
 pub const ZContext = struct {
     pub const Result = *P;

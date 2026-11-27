@@ -2,7 +2,7 @@
 //   - returns anyerror!u32 (an explicit error set; frame synthesis at declaration time needs a
 //   layoutable type)
 //   - the success path returns id*2; the error path returns error.TooBig
-//   - after @resume completes, main unwraps rt.result (the error union) with if/else
+//   - after @resume completes, main unwraps `task.state.done` (the error union) with if/else
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

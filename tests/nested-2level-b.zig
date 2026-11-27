@@ -21,6 +21,6 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok\n", .{});
-    std.debug.print("VAL[rt]={d}\n", .{task.state.done});
+    std.debug.print("VAL[task]={d}\n", .{task.state.done});
     if (task.state.done != 43) return error.ValueMismatch;
 }
