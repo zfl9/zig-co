@@ -23,7 +23,7 @@
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
 `./work/gates.sh` **pass=49 red=0 skip=0 (total=49)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**140/140**；形状矩阵 `./work/run-shape.sh` 本指纹未复跑。
+**140/140**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
