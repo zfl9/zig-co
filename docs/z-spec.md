@@ -1,6 +1,6 @@
 # z-dialect 最终形态工作总纲
 
-> 地位：z-dialect 收尾**唯一工作文档** ＝ 语义总纲 v1（§1）＋ 收尾三决策（§2–§4）＋ 定案与出厂判据（§5）。
+> 地位：z-dialect 收尾**唯一工作文档** ＝ 语义总纲（§1）＋ 收尾三决策（§2–§4）＋ 定案与出厂判据（§5）。
 > 用户定案 2026-09-05；10/10 确认关账（见 §5.3）。
 > 后续 z-dialect 工作只看本文档；语义补丁直接改本文档对应节。
 
@@ -30,13 +30,13 @@
 - `2026-09-05-zpass-keepbody.md`、`-task-entry.md`、`-pointer-promotion.md` 全文 → 本文 §2–§4
   （标题降级，节号不动；技术节逐字，仅 §2 §4 末补一条二分说明（已标注）；过程尾收敛为定案顺序见 §5.1／补丁已合入 §1，避免双源）。
 - 审计档 `2026-09-05-z-dialect-review.md` 为已落实档案（问题全部解决），不并入，见 §5.5。
-- 基线快照：z-dialect @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign）＋0crash。
+- 探针基线口径：47＝37 PASS＋10 REJECT（benign）＋0 crash。
 
 ---
 
-## 1. 语义总纲 v1（2026-09-04 定稿，规范）
+## 1. 语义总纲（规范）
 
-> 状态：用户核对通过（细节修正见 §7 记录）；这是后续代码实施的**总体指导方针**
+> 状态：用户核对通过；这是后续代码实施的**总体指导方针**
 > 分支：z-dialect（源码树即本仓根：`src/`、`lib/`）；master 冻结为旧架构参考
 > 蓝图过程稿在 git 历史（§5.1-5.19 逐条定案记录）
 
@@ -401,7 +401,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
-   （= &base 首 label，整数零，caller 直接写）
+   （入口的稠密序号，整数零，caller 直接写）
 4. **构造 ctx 字段**（两分岔，由上下文声明决定）：
    - 无 `init` ⇒ 取上下文类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
@@ -463,15 +463,15 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）
 
 #### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
-1. 子帧（children.c{k}）pc 重置 = 0（= callee 的 &base 偏移，整数零，无地址命名问题；
-   **首入一次性**——R 标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
+1. 子帧（children.c{k}）pc 重置 = 0（入口的稠密序号；整数零，无地址命名问题；
+   **首入一次性**——恢复点标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
 2. **store args → children.c{k}.params 槽**（首入一次性；只存占槽参数，见 §3.1；参数不可变——args 表达式求值一次；
    z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
-3. **R_k 标定（恢复点；位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递，单值参数除外（见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）：
-   - callee `.yielded` → **caller 存自己 frame.pc = R_k 偏移（label − &base）→ return .yielded**（级联挂起）
+3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递，单值参数除外（见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）：
+   - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点的稠密序号（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
-   （注：旧文"zcall 之后 label"指"参数就绪之后"，非整个表达式之后——否则子永不推进，
-   与 §5.4.2 矛盾。label 在 call 前与 z_task `zcall` 宏逐字同构，见下注。）
+   （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，
+   与 §5.4.2 矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
 4. **用户责任条款（结果位置与取消路径）**：这个站点把 callee 的结果投递到**结果位置**
    （`callResultLocation` 解析出的地址，形状见下表），不是单一的“caller 的栈槽”。取消路径只切断
    **站点之后的尾巴**（`CallTailShape` 那一族：调用点 done 路到函数出口之间的 caller 代码）；
@@ -494,15 +494,15 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      cleanup 在该站点的 cancel arm 上执行，读的正是“该站点暂停时该位置的内容”（见
      §5.5.6 的结果位置语义）。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 **plain `defer`** 自然执行——
-   **用户 `defer` 就是子帧析构机制**（见 §7 与“zcall 展开 + cancel 回卷”条）；
-   **leaf 的 cancel 分支不得返回需析构的 result**（见 §5.5.7）。
+   **用户 `defer` 就是子帧析构机制**；
+   **leaf 的 cancel 分支不得返回需析构的 result**。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
    子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
 #### 5.3 leaf 的 @yield 展开
-1. 存自己 frame.pc = 恢复点偏移（&&label − &&base，lowered zfn 内计算）
+1. 存自己 frame.pc = 该恢复点的稠密序号（`suspend_ordinal + 1`；序号按 `plan.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的
@@ -543,7 +543,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    那里也是“被切断的尾巴”这个词的定义。
    **且不再发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
    frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上写过那个位置，
-   那个值同样是 dead（见 §5.5.6），资源的责任在 callee（见 §5.5.7）。
+   那个值同样是 dead（见 §5.5.6），资源的责任在 callee（见 §5.5 第 7 条）。
 5. 终局 → state = .canceled（与 .done 互斥）
 6. **取消路径上的结果位置语义（统一口径：root 与嵌套 callee 一致）**：
    - 先区分两种形状：**内层 compositor 的取消臂**不执行自己的 `ret` 投递；
@@ -564,7 +564,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - **含 `E!T` 的错误变体** ✓：错误同样只是**结果槽里的一个普通 tag** ✓（`DriveStatus` 只有 `.yielded`/`.done` ⇒
      错误根本不走那条通道 ✓ ⇒ “done 路的强制检查”对成功与错误一视同仁 ✓）⇒ 取消路径下**错误同样不会传播** ✓
      （`try`/`catch` 属 **caller 自己的代码** ⇒ 与尾巴一起被切断 ✗）；但错误是**纯标量 tag** ✓ ⇒
-     放弃它**不涉及资源** ✓ —— 与 §5.5.7“拥有资源的成功值”性质不同 ✓。
+     放弃它**不涉及资源** ✓ —— 与 §5.5 第 7 条“拥有资源的成功值”性质不同 ✓。
 7. **资源所有权陷阱（用户可见，必须强调 ✓）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
    该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查
    `canceling`（据此决定**返回什么值** ✓），或用一个**按取消/所有权条件化**的释放（无条件 `defer`
@@ -588,7 +588,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    之后的 defer 在正常退出其作用域时跑。所以“yield 被 cancel 强制打断”是不成立的说法 ——
    yield 是**交出控制权**，不是一次可被取消的等待。
 2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
-   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5.7 末条）。
+   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 第 7 条）。
 3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。
    **“live set”的边界就是 `defer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的 plain `defer`
    已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
@@ -647,7 +647,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果位置不被读取/消费/defer；
-   cleanup 只含 plain defer，errdefer 不跑（见 §5.5.6/§5.5.7）
+   cleanup 只含 plain defer，errdefer 不跑（见 §5.5.6 与 §5.5 第 7 条）
 7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
    由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 segment 派生访问可留栈、
    跨挂起访问、跨 segment 派生观察和任何逃逸进帧；行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／
@@ -690,54 +690,15 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive 再经过冻结的指针访问该
    实例都是 UB，与原生跨线程使用已释放地址同类。
 
-### 7. 用户核对修正记录
+### 7. 工程纪律（2026-09-04 定案）
 
-- **2026-09-04 R1（pc 优化）**：Frame 恢复点字段 `index`（0=首入特殊值）→ **`pc`**
-  - 语义：下一个要执行的 label 地址（blockaddress），首入 = &start，恒有效无 0 特殊值
-  - 收益：lowered zfn 入口 dispatch **无首入分支**（恒 indirect_jump）；zcall 目标编译期静态
-    确定 → callee 的 &start 直接写入子帧 pc（编译期常量）
-  - 类型：usize（label 地址）
-- **2026-09-04 R2（zcall 展开 + cancel 回卷，对照 ztask zcall 宏）**：
-  - 子帧 init 在 label 前（重入不重初始化）；.done case 先 cancel 检查再读 result
-  - Zig 无析构：子帧无需 RAII 清理（callee 自身 defer 负责）；唯一泄漏风险 = result
-  - 用户责任条款：leaf cancel 分支不得返回需析构 result（见 §5.2）
-  - leaf 取消感知双通道：@task().canceling 检查 或 resume_arg 携带取消信号（推荐，代码更干净）
-- **2026-09-04 R3（@task() 原语）**：`@task() -> *@Task()` 加入原语表；**任意 zfn 内可用**
-  （不只 leaf）；实现 = 当前 lowered zfn 的 task 参数（pass 展开映射），用于 canceling 检查等
-- **2026-09-04 R4（result 指针模型，Frame 消除 result 字段）**：
-  - lowered zfn 恒 3 ABI 参数 `(task, frame, result: ?*T)`；result 指针由**发起者**提供
-  - spawn/resume：传 &task.state.done payload 槽（@Task() 固定类型，零 frame 布局依赖）
-  - zcall：传该站点的结果位置（三个 `CallResultTarget` 变体：`.result` 结果指针 / `.store` 目的地 /
-    `.container` 值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），四处结果位置里只有 `.result` 是“caller 的槽”
-  - callee 最终 return → 一次投递到该位置；无 result 传 null 跳过 store
-  - **无悬空证明**：callee 只在最终 return（终止信号，单次执行）写 result；挂起期间
-    从不写。写与读发生在同一次 resume 的同一同步调用链内（caller 在 label 处重新
-    发起调用时传当前栈帧地址），跨挂起期间指针失效但无人使用
-  - **何时 spill**：res 在 zcall 返回后还要跨另一挂起点存活 → frame.locals 槽
-    （pass 活分析决定）；否则栈 local 即可
-  - Frame(f) = { pc, params, locals, children }（无 result 字段，内存最小化）
-- **2026-09-04 R5（dispatch-v3：base+offset 计算 goto，对照 ztask z_task.hpp）**：
-  - pc 语义：相对 &base 的 label 偏移 u32（R1 的绝对地址作废）；首入 = 0
-    （= &base 本身，合法首入口非哨兵，无分支检查）；@yield 后 = 恢复点偏移
-  - 入口恒 `indirect_jump(base + pc)`：base 在 lowered zfn 内命名（函数局部 blockaddress
-    唯一合法位置），offset 往返代数 `(L-B)+B ≡ L` 精确成立（intptr，无连续性假设）
-  - caller 只写整数 0（可命名），地址物化全在 lowered zfn 内 → root/嵌套统一，解决
-    caller 跨函数命名 callee label 的不可能性；bool+select 备选（v2）作废
-  - LLVM 全现成 IR（blockaddress/ptrtoint/sub/add/inttoptr/indirectbr），已落地
-    原语 `z_blockaddr`/`z_indirectbr` 零改动；offset 合成用现有 AIR sub/add
-  - 物理表示变更，可观察行为不变（首入→start、无分支、无哨兵）
-  - ✗ **2026-09-19 取代** ✓：pc 由“相对 &base 偏移”改为**稠密序号**（0 = 入口；k+1 = 第 k 个 `suspend_ordinal`），入口由 `indirectbr(base + pc)` 改为**稠密 `switch`**（case 体 = 一跳 `z_br` ✓，default = `unreachable` ✓ —— pass 是 pc 唯一写者 ✓）。
-    **动因** = LLVM 对含 `indirectbr` 或 `blockaddress` 的**被调方**是硬性 never-inline（实测 remark：`uninlinable pattern (indirect branch)` / `blockaddress used outside of callbr`）⇒ 旧形状下 zcall 链永不内联 ✗；新形状下同模块里 4 个 lowered zfn 的调用链折叠为 1 ✓（真 pass 输出实测 ✓）。
+> 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
 
-### 8. 工程纪律（2026-09-04 定案）
-
-> 与 `docs/conventions.md §7` 同源，语义侧重申分工边界。本次 `15a2fd51→8b1d18c6 36 files 1522+` 实证已达最优形态，后续的发射端切片延续此纪律。
-
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；`z_labeladdr`/`z_indirectbr` 已**全链路删除**（2026-09-19 ✓）），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
 **最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusType`/`recordZUserRetType`/`zUserRetTypeOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`typeOfZFn`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；`36` 文件清单即清单，lowering pass 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`typeOfZFn`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
 ---
 
@@ -798,7 +759,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 ### 6. 窄拒绝（保留，合理；用户决策 2026-09-05）
 
-defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；v1 窄拒绝，用户决策 2026-09-05）、comptime 内原语（已有）、递归（已有）。
+defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；用户决策 2026-09-05）、comptime 内原语（已有）、递归（已有）。
 （2026-09-20 追加，用户决策）任务头保留字段的写禁（`ctx` 除外）——详见 §5.2。
 其余一律不得拒——“合法程序零拒绝”是验收线。
 验收线补充（用户 2026-09-13 复述）：**普通 `fn` 改成 `zfn`、加 `@yield` 或 `zcall` 即可编译且运行正确
@@ -986,10 +947,9 @@ keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓�
 
 ### 5.4 基线与已落实项
 
-- 基线：z-dialect @ `37d4d4af`，探针 47＝37PASS＋10REJECT（benign，Sema 拒绝探针）＋0crash。
-- 已落实：工程债（魔法数常量化＋去类型化 comptime_int）＋spec 三处补注
-  （§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限）；审计档（2026-09-05 的 z-dialect review，git 历史）。
-- Task/Frame 字段字节最优（对齐锁定，省无可省；证明见会话）；性能杠杆只剩按需精度（phase-2）。
+- 探针基线口径：47＝37 PASS＋10 REJECT（benign，Sema 拒绝探针）＋0 crash。
+- spec 的三处补注：§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限。
+- Task/Frame 字段字节最优（对齐锁定，省无可省）；性能杠杆只剩按需精度（phase-2）。
 
 ### 5.5 状态
 
