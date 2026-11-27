@@ -70,12 +70,13 @@ pub const DriveStatus = enum {
 ///
 /// Sema recognizes exactly four declaration names on the root `ZContext`: `Result` and
 /// `ResumeArg` (types, each falling back per name to the matching declaration here) plus
-/// `init` and `on_finish` (optional hooks). Discovery is a namespace lookup, so a declared
-/// name must be accessible from the analyzing file; hooks have to be `pub` because analysis
-/// is not tied to the root file. This type declares no hooks on purpose: without a user
-/// context there is no constructor call and no terminal call, while a context that declares
-/// either hook is validated by Sema and consumed by lowering. Any other declaration name is
-/// ordinary Zig and never activates dialect behavior.
+/// `init` and `on_finish` (optional hooks). The contract is read from more than one file -- Sema
+/// at each z site and this template inside the standard library -- so every declaration is either
+/// `pub` or absent. Sema rejects a private one, even when the z site sits in the root file, rather
+/// than letting one reader see it and the other fall back. This type declares no hooks on purpose:
+/// without a user context there is no constructor call and no terminal call, while a context that
+/// declares either hook is validated by Sema and consumed by lowering. Any other declaration name
+/// is ordinary Zig and never activates dialect behavior.
 pub const DefaultContext = struct {
     pub const Result = void;
     pub const ResumeArg = void;
@@ -84,7 +85,9 @@ pub const DefaultContext = struct {
 /// Template from which the compiler builds `@Task()`. Sema passes the `ZContext`
 /// body, or `DefaultContext` when the root declares none. `Result` and `ResumeArg`
 /// are optional declarations of that context: each one falls back on its own, so a
-/// context may declare either, both, or neither.
+/// context may declare either, both, or neither. Sema rejects a non-public declaration
+/// before this template is instantiated, so the `@hasDecl` fallback here answers an
+/// absent name only.
 pub fn Task(comptime Context: type) type {
     const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
     const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;

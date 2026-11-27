@@ -115,13 +115,13 @@ pub const ZContext = struct {
 
 #### 1.3.1 编译器按名发现的声明
 
-一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。发现走 `Sema` 的命名空间查找：名字存在但跨文件不可访问时报 `'<name>' is not marked 'pub'`，缺少名字才按下表取缺省，因此钩子和类型别名一律写 `pub`。`std.ztask.Task` 模板另外按 `@hasDecl` 读取两个类型名，两侧都按名、不按声明顺序。
+一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。契约的读者不只在 root 文件里：`Sema` 在每个 z 站点读取，`std.ztask.Task` 模板在标准库内读取，所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在 root 文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——两侧读同一个公开声明，头与 `Sema` 的类型推导才不会分叉。缺少名字才按下表取缺省；`std.ztask.Task` 模板按 `@hasDecl` 读两个类型名，两侧都按名、不按声明顺序。
 
 | 名字 | 缺省 | 编译器要求的形态 | 发现者 / 消费者 |
 |---|---|---|---|
 | `ZContext` | 无声明 ⇒ `std.ztask.DefaultContext`（两个类型均为 `void`，无钩子） | 编译根里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTaskTypes`；其命名空间是下四项的查找范围 |
-| `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | 类型；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTaskTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；模板同名读取 |
-| `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | 类型；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；模板同名读取 |
+| `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | `pub` 类型声明；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTaskTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；模板同名读取 |
+| `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | `pub` 类型声明；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；模板同名读取 |
 | `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`），不是空壳钩子 | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZTaskInfo` 校验并把函数值与余下形参交给 spawn 头；第 4 个 `@spawn` 实参元组在分配后、首驱前转发给它 |
 | `on_finish` | 无该 decl ⇒ 不插入终态调用 | `pub` 普通函数 `fn (*@This(), *@Task()) void`：两参精确匹配，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZTaskInfo` 校验并发布 nav + 指针类型；lowering pass 在每条终态路线上先提交 tag、再调它，之后不再访问 task（语义见 §5.1） |
 

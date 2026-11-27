@@ -23,13 +23,13 @@
 ```zig
 const std = @import("std");
 
-pub const ZContext = struct { // 声明钩子：必须在 root 文件里声明
+pub const ZContext = struct { // 声明钩子：必须在 root 文件里声明，且四个名字都必须是 pub
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 { // 含 @yield 或 zcall 的函数就是 zfn
-    _ = @yield(); // 挂起点：返回事件，控制权交回驱动
+    @yield(); // 挂起点：返回事件，控制权交回驱动（ResumeArg=void 时无需丢弃）
     return v;
 }
 
@@ -41,10 +41,12 @@ zfn worker(n: u32) u32 {
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
     const alloc = gpa.allocator();
-    const t = try @spawn(alloc, worker, .{5}); // 分配 Task + 帧；驱动一次
-    while (t.state == .yielded) @resume(t, .{}); // 驱动直到终态
-    std.debug.print("result = {d}\n", .{t.state.done});
+    const task = try @spawn(alloc, worker, .{5}); // 分配 Task + 帧；驱动一次
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, {}); // 驱动直到终态
+    std.debug.print("result = {d}\n", .{task.state.done});
 }
 ```
 
@@ -58,15 +60,16 @@ pub fn main() !void {
 ```zig
 pub const ZContext = struct {
     pub const Result = u32;          // 任务的返回值类型（决定 state.done 的载荷）
-    pub const ResumeArg = struct {};     // @resume 传进来的参数类型
+    pub const ResumeArg = void;      // @resume 传进来的参数类型
     // 可选钩子在下文给出：pub fn init(...) void / pub fn on_finish(...) void
 };
 ```
 
 * 只认**编译根模块**里的那一份 —— 与 `std_options` 同理：被 `@import` 的模块里再声明一份**不会生效**，
   也**不报错**（只是被忽略）✓；编译器只按 `Result`／`ResumeArg`／`init`／`on_finish` 四个名字发现契约，
-  逐项缺省、签名校验与消费者见 `z-spec.md` §1.3.1 ✓；发现的声明必须可从分析所在文件访问，
-  跨文件场景的非 `pub` 声明会被拒，因此钩子一律写 `pub` ✓；
+  逐项缺省、签名校验与消费者见 `z-spec.md` §1.3.1 ✓；`ZContext` 本体与这四个名字都必须是 `pub`
+  声明或直接缺省：契约同时被 Sema 与 `std.ztask.Task` 读取，私有声明（即使在 root 文件里）一律报
+  `'<name>' is not marked 'pub'`，不会被当成缺省 ✓；
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ZContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；

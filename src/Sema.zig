@@ -7214,6 +7214,10 @@ fn lookupInNamespace(
     /// If `false`, the declaration is in a different file and is not `pub`.
     /// We still return the declaration for better error reporting.
     accessible: bool,
+    /// Whether the declaration is in the namespace's public table. A same-file private
+    /// declaration is `accessible` here but not `public`: name resolution accepts it, while a
+    /// consumer that lives in another file (the z contract's `std.ztask` template) cannot see it.
+    public: bool,
 } {
     const pt = sema.pt;
     const zcu = pt.zcu;
@@ -7237,11 +7241,13 @@ fn lookupInNamespace(
         return .{
             .nav = nav_index,
             .accessible = true,
+            .public = true,
         };
     } else if (namespace.priv_decls.getKeyAdapted(ident_name, adapter)) |nav_index| {
         return .{
             .nav = nav_index,
             .accessible = src_file == namespace.file_scope,
+            .public = false,
         };
     }
 
@@ -7934,7 +7940,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const ctx_ref: ?Air.Inst.Ref = try sema.namespaceLookupVal(block, src, root_ns, str_task_context);
+    const ctx_ref: ?Air.Inst.Ref = try sema.lookupZContractVal(block, src, root_ns, str_task_context);
 
     // Look up the std template before choosing the context: an absent root declaration uses
     // `DefaultContext`, whose Result and ResumeArg are both void. Keeping ResumeArg void means
@@ -7971,11 +7977,11 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }
 
     const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-    const result_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_result)) |r|
+    const result_ty: Type = if (try sema.lookupZContractVal(block, src, ctx_ns, str_result)) |r|
         try sema.analyzeAsType(block, src, r)
     else
         .void;
-    const resume_ty: Type = if (try sema.namespaceLookupVal(block, src, ctx_ns, str_resume)) |r|
+    const resume_ty: Type = if (try sema.lookupZContractVal(block, src, ctx_ns, str_resume)) |r|
         try sema.analyzeAsType(block, src, r)
     else
         .void;
@@ -8093,61 +8099,59 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // a mismatched pointer, and a non-void return would leave the head field with no value.
     var init_fn: Air.Inst.Ref = .none;
     var init_param_tys: []const Type = &.{};
-    if (ctx_ty.toIntern() != .void_type) {
-        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-        if (try sema.namespaceLookup(block, src, ctx_ns, str_init)) |init_nav| {
-            const init_ref = try sema.analyzeNavVal(block, src, init_nav);
-            const init_decl_ty = sema.typeOf(init_ref);
-            if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
-                return sema.fail(block, src, "ZContext.init must be a function", .{});
-            }
-            const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
-            // Checked before the argument-count checks below: they count the hidden zfn parameters a
-            // `zfn` carries, so a `zfn` hook would be reported as a stray-argument mismatch.
-            if (init_fn_info.is_zfn) return failZHookIsZFn(sema, block, init_nav, "init");
-            const init_params = init_fn_info.param_types.get(ip);
-            if (init_params.len == 0) {
-                return sema.fail(
-                    block,
-                    src,
-                    "ZContext.init must take *@This() as its first parameter",
-                    .{},
-                );
-            }
-            const self_ty = Type.fromInterned(init_params[0]);
-            const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
-            if (self_ty.toIntern() != expected_self_ty) {
-                return sema.fail(block, src, "ZContext.init must take *@This() as its first parameter, found '{f}'", .{
-                    self_ty.fmt(pt),
-                });
-            }
-            if (init_fn_info.return_type != .void_type) {
-                return sema.fail(block, src, "ZContext.init must return void, found '{f}'", .{
-                    Type.fromInterned(init_fn_info.return_type).fmt(pt),
-                });
-            }
-            // A comptime argument would have to arrive as an interned value, and a spawn site's
-            // argument tuple cannot carry one. Checked ahead of genericness because a non-type
-            // comptime parameter is what makes a function generic in the first place, and a hook
-            // spelled this way is a mistake rather than a deliberate generic.
-            for (0..init_params.len) |param_index| {
-                if (init_fn_info.paramIsComptime(@intCast(param_index))) {
-                    return sema.fail(block, src, "ZContext.init must not take comptime parameters", .{});
-                }
-            }
-            if (init_fn_info.is_generic or init_fn_info.is_var_args) {
-                return sema.fail(block, src, "ZContext.init must be neither generic nor variadic", .{});
-            }
-            // Zero-sized ctx is allowed: the receiver is still the field's own address
-            // (an empty field has an offset, just no bytes), and the call is emitted whether
-            // or not there is anything to write through it.
-            const init_param_buf = try sema.arena.alloc(Type, init_params.len - 1);
-            for (init_param_buf, init_params[1..]) |*param_ty, raw_ty| {
-                param_ty.* = Type.fromInterned(raw_ty);
-            }
-            init_param_tys = init_param_buf;
-            init_fn = init_ref;
+    const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
+    if (try sema.lookupZContract(block, src, ctx_ns, str_init)) |init_nav| {
+        const init_ref = try sema.analyzeNavVal(block, src, init_nav);
+        const init_decl_ty = sema.typeOf(init_ref);
+        if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
+            return sema.fail(block, src, "ZContext.init must be a function", .{});
         }
+        const init_fn_info = zcu.typeToFunc(init_decl_ty).?;
+        // Checked before the argument-count checks below: they count the hidden zfn parameters a
+        // `zfn` carries, so a `zfn` hook would be reported as a stray-argument mismatch.
+        if (init_fn_info.is_zfn) return failZHookIsZFn(sema, block, init_nav, "init");
+        const init_params = init_fn_info.param_types.get(ip);
+        if (init_params.len == 0) {
+            return sema.fail(
+                block,
+                src,
+                "ZContext.init must take *@This() as its first parameter",
+                .{},
+            );
+        }
+        const self_ty = Type.fromInterned(init_params[0]);
+        const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
+        if (self_ty.toIntern() != expected_self_ty) {
+            return sema.fail(block, src, "ZContext.init must take *@This() as its first parameter, found '{f}'", .{
+                self_ty.fmt(pt),
+            });
+        }
+        if (init_fn_info.return_type != .void_type) {
+            return sema.fail(block, src, "ZContext.init must return void, found '{f}'", .{
+                Type.fromInterned(init_fn_info.return_type).fmt(pt),
+            });
+        }
+        // A comptime argument would have to arrive as an interned value, and a spawn site's
+        // argument tuple cannot carry one. Checked ahead of genericness because a non-type
+        // comptime parameter is what makes a function generic in the first place, and a hook
+        // spelled this way is a mistake rather than a deliberate generic.
+        for (0..init_params.len) |param_index| {
+            if (init_fn_info.paramIsComptime(@intCast(param_index))) {
+                return sema.fail(block, src, "ZContext.init must not take comptime parameters", .{});
+            }
+        }
+        if (init_fn_info.is_generic or init_fn_info.is_var_args) {
+            return sema.fail(block, src, "ZContext.init must be neither generic nor variadic", .{});
+        }
+        // Zero-sized ctx is allowed: the receiver is still the field's own address
+        // (an empty field has an offset, just no bytes), and the call is emitted whether
+        // or not there is anything to write through it.
+        const init_param_buf = try sema.arena.alloc(Type, init_params.len - 1);
+        for (init_param_buf, init_params[1..]) |*param_ty, raw_ty| {
+            param_ty.* = Type.fromInterned(raw_ty);
+        }
+        init_param_tys = init_param_buf;
+        init_fn = init_ref;
     }
 
     const task_ptr_ty = try pt.ptrType(.{ .child = task_ty.toIntern() });
@@ -8165,76 +8169,73 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // `dependency loop detected` failure would otherwise report).
     var on_finish_nav: InternPool.Nav.Index.Optional = .none;
     var on_finish_ptr_ty: InternPool.Index = .none;
-    if (ctx_ty.toIntern() != .void_type) {
-        const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-        if (try sema.namespaceLookup(block, src, ctx_ns, str_on_finish)) |hook_nav| {
-            // Route the declaration through the standard function-reference path: besides
-            // resolving its type, this queues the hook body for codegen, which the pass relies
-            // on when it emits the terminal call. An ordinary fn is never runtime-known, so this
-            // emits no instruction; repeats after the first resolution are no-ops.
-            _ = try sema.analyzeNavRef(block, src, hook_nav);
-            const hook_ty = Type.fromInterned(ip.getNav(hook_nav).typeOf(ip));
-            if (hook_ty.zigTypeTag(zcu) != .@"fn") {
-                return sema.fail(block, src, "ZContext.on_finish must be a function", .{});
-            }
-            const hook_info = zcu.typeToFunc(hook_ty).?;
-            // Same rule, same order as `init` above.
-            if (hook_info.is_zfn) return failZHookIsZFn(sema, block, hook_nav, "on_finish");
-            const hook_params = hook_info.param_types.get(ip);
-            if (hook_params.len != 2) {
-                return sema.fail(
-                    block,
-                    src,
-                    "ZContext.on_finish must take *@This() and *@Task() as its two parameters",
-                    .{},
-                );
-            }
-            const hook_self_ty = Type.fromInterned(hook_params[0]);
-            const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
-            if (hook_self_ty.toIntern() != expected_self_ty) {
-                return sema.fail(block, src, "ZContext.on_finish must take *@This() as its first parameter, found '{f}'", .{
-                    hook_self_ty.fmt(pt),
-                });
-            }
-            const hook_task_ty = Type.fromInterned(hook_params[1]);
-            if (hook_task_ty.toIntern() != task_ptr_ty.toIntern()) {
-                return sema.fail(block, src, "ZContext.on_finish must take *@Task() as its second parameter, found '{f}'", .{
-                    hook_task_ty.fmt(pt),
-                });
-            }
-            if (hook_info.return_type != .void_type) {
-                return sema.fail(block, src, "ZContext.on_finish must return void, found '{f}'", .{
-                    Type.fromInterned(hook_info.return_type).fmt(pt),
-                });
-            }
-            // A comptime argument arrives as an interned value and the pass has none to pass
-            // here. Checked ahead of genericness for the reason spelled out on `init` above.
-            for (0..hook_params.len) |param_index| {
-                if (hook_info.paramIsComptime(@intCast(param_index))) {
-                    return sema.fail(block, src, "ZContext.on_finish must not take comptime parameters", .{});
-                }
-            }
-            if (hook_info.is_generic or hook_info.is_var_args) {
-                return sema.fail(block, src, "ZContext.on_finish must be neither generic nor variadic", .{});
-            }
-            // The call is emitted by the pass, so it needs the interned function value's exact
-            // pointer type, not just the declared function type. The value is fully resolved by
-            // the reference path above; asking again here is the same per-compilation fact, and
-            // reading `fully_resolved` earlier would be a race with analysis rather than a
-            // declaration question.
-            try pt.ensureNavValUpToDate(hook_nav);
-            const hook_status = ip.getNav(hook_nav).status.fully_resolved;
-            const hook_ptr_ty = try pt.ptrTypeSema(.{
-                .child = ip.typeOf(hook_status.val),
-                .flags = .{
-                    .alignment = hook_status.alignment,
-                    .is_const = hook_status.is_const,
-                    .address_space = hook_status.@"addrspace",
-                },
-            });
-            on_finish_nav = hook_nav.toOptional();
-            on_finish_ptr_ty = hook_ptr_ty.toIntern();
+    if (try sema.lookupZContract(block, src, ctx_ns, str_on_finish)) |hook_nav| {
+        // Route the declaration through the standard function-reference path: besides
+        // resolving its type, this queues the hook body for codegen, which the pass relies
+        // on when it emits the terminal call. An ordinary fn is never runtime-known, so this
+        // emits no instruction; repeats after the first resolution are no-ops.
+        _ = try sema.analyzeNavRef(block, src, hook_nav);
+        const hook_ty = Type.fromInterned(ip.getNav(hook_nav).typeOf(ip));
+        if (hook_ty.zigTypeTag(zcu) != .@"fn") {
+            return sema.fail(block, src, "ZContext.on_finish must be a function", .{});
         }
+        const hook_info = zcu.typeToFunc(hook_ty).?;
+        // Same rule, same order as `init` above.
+        if (hook_info.is_zfn) return failZHookIsZFn(sema, block, hook_nav, "on_finish");
+        const hook_params = hook_info.param_types.get(ip);
+        if (hook_params.len != 2) {
+            return sema.fail(
+                block,
+                src,
+                "ZContext.on_finish must take *@This() and *@Task() as its two parameters",
+                .{},
+            );
+        }
+        const hook_self_ty = Type.fromInterned(hook_params[0]);
+        const expected_self_ty = (try pt.ptrType(.{ .child = ctx_ty.toIntern() })).toIntern();
+        if (hook_self_ty.toIntern() != expected_self_ty) {
+            return sema.fail(block, src, "ZContext.on_finish must take *@This() as its first parameter, found '{f}'", .{
+                hook_self_ty.fmt(pt),
+            });
+        }
+        const hook_task_ty = Type.fromInterned(hook_params[1]);
+        if (hook_task_ty.toIntern() != task_ptr_ty.toIntern()) {
+            return sema.fail(block, src, "ZContext.on_finish must take *@Task() as its second parameter, found '{f}'", .{
+                hook_task_ty.fmt(pt),
+            });
+        }
+        if (hook_info.return_type != .void_type) {
+            return sema.fail(block, src, "ZContext.on_finish must return void, found '{f}'", .{
+                Type.fromInterned(hook_info.return_type).fmt(pt),
+            });
+        }
+        // A comptime argument arrives as an interned value and the pass has none to pass
+        // here. Checked ahead of genericness for the reason spelled out on `init` above.
+        for (0..hook_params.len) |param_index| {
+            if (hook_info.paramIsComptime(@intCast(param_index))) {
+                return sema.fail(block, src, "ZContext.on_finish must not take comptime parameters", .{});
+            }
+        }
+        if (hook_info.is_generic or hook_info.is_var_args) {
+            return sema.fail(block, src, "ZContext.on_finish must be neither generic nor variadic", .{});
+        }
+        // The call is emitted by the pass, so it needs the interned function value's exact
+        // pointer type, not just the declared function type. The value is fully resolved by
+        // the reference path above; asking again here is the same per-compilation fact, and
+        // reading `fully_resolved` earlier would be a race with analysis rather than a
+        // declaration question.
+        try pt.ensureNavValUpToDate(hook_nav);
+        const hook_status = ip.getNav(hook_nav).status.fully_resolved;
+        const hook_ptr_ty = try pt.ptrTypeSema(.{
+            .child = ip.typeOf(hook_status.val),
+            .flags = .{
+                .alignment = hook_status.alignment,
+                .is_const = hook_status.is_const,
+                .address_space = hook_status.@"addrspace",
+            },
+        });
+        on_finish_nav = hook_nav.toOptional();
+        on_finish_ptr_ty = hook_ptr_ty.toIntern();
     }
     // Both hooks are now checked against the one context type this compilation has, so publish
     // that type together with the validated on_finish declaration and pointer type: the pass
@@ -29804,23 +29805,65 @@ fn namespaceLookup(
     namespace: InternPool.NamespaceIndex,
     decl_name: InternPool.NullTerminatedString,
 ) CompileError!?InternPool.Nav.Index {
-    const pt = sema.pt;
-    const zcu = pt.zcu;
-    const gpa = sema.gpa;
     if (try sema.lookupInNamespace(block, namespace, decl_name)) |lookup| {
-        if (!lookup.accessible) {
-            return sema.failWithOwnedErrorMsg(block, msg: {
-                const msg = try sema.errMsg(src, "'{f}' is not marked 'pub'", .{
-                    decl_name.fmt(&zcu.intern_pool),
-                });
-                errdefer msg.destroy(gpa);
-                try sema.errNote(zcu.navSrcLoc(lookup.nav), msg, "declared here", .{});
-                break :msg msg;
-            });
-        }
+        if (!lookup.accessible) return failPrivateNamespaceDecl(sema, block, src, lookup.nav, decl_name);
         return lookup.nav;
     }
     return null;
+}
+
+/// The one diagnostic for a declaration that name resolution found but may not read: a private
+/// declaration in another file, and (in the z contract's stricter lookup) a private declaration in
+/// any file. Both paths name the declaration and point the note at its source.
+fn failPrivateNamespaceDecl(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    nav: InternPool.Nav.Index,
+    decl_name: InternPool.NullTerminatedString,
+) CompileError {
+    const zcu = sema.pt.zcu;
+    const gpa = sema.gpa;
+    return sema.failWithOwnedErrorMsg(block, msg: {
+        const msg = try sema.errMsg(src, "'{f}' is not marked 'pub'", .{
+            decl_name.fmt(&zcu.intern_pool),
+        });
+        errdefer msg.destroy(gpa);
+        try sema.errNote(zcu.navSrcLoc(nav), msg, "declared here", .{});
+        break :msg msg;
+    });
+}
+
+/// z-dialect: look up one declaration of the compilation contract -- the root `ZContext`, its
+/// `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The contract has readers in different
+/// files: Sema at each z site, and `std.ztask.Task` inside the standard library. A name is
+/// therefore either public or absent. The same-file accessibility rule is not enough: a private
+/// declaration would be visible to Sema when the z construct sits in the root file and invisible
+/// to the template, which would then disagree with Sema about the task head's payloads. A private
+/// declaration is a hard error here, not a fallback, so the two readers can never split.
+fn lookupZContract(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    namespace: InternPool.NamespaceIndex,
+    decl_name: InternPool.NullTerminatedString,
+) CompileError!?InternPool.Nav.Index {
+    if (try sema.lookupInNamespace(block, namespace, decl_name)) |lookup| {
+        if (!lookup.public) return failPrivateNamespaceDecl(sema, block, src, lookup.nav, decl_name);
+        return lookup.nav;
+    }
+    return null;
+}
+
+fn lookupZContractVal(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    namespace: InternPool.NamespaceIndex,
+    decl_name: InternPool.NullTerminatedString,
+) CompileError!?Air.Inst.Ref {
+    const nav = try sema.lookupZContract(block, src, namespace, decl_name) orelse return null;
+    return try sema.analyzeNavVal(block, src, nav);
 }
 
 fn namespaceLookupRef(
