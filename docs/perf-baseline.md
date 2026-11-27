@@ -976,3 +976,22 @@ comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所�
 **读法**：这一项把一处“为 3 个站点维持 200 行证明”的准入退回成拒绝：价值断言不受影响（回退路径
 本来就由两个负向钉覆盖），代价是这 3 个站点各付一次 caller-side 槽与拷贝，收益是常驻帧少 8–16 B
 且最脆的一段判据消失。§2.33 的“搬迁不是净增”因此不再适用于这三个单元：帧字节确实变小了。
+
+### 2.36 帧槽 load 的读数：每个 spill def 的 uses 与 loads（2026-11-28，本机，Debug）
+
+**口径**：指纹 `d1fb79bb`（`cat build/stage3/.source-stamp`；`spill-load` 事件落地的读数）。
+全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（728 例，85 个 unit；
+`run-tests-1128-014933`，**728/728 PASS**），把每个 `t_*.c.log` 的 `spill-load:` 行按字段求和。
+过渡读数：这一版只有 per-reader 形态，所以 `uses == loads` 恒成立，比值没有信息量；它记的是
+后面两级的**分母**（多少定义落槽、多少个 reader 需要 load），也是 `loads` 从 uses 上掉下来的起点。
+
+| 量 | 读数 |
+|---|---|
+| 落槽的寄存器值定义（`spill-load` 行数） | **333** |
+| reader 数（`uses=` 之和） | **422** |
+| load 数（`loads=` 之和） | **422** |
+| `uses/loads` | **1.000** |
+| `anchor_kind` 分布 | `def_reader` **333**（其余三类为 0：分组规则尚未发射） |
+
+语料含本项新增的 6 个钉子（8 个 def / 13 个 use）；扣掉它们，落地前的 722 例语料是
+**325 个 def / 409 uses / 409 loads**，比值同为 1.000。

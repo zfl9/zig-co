@@ -368,6 +368,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel
   arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup 内部循环放置；
   `zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
+- `spill-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个落槽的寄存器值定义一行，
+  只在它至少铺下一条 load 时打印（行缺席就是零，与 placement 家族同一约定）。`uses` 是被这个槽服务的
+  reader 数，`loads` 是实际铺下的 load 数，两者相等就是 per-reader 回退，差值就是共享节省的条数
+  ——`uses/loads` 是 load 共享唯一的收益观测面（`register-value-placement` 数的是放置，不是 load）。
+  `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
+  `def_reader`（load 就压在读它的 reader 上，寄存器值的 per-reader 回退）、`continuation`（同上，
+  但定义是 resume value，槽在 yield 续点之后才被填）、`body_first`（一个 body 内最早的那个 reader
+  一条 load 服务全组）、`container`（环容器的 preheader 一条 load 服务整个 drive 内重复的组）。一个
+  定义的 load 分处多个锚点时，这一行报最早的那一条，`loads` 仍然数全部。`check-spill-load.py`
+  （门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。

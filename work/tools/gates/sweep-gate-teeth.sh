@@ -17,6 +17,8 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
+#     the spill-load gate reads its own pins' run directory the same way (needs a prior
+#     `./work/gates.sh --only spill-load`, else that case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
 #     touches this tree's fixture (two of these cases run gates that compile).
 #
@@ -2573,6 +2575,85 @@ if grep -qE 'internal.zig:[0-9]+: pub fn .abi_only.' \
 else
     echo "SWEEP PASS pub_visibility_pub_export_abi: bare export left alone"
     pass=$((pass + 1))
+fi
+
+# Spill-load placement: the count line is the gate's only statement of how many loads one
+# definition costs, and it is printed only when at least one load was laid, so a line that
+# disappears must read as a failure rather than as zero. The run directory is the gate's own, so
+# these cases need a prior `--only spill-load` run and skip without one -- the pins themselves
+# compile, which is more than this sweep does elsewhere.
+prepare spill_load
+spill_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-spill-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    spill_run="$candidate"
+done
+if [ -z "$spill_run" ]; then
+    echo "SWEEP SKIP spill_load: no work/log/gate-spill-load run (run ./work/gates.sh --only spill-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$spill_run/." "$T/spill_load/"
+    spill_log="$(grep -ls 'spill-load:' "$T"/spill_load/t_*.c.log | head -1)"
+    python3 - "$spill_log" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "spill-load:" not in line]
+p.write_text("".join(lines))
+PY
+    expect_red spill_load 'stopped taking a slot' \
+        python3 "$TOOLS/check-spill-load.py" "$T/spill_load"
+fi
+
+# Spill-load placement: a body that lays fewer loads than its count line claims. The slot is found
+# the way the gate finds it -- one frame field written once and read twice -- and one of its two
+# loads is removed, which is the shape a grouping change leaves behind when one member never gets
+# its redirect.
+prepare spill_load_ir
+spill_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-spill-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    spill_run="$candidate"
+done
+if [ -z "$spill_run" ]; then
+    echo "SWEEP SKIP spill_load_ir: no work/log/gate-spill-load run (run ./work/gates.sh --only spill-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$spill_run/." "$T/spill_load_ir/"
+    python3 - "$T/spill_load_ir" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+load = re.compile(r"^\s*(%[-A-Za-z$._0-9]+) = load [^,\n]*, ptr (%[-A-Za-z$._0-9]+)")
+store = re.compile(r"^\s*store\b[^\n]*\bptr (%[-A-Za-z$._0-9]+)")
+worker = re.compile(r"^define [^\n]*@zfn-spill-load-body-first\.worker\([^\n]*\{$")
+for ir_path in sorted(root.glob("t_*.pre.ll")):
+    lines = ir_path.read_text(errors="replace").splitlines(True)
+    start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
+    if start is None:
+        continue
+    end = next(index for index in range(start, len(lines)) if lines[index] == "}\n")
+    # The body-first pin carries one slot, written once and read twice: removing the second load is
+    # the shape a broken grouping leaves behind, and the module holds hundreds of unrelated slots
+    # that the same shape test would otherwise find first.
+    stores = {}
+    loads = {}
+    for index in range(start, end):
+        found = store.match(lines[index])
+        if found is not None:
+            stores[found.group(1)] = stores.get(found.group(1), 0) + 1
+        found = load.match(lines[index])
+        if found is not None:
+            loads.setdefault(found.group(2), []).append(index)
+    candidates = [slot for slot, indexes in loads.items() if stores.get(slot) == 1 and len(indexes) == 2]
+    if not candidates:
+        sys.exit("the fixture case no longer has a one-store, two-load slot")
+    del lines[loads[candidates[0]][-1]]
+    ir_path.write_text("".join(lines))
+    break
+else:
+    sys.exit("missing the body-first pin's module: the gate ran no pins")
+PY
+    expect_red spill_load_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-spill-load.py" "$T/spill_load_ir"
 fi
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"

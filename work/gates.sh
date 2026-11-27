@@ -454,6 +454,13 @@ gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # pre-optimization IR of late_done, sparse_read, loop_switch and both_mut is the only evidence
 # (work/tools/gates/check-zfn-param-load.py).
 gate zfn-param-load python3 "$G/check-zfn-param-load.py"
+# Spill-load placement check: a value that crosses a suspension parks itself in a frame slot, and the
+# load that reads it back used to sit at every reader. Grouping the readers costs no correctness only
+# when no suspend point stands between the anchor and every reader it serves (a resumed drive enters
+# at a continuation and skips the load) and when the anchor stays behind the definition's own store.
+# Both halves are invisible to the program's result, so the pre-optimization IR and the `spill-load`
+# count line of six pins are the only evidence (work/tools/gates/check-spill-load.py).
+gate spill-load python3 "$G/check-spill-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their

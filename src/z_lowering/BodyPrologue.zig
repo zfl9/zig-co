@@ -683,6 +683,13 @@ fn redirectRead(
 /// separates from the definition then points at a fresh load of the slot, registered where that
 /// reader is emitted.
 ///
+/// The `spill-load` event is the only measurement of how many loads one definition costs: the
+/// placement counts say which values took a frame slot, not how often the slot is read back. One
+/// line per definition that lays at least one load (an absent line is zero, like the placement
+/// family), naming the first load's anchor and the number of loads against the number of readers
+/// they serve. The two numbers are the acceptance surface for load sharing: with one load per
+/// reader they are equal, and the gap is exactly the sharing that happened.
+///
 /// An operand walk that cannot model a reader returns `error.ZLoweringFail` through the failure
 /// sink; an allocation failure keeps travelling unchanged.
 pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
@@ -705,6 +712,10 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         try self.store_by_def.set(self.gpa, def, store);
         var spill_walker: RefRewriter = .{ .sema = self.sema };
         var user_cursor = self.emission_order.users.cursor(def);
+        var use_count: u32 = 0;
+        var load_count: u32 = 0;
+        var first_anchor: ?Air.Inst.Index = null;
+        var first_anchor_node: u32 = EmissionOrder.no_node;
         while (user_cursor.next()) |user| {
             if (user == def) continue;
             // The spill set was derived from this same predicate, so a read it does not report is
@@ -712,7 +723,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             // read would use the original value across the suspension the slot exists to survive.
             // The index holds laid-down users only, so a read without a node is the index and the
             // node table disagreeing, not a read to skip.
-            alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
+            const user_node = self.emission_order.pos_of.get(user) orelse
+                abortCompilation("a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
             // derived the set without it; `placeReads` skips the same set.
             if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
@@ -724,6 +736,20 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
                 },
                 else => return err,
             };
+            use_count += 1;
+            load_count += 1;
+            // The event names one anchor. A per-reader load makes that the reader itself, so the
+            // first one by emission position is the answer that does not depend on the order the
+            // users index happened to report them in.
+            if (first_anchor_node == EmissionOrder.no_node or user_node < first_anchor_node) {
+                first_anchor = user;
+                first_anchor_node = user_node;
+            }
+        }
+        if (first_anchor) |anchor| {
+            log.debug("spill-load: def={d} anchor={d} anchor_kind=def_reader uses={d} loads={d}", .{
+                @intFromEnum(def), @intFromEnum(anchor), use_count, load_count,
+            });
         }
     }
 }
