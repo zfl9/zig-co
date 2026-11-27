@@ -4,6 +4,7 @@
 // including the copy a call argument carries, so the suspended half reads what the first half
 // wrote. RUN=0 (done payload == 16: 5+1+10, hand-computed).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,9 +21,11 @@ zfn comp() u32 {
     return x;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

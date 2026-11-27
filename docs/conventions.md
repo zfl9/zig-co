@@ -16,7 +16,7 @@
 | 位置 | 性质 | 版本控制 |
 |---|---|---|
 | `docs/` | 文档（含索引与权威层级：`docs/README.md`） | ✅ git |
-| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放批量根的共享 import 模块（`batch.zig`），不是用例 | ✅ git |
+| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放用例共享的 import 模块（`batch.zig` 是批量根、`Heap.zig` 是泄露检查堆），不是用例 | ✅ git |
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃）；`tests-reject/lib/` 只放 helper，不是用例 | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
 | `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`、`iterator{,-reject}/`），入口在 `work/suites/` | ✅ git |
@@ -344,6 +344,11 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 
 - **严格断言强制**：结果不对直接 `@panic`（或 `return error.X`），
   杜绝只 print 不判——run-all 只看 rc，无断言的用例 = 假绿。
+- **新用例回收自己持有的内存**：堆用 `tests/lib/Heap.zig`，`deinit` 把仍存活的分配判成失败——
+  `std.testing.allocator` 的泄露检查属于 test runner，矩阵是 `build-exe` + 运行二进制，够不到它；
+  堆在底层是同一个 `DebugAllocator`，所以用例自己就能问同一个问题。task 用
+  `defer task.free(alloc)`，它要求任务已达 `.done` 或 `.canceled`（`free` 的 Debug 断言），
+  中途停下的用例先 `@cancel` 或驱动到终态。存量语料的回收面见 `open-issues.md`。
 - 转正模板见 `tests/zfn-generic-anytype-cross.zig`（头部注释写场景语义与覆盖点，main 内断言期望值）。
 - 探针五态分拣：ok+值对→转 tests/；优雅拒→tests-reject/；错值/崩→
   tests-bug/（记根因与路线）；废案→直接删，不留无断言文件。
@@ -369,8 +374,9 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `ZTaskContext`、自定义 `panic`/`@cImport` 等拿不准的形状退化为 legacy 单文件，绝不为了速度
   改变语义。用例源文件保持独立可编译，
   批量根只是 derived：`/tests/.z-batch-*.zig` 进 `.gitignore`，由生成器按内容寻址覆盖，
-  `--gc` 只允许手工或持有套件锁时清理陈旧根。`tests/lib/` 只放批量根 import 的共享模块
-  （`batch.zig`）；生成器与引擎只扫 `tests/*.zig`，不会把 helper 当用例。
+  `--gc` 只允许手工或持有套件锁时清理陈旧根。`tests/lib/` 只放用例 import 的共享模块
+  （批量根用的 `batch.zig`、泄露检查堆 `Heap.zig`）；生成器与引擎只扫 `tests/*.zig`，不会把
+  helper 当用例。
 
 ## 4. 日志与取证纪律
 
