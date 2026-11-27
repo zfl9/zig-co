@@ -7,7 +7,8 @@
 // is reached, and this site keeps the caller-side slot -- the same answer as the comptime-index
 // shape `tests/zcall-store-delivery-derived-index.zig`. The step compiler still refuses a runtime
 // index as a value the first drive computed; that guard is fail-closed for any place whose slice
-// value is itself a root.
+// value is itself a root. No current AIR shape produces one (Sema materializes the slice for a write
+// destination), so this case pins the load refusal and the index rule stays unpinned.
 //
 // Without this case a rule that replayed the slice temporary would still store 42 through the
 // caller-side slot on the ordinary path and stay green.

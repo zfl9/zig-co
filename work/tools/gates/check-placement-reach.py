@@ -58,7 +58,10 @@ through the interned `field` projection), a parameter's frame slot (`param` root
 caller-side slot all bottom out in a load -- a value rather than a place the delivery can derive
 again: a field of a parameter through the temporary Sema materialized for it, a comptime element of
 a slice parameter, the same element at a runtime index, and a cell whose pointer local is rewritten
-between the two stores.
+between the two stores. The `slice_elem_ptr` step's comptime-index rule is outside this group: a
+write destination's slice value reaches that step through the cell Sema materializes for it, and the
+load refusal comes first, so no case can pin the rule. The step stays as the fail-closed answer for
+a frontend that stops materializing the slice.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and

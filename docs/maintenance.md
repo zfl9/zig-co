@@ -174,6 +174,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
     （运行期索引是首驱算出的值），底部是 call 结果或运行期算术的 place 同此。
     语料里的负向形状是 `tests/zcall-store-delivery-derived-param-field.zig`、
     `...-derived-index.zig`、`...-derived-index-runtime.zig` 与 `...-rewritten-cell.zig`。
+    元素视图的索引判据目前没有语料钉：写目的地的 slice 值都是 Sema 为它物化的 cell 的 `load`，
+    先被上一条拒绝，只有“slice 值本身是根”的形状才走得到它。该步骤按前端演化保留（换
+    AstGen/Sema 后物化行为可能变化），判据本身仍是 fail-closed。
   步骤在**准入时**编好（`PlanTables.delivery_steps`），发射只按列表 append、不再解码一遍 AIR：
   `rewriteStorage` 会把用户形参的 `.arg` 改到帧槽 load、把提升局部的 `alloc` 改到 slot 指针，
   后者两种拼法都仍是可重发的 place，前者不是（load 是值），所以第二次走查会撞上准入从未准入的拼法。
