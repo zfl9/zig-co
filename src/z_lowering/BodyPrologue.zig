@@ -1037,14 +1037,7 @@ fn placeReads(
     var user_cursor = self.emission_order.users.cursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
-        const use_tag = AirView.tagOf(self.sema, user);
-        // A record the emitter lays no instruction down for is not a reader of this value: the
-        // flattening drops it, so a load placed before it would run with nothing to consume it.
-        if (TagSets.emitsNothing(use_tag)) continue;
-        // A store the callee's write already filled reads nothing (see `PlanTables.store_filled`),
-        // so its operand keeps naming the z instruction and the emitter lays no store down.
-        if (self.tables.store_filled.contains(user)) continue;
-        if (use_tag == .br and AirView.dataOf(self.sema, user).br.block_inst == def) continue;
+        if (!self.isEmittedRead(def, user)) continue;
         if (single) |value| {
             try self.redirectRead(&walker, user, def, value);
         } else {
@@ -1062,6 +1055,21 @@ fn placeReads(
             );
         }
     }
+}
+
+/// Whether `user` reads `def` in the emitted body: the filter every read placement shares, so a
+/// load is never hung on an instruction that reads nothing. A record the emitter lays no
+/// instruction down for is not a reader (the flattening drops it, and a load in front of it would
+/// have nothing to consume it); a store the callee's write already filled reads nothing (see
+/// `PlanTables.store_filled`), so its operand keeps naming the z instruction and the emitter lays
+/// no store down; a `br` whose target *is* the definition is that container's delivery, not a read
+/// of its result.
+fn isEmittedRead(self: *const BodyPrologue, def: Air.Inst.Index, user: Air.Inst.Index) bool {
+    const use_tag = AirView.tagOf(self.sema, user);
+    if (TagSets.emitsNothing(use_tag)) return false;
+    if (self.tables.store_filled.contains(user)) return false;
+    if (use_tag == .br and AirView.dataOf(self.sema, user).br.block_inst == def) return false;
+    return true;
 }
 
 /// A value-carrying container delivers its result into its own frame slot, or into the alloca
@@ -1135,8 +1143,17 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// there, with no slot and no consumer to write for. Only a read that crosses a further
 /// suspension needs the frame slot the resume value save fills, and its field pointer is laid
 /// down once per yield.
+///
+/// A framed resume value's reads are grouped exactly like a spilled register value's, and the
+/// `spill-load` event reports them the same way: the definition it names is the `@yield`
+/// instruction, and the slot's only write is the save laid down at that yield's continuation, so
+/// every anchor the grouping accepts is behind the write. A directly placed value is not grouped:
+/// its storage is the payload every dispatch rewrites, so a read may only use it in the segment
+/// the driver wrote it for, and its per-reader placement is that criterion's own answer.
 pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
+    const entry_root = self.emission_order.bodyEntry(0) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.tables.yield_frame_requests.items) |inst| {
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
@@ -1168,9 +1185,59 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             try self.emitted_body.append(self.gpa, field_ptr);
             break :frame_slot field_ptr;
         };
-        try self.placeReads(inst, yield_ty, .{ .slot = slot_ptr });
+        if (self.layout.yield_direct.contains(inst)) {
+            try self.placeReads(inst, yield_ty, .{ .slot = slot_ptr });
+            continue;
+        }
+        try self.placeGroupedYieldReads(inst, yield_ty, slot_ptr, entry_root);
     }
     return;
+}
+
+/// Lay down one framed resume value's loads: one per group of readers, exactly like a spilled
+/// register value. An unshared load names the read after the yield's continuation, which is why
+/// its anchor kind is `continuation` rather than `def_reader`.
+fn placeGroupedYieldReads(
+    self: *BodyPrologue,
+    inst: Air.Inst.Index,
+    yield_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    entry_root: u32,
+) FailureChannel.Error!void {
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
+    var user_cursor = self.emission_order.users.cursor(inst);
+    while (user_cursor.next()) |user| {
+        if (user == inst) continue;
+        if (!self.isEmittedRead(inst, user)) continue;
+        try readers.append(self.gpa, user);
+    }
+    if (readers.items.len == 0) return;
+    const def_node = self.emission_order.pos_of.get(inst) orelse
+        abortCompilation("a yield whose resume value takes a slot is not in the emission order: inst={d}", .{@intFromEnum(inst)});
+    var groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
+    defer groups.deinit(self.gpa);
+    var walker: RefRewriter = .{ .sema = self.sema };
+    const load_ty_ref = Air.internedToRef(yield_ty.toIntern());
+    for (groups.groups.items) |group| {
+        const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
+        try self.loads_before.add(self.gpa, group.anchor, load);
+        for (group.members.items) |user| {
+            try self.redirectRead(&walker, user, inst, load.toRef());
+        }
+    }
+    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+        "a framed yield with readers has no load group: inst={d}",
+        .{@intFromEnum(inst)},
+    );
+    const first_group = groups.groups.items[first];
+    log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        @intFromEnum(inst),
+        @intFromEnum(first_group.anchor),
+        first_group.kind.token(),
+        groups.totalMembers(),
+        @as(u32, @intCast(groups.groups.items.len)),
+    });
 }
 
 /// A suspension whose value has no runtime bits: a `z_yield` with a zero-width resume type, or a

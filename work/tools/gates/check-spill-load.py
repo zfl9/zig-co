@@ -1,49 +1,53 @@
 #!/usr/bin/env python3
-"""Check where the lowering places a spilled value's frame load.
+"""Check where the lowering places a frame slot's load.
 
-A value a suspension separates from one of its reads parks itself in a frame slot at its definition
-and is read back through that slot. The load used to sit at every reader, so one definition cost one
-load per reader. The placement rule now groups readers by where they run, in two steps:
+A value a suspension separates from one of its reads parks itself in a frame slot (a register value
+at its definition, a framed resume value at its yield's continuation) and is read back through that
+slot. The load used to sit at every reader, so one definition cost one load per reader. The
+placement rule now groups readers by where they run:
 
-  * readers of one body share the body's earliest reader as one load: the members of a body execute
-    in emission order, so the anchor runs before every member it serves, and the count per iteration
-    is unchanged;
+  * readers of one body share the body's earliest reader as one load: a body's members execute in
+    emission order, so the anchor runs before every member it serves and the count per iteration is
+    unchanged;
   * a group whose readers all repeat inside one drive and share an enclosing cycle container moves
     the load to the container's preheader, which runs once per entry instead of once per iteration;
   * anything the two steps cannot prove keeps one load per reader.
 
-Both the same-body anchor and the container anchor are only admissible when no suspend point stands
-between the anchor and every reader it serves: a drive that resumes at a continuation skips the load,
-and a reader on that path would then read a load that never ran. The anchor also has to stay behind
-the definition's own store, so a container that holds the definition cannot carry the load.
+An anchor is only admissible when no suspend point stands between it and every reader it serves: a
+drive that resumes at a continuation skips the load, and a reader on that path would then name a load
+that never ran. The anchor also has to stay behind the definition's store, so a container that holds
+the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
+position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of six corpus cases plus the `spill-load` count line of their
-compile logs:
+This gate reads the pre-optimization IR of nine corpus cases plus the `spill-load` count lines of
+their compile logs:
 
-  * two readers of one value in one segment: two loads, one per reader, until the same-body rule
-    collects them into one;
+  * two readers of one value in one segment: one same-body load for both;
   * two readers with a `@yield`, and two with a `zcall`, between them: two loads must stay, because
     the resumed drive enters between them;
   * two readers in the two arms of an `if`: two loads must stay, because neither rule covers readers
     of different bodies with no shared container;
-  * two readers in a loop body: one load per iteration today, one preheader load once the container
-    rule lands (the static count is one in both shapes, so the block it stands in is what is pinned);
-  * a value defined inside the loop body and read there: the load must stay behind its own store, not
-    move to the loop's preheader, where the second iteration would read the first one's bytes.
+  * two readers in a loop body: one preheader load for the drive, not one load per iteration;
+  * a value defined inside the loop body and read there: the load must stay behind its own store,
+    i.e. at a reader inside the loop, not at the loop's preheader, where the second iteration would
+    read the first one's bytes;
+  * three cases for a framed resume value: the same-body group, the two-readers-across-a-yield
+    shape, and the loop preheader. An unshared resume-value load names `continuation` rather than
+    `def_reader`: the slot's only write is the yield's continuation.
 
 The IR count is the number of loads through the frame field the definition owns. The field is found
-structurally -- the frame's one field that is stored once and loaded at least once, which is exactly
-the shape a spilled value gives its slot -- and every such field's load count must match one of the
-`spill-load` lines. Every one of those loads must be read by something: standing in the right place
-is not a placement, and a load nobody reads is what a reader re-pointed by another rewrite leaves
-behind. Every load must also come after its field's store in emission order, which is the position
-guard written down where the backend sees it.
+structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
+value with a slot gives its slot; the program counter is excluded by identity, because a body with
+one suspension stores it once too -- and the multiset of those fields' load counts must equal the
+`spill-load` lines' `loads`. Every one of those loads must be read by something: standing in the
+right block is not a placement, and a load nobody reads is what a reader re-pointed by another
+rewrite leaves behind.
 
-The shape the container rule must reject on its own -- a definition inside a container body, a reader
+The shape the container rule rejects on its own -- a definition inside a container body with a reader
 outside it -- is not constructible for a register value: AIR operands can only name instructions laid
-down before them, a body's instructions are contiguous, and a value's scope does not leave the body
-that defines it. The guard therefore has no red case of its own; the case above pins the same side of
-it (the definition inside the loop must keep its load inside the loop).
+down before them, a body's instructions are contiguous, and a value's scope does not leave its body.
+That guard therefore has no corpus case of its own; the loop-body-definition case pins the same side
+of it (the definition inside the loop keeps its load inside the loop).
 
 Usage:
     python3 work/tools/gates/check-spill-load.py [run-dir]
@@ -63,14 +67,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-spill-load"
-# case, expected (uses, loads) per `spill-load` line, expected anchor_kind, expected load placement.
+# case, expected (uses, loads) per `spill-load` line, the anchor kinds those lines may name, and the
+# expected placement of the frame load. A case with more than one definition (a spilled register
+# value beside a framed resume value) names the kinds it must stay within; the per-line pin is the
+# (uses, loads) pair, which is what grouping changes.
 CASES = (
-    ("zfn-spill-load-body-first", ((2, 1),), "body_first", "reader"),
-    ("zfn-spill-load-yield-between", ((2, 2), (1, 1)), "def_reader", "reader"),
-    ("zfn-spill-load-zcall-between", ((2, 2), (1, 1)), "def_reader", "reader"),
-    ("zfn-spill-load-if-arms", ((2, 2),), "def_reader", "reader"),
-    ("zfn-spill-load-loop-body", ((2, 1),), "container", "preheader"),
-    ("zfn-spill-load-container-def", ((1, 1),), "def_reader", "reader"),
+    ("zfn-spill-load-body-first", ((2, 1),), {"body_first"}, "reader"),
+    ("zfn-spill-load-yield-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
+    ("zfn-spill-load-zcall-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
+    ("zfn-spill-load-if-arms", ((2, 2),), {"def_reader"}, "reader"),
+    ("zfn-spill-load-loop-body", ((2, 1),), {"container"}, "preheader"),
+    ("zfn-spill-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
+    ("zfn-spill-load-resume-body-first", ((2, 1),), {"body_first"}, "reader"),
+    ("zfn-spill-load-resume-yield-between", ((2, 2), (1, 1)), {"continuation", "def_reader"}, "reader"),
+    ("zfn-spill-load-resume-loop-body", ((2, 1),), {"container"}, "preheader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
 EVENT = re.compile(
@@ -78,7 +88,7 @@ EVENT = re.compile(
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
-GEP = re.compile(r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$")
+GEP = re.compile(r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)(?:,.*)?$")
 LOAD = re.compile(r"^\s*(" + VALUE + r") = load (i8|" + VALUE + r"|[^,\n]*), ptr (" + VALUE + r")")
 STORE = re.compile(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")")
 SWITCH_ON = re.compile(r"^\s*switch i8 " + VALUE + r",")
@@ -231,7 +241,7 @@ def main(argv: list[str]) -> int:
         pins = run_pins(tuple(case for case, _, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run_dir = pins.run_dir
-    for case, expected, anchor_kind, placement in CASES:
+    for case, expected, anchor_kinds, placement in CASES:
         ir_path = run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
@@ -258,8 +268,8 @@ def main(argv: list[str]) -> int:
             kind = event.group(3)
             if kind not in ANCHOR_KINDS:
                 sys.exit(f"{case}: {event.group(0)}: `{kind}` is not in the anchor-kind closed set")
-            if kind != anchor_kind:
-                sys.exit(f"{case}: anchor_kind={kind}, expected {anchor_kind}: {event.group(0)}")
+            if kind not in anchor_kinds:
+                sys.exit(f"{case}: anchor_kind={kind}, expected one of {sorted(anchor_kinds)}: {event.group(0)}")
             uses, loads = int(event.group(4)), int(event.group(5))
             if loads < 1 or loads > uses:
                 sys.exit(f"{case}: {event.group(0)}: loads must be between 1 and uses")
@@ -302,7 +312,7 @@ def main(argv: list[str]) -> int:
         )
         preheader = is_preheader(body, blocks[0]) if len(blocks) == 1 else False
         shape = ",".join(f"{field}:{len(candidates[field][1])}" for field in sorted(candidates))
-        print(f"{case}: slot_loads={shape} blocks={','.join(blocks)} anchor_kind={anchor_kind}")
+        print(f"{case}: slot_loads={shape} blocks={','.join(blocks)} anchor_kinds={sorted(anchor_kinds)}")
         if placement == "preheader" and not preheader:
             sys.exit(f"{case}: the load in block {blocks[0]} is not a loop preheader")
         if placement == "reader" and preheader:
