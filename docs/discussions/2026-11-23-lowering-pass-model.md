@@ -192,7 +192,7 @@ promotion / spill / placement"五行就是这张表。
 
 `Delivery` 是第四件事：它判**一个 store 的目的地能不能在投放点重新派生**（`DeliveryPlace` = 根 ＋ 步骤
 列表）。它既不是放置也不是投递策略，是"place 在哪个 drive 派生"。四个根
-（`held`/`local`/`param`/`nav`）就是这条规则的边界；`local`/`nav` 根的**写者**不能重放（重放的
+（`constant_or_abi_arg`/`local`/`param`/`nav`）就是这条规则的边界；`local`/`nav` 根的**写者**不能重放（重放的
 是地点的派生与读回，见 `open-issues.md` 的投放点读回条目）。
 
 ### 3.4 帧版式：FrameLayout ↔ SlotLayout

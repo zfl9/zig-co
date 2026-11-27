@@ -165,8 +165,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   * `.rederived`：其余能重新派生的 place 走“投放点重发”这一支。准入的 `compileDeliveryPlace` 把它
     编成一张步骤列表（根 + `field_ptr`／`bitcast`／`slice_elem_ptr` 步骤），emitter 的
     `replayDeliveryPlace` 在 label 之后逐条 append。根只有四种，都是本 drive 已经命名的存储：
-    `held`（interned 常量地址或隐藏 `.arg`）、`local`（帧提升的局部槽）、`param`（形参帧槽）、
-    `nav`（`runtime_nav_ptr`）。`threadlocal` 只能这样救：它是 place，地址在施加写的那次 drive 里
+    `constant_or_abi_arg`（链接期常量地址或 zfn 隐藏 ABI `.arg`）、`local`（帧提升的局部槽）、
+    `param`（形参帧槽）、`nav`（`runtime_nav_ptr`）。`threadlocal` 只能这样救：它是 place，地址在施加写的那次 drive 里
     派生（spec §6.9 第 9 条），所以重发的 `runtime_nav_ptr` 才指向执行本 drive 的那条线程。用户
     自己存下的 TLS 指针值不受这条判据影响：那是**值**，求值点就在那里。
   * 底部是 load 的 place 不重发：`load` 是值，不是 place，重放会命名首驱算出的结果，所以整条
@@ -324,7 +324,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
   `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
   `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
-  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`held` 根，
+  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`constant_or_abi_arg` 根，
   前端把 `&g.field` 折成 interned 常量，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
   `direct=1`）与 `...-threadlocal-field.zig`（`nav` 根 + 投影，`direct=1`），
   `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 `load` 的 place，退回 slot，

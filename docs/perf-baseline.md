@@ -42,7 +42,7 @@
 | 直投 store 的目的地在投放点重新派生（`threadlocal` 可准入） | **`call-result-placement total=356 direct=77 stack=211 frame=68`**（2026-11-15，`9c8c86ea`，Debug，692 例） | `DeliveryPlace`：place 的纯计算在 label 之后按步骤重发；`derived-field` 与 `threadlocal-target` 转 `direct=1`，跨线程用例转正；读数与机制见 §2.29 |
 | 线程契约写成 §6.9，`place`／`value` 成词 | **`call-result-placement total=357 direct=78 stack=211 frame=68`**（2026-11-15，`d43a1a45`，Debug，694 例） | `z-spec.md` §6.9 的 R1–R6、`glossary.md` 的 place／value 两条、两个 `*-threadlocal-frozen-arg.zig` 钉子；发射未变，读数只增一例；机制与偏差见 §2.30 |
 | 直投 store 的投放点在重写后不再二次走查（步骤列表） | **`call-result-placement total=359 direct=80 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，696 例） | 准入编步骤、发射按位置重放，`StoreDestinationOrigin` 三个 tag；`derived-param-cast` 转正；读数与口径见 §2.31 |
-| store 目的地的两条组合钉子（全局字段 / `threadlocal` 字段） | **`total=361 direct=82 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，698 例） | 只加语料、编译器未改；`global-field` 走 `.field` 递推的 `held` 根，`threadlocal-field` 是 `nav` 根 + `field_ptr` 步骤；读数见 §2.32 |
+| store 目的地的两条组合钉子（全局字段 / `threadlocal` 字段） | **`total=361 direct=82 stack=211 frame=68`**（2026-11-16，`ef756ea4`，Debug，698 例） | 只加语料、编译器未改；`global-field` 走 `.field` 递推的 `constant_or_abi_arg` 根，`threadlocal-field` 是 `nav` 根 + `field_ptr` 步骤；读数见 §2.32 |
 | load 底 place 的准入（单写单元进帧 + `load` 步骤） | **`call-result-placement total=363 direct=85 stack=210 frame=68`**（2026-11-16，`8c2f1048`，Debug，699 例） | `singleWrittenCell` + `PromotionReason.delivery_cell` + `DeliveryStep.load`／`slice_elem_ptr`：`derived-param-field` 转 `direct=2`、`derived-index` 转 `direct=1`，反向对照 `rewritten-cell` 留 `stack=2`；帧代价与逐例读数见 §2.33 |
 | 单写单元的挂起前置条件 + 运行期索引反向对照 | **`call-result-placement total=364 direct=85 stack=211 frame=68`**（2026-11-16，`f1ac2d59`，Debug，700 例） | `singleWrittenCell` 的写点还要早于每个挂起点（cleanup body 的位置比较看不见“读先于写”）；新钉 `derived-index-runtime` 留 `direct=0 stack=1`；其余十五条逐字段不变，见 §2.34 |
 | 复现 | `python3 work/tools/shape-matrix.py metrics`；`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` | 口径见 §1；逐例日志仪器必须绕开批量 unit |
@@ -840,9 +840,9 @@ const …”）。
 本项把 `.rederived` 的两半合成一份：准入的 `compileDeliveryPlace` 把 place 编成“根 + `field_ptr`／
 `bitcast` 步骤”，发射的 `Emitter.replayDeliveryPlace` 在 continuation label 之后只按列表 append，不再
 二次解码 AIR。因此 `StoreDestinationOrigin` 折到三个 tag（`.undecided`／`.operand`／`.rederived`）：
-形参目的地与 interned 常量目的地分别成为 `param` 根与 `held` 根，`.param` 与常量那一半的 `.operand`
-随之消失。根只有四种：`held`（interned 常量或隐藏 `.arg`）、`local`（帧提升的局部槽）、`param`（形参
-帧槽）、`nav`（`runtime_nav_ptr`）。
+形参目的地与 interned 常量目的地分别成为 `param` 根与 `constant_or_abi_arg` 根，`.param` 与常量那一半的
+`.operand` 随之消失。根只有四种：`constant_or_abi_arg`（interned 常量或隐藏 `.arg`）、`local`（帧提升的
+局部槽）、`param`（形参帧槽）、`nav`（`runtime_nav_ptr`）。
 
 | 量 | 读数 |
 |---|---|
@@ -870,8 +870,8 @@ const …”）。
 两项补的都是**组合**，不是新判据：语料此前只分别钉住每条判据的叶子与投影，没有钉住叠在一起的形状。
 `global-field`（`tests/zcall-store-delivery-global-field.zig`）的目的地是 `<*u32, &g.hits>`——前端把
 `&g.hits` 折成一个 interned 常量指针，基址是 `g` nav 上的 `field`，所以准入走
-`constAddressSurvivesResume` 的 `.field` 递推、答 `held` 根零步骤，AIR 里没有投影指令（只有把结果指针
-交给 callee 的那条 `bitcast(*anyopaque, ...)`）。`threadlocal-field`
+`constAddressSurvivesResume` 的 `.field` 递推、答 `constant_or_abi_arg` 根零步骤，AIR 里没有投影指令（只有把
+结果指针交给 callee 的那条 `bitcast(*anyopaque, ...)`）。`threadlocal-field`
 （`tests/zcall-store-delivery-threadlocal-field.zig`）的目的地是 `runtime_nav_ptr` + `struct_field_ptr`，
 答 `nav` 根 + `field_ptr` 步骤；跨线程驱动是它的牙——同线程下“源码处取样”与“投放点取样”读到同一个
 实例，值断言分不开，只有让 worker 完成 drive 才能区分（worker 的 `g.hits` 必须是 42，主线程的必须是 0）。

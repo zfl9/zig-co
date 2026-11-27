@@ -51,14 +51,14 @@ correctly. The count line is the observable, and each pin is a minimal shape who
 only when the rule or the test does.
 
 The thirteen logic shapes cover every origin a destination can have and every step kind: an `alloc`
-the prologue redirected (`.operand`), a constant address (`held` root, bare and through the
-interned `field` projection), a parameter's frame slot (`param` root, bare and with a `bitcast`
-step), a promoted local's slot with a field projection (`local` root), and a `runtime_nav_ptr`
-(`nav` root, bare and with a field projection). The four shapes still on the caller-side slot all
-bottom out in a load -- a value rather than a place the delivery can derive again: a field of a
-parameter through the temporary Sema materialized for it, a comptime element of a slice parameter,
-the same element at a runtime index, and a cell whose pointer local is rewritten between the two
-stores.
+the prologue redirected (`.operand`), a constant address (`constant_or_abi_arg` root, bare and
+through the interned `field` projection), a parameter's frame slot (`param` root, bare and with a
+`bitcast` step), a promoted local's slot with a field projection (`local` root), and a
+`runtime_nav_ptr` (`nav` root, bare and with a field projection). The four shapes still on the
+caller-side slot all bottom out in a load -- a value rather than a place the delivery can derive
+again: a field of a parameter through the temporary Sema materialized for it, a comptime element of
+a slice parameter, the same element at a runtime index, and a cell whose pointer local is rewritten
+between the two stores.
 
 The three thread deliveries are the placement-side guard for the thread contract (`z-spec.md`
 §6.9): `tests/zcall-threadlocal-folded-const.zig` and
@@ -177,8 +177,9 @@ EXACT_SHAPES = (
     # refused them all -- still satisfies their value assertions. `compileStoreDestination` is the
     # discriminator: `prologue-stable` is the `.operand` origin (a frame `alloc` whose pointer the
     # entry zone derives), and every other `direct` case is `.rederived` with a place compiled into
-    # steps -- `global-target` is a constant address (a `held` root, no step), the two `param-target`
-    # cases are a parameter's frame slot (a `param` root; once outside a loop, once as a cycle
+    # steps -- `global-target` is a constant address (a `constant_or_abi_arg` root, no step), the
+    # two `param-target` cases are a parameter's frame slot (a `param` root; once outside a loop, once
+    # as a cycle
     # reader), `derived-param-cast` is that root plus a `bitcast` step, `derived-field` is a promoted
     # local's slot (`local` root) plus a field projection, and `threadlocal-target` is a
     # `runtime_nav_ptr` root whose address belongs to the thread running the drive. The four shapes
@@ -220,9 +221,9 @@ EXACT_SHAPES = (
     ("zcall-store-delivery-global-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     # A field of a global: the frontend folds `&g.field` into one interned constant pointer whose
-    # base is a `field` off the nav, so the place is still a `held` root with no step and the
-    # admission's `constAddressSurvivesResume` recurses through the `field` arm instead of meeting a
-    # projection instruction.
+    # base is a `field` off the nav, so the place is still a `constant_or_abi_arg` root with no step
+    # and the admission's `constAddressSurvivesResume` recurses through the `field` arm instead of
+    # meeting a projection instruction.
     ("zcall-store-delivery-global-field", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,
      {"direct": 1, "stack": 0, "frame": 0}),
     ("zcall-store-delivery-threadlocal-target", CALL_RESULT_LINE, CALL_RESULT_PLACEMENTS,

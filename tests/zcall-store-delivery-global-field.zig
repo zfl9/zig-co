@@ -1,16 +1,17 @@
 // A `zcall` result whose destination is a field of a global struct. Expect: 42.
 //
 // The frontend folds `&g.hits` into one interned constant pointer whose base is a `field` off the
-// `g` nav, so the place is a `held` root with no step: the admission never decodes a projection for
-// it, and the predicate that admits it is `constAddressSurvivesResume`'s `field` arm -- the nav is
+// `g` nav, so the place is a `constant_or_abi_arg` root with no step: the admission never decodes a
+// projection for it, and the predicate that admits it is `constAddressSurvivesResume`'s `field`
+// arm -- the nav is
 // not thread-local and the projection only adds a fixed byte offset, so the address is the same on
 // every drive. The count line in `check-placement-reach.py` (`direct=1 stack=0`) is the pin: a
 // refusal reads back through the caller-side slot and still stores 42, so the value cannot tell the
 // two answers apart.
 //
 // Contrast `tests/zcall-store-delivery-global-target.zig`, which stores into the global itself and
-// pins the bare `held` root, and `...-derived-field.zig`, whose projection is an AIR instruction
-// over a promoted local and therefore carries a `field_ptr` step.
+// pins the bare `constant_or_abi_arg` root, and `...-derived-field.zig`, whose projection is an AIR
+// instruction over a promoted local and therefore carries a `field_ptr` step.
 const std = @import("std");
 
 pub const ZTaskContext = struct {

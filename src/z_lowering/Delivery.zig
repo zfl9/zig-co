@@ -70,11 +70,12 @@ pub const DeliveryPlace = struct {
 /// that performs the store already holds, so replaying it yields this drive's address rather than the
 /// one the first drive parked.
 pub const DeliveryRoot = union(enum) {
-    /// The value itself, with no instruction to emit: a hidden `.arg` this drive receives (the frame
-    /// pointer a slot pointer is projected off) or an interned constant address. Neither is rewritten,
-    /// and neither depends on which drive or thread asks. "Held" means already in hand here, never a
-    /// value saved across a suspension.
-    held: Air.Inst.Ref,
+    /// The value itself, with no instruction to emit: the zfn hidden ABI argument this drive receives
+    /// (the frame pointer a slot pointer is projected off) or an interned constant address. Both name
+    /// the same value on every drive and every thread -- the ABI argument is handed to each drive, and
+    /// the constant's address is settled before the program runs -- so neither needs a fresh
+    /// derivation after the label.
+    constant_or_abi_arg: Air.Inst.Ref,
     /// A promoted local's storage. The prologue derives the same field pointer for the local's slot, so
     /// the replay names the slot the prologue fills; a local the promotion decision kept on the stack
     /// is refused, because its `alloc` names the first drive's stack.
@@ -83,8 +84,10 @@ pub const DeliveryRoot = union(enum) {
     /// `.arg` itself holds no address on any drive (`airArg` lowers it to `undef`), so the slot is the
     /// only way to name it.
     param: ParamSlot,
-    /// A `threadlocal` nav's address, asked of the drive -- and therefore the thread -- that runs the
-    /// step. Its payload is comptime only, so the copy is the same question the source asked.
+    /// A runtime nav's address, asked of the drive -- and therefore the thread -- that runs the step:
+    /// the frontend emits the `runtime_nav_ptr` for a nav whose address is only known at runtime
+    /// (thread-local storage, a dllimport, a pcrel relocation). Its payload is comptime only, so the
+    /// copy is the same question the source asked.
     nav: Air.Inst.Index,
 };
 
@@ -215,10 +218,12 @@ fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Ai
 /// `collectCallResults` never sees that tag. The refusal is stated here rather than left to the step
 /// compiler, because the compiler accepts an `.arg` leaf for the projections.
 ///
-/// A `threadlocal` global is `.rederived` rather than a constant: its address is a `runtime_nav_ptr`
-/// whose payload is comptime only, so replaying it after the label is what makes the address belong
-/// to the thread running this drive. `constAddressSurvivesResume`'s `isThreadlocalNav` check stays as
-/// a guard for a frontend that ever interns such a pointer as a constant.
+/// A nav the frontend only names at runtime is `.rederived` rather than a constant: its address is a
+/// `runtime_nav_ptr` whose payload is comptime only, so replaying it after the label answers the
+/// question on the drive -- and the thread -- running it. Thread-local storage is the first case, but
+/// not the only one: a dllimport and a pcrel relocation are runtime navs too, and the same arm covers
+/// them. `constAddressSurvivesResume`'s `isThreadlocalNav` check stays as a guard for a frontend that
+/// ever interns a thread-local pointer as a constant.
 ///
 /// A `comptime_alloc` base is refused as well: its storage belongs to the Sema that interned it, and
 /// `lowerPtr` marks the base unreachable, so it is not a runtime address this pass can hand a child.
@@ -374,7 +379,7 @@ fn compileDeliveryPlace(
         // `toInternedAllowNone` is the only other encoding it has.
         const interned_idx = ref.toInternedAllowNone() orelse return null;
         if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned_idx)) return null;
-        return DeliveryRoot{ .held = ref };
+        return DeliveryRoot{ .constant_or_abi_arg = ref };
     };
     if (AirView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
         const base = try compileDeliveryPlace(sema, tables, user_params, field_ptr.base) orelse return null;
@@ -418,7 +423,7 @@ fn compileDeliveryPlace(
         .arg => if (paramSlotField(user_params, dest_inst)) |field|
             DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } }
         else
-            DeliveryRoot{ .held = ref },
+            DeliveryRoot{ .constant_or_abi_arg = ref },
         else => null,
     };
 }

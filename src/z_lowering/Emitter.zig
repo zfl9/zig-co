@@ -357,7 +357,7 @@ fn replayDeliveryPlace(self: *Emitter, place: DeliveryPlace) Zcu.SemaError!Air.I
 fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.Ref {
     return switch (root) {
         // No instruction: an interned constant address, or a hidden `.arg` this drive receives.
-        .held => |ref| ref,
+        .constant_or_abi_arg => |ref| ref,
         // A promoted local: the same field pointer the prologue derives for the local's slot, so
         // the address is this drive's frame field and not the first drive's stack slot.
         .local => |alloc_inst| blk: {
@@ -387,9 +387,9 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
             try self.emitted_body.append(self.gpa, param_load);
             break :blk param_load.toRef();
         },
-        // A `threadlocal` nav: ask again here, so the address belongs to the drive -- and the
-        // thread -- that performs the store. The payload is comptime only, so the copy is the
-        // same question the source's instruction asked.
+        // A runtime nav: ask again here, so the address belongs to the drive -- and the thread --
+        // that performs the store. The payload is comptime only, so the copy is the same question
+        // the source's instruction asked.
         .nav => |nav_inst| blk: {
             const copy = try self.writer.appendInst(.{
                 .tag = .runtime_nav_ptr,

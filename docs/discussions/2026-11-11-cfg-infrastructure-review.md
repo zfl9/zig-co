@@ -153,7 +153,7 @@ backend 的参数序号），它在支配意义上“可见”，但它的值对
 > 落地时这句话变成了一个比“prologue-stable”更宽的判据（`compileStoreDestination`）：
 > 要求的不是“由序言派生”，而是“目的地能在 continuation 上取到”。`.operand` 是帧提升的
 > `alloc`（由序言派生的 field pointer 代表）；前端 interned 成常量的地址（全局存储、匿名声明存储，
-> 以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）走 `.rederived` 的 `held` 根，因为它们
+> 以及从它们出发的 `field`／`eu_payload`／`opt_payload` 投影）走 `.rederived` 的 `constant_or_abi_arg` 根，因为它们
 > 根本不以指令形式落地，也就没有“上一个 drive 的值”可读。
 > 形参靠 `param` 根：投放点重读 frame 的 param 槽，所以答案不赌 `rewriteStorage` 把那条 load 放在
 > 哪里。`threadlocal` 目的地不能靠常量回答（地址按线程稳定、不按 task），它同样走 `.rederived`：
