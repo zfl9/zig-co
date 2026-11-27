@@ -361,6 +361,35 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 `call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
 `run-unit.sh z_lowering`。
 
+### 存量语料的内存回收（迁移进行中）
+
+**现状（2026-11-27 读数）**：`tests/`、`tests-bug/`、`tests-probe/` 共 841 例（不含
+`tests/lib/`）。709 例声明 `GeneralPurposeAllocator`，其中 669 例从不 `deinit`；739 例
+`@spawn`，其中 690 例从不 `task.free`；两者都干净 38 例，`tests/` 里 `@spawn` 但从不 `free`
+的 673 例。
+短进程让泄漏不可见，代价是语料从不执行 `free`／`deinit` 这两条路径，那里的 lowering 缺陷没有
+用例能报。新用例按 `conventions.md` §3 走 `tests/lib/Heap.zig` 与 `defer task.free(alloc)`。
+
+**为什么不能一次机械替换**：`task.free` 在 Debug 下断言 `state == .done or .canceled`
+（`lib/std/ztask.zig`），defer 只在用例保证终态时成立。`tests/` 的漏例分两类：547 例的每一次
+`@resume` 都在 `while (… == .yielded)` 里（循环只在终态退出，可以安全 defer）；其余 136 例
+的 resume 不在驱动循环里（每例 0 到 8 次不等），须逐例读终态——立刻 `.done`、单次 resume 到
+`.done`、以及经 `@cancel` 到 `.canceled` 的可以直接 defer，中途停下且尚未终态的必须先取消
+或驱动到底。另有 26 例用非 GPA 分配器 spawn（`page_allocator` 不上报泄漏，但 `free` 仍要加）；
+`tests-bug/` 的 ICE 铁证保持原样，修好转正时一并回收。
+
+**迁移步骤**：
+
+1. 547 例机械替换：`var gpa…` → `var heap: Heap = .{}` ＋ `defer heap.deinit()`（堆声明在前，
+   它的 defer 最后执行），每个 `@spawn` 后加 `defer <task>.free(<alloc>)`；已调用 `free` 的用例
+   只换堆，不重复加。
+2. 136 例逐例读：按上一条的三档终态形状决定 defer 的位置，或补 `@cancel`。
+3. 26 例非 GPA spawn 单独处理。
+4. 收口：全量矩阵（当前 717 例）＋ `gates.sh`，读数写回本节。
+
+**验收**：全量矩阵绿且没有用例触发 `Heap.deinit` 的泄漏 panic；`free`／`deinit` 路径由语料
+实际执行（删掉任一用例的 `free` 应当红）。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `c0b30ca66242c16bc1598d96c68588d40c5d70f8da3fbad65e0358ff86abf2e0`
