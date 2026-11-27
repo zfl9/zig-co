@@ -16,16 +16,16 @@
 **定性**：不是缺陷，是一条**已确认的优化缺口**，排期执行。跨挂起点的 register value 按“每个需要 load
 的 crossing user 一条 frame load”落，`@yield` resume value 同样按 reader 各一条；`ParamReaders` 的
 “每组一条 load”只服务形参。三条路共用 `loads_before`／`redirectRead`／`assertSplicesLaid`，差别在
-**分组判据**，不在发射能力。形参槽在 body 之前由调用者写好，spill 槽的写点在 body 内部且可能重执行，
-这就是 spill 侧多出的一层证明。
+**分组判据**，不在发射能力。形参槽在 body 之前由调用者写好，spill 槽的写点在 body 内部；后者不涉及
+指针别名或逃逸（槽的地址从不出现在 AIR 操作数里，`slot_of` 只有三个读者），设计记录 §6.0 逐条列出。
 
 **本次范围与裁定**（用户裁定 2026-11-28）：纳入 `register_value` 与 `resume_value` 两个
 `FrameSlotSource`；`alloc`／`call_result`／`value_container` 不做（判词与重开判据在
 `closed-issues.md`）；分支汇合的共同支配点（规则 C）不做（同上）；cleanup body 里的 spill user 保持
 per-user load，按判据缺失记录（不做理由在本文档）。
 
-**设计与实现顺序、分组规则（A 同体同段／B 容器 preheader）、两条守卫（锚点→组员无挂起点；store 支配
-且不重执行）、读数与门、钉子与早期信号**：
+**设计与实现顺序、分组规则（A 同体同段／B 容器 preheader）、三条守卫（槽私有性；锚点→组员无挂起点；
+store 支配锚点）、读数与门、钉子与早期信号**：
 `discussions/2026-11-28-frame-slot-load-sharing.md`。落地后规则进 `maintenance.md`、读数进
 `perf-baseline.md`，本条目随之关闭。
 

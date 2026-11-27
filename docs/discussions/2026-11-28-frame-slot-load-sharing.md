@@ -21,7 +21,8 @@
 - **形参是特例**：`ParamReaders` 的四态放置（reader／cleanup entry／容器 preheader／序言）已经证明
   这套“按执行位置分组、每组一条 load、组内全部重定向”是可行的。spill 路径与它的差别不在发射能力
   （两者共用 `LoadsBefore`／`redirectRead`／`assertSplicesLaid`），而在**分组判据**：形参槽在 body
-  跑第一句之前就由调用者写好，spill 槽的写点在 body 内部、且可能重执行。
+  跑第一句之前就由调用者写好，spill 槽的写点在 body 内部。后者并不比前者难：槽的地址从不出现在
+  AIR 操作数里，所以没有指针别名、逃逸或“第二个写者”的形状，见 §6.0。
 - **判据比条目里写的多一条**：`@yield`／`zcall` 的续点是 drive 的**重新进入点**，挂在锚点上的 load 在
   resume 驱动里不执行，所以“组员必须能从锚点一次到达而不穿挂起点”是硬条件，不是优化。条目里“两个 use
   之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。
@@ -105,18 +106,21 @@ def 与若干 crossing user 同属一个 body（`emission_order.body_of` 相等�
 user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 
 - `driveRootSet` 单根，容器在该根之后（判据同形参：严格不等式 `container_node < root_node`）；
-- **def 侧守卫**：def 不在同一 drive 内重复（`hasCycleWithinDrive(def)` 为假），或被同一个容器包住；
+- **def 在容器之外**（§6.2 的位置守卫：容器在 def 之前即拒绝，若 def 本就在容器 body 内则这些
+  user 属规则 A，不归这里）；
 - **锚点到组员无挂起点**（同规则 A 的第一条守卫，容器到组员）。
 
 则锚点取最外层 cycle 容器（`loads_before[container]`）。多根／根在容器内／同容器 root 不一致／def
-侧守卫不成立 → 回退规则 A（若组内还有非环 user）或 per-user load。
+在容器内 → 回退规则 A（若组内还有非环 user）或 per-user load。
 
 规则 B 是唯一会改变执行频率的一级，也是收益的主要来源（省掉“不进入该 cycle 的 drive”的序言 load，
 与形参同源）。
 
-**锚点的频率不得变差**：若锚点本身在同一个 drive 环上而组内有 user 不在那个环上（典型：循环体内的
-最早 user 与循环之后的 user），则锚点每轮执行、user 只执行一次，共享反而是回退。这类形状一律留在
-规则 A 之外，退回 per-user load。
+**锚点的频率不得变差**（代价判据，不是正确性判据）：锚点每轮执行、而某个组员只执行一次时，共享把
+一次 load 换成了多次。这条在规则 B 上成立的理由是位置而不是频率：锚点是容器、组员在容器 body 内，
+两者的迭代次数由同一个容器决定；规则 A 同理（锚点与组员同一个 body）。它的作用是给规则扩展设一道
+栅：任何新锚点都必须先回答“它的迭代次数是否不多于每个被服务的 user”，而本轮的两种规则不需要这道
+检查（证明形式见 §6.2）。
 
 ### 规则 C —— 分支汇合的共同支配点：不做
 
@@ -125,7 +129,46 @@ user 分散在不同臂时，需要“发射前的指令级支配”才能选出
 是本次最大的一块新分析，而规则 A 已经吃掉“同体”这一最常见形状。判词与重开判据在
 `docs/closed-issues.md`。
 
-## 6. 两条守卫（spill 独有）
+## 6. 三条守卫
+
+### 6.0 槽的私有性：为什么这里没有指针别名或逃逸问题
+
+共享一条 load 的语义前提是“槽的字节在一组 reader 之间只被一个写者、在一个可见的点上写过”。先验地这
+有两个问题要问：**用户能不能拿到槽的地址**（从而通过 pass 看不见的路径改它），以及**槽会不会被第二次
+写**（重执行或第二个写者）。逐项核对如下。
+
+**一、槽的地址从不出现在 AIR 操作数里。** `spill.slot_of` 在全仓只有三个消费者：
+`SlotLayout.placeSpilledValues` 是唯一写者（`frame.appendLocalSlot` ＋ `put`），
+`BodyPrologue.emitSpills` 读出槽号后只做三件事——发 field pointer、`appendStore`、把指针交给
+`loadRedirect` → `appendLoad`，`PlacementAudit` 只读 `count()` 做计数对账。那个 field pointer 只进
+上面这两种指令，**从不进入用户可见的操作数**：`redirectRead` 改写的是 reader 对 **def** 的引用
+（换成 load 的结果），不是把槽指针交给用户。所以“用户经另一个指针写这个槽”不是分析出来不发生，
+是**结构上没有命名它的路径**。这条事实是 §6.1／§6.2 两个判据的基础，也是本优化与 `alloc` promotion
+的分界线。
+
+**二、`register_value` 槽承载的是值快照，不是被跟踪的存储。** `def` 是 Sema 的一条值定义，槽里放的是
+它那次求值的结果。用户代码不可能持有这个槽的地址，也就不存在“某个指针别名它、从别处写它”的形状。
+对照 `FrameSlotSource.alloc`（用户 `var` 被 promotion 进 `locals` 组）：`&local` 是**用户可见地址**，
+`rewriteStorage` 把它的每个 use 重定向到槽指针，于是用户可以把地址存进全局、传给函数、放进 slice，
+**任意路径、任意次数**写那个槽。那正是 `AllocStorage` 的逃逸／跨挂起分析要处理的问题，也与本优化
+无关：那边根本没有 pass 插入的 load，读到的是用户自己的 `load`。
+
+**三、一个 def 的槽只有一个写点。** `StoreByDef.set` 用 `alwaysAssert` 拒绝同一 def 的第二个 store，
+`emitSpills` 是唯一写者、每个 def 访问一次，所以“槽在本次写之后、下一次写之前只持这一次的值”是结构
+事实。因此跨挂起点共享是安全的另一个依据：挂起期间没有第二个写者能污染槽。
+
+**四、两个 def 的槽不重叠。** `FrameLayout.appendLocalSlot` 每次都 `appendSlot` 给独立偏移，**帧内槽位
+复用当前不做**（判词在 `closed-issues.md` 的“帧内槽位复用”一条），所以不存在“别人的 store 落到我的
+槽上”。这条是本次不做槽位复用带来的附带保障；将来若启用复用，本节的第一条论证（槽私有）就失效，
+必须重新审视。
+
+**五、已知的契约边界（不是证明，但要知道）**：`@task()` 被 `lowerZTaskInst` 改写成 hidden task arg 的
+bitcast，而 frame 是同一块分配的尾随部分。用户若拿 task 指针做指针算术可以摸到 frame，但这已在
+`z-spec.md` §4.1 的 hidden-regions 契约之外（用户整块写入被类型系统拒），不属于本优化要防的形状。
+
+**六、真正要防的不是别名，是“锚点在 store 之前”。** 没有别名问题，并不等于任何锚点都合法：两个 def 的
+槽不重叠（第四条），所以“读到一个还没被写过的槽”不会得到别人的值；但槽在 body 的首部进入时可能还是
+上一次执行留下的字节，所以“锚点必须被该 def 的 store 支配”仍然必要。下一节把它写成位置判据。
 
 ### 6.1 进入点守卫：锚点 → 组员无挂起点
 
@@ -138,21 +181,32 @@ user 分散在不同臂时，需要“发射前的指令级支配”才能选出
 yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判据是**从锚点到每个组员**的单向、无挂起点，
 不是“同 body”。
 
-### 6.2 def 侧守卫：store 支配锚点，且不在锚点之外重新执行
+### 6.2 位置守卫：store 支配锚点（不是频率）
 
-- **store 支配锚点**：def 的 `store_by_def` 条目由 `Emitter.emitBody` 紧跟在 def 之后落盘，所以
-  “def 在发射序上早于锚点、且 def 所在 body 是锚点 body 或它的祖先”是“store 支配锚点”在本次范围内
-  的证明形式；本次不做跨容器的完整序号比较，证明不出来就回退。
-- **def 不得在锚点之外重新执行**：`hasCycleWithinDrive(def)` 为真意味着 store 每轮都跑，锚点若在环外
-  就读到“上一轮的值”。除非锚点被**同一个**容器包住（§5 规则 B 的第三个条件），一律不共享。
-- 这两条守卫必须各有单独负钉子（anchor 与 user 之间夹 `@yield`；def 在环内、use 在环后）。
+**判据只有一句**：锚点在 def 的 `store_by_def` store 之后。两条规则下它的证明形式不同：
+
+- 规则 A：锚点是同 body 内 `pos_of` 最小的 user；`redirectRead` 只改 def 的**读者**，而 AIR 的操作数
+  只能引用已定义的指令，所以每个 user 在发射序上都晚于 def，锚点也在 store 之后。**由构造保证，
+  不需要额外检查**。
+- 规则 B：锚点是容器。def 在容器 body **内**时容器在 def 之前 ⇒ **必须拒绝**（这类 user 本就该走规则
+  A）；def 在容器之外时容器在 def 之后 ⇒ 通过。
+
+值得记下的是“频率”在这里为什么**不是**正确性判据。看上去危险的形状是“def 在环内每轮重写槽、use 在环
+后读到上一轮的值”，但它要求同一个值既在环内定义、又在环外被读，而这在语言层面构造不出来：能跨环
+内外被读的只有 `var`（`alloc`，走 promotion）与形参（走 `ParamReaders`），一个寄存器值的作用域不会
+越过它所在的 body。所以规则 A／B 下锚点与组员处在同一迭代层次，`hasCycleWithinDrive(def)` 的真假不
+改变共享的正确性——它只可能影响代价，而迭代次数相同使代价也相同。
+
+这条守卫必须有自己的负钉子：**def 在容器 body 内、user 也在容器 body 内时走规则 A（锚点是 user，
+不是容器）**；一个把这两种情况混在一起、对容器内 def 也挂容器锚点的实现，会在第二次迭代读到上一轮的
+值。
 
 ## 7. 复用顺序与可用的对照
 
 三级规则里，“证明与谁共用”是策略，“怎么铺”是引擎。落点建议：
 
 - 策略按 source 分，写在 `BodyPrologue` 内：`register_value` 与 `resume_value` 各有自己的 collect 与
-  def 侧守卫（两者的判据差异见 §9，守卫本身见 §6），**不合并成一个内部 `switch (source)` 的大函数**。
+  位置守卫（两者的判据差异见 §9，守卫本身见 §6），**不合并成一个内部 `switch (source)` 的大函数**。
 - 引擎抽一份（`Group` 表 ＋ 每锚点一条 load ＋ 全组 `redirectRead` ＋ 每锚点审计行 ＋ 每个组员
   断言），`ParamReaders` 与新的 spill 分组共用。`ParamReaders` 的 cleanup／cycle 分类**不进**引擎：
   它回答的“reader 的执行上下文”两种 source 的证据不同。
@@ -191,14 +245,16 @@ red-path 案例（它覆盖能注入输入的源-reading 门，新门正在其�
 2. 两个 use 之间夹 `@yield`／`zcall`（同 body）→ **保持 2 条**（§6.1 进入点守卫，这是错码线）；
 3. use 分散在两个 `if` 臂 → 保持 2 条（规则 A／B 都不覆盖，作为“不硬凑共享”的反向钉）；
 4. 循环内一个 use、每轮一遍 → 保持 1 条（防把它提到环外或拆成多条）；
-5. def 在环内、use 在环后 → 不得共享（§6.2 守卫的负钉子）；
-6. 循环体内的最早 user（每轮）＋ 循环之后的 user（一次）→ 不得共享（锚点频率变差）；
+5. def 在容器 body 内、use 也在容器 body 内 → 走规则 A 的 user 锚点，**不挂容器锚点**（§6.2 位置守卫
+   的负钉子：挂到容器上会在第二次迭代读到上一轮的值）；
+6. def 在容器内、user 在容器之外（能走到容器 join 的形状）→ 不得挂容器锚点（同一守卫的另一侧）；
 7. 每个组员的 `redirectRead` 必须替换到引用（`alwaysAssert` 已内置），门再断言每条 load 都有使用者。
 
 `resume_value` 纳入后追加：resume save 是 `Emitter.emitYield` 在 continuation label 之后发的
 `payload load → slot store`（`emitYieldResumeSave`），所以它的写点是**续点**，“store 支配锚点”由构造
-直接成立（每 drive 一次），§6.2 不适用；§6.1 仍然适用，且表现为“组员必须在同一个 yield 之后”。钉子取
-“同一续点后的两个 use 共享一条 load”与“两个 use 分居 yield 两侧 → 各一条”。
+直接成立（每 drive 一次），§6.2 的位置判据对它没有可失败的形状；§6.1 仍然适用——组员必须与紧邻的
+那个 yield 处在同一段。钉子取“同一续点后的两个 use 共享一条 load”与“两个 use 分居两个 yield
+两侧 → 各一条”。
 
 **收口**（`docs/maintenance.md` §1.4 的“改放置判据”档）：全量 `run-tests` ＋ `run-reject` ＋
 `run-unit` ＋ `gates`，逐项对照 `alloc-placement`／`register-value-placement`／`locals-placement`／
@@ -226,7 +282,7 @@ red-path 案例（它覆盖能注入输入的源-reading 门，新门正在其�
 2. **规则 A**（`register_value`）：同体分组。频率中性，正／负钉子 ＋ 门 pin。落完重测四条放置读数，
    预期 `frame-bytes` Δ0。
 3. **规则 A**（`resume_value`）：判据比 spill 简单（§9），复用同一引擎，验证引擎抽象站得住。
-4. **规则 B**：容器 preheader ＋ def 侧守卫。这一级才动执行频率，先在读数上确认“规则 A 之后还有多少
+4. **规则 B**：容器 preheader ＋ 位置守卫。这一级才动执行频率，先在读数上确认“规则 A 之后还有多少
    def 是多 load 且落在环上”，再决定值不值得做。
 5. **收口**：`docs/maintenance.md` 加一节（同 §1.2.8 的格式，条目名是改帧槽 load 放置）、`glossary`
    的 `spill` 行补一句 load 共享、`perf-baseline.md` 记一行读数、`open-issues.md` 清条目。
@@ -238,8 +294,8 @@ red-path 案例（它覆盖能注入输入的源-reading 门，新门正在其�
 - **信号 2**：规则 A 之后 `frame-bytes` 或任一条放置计数变化。说明锚点动到了发射序，回退。
 - **信号 3**：需要给 `loads_before` 引入“锚点不在 `emission_order.order` 里”的新形状。那超出
   `assertSplicesLaid` 与 `emitLoadsFor` 的现有假设，停下来重新设计。
-- **信号 4**：def 在环内、use 在环后的形状被读成“可共享”，或锚点与组员之间夹了挂起点仍被共享。
-  这两条都是错码而不是慢，所以 §8 的钉子 2 与 5 是硬门。
+- **信号 4**：锚点与组员之间夹了挂起点仍被共享，或对容器 body 内的 def 挂了容器锚点。这两条都是
+  错码而不是慢，所以 §8 的钉子 2 与 5 是硬门。
 - **信号 5**：语料里“同 body crossing user”绝大多数成对跨挂起点。那规则 A 的收益接近零（每组只剩一条
   use），应按读数重新排期，而不是放宽 §6.1。
 
