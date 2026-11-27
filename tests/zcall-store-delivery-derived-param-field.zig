@@ -16,6 +16,7 @@
 // answers apart.
 // Expect: 3.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -43,8 +44,9 @@ zfn bump_loop(p: *Counter, n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var c: Counter = .{ .hits = 0, .misses = 0 };
     {
         const t = try @spawn(alloc, bump_ordinary, .{&c});

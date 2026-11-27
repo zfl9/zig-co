@@ -13,6 +13,7 @@
 // every one of these stores the right value on the slot path too.
 // Expect: 2.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -35,8 +36,9 @@ zfn bump_rewritten(p: *Counter, q: *Counter) u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var a: Counter = .{ .hits = 0, .misses = 0 };
     var b: Counter = .{ .hits = 0, .misses = 0 };
     const t = try @spawn(alloc, bump_rewritten, .{ &a, &b });

@@ -25,6 +25,7 @@
 // Both answers produce 42 on the completed path, so each phase needs its own assertion.
 // Expect: 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -42,8 +43,9 @@ zfn store_through_param(p: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var x: u32 = 0;
     {
         const t = try @spawn(alloc, store_through_param, .{&x});

@@ -13,6 +13,7 @@
 // pins the bare `constant_or_abi_arg` root, and `...-derived-field.zig`, whose projection is an AIR
 // instruction over a promoted local and therefore carries a `field_ptr` step.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -33,10 +34,11 @@ zfn store_global_field() u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    var heap: Heap = .{};
+    defer heap.deinit();
     {
-        const t = try @spawn(gpa.allocator(), store_global_field, .{});
-        defer t.free(gpa.allocator());
+        const t = try @spawn(heap.allocator(), store_global_field, .{});
+        defer t.free(heap.allocator());
         while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 42) return error.BadResult;
@@ -47,8 +49,8 @@ pub fn main() !void {
     // changes between drives, so the second delivery must land on the same field.
     g = .{ .hits = 0, .note = 0 };
     {
-        const t = try @spawn(gpa.allocator(), store_global_field, .{});
-        defer t.free(gpa.allocator());
+        const t = try @spawn(heap.allocator(), store_global_field, .{});
+        defer t.free(heap.allocator());
         while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (g.hits != 42) return error.BadStoreAgain;

@@ -26,6 +26,7 @@
 // `threadlocal var`, which the predicate refuses.
 // Expect: 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -45,10 +46,11 @@ zfn store_global() u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    var heap: Heap = .{};
+    defer heap.deinit();
     {
-        const t = try @spawn(gpa.allocator(), store_global, .{});
-        defer t.free(gpa.allocator());
+        const t = try @spawn(heap.allocator(), store_global, .{});
+        defer t.free(heap.allocator());
         while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 42) return error.BadResult;
@@ -59,8 +61,8 @@ pub fn main() !void {
     // its own to skip.
     g = 0;
     {
-        const t = try @spawn(gpa.allocator(), store_global, .{});
-        defer t.free(gpa.allocator());
+        const t = try @spawn(heap.allocator(), store_global, .{});
+        defer t.free(heap.allocator());
         if (t.state != .yielded) return error.WantParked;
         @cancel(t, {});
         while (t.state == .yielded) @resume(t, {});

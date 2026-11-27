@@ -3,6 +3,7 @@
 // pre-optimization IR (and its unlikely branch weights); this case pins the observable half -- the
 // defer runs exactly once on the cancel path, before the terminal `.canceled`.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -22,9 +23,9 @@ zfn worker(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const normal = try @spawn(alloc, worker, .{41});
     while (normal.state == .yielded) @resume(normal, {});

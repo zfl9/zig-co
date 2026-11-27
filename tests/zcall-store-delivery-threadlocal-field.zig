@@ -15,6 +15,7 @@
 // what makes the two answers differ. Reading the source's instruction instead of replaying the nav
 // would leave the worker's field at 0 and write the main thread's.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -48,9 +49,10 @@ fn drive(shared: *Shared) void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), store_threadlocal_field, .{});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), store_threadlocal_field, .{});
+    defer t.free(heap.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});

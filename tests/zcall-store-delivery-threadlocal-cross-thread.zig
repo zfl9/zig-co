@@ -9,6 +9,7 @@
 // drive's instantiation into the frame and write the main thread's `g` from the worker's drive, so
 // both halves are asserted: the worker's instance must hold 42 and the main thread's must stay 0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -41,9 +42,10 @@ fn drive(shared: *Shared) void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), store_threadlocal, .{});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), store_threadlocal, .{});
+    defer t.free(heap.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});

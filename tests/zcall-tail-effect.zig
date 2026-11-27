@@ -3,6 +3,7 @@
 // finished. The `zcall-tail-cancel` gate pins the guard in the pre-optimization IR; this case pins
 // the effect counter staying at zero on the cancel path and being bumped once on normal completion.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -26,9 +27,9 @@ zfn worker(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const normal = try @spawn(alloc, worker, .{1});
     while (normal.state == .yielded) @resume(normal, {});

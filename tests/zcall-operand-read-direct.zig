@@ -6,6 +6,7 @@
 //
 // Expect: 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -23,9 +24,10 @@ zfn operand_read(seed: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), operand_read, .{41});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), operand_read, .{41});
+    defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;

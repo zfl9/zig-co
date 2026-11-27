@@ -6,6 +6,7 @@
 // the three tail sites have no `task.canceling` load; `root_pure` is the positive control, because
 // its continuation has more calls after the first site and therefore keeps the guard.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
@@ -49,9 +50,9 @@ zfn root_pure(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const done = try @spawn(alloc, root_pure, .{41});
     while (done.state == .yielded) @resume(done, {});

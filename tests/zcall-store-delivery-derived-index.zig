@@ -10,6 +10,7 @@
 // `...-derived-index-runtime.zig` for the same load-bottomed place at a runtime index.
 // Expect: 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -27,10 +28,11 @@ zfn store_through_index(arr: []u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
+    var heap: Heap = .{};
+    defer heap.deinit();
     var storage = [_]u32{ 0, 0, 0 };
-    const t = try @spawn(gpa.allocator(), store_through_index, .{storage[0..]});
-    defer t.free(gpa.allocator());
+    const t = try @spawn(heap.allocator(), store_through_index, .{storage[0..]});
+    defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;
