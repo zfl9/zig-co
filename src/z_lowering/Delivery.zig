@@ -103,7 +103,13 @@ pub const DeliveryStep = union(enum) {
     field_ptr: FieldProjection,
     /// A cast of the previous step.
     bitcast: Air.Inst.Ref,
-    /// An element view over a slice value the previous step produced.
+    /// An element view over a slice value the previous step produced. Kept although no current AIR
+    /// shape reaches it: a write destination's slice value always comes from the cell Sema
+    /// materializes for it, and that `load` is refused, so no corpus case exercises this step. A
+    /// frontend that stops materializing the slice -- a port to a newer AstGen/Sema may -- makes it
+    /// reachable again, and the comptime-index rule in `compileDeliveryPlace` is what keeps that
+    /// shape sound. Delete it only together with evidence that no frontend can name the slice
+    /// place without that cell.
     slice_elem_ptr: ElemProjection,
 };
 
@@ -401,7 +407,11 @@ fn compileDeliveryPlace(
             break :blk base;
         },
         // An element view over a slice value the steps derive. The index must be comptime: a runtime
-        // index is a value the first drive computed, and replaying it would name that drive's.
+        // index is a value the first drive computed, and replaying it would name that drive's. No
+        // current AIR shape reaches this arm -- a write destination's slice value is a `load` of the
+        // cell Sema materializes, which the tag switch refuses -- so this rule has no corpus pin. It
+        // stays for a frontend that names the slice place without that cell (see
+        // `DeliveryStep.slice_elem_ptr`).
         .slice_elem_ptr => blk: {
             const elem = AirView.dataOf(sema, dest_inst).ty_pl;
             const bin = AirView.headerOf(sema, Air.Bin, dest_inst, elem.payload).data;
