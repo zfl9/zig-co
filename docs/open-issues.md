@@ -240,44 +240,49 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 
 ### 存量语料的内存回收（`tests/` 已收口）
 
-**现状（2026-11-27 读数）**：`tests/`、`tests-bug/`、`tests-probe/` 共 841 例（不含
-`tests/lib/`）。`tests/` 的 717 例里 657 例持有 `Heap`、659 例调用其 `deinit`（多出的两例
-原本就调用 GPA 的 `deinit` 并检查返回值），705 例 `@spawn` 全部 `free`；余下 12 例没有
-`spawn`。`tests-probe/` 的 14 例 run-probe 语料已同步回收：`tests-probe/lib` symlink 到
-`../tests/lib`，探针直接 import 同一个 `Heap`（`defer deinit` 在任务 `defer free` 之前声明，
-因此最后执行），task 逐个 `free`；余下 6 例 spawn 没有 `free`、2 例旧 GPA 没有
-`deinit`，都是 `multi-module-context/`／`cross-module-inline/`／`cross-targets/` 的手工测量
-或交叉编译夹具，不进 `run-probe.sh`。`tests-bug/` 当前为空；其中的 `void` caller 直投 ICE
-转正到 `tests/zcall-void-caller-local-store.zig` 时已按用例纪律持有 `Heap` 并释放任务句柄。
+**现状（2026-11-27 读数）**：`tests/` 718 例、`tests-probe/` 92 个源文件（14 例 run-probe
+语料 + 手工夹具）、`tests-bug/` 为空（不含 `tests/lib/`）。`tests/` 的 659 例持有 `Heap`
+并在退出时检查；706 例 `@spawn` 中 704 例显式 `free`／`settle_and_free`，余下 2 例是 OOM
+用例（spawn 预期失败，不产生任务可释放），12 例没有 `spawn`。仍直接持有 GPA 的 41 例中只有
+3 例检查 `deinit`，其余按需转 `Heap`，属于回收面余量。`tests-probe/` 的 14 例 run-probe 语料
+已同步回收：`tests-probe/lib` symlink 到 `../tests/lib`，探针直接 import 同一个 `Heap`
+（`defer deinit` 在任务 `defer free` 之前声明，因此最后执行），task 逐个 `free`；余下 6 例
+spawn 没有 `free`、2 例旧 GPA 没有 `deinit`，都是 `multi-module-context/`／
+`cross-module-inline/`／`cross-targets/` 的手工测量或交叉编译夹具，不进 `run-probe.sh`。
+`tests-bug/` 中的 `void` caller 直投 ICE 转正到 `tests/zcall-void-caller-local-store.zig`
+时已按用例纪律持有 `Heap` 并释放任务句柄。
 
 短进程让泄漏不可见，代价是语料从不执行 `free`／`deinit` 这两条路径，那里的 lowering 缺陷没有
-用例能报。`tests/` 现在每条持有堆的用例都在退出时检查，泄漏会打印分配栈并让该例失败。
+用例能报。持有 `Heap` 的用例都在退出时检查，泄漏会打印分配栈并让该例失败；直接持有 GPA 的
+用例仍有不检查 `deinit` 的余量，见现状。
 
 **为什么不能一次机械替换**：`task.free` 在 Debug 下断言 `state == .done or .canceled`
-（`lib/std/ztask.zig`），defer 只在用例保证终态时成立。567 例的每一次 `@resume` 都在
-`while (… == .yielded)` 里（循环只在终态退出，可以安全 defer）；其余 138 例按显式 resume
-序列、取消路径或立即 `.done` 逐例处理；其中没有用户驱动循环、只需清理停放句柄的用例
+（`lib/std/ztask.zig`），defer 只在用例保证终态时成立。迁移时分拣：567 例的每一次 `@resume`
+都在 `while (… == .yielded)` 里（循环只在终态退出，可以安全 defer）；其余 138 例按显式
+resume 序列、取消路径或立即 `.done` 逐例处理；其中没有用户驱动循环、只需清理停放句柄的用例
 统一改用 `tests/lib/task.zig` 的 `settle_and_free`，它在释放前先取消并驱动到终态；带语义化
 resume 值的少数用例保留自己的驱动序列。句柄存进结构体、数组或 cond/switch 分支的例子按各自
 的写入点回收。OOM 用例的 spawn 从未成功，不产生任务可释放。
 
-**验收**：全量矩阵 717/717；抽掉任一用例的 `free` 会让 `Heap.deinit` 报出该 `@spawn` 的
-分配栈并失败。`tests-probe/` 与 `tests-bug/` 不进 `run-tests.sh`，其回收另排。
+**验收**：全量矩阵 718/718；在持有 `Heap` 的用例里抽掉任一用例的 `free`，`Heap.deinit`
+会报出该 `@spawn` 的分配栈并失败。`spawn-align-request` 用自定义计数分配器，它的 `free`
+走同一个分配器（并复用头里保存的长度与对齐），不受 `Heap` 的泄漏检查覆盖。`tests-probe/`
+与 `tests-bug/` 不进 `run-tests.sh`，其回收另排。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f11b55e6ac4aecaf74d2bf7056a3e078e058f72c855f06d4db5f4bd5480e57b2`
+指纹 `660bf6c15a4d687f9fc0194e5ff9efec81214ad35b8f2b54bb0ae8faada266f2`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-27）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **718/718 PASS**；`./work/run-reject.sh` **118/118 REJECT**；
+全量 `./work/run-tests.sh` **718/718 PASS**；`./work/run-reject.sh` **123/123 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **120/120**（`z_lowering` 过滤 **71/71**）；
 `./work/gates.sh` **pass=48 red=0 skip=0 (total=48)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**138/138**。
+**138/138**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
-发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。上一指纹
-`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
+发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
+指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
 ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 `resume-after-done-panics` 是用例头标注的 safety-only 形状）、ReleaseSmall 全量 **715/716**
 （同一 safety-only 用例）；三档的 iterator 均为 **19/19 PASS**。两份拒绝语料只在 Debug 跑过；

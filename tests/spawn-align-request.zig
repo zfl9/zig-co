@@ -60,6 +60,7 @@ pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
     const head_align = @alignOf(@Task());
     const task = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
+    defer task.free(count_alloc);
     while (task.state == .yielded) @resume(task, {});
     const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, task.alloc_align));
     std.debug.print("allocs={d} align={d} head_align={d} vec_align={d} alloc_align={d} " ++
