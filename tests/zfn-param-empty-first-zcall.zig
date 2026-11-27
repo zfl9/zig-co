@@ -7,6 +7,7 @@
 // Coverage: child-call setup skips the slot-less parameter, the callee reads it back from slot 0,
 // and the value survives a suspend/resume cycle.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,9 +27,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 11) return error.Want11;
 }

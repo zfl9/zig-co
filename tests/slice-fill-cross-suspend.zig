@@ -2,6 +2,7 @@
 // with a zcall: the slice header and the element pointer cross the suspend, and the arm that
 // follows the loop is the leaf's own unreachable tail. Expect 3*7 = 21.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -29,9 +30,11 @@ zfn worker() u32 {
     return sum + @as(u32, @intCast(data.len));
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 21) return error.Want21;
 }

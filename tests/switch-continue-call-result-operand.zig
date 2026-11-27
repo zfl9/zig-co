@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const State = enum { start, done };
 
@@ -32,9 +33,11 @@ zfn machine() State {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, machine, .{});
+    defer root.free(alloc);
     while (root.state == .yielded) @resume(root, .{});
     if (picks != 1) return error.SnapshotViolation;
     if (root.state.done != .done) return error.SnapshotViolation;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V72 graduated: a zfn returns a struct value (a composite return value across a suspend) -- a
 // local Pair crosses the suspend
 // and its field values are assembled correctly for the return; main destructures and asserts.
@@ -15,9 +16,11 @@ zfn job() Pair {
     return Pair{ .a = save, .b = p.b };
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done.a != 3 or rt.state.done.b != 4) {
         std.debug.print("FAIL p02: got {any}\n", .{rt.state.done});

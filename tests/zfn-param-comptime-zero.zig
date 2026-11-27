@@ -3,6 +3,7 @@
 // slot rule from leaking into comptime positions.
 // Coverage: zero-bit comptime type/value arguments coexist with one runtime u32, which keeps slot 0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,9 +21,11 @@ zfn mixed(comptime e: Empty, comptime T: type, comptime v: void, x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const t = try @spawn(a, mixed, .{ Empty{}, void, {}, 41 });
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 42) return error.Want42;
 }

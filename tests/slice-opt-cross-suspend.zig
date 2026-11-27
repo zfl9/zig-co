@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = usize;
     pub const ResumeArg = struct {};
@@ -26,16 +27,20 @@ zfn root() usize {
     return @as(usize, f);
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r1 = try @spawn(a, root, .{});
+    defer r1.free(a);
     while (r1.state == .yielded) @resume(r1, .{});
     if (r1.state.done != 12) return error.FillWant12;
     for (buf_storage) |b| if (b != 3) return error.BufBad;
     const r2 = try @spawn(a, optLen, .{@as(?[]const u8, "hi")});
+    defer r2.free(a);
     while (r2.state == .yielded) @resume(r2, .{});
     if (r2.state.done != 2) return error.OptWant2;
     const r3 = try @spawn(a, optLen, .{@as(?[]const u8, null)});
+    defer r3.free(a);
     while (r3.state == .yielded) @resume(r3, .{});
     if (r3.state.done != 0) return error.NullWant0;
 }

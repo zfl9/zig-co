@@ -6,6 +6,7 @@
 // The `back_edge` control is the second half of the pin: a rule that kept both on the stack would
 // pass on the first zfn alone, and would be wrong here.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -42,9 +43,11 @@ zfn back_edge() u32 {
 }
 
 fn run(comptime f: anytype) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     return switch (t.state) {
         .done => |value| value,

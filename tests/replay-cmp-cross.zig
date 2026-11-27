@@ -1,6 +1,7 @@
 // `const b=x<10; x=50;` -> got 5
 // want 2 (a comparison bin_op is recomputed too). A bool value binding suffers the same.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -15,8 +16,10 @@ zfn job() u32 {
     return if (b) 2 else 5;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 2) {

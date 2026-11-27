@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = Pair;
     pub const ResumeArg = struct {};
@@ -15,9 +16,11 @@ zfn worker() Pair {
     return p;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
     while (rt.state == .yielded) @resume(rt, .{});
     // p.a=1+5=6, p.b=2+7=9 -- both frame slots survive their own segment

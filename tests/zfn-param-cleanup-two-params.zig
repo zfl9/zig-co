@@ -3,6 +3,7 @@
 // so the cost is one load per parameter per cancel, never one per drive; the normal (non-cancel)
 // defer path keeps its per-reader loads.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,9 +26,11 @@ zfn worker(k: u32, j: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{ 6, 5 });
+    defer t.free(alloc);
     @cancel(t, .{});
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .canceled) return error.WantCanceled;

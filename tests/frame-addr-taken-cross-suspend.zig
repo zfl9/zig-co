@@ -5,6 +5,7 @@
 // suspension, so every local has to be in the frame; a stack local would dangle when the lowered
 // zfn re-enters on resume.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -47,10 +48,12 @@ zfn int_launder() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     const t1 = try @spawn(gpa, bare_ptr, .{});
+    defer t1.free(gpa);
     while (t1.state == .yielded) @resume(t1, .{});
     switch (t1.state) {
         .done => |rv| if (rv != 6) return error.BarePtrFlowBroke,
@@ -58,6 +61,7 @@ pub fn main() !void {
     }
 
     const t2 = try @spawn(gpa, global_holder, .{});
+    defer t2.free(gpa);
     while (t2.state == .yielded) @resume(t2, .{});
     switch (t2.state) {
         .done => |rv| if (rv != 6) return error.GlobalHolderFlowBroke,
@@ -65,6 +69,7 @@ pub fn main() !void {
     }
 
     const t3 = try @spawn(gpa, ordinary_call_arg, .{});
+    defer t3.free(gpa);
     while (t3.state == .yielded) @resume(t3, .{});
     switch (t3.state) {
         .done => |rv| if (rv != 6) return error.CallArgFlowBroke,
@@ -72,6 +77,7 @@ pub fn main() !void {
     }
 
     const t4 = try @spawn(gpa, int_launder, .{});
+    defer t4.free(gpa);
     while (t4.state == .yielded) @resume(t4, .{});
     switch (t4.state) {
         .done => |rv| if (rv != 6) return error.IntLaunderFlowBroke,

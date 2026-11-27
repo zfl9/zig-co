@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): the sanctioned way to ignore a caught error is to OMIT the capture. Naming an
 // error value you never use is an error either way -- `catch |err| { _ = err; ... }` is rejected with
 // "error set is discarded" (Sema's zirEnsureResultNonError), and a dummy `catch |_|` is rejected with
@@ -30,9 +31,11 @@ zfn root() void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .done) return error.WantDone;
     if (arm_runs != 1) return error.ArmNeverRan;

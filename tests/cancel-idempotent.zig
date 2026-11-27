@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,9 +21,11 @@ zfn cooperator() u32 {
     return 5;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, cooperator, .{});
+    defer rt.free(gpa);
     if (rt.state != .yielded) return error.WantYieldedAfterSpawn;
     if (g_parks != 1) return error.FirstParkMissing;
     @cancel(rt, .{});

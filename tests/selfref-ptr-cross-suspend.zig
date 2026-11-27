@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V72 graduated: a self-referential struct across a suspend (n.next = &n) -- under the frame
 // promotion mechanism the local
 // alloc is itself allocated in a frame slot, so &n takes an in-frame address that stays stable
@@ -20,9 +21,11 @@ zfn job() u32 {
     return n.next.?.val;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 9) {
         std.debug.print("FAIL selfref-ptr: {d}\n", .{rt.state.done});

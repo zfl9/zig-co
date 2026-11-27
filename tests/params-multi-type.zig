@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -12,9 +13,11 @@ zfn worker(n: u32, p: Point, b: bool) u32 {
     return r + n + @intFromBool(b); // 30 + 2 + 1 = 33
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{ 2, Point{ .x = 10, .y = 20 }, true });
+    defer rt.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 33) return error.ValueMismatch;

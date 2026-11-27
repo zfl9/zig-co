@@ -2,6 +2,7 @@
 // Volatile keeps the store observable, which pins that the assignment is dropped by Sema (the pointee
 // has one possible value) rather than by the backend tolerating a zero-width write.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,9 +18,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

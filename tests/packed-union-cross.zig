@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Probe: packed union field read across a suspend (u32/f32 sharing a 32-bit layout; field access is
 // a bitcast chain).
 // Expect: the normal 7.
@@ -13,8 +14,10 @@ zfn job() u32 {
     return u.a;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 7) {

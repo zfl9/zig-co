@@ -2,6 +2,7 @@
 // chosen prong is read after the suspend, so both the unwrapped payload and the arm's own
 // unreachable tail have to survive the resume edge. Expect 100 + 12 = 112.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,9 +28,11 @@ zfn worker(n: u32) u32 {
     return v + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{@as(u32, 77)});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 112) return error.Want112;
 }

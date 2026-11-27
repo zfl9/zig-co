@@ -1,5 +1,6 @@
 // A parameter read in a loop that suspends: the loop reader keeps the single prologue load.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,9 +18,11 @@ zfn worker(k: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{3});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     // 3 * (0 + 1 + ... + 7) = 84
     if (t.state.done != 84) return error.ValueMismatch;

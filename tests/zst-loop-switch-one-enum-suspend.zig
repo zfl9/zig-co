@@ -3,6 +3,7 @@
 // without reading a value that has no bits, while the counter it crosses the suspension with keeps
 // its own slot.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const One = enum { only };
 
@@ -26,9 +27,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     var resumes: u32 = 0;
     while (t.state == .yielded) {
         resumes += 1;

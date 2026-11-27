@@ -12,6 +12,7 @@
 // resolution during replay plus memory-form suspend stores. The assertion below reflects the dual
 // role: leaf(7) via @spawn (70) + leaf(4) via zcall (40) + 1 = 111.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -24,6 +25,7 @@ zfn leaf(x: u32) error{OutOfMemory}!u32 {
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
 zfn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     const sub = try @spawn(gpa, leaf, .{7});
+    defer sub.free(gpa);
     // wait for the spawned task to finish
     while (sub.state == .yielded) @resume(sub, .{});
     // leaf's second role: zcall callee (non-root; callee R is unrestricted there).
@@ -31,9 +33,11 @@ zfn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     return (try sub.state.done) + direct + 1;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{gpa});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = try rt.state.done;
     if (got != 111) {

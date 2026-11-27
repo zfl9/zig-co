@@ -4,6 +4,7 @@
 // 6 yields, done == 135.
 // Expect: PASS (a REJECT would make the nested block the cause, unrelated to crossing).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -29,10 +30,12 @@ zfn comp() u32 {
     return acc; // acc=5,17,36,62,95,135 -> 135
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     var k: u32 = 0;
     while (k < 6) : (k += 1) {
         switch (t.state) {

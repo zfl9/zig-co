@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // @task(): the root frame pointer (ztask's z_current -- the whole execution chain shares the root frame;
 // even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
@@ -22,9 +23,11 @@ zfn caller() u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, caller, .{});
+    defer rt.free(alloc);
     // One suspension (leaf's yield); drive exactly to completion (re-driving done
     // is UB, so the original second resume is inexpressible).
     while (rt.state == .yielded) @resume(rt, .{});

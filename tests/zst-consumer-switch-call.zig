@@ -2,6 +2,7 @@
 // The switch has only an else arm, so no value comparison is needed; the void result becomes the
 // void value while the call itself still drives the callee.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -19,9 +20,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

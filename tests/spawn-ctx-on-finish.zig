@@ -3,6 +3,7 @@
 // `.done` (hook observes the committed result), drive to `.canceled`, and coexistence
 // with `init` (constructor still builds ctx first).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     start: u32 = 0,
@@ -41,11 +42,13 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     // Spawn first-drive straight to `.done`: hook runs synchronously inside `@spawn`.
     const q = try @spawn(gpa, maybe_quick, .{}, .{6});
+    defer q.free(gpa);
     switch (q.state) {
         .done => |rv| if (rv != 7) return error.BadSpawnResult,
         else => return error.SpawnNotDone,
@@ -54,6 +57,7 @@ pub fn main() !void {
 
     // Drive to `.yielded`: hook must not run off-route.
     const t = try @spawn(gpa, worker, .{}, .{41});
+    defer t.free(gpa);
     if (t.state != .yielded) return error.NotYielded;
     if (finish_calls != 1) return error.HookRanOnYield;
 
@@ -67,6 +71,7 @@ pub fn main() !void {
 
     // Cancel route: flag, drive to `.canceled`, hook runs on the cancel finale.
     const c = try @spawn(gpa, worker, .{}, .{7});
+    defer c.free(gpa);
     expect_cancel = true;
     @cancel(c, .{});
     while (c.state == .yielded) @resume(c, .{});

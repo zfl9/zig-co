@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V71 graduated: an element snapshot read through a pointer relay (const p=&arr; const v=p[2]),
 // with arr[2] rewritten to 9 before the suspend -- snapshot semantics: v = 7 from definition time
 // (7009). History: after V69
@@ -26,8 +27,10 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 7009;
     if (rt.state.done != expected) {

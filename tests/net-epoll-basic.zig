@@ -3,6 +3,7 @@
 // pollTasks drives by the readiness table and asserts each connection's completion round and result
 // (read -> process (zcall) -> write).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
 pub const ZTaskContext = struct {
@@ -30,14 +31,19 @@ zfn connio(id: u32) i32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // NOTE: tasks stay individually named here for readability; an array of handles lowers too
     // (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const t0 = try @spawn(alloc, connio, .{1});
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, connio, .{2});
+    defer t1.free(alloc);
     const t2 = try @spawn(alloc, connio, .{3});
+    defer t2.free(alloc);
     const t3 = try @spawn(alloc, connio, .{4});
+    defer t3.free(alloc);
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -18,9 +19,11 @@ zfn probe2(src: *const [3]u32, flag: u32, flag2: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var src = [_]u32{ 10, 20, 30 };
     const rt = try @spawn(gpa.allocator(), probe2, .{ &src, @as(u32, 1), @as(u32, 2) });
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 10) {
         std.debug.print("FAIL outer-def-region-resume: got {d}\n", .{rt.state.done});

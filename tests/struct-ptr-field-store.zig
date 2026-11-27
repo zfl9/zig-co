@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // struct field pointer aliasing write across a suspend: p=&s.x; p.*=9; @yield(); return s.x.
 // Pointer fresh-read semantics: after the suspend s.x reads the frame slot's current value 9 (not a snapshot,
 // since the writer is the user's own pointer); expect 9.
@@ -19,8 +20,10 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 9) return error.WrongResult;
 }

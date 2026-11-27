@@ -11,6 +11,7 @@
 // is the shape whose routing was missing before the lowered zfn route landed.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
@@ -31,15 +32,18 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const rt = try @spawn(gpa, leaf, .{i + 1});
+        defer rt.free(gpa);
         while (rt.state == .yielded) @resume(rt, .{});
         sum += try rt.state.done;
     }
     return sum;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{ gpa, 4 });
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     // sum = (1+2+3+4)*10 = 100
     const got: u32 = try rt.state.done;

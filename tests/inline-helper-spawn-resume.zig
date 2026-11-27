@@ -4,6 +4,7 @@
 // an unlowered z instruction that names an internal tag instead of compiling the helper like a
 // handwritten one.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,6 +25,7 @@ zfn cancellable() u32 {
 
 inline fn drive_counter(alloc: std.mem.Allocator, steps: u32) !u32 {
     const task = try @spawn(alloc, counter, .{steps});
+    defer task.free(alloc);
     var drives: u32 = 0;
     while (task.state == .yielded) {
         @resume(task, .{});
@@ -35,13 +37,15 @@ inline fn drive_counter(alloc: std.mem.Allocator, steps: u32) !u32 {
 
 inline fn cancel_mid_flight(alloc: std.mem.Allocator) !bool {
     const task = try @spawn(alloc, cancellable, .{});
+    defer task.free(alloc);
     @cancel(task, .{});
     while (task.state == .yielded) @resume(task, .{});
     return task.state == .canceled;
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // Spawning drives the first segment: a leaf that never yields is already done, and each
     // further yield costs exactly one resume.

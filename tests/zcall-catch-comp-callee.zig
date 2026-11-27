@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): `catch` over a `zcall` whose callee is a COMP. The halves were covered
 // separately (tests/zcall-nested-3depth.zig: comp calls comp without a probe;
 // tests/zcall-catch-if-fallback.zig: a probe over a LEAF callee), so the combination is the point here.
@@ -33,9 +34,11 @@ zfn root() void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .done) return error.WantDone;
     if (arm_runs != 0) return error.ArmsRan;

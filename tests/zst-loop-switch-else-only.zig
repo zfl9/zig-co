@@ -3,6 +3,7 @@
 // no case to compare, so the head is a bare label that a re-dispatch jumps back to; a lowering that
 // dropped that back edge would run the body once and return 1.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,9 +25,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     var resumes: u32 = 0;
     while (t.state == .yielded) {
         resumes += 1;

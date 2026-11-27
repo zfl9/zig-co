@@ -4,6 +4,7 @@
 // cycle is a program, not a shape error. Each level counts itself and waits for its task, so the
 // test fails if any level is skipped or if the recursion collapses into a direct call.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 var live_levels = std.atomic.Value(u32).init(0);
 
@@ -16,6 +17,7 @@ zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     _ = live_levels.fetchAdd(1, .monotonic);
     if (depth == 0) return 0;
     const task = try @spawn(gpa, climb, .{ gpa, depth - 1 });
+    defer task.free(gpa);
     while (task.state == .yielded) @resume(task, .{});
     _ = @yield();
     const below = switch (task.state) {
@@ -26,9 +28,11 @@ zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const root = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
+    defer root.free(gpa);
     while (root.state == .yielded) @resume(root, .{});
     const got: u32 = try root.state.done;
     // 3 + 2 + 1 + 0

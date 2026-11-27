@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -17,18 +18,22 @@ zfn worker() u32 {
     return r + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // Scenario A: cancel during the suspend -> propagation (worker finishes early, no printing)
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
 }
 // Scenario B: no cancel -> the normal path (prints no-cancel)
 pub fn main2() !void {
-    var gpa2 = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa2: Heap = .{};
+    defer gpa2.deinit();
     const alloc2 = gpa2.allocator();
     const rt2 = try @spawn(alloc2, worker, .{});
+    defer rt2.free(alloc2);
     while (rt2.state == .yielded) @resume(rt2, .{});
     if (rt2.state.done != 8) return error.ValueMismatch;
 }

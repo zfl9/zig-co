@@ -3,6 +3,7 @@
 // first drive, which only ever sees the constructed value because the hook runs in the spawn
 // prologue, ahead of the first drive that reaches a lowered body.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     counter: u32,
@@ -28,10 +29,13 @@ zfn omitted_tuple() void {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const first = try @spawn(gpa, explicit_tuple, .{}, .{});
+    defer first.free(gpa);
     const second = try @spawn(gpa, omitted_tuple, .{});
+    defer second.free(gpa);
     if (seen_explicit != 7) return error.ExplicitTupleNotConstructed;
     if (seen_omitted != 7) return error.OmittedArgumentNotConstructed;
     if (first.ctx.counter != 7 or second.ctx.counter != 7) return error.HeadNotConstructed;

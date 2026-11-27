@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,12 +28,15 @@ zfn deep_b(m: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const na: u32 = 200;
     const nb: u32 = 200;
     const ra = try @spawn(alloc, deep_a, .{na});
+    defer ra.free(alloc);
     const rb = try @spawn(alloc, deep_b, .{nb});
+    defer rb.free(alloc);
     var done_a = false;
     var done_b = false;
     var round: usize = 0;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 // The terminal hook is the framework's last touch of the task: it runs after the final tag is
 // committed, on every route into a final state. Three arms cover the three routes: a finish
@@ -39,10 +40,12 @@ zfn canceller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     { // resume route
         const t = try @spawn(gpa, worker, .{@as(u32, 7)});
+        defer t.free(gpa);
         while (t.state == .yielded) @resume(t, 1);
         const got = switch (t.state) {
             .done => |r| r,
@@ -54,6 +57,7 @@ pub fn main() !void {
     }
     { // spawn route
         const t = try @spawn(gpa, quick, .{});
+        defer t.free(gpa);
         const got = switch (t.state) {
             .done => |r| r,
             else => return error.WantDoneSpawn,
@@ -64,6 +68,7 @@ pub fn main() !void {
     }
     { // cancel route: the finale is `.canceled`, and the hook sees that tag
         const t = try @spawn(gpa, canceller, .{});
+        defer t.free(gpa);
         @cancel(t, 2);
         if (t.state != .canceled) return error.WantCanceled;
         if (t.ctx.finished != 1) return error.HookNotRunOnceCancel;

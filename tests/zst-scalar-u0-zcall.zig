@@ -2,6 +2,7 @@
 // The callee's result has no runtime bits, so it receives a null result pointer and returns no
 // store; the discarded value never needs a slot either.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,9 +21,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

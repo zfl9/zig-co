@@ -5,6 +5,7 @@
 // closure_get panic on empty captures) and is still rejected gracefully; see the same-named file
 // under tests-reject.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A non-generic struct method call result across a suspend.
 // Expect: 6.
 pub const ZTaskContext = struct {
@@ -24,8 +25,10 @@ zfn job() u32 {
     return x + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 6) {

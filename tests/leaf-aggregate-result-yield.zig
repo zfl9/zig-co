@@ -2,6 +2,7 @@
 // comes back as `ret_load`, so the result travels as a stored value instead of a bare `ret`
 // operand. Found by the shape matrix (tail-return profile, arr4/struct2/union-tag all reject).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = [4]u8;
     pub const ResumeArg = struct {};
@@ -16,9 +17,11 @@ zfn worker() [4]u8 {
     return zcall leaf();
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     const value = rt.state.done;
     if (value[3] != 4) return error.ValueMismatch;

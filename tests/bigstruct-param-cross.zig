@@ -2,6 +2,7 @@
 // sum(1..18)=171.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u64;
     pub const ResumeArg = struct {};
@@ -35,7 +36,8 @@ zfn bigsum(v: Big) u64 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const big = Big{
         .a = 1,
@@ -58,6 +60,7 @@ pub fn main() !void {
         .r = 18,
     };
     const rt = try @spawn(gpa, bigsum, .{big});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     // sum(1..18) = 171
     if (rt.state.done != 171) return error.Want171;

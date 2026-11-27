@@ -3,6 +3,7 @@
 // rather than a formal parameter: the child frame's argument slot is what carries it to the call
 // on the far side of the continuation label. Expect sum(2*{1,2,3,4}) = 20.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,9 +28,11 @@ zfn worker() u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 20) return error.Want20;
 }

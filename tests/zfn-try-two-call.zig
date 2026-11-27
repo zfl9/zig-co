@@ -1,6 +1,7 @@
 // Two try-unwrapped results combined across segments: two try z_calls in the same segment,
 // with return a+b crossing a suspend.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -27,9 +28,11 @@ zfn worker() anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

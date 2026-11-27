@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -15,9 +16,11 @@ zfn worker() u32 {
     return 9;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     // Single leaf yield finishes on the first resume; re-driving done is UB.
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 9) return error.DiscardMustReturnOwnValue;

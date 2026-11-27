@@ -4,6 +4,7 @@
 // node is already self-linked by the time the worker reads it, and still is after the head has
 // been parked in the frame across the suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Node = struct {
     prev: *Node,
@@ -36,9 +37,11 @@ zfn worker() void {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const root = try @spawn(gpa, worker, .{}, .{4242});
+    defer root.free(gpa);
     if (!selfref_ok) return error.NodeNotSelfLinked;
     // Read back after the suspension, from outside the worker entirely.
     const node = &root.ctx.node;

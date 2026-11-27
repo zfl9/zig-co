@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -24,10 +25,12 @@ zfn pick(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     for ([_]u32{ 0, 1, 2 }) |n| {
         const r = try @spawn(a, pick, .{n});
+        defer r.free(a);
         while (r.state == .yielded) @resume(r, .{});
         const expect: u32 = if (n == 0) 10 else if (n == 1) 21 else 32;
         if (r.state.done != expect) return error.SwitchMismatch;

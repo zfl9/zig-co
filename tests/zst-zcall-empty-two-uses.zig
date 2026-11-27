@@ -2,6 +2,7 @@
 // placement at all -- there is no frame slot for it -- so both ordinary-call uses must still see a
 // defined value.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
@@ -25,9 +26,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 2) return error.BadResult,

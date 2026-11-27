@@ -1,6 +1,7 @@
 // the producer publishes and then suspends (a zfn needs a
 // element) and returns the unit's u32 shape, so the handshake keeps its subject.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -30,10 +31,13 @@ zfn consumer() u32 {
     return data + spins;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rp = try @spawn(gpa, producer, .{});
+    defer rp.free(gpa);
     const rc = try @spawn(gpa, consumer, .{});
+    defer rc.free(gpa);
     while (rp.state == .yielded) @resume(rp, .{});
     while (rc.state == .yielded) @resume(rc, .{});
     if (rc.state.done != 100) {

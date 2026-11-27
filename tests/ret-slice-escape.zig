@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // [High-risk shape] A zfn returns a slice into its own frame buffer -- after the task finishes
 // main reads rt.result, which points at freed or reused frame memory. Measure the current behavior
 // (it may crash, read garbage or
@@ -14,8 +15,10 @@ zfn job() []u32 {
     return &buf;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: []u32 = rt.state.done;
     std.debug.print("ret-slice-escape: got={d},{d},{d},{d}\n", .{ got[0], got[1], got[2], got[3] });

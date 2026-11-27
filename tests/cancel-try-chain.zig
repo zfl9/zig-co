@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): the chain half of the cancel x error-union semantics. A root comp probes a COMP
 // callee (catch), and that comp in turn probes a LEAF (try). A cancel must cut both call sites, so no
 // probe, arm or tail runs anywhere in the chain, and the task ends .canceled.
@@ -51,9 +52,11 @@ zfn comp_caller() anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, comp_caller, .{});
+    defer rt.free(alloc);
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;

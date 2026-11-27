@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // [High-risk shape] A zfn returns a pointer into its own frame's struct (escape). Under the task-frame
 // lifetime contract (held by rt) it should still be valid -- measure the current behavior and document it.
 // Expect: 42.
@@ -13,8 +14,10 @@ zfn job() *P {
     return &v;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got = rt.state.done.x;
     if (got != 42) {

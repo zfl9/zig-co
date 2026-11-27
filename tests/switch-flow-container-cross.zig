@@ -2,6 +2,7 @@
 // container) ride the comp flow? The container is a block wrapping a switch_br whose arms
 // branch back out with their values, i.e. the shape pureFlowContainerOk must classify.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,9 +26,11 @@ zfn worker(k: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{2});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 7) return error.Want7;
 }

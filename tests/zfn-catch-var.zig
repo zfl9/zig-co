@@ -2,6 +2,7 @@
 // (it was once wrongly rejected: the block def_seq was recorded at the wrong time; now def_seq =
 // the moment the result is born = supported)
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -28,9 +29,11 @@ zfn chef(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, chef, .{5});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

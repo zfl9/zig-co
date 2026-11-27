@@ -1,5 +1,6 @@
 // Combined: error unions plus deep nesting (a zcall chain with the error propagating to the caller)
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -31,10 +32,12 @@ zfn top(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // The success chain: top(0) -> mid(0+1=1) -> leaf(1*2=2) -> 2+1=3; after the return, each segment yields
     const rt = try @spawn(alloc, top, .{0});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});
@@ -48,6 +51,7 @@ pub fn main() !void {
     }
     // The error chain: top(30) -> mid(31*2=62) -> leaf(62>20) -> error.TooDeep propagates
     const rt2 = try @spawn(alloc, top, .{30});
+    defer rt2.free(alloc);
     var m: u32 = 0;
     while (rt2.state == .yielded) {
         @resume(rt2, .{});

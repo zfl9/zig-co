@@ -6,6 +6,7 @@
 // NOTE: the operand must be runtime (a `const` 42 folds at comptime and emits no
 // try_ptr at all - a vacuous pass).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
     pub const ResumeArg = struct {};
@@ -17,10 +18,12 @@ zfn worker(x: E!u32) anyerror!u32 {
     return p.*;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const x: E!u32 = 42;
     const root = try @spawn(alloc, worker, .{x});
+    defer root.free(alloc);
     while (root.state == .yielded) @resume(root, .{});
     std.debug.print("value={d}\n", .{try root.state.done});
     if ((try root.state.done) != 42) return error.ValueMismatch;

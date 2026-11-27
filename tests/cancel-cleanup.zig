@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -24,6 +25,7 @@ zfn helper(v: u32) u32 {
 }
 zfn worker(v: u32) u32 {
     const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
+    defer h.free(std.heap.page_allocator);
     defer {
         @cancel(h, .{});
         g_canceled += 1;
@@ -33,9 +35,11 @@ zfn worker(v: u32) u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{5});
+    defer rt.free(alloc);
     @cancel(rt, .{});
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;

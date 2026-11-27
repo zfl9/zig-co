@@ -3,6 +3,7 @@
 // across a suspend), an enum
 // event label, switch dispatch, a zcall chain. Assert the accumulated value and the total round count.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
 pub const ZTaskContext = struct {
@@ -42,11 +43,14 @@ zfn w(id: u32, out: *Agg) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     var agg: Agg = .{};
     const t0 = try @spawn(alloc, w, .{ 1, &agg });
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, w, .{ 2, &agg });
+    defer t1.free(alloc);
     var sig: [2]u8 = .{ 0, 0 };
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },

@@ -5,6 +5,7 @@
 // Coverage: a suspend inside a while loop, a global variable read/written across a suspend, and
 // cooperative termination via a flag.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = void;
@@ -23,9 +24,11 @@ zfn heartbeat() void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, heartbeat, .{});
+    defer rt.free(alloc);
     var round: u32 = 0;
     while (rt.state == .yielded) {
         round += 1;

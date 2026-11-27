@@ -3,6 +3,7 @@
 // them. Fields the hook does not name are not left at their defaults for it -- a hook owns the
 // whole value -- so the struct-literal form inside `init` is what reuses the declared ones.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     total: u32,
@@ -37,9 +38,11 @@ fn make_addend() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const root = try @spawn(gpa, worker, .{}, .{ make_addend(), @sizeOf(u64) });
+    defer root.free(gpa);
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;

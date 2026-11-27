@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A large frame making three suspend round trips -- verifies that a multi-field struct frame
 // persists across segments without loss
 pub const ZTaskContext = struct {
@@ -18,9 +19,11 @@ zfn worker(v: Big) Big {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r = try @spawn(a, worker, .{Big{ .a = 1, .b = 2, .c = 3, .d = 4, .e = 5, .f = 6, .g = 7, .h = 8 }});
+    defer r.free(a);
     while (r.state == .yielded) @resume(r, .{});
     const got = r.state.done;
     if (got.a != 2 or got.h != 10) @panic("big fail");

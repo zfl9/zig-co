@@ -5,6 +5,7 @@
 // test by accident.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     marker: u32 = 0x5A5A5A5A,
     pub const Result = u32;
@@ -18,9 +19,11 @@ zfn read_marker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, read_marker, .{});
+    defer rt.free(gpa);
     // Written before the first lowered zfn call, so it is observable without any resume.
     if (rt.ctx.marker != 0x5A5A5A5A) return error.CtxNotDefault;
     while (rt.state == .yielded) @resume(rt, .{});

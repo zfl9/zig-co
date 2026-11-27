@@ -4,6 +4,7 @@
 // connection gets its value normally.
 // Assert both connections' results and round counts.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
 pub const ZTaskContext = struct {
@@ -31,10 +32,13 @@ zfn handler(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t0 = try @spawn(alloc, handler, .{3}); // fetch(3)=6
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, handler, .{9}); // fetch(9) errors -> 0
+    defer t1.free(alloc);
     var sig: [2]u8 = .{ 0, 0 };
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },

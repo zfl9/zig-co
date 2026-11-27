@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -10,9 +11,11 @@ zfn worker() u32 {
     return 7;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     // Spawn already consumed the @yield -> one drive finishes; ldone is observed
     // via state re-reads (re-driving a done task is UB, so re-entry is inexpressible).
     while (rt.state == .yielded) @resume(rt, .{});

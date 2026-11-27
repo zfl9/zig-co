@@ -1,6 +1,7 @@
 // A zero-sized zcall result delivered to two block branches. Expect: 2.
 // This is a multi-use shape whose uses are brs, not ordinary call arguments.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
@@ -29,9 +30,11 @@ zfn caller(flag: bool) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, caller, .{true});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 2) return error.BadResult,

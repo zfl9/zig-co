@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -24,9 +25,11 @@ zfn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var src = [_]u32{ 1, 2, 3, 4 };
     const rt = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 8) {
         std.debug.print("FAIL region-nested-3level: got {d}\n", .{rt.state.done});

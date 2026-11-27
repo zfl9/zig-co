@@ -2,6 +2,7 @@
 // In AstGen a const inside a zfn always takes the alloc+store slow path (the is_zfn flag),
 // which lets it flow into the existing explicit-type local slot placement chain and get a frame slot.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -25,14 +26,17 @@ zfn chef(n: u32) u32 {
     return b + w;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // maybe(5)=10 succeeds -> b=10, w=20 -> 30
     const rt = try @spawn(alloc, chef, .{5});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 30) return error.Want30;
     // maybe(20) -> error.TooBig -> catch 7 -> b=7, w=14 -> 21
     const rt2 = try @spawn(alloc, chef, .{20});
+    defer rt2.free(alloc);
     while (rt2.state == .yielded) @resume(rt2, .{});
     if (rt2.state.done != 21) return error.Want21;
 }

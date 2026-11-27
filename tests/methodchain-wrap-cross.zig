@@ -7,6 +7,7 @@
 // (the original shape was refused here with "user pos missing").
 // Expect: link succeeds, RUN=0 (done payload == 42).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -20,15 +21,19 @@ const Wrap = struct {
 zfn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
     var w = Wrap{ .alloc = alloc };
     const a = try w.get().alloc(u32, 4);
+    defer w.get().free(a);
     a[0] = 5;
     _ = @yield();
     const b = try w.get().alloc(u32, 4);
+    defer w.get().free(b);
     b[0] = 37;
     return a[0] + b[0];
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = try rt.state.done;
     if (got != 42) return error.Bad;

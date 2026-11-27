@@ -5,6 +5,7 @@
 // gone. The value assertion is the harness guard; a reissued stack alloca may still hold the callee's
 // bytes, so the placement itself is pinned by that count line, not by the read.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -29,9 +30,11 @@ zfn chef(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, chef, .{5});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

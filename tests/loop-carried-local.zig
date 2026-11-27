@@ -22,6 +22,7 @@
 // clause disabled the first task reads the other seed and reports a different sum, which is the
 // witness that clause needs. Expected: 2 * 3 + 1 = 7 and 2 * 555 + 2 = 1112.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -90,25 +91,31 @@ zfn twin(id: u32, seed: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, spinner, .{7});
+    defer t.free(alloc);
     while (t.state != .done) {
         if (t.state == .yielded) @resume(t, .{});
     }
     if (t.state.done != 209) return error.Want209;
     const g = try @spawn(alloc, guarded, .{7});
+    defer g.free(alloc);
     while (g.state != .done) {
         if (g.state == .yielded) @resume(g, .{});
     }
     if (g.state.done != 95) return error.Want95;
     const n = try @spawn(alloc, nested, .{7});
+    defer n.free(alloc);
     while (n.state != .done) {
         if (n.state == .yielded) @resume(n, .{});
     }
     if (n.state.done != 25) return error.Want25;
     const a = try @spawn(alloc, twin, .{ 1, 3 });
+    defer a.free(alloc);
     const b = try @spawn(alloc, twin, .{ 2, 555 });
+    defer b.free(alloc);
     while (a.state != .done or b.state != .done) {
         if (a.state == .yielded) @resume(a, .{});
         if (b.state == .yielded) @resume(b, .{});

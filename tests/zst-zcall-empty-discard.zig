@@ -2,6 +2,7 @@
 // result is ignored, and the caller returns 42. A caller with a non-void result has a result location, but a
 // discarded callee must not treat that location as its delivery destination.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
@@ -21,9 +22,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 42) return error.BadResult,

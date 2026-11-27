@@ -2,6 +2,7 @@
 // once per task, so its reader shares one load at the cleanup entry; the loop repeats inside that
 // one entry and must not move the load back to the prologue or into the loop.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -27,9 +28,11 @@ zfn worker(k: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{6});
+    defer t.free(alloc);
     @cancel(t, .{});
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .canceled) return error.WantCanceled;

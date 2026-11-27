@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -11,9 +12,11 @@ zfn job() u32 {
     return 5;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 5) {
         std.debug.print("FAIL yield-void-bind: {d}\n", .{rt.state.done});

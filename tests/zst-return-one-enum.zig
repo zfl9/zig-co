@@ -1,6 +1,7 @@
 // ZST return through @spawn: Result is a one-variant enum whose tag is u0. Expect: .done with
 // the only tag, and no payload bytes.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const One = enum { only };
 
@@ -15,9 +16,11 @@ zfn worker() One {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,6 +21,7 @@ zfn leaf() u32 {
 
 zfn mid(gpa: std.mem.Allocator) u32 {
     const sub = @spawn(gpa, leaf, .{}) catch return 0;
+    defer sub.free(gpa);
     // Suspend between the spawn and the drive: the task handle stays live across the suspension.
     _ = @yield();
     while (sub.state == .yielded) @resume(sub, .{});
@@ -28,9 +30,11 @@ zfn mid(gpa: std.mem.Allocator) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{gpa});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .done) return error.WantDone;
     if (rt.state.done != 7) return error.WantChildResult;

@@ -3,6 +3,7 @@
 // derived pointer, so the closure has to follow the cell it filled. The local must move into the
 // frame; the expected values are the observable check.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -76,9 +77,11 @@ zfn cell_assigned() u32 {
 }
 
 fn run(comptime f: anytype) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     return switch (t.state) {
         .done => |value| value,

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): `try` over a `zcall` whose callee is a COMP -- the idiomatic forwarding shape
 // ("return the callee's result, or its error"). `try` lowers as a probe plus a propagation branch and is
 // a different shape from `catch` (tests/zcall-catch-comp-callee.zig), so both are pinned.
@@ -29,9 +30,11 @@ zfn root() anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state != .done) return error.WantDone;
     const res = rt.state.done catch return error.Want42Done;

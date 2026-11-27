@@ -3,6 +3,7 @@
 // callee) -> write response, yielding between stages; a new "connection" is spawned dynamically
 // inside the loop. Verifies interleaved completion and correct results.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,11 +28,15 @@ zfn conn(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const c0 = try @spawn(alloc, conn, .{0});
+    defer c0.free(alloc);
     const c1 = try @spawn(alloc, conn, .{1});
+    defer c1.free(alloc);
     const c2 = try @spawn(alloc, conn, .{2});
+    defer c2.free(alloc);
     var sig: [3]u8 = .{ 0, 0, 0 };
     var rounds: u32 = 0;
     // accept loop: each round resumes every unfinished one (unfair round-robin)

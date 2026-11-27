@@ -3,6 +3,7 @@
 // analyzed). @resume re-entry
 // goes through the instance func (the comptime parameter is already frozen, so it is not supplied again).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = usize;
@@ -15,10 +16,12 @@ zfn gen(comptime T: type, s: []const T) usize {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const arr = [_]u8{ 1, 2, 3 };
     const rt = try @spawn(alloc, gen, .{ u8, &arr });
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     // Generic instance semantics: len of []const u8 = 3
     if (rt.state.done != 3) return error.GenericResultMismatch;

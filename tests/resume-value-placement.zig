@@ -19,6 +19,7 @@
 // The placement-reach gate reads the counts this file prints and fails when a placement reports no
 // slot.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -75,12 +76,14 @@ zfn call_result_loop_crossing(n: u32) u32 {
 
 fn drive(alloc: std.mem.Allocator, comptime f: anytype, args: anytype, resume_arg: u32) !u32 {
     const task = try @spawn(alloc, f, args);
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, resume_arg);
     return task.state.done;
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     if (try drive(alloc, yield_same_segment, .{}, 4) != 5) return error.YieldSameSegmentWant5;
     if (try drive(alloc, yield_crossing, .{}, 4) != 5) return error.YieldCrossingWant5;

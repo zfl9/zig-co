@@ -16,6 +16,7 @@
 // "hidden parameters' `noalias`"; this case is the shape that analysis was measured on. Note that
 // `--verbose-llvm-ir` is unoptimized IR and cannot answer this question.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -44,10 +45,12 @@ zfn caller(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // n = 2: acc = 1; r = callee(1) = 10; acc = 11; acc = 12; r = callee(12) = 43; acc = 55.
     const t = try @spawn(alloc, caller, .{2});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 55) return error.Want55;
 }

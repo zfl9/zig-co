@@ -2,6 +2,7 @@
 // same task) -- the orchestrator passes main's &buf to the writer callee, which writes 999.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,10 +27,12 @@ zfn orchestrator(buf: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var buf: u32 = 0;
     const rt = try @spawn(gpa, orchestrator, .{&buf});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (buf != 999 or rt.state.done != 999) {
         return error.Want999;

@@ -2,6 +2,7 @@
 // The literal-return test (`zst-scalar-packed-u0-return`) covers the fold; this keeps the value in a
 // runtime local across a suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const PackedZero = packed struct {
     z: u0 = 0,
@@ -20,9 +21,11 @@ zfn worker(flag: bool) PackedZero {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{true});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| {

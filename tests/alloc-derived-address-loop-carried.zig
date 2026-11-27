@@ -2,6 +2,7 @@
 // after the iteration's suspension even though its linear segment matches the local's definition.
 // The local must be promoted for the loop-carried clause, not merely for a segment mismatch.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -19,9 +20,11 @@ zfn loopDerived() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, loopDerived, .{});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |value| if (value != 303) @panic("loop-carried derived address"),

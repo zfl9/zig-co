@@ -4,6 +4,7 @@
 // the nested task-pointer chain.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,15 +26,18 @@ zfn mid(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     // Scenario A: normal completion
     const rt = try @spawn(gpa, mid, .{7});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 8) return error.AWant8;
     // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceling ->
     // returns 0 early
     const rt2 = try @spawn(gpa, mid, .{7});
+    defer rt2.free(gpa);
     @cancel(rt2, .{});
     while (rt2.state == .yielded) @resume(rt2, .{});
     // A canceled task settles .canceled even when the zfn returns early.

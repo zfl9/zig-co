@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -155,7 +156,8 @@ zfn caller() u32 {
     );
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const direct = try @spawn(alloc, many, .{
         0,  1,  2,  3,  4,  5,  6,  7,
@@ -167,8 +169,10 @@ pub fn main() !void {
         48, 49, 50, 51, 52, 53, 54, 55,
         56, 57, 58, 59, 60, 61, 62, 63,
     });
+    defer direct.free(alloc);
     while (direct.state == .yielded) @resume(direct, .{});
     const through = try @spawn(alloc, caller, .{});
+    defer through.free(alloc);
     while (through.state == .yielded) @resume(through, .{});
     const got: u32 = direct.state.done + through.state.done;
     if (got != 2016 * 2) {

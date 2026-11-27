@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -14,10 +15,12 @@ zfn fill(buf: []u32, size: usize) u32 {
     return @intCast(size);
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var buf: [8]u32 = undefined;
     const rt = try @spawn(gpa, fill, .{ &buf, @as(usize, 8) });
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 8 or buf[7] != 14) {
         std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ rt.state.done, buf[7] });

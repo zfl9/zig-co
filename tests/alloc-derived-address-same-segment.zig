@@ -1,6 +1,7 @@
 // Derived addresses that are only read in the segment that declares the local keep the local on
 // the stack. Each shape below derives a pointer and dereferences it before any suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -46,9 +47,11 @@ zfn ptr_cast() u32 {
 }
 
 fn run(comptime f: anytype) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     return switch (t.state) {
         .done => |value| value,

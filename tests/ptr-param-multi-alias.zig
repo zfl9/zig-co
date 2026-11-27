@@ -2,6 +2,7 @@
 // swap 3/5 -> 5/3; alias +1/+10 -> 11.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -24,13 +25,15 @@ zfn same_target(p1: *u32, p2: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
 
     // two-pointer swap
     var x: u32 = 3;
     var y: u32 = 5;
     const r1 = try @spawn(gpa, swap, .{ &x, &y });
+    defer r1.free(gpa);
     while (r1.state == .yielded) @resume(r1, .{});
     if (x != 5 or y != 3 or r1.state.done != 8) {
         return error.SwapWant538;
@@ -39,6 +42,7 @@ pub fn main() !void {
     // same-target alias
     var z: u32 = 0;
     const r2 = try @spawn(gpa, same_target, .{ &z, &z });
+    defer r2.free(gpa);
     while (r2.state == .yielded) @resume(r2, .{});
     if (z != 11 or r2.state.done != 11) {
         return error.AliasWant11;

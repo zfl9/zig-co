@@ -7,6 +7,7 @@
 //       whether the tag switch in zReloadZCallResults / the snapshot guard covers atomic_load.
 // V74 rewrite (var explicit-type spill): expect 42/6.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Probe: @atomicLoad of a global u32 across a suspend.
 // Expect: the normal 6.
 pub const ZTaskContext = struct {
@@ -21,8 +22,10 @@ zfn job() u32 {
     return v;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 6) {

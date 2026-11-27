@@ -4,6 +4,7 @@
 // retry; the global g_req counter increments
 // across call instances (each zcall is a new callee instance).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -30,9 +31,11 @@ zfn client(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, client, .{42});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         n += 1;

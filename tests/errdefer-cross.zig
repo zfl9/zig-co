@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = E4!u32;
     pub const ResumeArg = struct {};
@@ -13,8 +14,10 @@ zfn job() E4!u32 {
     return error.Trigger;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done) |_| {
         std.debug.print("FAIL errdefer-cross: expected error\n", .{});

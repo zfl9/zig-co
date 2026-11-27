@@ -6,6 +6,7 @@
 //   @spawn = root creation (runs to the first suspend point, returns the frame value)
 //   @zResume = resume a frame (returns a u8 signal: 0 = suspended again, 1 = done)
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,9 +26,11 @@ zfn driver() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, driver, .{}); // runs to the first suspend point (worker's z_yield #1)
+    defer rt.free(alloc);
     var resumes: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

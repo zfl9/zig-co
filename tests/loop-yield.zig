@@ -3,6 +3,7 @@
 // Target (keep-body): PASS, RUN=0 (with n=3 done payload == 6, hand-computed, pending run
 // verification; var i/acc go by promotion).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -23,10 +24,12 @@ zfn comp(n: u32) u32 {
     return acc; // n=3: g=1,2,3 -> acc=6
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{3});
+    defer t.free(alloc);
     var k: u32 = 0;
     while (k < 3) : (k += 1) {
         switch (t.state) {

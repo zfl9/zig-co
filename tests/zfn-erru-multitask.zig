@@ -1,5 +1,6 @@
 // Combined: multiple tasks plus error unions (parallel tasks, one failing and one succeeding)
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -18,10 +19,13 @@ zfn bad(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt1 = try @spawn(alloc, good, .{3});
+    defer rt1.free(alloc);
     const rt2 = try @spawn(alloc, bad, .{0});
+    defer rt2.free(alloc);
     var done: u32 = 0;
     var done1 = false;
     var done2 = false;

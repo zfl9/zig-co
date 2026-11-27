@@ -10,6 +10,7 @@
 // A projection off a constant address is the `...-global-target.zig` shape.
 // Expect: 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -30,8 +31,10 @@ zfn store_through_field() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), store_through_field, .{});
+    defer t.free(gpa.allocator());
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -29,9 +30,11 @@ zfn caller() u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, caller, .{});
+    defer rt.free(alloc);
     // The bare suspension this case was written with now rides the `yield_leaf` call
     // (mixing the two is banned), so `caller` stays a pure compositor.
     while (rt.state == .yielded) @resume(rt, .{});

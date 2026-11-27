@@ -3,6 +3,7 @@
 // Coverage: the parameter behind the empty struct must neither reuse the first slot nor read one
 // past the frame.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -18,9 +19,11 @@ zfn middle(a: u32, e: Empty, b: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const t = try @spawn(a, middle, .{ 3, Empty{}, 7 });
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 307) return error.Want307;
 }

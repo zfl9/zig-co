@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -24,9 +25,11 @@ zfn many_suspend_points(x0: u32) u32 {
     return x;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, many_suspend_points, .{7});
+    defer root.free(alloc);
     while (root.state == .yielded) {
         @resume(root, .{});
     }

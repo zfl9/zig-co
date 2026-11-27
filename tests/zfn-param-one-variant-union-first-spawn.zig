@@ -2,6 +2,7 @@
 // put `u0` into the layout, which the LLVM lowerer cannot represent.
 // Coverage: the union never takes a slot, and the u32 behind it keeps slot 0 across the resume.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,9 +18,11 @@ zfn headUnion(e: One, x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const t = try @spawn(a, headUnion, .{ One{ .only = {} }, 10 });
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 11) return error.Want11;
 }

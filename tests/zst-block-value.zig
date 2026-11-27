@@ -2,6 +2,7 @@
 // 1. The block's value container has no bytes, so it takes no slot and its delivery emits no store;
 // the consumer names the one value.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
@@ -21,9 +22,11 @@ zfn worker(flag: bool) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{true});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

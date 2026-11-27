@@ -2,6 +2,7 @@
 // writing main's buffer after the suspend) -> symtab assert (idx=1947).
 // Expected end state: the normal 59 with buf[1]==9.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -16,9 +17,11 @@ zfn job(sl: []u32) u32 {
     return v * 10 + sl[1];
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var buf: [2]u32 = .{ 5, 0 };
     const rt = try @spawn(gpa.allocator(), job, .{buf[0..]});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 59 or buf[1] != 9) {

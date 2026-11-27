@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A sentinel slice field ([:0]const u8) across a suspend: len plus element reads.
 // Expect: 144 (5*8+104).
 pub const ZTaskContext = struct {
@@ -13,8 +14,10 @@ zfn job() u32 {
     return n * 8 + s.name[0];
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 144) {

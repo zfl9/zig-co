@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A generic zfn over a comptime type parameter with an inferred error set (`!T`).
 // The runtime instance is machine-typed (DriveStatus, exactly like an explicit generic);
 // the per-instance error set is owned by an analysis-only shadow instance resolved
@@ -14,9 +15,11 @@ zfn worker(comptime T: type, x: T) !T {
     return x;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{ u32, 21 });
+    defer r1.free(a);
     while (r1.state == .yielded) @resume(r1, .{});
     if ((try r1.state.done) != 21) return error.U32ErrunionFail;
 }

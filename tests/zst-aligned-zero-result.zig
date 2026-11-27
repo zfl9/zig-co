@@ -3,6 +3,7 @@
 // the one allocation: an implementation that sized the head from @sizeOf(Result) alone would
 // under-align the task pointer, which the driver and every hidden parameter address rely on.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const AlignedZero = struct {
     z: [0]u8 align(64) = .{},
@@ -24,9 +25,11 @@ zfn worker() AlignedZero {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     if (t.alloc_align != 64) return error.BadAllocAlign;
     if (@intFromPtr(t) % 64 != 0) return error.BadTaskAlignment;
     while (t.state == .yielded) @resume(t, .{});

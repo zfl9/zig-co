@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -19,9 +20,11 @@ zfn worker() u32 {
     return grid[1][1] + (eu catch 0);
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
     while (rt.state == .yielded) @resume(rt, .{});
     // grid[1][1]=5, opt.?=7, p.*=grid[0][2]=3 -> 5+10+9(eu catch)=24

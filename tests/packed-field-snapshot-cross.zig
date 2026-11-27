@@ -7,6 +7,7 @@
 // wrong value 409, violating the snapshot red line). The plain struct control (snapshot-field-
 // mid-mutation) is unaffected.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // packed bitfield snapshot read across a suspend plus a user write before the suspend.
 // Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
 pub const ZTaskContext = struct {
@@ -22,8 +23,10 @@ zfn job() u32 {
     return @as(u32, v) * 100 + p.c;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 709) {

@@ -6,6 +6,7 @@
 // and the operand order is part of the pin: operands are evaluated left to right, so the container
 // has to stand in the left operand for its delivery to precede the call site that follows it.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -34,12 +35,15 @@ zfn crossing(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const same_segment = try @spawn(alloc, in_segment, .{4});
+    defer same_segment.free(alloc);
     while (same_segment.state == .yielded) @resume(same_segment, .{});
     if (same_segment.state.done != 13) return error.InSegmentWant13;
     const across = try @spawn(alloc, crossing, .{4});
+    defer across.free(alloc);
     while (across.state == .yielded) @resume(across, .{});
     if (across.state.done != 12) return error.CrossingWant12;
 }

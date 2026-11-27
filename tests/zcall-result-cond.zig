@@ -6,6 +6,7 @@
 // the call site. No program reaches it: the arm this test exercises is what Sema and the delivery
 // placements produce for the shape, so the refusal is a decode backstop rather than a shape.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -23,8 +24,10 @@ zfn driver() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const t = try @spawn(gpa_state.allocator(), driver, .{});
+    defer t.free(gpa_state.allocator());
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

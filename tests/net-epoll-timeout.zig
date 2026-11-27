@@ -4,6 +4,7 @@
 // skips later processing
 // (g_op does not increment); a normal connection's g_op increments normally.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
 pub const ZTaskContext = struct {
@@ -25,10 +26,13 @@ zfn connio(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t0 = try @spawn(alloc, connio, .{7});
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, connio, .{8});
+    defer t1.free(alloc);
     var sig: [2]u8 = .{ 0, 0 };
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },

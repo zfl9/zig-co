@@ -2,6 +2,7 @@
 // Coverage: slice-length projection of a cross-segment zcall result
 // (zCompScalarDataOk admits slice_len at the segment data gate).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -17,9 +18,11 @@ zfn root() u32 {
     return @as(u32, @intCast(s.len));
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r = try @spawn(a, root, .{});
+    defer r.free(a);
     while (r.state == .yielded) @resume(r, .{});
     if (r.state.done != 3) return error.Want3;
 }

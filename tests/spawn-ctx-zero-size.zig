@@ -3,6 +3,7 @@
 // but no bytes to write); `on_finish` reads the committed terminal state like any other size.
 // Neither hook is silently skipped, and the ctx address is still aligned after the suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -40,9 +41,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const t = try @spawn(gpa, worker, .{}, .{});
+    defer t.free(gpa);
     if (t.alloc_align != 64) return error.BadAllocAlign;
     if (@intFromPtr(t) % 64 != 0) return error.BadTaskAlignment;
     if (init_calls != 1) return error.InitSkippedOnZeroSize;

@@ -8,6 +8,7 @@
 //       inference do not consistently follow the declared return type.
 // Expected end state: rt.result is always error{B}!u32 (consistent with the anyerror control).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = E2!u32;
     pub const ResumeArg = struct {};
@@ -23,8 +24,10 @@ zfn job() E2!u32 {
     return error.B;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const raw = rt.state.done;
     if (raw) |v| {

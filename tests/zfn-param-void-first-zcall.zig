@@ -3,6 +3,7 @@
 // Coverage: neither the setup stores nor the call's argument array may take a slot for it; the
 // array still carries one entry per declared parameter, filled with the one value the type has.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,9 +21,11 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const t = try @spawn(a, caller, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 11) return error.Want11;
 }

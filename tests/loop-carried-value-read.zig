@@ -6,6 +6,7 @@
 // the container clause fires as a second vote on the same slot. The suspend point test alone cannot see it,
 // because the loop head is written down once. Expected result: (7 + 42) * 3 + 7 = 154.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -27,9 +28,11 @@ zfn spinner(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, spinner, .{7});
+    defer t.free(alloc);
     while (t.state != .done) {
         if (t.state == .yielded) @resume(t, .{});
     }

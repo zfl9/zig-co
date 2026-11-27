@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -21,10 +22,13 @@ zfn worker_a(n1: u32, n2: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const ra = try @spawn(alloc, worker_a, .{ 1, 20 });
+    defer ra.free(alloc);
     const rb = try @spawn(alloc, worker_a, .{ 11, 30 });
+    defer rb.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone).
     var done_a = false;
     var done_b = false;

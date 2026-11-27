@@ -2,6 +2,7 @@
 // spawn site's owner have to agree on the nesting envelope: a tighter locate cap refuses a spawn site
 // the emitter would have carried, which reads as a shape mismatch instead of a depth limit.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -25,6 +26,7 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
                                             if (n > 10) {
                                                 if (n > 11) {
                                                     const sub = try @spawn(gpa, leaf, .{7});
+                                                    defer sub.free(gpa);
                                                     while (sub.state == .yielded) @resume(sub, .{});
                                                     const got: u32 = try sub.state.done;
                                                     return a + got + 1;
@@ -43,9 +45,11 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     return 0;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{ gpa, 12 });
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = try rt.state.done;
     if (got != 81) {

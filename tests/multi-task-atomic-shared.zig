@@ -3,6 +3,7 @@
 // 3 workers each doing 3 atomic adds, driven interleaved; expect 9.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,12 +21,16 @@ zfn worker(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     // NOTE: tasks driven round-robin via plain locals (no @TypeOf(spawn) array).
     const t0 = try @spawn(gpa, worker, .{1});
+    defer t0.free(gpa);
     const t1 = try @spawn(gpa, worker, .{2});
+    defer t1.free(gpa);
     const t2 = try @spawn(gpa, worker, .{3});
+    defer t2.free(gpa);
     var round: u32 = 0;
     while (t0.state == .yielded or t1.state == .yielded or t2.state == .yielded) {
         round += 1;

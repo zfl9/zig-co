@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V71 graduated: err union try unwrap (const v = try val) snapshot across a suspend plus the payload
 // user-written before the suspend (val = 9) -- snapshot semantics: v = 5 from definition time. History: V69
 // once silently produced 9009; V70 rejected it; V71's recognizer arm for .@"try" (inferring from
@@ -24,8 +25,10 @@ zfn job() E!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
     const got: u32 = try rt.state.done;

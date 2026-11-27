@@ -4,6 +4,7 @@
 // not delivered. Asserting on `.done` here read an inactive union field (undefined 0xAA in
 // Debug, incidentally satisfying the check in ReleaseFast), hence the state assertion below.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -17,9 +18,11 @@ zfn canc(id: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, canc, .{4});
+    defer rt.free(alloc);
     @cancel(rt, .{});
     // Drive exactly to completion (re-driving done is UB). The state, not the payload, is the
     // observable contract for a canceled task.

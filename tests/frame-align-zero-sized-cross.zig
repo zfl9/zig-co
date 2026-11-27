@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -23,8 +24,10 @@ zfn job() u32 {
     return a +% b;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     // The frame holds pc(u8) + a(u32) + z([0]u8, align 64, no bytes) + b(u32) + a usize
     // spill. Honoring z's declared alignment pads the frame to 128 bytes; the head (24 for this

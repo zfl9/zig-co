@@ -2,6 +2,7 @@
 // instead of a z-instruction-free body, so the shape still has a suspend-free middle level over a
 // leaf that yields twice.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -22,9 +23,11 @@ zfn root(v: u32) u32 {
     return b + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{3});
+    defer rt.free(alloc);
     // Only the leaf suspends: two resumes, the middle and top levels just re-drive.
     var n: u32 = 0;
     while (rt.state == .yielded) {

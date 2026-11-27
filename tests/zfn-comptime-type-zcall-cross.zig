@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly,
     // so the u16/u8 instances are reached as callees instead (see root below).
@@ -33,12 +34,15 @@ zfn root() u32 {
     return @as(u32, u16_value) + @as(u32, u8_value);
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const rt1 = try @spawn(a, worker, .{ u32, 42 });
+    defer rt1.free(a);
     while (rt1.state == .yielded) @resume(rt1, .{});
     if (rt1.state.done != 42) return error.U32Mismatch;
     const rt2 = try @spawn(a, root, .{});
+    defer rt2.free(a);
     while (rt2.state == .yielded) @resume(rt2, .{});
     if (rt2.state.done != 16) return error.U16U8Mismatch; // 7+9
 }

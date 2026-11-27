@@ -8,6 +8,7 @@
 // callee takes the delivery pointer from the result argument of each call, so a resume hands it the
 // slot this drive allocated).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -38,15 +39,19 @@ zfn crossing(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const same_segment = try @spawn(alloc, two_reads, .{3});
+    defer same_segment.free(alloc);
     while (same_segment.state == .yielded) @resume(same_segment, .{});
     if (same_segment.state.done != 60) return error.SameSegmentWant60;
     const passed = try @spawn(alloc, direct_return, .{3});
+    defer passed.free(alloc);
     while (passed.state == .yielded) @resume(passed, .{});
     if (passed.state.done != 30) return error.DirectWant30;
     const across = try @spawn(alloc, crossing, .{3});
+    defer across.free(alloc);
     while (across.state == .yielded) @resume(across, .{});
     if (across.state.done != 40) return error.CrossingWant40;
 }

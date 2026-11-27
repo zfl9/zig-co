@@ -2,6 +2,7 @@
 // takes no frame slot and the case list folds to its one matching case; the `continue :sw` back
 // edge is what makes the three entries observable, and a lowering that lost it would return 1.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const One = enum { only };
 
@@ -24,9 +25,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 3) return error.BadResult,

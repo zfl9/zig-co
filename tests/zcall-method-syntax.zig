@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Pinned (2026-09-18): `zcall` accepts field syntax, which covers both the namespace-qualified
 // form (`ns.helper(v)`) and real methods (`c.bump(5)`). AstGen cannot tell them apart -- that needs
 // the resolved function's first parameter -- so such a site is emitted as a `.field_call` carrying
@@ -51,9 +52,11 @@ zfn root() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, root, .{});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 55) return error.Want55;
     std.debug.print("ok zcall-method-syntax done={d}\n", .{rt.state.done});

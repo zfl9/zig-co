@@ -3,6 +3,7 @@
 // Note: a relative @cInclude path reports "libc headers not available" by mistake in the z fork
 // (the path-resolution failure path); absolute paths and system headers work.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const c = @cImport({
     @cInclude("stdlib.h");
 });
@@ -17,9 +18,11 @@ zfn cabs(v: i32) i32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, cabs, .{-42});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 42) return error.Want42;
     std.debug.print("ok: cimport abs\n", .{});

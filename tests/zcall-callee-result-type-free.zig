@@ -4,6 +4,7 @@
 // reads back at each consumer instead of the caller's result location.
 // Expect: link succeeds, RUN=0; the caller returns (5 + 7) == 12.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -22,8 +23,10 @@ zfn caller(a: u32, b: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), caller, .{ 5, 7 });
+    defer t.free(gpa.allocator());
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 12) return error.BadResult;
 }

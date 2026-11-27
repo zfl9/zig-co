@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -33,13 +34,19 @@ zfn te() u32 {
     return 50;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const ra = try @spawn(alloc, ta, .{});
+    defer ra.free(alloc);
     const rb = try @spawn(alloc, tb, .{});
+    defer rb.free(alloc);
     const rc = try @spawn(alloc, tc, .{});
+    defer rc.free(alloc);
     const rd = try @spawn(alloc, td, .{});
+    defer rd.free(alloc);
     const re = try @spawn(alloc, te, .{});
+    defer re.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone); the completion
     // order is recorded on done-transitions, reproducing the original per-drive trace.
     var done: [5]bool = .{false} ** 5;

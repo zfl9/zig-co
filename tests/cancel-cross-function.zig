@@ -2,6 +2,7 @@
 // the driver resolves the lowered zfn from the task value alone (the entry the spawn stored) and
 // never needs the spawn chain in scope.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -16,9 +17,11 @@ fn stopper(t: TaskPtr) void {
     while (t.state == .yielded) @resume(t, .{});
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{@as(u32, 41)});
+    defer t.free(a);
     stopper(t);
     if (t.state != .canceled) return error.WantCanceled;
     std.debug.print("ok: cross-function cancel\n", .{});

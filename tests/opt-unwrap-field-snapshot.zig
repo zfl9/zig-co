@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V71 graduated: optional struct unwrap field read (opt.?.x) snapshot across a suspend plus a
 // user write opt.?.x=9 before the suspend -- snapshot semantics: v = 5 from definition time.
 // History: V69 silently produced
@@ -23,8 +24,10 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const expected: u32 = 5009;
     if (rt.state.done != expected) {

@@ -6,6 +6,7 @@
 // loop-head refresh injection. sum = ordinary_fn(0..2) = 1+2+3 = 6.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -25,9 +26,11 @@ zfn mid(n: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{3});
+    defer rt.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 6) return error.Bad;

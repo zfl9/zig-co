@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = [2]u32;
@@ -19,9 +20,11 @@ zfn machine() [2]u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, machine, .{});
+    defer root.free(alloc);
     while (root.state == .yielded) @resume(root, .{});
     const done = root.state.done;
     if (done[0] != 7 or done[1] != 9) return error.SnapshotViolation;

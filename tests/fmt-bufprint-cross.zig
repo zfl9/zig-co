@@ -2,6 +2,7 @@
 // "[7] worker status=14" = 20 characters.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = usize;
     pub const ResumeArg = struct {};
@@ -15,9 +16,11 @@ zfn fmt_msg(v: u32, name: []const u8) usize {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, fmt_msg, .{ 7, "worker" });
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     // "[7] worker status=14" = 20 chars
     if (rt.state.done != 20) return error.Want20;

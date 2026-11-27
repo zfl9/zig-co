@@ -5,6 +5,7 @@
 // The result is asserted: the pilot original only printed it.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = usize;
     pub const ResumeArg = struct {};
@@ -21,9 +22,11 @@ zfn mid(buf: []const u8, n: usize) usize {
     return total;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, mid, .{ "axbxcx", 3 });
+    defer rt.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
     while (rt.state == .yielded) @resume(rt, .{});
     const got: usize = rt.state.done;

@@ -5,6 +5,7 @@
 // no call/store/suspend in the prong and no escaping break. The switch extra used to be misread
 // as a Block (which crashed); a unified zWalkInstSubtree walks it now.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Expect: 6.
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,8 +21,10 @@ zfn job(u: U) u32 {
     return v + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{@as(U, .{ .a = 5 })});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 6) {

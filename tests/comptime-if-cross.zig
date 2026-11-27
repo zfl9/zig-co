@@ -11,6 +11,7 @@
 // Expected end state: the normal 42 (only the runtime path enters the frame after pruning).
 // Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -30,8 +31,10 @@ zfn job() u32 {
     return n;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 42) {

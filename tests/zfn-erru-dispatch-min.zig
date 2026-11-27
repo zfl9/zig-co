@@ -3,6 +3,7 @@
 // with a ret on both arms; the join-block convergence (see rewriteRetDispatch) carries
 // both paths to the terminal delivery, which stores the complete error-union value.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -20,9 +21,11 @@ zfn worker(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{7});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     // worker(7): r = id(7) = 7, returned directly through the dispatch join
     if ((try rt.state.done) != 7) return error.Want7;

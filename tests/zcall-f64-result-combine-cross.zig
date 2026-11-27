@@ -2,6 +2,7 @@
 // Coverage: float-to-int conversion of a cross-segment zcall result
 // (zCompScalarDataOk admits the int_from_float family at the segment data gate).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -16,9 +17,11 @@ zfn root() u32 {
     return @as(u32, @intFromFloat(b));
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r = try @spawn(a, root, .{});
+    defer r.free(a);
     while (r.state == .yielded) @resume(r, .{});
     if (r.state.done != 2) return error.Want2;
 }

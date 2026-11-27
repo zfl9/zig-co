@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = Emp;
     pub const ResumeArg = struct {};
@@ -12,8 +13,10 @@ zfn job() Emp {
     return e;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (@sizeOf(@TypeOf(rt.state.done)) != 0) return error.SnapshotViolation;
     std.debug.print("ok empty-struct-cross\n", .{});

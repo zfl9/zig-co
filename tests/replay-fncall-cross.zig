@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // An ordinary call: const v = g(x); x written to 5 afterwards (g is pure).
 // Semantics expect 2 (the V73 call-collection path should land in a value slot); recompute or a
 // collection miss gives 10 or a REJECT.
@@ -17,8 +18,10 @@ zfn job() u32 {
     return v;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     const got: u32 = rt.state.done;
     if (got != 2) {

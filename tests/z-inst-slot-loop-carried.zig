@@ -7,6 +7,7 @@
 // loop-carried clause in `SlotLayout.zig`'s `Placement.zInstResultStaysInSegment` turns the yield case red, which is this
 // file's reason to exist. Expected results: 1 + 1 + 1 = 3 and 3 * 10 + (0 + 2 + 4) = 36.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -42,10 +43,12 @@ zfn call_result_bound_before_loop(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
 
     const t = try @spawn(alloc, yield_bound_before_loop, .{});
+    defer t.free(alloc);
     var next: u32 = 1;
     while (t.state == .yielded) {
         const arg = next;
@@ -55,6 +58,7 @@ pub fn main() !void {
     if (t.state.done != 3) return error.YieldBoundWant3;
 
     const s = try @spawn(alloc, call_result_bound_before_loop, .{5});
+    defer s.free(alloc);
     while (s.state == .yielded) @resume(s, 0);
     if (s.state.done != 36) return error.CallResultBoundWant36;
 }

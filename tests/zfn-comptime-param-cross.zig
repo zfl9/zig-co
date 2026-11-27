@@ -3,6 +3,7 @@
 // parameter again (re-entry goes through the instance func, where the parameter is already frozen
 // as a constant).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -21,13 +22,16 @@ zfn mixed(comptime T: type, comptime base: T, v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, rep, .{ 3, 5 });
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 15) return error.ComptimeValueMismatch;
     // A mixed shape: comptime type + comptime value + runtime value on the same fn
     const rt2 = try @spawn(alloc, mixed, .{ u8, 100, 55 });
+    defer rt2.free(alloc);
     while (rt2.state == .yielded) @resume(rt2, .{});
     if (rt2.state.done != 155) return error.MixedComptimeMismatch;
 }

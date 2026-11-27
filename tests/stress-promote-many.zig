@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -36,9 +37,11 @@ zfn many() u32 {
     return a + b + c + d + e + f + g + h;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const r = try @spawn(alloc, many, .{});
+    defer r.free(alloc);
     while (r.state == .yielded) @resume(r, .{});
     if (r.state.done != 36) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});

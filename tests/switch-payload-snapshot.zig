@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // switch payload capture across a suspend: v captures .a=5, u rewrites .a=9, and after the suspend
 // v*1000 + a fresh switch read = 5009 (mixed snapshot and fresh-read semantics).
 pub const ZTaskContext = struct {
@@ -30,8 +31,10 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 5009) return error.WrongResult;
 }

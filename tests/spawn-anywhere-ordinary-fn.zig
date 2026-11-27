@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -14,17 +15,20 @@ zfn leaf(v: u32) u32 {
 }
 fn drive_one(alloc: std.mem.Allocator, v: u32) !u32 {
     const rt = try @spawn(alloc, leaf, .{v});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     return rt.state.done;
 }
 fn cancel_one(alloc: std.mem.Allocator) !void {
     const rt = try @spawn(alloc, leaf, .{9});
+    defer rt.free(alloc);
     if (rt.state != .yielded) return error.WantParkedChild;
     @cancel(rt, .{});
     if (rt.state != .canceled) return error.WantCanceled;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const got = try drive_one(gpa, 4);
     if (got != 12) {

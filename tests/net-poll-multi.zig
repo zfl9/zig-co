@@ -3,6 +3,7 @@
 // writes results back to each slot. Coverage: an array task pool, interleaved readiness rounds,
 // switch dispatch.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
 pub const ZTaskContext = struct {
@@ -34,13 +35,19 @@ zfn handler(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t0 = try @spawn(alloc, handler, .{1});
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, handler, .{2});
+    defer t1.free(alloc);
     const t2 = try @spawn(alloc, handler, .{3});
+    defer t2.free(alloc);
     const t3 = try @spawn(alloc, handler, .{4});
+    defer t3.free(alloc);
     const t4 = try @spawn(alloc, handler, .{5});
+    defer t4.free(alloc);
     var sig: [5]u8 = .{ 0, 0, 0, 0, 0 };
     const plan = [_]epoll.ReadySpec{
         .{ .fd = 0, .round = 1, .event = .readable },

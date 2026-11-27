@@ -1,6 +1,7 @@
 // A parameter read in a loop-switch case whose dispatch runs after a yield: each drive executes the
 // reader at most once, so the load belongs at the reader rather than in the prologue.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -23,9 +24,11 @@ zfn worker(k: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{9});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state.done != 9) return error.ValueMismatch;
 }

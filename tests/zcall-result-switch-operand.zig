@@ -6,6 +6,7 @@
 // the call site, and `tests/zcall-result-cond.zig` covers the same placement for a branch. No
 // program reaches the refusal: the operand this test pins is what the walk is handed.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -27,8 +28,10 @@ zfn driver(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const t = try @spawn(gpa_state.allocator(), driver, .{7});
+    defer t.free(gpa_state.allocator());
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| if (v != 2) return error.BadResult,

@@ -6,6 +6,7 @@
 // Target (keep-body): PASS, RUN=0 (leafB(1) returns false, takes else -> g==101, hand-computed,
 // pending run verification).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -30,10 +31,12 @@ zfn comp() u32 {
     return g; // g=1->false->else->g=101
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     var k: u32 = 0;
     while (k < 2) : (k += 1) {
         switch (t.state) {

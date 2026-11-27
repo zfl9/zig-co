@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A zfn internally calling an ordinary function (no suspend): the legal use is for the ordinary
 // call result to be used only inside the same segment
 // (using it across segments triggers the pitfall check: the value has no frame slot or reload
@@ -20,9 +21,11 @@ zfn worker() u32 {
     return helper(6); // used inside segment 2
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     var n: u32 = 0;
     while (rt.state == .yielded) {
         @resume(rt, .{});

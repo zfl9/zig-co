@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Named struct field snapshot read across a suspend:
 //   const v = s.x; s.x = 9; @yield(); return v*1000+s.x
 // v must be the snapshot value from definition time (5), even if s.x is user-written to 9 before the yield.
@@ -23,8 +24,10 @@ pub const ZTaskContext = struct {
 const Pair = struct { x: u32, y: u32 };
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const rt = try @spawn(gpa.allocator(), job, .{});
+    defer rt.free(gpa.allocator());
     while (rt.state == .yielded) @resume(rt, .{});
     std.debug.print("ok: {d}\n", .{rt.state.done});
 }

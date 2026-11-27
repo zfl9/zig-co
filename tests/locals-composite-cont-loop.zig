@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,9 +21,11 @@ zfn worker() u32 {
     return arr[0] * 10 + i;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{});
+    defer rt.free(alloc);
     // The spawn runs to the yield; one drive completes the task.
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 33) return error.ValueMismatch;

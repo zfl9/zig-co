@@ -2,6 +2,7 @@
 // handles individually named with a NOTE saying array-stored handles do not lower, which the pass
 // does not bear out; the constant-index case is already pinned by resume-task-in-array.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -14,10 +15,13 @@ zfn leaf(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t0 = try @spawn(alloc, leaf, .{1});
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, leaf, .{2});
+    defer t1.free(alloc);
     const TaskPtr = @TypeOf(t0);
     const handles: [2]TaskPtr = .{ t0, t1 };
     var total: u32 = 0;

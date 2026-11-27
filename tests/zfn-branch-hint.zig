@@ -10,6 +10,7 @@
 // The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin is the value
 // control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -212,12 +213,14 @@ fn expectOrdinary(value: u32, want: u32) !void {
 
 fn expectTask(alloc: std.mem.Allocator, comptime f: anytype, arg: u32, want: u32) !void {
     const task = try @spawn(alloc, f, .{arg});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, .{});
     if (task.state.done != want) return error.HintedResult;
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
 
     // A mutated array keeps the operands out of comptime: the branch decision stays in the

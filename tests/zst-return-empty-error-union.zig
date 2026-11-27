@@ -4,6 +4,7 @@
 // is refused where it is declared: it names no error, so it has no value to store in `state.done`
 // (`tests-reject/rej-ztask-result-empty-error-set.zig`).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const E = error{};
 const Empty = struct {};
@@ -19,9 +20,11 @@ zfn worker() E!Empty {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| {

@@ -11,6 +11,7 @@
 // still a block whose result slot carries the pointer, which is the value the escape rule used to
 // see as leaving the analysis.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -59,9 +60,11 @@ zfn loop_carried(rounds: u32) u32 {
 }
 
 fn run(comptime f: anytype, flag: bool) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{flag});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     return switch (t.state) {
         .done => |value| value,
@@ -70,9 +73,11 @@ fn run(comptime f: anytype, flag: bool) !u32 {
 }
 
 fn run_rounds(comptime f: anytype, rounds: u32) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{rounds});
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     return switch (t.state) {
         .done => |value| value,

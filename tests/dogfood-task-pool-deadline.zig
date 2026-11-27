@@ -5,6 +5,7 @@
 // totals in a state the supervisor can still reason about: only a worker that reached its own end
 // counts, and a cancelled one returns early through the cancel path without touching them.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -37,13 +38,17 @@ zfn worker(units: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // NOTE: the three handles stay individually named for readability; an array of handles lowers
     // too (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const fast = try @spawn(alloc, worker, .{2});
+    defer fast.free(alloc);
     const steady = try @spawn(alloc, worker, .{5});
+    defer steady.free(alloc);
     const slow = try @spawn(alloc, worker, .{7});
+    defer slow.free(alloc);
 
     // The fast worker needs four suspensions plus the drive that returns it, so a deadline of six
     // rounds lets it finish and catches the other two.

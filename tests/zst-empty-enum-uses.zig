@@ -6,6 +6,7 @@
 // lowers, the argument after the empty-enum parameter keeps its value, and each folded answer
 // holds.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const Empty = enum {};
 
@@ -61,11 +62,13 @@ zfn takesEmpty(e: Empty, x: u32) Empty {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
 
     inline for (.{ passesCall, comparesCall, switchesCall, discardsCall }) |f| {
         const t = try @spawn(a, f, .{});
+        defer t.free(a);
         while (t.state == .yielded) @resume(t, undefined);
         switch (t.state) {
             .done => {},
@@ -74,6 +77,7 @@ pub fn main() !void {
     }
 
     const t = try @spawn(a, takesEmpty, .{ undefined, 7 });
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, undefined);
     switch (t.state) {
         .done => {},

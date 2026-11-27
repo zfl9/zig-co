@@ -2,6 +2,7 @@
 // The literal-return test (`zst-scalar-array-u0-return`) covers the fold; keeping the array in a
 // runtime local forces the value path instead.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = [1]u0;
@@ -16,9 +17,11 @@ zfn worker(flag: bool) [1]u0 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{true});
+    defer t.free(a);
     while (t.state == .yielded) @resume(t, .{});
     switch (t.state) {
         .done => |v| {

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // A generic zfn over `anytype` with an inferred error set (`!@TypeOf(x)`): the `try`
 // inside the zfn resolves per instantiation, and the matching u32 instance spawns,
 // suspends, resumes and delivers its value end to end.
@@ -21,9 +22,11 @@ zfn worker(x: anytype) !@TypeOf(x) {
     return v;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{@as(u32, 21)});
+    defer r1.free(a);
     while (r1.state == .yielded) @resume(r1, .{});
     if ((try r1.state.done) != 42) return error.U32ErrunionFail;
 }

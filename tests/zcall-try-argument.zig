@@ -4,6 +4,7 @@
 // read, or the child frame is filled from an instruction the flat body never lays down.
 // Expect: link succeeds, RUN=0; the caller returns (7 + 1) + 3 == 11.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,9 +26,11 @@ zfn worker(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{@as(u32, 3)});
+    defer rt.free(alloc);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 11) return error.Want11;
 }

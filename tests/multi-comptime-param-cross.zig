@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,12 +28,15 @@ zfn root() u32 {
     return @as(u32, zcall worker(u16, 2, @as(u16, 3)));
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{ u32, 5, 10 });
+    defer r1.free(a);
     while (r1.state == .yielded) @resume(r1, .{});
     if (r1.state.done != 20) return error.U32MultiComptimeFail; // 10+5=15 leaf 16 -1+5=20
     const r2 = try @spawn(a, root, .{});
+    defer r2.free(a);
     while (r2.state == .yielded) @resume(r2, .{});
     if (r2.state.done != 7) return error.U16Fail; // 3+2=5 leaf 6 -1+2=7
 }

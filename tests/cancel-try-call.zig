@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // Cancel x error-union result: the callee's return value is a plain value in the result slot, and
 // `DriveStatus` carries only yielded/done -- an error never rides that channel. The call site's done-path
 // guard therefore treats success and error alike: with a cancel pending it cuts before the caller's
@@ -44,10 +45,12 @@ zfn leaf_caller() anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
 
     const t = try @spawn(alloc, leaf_caller, .{});
+    defer t.free(alloc);
     @cancel(t, .{});
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .canceled) return error.WantCanceled;

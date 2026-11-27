@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -28,9 +29,11 @@ zfn loop_call(n: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const r = try @spawn(alloc, loop_call, .{100});
+    defer r.free(alloc);
     var n: usize = 0;
     while (r.state == .yielded) {
         @resume(r, .{});

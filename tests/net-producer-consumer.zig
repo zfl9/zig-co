@@ -5,6 +5,7 @@
 // Assertions: total produced == total consumed, and the slot value sequence is correct (nothing
 // lost or duplicated).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -38,10 +39,13 @@ zfn consumer(limit: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const p = try @spawn(alloc, producer, .{4});
+    defer p.free(alloc);
     const c = try @spawn(alloc, consumer, .{4});
+    defer c.free(alloc);
     var done_p = false;
     var done_c = false;
     var round: u32 = 0;

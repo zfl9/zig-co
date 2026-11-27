@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 // V72 graduated: local array elements pointing at each other plus a slice relay across a suspend --
 // s[0].link.?.val=3
 // (arr[2]) and the two-hop chain link.?.link.?.val=20 (arr[1] rewritten after the suspend).
@@ -18,9 +19,11 @@ zfn job() u32 {
     return s[0].link.?.val * 100 + s[0].link.?.link.?.val;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, job, .{});
+    defer rt.free(gpa);
     while (rt.state == .yielded) @resume(rt, .{});
     if (rt.state.done != 320) {
         std.debug.print("FAIL selfref-slice: {d}\n", .{rt.state.done});
