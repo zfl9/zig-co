@@ -380,10 +380,15 @@ body 上把这两条的 store 形状当内部不变量检查，违反即 `abortC
 **不声明 `noalias`**（已裁定，理由属语义）：三个指针同属一块分配，而“不相交”只在**访问**粒度成立——
 root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resuming` 载荷是同一段字节；driver 在
 间接 call 返回后经 `task` 读 `state.done`，`zcall` 调用方在返回后经自己的结果位置读该值。
-对象级的互不相交承诺会在这些读上换出陈旧值。而且它能买到的也不存在：指针实参的 ModRef 区间是无界的，
+对象级的互不相交承诺会在这些读上换出陈旧值。**`frame` 也不能单独声明**：`noalias` 约束的不是
+“三块区间不相交”，而是这次调用期间帧区间只经基于 `frame` 的指针访问；语言把取址逃逸与自引用
+局部放进帧，帧地址会进内存再被读回，而 LangRef 的 “based on” 派生规则不含 `load`，读回的指针
+不算基于 `frame`——这些受支持的形状会因此成为 UB（实证见 `docs/discussions/2026-11-28-frame-noalias.md`）。
+而且它能买到的也不存在：指针实参的 ModRef 区间是无界的，
 能约束它的只有 `byval`／`sret` 这类改 ABI 的属性；跨调用转发靠的是让优化器看见被调方 body。
 测量形状：`tests/zcall-noinline-frame-local.zig`（未内联的子调用前后对同一帧槽的 store/reload）。
-重开判据：LLVM 给出能约束指针实参写区间的非 ABI 属性，或语料里出现没有任何跨根同字节访问、且必须靠别名承诺才能拿下的可测损失。
+重开判据：LLVM 给出能约束指针实参写区间的非 ABI 属性；或语料里出现没有任何跨根同字节访问、且必须靠别名承诺才能拿下的可测损失；
+`frame` 另需帧地址不再跨内存往返（自引用局部与取址逃逸被移除，或被逐 body 证明不发生）。
 
 **反射面看到的是源码签名**：`@typeInfo(@TypeOf(f)).@"fn".params` 是用户参数后接三个无名隐藏参数
 （`*anyopaque`／`*anyopaque`／`?*anyopaque`），`calling_convention` 仍是 `auto`；`comptime` 形参在

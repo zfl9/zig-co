@@ -46,7 +46,8 @@
 
 ## 参考材料（`research/`，非文档、不作判据）
 
-* `research/llvm/`：LLVM 协程文档 + 01–06 号 IR 原型（备选路线验证记录）
+* `research/llvm/`：LLVM 协程文档 + 01–06 号 IR 原型（备选路线验证记录）；`alias/` 是隐藏参数
+  `noalias` 的 LangRef／AA 摘录与帧址探针（`docs/discussions/2026-11-28-frame-noalias.md` 的材料）
 * `research/rust/`：Rust 协程布局参考（coroutine_drop/layout）
 * `research/zig-0.10.1/`、`research/zig-history/`、`research/gcc/`：历史源码考古材料
 
