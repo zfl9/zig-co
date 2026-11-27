@@ -12,9 +12,9 @@
 //   ./zig build-exe -fllvm -OReleaseFast -femit-llvm-ir=<out.ll> tests/zcall-noinline-frame-local.zig
 //
 // A `load` of the `acc` slot after the `call fastcc` is the roundtrip. The analysis of why no
-// frontend-emittable attribute removes it (and what would) lives in `docs/closed-issues.md` under
-// "hidden parameters' `noalias`"; this case is the shape that analysis was measured on. Note that
-// `--verbose-llvm-ir` is unoptimized IR and cannot answer this question.
+// frontend-emittable attribute removes it (and what would) lives in `docs/z-spec.md` §4.1 and
+// `docs/discussions/2026-11-28-frame-noalias.md`; this case is the shape that analysis was measured
+// on. Note that `--verbose-llvm-ir` is unoptimized IR and cannot answer this question.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
