@@ -133,36 +133,34 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 `call-result-placement`／`locals-placement`／`frame-bytes`／`placement-reach`，并重测
 `run-unit.sh z_lowering`。
 
-### 存量语料的内存回收（`tests/` 已收口）
+### `tests/` 的 GPA 用例缺泄漏判定（统一迁到 `Heap`）
 
-**现状（2026-11-27 读数）**：`tests/` 718 例、`tests-probe/` 92 个源文件（14 例 run-probe
-语料 + 手工夹具）、`tests-bug/` 为空（不含 `tests/lib/`）。`tests/` 的 659 例持有 `Heap`
-并在退出时检查；706 例 `@spawn` 中 704 例显式 `free`／`settle_and_free`，余下 2 例是 OOM
-用例（spawn 预期失败，不产生任务可释放），12 例没有 `spawn`。仍直接持有 GPA 的 41 例中只有
-3 例检查 `deinit`，其余按需转 `Heap`，属于回收面余量。`tests-probe/` 的 14 例 run-probe 语料
-已同步回收：`tests-probe/lib` symlink 到 `../tests/lib`，探针直接 import 同一个 `Heap`
-（`defer deinit` 在任务 `defer free` 之前声明，因此最后执行），task 逐个 `free`；余下 6 例
-spawn 没有 `free`、2 例旧 GPA 没有 `deinit`，都是 `multi-module-context/`／
-`cross-module-inline/`／`cross-targets/` 的手工测量或交叉编译夹具，不进 `run-probe.sh`。
-`tests-bug/` 中的 `void` caller 直投 ICE 转正到 `tests/zcall-void-caller-local-store.zig`
-时已按用例纪律持有 `Heap` 并释放任务句柄。
+**现状（2026-11-27 读数）**：`tests/` 718 例里 41 例直接持 `std.heap.GeneralPurposeAllocator`：
+3 例检查 `deinit() == .leak`（`task-free`、`task-ctx-refcount`、`task-ctx-recover-small-align`），
+其余 38 例把判定丢掉——17 例完全不 deinit，21 例 `defer gpa.deinit()`／`defer _ = gpa.deinit()`
+丢弃结论。659 例已持 `Heap` 并在退出时检查；706 例 `@spawn` 里只有 2 例 OOM 不 free
+（`task-oom`、`spawn-oom-handling`），12 例没有 spawn。
 
-短进程让泄漏不可见，代价是语料从不执行 `free`／`deinit` 这两条路径，那里的 lowering 缺陷没有
-用例能报。持有 `Heap` 的用例都在退出时检查，泄漏会打印分配栈并让该例失败；直接持有 GPA 的
-用例仍有不检查 `deinit` 的余量，见现状。
+**机理**：`tests/lib/Heap.zig` 的 `deinit` 把仍存活的分配判成失败（调试分配器先打印分配栈）；
+直接持 GPA 而丢弃 `deinit` 的返回值等于不设防，漏掉的 `free` 只在进程退出时被静默回收，
+lowering 的 `free` 缺陷没有用例能报。
 
-**为什么不能一次机械替换**：`task.free` 在 Debug 下断言 `state == .done or .canceled`
-（`lib/std/ztask.zig`），defer 只在用例保证终态时成立。迁移时分拣：567 例的每一次 `@resume`
-都在 `while (… == .yielded)` 里（循环只在终态退出，可以安全 defer）；其余 138 例按显式
-resume 序列、取消路径或立即 `.done` 逐例处理；其中没有用户驱动循环、只需清理停放句柄的用例
-统一改用 `tests/lib/task.zig` 的 `settle_and_free`，它在释放前先取消并驱动到终态；带语义化
-resume 值的少数用例保留自己的驱动序列。句柄存进结构体、数组或 cond/switch 分支的例子按各自
-的写入点回收。OOM 用例的 spawn 从未成功，不产生任务可释放。
+**修法**：41 例统一到 `Heap`（`var heap: Heap = .{}; defer heap.deinit(); const alloc = heap.allocator();`），
+删掉 `defer gpa.deinit()`／`defer _ = …`，3 例的显式 `== .leak` 检查由 `Heap.deinit` 接手。
+逐例确认：`heap` 声明在 task 的 `defer free` 之前（defer 后进先出）；句柄停在 `.yielded` 的用
+`tests/lib/task.zig` 的 `settle_and_free`；OOM 例不补 free；`task-ctx-refcount` 的第二次释放
+留在 hook 内。13 个 `zcall-store-delivery-*` 与 `zcall-pc-store`／`zcall-tail-*` 各有精确计数门钉，
+改完复跑 `placement-reach`／`alloc-storage-reach`／`zcall-pc-store`／`zcall-tail-cancel`。
 
-**验收**：全量矩阵 718/718；在持有 `Heap` 的用例里抽掉任一用例的 `free`，`Heap.deinit`
-会报出该 `@spawn` 的分配栈并失败。`spawn-align-request` 用自定义计数分配器，它的 `free`
-走同一个分配器（并复用头里保存的长度与对齐），不受 `Heap` 的泄漏检查覆盖。`tests-probe/`
-与 `tests-bug/` 不进 `run-tests.sh`，其回收另排。
+**范围外（已判不做，见 `closed-issues.md`）**：`tests-probe/` 子目录的 78 个夹具不是任何套件的
+语料（`run.sh` 只扫顶层）；`coroutine-cost/` 的分配器就是被测面，`cross-targets/` 用静态
+`FixedBufferAllocator`。`tests-bug/` 为空，新用例持 `Heap` 由 `conventions.md` §3 约束。
+
+**验收**：全量 718/718、`gates.sh` 48/48；在任一迁好的用例里抽掉 `free`，`Heap.deinit` 报出该
+`@spawn` 的分配栈并失败（负向验证一次）。
+
+**回归钉**：`placement-reach` 的十六例 store-delivery、`alloc-storage-reach`、`zcall-pc-store`、
+`zcall-tail-cancel`；`run-tests.sh zcall`／`zfor`／`task`。
 
 ## 2. 当前水线（唯一基准）
 
