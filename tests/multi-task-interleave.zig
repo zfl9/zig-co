@@ -9,8 +9,8 @@ pub const ZContext = struct {
 // each suspending and completing without interfering with the other (children slots and frame state
 // are isolated).
 // @spawn consumes each task's first suspend; the signal sequence:
-//   resume ra: a's second suspend (0) -> 'a'; resume rb: b resumes -> done (1) -> 'c';
-//   resume ra: a resumes -> done (1) -> 'b'.
+//   resume t_a: a's second suspend (0) -> 'a'; resume t_b: b resumes -> done (1) -> 'c';
+//   resume t_a: a resumes -> done (1) -> 'b'.
 // out = 'a'+0 'b'+1 'a'+1 = "acb"
 zfn task_a() u32 {
     @yield();
@@ -25,10 +25,10 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const ra = try @spawn(alloc, task_a, .{});
-    defer ra.free(alloc);
-    const rb = try @spawn(alloc, task_b, .{});
-    defer rb.free(alloc);
+    const t_a = try @spawn(alloc, task_a, .{});
+    defer t_a.free(alloc);
+    const t_b = try @spawn(alloc, task_b, .{});
+    defer t_b.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone); the completion
     // order is recorded on done-transitions, reproducing the original "acb" trace.
     var out: [8]u8 = undefined;
@@ -37,8 +37,8 @@ pub fn main() !void {
     var done_b = false;
     while (!done_a or !done_b) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, {});
-            if (ra.state == .done) {
+            if (t_a.state == .yielded) @resume(t_a, {});
+            if (t_a.state == .done) {
                 out[n] = 'b';
                 done_a = true;
             } else {
@@ -47,8 +47,8 @@ pub fn main() !void {
             n += 1;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, {});
-            if (rb.state == .done) {
+            if (t_b.state == .yielded) @resume(t_b, {});
+            if (t_b.state == .done) {
                 out[n] = 'c';
                 done_b = true;
             } else {
@@ -58,6 +58,6 @@ pub fn main() !void {
         }
     }
     std.debug.print("t:{s}\n", .{out[0..n]});
-    if (ra.state.done != 10) return error.ValueMismatchA;
-    if (rb.state.done != 20) return error.ValueMismatchB;
+    if (t_a.state.done != 10) return error.ValueMismatchA;
+    if (t_b.state.done != 20) return error.ValueMismatchB;
 }

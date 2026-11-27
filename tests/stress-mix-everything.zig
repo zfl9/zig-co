@@ -53,28 +53,28 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const n: u32 = 30;
-    const ra = try @spawn(alloc, worker_a, .{n});
-    defer ra.free(alloc);
-    const rb = try @spawn(alloc, worker_b, .{n});
-    defer rb.free(alloc);
-    const rc = try @spawn(alloc, worker_c, .{n});
-    defer rc.free(alloc);
+    const t_a = try @spawn(alloc, worker_a, .{n});
+    defer t_a.free(alloc);
+    const t_b = try @spawn(alloc, worker_b, .{n});
+    defer t_b.free(alloc);
+    const t_c = try @spawn(alloc, worker_c, .{n});
+    defer t_c.free(alloc);
     var done_a = false;
     var done_b = false;
     var done_c = false;
     var round: usize = 0;
     while (!done_a or !done_b or !done_c) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, {});
-            if (ra.state == .done) done_a = true;
+            if (t_a.state == .yielded) @resume(t_a, {});
+            if (t_a.state == .done) done_a = true;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, {});
-            if (rb.state == .done) done_b = true;
+            if (t_b.state == .yielded) @resume(t_b, {});
+            if (t_b.state == .done) done_b = true;
         }
         if (!done_c) {
-            if (rc.state == .yielded) @resume(rc, {});
-            if (rc.state == .done) done_c = true;
+            if (t_c.state == .yielded) @resume(t_c, {});
+            if (t_c.state == .done) done_c = true;
         }
         round += 1;
         if (round > 500) return error.TooManyRounds;
@@ -88,8 +88,8 @@ pub fn main() !void {
         eb += (i + 1) * 2;
         ec += (i + 1) * 3;
     }
-    if (ra.state.done != ea) return error.RaMismatch;
-    if (rb.state.done != eb) return error.RbMismatch;
-    if (rc.state.done != ec) return error.RcMismatch;
+    if (t_a.state.done != ea) return error.RaMismatch;
+    if (t_b.state.done != eb) return error.RbMismatch;
+    if (t_c.state.done != ec) return error.RcMismatch;
     std.debug.print("t:ok\n", .{});
 }

@@ -25,16 +25,16 @@ pub fn main() !void {
     try map.put("alpha", 100);
     try map.put("beta", 200);
     // hit
-    const ra = try @spawn(gpa, lookup, .{ map, "beta" });
-    defer ra.free(gpa);
-    while (ra.state == .yielded) @resume(ra, {});
-    const va: u32 = try ra.state.done;
+    const t_a = try @spawn(gpa, lookup, .{ map, "beta" });
+    defer t_a.free(gpa);
+    while (t_a.state == .yielded) @resume(t_a, {});
+    const va: u32 = try t_a.state.done;
     if (va != 200) return error.Want200;
     // miss
-    const rb = try @spawn(gpa, lookup, .{ map, "gamma" });
-    defer rb.free(gpa);
-    while (rb.state == .yielded) @resume(rb, {});
-    const vb = rb.state.done catch |err| blk: {
+    const t_b = try @spawn(gpa, lookup, .{ map, "gamma" });
+    defer t_b.free(gpa);
+    while (t_b.state == .yielded) @resume(t_b, {});
+    const vb = t_b.state.done catch |err| blk: {
         if (err != error.NotFound) return error.WantNotFound;
         break :blk 0;
     };

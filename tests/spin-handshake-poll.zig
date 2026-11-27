@@ -36,13 +36,13 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const rp = try @spawn(gpa, producer, .{});
     defer rp.free(gpa);
-    const rc = try @spawn(gpa, consumer, .{});
-    defer rc.free(gpa);
+    const t_c = try @spawn(gpa, consumer, .{});
+    defer t_c.free(gpa);
     while (rp.state == .yielded) @resume(rp, {});
-    while (rc.state == .yielded) @resume(rc, {});
-    if (rc.state.done != 100) {
-        std.debug.print("FAIL spin-handshake: {d}\n", .{rc.state.done});
+    while (t_c.state == .yielded) @resume(t_c, {});
+    if (t_c.state.done != 100) {
+        std.debug.print("FAIL spin-handshake: {d}\n", .{t_c.state.done});
         return error.SnapshotViolation;
     }
-    std.debug.print("ok spin-handshake: {d}\n", .{rc.state.done});
+    std.debug.print("ok spin-handshake: {d}\n", .{t_c.state.done});
 }

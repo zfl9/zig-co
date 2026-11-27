@@ -97,9 +97,9 @@ zfn zarm_var_in_arm(flag: bool) u32 {
     }
     return r;
 }
-fn expect(rt: *const @Task(), want: u32, name: []const u8) !void {
-    if (rt.state.done != want) {
-        std.debug.print("FAIL {s}: got {d} want {d}\n", .{ name, rt.state.done, want });
+fn expect(task: *const @Task(), want: u32, name: []const u8) !void {
+    if (task.state.done != want) {
+        std.debug.print("FAIL {s}: got {d} want {d}\n", .{ name, task.state.done, want });
         return error.ValueMismatch;
     }
 }

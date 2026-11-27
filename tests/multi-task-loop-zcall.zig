@@ -25,19 +25,19 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const alloc = gpa.allocator();
-    const ra = try @spawn(alloc, worker_a, .{ 1, 20 });
-    defer ra.free(alloc);
-    const rb = try @spawn(alloc, worker_a, .{ 11, 30 });
-    defer rb.free(alloc);
+    const t_a = try @spawn(alloc, worker_a, .{ 1, 20 });
+    defer t_a.free(alloc);
+    const t_b = try @spawn(alloc, worker_a, .{ 11, 30 });
+    defer t_b.free(alloc);
     // NOTE: interleaved driving via done-flags (resume signals are gone).
     var done_a = false;
     var done_b = false;
     var round: usize = 0;
     while (!done_a or !done_b) {
-        if (ra.state == .yielded) @resume(ra, {});
-        if (ra.state == .done) done_a = true;
-        if (rb.state == .yielded) @resume(rb, {});
-        if (rb.state == .done) done_b = true;
+        if (t_a.state == .yielded) @resume(t_a, {});
+        if (t_a.state == .done) done_a = true;
+        if (t_b.state == .yielded) @resume(t_b, {});
+        if (t_b.state == .done) done_b = true;
         round += 1;
         if (round > 500) return error.TooManyRounds;
     }
@@ -47,7 +47,7 @@ pub fn main() !void {
     while (i <= 20) : (i += 1) ea += i;
     i = 11;
     while (i <= 30) : (i += 1) eb += i;
-    if (ra.state.done != ea) return error.RaMismatch;
-    if (rb.state.done != eb) return error.RbMismatch;
-    std.debug.print("a:{d} b:{d}\n", .{ ra.state.done, rb.state.done });
+    if (t_a.state.done != ea) return error.RaMismatch;
+    if (t_b.state.done != eb) return error.RbMismatch;
+    std.debug.print("a:{d} b:{d}\n", .{ t_a.state.done, t_b.state.done });
 }

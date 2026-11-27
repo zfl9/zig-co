@@ -33,21 +33,21 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const na: u32 = 200;
     const nb: u32 = 200;
-    const ra = try @spawn(alloc, deep_a, .{na});
-    defer ra.free(alloc);
-    const rb = try @spawn(alloc, deep_b, .{nb});
-    defer rb.free(alloc);
+    const t_a = try @spawn(alloc, deep_a, .{na});
+    defer t_a.free(alloc);
+    const t_b = try @spawn(alloc, deep_b, .{nb});
+    defer t_b.free(alloc);
     var done_a = false;
     var done_b = false;
     var round: usize = 0;
     while (!done_a or !done_b) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, {});
-            if (ra.state == .done) done_a = true;
+            if (t_a.state == .yielded) @resume(t_a, {});
+            if (t_a.state == .done) done_a = true;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, {});
-            if (rb.state == .done) done_b = true;
+            if (t_b.state == .yielded) @resume(t_b, {});
+            if (t_b.state == .done) done_b = true;
         }
         round += 1;
         if (round > 2000) return error.TooManyRounds;
@@ -60,7 +60,7 @@ pub fn main() !void {
     while (i < na) : (i += 1) ea = ea + i * 3 + 1;
     i = 0;
     while (i < nb) : (i += 1) eb = eb + i * 5 + 7;
-    if (ra.state.done != ea) return error.RaMismatch;
-    if (rb.state.done != eb) return error.RbMismatch;
+    if (t_a.state.done != ea) return error.RaMismatch;
+    if (t_b.state.done != eb) return error.RbMismatch;
     std.debug.print("t:ok\n", .{});
 }

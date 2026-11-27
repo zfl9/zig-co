@@ -7,7 +7,7 @@ pub const ZContext = struct {
 // Two tasks alternating, each with zcall + @yield + debug.print inside a zfn loop (printing
 // changes the stack shape -- the pinned "loop-head reserved slot polluted by the stderr writer"
 // scenario). The call argument is the loop state, so its slot is read on the far side of the
-// continuation label. Expect ra=rb=465.
+// continuation label. Expect t_a=t_b=465.
 zfn leaf(v: u32) u32 {
     @yield();
     return v;
@@ -34,25 +34,25 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const n: u32 = 30;
-    const ra = try @spawn(alloc, worker, .{n});
-    defer ra.free(alloc);
-    const rb = try @spawn(alloc, worker, .{n});
-    defer rb.free(alloc);
+    const t_a = try @spawn(alloc, worker, .{n});
+    defer t_a.free(alloc);
+    const t_b = try @spawn(alloc, worker, .{n});
+    defer t_b.free(alloc);
     var done_a = false;
     var done_b = false;
     var round: usize = 0;
     while (!done_a or !done_b) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, {});
-            if (ra.state == .done) done_a = true;
+            if (t_a.state == .yielded) @resume(t_a, {});
+            if (t_a.state == .done) done_a = true;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, {});
-            if (rb.state == .done) done_b = true;
+            if (t_b.state == .yielded) @resume(t_b, {});
+            if (t_b.state == .done) done_b = true;
         }
         round += 1;
         if (round > 200) return error.TooManyRounds;
     }
-    if (ra.state.done != 465 or rb.state.done != 465) return error.ValueMismatch;
-    std.debug.print("ra={d} rb={d}\n", .{ ra.state.done, rb.state.done });
+    if (t_a.state.done != 465 or t_b.state.done != 465) return error.ValueMismatch;
+    std.debug.print("t_a={d} t_b={d}\n", .{ t_a.state.done, t_b.state.done });
 }
