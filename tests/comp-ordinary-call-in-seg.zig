@@ -5,7 +5,7 @@
 // and the remap of an intra-segment call-result def used by later intra-segment instructions.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -52,7 +52,7 @@ pub fn main() !void {
     defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
-    defer settleAndFree(t, gpa.allocator());
+    defer settle_and_free(t, gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

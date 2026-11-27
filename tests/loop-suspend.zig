@@ -2,7 +2,7 @@
 // Expect (status quo): REJECT (loop-lowering-nyi: loop_depth>0).
 // Target: PASS, RUN=0 (n=3: done after 3 yields, rv==6).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{3});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

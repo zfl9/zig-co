@@ -26,7 +26,7 @@
 // point: `U` has one possible value and no representation, so `hasRuntimeBits` is false and
 // `singleValueRef` answers with the interned `{}`. Expect: done with 9.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 const U = struct {};
@@ -54,7 +54,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, probe, .{9});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

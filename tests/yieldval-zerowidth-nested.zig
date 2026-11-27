@@ -2,7 +2,7 @@
 // out via br (a real user br operand).
 // Expect: PASS, RUN=0 (k=1 -> resume(.{}) -> done(7)).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 const U = struct {};
 pub const ZTaskContext = struct {
@@ -20,7 +20,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{1});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

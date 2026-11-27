@@ -3,7 +3,7 @@
 // Conclusion (2026-09-05 run): PASS (no runtime z instruction left by the comptime block; hand-computed
 // value confirmed).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -28,7 +28,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

@@ -2,7 +2,7 @@
 // Expect (flatten status quo): REJECT (switch_br lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with k=1 done payload == 1010, hand-computed, pending run verification).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -29,7 +29,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{1});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

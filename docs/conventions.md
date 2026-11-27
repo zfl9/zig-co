@@ -348,7 +348,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `std.testing.allocator` 的泄露检查属于 test runner，矩阵是 `build-exe` + 运行二进制，够不到它；
   堆在底层是同一个 `DebugAllocator`，所以用例自己就能问同一个问题。task 用
   `defer task.free(alloc)`（`free` 要求任务已达 `.done`／`.canceled`）；没有用户驱动循环、
-  需要清理停在 `.yielded` 的句柄时用 `tests/lib/task.zig` 的 `settleAndFree`：它先取消并驱动
+  需要清理停在 `.yielded` 的句柄时用 `tests/lib/task.zig` 的 `settle_and_free`：它先取消并驱动
   到终态再释放。带语义化 resume 值的用例保留自己的驱动序列。存量语料的回收面见
   `open-issues.md`。
 - **spawn 返回值叫任务句柄**：`@spawn` 返回的是 `task = [task_head, root_frame]` 的句柄，

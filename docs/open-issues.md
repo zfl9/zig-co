@@ -380,7 +380,7 @@ users 索引收归 `EmissionOrder` 与 spill 分析拆到 `SpillAnalysis`），�
 （`lib/std/ztask.zig`），defer 只在用例保证终态时成立。567 例的每一次 `@resume` 都在
 `while (… == .yielded)` 里（循环只在终态退出，可以安全 defer）；其余 138 例按显式 resume
 序列、取消路径或立即 `.done` 逐例处理；其中没有用户驱动循环、只需清理停放句柄的用例
-统一改用 `tests/lib/task.zig` 的 `settleAndFree`，它在释放前先取消并驱动到终态；带语义化
+统一改用 `tests/lib/task.zig` 的 `settle_and_free`，它在释放前先取消并驱动到终态；带语义化
 resume 值的少数用例保留自己的驱动序列。句柄存进结构体、数组或 cond/switch 分支的例子按各自
 的写入点回收。OOM 用例的 spawn 从未成功，不产生任务可释放。
 

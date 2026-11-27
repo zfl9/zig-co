@@ -2,7 +2,7 @@
 // passing through.
 // Expect: PASS, RUN=0 (k=1 -> suspend -> resume -> done(11), g=10; k=2 -> straight to done(21), g=20).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -28,7 +28,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{1});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -42,7 +42,7 @@ pub fn main() !void {
     }
     if (g != 10) return error.BadG;
     const t2 = try @spawn(alloc, leaf, .{2});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != 21) return error.BadVal2;

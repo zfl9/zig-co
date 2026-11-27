@@ -5,7 +5,7 @@
 // erased signature; a build with error tracing adds a leading trace parameter only at the machine
 // calling convention, and the reflection type still shows the three source parameters.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) std.ztask.DriveStatus;
 
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYielded;
     @resume(task, .{});
     switch (task.state) {

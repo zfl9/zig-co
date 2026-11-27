@@ -3,7 +3,7 @@
 // Expect: PASS (c=true: leaf(1) -> g=1 -> 42; c=false: leaf(10) -> g=10 -> 42).
 // The mixed form (arm call site plus tail call site / tail pure segment) is 1b-5c, see comp-if-dual-sites-min.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -30,7 +30,7 @@ pub fn main() !void {
     g = 0;
     {
         const t = try @spawn(alloc, comp, .{true});
-        defer settleAndFree(t, alloc);
+        defer settle_and_free(t, alloc);
         switch (t.state) {
             .yielded => {},
             else => return error.NotYielded1,
@@ -47,7 +47,7 @@ pub fn main() !void {
     g = 0;
     {
         const t = try @spawn(alloc, comp, .{false});
-        defer settleAndFree(t, alloc);
+        defer settle_and_free(t, alloc);
         switch (t.state) {
             .yielded => {},
             else => return error.NotYielded2,

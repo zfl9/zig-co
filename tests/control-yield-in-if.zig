@@ -1,5 +1,5 @@
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -23,9 +23,9 @@ pub fn main() !void {
     // Interleaved driving: the true branch yields once, the false branch twice.
     // (Re-driving a done task is UB, so each task is driven exactly to completion.)
     const t1 = try @spawn(alloc, worker, .{true});
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     const t2 = try @spawn(alloc, worker, .{false});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     @resume(t1, .{});
     switch (t1.state) {
         .done => {},

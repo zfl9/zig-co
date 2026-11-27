@@ -4,7 +4,7 @@
 // `resume-value-placement` line is `direct=1 frame=1`. The second resume argument differs from the
 // first on purpose: a payload read of the first value would re-dispatch `.start` and never finish.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -31,7 +31,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYield1;
     @resume(task, .done);
     if (task.state != .yielded) return error.WantYield2;

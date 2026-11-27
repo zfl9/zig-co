@@ -7,7 +7,7 @@
 // 5001 would require t2's leaf not to run, contradicting the task model (the "pending run
 // verification" was never checked; the run shows t2done g=5002).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = anyerror!u32;
@@ -31,7 +31,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{false});
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -46,7 +46,7 @@ pub fn main() !void {
         else => return error.NotDone1,
     }
     const t2 = try @spawn(alloc, comp, .{true});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,

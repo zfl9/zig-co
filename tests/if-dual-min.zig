@@ -2,7 +2,7 @@
 // Status (split frozen, A will finish): REJECT (multi-suspend gate).
 // Target (A): PASS, RUN=0 (v=5: yield -> ret=7; v=0: yield -> ret=9).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,7 +26,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const t1 = try @spawn(alloc, leaf, .{5});
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -39,7 +39,7 @@ pub fn main() !void {
         else => return error.NotDone1,
     }
     const t2 = try @spawn(alloc, leaf, .{0});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,

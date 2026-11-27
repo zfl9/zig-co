@@ -2,7 +2,7 @@
 // written back).
 // Path: a zero-argument leaf spawn (handoff section 8, spawn0).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 zfn leaf() void {
@@ -13,5 +13,5 @@ pub fn main() !void {
     var gpa: Heap = .{};
     defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), leaf, .{});
-    defer settleAndFree(t, gpa.allocator());
+    defer settle_and_free(t, gpa.allocator());
 }

@@ -4,7 +4,7 @@
 // token appearing in the declaration -- and the task here finishes normally: the completion path
 // stores the `null` payload and the driver reads it back.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -25,7 +25,7 @@ pub fn main() !void {
     var gpa_state: Heap = .{};
     defer gpa_state.deinit();
     const t = try @spawn(gpa_state.allocator(), worker, .{});
-    defer settleAndFree(t, gpa_state.allocator());
+    defer settle_and_free(t, gpa_state.allocator());
     if (t.state != .yielded) return error.BadFirstDrive;
     @resume(t, .{});
     switch (t.state) {

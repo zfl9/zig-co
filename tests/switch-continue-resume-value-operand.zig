@@ -4,7 +4,7 @@
 // stores it into the loop-switch slot. The assertion pins that the case the switch takes is the one
 // the argument names.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYield;
     @resume(task, .done);
     switch (task.state) {

@@ -2,7 +2,7 @@
 // Expect (flatten status quo): REJECT (cond_br lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (c=false -> 999; c=true -> g==1 after leaf); both paths are exercised.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -25,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{false});
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .done => |v| {
             if (v != 999) return error.BadEarly;
@@ -33,7 +33,7 @@ pub fn main() !void {
         else => return error.NotDoneEarly,
     }
     const t2 = try @spawn(alloc, comp, .{true});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded,

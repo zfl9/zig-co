@@ -2,7 +2,7 @@
 // on the same owner; the rebuild must not cross-wire).
 // Expect: PASS, RUN=0 (k=1 -> 11; k=2 -> 21; k=3 -> straight 31).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -32,7 +32,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{1});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -46,7 +46,7 @@ pub fn main() !void {
     }
     if (g != 10) return error.BadG;
     const t2 = try @spawn(alloc, leaf, .{2});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,
@@ -60,7 +60,7 @@ pub fn main() !void {
     }
     if (g != 20) return error.ValueMismatch;
     const t3 = try @spawn(alloc, leaf, .{3});
-    defer settleAndFree(t3, alloc);
+    defer settle_and_free(t3, alloc);
     switch (t3.state) {
         .done => |rv| {
             if (rv != 31) return error.BadVal3;

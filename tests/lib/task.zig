@@ -10,7 +10,7 @@ const std = @import("std");
 
 /// Cancel a live task, drive it until it settles, then release its allocation. The drive bound
 /// turns a task that ignores cancellation into a loud failure instead of hanging the matrix.
-pub fn settleAndFree(task: *@Task(), alloc: std.mem.Allocator) void {
+pub fn settle_and_free(task: *@Task(), alloc: std.mem.Allocator) void {
     const State = @FieldType(@Task(), "state");
     const ResumeArg = @FieldType(State, "resuming");
     const arg: ResumeArg = std.mem.zeroes(ResumeArg);
@@ -20,7 +20,7 @@ pub fn settleAndFree(task: *@Task(), alloc: std.mem.Allocator) void {
     while (task.state == .yielded) {
         @resume(task, arg);
         drives += 1;
-        if (drives == 1_000_000) @panic("settleAndFree: task did not reach a terminal state");
+        if (drives == 1_000_000) @panic("settle_and_free: task did not reach a terminal state");
     }
     task.free(alloc);
 }

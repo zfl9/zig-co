@@ -2,7 +2,7 @@
 // The z instruction search reaches cond arms, so this lowers and runs -- which is what makes the switch-arm
 // case a statement about switch arms rather than about arms in general.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -23,7 +23,7 @@ fn drive(which: u32) !void {
         try @spawn(alloc, counter, .{1})
     else
         try @spawn(alloc, counter, .{2});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     @resume(task, .{});
     std.debug.assert(task.state == .done);
 }

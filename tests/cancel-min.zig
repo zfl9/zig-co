@@ -6,7 +6,7 @@
 // drive done plus canceling=true -> terminal .canceled (user semantics: @resume checks canceling).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer heap.deinit();
     const alloc = heap.allocator();
     const t = try @spawn(alloc, leaf, .{});
-    defer settleAndFree(t, alloc);
+    defer settle_and_free(t, alloc);
     @cancel(t, .{});
     if (!t.canceling) return error.NotCanceling;
     switch (t.state) {

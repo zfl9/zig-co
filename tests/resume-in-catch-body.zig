@@ -5,7 +5,7 @@
 // must not run, because `boom(false)` does not fail), so the completion assert fails if either side
 // is wrong.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -29,7 +29,7 @@ fn drive(fail: bool) !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, counter, .{2});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     boom(fail) catch {
         @resume(task, .{});
     };

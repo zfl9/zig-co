@@ -3,7 +3,7 @@
 // Target (A): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> g=106, ret=112; v=0: x=1, g=2 -> yield ->
 // g=202, ret=203).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -30,7 +30,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, leaf, .{5});
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -44,7 +44,7 @@ pub fn main() !void {
     }
     g = 0;
     const t2 = try @spawn(alloc, leaf, .{0});
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,

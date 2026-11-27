@@ -3,7 +3,7 @@
 // Status (Slice A landed): PASS, RUN=0 (true path: g=1 -> 101 through one yield; false path: g=1000
 // straight to done).
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -27,7 +27,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, leaf, .{ true, 1 });
-    defer settleAndFree(t1, alloc);
+    defer settle_and_free(t1, alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -41,7 +41,7 @@ pub fn main() !void {
     }
     g = 0;
     const t2 = try @spawn(alloc, leaf, .{ false, 1 });
-    defer settleAndFree(t2, alloc);
+    defer settle_and_free(t2, alloc);
     switch (t2.state) {
         .done => |x| {
             if (x != 1000) return error.BadFalse;

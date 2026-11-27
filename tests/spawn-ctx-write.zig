@@ -4,7 +4,7 @@
 // sides address the same head and that the value survives the frame round trip.
 
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     counter: u32 = 0,
@@ -25,7 +25,7 @@ pub fn main() !void {
     defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, count, .{});
-    defer settleAndFree(task, gpa);
+    defer settle_and_free(task, gpa);
     if (task.ctx.counter != 0) return error.CtxNotDefault;
     @resume(task, 5);
     if (task.state != .yielded) return error.NotYielded;

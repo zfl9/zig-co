@@ -4,7 +4,7 @@
 // writes back to the caller slot
 // through the resume-triggered done path); plus a liveness z_depth regression pin.
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), root, .{&out});
-    defer settleAndFree(t, gpa.allocator());
+    defer settle_and_free(t, gpa.allocator());
     if (out != 99) return error.BadOut;
     switch (t.state) {
         .yielded => {},

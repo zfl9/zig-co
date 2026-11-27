@@ -1,5 +1,5 @@
 const std = @import("std");
-const settleAndFree = @import("lib/task.zig").settleAndFree;
+const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -22,7 +22,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
-    defer settleAndFree(task, alloc);
+    defer settle_and_free(task, alloc);
     // One yield: one drive completes (re-driving done is UB).
     @resume(task, .{});
     switch (task.state) {
