@@ -7,13 +7,13 @@ const PackedZero = packed struct {
     z: u0 = 0,
 };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = PackedZero;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() PackedZero {
-    _ = @yield();
+    @yield();
     return .{};
 }
 
@@ -23,7 +23,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| {
             if (@sizeOf(@TypeOf(v)) != 0) return error.BadResult;

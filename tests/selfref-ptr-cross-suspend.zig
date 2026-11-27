@@ -5,9 +5,9 @@ const Heap = @import("lib/Heap.zig");
 // alloc is itself allocated in a frame slot, so &n takes an in-frame address that stays stable
 // across suspend/replay.
 // Measured: writing n.val=9 after the suspend, n.next.?.val reads back 9 (not the old copy 5).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const Node = struct {
     val: u32,
@@ -16,7 +16,7 @@ const Node = struct {
 zfn job() u32 {
     var n = Node{ .val = 5 };
     n.next = &n;
-    _ = @yield();
+    @yield();
     n.val = 9;
     return n.next.?.val;
 }
@@ -26,7 +26,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, job, .{});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 9) {
         std.debug.print("FAIL selfref-ptr: {d}\n", .{task.state.done});
         return error.SnapshotViolation;

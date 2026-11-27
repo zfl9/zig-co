@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(limit: u32) u32 {
     var i: u32 = 0;
-    while (i < limit) : (i += 1) _ = @yield();
+    while (i < limit) : (i += 1) @yield();
     return limit;
 }
 
@@ -25,20 +25,20 @@ fn drive() !u32 {
     var rounds: u32 = 0;
     sw: switch (@as(u32, 0)) {
         0 => {
-            @resume(task, .{});
+            @resume(task, {});
             rounds += 1;
             if (rounds < 3) continue :sw @as(u32, 1);
             break :sw;
         },
         1 => {
-            @resume(task, .{});
+            @resume(task, {});
             rounds += 1;
             if (rounds < 3) continue :sw @as(u32, 0);
             break :sw;
         },
         else => break :sw,
     }
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     return rounds;
 }

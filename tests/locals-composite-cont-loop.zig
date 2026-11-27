@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // cont-suffix loop plus composite locals plus a suspend after the loop:
 // it once crashed twice -- (1) a block with an escaping break was registered for replay -> zirBreak
@@ -17,7 +17,7 @@ zfn worker() u32 {
     while (i < 3) : (i += 1) {
         arr[0] += 1;
     }
-    _ = @yield();
+    @yield();
     return arr[0] * 10 + i;
 }
 pub fn main() !void {
@@ -27,6 +27,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // The spawn runs to the yield; one drive completes the task.
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 33) return error.ValueMismatch;
 }

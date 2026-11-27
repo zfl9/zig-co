@@ -7,9 +7,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // Expect: 6.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const U = union(enum) { a: u32, b: f32 };
 zfn job(u: U) u32 {
@@ -17,7 +17,7 @@ zfn job(u: U) u32 {
         .a => |x| x,
         .b => 0,
     };
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 pub fn main() !void {
@@ -25,7 +25,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{@as(U, .{ .a = 5 })});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
         std.debug.print("FAIL union-param: got {d} want 6\n", .{got});

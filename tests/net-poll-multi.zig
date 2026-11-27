@@ -6,9 +6,9 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Ev = enum { read, compute, write };
@@ -29,7 +29,7 @@ zfn handler(id: u32) u32 {
         } else if (i == 1) {
             stage = .write;
         }
-        _ = @yield();
+        @yield();
     }
     return acc;
 }
@@ -64,27 +64,27 @@ pub fn main() !void {
         var pending = false;
         if (sig[0] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, .{});
+            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done) sig[0] = 1;
         }
         if (sig[1] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, .{});
+            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done) sig[1] = 1;
         }
         if (sig[2] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 2, rounds) and t2.state == .yielded) @resume(t2, .{});
+            if (epoll.isReady(&plan, 2, rounds) and t2.state == .yielded) @resume(t2, {});
             if (t2.state == .done) sig[2] = 1;
         }
         if (sig[3] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 3, rounds) and t3.state == .yielded) @resume(t3, .{});
+            if (epoll.isReady(&plan, 3, rounds) and t3.state == .yielded) @resume(t3, {});
             if (t3.state == .done) sig[3] = 1;
         }
         if (sig[4] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 4, rounds) and t4.state == .yielded) @resume(t4, .{});
+            if (epoll.isReady(&plan, 4, rounds) and t4.state == .yielded) @resume(t4, {});
             if (t4.state == .done) sig[4] = 1;
         }
         if (!pending) break;

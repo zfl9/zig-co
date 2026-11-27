@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Composite-type locals (array) across a suspend (second stage: lazy type-instruction resolution
 // promotes the frame slot)
@@ -11,9 +11,9 @@ pub const ZTaskContext = struct {
 zfn worker() u32 {
     var arr: [4]u32 = .{ 0, 0, 0, 0 };
     arr[0] = 1;
-    _ = @yield();
+    @yield();
     arr[1] = 2;
-    _ = @yield();
+    @yield();
     return arr[0] + arr[1];
 }
 pub fn main() !void {
@@ -23,6 +23,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 3) return error.Want3;
 }

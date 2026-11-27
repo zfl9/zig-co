@@ -7,9 +7,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_done: u32 = 0;
@@ -17,7 +17,7 @@ var g_done: u32 = 0;
 zfn io(len: u32) u32 {
     var i: u32 = 0;
     while (i < len) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
     return len;
 }
@@ -51,27 +51,27 @@ pub fn main() !void {
         if (round > 10) return error.TooManyRounds;
         var all_done = true;
         if (sig[0] != 1) {
-            if (t0.state == .yielded) @resume(t0, .{});
+            if (t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done or t0.state == .canceled) sig[0] = 1 else all_done = false;
         }
         if (sig[1] != 1) {
-            if (t1.state == .yielded) @resume(t1, .{});
+            if (t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done or t1.state == .canceled) sig[1] = 1 else all_done = false;
         }
         if (sig[2] != 1) {
-            if (t2.state == .yielded) @resume(t2, .{});
+            if (t2.state == .yielded) @resume(t2, {});
             if (t2.state == .done or t2.state == .canceled) sig[2] = 1 else all_done = false;
         }
         if (sig[3] != 1) {
-            if (t3.state == .yielded) @resume(t3, .{});
+            if (t3.state == .yielded) @resume(t3, {});
             if (t3.state == .done or t3.state == .canceled) sig[3] = 1 else all_done = false;
         }
         if (all_done) break;
         if (round == 2) { // timeout decision: cancel everything still suspended
-            if (sig[0] != 1) @cancel(t0, .{});
-            if (sig[1] != 1) @cancel(t1, .{});
-            if (sig[2] != 1) @cancel(t2, .{});
-            if (sig[3] != 1) @cancel(t3, .{});
+            if (sig[0] != 1) @cancel(t0, {});
+            if (sig[1] != 1) @cancel(t1, {});
+            if (sig[2] != 1) @cancel(t2, {});
+            if (sig[3] != 1) @cancel(t3, {});
         }
     }
     // Cancel semantics: @yield observes cancellation; a cancel request also drives the task

@@ -4,12 +4,12 @@
 // type and spills it into the frame. Asserts both the success and error paths.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn maybe(id: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
@@ -17,7 +17,7 @@ zfn maybe(id: u32) anyerror!u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn chef(n: u32) u32 {
     const b = zcall maybe(n + 100) catch 7;
@@ -30,6 +30,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, chef, .{5});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 7) return error.Want7;
 }

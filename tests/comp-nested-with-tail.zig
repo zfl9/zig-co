@@ -7,17 +7,17 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
-    pub const ResumeArg = struct {};
+pub const ZContext = struct {
+    pub const ResumeArg = void;
 };
 
 var g: u32 = 0;
 
 zfn leaf() void {
     g = 1;
-    _ = @yield();
+    @yield();
     g = 3;
-    _ = @yield();
+    @yield();
 }
 
 zfn inner() void {
@@ -40,13 +40,13 @@ pub fn main() !void {
         else => return error.NotYielded,
     }
     if (g != 1) return error.WrongSeg1;
-    @resume(t, .{});
+    @resume(t, {});
     if (g != 3) return error.WrongSeg2; // leaf second segment
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
-    @resume(t, .{});
+    @resume(t, {});
     if (g != 6) return error.WrongSeg3; // full chain done: leaf done -> inner tail -> outer tail
     switch (t.state) {
         .done => {},

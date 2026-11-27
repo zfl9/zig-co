@@ -3,11 +3,11 @@
 // that types it is built from the hook's signature, so a wrong argument count is caught by the tuple
 // itself, at the argument expression, before the spawn site ever sees it.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     first: u32,
     second: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), first: u32) void {
         self.first = first;
@@ -16,7 +16,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.first;
 }
 pub fn main() !void {

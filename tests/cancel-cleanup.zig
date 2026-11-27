@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // `@cancel` inside a defer body: the cleanup copy requests the cancel for a task the worker
 // spawned before its suspension. The z instruction search reaches cleanup bodies, so that copy
@@ -16,18 +16,18 @@ pub const ZTaskContext = struct {
 var g_canceled: u32 = 0;
 var g_saw_canceling: u32 = 0;
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn helper(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 zfn worker(v: u32) u32 {
     const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
     defer h.free(std.heap.page_allocator);
     defer {
-        @cancel(h, .{});
+        @cancel(h, {});
         g_canceled += 1;
         if (h.canceling) g_saw_canceling += 1;
     }
@@ -40,8 +40,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{5});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_canceled != 1) return error.CancelCleanupSkipped;
     if (g_saw_canceling != 1) return error.CancelFlagNotSet;

@@ -3,16 +3,16 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn counter(limit: u32) void {
     // A zfn body must contain a z element; taking the yield conditionally keeps the shape this case
     // is about -- with limit == 0 the first entry returns straight through, so the spawn
     // completes without any drive.
     if (limit == 0) return;
-    _ = @yield();
+    @yield();
 }
 pub fn main() !void {
     var gpa: Heap = .{};

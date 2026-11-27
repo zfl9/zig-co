@@ -5,9 +5,9 @@ const std = @import("std");
 // recursion diagnostic stays quiet. This pins the boundary of that diagnostic: it fires for a
 // cycle whose frames would be synthesized, not for every cycle written down. The analyzed
 // shapes are the rejects (tests-reject/rej-zfn-recursive.zig and its indirect sibling).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn dead_a(n: u32) u32 {

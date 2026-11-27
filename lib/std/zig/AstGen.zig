@@ -9552,7 +9552,7 @@ fn builtinCall(
             const allocator = try expr(gz, scope, .{ .rl = .none }, params[0]);
             const callee = try expr(gz, scope, .{ .rl = .none }, params[1]);
             const args = try expr(gz, scope, .{ .rl = .none }, params[2]);
-            // The fourth argument carries the `ZTaskContext.init` arguments, and only Sema can
+            // The fourth argument carries the `ZContext.init` arguments, and only Sema can
             // name their type: the context declaration lives in the compilation root, and when it
             // declares `init` the expected type is that function's parameter tuple. The argument
             // is handed a result location through an instruction, exactly as the @resume argument gets

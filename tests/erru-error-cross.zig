@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The error half of an error union crossing a suspension point. Its sibling
 // (erru-value-cross) covers a snapshot holding the payload; this one holds the error and overwrites
@@ -12,7 +12,7 @@ zfn job() u32 {
     var p: error{Bad}!u32 = error.Bad;
     const q = p;
     p = 7;
-    _ = @yield();
+    @yield();
     const got = q catch 99;
     return got;
 }
@@ -21,7 +21,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 99) {
         std.debug.print("FAIL erru-error-cross: got {d} want 99\n", .{got});

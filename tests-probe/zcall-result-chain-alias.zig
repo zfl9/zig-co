@@ -6,13 +6,13 @@ const Heap = @import("lib/Heap.zig");
 
 const marker: u32 = 0xA11A5;
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return marker;
 }
 
@@ -30,7 +30,7 @@ pub fn main() !void {
     const allocator = gpa_state.allocator();
     const task = try @spawn(allocator, outer, .{});
     defer task.free(allocator);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
         .done => |value| if (value != marker) return error.BadResult,
         else => return error.NotDone,

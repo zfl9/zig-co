@@ -3,9 +3,9 @@ const Heap = @import("lib/Heap.zig");
 // A generic zfn over `anytype` with an inferred error set (`!@TypeOf(x)`): the `try`
 // inside the zfn resolves per instantiation, and the matching u32 instance spawns,
 // suspends, resumes and delivers its value end to end.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{Failed}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 fn mayFail(x: anytype) !@TypeOf(x) {
     if (comptime @TypeOf(x) == u32) {
@@ -18,7 +18,7 @@ fn mayFail(x: anytype) !@TypeOf(x) {
 }
 zfn worker(x: anytype) !@TypeOf(x) {
     const v = try mayFail(x);
-    _ = @yield();
+    @yield();
     return v;
 }
 pub fn main() !void {
@@ -27,6 +27,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t1 = try @spawn(a, worker, .{@as(u32, 21)});
     defer t1.free(a);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if ((try t1.state.done) != 42) return error.U32ErrunionFail;
 }

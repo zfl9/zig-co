@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The emitted entry dispatch carries one arm per suspend point, so the suspend point count is a shape the pass
 // has to lower, not a work bound it may refuse on. This body has 1100 of them, past the 1024-body
@@ -19,7 +19,7 @@ zfn many_suspend_points(x0: u32) u32 {
     @setEvalBranchQuota(4000);
     var x = x0;
     inline for (0..1100) |_| {
-        _ = @yield();
+        @yield();
     }
     x +%= 1;
     return x;
@@ -31,7 +31,7 @@ pub fn main() !void {
     const task = try @spawn(alloc, many_suspend_points, .{7});
     defer task.free(alloc);
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
     }
     std.debug.print("done={d}\n", .{task.state.done});
     if (task.state.done != 8) return error.ValueMismatch;

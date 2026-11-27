@@ -1,6 +1,6 @@
 #!/bin/bash
 # run-tests.sh -- tests/ acceptance matrix (cases must compile and run clean).
-# The Python generator groups cases sharing one ZTaskContext into hidden batch roots; run.sh
+# The Python generator groups cases sharing one ZContext into hidden batch roots; run.sh
 # compiles each unit once and still runs every case in its own process. The plan is the only thing
 # the engine sees: it does not parse Zig or know why a unit carries several cases.
 set -euo pipefail

@@ -1,12 +1,12 @@
-// error: ZTaskContext.init must take *@This() as its first parameter
+// error: ZContext.init must take *@This() as its first parameter
 // The receiver is the head field's own address, supplied by the spawn prologue; a hook that
 // takes anything else would be called with a pointer it cannot use. Checked up front because the
 // pass assembles the call without re-reading this signature.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *u32) void {
         self.* = 1;
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.value;
 }
 pub fn main() !void {

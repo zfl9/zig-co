@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // enum value parameter plus a switch constant mapping across a suspend.
 // Expect: 42 (fast -> 2*21).
@@ -12,7 +12,7 @@ zfn job(m: Mode) u32 {
         .fast => 2,
         .slow => 21,
     };
-    _ = @yield();
+    @yield();
     return k * 21;
 }
 pub fn main() !void {
@@ -20,7 +20,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{Mode.fast});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 42) {
         std.debug.print("FAIL enum-param-cross: got {d} want 42\n", .{got});

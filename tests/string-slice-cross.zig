@@ -1,11 +1,11 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{ BadA, BadB }!u16;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn which(take_first: bool) []const u8 {
-    _ = @yield();
+    @yield();
     return if (take_first) "alpha" else "beta";
 }
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
@@ -14,7 +14,7 @@ zfn which(take_first: bool) []const u8 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker() error{ BadA, BadB }!u16 {
     const a = zcall which(true);
@@ -30,6 +30,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if ((try task.state.done) != 54) return error.Want54;
 }

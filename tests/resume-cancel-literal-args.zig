@@ -7,7 +7,7 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const ResumeArg = struct {
         fd: u32,
     };

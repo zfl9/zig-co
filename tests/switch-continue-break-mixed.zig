@@ -2,9 +2,9 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const State = enum { a, b, done };
@@ -25,7 +25,7 @@ zfn machine(n: u32) u32 {
         },
         .done => {},
     }
-    _ = @yield();
+    @yield();
     return acc;
 }
 
@@ -37,12 +37,12 @@ pub fn main() !void {
     const left = try @spawn(alloc, machine, .{1});
     defer settle_and_free(left, alloc);
     if (left.state != .yielded) return error.SnapshotViolation;
-    @resume(left, .{});
+    @resume(left, {});
     if (left.state.done != 2) return error.SnapshotViolation;
     // The re-dispatch path: 0 -> 1 -> 3 -> out of the switch.
     const redone = try @spawn(alloc, machine, .{0});
     defer settle_and_free(redone, alloc);
     if (redone.state != .yielded) return error.SnapshotViolation;
-    @resume(redone, .{});
+    @resume(redone, {});
     if (redone.state.done != 3) return error.SnapshotViolation;
 }

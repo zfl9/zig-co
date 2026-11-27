@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // V71 graduated: a multi-level field_val chain (s.inner.x) snapshot read across a suspend plus a
 // user write s.inner.x=9 between definition and suspend -- snapshot semantics: v = 5 from
@@ -24,7 +24,7 @@ zfn job() u32 {
     var s = Outer{ .inner = .{ .x = 5, .y = 3 }, .tag = 1 };
     const v = s.inner.x;
     s.inner.x = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + s.inner.x;
 }
 
@@ -33,7 +33,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 5009;
     if (task.state.done != expected) {
         std.debug.print("FAIL nested-struct-field-snapshot: got {d} want 5009\n", .{task.state.done});

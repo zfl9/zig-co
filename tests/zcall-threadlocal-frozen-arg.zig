@@ -16,15 +16,15 @@
 // answer as the spec's (`z-spec.md` §6.9, the folded-binding rule).
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 threadlocal var g: u32 = 0;
 
 zfn store_arg(p: *u32) u32 {
-    _ = @yield();
+    @yield();
     p.* = 42;
     return 0;
 }
@@ -41,7 +41,7 @@ const Shared = struct {
 
 fn drive(shared: *Shared) void {
     const t = shared.task.?;
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return;
     shared.worker_g = g;
 }

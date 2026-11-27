@@ -24,13 +24,13 @@ fn panicHandler(msg: []const u8, ret_addr: ?usize) noreturn {
     std.process.exit(0);
 }
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn comp() u32 {
-    _ = @yield();
+    @yield();
     @panic("boom");
 }
 
@@ -45,7 +45,7 @@ pub fn main() !void {
         else => return error.NotYielded,
     }
     resume_issued = true;
-    @resume(t, .{});
+    @resume(t, {});
     // The divergent tail never returns; reaching this line means it fell through.
     std.process.exit(3);
 }

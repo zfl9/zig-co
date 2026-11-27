@@ -10,14 +10,14 @@ const Heap = @import("lib/Heap.zig");
 // Hand-computed: ns.helper(40) = 41; Counter{}.bump(1) = 1 (pointer receiver, so c.n becomes 1);
 // c.scaled(2) = 1 + 2 = 3 (value receiver); the bound `f = ns.helper` called with 9 gives 10; the
 // root returns 41 + 1 + 3 + 10 = 55.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const ns = struct {
     zfn helper(v: u32) u32 {
-        _ = @yield();
+        @yield();
         return v + 1;
     }
 };
@@ -26,13 +26,13 @@ const Counter = struct {
     n: u32 = 0,
 
     zfn bump(self: *Counter, x: u32) u32 {
-        _ = @yield();
+        @yield();
         self.n += x;
         return self.n;
     }
 
     zfn scaled(self: Counter, x: u32) u32 {
-        _ = @yield();
+        @yield();
         return self.n + x;
     }
 };
@@ -57,7 +57,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 55) return error.Want55;
     std.debug.print("ok zcall-method-syntax done={d}\n", .{task.state.done});
 }

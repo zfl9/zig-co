@@ -1,22 +1,22 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Stress: a 12-level deep zcall chain with one @yield per level; the return value is passed and
 // accumulated level by level.
 // Expect result = 0+1+...+11 = 66.
 zfn f0() u32 {
     // Chain base: a zfn body needs a z element, so the leaf takes a z instruction of its own.
-    _ = @yield();
+    @yield();
     return 0;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn f1() u32 {
     _ = zcall yield_leaf();
@@ -68,7 +68,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, f11, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 66) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

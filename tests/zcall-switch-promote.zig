@@ -1,21 +1,21 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Promoting the local that receives a zcall inside a switch prong: its result crosses an @yield inside the prong
 // (verifies the preventive switch fix for that pitfall -- analyzeProngRuntime saves and restores
 // the derived state)
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(tag: u8) u32 {
     var r: u32 = 0;
@@ -37,7 +37,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("t:{d}\n", .{n});

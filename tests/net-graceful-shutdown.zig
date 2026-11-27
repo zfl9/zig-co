@@ -7,16 +7,16 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_handled: u32 = 0;
 
 zfn io() u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return 1;
 }
 
@@ -42,33 +42,33 @@ pub fn main() !void {
     defer t3.free(alloc);
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
     // run one round: all suspend in io
-    @resume(t0, .{});
+    @resume(t0, {});
     if (t0.state != .yielded) return error.Handler0ShouldSuspend;
-    @resume(t1, .{});
+    @resume(t1, {});
     if (t1.state != .yielded) return error.Handler1ShouldSuspend;
-    @resume(t2, .{});
+    @resume(t2, {});
     if (t2.state != .yielded) return error.Handler2ShouldSuspend;
-    @resume(t3, .{});
+    @resume(t3, {});
     if (t3.state != .yielded) return error.Handler3ShouldSuspend;
     // shutdown signal: cancel in bulk plus resume each to completion
-    @cancel(t0, .{});
-    @cancel(t1, .{});
-    @cancel(t2, .{});
-    @cancel(t3, .{});
+    @cancel(t0, {});
+    @cancel(t1, {});
+    @cancel(t2, {});
+    @cancel(t3, {});
     while (sig[0] != 1) {
-        if (t0.state == .yielded) @resume(t0, .{});
+        if (t0.state == .yielded) @resume(t0, {});
         if (t0.state == .done or t0.state == .canceled) sig[0] = 1;
     }
     while (sig[1] != 1) {
-        if (t1.state == .yielded) @resume(t1, .{});
+        if (t1.state == .yielded) @resume(t1, {});
         if (t1.state == .done or t1.state == .canceled) sig[1] = 1;
     }
     while (sig[2] != 1) {
-        if (t2.state == .yielded) @resume(t2, .{});
+        if (t2.state == .yielded) @resume(t2, {});
         if (t2.state == .done or t2.state == .canceled) sig[2] = 1;
     }
     while (sig[3] != 1) {
-        if (t3.state == .yielded) @resume(t3, .{});
+        if (t3.state == .yielded) @resume(t3, {});
         if (t3.state == .done or t3.state == .canceled) sig[3] = 1;
     }
     if (g_handled != 0) return error.HandledWant0;

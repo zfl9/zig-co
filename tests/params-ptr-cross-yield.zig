@@ -1,13 +1,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // pointer parameter across a suspend: dereferenced after @yield
 zfn worker(ptr: *u32) u32 {
     ptr.* = 10;
-    _ = @yield();
+    @yield();
     ptr.* += 5;
     return ptr.*;
 }
@@ -20,7 +20,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("t:{d} x={d} r={d}\n", .{ n, x, task.state.done });

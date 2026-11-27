@@ -2,9 +2,9 @@
 // `zcall` inside the body, so it must be placed where the suspension cannot clobber it.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -12,7 +12,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -21,7 +21,7 @@ const Counter = struct {
 };
 
 zfn double(value: u32) u32 {
-    _ = @yield();
+    @yield();
     return value * 2;
 }
 
@@ -41,7 +41,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, sum, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // meta: 0 + 0, 1 + 2, 2 + 4.
     if (task.state.done != 9) return error.WrongSum;
     task.free(alloc);

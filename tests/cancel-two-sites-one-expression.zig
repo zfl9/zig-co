@@ -25,9 +25,9 @@
 // second-site cleanup reads 30 (f(3) * 10), and both terminal states are `.canceled`.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_a_tail: u32 = 0;
@@ -41,30 +41,30 @@ var g_b_leaf_f_defer: u32 = 0;
 var g_b_leaf_g_defer: u32 = 0;
 
 zfn f(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
 zfn g(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 100;
 }
 
 zfn leaf_a(v: u32) u32 {
     defer g_a_leaf_defer += 1;
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
 zfn leaf_f(v: u32) u32 {
     defer g_b_leaf_f_defer += 1;
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
 zfn leaf_g(v: u32) u32 {
     defer g_b_leaf_g_defer += 1;
-    _ = @yield();
+    @yield();
     return v + 100;
 }
 
@@ -97,8 +97,8 @@ pub fn main() !void {
         const task = try @spawn(alloc, cancel_at_first_site, .{});
         // Spawn drove to the first site's yield, so the cancel lands there.
         if (task.state != .yielded) return error.WantParkedAtFirstSite;
-        @cancel(task, .{});
-        while (task.state == .yielded) @resume(task, .{});
+        @cancel(task, {});
+        while (task.state == .yielded) @resume(task, {});
         if (task.state != .canceled) return error.WantCanceledAtFirst;
         if (g_a_tail != 0) return error.FirstTailRan;
         // The leaf still returns -- cancel is cooperative -- so its own defer runs.
@@ -110,12 +110,12 @@ pub fn main() !void {
         const task = try @spawn(alloc, cancel_at_second_site, .{});
         // One resume lets `leaf_f` return and drives the body into the second site, where it parks.
         if (task.state != .yielded) return error.WantParkedAtFirstSite;
-        @resume(task, .{});
+        @resume(task, {});
         if (task.state != .yielded) return error.WantParkedAtSecondSite;
         if (g_b_leaf_f_defer != 1) return error.FirstLeafDeferMissing;
         if (g_b_leaf_g_defer != 0) return error.SecondLeafDeferEarly;
-        @cancel(task, .{});
-        while (task.state == .yielded) @resume(task, .{});
+        @cancel(task, {});
+        while (task.state == .yielded) @resume(task, {});
         if (task.state != .canceled) return error.WantCanceledAtSecond;
         if (g_b_tail != 0) return error.SecondTailRan;
         // `g` was parked and unwinds through its own return path, so its defer runs too.

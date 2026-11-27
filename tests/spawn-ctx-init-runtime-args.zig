@@ -5,12 +5,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     total: u32,
     label_len: usize,
     tag: u8 = 0xA5,
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), addend: u32, scale: usize) void {
         // Runtime arguments land in the named fields, while `tag` takes its declared default
@@ -30,7 +30,7 @@ zfn worker() void {
     seen_total = ctx.total;
     seen_len = ctx.label_len;
     seen_tag = ctx.tag;
-    _ = @yield();
+    @yield();
 }
 
 fn make_addend() u32 {
@@ -47,5 +47,5 @@ pub fn main() !void {
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;
     if (task.ctx.total != 21) return error.HeadDisagreesWithZfn;
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
 }

@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // A `@yield` that Sema prunes. AstGen judges the declaration on its source form, so this is a legal
@@ -15,7 +15,7 @@ const enabled = false;
 
 zfn leaf() u32 {
     if (enabled) {
-        _ = @yield();
+        @yield();
     }
     return 7;
 }
@@ -26,7 +26,7 @@ pub fn main() !void {
     const alloc = gpa_state.allocator();
     const task = try @spawn(alloc, leaf, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (task.state.done != 7) return error.WantSeven;
 }

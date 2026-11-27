@@ -3,13 +3,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn fetch(id: u32) u32 {
-    _ = @yield();
+    @yield();
     return (id + 1) * 10;
 }
 
@@ -17,7 +17,7 @@ zfn fetch(id: u32) u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(id: u32) u32 {
     const a = zcall fetch(id);
@@ -42,9 +42,9 @@ pub fn main() !void {
     while (t0.state == .yielded or t1.state == .yielded or t2.state == .yielded) {
         round += 1;
         if (round > 20) return error.TooManyRounds;
-        if (t0.state == .yielded) @resume(t0, .{});
-        if (t1.state == .yielded) @resume(t1, .{});
-        if (t2.state == .yielded) @resume(t2, .{});
+        if (t0.state == .yielded) @resume(t0, {});
+        if (t1.state == .yielded) @resume(t1, {});
+        if (t2.state == .yielded) @resume(t2, {});
     }
     // worker0: (1+1)*10*2=40? a=10,b=110 -> 120; worker1: a=20,b=120 -> 140;
     // worker2: a=30,b=130 -> 160; sum=420

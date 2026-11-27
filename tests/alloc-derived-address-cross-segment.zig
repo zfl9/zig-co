@@ -5,9 +5,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Pair = struct { a: u32, b: u32 };
@@ -15,7 +15,7 @@ const Pair = struct { a: u32, b: u32 };
 zfn subscript() u32 {
     var values: [4]u32 = .{ 1, 2, 3, 4 };
     const p = &values[2];
-    _ = @yield();
+    @yield();
     p.* += 10;
     return values[0] * 100 + values[2];
 }
@@ -23,7 +23,7 @@ zfn subscript() u32 {
 zfn field() u32 {
     var pair: Pair = .{ .a = 5, .b = 7 };
     const p = &pair.b;
-    _ = @yield();
+    @yield();
     p.* += 1;
     return pair.a * 100 + pair.b;
 }
@@ -31,7 +31,7 @@ zfn field() u32 {
 zfn slice() u32 {
     var values: [4]u32 = .{ 1, 2, 3, 4 };
     const s = values[1..3];
-    _ = @yield();
+    @yield();
     s[0] += 20;
     return values[1] * 100 + values[2];
 }
@@ -39,7 +39,7 @@ zfn slice() u32 {
 zfn ptr_cast() u32 {
     var value: u32 = 9;
     const p: *u32 = @ptrCast(&value);
-    _ = @yield();
+    @yield();
     p.* += 1;
     return value;
 }
@@ -47,7 +47,7 @@ zfn ptr_cast() u32 {
 zfn int_round_trip() u32 {
     var value: u32 = 3;
     const i = @intFromPtr(&value);
-    _ = @yield();
+    @yield();
     const p: *u32 = @ptrFromInt(i);
     p.* += 4;
     return value;
@@ -61,7 +61,7 @@ zfn cell_holder() u32 {
     var values: [2]u32 = .{ 6, 7 };
     var p: *u32 = &values[0];
     p = &values[1];
-    _ = @yield();
+    @yield();
     p.* += 2;
     return values[0] * 10 + values[1];
 }
@@ -71,7 +71,7 @@ zfn cell_assigned() u32 {
     var value: u32 = 9;
     var p: *u32 = undefined;
     p = &value;
-    _ = @yield();
+    @yield();
     p.* += 3;
     return value;
 }
@@ -82,7 +82,7 @@ fn run(comptime f: anytype) !u32 {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return switch (t.state) {
         .done => |value| value,
         else => @panic("task did not finish"),

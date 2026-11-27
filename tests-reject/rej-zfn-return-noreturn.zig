@@ -7,13 +7,13 @@
 // and releasable.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = noreturn;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() noreturn {
-    _ = @yield();
+    @yield();
     unreachable;
 }
 

@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const State = enum { start, spin, done };
@@ -16,7 +16,7 @@ zfn machine() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .spin,
         .spin => {
-            _ = @yield();
+            @yield();
             acc +%= 10;
             continue :sw .done;
         },
@@ -31,7 +31,7 @@ zfn canceling() u32 {
     sw: switch (@as(State, .start)) {
         .start => continue :sw .spin,
         .spin => {
-            _ = @yield();
+            @yield();
             if (@task().canceling) return 0;
             continue :sw .done;
         },
@@ -47,13 +47,13 @@ pub fn main() !void {
     const task = try @spawn(alloc, machine, .{});
     defer task.free(alloc);
     if (task.state != .yielded) return error.SnapshotViolation;
-    @resume(task, .{});
+    @resume(task, {});
     if (task.state.done != 11) return error.SnapshotViolation;
 
     const victim = try @spawn(alloc, canceling, .{});
     defer victim.free(alloc);
-    @cancel(victim, .{});
-    while (victim.state == .yielded) @resume(victim, .{});
+    @cancel(victim, {});
+    while (victim.state == .yielded) @resume(victim, {});
     switch (victim.state) {
         .canceled => {},
         else => return error.WantCanceled,

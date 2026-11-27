@@ -624,7 +624,7 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 - 需要“错误/panic 后目标不变”或“字段全部按旧值快照”时，用 `T{...}`。
 - 想在赋值/初始化中零拷贝，不要写 `@as(T, .{...})`，也不要用无类型标注的 `var x = .{...}`；
   前者截断指针 RL，后者走 `.inferred_ptr`。
-- `ZTaskContext.init` 的推荐写法是 `self.* = .{ .a = ..., .b = ... }`；
+- `ZContext.init` 的推荐写法是 `self.* = .{ .a = ..., .b = ... }`；
   `self.* = T{...}` 会多一个临时值 + 拷贝。
 
 ## 常见误读
@@ -652,7 +652,7 @@ AIR 形态和语义差异在 AstGen/Sema 就固定；机器码里的临时值和
 
 ## 对本仓的影响
 
-- `ZTaskContext.init`：用 `self.* = .{...}` 时，`self` 是 `*@This()`，`assign` 把 `.ptr` 给 RHS，
+- `ZContext.init`：用 `self.* = .{...}` 时，`self` 是 `*@This()`，`assign` 把 `.ptr` 给 RHS，
   匿名 init 逐字段直写，零中间值。用 `self.* = T{...}` 则按 typed init 造值再 store，多一个完整
   聚合值的写入。正例见 `tests/spawn-ctx-init-runtime-args.zig`，同族还有
   `tests/spawn-ctx-init-selfref.zig`、`tests/spawn-ctx-init-noargs.zig`。

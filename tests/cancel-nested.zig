@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Nested cancel propagation: inside leaf2 @task() returns the *root* frame (the A frame, not leaf2/leaf);
 // the zcall result chain in leaf/a checks root.canceled -- on cancel it finishes early (skipping
 // the code after the zcall)
 zfn leaf2() u32 {
-    _ = @yield();
+    @yield();
     const me = @task(); // = the A frame
     std.debug.print("leaf2 task={*} ", .{me});
     return 5;
@@ -17,7 +17,7 @@ zfn leaf2() u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn leaf() u32 {
     _ = zcall yield_leaf();
@@ -41,10 +41,10 @@ pub fn main() !void {
     // s2: leaf2 finishes its re-drive -> leaf's cancel check (canceled) -> a's cancel check
     // (canceled) -> finishes
     // s3: already done
-    @cancel(task, .{});
+    @cancel(task, {});
     // Drive to completion (drive counts differ from the signal era: cancel itself
     // drives; re-driving done is UB).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
         .done, .canceled => {},
         else => return error.NotConverged,

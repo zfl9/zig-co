@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Cancel unwinding out of a call site whose continuation is a container result that the function
 // tail then reads. Both arms contain a call site and deliver into a shared slot, so the read
@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 var g_d1: u32 = 0;
 var g_d2: u32 = 0;
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn worker(flag: bool) u32 {
@@ -27,8 +27,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{true});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_d1 != 1) return error.DeferD1Skipped;
     if (g_d2 != 0) return error.DeferD2MustNotRun;

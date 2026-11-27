@@ -4,15 +4,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{ NotFound, Timeout };
 
 zfn fetch(id: u32) E!u32 {
-    _ = @yield();
+    @yield();
     if (id == 0) return error.NotFound;
     return id * 10;
 }
@@ -21,7 +21,7 @@ zfn fetch(id: u32) E!u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn handler(id: u32) E!u32 {
     _ = zcall yield_leaf();
@@ -36,13 +36,13 @@ pub fn main() !void {
     // Scenario A: the success path
     const ra = try @spawn(gpa, handler, .{5});
     defer ra.free(gpa);
-    while (ra.state == .yielded) @resume(ra, .{});
+    while (ra.state == .yielded) @resume(ra, {});
     const va: u32 = try ra.state.done;
     if (va != 51) return error.AWant51;
     // Scenario B: the error path (id=0 -> NotFound propagates)
     const rb = try @spawn(gpa, handler, .{0});
     defer rb.free(gpa);
-    while (rb.state == .yielded) @resume(rb, .{});
+    while (rb.state == .yielded) @resume(rb, {});
     const vb = rb.state.done catch |err| blk: {
         if (err != error.NotFound) return error.BWantNotFound;
         break :blk 0;

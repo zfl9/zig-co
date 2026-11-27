@@ -5,9 +5,9 @@
 // admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // allocator.alloc/free (generic method calls) across a suspend with two allocations.
 // Expect: 42 (6+36). Control from the same family as arena-alloc (a SYM-ZERO crash).
@@ -17,7 +17,7 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     const p = try alloc2.alloc(u32, 4);
     defer alloc2.free(p);
     p[0] = 6;
-    _ = @yield();
+    @yield();
     const q = try alloc2.alloc(u32, 4);
     defer alloc2.free(q);
     q[0] = 36;
@@ -28,7 +28,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) {
         std.debug.print("FAIL allocator-alloc-free-cross: got {d} want 42\n", .{got});

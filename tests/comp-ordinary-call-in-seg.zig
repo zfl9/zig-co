@@ -8,8 +8,8 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
-    pub const ResumeArg = struct {};
+pub const ZContext = struct {
+    pub const ResumeArg = void;
 };
 
 var g: u32 = 0;
@@ -22,13 +22,13 @@ fn ordinaryNoop() void {}
 
 zfn leafA() void {
     g = g + 1;
-    _ = @yield();
+    @yield();
     g = g + 10;
 }
 
 zfn leafB() void {
     g = g + 100;
-    _ = @yield();
+    @yield();
     g = g + 1000;
 }
 
@@ -58,14 +58,14 @@ pub fn main() !void {
         else => return error.NotYielded1,
     }
     if (g != 12 + 1) return error.WrongSeg1; // 12 + leafA head segment 1
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
     // leafA tail +10 -> 23; mid: m=24, g=24, z=124, g=124; leafB head +100 -> 224
     if (g != 224) return error.WrongSeg2;
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => {},
         else => return error.NotDone,

@@ -9,9 +9,9 @@
 // Expected end state: rt.result is always error{B}!u32 (consistent with the anyerror control).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E2!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // [Presentation probe] The error path of an explicit error set return: how rt.result presents.
 // Control against zfn-error-union (anyerror), where if unwrapping works; for an explicit error set
@@ -20,7 +20,7 @@ pub const ZTaskContext = struct {
 // assert (for triage evidence).
 const E2 = error{B};
 zfn job() E2!u32 {
-    _ = @yield();
+    @yield();
     return error.B;
 }
 pub fn main() !void {
@@ -28,7 +28,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const raw = task.state.done;
     if (raw) |v| {
         std.debug.print(

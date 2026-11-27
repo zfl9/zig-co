@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Report @spawn targets whose return type cannot match a unit's ZTaskContext.Result.
+"""Report @spawn targets whose return type cannot match a unit's ZContext.Result.
 
 The spawn contract requires the spawn target's user return type to equal the unit's
-`ZTaskContext.Result` exactly (Sema compares interned types, so no coercion is admitted), and the
+`ZContext.Result` exactly (Sema compares interned types, so no coercion is admitted), and the
 default when a file declares none is `void`. A case that spawns a target with a different return
 type can never compile, which has already happened twice: once when a revert rewrote a worker's
 signature to a narrower error set, once when a migration gave a case one file-level
-`ZTaskContext.Result` while it drives several instantiations.
+`ZContext.Result` while it drives several instantiations.
 
 The comparison here is textual, so two things are left unjudged or intentionally noisy: an aliased
 Result can produce a false positive, and a return type that is only concrete at the spawn site
@@ -117,13 +117,13 @@ def is_generic(return_ty: str, generics: set[str]) -> bool:
 def result_type(record, source: SourceText) -> str:
     """Return the unit's Result text, or the void default when undeclared.
 
-    The declaration may be a field of a top-level `ZTaskContext` or a file-scope `const`, and the
+    The declaration may be a field of a top-level `ZContext` or a file-scope `const`, and the
     index carries the declared type of both. A regex for the file-scope form answers the default
     for the field form, which reads as "the unit declares no Result" and turns every spawn into a
     false mismatch.
     """
     for container in record["containers"]:
-        if container_path(record, container) != "ZTaskContext":
+        if container_path(record, container) != "ZContext":
             continue
         for field in fields_for_container(record, container):
             if field["name"] == "Result" and field["type_text"]:
@@ -176,7 +176,7 @@ def scan(path: Path) -> tuple[list[str], int]:
         line = src.text.count("\n", 0, offset) + 1
         if return_ty != declared:
             problems.append(
-                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ZTaskContext.Result is '{declared}'"
+                f"{path}:{line}: @spawn {target} returns '{return_ty}' but ZContext.Result is '{declared}'"
             )
     return problems, skipped
 

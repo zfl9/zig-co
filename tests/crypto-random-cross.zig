@@ -8,9 +8,9 @@
 // Types now always come from the probe table.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // std.crypto.random.int, a generic method,
 // across a suspend (a random value -- range assertion). Expect: 0..999.
@@ -18,7 +18,7 @@ pub const ZTaskContext = struct {
 zfn job() u32 {
     var r: u32 = std.crypto.random.int(u32);
     _ = &r;
-    _ = @yield();
+    @yield();
     return r % 1000;
 }
 pub fn main() !void {
@@ -26,7 +26,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got >= 1000) {
         std.debug.print("FAIL crypto-random-cross: got {d} want <1000\n", .{got});

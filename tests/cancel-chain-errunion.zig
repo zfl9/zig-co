@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{No}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The dangerous shape: an error-union chain. `try` on a result the unwound callee never wrote
 // would read an undefined error union, so the branch taken depends on garbage -- a silent wrong
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 var g_o: u32 = 0;
 var g_m: u32 = 0;
 zfn leaf() error{No}!u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn middle() error{No}!u32 {
@@ -30,8 +30,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, outer, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_o != 1) return error.OuterDeferSkipped;
     if (g_m != 1) return error.MiddleDeferSkipped;

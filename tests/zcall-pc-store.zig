@@ -7,13 +7,13 @@
 // ordinal when the callee suspends.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn callee(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 
@@ -32,7 +32,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const tailed = try @spawn(alloc, tail, .{41});
-    while (tailed.state == .yielded) @resume(tailed, .{});
+    while (tailed.state == .yielded) @resume(tailed, {});
     switch (tailed.state) {
         .done => |value| if (value != 42) return error.Want42,
         else => return error.WantDone,
@@ -40,7 +40,7 @@ pub fn main() !void {
     tailed.free(alloc);
 
     const consumed = try @spawn(alloc, used, .{41});
-    while (consumed.state == .yielded) @resume(consumed, .{});
+    while (consumed.state == .yielded) @resume(consumed, {});
     switch (consumed.state) {
         .done => |value| if (value != 43) return error.Want43,
         else => return error.WantDone,

@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // ArrayList append across a suspend (the list itself lives on the stack -- pointer stability is
 // guaranteed by the allocator). The `try` on each append is what reaches the tail of an error
 // path that suspends in the middle, so the case pins the sum the appends actually carried.
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body, so the bare
@@ -16,7 +16,7 @@ zfn leaf(v: u32) u32 {
 // the suspend point connects.
 // The error set is explicit because an inferred one is rejected for a zfn.
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var list: std.ArrayList(u32) = .empty;
@@ -35,6 +35,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{alloc});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if ((try task.state.done) != 42) return error.Want42;
 }

@@ -8,12 +8,12 @@ const c = @cImport({
     @cInclude("stdlib.h");
 });
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = i32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn cabs(v: i32) i32 {
-    _ = @yield();
+    @yield();
     return c.abs(v);
 }
 
@@ -23,7 +23,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, cabs, .{-42});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.Want42;
     std.debug.print("ok: cimport abs\n", .{});
 }

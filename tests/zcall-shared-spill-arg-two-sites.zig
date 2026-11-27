@@ -1,15 +1,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The shared-argument shape with a plain register definition (the spill path) instead of a
 // value container: both paths sync a call site's plan copy, so both must relink only the call site
 // they rewrote. The second call site's setup read the first call site's load here too (the
 // dangling-operand path), so this pins the spill side of the same rule. Expect 6.
 zfn callee(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -26,6 +26,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{@as(bool, true)});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 6) return error.SnapshotViolation;
 }

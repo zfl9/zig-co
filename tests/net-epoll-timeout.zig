@@ -7,15 +7,15 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_op: u32 = 0; // count normal completion paths (a canceled one does not increment)
 
 zfn io() u32 {
-    _ = @yield();
+    @yield();
     return 1;
 }
 
@@ -45,12 +45,12 @@ pub fn main() !void {
         var pending = false;
         if (sig[0] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, .{});
+            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done) sig[0] = 1;
         }
         if (sig[1] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, .{});
+            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done) sig[1] = 1;
         }
         if (!pending) break;
@@ -64,7 +64,7 @@ pub fn main() !void {
     // Timeout eviction (inline cancelPending): drive the pending task with cancel set.
     var canceled: usize = 0;
     if (sig[1] != 1) {
-        @cancel(t1, .{});
+        @cancel(t1, {});
         if (t1.state == .done or t1.state == .canceled) sig[1] = 1;
         canceled += 1;
     }
@@ -75,7 +75,7 @@ pub fn main() !void {
         var guard: u32 = 0;
         while (sig[0] != 1) : (guard += 1) {
             if (guard > 64) return error.StuckTask0;
-            if (t0.state == .yielded) @resume(t0, .{});
+            if (t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done or t0.state == .canceled) sig[0] = 1;
         }
     }
@@ -84,7 +84,7 @@ pub fn main() !void {
         var guard: u32 = 0;
         while (sig[1] != 1) : (guard += 1) {
             if (guard > 64) return error.StuckTask1;
-            if (t1.state == .yielded) @resume(t1, .{});
+            if (t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done or t1.state == .canceled) sig[1] = 1;
         }
     }

@@ -4,12 +4,12 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
-    pub const ResumeArg = struct {};
+pub const ZContext = struct {
+    pub const ResumeArg = void;
 };
 
 zfn leaf() void {
-    _ = @yield();
+    @yield();
 }
 
 pub fn main() !void {
@@ -21,7 +21,7 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded,
     }
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => {},
         else => return error.NotDone,

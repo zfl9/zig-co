@@ -3,13 +3,13 @@
 // setup serves directly, so the tail needs the value's spill slot.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -26,6 +26,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{@as(u32, 5)});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 15) return error.Want15;
 }

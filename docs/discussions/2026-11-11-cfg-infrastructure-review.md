@@ -657,7 +657,7 @@ build/stage3/.source-stamp = 976ec878946dc18600aa694d830b3a1255fb6f583670d042d8e
 
 ```zig
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 zfn idx(v: u32) u32 { _ = @yield(); return v; }
 zfn store_local() u32 {
     var a: u32 = 0;
@@ -677,7 +677,7 @@ pub fn main() !void {
 
 ```zig
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 zfn idx(v: u32) u32 { _ = @yield(); return v; }
 zfn store_param(p: *u32) u32 {
     p.* = zcall idx(42);
@@ -698,7 +698,7 @@ pub fn main() !void {
 ```zig
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
@@ -728,7 +728,7 @@ pub fn main() !void {
 
 ```zig
 const std = @import("std");
-pub const ZTaskContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
+pub const ZContext = struct { pub const Result = u32; pub const ResumeArg = struct {}; };
 zfn idx(v: u32) u32 { _ = @yield(); return v; }
 const S = struct { x: u32, y: u32 };
 zfn store_field() u32 {

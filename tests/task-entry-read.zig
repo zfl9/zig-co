@@ -9,9 +9,9 @@ const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) std.ztask.DriveStatus;
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn root() u32 {
@@ -20,7 +20,7 @@ zfn root() u32 {
     const first = task.entry;
     const second = task.entry;
     if (first != second) return 1;
-    _ = @yield();
+    @yield();
     return 42;
 }
 
@@ -31,7 +31,7 @@ pub fn main() !void {
     const task = try @spawn(alloc, root, .{});
     defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYielded;
-    @resume(task, .{});
+    @resume(task, {});
     switch (task.state) {
         .done => |value| if (value != 42) return error.BadResult,
         else => return error.WantDone,

@@ -16,31 +16,31 @@
 // two refusals, and the sticky first cause still reports one error.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Wide = struct { x: u32 align(65536) };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn helper(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 zfn big(seed: u32) u32 {
     var buf: Wide = .{ .x = seed };
-    _ = @yield();
+    @yield();
     buf.x +%= 1;
     return buf.x;
 }
 zfn worker(v: u32) u32 {
     const h = @spawn(std.heap.page_allocator, helper, .{v}) catch return 0;
     defer {
-        @resume(h, .{});
+        @resume(h, {});
         _ = @spawn(std.heap.page_allocator, big, .{v}) catch {};
     }
     const r = zcall leaf(v);
@@ -50,6 +50,6 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, worker, .{4});
-    @cancel(rt, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
+    @cancel(rt, {});
+    while (rt.state == .yielded) @resume(rt, {});
 }

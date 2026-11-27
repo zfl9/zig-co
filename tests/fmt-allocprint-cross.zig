@@ -1,20 +1,20 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly.
     pub const Result = anyerror![]u8;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Format string construction across a suspend (a real async IO scenario: building a message in two segments)
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(alloc2: std.mem.Allocator, a: u32) anyerror![]u8 {
     const mid = zcall leaf(a);
@@ -29,7 +29,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{ alloc, @as(u32, 21) });
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const s = try task.state.done;
     defer alloc.free(s);
     if (!std.mem.eql(u8, s, "21-42!")) return error.ContentMismatch;

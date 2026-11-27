@@ -3,13 +3,13 @@
 // value whose type is a zfn's fn type, and the reverse (zfn to a fn pointer) is pinned by
 // rej-zfn-as-fnptr.zig. Both branches live in the same coercion site (Sema.zig:29267-29273).
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn helper(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 fn ordinary_fn(v: u32) u32 {

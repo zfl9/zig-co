@@ -3,13 +3,13 @@
 // leaf that yields twice.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf(v: u32) u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return v * 2;
 }
 zfn mid(v: u32) u32 {
@@ -31,7 +31,7 @@ pub fn main() !void {
     // Only the leaf suspends: two resumes, the middle and top levels just re-drive.
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("resumes={d}\n", .{n});

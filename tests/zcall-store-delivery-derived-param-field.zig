@@ -17,15 +17,15 @@
 // Expect: 3.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct { hits: u32, misses: u32 };
 
 zfn idx(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -49,7 +49,7 @@ pub fn main() !void {
     {
         const t = try @spawn(alloc, bump_ordinary, .{&c});
         defer t.free(alloc);
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 3) return error.BadResult;
     }
@@ -57,7 +57,7 @@ pub fn main() !void {
         // The loop starts at 1 and runs to `n == 4`, so the last store writes 3.
         const t = try @spawn(alloc, bump_loop, .{ &c, 4 });
         defer t.free(alloc);
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 3) return error.BadResult;
     }

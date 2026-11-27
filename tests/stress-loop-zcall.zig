@@ -1,22 +1,22 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Stress: zcall plus @yield inside a loop -- each round's zcall result gets its call-result slot (r
 // crosses the suspend)
 // and the acc frame slot is read and written across the suspend; the loop label is re-entered each round.
 // Expect result = sum(0..99) = 4950.
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn loop_call(n: u32) u32 {
     var i: u32 = 0;
@@ -36,7 +36,7 @@ pub fn main() !void {
     defer t.free(alloc);
     var n: usize = 0;
     while (t.state == .yielded) {
-        @resume(t, .{});
+        @resume(t, {});
         n += 1;
         if (n > 500) return error.TooManyResumes;
     }

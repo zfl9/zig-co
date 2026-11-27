@@ -6,20 +6,20 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leafA() void {
     g = g + 1;
-    _ = @yield();
+    @yield();
     g = g + 10;
 }
 zfn leafB(v: u32) void {
     g = g + v;
-    _ = @yield();
+    @yield();
     g = g + 1000;
 }
 zfn inner(v: u32) u32 {
@@ -47,7 +47,7 @@ pub fn main() !void {
     // 09-05 semantics: @cancel = set the flag plus drive; one drive is terminal (canceled) and no
     // further @resume is allowed
     // (a re-drive after the end state hits the drive guard panic).
-    @cancel(t, .{});
+    @cancel(t, {});
     switch (t.state) {
         .canceled => {},
         else => return error.NotCanceled,

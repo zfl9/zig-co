@@ -7,13 +7,13 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn fetch(id: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (id > 5) return error.TooBig;
     return id * 2;
 }
@@ -22,7 +22,7 @@ zfn fetch(id: u32) anyerror!u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn handler(id: u32) u32 {
     var r: u32 = zcall fetch(id) catch 0; // error fallback
@@ -60,12 +60,12 @@ pub fn main() !void {
         var pending = false;
         if (sig[0] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, .{});
+            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done) sig[0] = 1;
         }
         if (sig[1] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, .{});
+            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done) sig[1] = 1;
         }
         if (!pending) break;

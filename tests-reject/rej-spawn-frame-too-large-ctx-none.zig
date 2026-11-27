@@ -8,9 +8,9 @@
 // reporting the refusal in its own words.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This()) void {
         _ = self;
@@ -20,13 +20,13 @@ pub const ZTaskContext = struct {
 zfn worker() u32 {
     var big: [4_294_967_271]u8 = undefined;
     big[0] = 0; // The write keeps the local live, so its frame slot is real.
-    _ = @yield();
+    @yield();
     return big[0];
 }
 
 zfn driver() u32 {
     _ = @spawn(std.heap.page_allocator, worker, .{}) catch return 3;
-    _ = @yield(); // A zfn needs a suspension point; the refused spawn is not one.
+    @yield(); // A zfn needs a suspension point; the refused spawn is not one.
     return 1;
 }
 
@@ -34,5 +34,5 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const root = try @spawn(alloc, driver, .{});
-    while (root.state == .yielded) @resume(root, .{});
+    while (root.state == .yielded) @resume(root, {});
 }

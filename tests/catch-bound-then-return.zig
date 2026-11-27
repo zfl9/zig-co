@@ -1,11 +1,11 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{ErrA}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn callee(v: u32) error{ErrA}!u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 // The catch result is bound to a const and then returned. This is the shape the catch-join
@@ -24,7 +24,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{true});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done) |value| {
         if (value != 10) return error.WantDone10;
     } else |_| {

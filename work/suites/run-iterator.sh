@@ -3,7 +3,7 @@
 #
 # The `for` iterator protocol is a language feature independent of the z dialect, so its
 # corpus is not part of tests/: that directory is the z acceptance corpus, its batch roots
-# key on ZTaskContext, and mixing the two would make every run pay for unrelated cases.
+# key on ZContext, and mixing the two would make every run pay for unrelated cases.
 # The corpus sits under tests-probe/ like every other side-suite corpus, and in a
 # subdirectory because run-probe.sh only scans tests-probe/*.zig.
 #

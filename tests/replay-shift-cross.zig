@@ -6,9 +6,9 @@
 // is complete: elimination converges on "a bin_op result binding does not land in a value slot".
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // shift bin_op: const v = x << 2; x written to 5 afterwards.
 // Semantics expect 4; the recompute path gives 20.
@@ -16,7 +16,7 @@ zfn job() u32 {
     var x: u32 = 1;
     const v = x << 2;
     x = 5;
-    _ = @yield();
+    @yield();
     return v;
 }
 pub fn main() !void {
@@ -24,7 +24,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 4) {
         std.debug.print("FAIL replay-shift: got {d} want 4\n", .{got});

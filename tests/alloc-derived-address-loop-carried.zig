@@ -4,9 +4,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn loopDerived() u32 {
@@ -14,7 +14,7 @@ zfn loopDerived() u32 {
     for (0..3) |round| {
         const p = &values[round & 1];
         p.* += 1;
-        _ = @yield();
+        @yield();
     }
     return values[0] * 100 + values[1];
 }
@@ -25,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, loopDerived, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |value| if (value != 303) @panic("loop-carried derived address"),
         else => @panic("task did not finish"),

@@ -1133,7 +1133,7 @@ pub const Inst = struct {
         /// Uses the `un_node` field.
         z_resume_arg_ty,
         /// The target type instruction for `@spawn`'s optional ctx-init arguments (returns the
-        /// `ZTaskContext.init` parameter tuple type value). AstGen uses it as the result location
+        /// `ZContext.init` parameter tuple type value). AstGen uses it as the result location
         /// for the argument, so a struct literal forms directly as that tuple (like @as), omitted
         /// fields taking their declared defaults.
         /// Uses the `un_node` field.
@@ -3263,7 +3263,7 @@ pub const Inst = struct {
         allocator: Ref,
         callee: Ref,
         args: Ref,
-        /// The optional fourth argument: when `ZTaskContext` declares `init`, the arguments to
+        /// The optional fourth argument: when `ZContext` declares `init`, the arguments to
         /// call it with, formed by AstGen against the `z_ctx_init_args_ty` instruction so that Sema can
         /// name the tuple from `init`'s signature. `.none` when the call omits it, which either
         /// means the type declares no `init` (so the head field takes the context type's default

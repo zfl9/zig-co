@@ -3,9 +3,9 @@ const Heap = @import("lib/Heap.zig");
 
 const State = enum { start, done };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = State;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var picks: u32 = 0;
@@ -14,7 +14,7 @@ var picks: u32 = 0;
 // operand is a call result crossing a suspension.
 zfn pick(x: u32) State {
     picks += 1;
-    _ = @yield();
+    @yield();
     return @enumFromInt(x);
 }
 
@@ -38,7 +38,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (picks != 1) return error.SnapshotViolation;
     if (task.state.done != .done) return error.SnapshotViolation;
 }

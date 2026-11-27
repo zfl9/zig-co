@@ -4,12 +4,12 @@ const Heap = @import("lib/Heap.zig");
 // even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     const me = @task();
     seen_leaf = @intFromPtr(me);
     std.debug.print("leaf zself={*}\n", .{me});
@@ -30,7 +30,7 @@ pub fn main() !void {
     defer task.free(alloc);
     // One suspension (leaf's yield); drive exactly to completion (re-driving done
     // is UB, so the original second resume is inexpressible).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expect = @intFromPtr(task);
     if (seen_leaf != expect) return error.LeafTaskMustBeRoot;
     if (seen_parent != expect) return error.ParentTaskMustBeRoot;

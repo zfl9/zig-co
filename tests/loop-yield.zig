@@ -4,15 +4,15 @@
 // verification; var i/acc go by promotion).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leaf(v: u32) void {
     g += v;
-    _ = @yield();
+    @yield();
 }
 zfn comp(n: u32) u32 {
     var i: u32 = 0;
@@ -36,7 +36,7 @@ pub fn main() !void {
             .yielded => {},
             else => return error.NotYielded,
         }
-        @resume(t, .{});
+        @resume(t, {});
     }
     switch (t.state) {
         .done => |v| {

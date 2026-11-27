@@ -1,12 +1,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn counter(limit: u32) u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return limit * 2;
 }
 pub fn main() !void {
@@ -17,6 +17,6 @@ pub fn main() !void {
     defer task.free(alloc);
     // resume 1 -> suspends at z_yield#2; resume 2 -> finishes.
     // (The original third resume re-drove done; re-driving done is UB now.)
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.ValueMismatch;
 }

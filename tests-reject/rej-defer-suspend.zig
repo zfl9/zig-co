@@ -8,18 +8,18 @@
 // in AstGen (syntax-scope level).
 // This probe becomes a permanent rejection anchor (for location and message regression).
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leaf(v: u32) void {
     defer {
-        _ = @yield();
+        @yield();
     }
     g += v;
-    _ = @yield();
+    @yield();
 }
 zfn comp() u32 {
     zcall leaf(1);
@@ -34,7 +34,7 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded,
     }
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => |v| {
             if (v != 1) return error.BadRes;

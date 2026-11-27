@@ -7,7 +7,7 @@
 // The 1,100 levels are generated, one `if` per level: one over the limit is the whole point, and
 // nothing else in the file is interesting to read.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
     pub const ResumeArg = u32;
 };

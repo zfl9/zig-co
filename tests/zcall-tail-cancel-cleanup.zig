@@ -4,15 +4,15 @@
 // defer runs exactly once on the cancel path, before the terminal `.canceled`.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_cleanup: u32 = 0;
 
 zfn callee(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 
@@ -27,7 +27,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const normal = try @spawn(alloc, worker, .{41});
-    while (normal.state == .yielded) @resume(normal, .{});
+    while (normal.state == .yielded) @resume(normal, {});
     switch (normal.state) {
         .done => |value| if (value != 42) return error.Want42,
         else => return error.WantDone,
@@ -41,8 +41,8 @@ pub fn main() !void {
         .yielded => {},
         else => return error.WantYielded,
     }
-    @cancel(canceled, .{});
-    while (canceled.state == .yielded) @resume(canceled, .{});
+    @cancel(canceled, {});
+    while (canceled.state == .yielded) @resume(canceled, {});
     switch (canceled.state) {
         .canceled => {},
         else => return error.WantCanceled,

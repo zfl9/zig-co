@@ -7,13 +7,13 @@
 // because its success payload is a value (`tests/zst-return-empty-error-union.zig`).
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{};
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() error{} {
-    _ = @yield();
+    @yield();
     return undefined;
 }
 

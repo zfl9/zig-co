@@ -4,7 +4,7 @@
 // proven to walk past any union payload rather than special-casing `done`. A user write here would
 // forge the resume context the driver stores on the next drive.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
 };

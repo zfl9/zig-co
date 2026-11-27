@@ -2,9 +2,9 @@
 // Run: ./work/suites/run-coroutine-cost.sh head-result-u32
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
     pub const extra: u64 = 7;
 };
 pub fn main() void {

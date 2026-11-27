@@ -5,9 +5,9 @@
 // z_store_index (Codegen two-step addressing straight from z_arg1_slot) to fix it.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // [Crash variant] Container read-only across a suspend: append before the yield, then read only items
 // (no method call). p14/nested/unmanaged crash at the yield line or the method call --
@@ -19,7 +19,7 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     var list: std.ArrayListUnmanaged(u32) = .empty;
     defer list.deinit(alloc2);
     try list.append(alloc2, 6);
-    _ = @yield();
+    @yield();
     const v = list.items[0];
     return v * 7;
 }
@@ -28,7 +28,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) {
         std.debug.print("FAIL container-readonly-cross: got {d} want 42\n", .{got});

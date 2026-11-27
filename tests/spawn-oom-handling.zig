@@ -1,12 +1,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // @spawn OOM -- FailingAllocator returns null after a set count -> error.OutOfMemory rejects gracefully
 zfn worker(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 

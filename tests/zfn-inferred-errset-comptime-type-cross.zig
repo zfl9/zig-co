@@ -6,12 +6,12 @@ const Heap = @import("lib/Heap.zig");
 // through upstream's native path (see Sema.analyzeCall). The spawn Result agrees by
 // coercion. A second instantiation with a different payload can never share one
 // Result and stays rejected by the spawn check.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn worker(comptime T: type, x: T) !T {
-    _ = @yield();
+    @yield();
     return x;
 }
 pub fn main() !void {
@@ -20,6 +20,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t1 = try @spawn(a, worker, .{ u32, 21 });
     defer t1.free(a);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if ((try t1.state.done) != 21) return error.U32ErrunionFail;
 }

@@ -1,10 +1,10 @@
-// Expect: Sema passes (the custom ZTaskContext trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
+// Expect: Sema passes (the custom ZContext trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
 // blocked on the @resume = z_resume z instruction; once green it verifies the result-store done path).
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {
         fd: u32,

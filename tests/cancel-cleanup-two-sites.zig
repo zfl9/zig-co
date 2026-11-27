@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Three cancel cleanup sites in one body, the first two holding a nested body (the `if` inside the
 // defer). A cleanup's members live in `air_extra`, so the body tree tables the cleanup as a body and walks
@@ -20,7 +20,7 @@ var g_fourth: u32 = 0;
 var g_after: u32 = 0;
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 
@@ -54,11 +54,11 @@ pub fn main() !void {
     // Two resumes therefore leave the body parked inside the third site's leaf.
     for (0..2) |_| {
         if (task.state != .yielded) return error.WantParked;
-        @resume(task, .{});
+        @resume(task, {});
     }
     if (task.state != .yielded) return error.WantParkedAtThird;
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_first != 1) return error.OuterDeferMissing;
     if (g_second != 10) return error.SecondBlockDeferMissing;

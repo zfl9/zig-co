@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The walker understands the atomic store's bin shape, so the
 // crossing scan no longer refuses the body.
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 var g: u32 = 0;
 zfn job() u32 {
     @atomicStore(u32, &g, 5, .monotonic);
-    _ = @yield();
+    @yield();
     return g;
 }
 pub fn main() !void {
@@ -19,7 +19,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 5) {
         std.debug.print("FAIL atomic-store: got {d} want 5\n", .{got});

@@ -3,13 +3,13 @@
 // agreement fails, consistent with upstream. Narrowing the body to `return error.A`
 // resolves the set to {A} and is accepted (see tests/spawn-result-errset-subset.zig).
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{A}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker(id: u32) !u32 {
-    _ = @yield();
+    @yield();
     if (id > 10) return error.A;
     if (id == 0) return error.B;
     return id * 2;
@@ -19,5 +19,5 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, worker, .{4});
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (rt.state == .yielded) @resume(rt, {});
 }

@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // [primitives everywhere] @spawn/@resume/@cancel are ordinary primitives (spec: their availability
 // column reads "anywhere"), so they are legal in an ordinary helper function, not just in `main` and not
@@ -10,20 +10,20 @@ pub const ZTaskContext = struct {
 // mechanism would be easy: `drive_one` creates and drives a task, `cancel_one` creates one and
 // cancels it while it is parked, and neither is a zfn itself.
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 3;
 }
 fn drive_one(alloc: std.mem.Allocator, v: u32) !u32 {
     const task = try @spawn(alloc, leaf, .{v});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     return task.state.done;
 }
 fn cancel_one(alloc: std.mem.Allocator) !void {
     const task = try @spawn(alloc, leaf, .{9});
     defer task.free(alloc);
     if (task.state != .yielded) return error.WantParkedChild;
-    @cancel(task, .{});
+    @cancel(task, {});
     if (task.state != .canceled) return error.WantCanceled;
 }
 pub fn main() !void {

@@ -6,9 +6,9 @@
 const std = @import("std");
 const nonpub = @import("lib/nonpub-zfn.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {

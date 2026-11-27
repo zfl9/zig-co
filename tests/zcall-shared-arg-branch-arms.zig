@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The same shared cross-suspend argument with one call site per cond_br arm: the else-arm setup
 // must read the load placed in its own arm, not the load the then arm placed. Pin the emitted
@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 // then arm's load, so a shared plan copy has to be caught by the verifier instead of reaching
 // the backend. Expect 2.
 zfn callee(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -34,6 +34,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{@as(bool, true)});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 2) return error.SnapshotViolation;
 }

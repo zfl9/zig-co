@@ -1,7 +1,7 @@
 // error: inline assembly input 'e' has type
 const std = @import("std");
 const Empty = enum {};
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = Empty;
 };

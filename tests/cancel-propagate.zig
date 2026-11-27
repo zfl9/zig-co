@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // zcall cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
 // after the zcall callee finishes, the caller checks the *root* frame's canceled; if canceled it
 // finishes early, skipping the code after the zcall
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn worker() u32 {
@@ -24,8 +24,8 @@ pub fn main() !void {
     // Scenario A: cancel during the suspend -> propagation (worker finishes early, no printing)
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
 }
 // Scenario B: no cancel -> the normal path (prints no-cancel)
 pub fn main2() !void {
@@ -34,6 +34,6 @@ pub fn main2() !void {
     const alloc2 = gpa2.allocator();
     const t2 = try @spawn(alloc2, worker, .{});
     defer t2.free(alloc2);
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t2.state == .yielded) @resume(t2, {});
     if (t2.state.done != 8) return error.ValueMismatch;
 }

@@ -12,9 +12,9 @@
 // Next step: capture the panic stack and compare it with p06/p10/p12 to see whether the crash site matches.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // `if (comptime c)` compile-time branch pruning plus a suspend.
 // Expect: 42 (21*2).
@@ -27,7 +27,7 @@ zfn job() u32 {
     } else {
         n += 1;
     }
-    _ = @yield();
+    @yield();
     return n;
 }
 pub fn main() !void {
@@ -35,7 +35,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 42) {
         std.debug.print("FAIL comptime-if-cross: got {d} want 42\n", .{got});

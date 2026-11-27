@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // comptime constant local across a suspend: a comptime value occupies no frame slot and has no
 // snapshot problem; expect 5.
 zfn job() u32 {
     const val: u32 = comptime 5;
-    _ = @yield();
+    @yield();
     const result = val;
     if (result != 5) @panic("comptime local cross-suspend violated");
     return result;
@@ -19,6 +19,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 5) return error.WrongResult;
 }

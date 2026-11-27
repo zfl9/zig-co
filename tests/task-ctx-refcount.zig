@@ -11,11 +11,11 @@
 // once.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     refs: u32,
     allocator: std.mem.Allocator,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), allocator: std.mem.Allocator) void {
         self.* = .{ .refs = 2, .allocator = allocator };
@@ -52,12 +52,12 @@ zfn owned_job() u32 {
     const ctx_view: *const @TypeOf(t.ctx) = &t.ctx;
     const recovered = Task.from_ctx(ctx_view);
     parent_ok = recovered == t and Task.from_ctx(&t.ctx) == t;
-    _ = @yield();
+    @yield();
     return 11;
 }
 
 zfn detached_job() u32 {
-    _ = @yield();
+    @yield();
     return 3;
 }
 
@@ -68,7 +68,7 @@ fn launch(allocator: std.mem.Allocator) !void {
     const t = try @spawn(allocator, detached_job, .{}, .{allocator});
     t.ctx.unref(t);
     // The handle is never named again after this drive: the hook freed it.
-    @resume(t, .{});
+    @resume(t, {});
 }
 
 pub fn main() !void {
@@ -85,7 +85,7 @@ pub fn main() !void {
         defer t.ctx.unref(t);
         t.ctx.ref();
         defer t.ctx.unref(t);
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         switch (t.state) {
             .done => |rv| if (rv != 11) return error.WrongResult,
             else => return error.OwnedNotDone,

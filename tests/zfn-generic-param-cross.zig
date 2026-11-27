@@ -5,13 +5,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = usize;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn gen(comptime T: type, s: []const T) usize {
-    _ = @yield();
+    @yield();
     return s.len;
 }
 
@@ -22,7 +22,7 @@ pub fn main() !void {
     const arr = [_]u8{ 1, 2, 3 };
     const task = try @spawn(alloc, gen, .{ u8, &arr });
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // Generic instance semantics: len of []const u8 = 3
     if (task.state.done != 3) return error.GenericResultMismatch;
 }

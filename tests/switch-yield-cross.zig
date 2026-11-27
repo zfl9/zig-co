@@ -1,23 +1,23 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Each branch of a switch expression suspends separately -- verifies that values are correct after
 // control-flow forking across segments
 zfn pick(n: u32) u32 {
     const v: u32 = switch (n) {
         0 => blk: {
-            _ = @yield();
+            @yield();
             break :blk 10;
         },
         1 => blk: {
-            _ = @yield();
+            @yield();
             break :blk 20;
         },
         else => blk: {
-            _ = @yield();
+            @yield();
             break :blk 30;
         },
     };
@@ -31,7 +31,7 @@ pub fn main() !void {
     for ([_]u32{ 0, 1, 2 }) |n| {
         const t = try @spawn(a, pick, .{n});
         defer t.free(a);
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         const expect: u32 = if (n == 0) 10 else if (n == 1) 21 else 32;
         if (t.state.done != expect) return error.SwitchMismatch;
     }

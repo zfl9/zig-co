@@ -6,9 +6,9 @@
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = usize;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn mid(buf: []const u8, n: usize) usize {
     var total: usize = 0;
@@ -17,7 +17,7 @@ zfn mid(buf: []const u8, n: usize) usize {
         total += std.mem.indexOfScalar(u8, buf, 'x') orelse 0;
         // A zfn body wants a z element; one suspend per iteration keeps the loop itself the
         // subject (loop + runtime call inside a zfn).
-        _ = @yield();
+        @yield();
     }
     return total;
 }
@@ -28,7 +28,7 @@ pub fn main() !void {
     const task = try @spawn(gpa, mid, .{ "axbxcx", 3 });
     defer task.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: usize = task.state.done;
     if (got != 3) {
         std.debug.print("FAIL zfn-loop-std-call: total={d} want 3\n", .{got});

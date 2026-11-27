@@ -4,16 +4,16 @@
 // to storage the next iteration overwrites.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == 3) return null;
         self.at += 1;
         return self.at;

@@ -5,16 +5,16 @@
 // last `next` wrote.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const It = struct {
     left: u32,
 
     zfn next(self: *It) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.left == 0) return null;
         self.left -= 1;
         return self.left;
@@ -40,7 +40,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, worker, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 3) return error.WrongSum;
     if (g_it.left != 0) return error.IteratorNotAdvanced;
     task.free(alloc);

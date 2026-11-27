@@ -6,13 +6,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn canc(id: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (@task().canceling) return error.Canceled;
     return id * 2;
 }
@@ -23,9 +23,9 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, canc, .{4});
     defer task.free(alloc);
-    @cancel(task, .{});
+    @cancel(task, {});
     // Drive exactly to completion (re-driving done is UB). The state, not the payload, is the
     // observable contract for a canceled task.
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.ExpectedCanceled;
 }

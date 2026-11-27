@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const State = enum { a, b, done };
@@ -33,7 +33,7 @@ zfn machine(n: u32) u32 {
         },
         .done => {},
     }
-    _ = @yield();
+    @yield();
     return acc;
 }
 
@@ -43,7 +43,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{3});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // 3 -> inner: +1 -> 4 -> *2 -> 8 -> outer: +10 -> 18.
     if (task.state.done != 18) return error.SnapshotViolation;
 }

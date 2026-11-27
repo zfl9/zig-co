@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var order: [4]u8 = undefined;
 var oi: usize = 0;
@@ -11,7 +11,7 @@ fn mark(c: u8) void {
     oi += 1;
 }
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 5;
 }
 zfn worker() u32 {
@@ -29,7 +29,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 5) return error.Want5;
     // C runs at worker end, A after C, B ran early
     if (!std.mem.eql(u8, order[0..oi], "BCA")) return error.OrderMismatch;

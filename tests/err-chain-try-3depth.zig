@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Error union try chain across three zcall levels plus suspends
 const E = error{ Bad, Oom };
 
 zfn leaf(v: u32) E!u32 {
-    _ = @yield();
+    @yield();
     if (v == 0) return error.Bad;
     return v * 2;
 }
@@ -16,7 +16,7 @@ zfn leaf(v: u32) E!u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn mid(v: u32) E!u32 {
     const x = try zcall leaf(v);
@@ -34,10 +34,10 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t1 = try @spawn(a, top, .{@as(u32, 5)});
     defer t1.free(a);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if ((t1.state.done catch 0) != 12) return error.Want12;
     const t2 = try @spawn(a, top, .{@as(u32, 0)});
     defer t2.free(a);
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t2.state == .yielded) @resume(t2, {});
     if (t2.state.done != error.Bad) return error.WantBad;
 }

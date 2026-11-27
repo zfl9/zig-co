@@ -4,13 +4,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn writer(buf: *u32) void {
-    _ = @yield();
+    @yield();
     buf.* = 999;
 }
 
@@ -18,7 +18,7 @@ zfn writer(buf: *u32) void {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn orchestrator(buf: *u32) u32 {
     _ = zcall yield_leaf();
@@ -33,7 +33,7 @@ pub fn main() !void {
     var buf: u32 = 0;
     const task = try @spawn(gpa, orchestrator, .{&buf});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (buf != 999 or task.state.done != 999) {
         return error.Want999;
     }

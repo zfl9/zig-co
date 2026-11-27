@@ -2,9 +2,9 @@
 // payload slot and iterator state, so two instantiations in one compositor stay independent.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -12,7 +12,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -41,7 +41,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, worker, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // sum(0..2) = 3, sum(0..3) = 6.
     if (task.state.done != 306) return error.WrongInstances;
     task.free(alloc);

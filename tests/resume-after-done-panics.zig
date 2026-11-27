@@ -27,13 +27,13 @@ fn guardHandler(msg: []const u8, ret_addr: ?usize) noreturn {
     std.process.exit(0);
 }
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 
@@ -43,10 +43,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.NotDone;
     armed = true;
-    @resume(task, .{}); // must trip the drive guard, not silently re-run
+    @resume(task, {}); // must trip the drive guard, not silently re-run
     // The guard never returns; reaching this line means it did not fire.
     std.process.exit(3);
 }

@@ -55,7 +55,7 @@
 | yield 恢复值放置（两个） | `@yield` 恢复值走同一放置：**direct**（`yield_direct`，不占槽；驱动把 arg 写进 `task.state.resuming` 载荷，读全在同一个 segment 内 ⇒ 就地读载荷）/ **frame**（`yield_frame`，跨挂起 ⇒ **resume value save** 在续点把值写入槽）。判据同调用结果/容器（`SlotLayout.Placement.zInstResultStaysInSegment`）；**保存只有 frame 放置需要** ✓（下一次 resume 会覆盖载荷 ⇒ 跨挂起直读 = 静默错值 ✗） | `emitYieldResumeSave` / `SlotLayout.Placement.zInstResultStaysInSegment` |
 | site | 识别期静态记录：`CallSite`（`zcall`）/ `YieldSite` / `SpawnSite`；运行期挂起位置叫 suspend point | `CallSite` 族 |
 | yield/done exit pair | yield/done 出口对（ret.yielded / ret.done）：lowered body 里唯一的两条 native `ret`，分别在 done / yield 标签之后 | `EmittedBody.check` |
-| ZTaskContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
+| ZContext | 源语声明钩子（root 里声明）：**只声明类型**（`Result`/`ResumeArg`）+ 运行时载荷字段，无行为；结构体本体内联进 `Task.ctx` | `Sema.getZTaskInfo` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `TaskHeadLayout.*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/ztask.zig` `Task` |
 

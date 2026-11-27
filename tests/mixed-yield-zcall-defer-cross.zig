@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Multiple events alternating @yield x3 plus zcall x2 plus defer/errdefer
 // Verifies defer/errdefer interleaving with multi-segment reload (defer-yield-cross has only a single defer).
@@ -16,14 +16,14 @@ var defer_sink: u32 = 0;
 var errdefer_sink: u32 = 0;
 zfn leaf(x: u32) u32 {
     // Z instruction required of a zfn body (this helper is the chain's leaf).
-    _ = @yield();
+    @yield();
     return x + 1;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker() u32 {
     var sum: u32 = 0;
@@ -45,7 +45,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), worker, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // leaf 1->2, leaf 2->3: sum=0+2=2 yield, +3=5 yield, +10=15 yield,
     // +20=35; after return evaluates 35 the defer runs (sink=100) and the errdefer does not.
     if (task.state.done != 35) return error.MixedDeferFail;

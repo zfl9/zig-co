@@ -7,19 +7,19 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn maybe(id: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
 
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 
 zfn chef(n: u32) anyerror!u32 {
@@ -37,7 +37,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
         if (n > 8) return error.TooManyResumes;
     }

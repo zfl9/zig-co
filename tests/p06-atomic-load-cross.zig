@@ -10,14 +10,14 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // Probe: @atomicLoad of a global u32 across a suspend.
 // Expect: the normal 6.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 5;
 zfn job() u32 {
     var v: u32 = @atomicLoad(u32, &g, .monotonic);
-    _ = @yield();
+    @yield();
     v += 1;
     return v;
 }
@@ -26,7 +26,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
         std.debug.print("FAIL p06-atomic-load-cross: got {d} want 6\n", .{got});

@@ -5,10 +5,10 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     start: u32 = 0,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
     pub fn init(self: *@This(), start: u32) void {
         self.start = start;
     }
@@ -32,12 +32,12 @@ var finish_calls: u32 = 0;
 var expect_cancel: bool = false;
 
 zfn maybe_quick() u32 {
-    if (@task().ctx.start == 0) _ = @yield();
+    if (@task().ctx.start == 0) @yield();
     return @task().ctx.start + 1;
 }
 
 zfn worker() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.start + 1;
 }
 
@@ -62,7 +62,7 @@ pub fn main() !void {
     if (finish_calls != 1) return error.HookRanOnYield;
 
     // Drive to `.done`: hook runs once, observing the committed result.
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |rv| if (rv != 42) return error.BadResult,
         else => return error.NotDone,
@@ -73,8 +73,8 @@ pub fn main() !void {
     const c = try @spawn(gpa, worker, .{}, .{7});
     defer c.free(gpa);
     expect_cancel = true;
-    @cancel(c, .{});
-    while (c.state == .yielded) @resume(c, .{});
+    @cancel(c, {});
+    while (c.state == .yielded) @resume(c, {});
     if (c.state != .canceled) return error.NotCanceled;
     if (finish_calls != 3) return error.CancelHookMissing;
 }

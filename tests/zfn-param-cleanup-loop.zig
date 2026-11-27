@@ -4,15 +4,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_cleanup: u32 = 0;
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -34,8 +34,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{6});
     defer t.free(alloc);
-    @cancel(t, .{});
-    while (t.state == .yielded) @resume(t, .{});
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .canceled) return error.WantCanceled;
     if (g_cleanup != 6) return error.CleanupValueMismatch;
 }

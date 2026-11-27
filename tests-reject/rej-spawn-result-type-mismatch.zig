@@ -1,14 +1,14 @@
 // error: @spawn target must return Result 'u32', found 'bool'
 // The spawn site compares the zfn's declared return type against the module's
-// ZTaskContext.Result, so a mismatch is reported where the task is created.
+// ZContext.Result, so a mismatch is reported where the task is created.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) bool {
-    _ = @yield();
+    @yield();
     return v != 0;
 }
 pub fn main() !void {

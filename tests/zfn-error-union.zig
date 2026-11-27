@@ -6,13 +6,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn half(id: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (id > 10) return error.TooBig;
     return id * 2;
 }
@@ -23,7 +23,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, half, .{4});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done) |v| {
         if (v != 8) return error.ValueMismatch;
     } else |_| {

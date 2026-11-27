@@ -3,9 +3,9 @@
 // A `zfor` condition is a zcall site; an ordinary `next` cannot be entered that way.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {

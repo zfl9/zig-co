@@ -2,7 +2,7 @@
 // the slope over depths is the per-level cost. Run: ./work/suites/run-coroutine-cost.sh chain-depth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.3.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u64;
     pub const ResumeArg = struct { ev: u32 };
 };

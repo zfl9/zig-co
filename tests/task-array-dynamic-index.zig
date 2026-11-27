@@ -4,13 +4,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -27,7 +27,7 @@ pub fn main() !void {
     var total: u32 = 0;
     var i: u32 = 0;
     while (i < 2) : (i += 1) {
-        while (handles[i].state == .yielded) @resume(handles[i], .{});
+        while (handles[i].state == .yielded) @resume(handles[i], {});
         total += handles[i].state.done;
     }
     if (total != 3) return error.TotalWant3;

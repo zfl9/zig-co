@@ -4,9 +4,9 @@
 // the effect counter staying at zero on the cancel path and being bumped once on normal completion.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_effect: u32 = 0;
@@ -17,7 +17,7 @@ fn bump() u32 {
 }
 
 zfn callee(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 
@@ -31,7 +31,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const normal = try @spawn(alloc, worker, .{1});
-    while (normal.state == .yielded) @resume(normal, .{});
+    while (normal.state == .yielded) @resume(normal, {});
     switch (normal.state) {
         .done => |value| if (value != 12) return error.Want12,
         else => return error.WantDone,
@@ -45,8 +45,8 @@ pub fn main() !void {
         .yielded => {},
         else => return error.WantYielded,
     }
-    @cancel(canceled, .{});
-    while (canceled.state == .yielded) @resume(canceled, .{});
+    @cancel(canceled, {});
+    while (canceled.state == .yielded) @resume(canceled, {});
     switch (canceled.state) {
         .canceled => {},
         else => return error.WantCanceled,

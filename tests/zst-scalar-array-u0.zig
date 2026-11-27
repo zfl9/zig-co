@@ -5,9 +5,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker(flag: bool) u32 {
@@ -20,7 +20,7 @@ zfn worker(flag: bool) u32 {
     const before_v = @intFromPtr(&v);
     const before_c = @intFromPtr(&c);
     if (@sizeOf(@TypeOf(a)) != 0 or @sizeOf(@TypeOf(b)) != 0 or @sizeOf(@TypeOf(v)) != 0 or @sizeOf(@TypeOf(c)) != 0) return 0xdead;
-    _ = @yield();
+    @yield();
     a[0] = 0;
     b = .{};
     v = undefined;
@@ -35,7 +35,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{true});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,
         else => return error.NotDone,

@@ -13,27 +13,27 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // Both spawn targets must equal the unit's root type, so the leaf carries the same error union.
 zfn leaf(v: u32) error{OutOfMemory}!u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
 zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
-    _ = @yield();
+    @yield();
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
         const task = try @spawn(gpa, leaf, .{i + 1});
         defer task.free(gpa);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         sum += try task.state.done;
     }
     return sum;
@@ -44,7 +44,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, mid, .{ gpa, 4 });
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // sum = (1+2+3+4)*10 = 100
     const got: u32 = try task.state.done;
     if (got != 100) std.debug.panic("sum want 100, got {d}", .{got});

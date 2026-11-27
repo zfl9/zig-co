@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(limit: u32) u32 {
     var i: u32 = 0;
-    while (i < limit) : (i += 1) _ = @yield();
+    while (i < limit) : (i += 1) @yield();
     return limit;
 }
 
@@ -24,12 +24,12 @@ fn drive(which: u32) !u32 {
     const task = try @spawn(alloc, counter, .{@as(u32, 3)});
     defer task.free(alloc);
     switch (which) {
-        0 => @resume(task, .{}),
-        1, 2 => @resume(task, .{}),
-        3...5 => @resume(task, .{}),
-        else => @resume(task, .{}),
+        0 => @resume(task, {}),
+        1, 2 => @resume(task, {}),
+        3...5 => @resume(task, {}),
+        else => @resume(task, {}),
     }
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     return task.state.done;
 }

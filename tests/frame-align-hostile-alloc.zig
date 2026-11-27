@@ -1,7 +1,7 @@
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The frame alignment promise rests on the allocation request: an allocator only owes the
 // alignment it is asked for, so a frame that needs 64 has to be requested with 64 and not with the
@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 zfn job() u32 {
     var a: [8]u8 align(64) = [_]u8{0} ** 8;
     const before = @intFromPtr(&a[0]) % 64;
-    _ = @yield();
+    @yield();
     const after = @intFromPtr(&a[0]) % 64;
     if (before != 0 or after != 0) {
         std.debug.print("FAIL frame-align-hostile-alloc: before={d} after={d}\n", .{ before, after });
@@ -28,7 +28,7 @@ pub fn main() !void {
     _ = try fba.allocator().alloc(u8, 8);
     const task = try @spawn(fba.allocator(), job, .{});
     defer task.free(fba.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 0) return error.AlignmentViolation;
     std.debug.print("ok frame-align-hostile-alloc: the allocation request covered the frame\n", .{});

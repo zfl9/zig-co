@@ -20,7 +20,7 @@ def emit_prologue(zfn: bool = True) -> None:
     print('const std = @import("std");')
     if not zfn:
         return
-    print("pub const ZTaskContext = struct {")
+    print("pub const ZContext = struct {")
     print("    pub const Result = u32;")
     print("    pub const ResumeArg = struct {};")
     print("};")

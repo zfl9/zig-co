@@ -1,13 +1,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // implicit-type const: a zcall result across a suspend (no .as wrapper; the use site references
 // the zcall instruction directly)
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 zfn worker() u32 {
@@ -22,6 +22,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // Two suspensions; drive exactly to completion (signals are gone).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 30) return error.ValueMismatch;
 }

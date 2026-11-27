@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // inline for with a @yield carrying a comptime var inside the unrolled body
 // A comptime var v increments inside inline for (0..3) and then @yield; verifies the multi-segment
@@ -13,7 +13,7 @@ zfn worker() u32 {
         comptime var v: u32 = i;
         v += 1;
         sum += v;
-        _ = @yield();
+        @yield();
         sum += v;
     }
     return sum;
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), worker, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // i=0: v=1 sum=1 yield 1->2; i=1: v=2 sum=4 yield 6; i=2: v=3 sum=9 yield 12
     if (task.state.done != 12) {
         std.debug.print("FAIL inlinefor-comptime-var: {d}\n", .{task.state.done});

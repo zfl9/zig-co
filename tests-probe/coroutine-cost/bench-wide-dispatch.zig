@@ -5,9 +5,9 @@
 // Not part of the repository's sources.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var sink: u32 = 0;
@@ -17,7 +17,7 @@ const sites = 64;
 zfn wide(seed: u32) u32 {
     var acc: u32 = seed;
     inline for (0..sites) |i| {
-        _ = @yield();
+        @yield();
         acc +%= @as(u32, i);
     }
     return acc;
@@ -56,7 +56,7 @@ pub fn main() !void {
         var resumes: usize = 0;
         for (tasks) |t| {
             while (t.state == .yielded) {
-                @resume(t, .{});
+                @resume(t, {});
                 resumes += 1;
             }
             sink +%= t.state.done;

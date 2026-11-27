@@ -11,13 +11,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 42;
 }
 
@@ -33,6 +33,6 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, caller, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.NotDone;
 }

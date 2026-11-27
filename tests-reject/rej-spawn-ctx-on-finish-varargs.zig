@@ -1,4 +1,4 @@
-// error: ZTaskContext.on_finish must be neither generic nor variadic
+// error: ZContext.on_finish must be neither generic nor variadic
 // The lowering pass assembles the terminal hook call itself, on every route into a final state,
 // with the two declared parameters and the `&task.ctx` receiver -- and it never re-reads the
 // declaration while doing so. A variadic tail would leave that call's argument list undefined at
@@ -6,9 +6,9 @@
 // reported: a generic function carries a comptime parameter, which is refused one check earlier.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn on_finish(self: *@This(), task: *@Task(), ...) callconv(.c) void {
         _ = self;
@@ -17,7 +17,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 1;
 }
 
@@ -25,5 +25,5 @@ pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const gpa = gpa_state.allocator();
     const rt = try @spawn(gpa, leaf, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (rt.state == .yielded) @resume(rt, {});
 }

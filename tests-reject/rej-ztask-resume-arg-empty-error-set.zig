@@ -1,4 +1,4 @@
-// error: ZTaskContext.ResumeArg must be able to hold a value, found 'error{}'
+// error: ZContext.ResumeArg must be able to hold a value, found 'error{}'
 // note: ResumeArg declared here
 // A resume argument crosses the frame boundary in the other direction: the driver writes it into the
 // head's `.resuming` payload from the argument of `@resume`/`@cancel`, and the suspended body reads
@@ -8,7 +8,7 @@
 // empty struct spells "no resume value" and keeps both operations usable.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = error{};
 };

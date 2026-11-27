@@ -3,9 +3,9 @@
 // A generic `next` has no registered user return type yet, so the loop cannot know the payload.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -13,7 +13,7 @@ const Counter = struct {
 
     zfn next(self: *Counter, comptime Element: type) ?Element {
         _ = self;
-        _ = @yield();
+        @yield();
         return null;
     }
 };

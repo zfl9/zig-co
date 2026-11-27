@@ -503,7 +503,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 `// error:` 注解本身）不会冒充一条诊断。
 
 **note 的一个固定用途是补位置**：拒绝点在 A、要改的东西在 B 时，报文点名 B 的名字，note 用
-`<名字> declared here` 指到 B 的声明（`ZTaskContext.Result`／`ResumeArg` 是这一族的用例：拒绝发生在
+`<名字> declared here` 指到 B 的声明（`ZContext.Result`／`ResumeArg` 是这一族的用例：拒绝发生在
 zfn、`@spawn` 或 `@task()`，而类型写在 context 里）。没有这条 note，用户会去改报错位置所在的那个 zfn。
 
 不保留：排查时临时加的探针。探针回答了它的问题之后，结论进 `docs/`、探针删掉；值得留的东西就并进

@@ -3,9 +3,9 @@
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u64;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Big = struct {
@@ -30,7 +30,7 @@ const Big = struct {
 };
 
 zfn bigsum(v: Big) u64 {
-    _ = @yield();
+    @yield();
     return v.a + v.b + v.c + v.d + v.e + v.f + v.g + v.h +
         v.i + v.j + v.k + v.l + v.m + v.n + v.o + v.p + v.q + v.r;
 }
@@ -61,7 +61,7 @@ pub fn main() !void {
     };
     const task = try @spawn(gpa, bigsum, .{big});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // sum(1..18) = 171
     if (task.state.done != 171) return error.Want171;
     std.debug.print("ok: big struct param\n", .{});

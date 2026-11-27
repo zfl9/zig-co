@@ -5,13 +5,13 @@ const Heap = @import("lib/Heap.zig");
 
 const Empty = struct {};
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn f(s: []const Empty) u32 {
-    _ = @yield();
+    @yield();
     return @intCast(s.len);
 }
 
@@ -22,7 +22,7 @@ pub fn main() !void {
     const items = [_]Empty{ .{}, .{}, .{} };
     const t = try @spawn(a, f, .{items[0..]});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| if (v != 3) return error.BadResult,
         else => return error.NotDone,

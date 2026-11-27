@@ -1,10 +1,10 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly,
     // so the u16/u8 instances are reached as callees instead (see root below).
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A comptime type parameter with a cross-segment zcall (the j%len layout is the most sensitive)
 // Inside zfn f(comptime T: type, x: T), zcall g(x) then a suspension, then return x;
@@ -12,14 +12,14 @@ pub const ZTaskContext = struct {
 // instantiation dedup and frame reload.
 zfn leaf(x: u32) u32 {
     // Z instruction required of a zfn body (this helper is the chain's leaf).
-    _ = @yield();
+    @yield();
     return x + 1;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(comptime T: type, x: T) T {
     const tmp = zcall leaf(@as(u32, x));
@@ -39,10 +39,10 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t1 = try @spawn(a, worker, .{ u32, 42 });
     defer t1.free(a);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if (t1.state.done != 42) return error.U32Mismatch;
     const t2 = try @spawn(a, root, .{});
     defer t2.free(a);
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t2.state == .yielded) @resume(t2, {});
     if (t2.state.done != 16) return error.U16U8Mismatch; // 7+9
 }

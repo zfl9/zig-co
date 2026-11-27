@@ -9,9 +9,9 @@ const Heap = @import("lib/Heap.zig");
 // a user write opt.?.x=9 before the suspend -- graceful compile-time reject (snapshot violation).
 // V69 silently produced 9009; V70 the dep guard took the Full form (drilling the optional_payload chain root
 // down to the frame-slot opt) plus user-write reverse tagging, precisely rejecting the write-crossing window.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const Pair = struct { x: u32, y: u32 };
 
@@ -19,7 +19,7 @@ zfn job() u32 {
     var opt: ?Pair = Pair{ .x = 5, .y = 3 };
     const v = opt.?.x;
     opt.?.x = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + opt.?.x;
 }
 
@@ -28,7 +28,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 5009;
     if (task.state.done != expected) {
         std.debug.print("FAIL opt-unwrap-field-snapshot: got {d} want 5009\n", .{task.state.done});

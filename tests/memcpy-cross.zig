@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: @memcpy fills a local array; an element snapshot read crosses a suspend.
 // Expect: the normal 41.
@@ -11,7 +11,7 @@ zfn job() u32 {
     const src = [_]u32{ 1, 2, 3, 4 };
     @memcpy(&dst, &src);
     const v = dst[3];
-    _ = @yield();
+    @yield();
     return v * 10 + dst[0];
 }
 pub fn main() !void {
@@ -19,7 +19,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 41) {
         std.debug.print("FAIL p08-memcpy-cross: got {d} want 41\n", .{got});

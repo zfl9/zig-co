@@ -3,16 +3,16 @@
 // The loop protocol is the optional: one payload per call, null to stop.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) u32 {
-        _ = @yield();
+        @yield();
         _ = self;
         return 0;
     }

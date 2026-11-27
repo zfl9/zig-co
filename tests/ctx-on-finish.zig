@@ -4,7 +4,7 @@ const Heap = @import("lib/Heap.zig");
 // The terminal hook is the framework's last touch of the task: it runs after the final tag is
 // committed, on every route into a final state. Three arms cover the three routes: a finish
 // observed by a resume, a finish inside the spawn's own first drive, and a cooperative cancel.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
     finished: u32 = 0,

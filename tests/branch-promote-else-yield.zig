@@ -1,19 +1,19 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Control: the then branch promotes the local that receives a zcall; the else branch only @yield (a fresh derive, not z_frame_ptr)
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker(flag: bool) u32 {
     var r: u32 = 0;
@@ -35,8 +35,8 @@ pub fn main() !void {
     defer t2.free(alloc);
     // Each branch suspends once; drive each exactly to completion (re-driving
     // done is UB; the original extra resumes re-drove).
-    while (t1.state == .yielded) @resume(t1, .{});
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t1.state == .yielded) @resume(t1, {});
+    while (t2.state == .yielded) @resume(t2, {});
     if (t1.state.done != 10) return error.ValueMismatch1;
     if (t2.state.done != 22) return error.ValueMismatch2;
 }

@@ -7,9 +7,9 @@
 // Expected end state: the normal 5 (no error context returns null).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: @errorReturnTrace() across a suspend (no error context -> null).
 // Expect: 5 (the trace state is a consistent snapshot across segments).
@@ -17,7 +17,7 @@ zfn job() u32 {
     var t: ?*std.builtin.StackTrace = @errorReturnTrace();
     _ = &t; // address-taking suppresses the never-mutated lint
     const first = t == null;
-    _ = @yield();
+    @yield();
     var t2: ?*std.builtin.StackTrace = @errorReturnTrace();
     _ = &t2;
     const second = t2 == null;
@@ -30,7 +30,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 5) {
         std.debug.print("FAIL p12-errtrace-cross: got {d} want 5\n", .{got});

@@ -2,13 +2,13 @@
 // an intermediate copy in optimized IR. Run: ./work/suites/run-coroutine-cost.sh spawn-arg-copy
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.3, §5.7.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const Big = struct { data: [1024]u8 };
 zfn worker(b: Big, n: u32) u32 {
-    _ = @yield();
+    @yield();
     return @as(u32, b.data[0]) + n;
 }
 pub fn main() !void {
@@ -19,7 +19,7 @@ pub fn main() !void {
     big.data[0] = 9;
     const t = try @spawn(alloc, worker, .{ big, 3 });
     std.debug.print("after spawn: {}\n", .{t.state});
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     std.debug.print("r={d} size={d}\n", .{ t.state.done, t.alloc_size });
     t.free(alloc);
 }

@@ -5,9 +5,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {
@@ -16,7 +16,7 @@ zfn worker() u32 {
         else => {
             n += 1;
             if (n < 3) {
-                _ = @yield();
+                @yield();
                 continue :sw {};
             }
         },
@@ -33,7 +33,7 @@ pub fn main() !void {
     var resumes: u32 = 0;
     while (t.state == .yielded) {
         resumes += 1;
-        @resume(t, .{});
+        @resume(t, {});
     }
     switch (t.state) {
         .done => |v| if (v != 3) return error.BadResult,

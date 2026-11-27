@@ -8,9 +8,9 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn machine() u32 {
@@ -22,13 +22,13 @@ zfn machine() u32 {
             continue :sw operand;
         },
         1 => {
-            _ = @yield();
+            @yield();
             acc +%= 10;
             operand = 2;
             continue :sw operand;
         },
         2 => {
-            _ = @yield();
+            @yield();
             acc +%= 100;
             operand = 3;
             continue :sw operand;
@@ -48,9 +48,9 @@ pub fn main() !void {
     const task = try @spawn(alloc, machine, .{});
     defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYield1;
-    @resume(task, .{});
+    @resume(task, {});
     if (task.state != .yielded) return error.WantYield2;
-    @resume(task, .{});
+    @resume(task, {});
     switch (task.state) {
         .done => |value| if (value != 1110) return error.BadResult,
         else => return error.WantDone,

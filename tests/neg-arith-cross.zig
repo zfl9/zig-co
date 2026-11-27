@@ -11,9 +11,9 @@
 // Expected end state: 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // i32 negative (-21*2=-42) across a suspend plus a source write.
 // Expect: 42 (-42+84).
@@ -21,7 +21,7 @@ zfn job() u32 {
     var x: i32 = -21;
     const v = x * 2;
     x = 5;
-    _ = @yield();
+    @yield();
     return @intCast(v + 84);
 }
 pub fn main() !void {
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 42) {
         std.debug.print("FAIL neg-arith-cross: got {d} want 42\n", .{got});

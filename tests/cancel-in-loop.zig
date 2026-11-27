@@ -6,14 +6,14 @@
 // what the original assertion did while this shape was still rejected at compile time.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // zcall in a loop with cancel during the suspend: after resuming, the loop checks canceled -> returns early
 // (a cancel + loop + frame locals combination)
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 1;
 }
 zfn worker() u32 {
@@ -34,10 +34,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    @resume(task, .{}); // leaf suspends
-    @cancel(task, .{}); // cancel during the suspend
+    @resume(task, {}); // leaf suspends
+    @cancel(task, {}); // cancel during the suspend
     // leaf finishes -> checks canceled -> returns early; re-driving done is UB.
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
         .canceled => {},
         else => return error.WantCanceled,

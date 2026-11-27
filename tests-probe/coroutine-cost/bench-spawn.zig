@@ -4,15 +4,15 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var sink: u64 = 0;
 
 zfn worker(n: u32) u32 {
-    _ = @yield();
+    @yield();
     return n + 1;
 }
 
@@ -49,7 +49,7 @@ pub fn main() !void {
         var i: usize = 0;
         while (i < count) : (i += 1) {
             const t = try @spawn(alloc, worker, .{@as(u32, @intCast(i))});
-            while (t.state == .yielded) @resume(t, .{});
+            while (t.state == .yielded) @resume(t, {});
             sink +%= t.state.done;
             t.free(alloc);
         }

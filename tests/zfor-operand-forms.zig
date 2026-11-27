@@ -5,9 +5,9 @@
 // through an external cursor; a `Self` receiver over a copied value.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -15,7 +15,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -30,7 +30,7 @@ const Live = struct {
     // `Self` cannot advance the object's own field; the loop body does it through the borrowed
     // storage, and each condition reads that same storage again.
     zfn next(self: Live) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         return self.at;
     }
@@ -41,7 +41,7 @@ const ConstView = struct {
     end: u32,
 
     zfn next(self: *const ConstView) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.cursor.* == self.end) return null;
         const value = self.cursor.*;
         self.cursor.* += 1;
@@ -55,7 +55,7 @@ const CursorView = struct {
 
     // `Self` cannot advance an own field, so the sequence comes from the external cursor.
     zfn next(self: CursorView) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.cursor.* == self.end) return null;
         const value = self.cursor.*;
         self.cursor.* += 1;
@@ -139,36 +139,36 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const temporary = try @spawn(alloc, sumTemporary, .{});
-    while (temporary.state == .yielded) @resume(temporary, .{});
+    while (temporary.state == .yielded) @resume(temporary, {});
     if (temporary.state.done != 0 + 1 + 2) return error.WrongTemporary;
 
     var counter = Counter{ .end = 2 };
     const borrowed = try @spawn(alloc, sumBorrowed, .{&counter});
-    while (borrowed.state == .yielded) @resume(borrowed, .{});
+    while (borrowed.state == .yielded) @resume(borrowed, {});
     if (borrowed.state.done != 0 + 1) return error.WrongBorrowed;
     // The loop drove the caller's storage in place, not a copy of it.
     if (counter.at != 2) return error.CopyAdvanced;
 
     const live = try @spawn(alloc, countLivePlace, .{});
-    while (live.state == .yielded) @resume(live, .{});
+    while (live.state == .yielded) @resume(live, {});
     if (live.state.done != 3) return error.WrongLivePlace;
 
     const const_borrow = try @spawn(alloc, sumConstBorrow, .{});
-    while (const_borrow.state == .yielded) @resume(const_borrow, .{});
+    while (const_borrow.state == .yielded) @resume(const_borrow, {});
     if (const_borrow.state.done != 0 + 1 + 2) return error.WrongConstBorrow;
 
     const stored_copy = try @spawn(alloc, sumStoredCopy, .{});
-    while (stored_copy.state == .yielded) @resume(stored_copy, .{});
+    while (stored_copy.state == .yielded) @resume(stored_copy, {});
     // The first loop consumed its own copy and the second consumed the borrowed local; a broken
     // copy rule would leave only one sum here.
     if (stored_copy.state.done != (0 + 1 + 2) * 2) return error.WrongStoredCopy;
 
     const const_copy = try @spawn(alloc, sumConstCopy, .{});
-    while (const_copy.state == .yielded) @resume(const_copy, .{});
+    while (const_copy.state == .yielded) @resume(const_copy, {});
     if (const_copy.state.done != 0 + 1 + 2) return error.WrongConstCopy;
 
     const self_copy = try @spawn(alloc, sumSelfCopy, .{});
-    while (self_copy.state == .yielded) @resume(self_copy, .{});
+    while (self_copy.state == .yielded) @resume(self_copy, {});
     if (self_copy.state.done != (0 + 1 + 2) + 3) return error.WrongSelfCopy;
 
     temporary.free(alloc);

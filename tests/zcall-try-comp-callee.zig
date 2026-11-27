@@ -4,9 +4,9 @@ const Heap = @import("lib/Heap.zig");
 // ("return the callee's result, or its error"). `try` lowers as a probe plus a propagation branch and is
 // a different shape from `catch` (tests/zcall-catch-comp-callee.zig), so both are pinned.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; root forwards 42.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Deep};
@@ -14,7 +14,7 @@ const E = error{Deep};
 var got: u32 = 0;
 
 zfn leaf() E!u32 {
-    _ = @yield();
+    @yield();
     return 41;
 }
 
@@ -35,7 +35,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     const res = task.state.done catch return error.Want42Done;
     if (res != 42) return error.Want42Done;

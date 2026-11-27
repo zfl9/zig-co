@@ -4,9 +4,9 @@
 // exemption (is_frame_derived) now yields 16.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A std.mem.splitScalar iterator across a suspend (the iterator state machine = slice plus index
 // across segments).
@@ -17,7 +17,7 @@ zfn job() u32 {
     const first = it.next().?;
     _ = it.next();
     _ = it.next();
-    _ = @yield();
+    @yield();
     const nxt = it.next().?;
     var n: u32 = 0;
     while (it.next()) |_| {
@@ -30,7 +30,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 16) {
         std.debug.print("FAIL split-iterator-cross: got {d} want 16\n", .{got});

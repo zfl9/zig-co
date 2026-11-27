@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A 64-parameter zfn: the frame's parameter slots reach field index 64, one past the widest
 // shift a 64-bit coverage mask could take, so the prologue self-check that proves every slot
@@ -77,7 +77,7 @@ zfn many(
     p62: u32,
     p63: u32,
 ) u32 {
-    _ = @yield();
+    @yield();
     return p0 + p1 + p2 + p3 + p4 + p5 + p6 + p7 +
         p8 + p9 + p10 + p11 + p12 + p13 + p14 + p15 +
         p16 + p17 + p18 + p19 + p20 + p21 + p22 + p23 +
@@ -170,10 +170,10 @@ pub fn main() !void {
         56, 57, 58, 59, 60, 61, 62, 63,
     });
     defer direct.free(alloc);
-    while (direct.state == .yielded) @resume(direct, .{});
+    while (direct.state == .yielded) @resume(direct, {});
     const through = try @spawn(alloc, caller, .{});
     defer through.free(alloc);
-    while (through.state == .yielded) @resume(through, .{});
+    while (through.state == .yielded) @resume(through, {});
     const got: u32 = direct.state.done + through.state.done;
     if (got != 2016 * 2) {
         std.debug.print("FAIL manyarg-64-cross: got {d} want {d}\n", .{ got, 2016 * 2 });

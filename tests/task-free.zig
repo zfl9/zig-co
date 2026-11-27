@@ -4,18 +4,18 @@
 // the evidence that the recorded pair was exact.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 
 zfn cancellee() u32 {
-    _ = @yield();
+    @yield();
     return 0;
 }
 
@@ -24,13 +24,13 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
 
     const t = try @spawn(gpa, worker, .{});
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
     t.free(gpa);
 
     const c = try @spawn(gpa, cancellee, .{});
-    @cancel(c, .{});
-    while (c.state == .yielded) @resume(c, .{});
+    @cancel(c, {});
+    while (c.state == .yielded) @resume(c, {});
     if (c.state != .canceled) return error.NotCanceled;
     c.free(gpa);
 

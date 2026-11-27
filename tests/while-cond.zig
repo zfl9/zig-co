@@ -5,20 +5,20 @@
 // pending run verification).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn more() bool {
     const r = g < 30;
-    _ = @yield();
+    @yield();
     return r;
 }
 zfn bump() void {
     g += 10;
-    _ = @yield();
+    @yield();
 }
 zfn comp() u32 {
     while (zcall more()) {
@@ -39,7 +39,7 @@ pub fn main() !void {
             .yielded => {},
             else => return error.NotYielded,
         }
-        @resume(t, .{});
+        @resume(t, {});
     }
     switch (t.state) {
         .done => |v| {

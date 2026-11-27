@@ -5,13 +5,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn headVoid(v: void, x: u32) u32 {
-    _ = @yield();
+    @yield();
     _ = v;
     return x + 1;
 }
@@ -22,6 +22,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t = try @spawn(a, headVoid, .{ {}, 10 });
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 11) return error.Want11;
 }

@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // const chain: an arithmetic result based on a slot-backed value across multiple suspends
 // c = a + b is generated in segment 2 (ZIR order) and c is used in segment 3 -- c's AIR value depends on a's
 // slot reload, and without re-analysis the load c references is a dead value from segment 1.
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 zfn worker() u32 {
@@ -25,6 +25,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // Three suspensions; drive exactly to completion (signals are gone).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 60) return error.ValueMismatch;
 }

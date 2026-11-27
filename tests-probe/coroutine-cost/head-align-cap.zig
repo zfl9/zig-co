@@ -6,16 +6,16 @@
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Wide = struct { x: u32 align(32768) };
 
 zfn worker(seed: u32) u32 {
     var buf: Wide = .{ .x = seed };
-    _ = @yield();
+    @yield();
     buf.x +%= 1;
     return buf.x;
 }
@@ -29,7 +29,7 @@ pub fn main() !void {
         "head={d} alloc_align={d} alloc_size={d} frame_off={d} frame={d}\n",
         .{ head, task.alloc_align, task.alloc_size, frame_off, task.alloc_size - frame_off },
     );
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     std.debug.print("result={d}\n", .{task.state.done});
     task.free(alloc);
 }

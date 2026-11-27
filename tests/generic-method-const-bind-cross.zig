@@ -6,9 +6,9 @@
 // (closure_get reads T from the instance captures).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A generic instance method call result across a suspend.
 // Expect: 6.
@@ -23,7 +23,7 @@ fn Wrap(comptime T: type) type {
 zfn job() u32 {
     const w: Wrap(u32) = .{ .v = 5 };
     const x = w.get();
-    _ = @yield();
+    @yield();
     return x + 1;
 }
 pub fn main() !void {
@@ -31,7 +31,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
         std.debug.print("FAIL generic-method-const-bind-cross: got {d} want 6\n", .{got});

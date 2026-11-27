@@ -8,9 +8,9 @@ const Heap = @import("lib/Heap.zig");
 
 var live_levels = std.atomic.Value(u32).init(0);
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
@@ -18,8 +18,8 @@ zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     if (depth == 0) return 0;
     const task = try @spawn(gpa, climb, .{ gpa, depth - 1 });
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
-    _ = @yield();
+    while (task.state == .yielded) @resume(task, {});
+    @yield();
     const below = switch (task.state) {
         .done => |value| try value,
         else => return 0,
@@ -33,7 +33,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     // 3 + 2 + 1 + 0
     if (got != 6) {

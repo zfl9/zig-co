@@ -5,13 +5,13 @@ const Heap = @import("lib/Heap.zig");
 
 const One = enum { only };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = One;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() One {
-    _ = @yield();
+    @yield();
     return .only;
 }
 
@@ -21,7 +21,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| {
             if (v != .only or @sizeOf(@TypeOf(v)) != 0) return error.BadResult;

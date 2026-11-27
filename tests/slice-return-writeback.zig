@@ -5,13 +5,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = []u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn fill_slice(buf: []u32) []u32 {
-    _ = @yield();
+    @yield();
     for (buf) |*b| b.* = 99;
     return buf;
 }
@@ -23,7 +23,7 @@ pub fn main() !void {
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
     const task = try @spawn(gpa, fill_slice, .{&buf});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // the returned slice should point at main's buf (the write-back takes effect)
     const s = task.state.done;
     if (s.len != 4) return error.LenWant4;

@@ -2,16 +2,16 @@
 // The receiver has to be the iterator type itself, by value or by one-level pointer.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: u32) ?u32 {
-        _ = @yield();
+        @yield();
         _ = self;
         return null;
     }

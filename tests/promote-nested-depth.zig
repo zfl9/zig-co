@@ -1,25 +1,25 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A zcall result across a double suspend (nested call-result slot): const a first crosses the callee
 // zcall (mid) suspend,
 // then crosses @yield -- the slot mechanism must reload across multiple segments
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 zfn mid() u32 {
-    _ = @yield();
+    @yield();
     return 5;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker() u32 {
     const a = zcall leaf(3); // suspend 1 (the leaf suspend is consumed by @spawn)
@@ -35,7 +35,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("n={d}\n", .{n});

@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // New scenario (v48 pre-scan recurses into condbr branches, v46 branch snapshots): a switch
 // branch inside a loop with @yield. Each round takes a different branch by the parity of i, with
@@ -14,12 +14,12 @@ zfn worker() u32 {
     while (i <= 8) : (i += 1) {
         switch (i % 2) {
             0 => {
-                _ = @yield();
+                @yield();
                 acc += i;
             },
             else => {
-                _ = @yield();
-                _ = @yield();
+                @yield();
+                @yield();
                 acc += i;
             },
         }
@@ -34,7 +34,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var round: usize = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         round += 1;
         if (round > 500) return error.TooManyRounds;
     }

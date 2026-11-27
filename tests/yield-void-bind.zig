@@ -1,11 +1,11 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
-// V72 graduated: the @yield() return value can be bound (it returns void_value -- the empty body break of
-// suspend_block). Semantics: @yield() is a void expression; it can be bound but not consumed.
+// The @yield() return value can be bound without being consumed: with a void
+// ResumeArg it is a void expression, so binding it adds no value but stays well typed.
 zfn job() u32 {
     const x = @yield();
     _ = x;
@@ -17,7 +17,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, job, .{});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 5) {
         std.debug.print("FAIL yield-void-bind: {d}\n", .{task.state.done});
         return error.SnapshotViolation;

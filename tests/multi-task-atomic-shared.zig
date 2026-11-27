@@ -4,9 +4,9 @@
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_counter: u32 = 0;
@@ -14,7 +14,7 @@ var g_counter: u32 = 0;
 zfn worker(id: u32) u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        _ = @yield();
+        @yield();
         _ = @atomicRmw(u32, &g_counter, .Add, 1, .monotonic);
     }
     return id * 100 + i;
@@ -35,9 +35,9 @@ pub fn main() !void {
     while (t0.state == .yielded or t1.state == .yielded or t2.state == .yielded) {
         round += 1;
         if (round > 30) return error.TooManyRounds;
-        if (t0.state == .yielded) @resume(t0, .{});
-        if (t1.state == .yielded) @resume(t1, .{});
-        if (t2.state == .yielded) @resume(t2, .{});
+        if (t0.state == .yielded) @resume(t0, {});
+        if (t1.state == .yielded) @resume(t1, {});
+        if (t2.state == .yielded) @resume(t2, {});
     }
     // 3 workers x 3 atomic adds = 9
     if (g_counter != 9) return error.CounterWant9;

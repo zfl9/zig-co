@@ -8,13 +8,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn suspend_once(_: u32) u32 {
-    _ = @yield();
+    @yield();
     return 0;
 }
 
@@ -23,7 +23,7 @@ zfn in_segment(v: u32) u32 {
         if (v > 2) break :blk v * 3;
         break :blk v * 4;
     }) + 1;
-    _ = @yield();
+    @yield();
     return sum;
 }
 
@@ -40,10 +40,10 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const same_segment = try @spawn(alloc, in_segment, .{4});
     defer same_segment.free(alloc);
-    while (same_segment.state == .yielded) @resume(same_segment, .{});
+    while (same_segment.state == .yielded) @resume(same_segment, {});
     if (same_segment.state.done != 13) return error.InSegmentWant13;
     const across = try @spawn(alloc, crossing, .{4});
     defer across.free(alloc);
-    while (across.state == .yielded) @resume(across, .{});
+    while (across.state == .yielded) @resume(across, {});
     if (across.state.done != 12) return error.CrossingWant12;
 }

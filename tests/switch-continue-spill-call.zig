@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const State = enum { start, done };
@@ -20,7 +20,7 @@ zfn machine() void {
         .done => {},
     }
     const a = triple(41);
-    _ = @yield();
+    @yield();
     std.debug.assert(a == 123);
 }
 
@@ -30,7 +30,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
         .done => {},
         else => return error.LdoneBroken,

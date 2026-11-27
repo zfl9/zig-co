@@ -3,9 +3,9 @@ const std = @import("std");
 // u32 size, u16 alignment, tag and cancel flag still round the head up to 24 bytes. This is the
 // deliberate cost of the 16-bit bytes field versus a u8 log2 field (which would fit in 16);
 // the dominant u32 shape pays 24 either way, and the u8 log2 form lost the resume benchmark.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u8;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 pub fn main() !void {
     const Task = @Task();

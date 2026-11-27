@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // extern struct field snapshot across a suspend plus a write (alignment and layout differ from a
 // plain struct).
@@ -12,7 +12,7 @@ zfn job() u32 {
     var e: E = .{ .a = 5, .b = 3 };
     const v = e.b;
     e.b = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + e.a;
 }
 pub fn main() !void {
@@ -20,7 +20,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 3005) {
         std.debug.print("FAIL extern-struct-cross: got {d} want 3005\n", .{got});

@@ -1,7 +1,7 @@
 //! Task header type of the z coroutine runtime.
 //!
 //! `@Task()` is built by Sema instantiating this file's `Task` generic per the
-//! root `ZTaskContext`.
+//! root `ZContext`.
 //! Single shape only: only `*@Task()` (erased); no value types, no variants. The frame
 //! trails the head in one allocation: `@spawn` allocates `alignForward(head_size,
 //! alloc_align) + frame_size`, and the head carries the alignment and the length, so a
@@ -64,16 +64,22 @@ pub const DriveStatus = enum {
     done,
 };
 
-/// Template from which the compiler builds `@Task()`. All params instantiated by
-/// Sema from `ZTaskContext`:
-/// * `Context`: the `ZTaskContext` body itself (empty struct when undeclared)
-/// * `Result`: `ZTaskContext.Result` (root result type; spawn target return check)
-/// * `ResumeArg`: `ZTaskContext.ResumeArg` (`@yield` return / `@resume` argument)
-pub fn Task(
-    comptime Context: type,
-    comptime Result: type,
-    comptime ResumeArg: type,
-) type {
+/// Root context used when the compilation declares no `ZContext`. Carrying the two
+/// type declarations here lets the template read them unconditionally; Sema checks
+/// user-declared contexts before instantiation.
+pub const DefaultContext = struct {
+    pub const Result = void;
+    pub const ResumeArg = void;
+};
+
+/// Template from which the compiler builds `@Task()`. Sema passes the `ZContext`
+/// body, or `DefaultContext` when the root declares none. `Result` and `ResumeArg`
+/// are optional declarations of that context: each one falls back on its own, so a
+/// context may declare either, both, or neither.
+pub fn Task(comptime Context: type) type {
+    const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
+    const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
+
     return struct {
         // The z lowering pass addresses these head fields by *name*: it resolves each reserved field and
         // proves the resolved declaration index and the field's type against the layout constants
@@ -84,7 +90,7 @@ pub fn Task(
         // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
         // alignment as a budget.
 
-        /// Task-lifetime user context (field 0): the whole `ZTaskContext` body, read back
+        /// Task-lifetime user context (field 0): the whole `ZContext` body, read back
         /// as `@task().ctx`. The only head field user code may write; the five below are
         /// z-dialect reserved (a store to one is a compile error, reads stay legal:
         /// `@task().canceling` is how a zfn observes a cancel request). Not the per-resume

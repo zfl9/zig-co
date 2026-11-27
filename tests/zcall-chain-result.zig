@@ -1,12 +1,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A zcall result chain: a->b->job over three levels; the result survives two suspends; expect 10.
 zfn a() u32 {
-    _ = @yield();
+    @yield();
     return 5;
 }
 
@@ -14,7 +14,7 @@ zfn a() u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn b() u32 {
     const x = zcall a();
@@ -35,6 +35,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10) return error.WrongResult;
 }

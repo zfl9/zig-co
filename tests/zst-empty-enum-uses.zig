@@ -10,7 +10,7 @@ const Heap = @import("lib/Heap.zig");
 
 const Empty = enum {};
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = Empty;
     pub const ResumeArg = Empty;
 };

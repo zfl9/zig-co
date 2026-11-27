@@ -4,9 +4,9 @@
 // upcast overflow, the replay shapes) -- the primary root-cause target.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // u32 arithmetic bin_op: const v = x*2; x written to 5 afterwards.
 // Semantics expect 2 (a snapshot); the recompute path (slot reference) gives 10.
@@ -14,7 +14,7 @@ zfn job() u32 {
     var x: u32 = 1;
     const v = x * 2;
     x = 5;
-    _ = @yield();
+    @yield();
     return v;
 }
 pub fn main() !void {
@@ -22,7 +22,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 2) {
         std.debug.print("FAIL replay-expr-u32: got {d} want 2\n", .{got});

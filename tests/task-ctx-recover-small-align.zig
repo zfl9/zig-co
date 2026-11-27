@@ -12,10 +12,10 @@
 // `Allocator`, so no `@alignCast` is needed); this is the neighbouring boundary.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     count: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This()) void {
         self.* = .{ .count = 7 };
@@ -35,7 +35,7 @@ zfn job() u32 {
     const manual: *Task = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     // The context payload lives inside the head, so recovery stays exact across a suspension.
     task_ok = via_helper == t and manual == t and t.ctx.count == 7;
-    _ = @yield();
+    @yield();
     return t.ctx.count;
 }
 
@@ -53,7 +53,7 @@ pub fn main() !void {
     const manual: *@Task() = @alignCast(@fieldParentPtr("ctx", &t.ctx));
     if (via_helper != t or manual != t) return error.FieldParentPtrMismatch;
 
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |rv| if (rv != 7) return error.WrongResult,
         else => return error.NotDone,

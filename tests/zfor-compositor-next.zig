@@ -2,9 +2,9 @@
 // call to `next` spans several drives. The parse position must stay in `next`'s own frame.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_reads: u32 = 0;
@@ -28,7 +28,7 @@ zfn readMore(self: *MsgIter) usize {
     g_reads += 1;
     // Two payload reads, then end of stream.
     if (g_reads > 2) return 0;
-    _ = @yield();
+    @yield();
     self.buf[0] = @intCast(g_reads * 10);
     return 1;
 }
@@ -48,7 +48,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, sum, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10 + 20) return error.WrongSum;
     // Two payload reads plus the read that reports end of stream.
     if (g_reads != 3) return error.WrongReadCount;

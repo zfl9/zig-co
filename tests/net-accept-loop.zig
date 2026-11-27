@@ -4,13 +4,13 @@
 // inside the loop. Verifies interleaved completion and correct results.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn compute(n: u32) u32 {
-    _ = @yield();
+    @yield();
     return n * 100;
 }
 
@@ -18,7 +18,7 @@ zfn compute(n: u32) u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn conn(id: u32) u32 {
     _ = zcall yield_leaf(); // read request (yields waiting for io)
@@ -44,15 +44,15 @@ pub fn main() !void {
         rounds += 1;
         if (rounds > 20) return error.TooManyRounds;
         if (sig[0] != 1) {
-            if (c0.state == .yielded) @resume(c0, .{});
+            if (c0.state == .yielded) @resume(c0, {});
             if (c0.state == .done or c0.state == .canceled) sig[0] = 1;
         }
         if (sig[1] != 1) {
-            if (c1.state == .yielded) @resume(c1, .{});
+            if (c1.state == .yielded) @resume(c1, {});
             if (c1.state == .done or c1.state == .canceled) sig[1] = 1;
         }
         if (sig[2] != 1) {
-            if (c2.state == .yielded) @resume(c2, .{});
+            if (c2.state == .yielded) @resume(c2, {});
             if (c2.state == .done or c2.state == .canceled) sig[2] = 1;
         }
         if (sig[0] == 1 and sig[1] == 1 and sig[2] == 1) break;

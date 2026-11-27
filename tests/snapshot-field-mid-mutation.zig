@@ -11,15 +11,15 @@ zfn job() u32 {
     var s = Pair{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;
-    _ = @yield();
+    @yield();
     const result = v * 1000 + s.x;
     if (result != 5009) @panic("snapshot violation");
     return result;
 }
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const Pair = struct { x: u32, y: u32 };
 
@@ -28,6 +28,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok: {d}\n", .{task.state.done});
 }

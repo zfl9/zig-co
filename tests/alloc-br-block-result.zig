@@ -13,9 +13,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn crossing(flag: bool) u32 {
@@ -25,7 +25,7 @@ zfn crossing(flag: bool) u32 {
         break :blk &x;
     };
     p.* += 2;
-    _ = @yield();
+    @yield();
     p.* += 5;
     return x;
 }
@@ -38,7 +38,7 @@ zfn same_segment(flag: bool) u32 {
     };
     p.* += 3;
     const got = x;
-    _ = @yield();
+    @yield();
     return got;
 }
 
@@ -53,7 +53,7 @@ zfn loop_carried(rounds: u32) u32 {
         const p: *u32 = blk: {
             break :blk &acc;
         };
-        _ = @yield();
+        @yield();
         p.* += 1;
     }
     return acc;
@@ -65,7 +65,7 @@ fn run(comptime f: anytype, flag: bool) !u32 {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{flag});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return switch (t.state) {
         .done => |value| value,
         else => @panic("task did not finish"),
@@ -78,7 +78,7 @@ fn run_rounds(comptime f: anytype, rounds: u32) !u32 {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{rounds});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return switch (t.state) {
         .done => |value| value,
         else => @panic("task did not finish"),

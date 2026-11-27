@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: parallel iteration with for (a, b), the loop body containing @yield, and the captures x/y
 // crossing segments.
@@ -13,7 +13,7 @@ zfn job() u32 {
     var sum: u32 = 0;
     for (a, b) |x, y| {
         sum += x + y;
-        _ = @yield();
+        @yield();
         sum += x;
     }
     return sum;
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 72) {
         std.debug.print("FAIL p05-zip-for-cross: got {d} want 72\n", .{got});

@@ -3,9 +3,9 @@
 // collection gap -- the first choice for fix verification.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // V74 rewrite (var explicit-type spill): a user-level generic struct method call across a suspend
 // (Wrap(u32).get()). For the const-inference binding reject boundary see
@@ -23,7 +23,7 @@ zfn job() u32 {
     const w: Wrap(u32) = .{ .v = 5 };
     var x: u32 = w.get();
     _ = &x;
-    _ = @yield();
+    @yield();
     x += 1;
     return x;
 }
@@ -32,7 +32,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
         std.debug.print("FAIL custom-generic-method: got {d} want 6\n", .{got});

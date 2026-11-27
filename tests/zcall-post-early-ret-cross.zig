@@ -1,11 +1,11 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = ?u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn callee() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 // Post-call-site early return: the call site's z instruction feeds the container predicate, so its use
@@ -29,10 +29,10 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t = try @spawn(a, root, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 7) return error.Want7;
     const e = try @spawn(a, early, .{});
     defer e.free(a);
-    while (e.state == .yielded) @resume(e, .{});
+    while (e.state == .yielded) @resume(e, {});
     if (e.state.done != null) return error.WantNull;
 }

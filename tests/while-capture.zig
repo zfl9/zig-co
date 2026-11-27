@@ -4,15 +4,15 @@
 // hand-computed, pending run verification).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leaf(v: u32) void {
     g += v;
-    _ = @yield();
+    @yield();
 }
 zfn comp() u32 {
     var opt: ?u32 = 5;
@@ -41,7 +41,7 @@ pub fn main() !void {
             .yielded => {},
             else => return error.NotYielded,
         }
-        @resume(t, .{});
+        @resume(t, {});
     }
     switch (t.state) {
         .done => |v| {

@@ -3,12 +3,12 @@
 // the emitter would have carried, which reads as a shape mismatch instead of a depth limit.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf(x: u32) error{OutOfMemory}!u32 {
-    _ = @yield();
+    @yield();
     return x * 10;
 }
 zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
@@ -27,7 +27,7 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
                                                 if (n > 11) {
                                                     const sub = try @spawn(gpa, leaf, .{7});
                                                     defer sub.free(gpa);
-                                                    while (sub.state == .yielded) @resume(sub, .{});
+                                                    while (sub.state == .yielded) @resume(sub, {});
                                                     const got: u32 = try sub.state.done;
                                                     return a + got + 1;
                                                 }
@@ -50,7 +50,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, mid, .{ gpa, 12 });
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 81) {
         std.debug.print("FAIL p01: got {d} want 81\n", .{got});

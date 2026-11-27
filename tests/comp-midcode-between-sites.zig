@@ -9,21 +9,21 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
-    pub const ResumeArg = struct {};
+pub const ZContext = struct {
+    pub const ResumeArg = void;
 };
 
 var g: u32 = 0;
 
 zfn leafA() void {
     g = g + 1; // A head segment
-    _ = @yield();
+    @yield();
     g = g + 10; // A tail segment (mid runs only after done)
 }
 
 zfn leafB() void {
     g = g + 100; // B head segment
-    _ = @yield();
+    @yield();
     g = g + 1000; // B tail segment
 }
 
@@ -50,14 +50,14 @@ pub fn main() !void {
         else => return error.NotYielded1,
     }
     if (g != 42) return error.WrongSeg1;
-    @resume(t, .{});
+    @resume(t, {});
     // resume: leafA tail (52) done -> mid(0) (52+1=53) -> leafB head (153) -> yield
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
     if (g != 153) return error.WrongSeg2;
-    @resume(t, .{});
+    @resume(t, {});
     // resume: leafB tail (1153) done -> tail (1154) -> comp done
     switch (t.state) {
         .done => {},

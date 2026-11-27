@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Multiple tasks driven interleaved (the core event-loop scenario): two independent root frames
 // resume alternately,
@@ -13,12 +13,12 @@ pub const ZTaskContext = struct {
 //   resume ra: a resumes -> done (1) -> 'b'.
 // out = 'a'+0 'b'+1 'a'+1 = "acb"
 zfn task_a() u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return 10;
 }
 zfn task_b() u32 {
-    _ = @yield();
+    @yield();
     return 20;
 }
 pub fn main() !void {
@@ -37,7 +37,7 @@ pub fn main() !void {
     var done_b = false;
     while (!done_a or !done_b) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .yielded) @resume(ra, {});
             if (ra.state == .done) {
                 out[n] = 'b';
                 done_a = true;
@@ -47,7 +47,7 @@ pub fn main() !void {
             n += 1;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .yielded) @resume(rb, {});
             if (rb.state == .done) {
                 out[n] = 'c';
                 done_b = true;

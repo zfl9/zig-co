@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // cont-suffix loop plus a suspend after the loop:
 // the loop-head block's exit break points at the outer loop -- this once crashed with zirBreak null
@@ -14,7 +14,7 @@ zfn worker() u32 {
     while (i < 3) : (i += 1) {
         i += 0;
     }
-    _ = @yield();
+    @yield();
     return i * 10;
 }
 pub fn main() !void {
@@ -24,6 +24,6 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 30) return error.ValueMismatch;
 }

@@ -3,14 +3,14 @@
 // ctx field with, so the spawn is a compile error -- the very error a literal of that type with the
 // field omitted reports, because that is the value the spawn site builds.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     marker: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn idle() u32 {
-    _ = @yield();
+    @yield();
     return 0;
 }
 

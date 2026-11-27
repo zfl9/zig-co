@@ -12,9 +12,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 fn ordinary_if(x: u32) u32 {
@@ -26,7 +26,7 @@ fn ordinary_if(x: u32) u32 {
 }
 
 zfn hinted_if(x: u32) u32 {
-    _ = @yield();
+    @yield();
     if (x == 0) {
         @branchHint(.unlikely);
         return 1;
@@ -43,7 +43,7 @@ fn ordinary_cold_if(x: u32) u32 {
 }
 
 zfn hinted_cold_if(x: u32) u32 {
-    _ = @yield();
+    @yield();
     if (x == 0) {
         @branchHint(.cold);
         return 300;
@@ -70,7 +70,7 @@ fn ordinary_switch(x: u32) u32 {
 }
 
 zfn hinted_switch(x: u32) u32 {
-    _ = @yield();
+    @yield();
     switch (x) {
         0, 5 => {
             @branchHint(.unlikely);
@@ -118,7 +118,7 @@ fn ordinary_wide_switch(x: u32) u32 {
 }
 
 zfn hinted_wide_switch(x: u32) u32 {
-    _ = @yield();
+    @yield();
     switch (x) {
         0 => {
             @branchHint(.unlikely);
@@ -176,7 +176,7 @@ fn ordinary_loop_switch(x: u32) u32 {
 }
 
 zfn hinted_loop_switch(x: u32) u32 {
-    _ = @yield();
+    @yield();
     var operand = x;
     var rounds: u32 = 0;
     sw: switch (operand) {
@@ -214,7 +214,7 @@ fn expectOrdinary(value: u32, want: u32) !void {
 fn expectTask(alloc: std.mem.Allocator, comptime f: anytype, arg: u32, want: u32) !void {
     const task = try @spawn(alloc, f, .{arg});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != want) return error.HintedResult;
 }
 

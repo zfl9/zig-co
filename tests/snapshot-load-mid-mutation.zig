@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // History BUG (found by the V66.5 snapshot guard, graduated by the V67 spill implementation): a
 // cross-suspend const
@@ -27,7 +27,7 @@ zfn worker() u32 {
     _ = &arr;
     const v = arr[0]; // snapshot at definition time: 5
     arr[0] = 9; // user write (between the definition and the suspend point)
-    _ = @yield();
+    @yield();
     return v * 1000 + arr[0]; // expect 5009
 }
 
@@ -36,7 +36,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), worker, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got = task.state.done;
     if (got != 5009) {
         std.debug.print("FAIL: want 5009, got {d}\n", .{got});

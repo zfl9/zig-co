@@ -6,21 +6,21 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Oops};
 
 zfn maybe(n: u32) E!u32 {
-    _ = @yield();
+    @yield();
     if (n == 0) return error.Oops;
     return n + 1;
 }
 
 zfn sink() void {
-    _ = @yield();
+    @yield();
 }
 
 zfn worker(n: u32) anyerror!u32 {
@@ -38,7 +38,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var resumes: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         resumes += 1;
         if (resumes > 8) return error.TooManyResumes;
     }

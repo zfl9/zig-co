@@ -44,14 +44,14 @@ var count_vtable: std.mem.Allocator.VTable = .{
 };
 var count_alloc: std.mem.Allocator = .{ .ptr = &allocs, .vtable = &count_vtable };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn vector_worker(v: @Vector(4, u32)) void {
     // A local that lives across the suspension: its slot is what the offset has to align.
     var local: @Vector(4, u32) = v;
-    _ = @yield();
+    @yield();
     if (v[0] != 1) @panic("vector parameter lost");
     if (@intFromPtr(&local) % @alignOf(@Vector(4, u32)) != 0) slot_misaligned = true;
     if (local[0] != 1) @panic("vector local lost");
@@ -60,7 +60,7 @@ pub fn main() !void {
     const vec_align = @alignOf(@Vector(4, u32));
     const head_align = @alignOf(@Task());
     const task = try @spawn(count_alloc, vector_worker, .{@Vector(4, u32){ 1, 2, 3, 4 }});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const frame_start = std.mem.alignForward(usize, @sizeOf(@Task()), @as(usize, task.alloc_align));
     std.debug.print("allocs={d} align={d} head_align={d} vec_align={d} alloc_align={d} " ++
         "frame_start={d} alloc_size={d} head={d}\n", .{

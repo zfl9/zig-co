@@ -5,9 +5,9 @@
 // variant, where the vectors are address-taken into frame slots. Expect: 49 (4*10+9).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn job() u32 {
     var v: @Vector(4, u32) = .{ 1, 2, 3, 4 };
@@ -17,7 +17,7 @@ zfn job() u32 {
     _ = &w;
     var s: @Vector(4, u32) = @splat(@as(u32, 9));
     _ = &s;
-    _ = @yield();
+    @yield();
     return w[0] * 10 + s[2];
 }
 pub fn main() !void {
@@ -25,7 +25,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 49) {
         std.debug.print("FAIL vector-shuffle-splat: got {d} want 49\n", .{got});

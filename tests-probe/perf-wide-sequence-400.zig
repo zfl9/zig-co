@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Timing probe: 400 sequential ifs in one zfn body with a suspension after them (801 AIR
 // bodies), the width shape with a suspend point. Reading it next to `perf-wide-arms-400.zig` says
@@ -412,7 +412,7 @@ zfn bulk(x0: u32) u32 {
     if (x == 397) {}
     if (x == 398) {}
     if (x == 399) {}
-    _ = @yield();
+    @yield();
     return x;
 }
 pub fn main() !void {
@@ -420,6 +420,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), bulk, .{7});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok {d}\n", .{task.state.done});
 }

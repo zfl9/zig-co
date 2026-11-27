@@ -6,13 +6,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -32,14 +32,14 @@ pub fn main() !void {
     // Scenario A: normal completion
     const task = try @spawn(gpa, mid, .{7});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 8) return error.AWant8;
     // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceling ->
     // returns 0 early
     const t2 = try @spawn(gpa, mid, .{7});
     defer t2.free(gpa);
-    @cancel(t2, .{});
-    while (t2.state == .yielded) @resume(t2, .{});
+    @cancel(t2, {});
+    while (t2.state == .yielded) @resume(t2, {});
     // A canceled task settles .canceled even when the zfn returns early.
     if (t2.state != .canceled) return error.BWantCanceled;
     std.debug.print("ok: @task in nested zcall\n", .{});

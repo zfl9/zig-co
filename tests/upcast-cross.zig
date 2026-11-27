@@ -12,9 +12,9 @@
 // Expect: 402 (200*2+2).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // @as upcast (u8->u64) multiply-add then truncate back across a suspend.
 // Expect: 402 (200*2+2).
@@ -22,7 +22,7 @@ pub const ZTaskContext = struct {
 zfn job() u32 {
     const a: u8 = 200;
     const b: u64 = @as(u64, a) * 2;
-    _ = @yield();
+    @yield();
     return @as(u32, @intCast(b + 2));
 }
 pub fn main() !void {
@@ -30,7 +30,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 402) {
         std.debug.print("FAIL upcast-cross: got {d} want 402\n", .{got});

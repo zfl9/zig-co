@@ -8,9 +8,9 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // A non-generic struct method call result across a suspend.
 // Expect: 6.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const S = struct {
     v: u32,
@@ -21,7 +21,7 @@ const S = struct {
 zfn job() u32 {
     const s: S = .{ .v = 5 };
     const x = s.get();
-    _ = @yield();
+    @yield();
     return x + 1;
 }
 pub fn main() !void {
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 6) {
         std.debug.print("FAIL ordinary-method-const-cross: got {d} want 6\n", .{got});

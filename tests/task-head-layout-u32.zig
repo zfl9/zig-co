@@ -3,9 +3,9 @@ const std = @import("std");
 // 16-bit alignment field the head is 24 bytes (the old head was 32), so 94% of the corpus frames
 // sit one size class lower. The alignment still comes from the entry pointer (8), not the u32
 // payload.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 pub fn main() !void {
     const Task = @Task();

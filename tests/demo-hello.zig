@@ -8,14 +8,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker(id: u32, times: u32) u32 {
-    _ = @yield(); // suspend point 1 (the expression returns Event)
-    _ = @yield(); // suspend point 2
+    @yield(); // suspend point 1 (the expression returns void)
+    @yield(); // suspend point 2
     if (times == 0) return 0; // parameters are used as usual (first stage: no suspends in loops)
     return id * times;
 }
@@ -33,7 +33,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var resumes: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         resumes += 1;
     }
     if (task.state.done != 13) return error.ValueMismatch;

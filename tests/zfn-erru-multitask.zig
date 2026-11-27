@@ -2,18 +2,18 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn good(n: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     return n * 10;
 }
 
 zfn bad(n: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (n == 0) return error.Boom;
     return n;
 }
@@ -34,14 +34,14 @@ pub fn main() !void {
         guard += 1;
         if (guard > 20) return error.LoopGuard;
         if (!done1) {
-            if (t1.state == .yielded) @resume(t1, .{});
+            if (t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done) {
                 done1 = true;
                 done += 1;
             }
         }
         if (!done2) {
-            if (t2.state == .yielded) @resume(t2, .{});
+            if (t2.state == .yielded) @resume(t2, {});
             if (t2.state == .done) {
                 done2 = true;
                 done += 1;

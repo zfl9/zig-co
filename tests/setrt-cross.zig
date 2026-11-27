@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: @setRuntimeSafety(false) inside a zfn plus an ordinary snapshot read across segments.
 // Expect: the normal 55.
@@ -10,7 +10,7 @@ zfn job() u32 {
     @setRuntimeSafety(false);
     const x: u32 = 5;
     const v = x;
-    _ = @yield();
+    @yield();
     return v * 10 + x;
 }
 pub fn main() !void {
@@ -18,7 +18,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 55) {
         std.debug.print("FAIL p09-setrt-cross: got {d} want 55\n", .{got});

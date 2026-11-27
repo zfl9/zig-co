@@ -18,9 +18,9 @@ const std = @import("std");
 // The layout that *is* load-bearing is the declaration index of each reserved field, which the
 // z-dialect constants in src/z_lowering.zig name. That half is guarded by the behavioral suite (spawn,
 // drive, cancel, reclaim) and by the shape checks the pass runs on the task type, not by this file.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 pub fn main() !void {
     const Task = @Task();

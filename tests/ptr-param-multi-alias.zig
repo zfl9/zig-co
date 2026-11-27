@@ -4,13 +4,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn swap(a: *u32, b: *u32) u32 {
-    _ = @yield();
+    @yield();
     const t = a.*;
     a.* = b.*;
     b.* = t;
@@ -18,7 +18,7 @@ zfn swap(a: *u32, b: *u32) u32 {
 }
 
 zfn same_target(p1: *u32, p2: *u32) u32 {
-    _ = @yield();
+    @yield();
     p1.* += 1;
     p2.* += 10; // alias: the same target
     return p1.*;
@@ -34,7 +34,7 @@ pub fn main() !void {
     var y: u32 = 5;
     const t1 = try @spawn(gpa, swap, .{ &x, &y });
     defer t1.free(gpa);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if (x != 5 or y != 3 or t1.state.done != 8) {
         return error.SwapWant538;
     }
@@ -43,7 +43,7 @@ pub fn main() !void {
     var z: u32 = 0;
     const t2 = try @spawn(gpa, same_target, .{ &z, &z });
     defer t2.free(gpa);
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t2.state == .yielded) @resume(t2, {});
     if (z != 11 or t2.state.done != 11) {
         return error.AliasWant11;
     }

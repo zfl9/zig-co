@@ -5,15 +5,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_cleanup: u32 = 0;
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 1;
 }
 
@@ -31,8 +31,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{ 6, 5 });
     defer t.free(alloc);
-    @cancel(t, .{});
-    while (t.state == .yielded) @resume(t, .{});
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .canceled) return error.WantCanceled;
     // 6 + 5 * 7, from the two loads the cleanup body shares.
     if (g_cleanup != 41) return error.CleanupValueMismatch;

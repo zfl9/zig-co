@@ -8,14 +8,14 @@ const Pair = struct {
     v: u32,
 };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {
     var p: Pair = .{ .v = 7 };
-    _ = @yield();
+    @yield();
     p.z = 0;
     return p.v + @as(u32, @intCast(p.z));
 }
@@ -26,7 +26,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| if (v != 7) return error.BadResult,
         else => return error.NotDone,

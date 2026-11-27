@@ -12,9 +12,9 @@ const Heap = @import("lib/Heap.zig");
 // tests/cancel-no-tail-effects.zig pins the same chain without probes.
 // Observable state, not `.done`: reading an inactive union field after a cancel would read 0xAA
 // (tests/zfn-erru-cancel.zig documents the same trap).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Cal};
@@ -23,7 +23,7 @@ const E = error{Cal};
 // caller must never see the error on the cancel path.
 var leaf_err_returned_error: u32 = 0;
 zfn leaf_err() E!u32 {
-    _ = @yield();
+    @yield();
     if (@task().canceling) {
         leaf_err_returned_error += 1;
         return error.Cal;
@@ -51,8 +51,8 @@ pub fn main() !void {
 
     const t = try @spawn(alloc, leaf_caller, .{});
     defer t.free(alloc);
-    @cancel(t, .{});
-    while (t.state == .yielded) @resume(t, .{});
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .canceled) return error.WantCanceled;
     if (leaf_err_returned_error != 1) return error.LeafNeverReturnedError;
     if (leaf_caller_caught != 0) return error.CallerProbeRan;

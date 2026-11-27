@@ -10,15 +10,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn multi_yield(v: u32) u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
     return v * 10;
 }
@@ -44,14 +44,14 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const same_segment = try @spawn(alloc, two_reads, .{3});
     defer same_segment.free(alloc);
-    while (same_segment.state == .yielded) @resume(same_segment, .{});
+    while (same_segment.state == .yielded) @resume(same_segment, {});
     if (same_segment.state.done != 60) return error.SameSegmentWant60;
     const passed = try @spawn(alloc, direct_return, .{3});
     defer passed.free(alloc);
-    while (passed.state == .yielded) @resume(passed, .{});
+    while (passed.state == .yielded) @resume(passed, {});
     if (passed.state.done != 30) return error.DirectWant30;
     const across = try @spawn(alloc, crossing, .{3});
     defer across.free(alloc);
-    while (across.state == .yielded) @resume(across, .{});
+    while (across.state == .yielded) @resume(across, {});
     if (across.state.done != 40) return error.CrossingWant40;
 }

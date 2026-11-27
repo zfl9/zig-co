@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A labeled switch inside a defer body. The defer is cloned into the cancel cleanup of the zcall
 // below, and the cleanup copy of the `loop_switch_br` is a member of a body no container
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 const Phase = enum { a, b };
 var g_tail: u32 = 0;
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn worker(v: u32) u32 {
@@ -33,8 +33,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{5});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     // The cleanup runs on the cancel arm, so the switch has to walk both arms there: `.a` hands its
     // operand back through the slot, and the body reached that way raises the counter once.

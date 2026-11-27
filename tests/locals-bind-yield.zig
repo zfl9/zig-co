@@ -1,22 +1,22 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf_a(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn leaf_b(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn caller() u32 {
     var acc: u32 = 100;
@@ -37,7 +37,7 @@ pub fn main() !void {
     // (mixing the two is banned), so `caller` stays a pure compositor.
     var i: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         i += 1;
         std.debug.print("r{d} ", .{i});
     }

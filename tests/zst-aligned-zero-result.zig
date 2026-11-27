@@ -9,9 +9,9 @@ const AlignedZero = struct {
     z: [0]u8 align(64) = .{},
 };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = AlignedZero;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 comptime {
@@ -20,7 +20,7 @@ comptime {
 }
 
 zfn worker() AlignedZero {
-    _ = @yield();
+    @yield();
     return .{};
 }
 
@@ -32,7 +32,7 @@ pub fn main() !void {
     defer t.free(a);
     if (t.alloc_align != 64) return error.BadAllocAlign;
     if (@intFromPtr(t) % 64 != 0) return error.BadTaskAlignment;
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| {
             if (@sizeOf(@TypeOf(v)) != 0) return error.BadResult;

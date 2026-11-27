@@ -2,12 +2,12 @@
 // Same payload, disjoint per-instance inferred sets ({A} vs {B}): the second spawn fails coercion.
 // Twin pins: each instance owns its own set through its own shadow (no cross-talk).
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{A}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn worker(comptime N: u32, id: u32) !u32 {
-    _ = @yield();
+    @yield();
     if (N == 0) {
         if (id > 10) return error.A;
     } else {
@@ -19,7 +19,7 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa.allocator();
     const r1 = try @spawn(a, worker, .{ 0, 4 });
-    while (r1.state == .yielded) @resume(r1, .{});
+    while (r1.state == .yielded) @resume(r1, {});
     const r2 = try @spawn(a, worker, .{ 1, 4 });
-    while (r2.state == .yielded) @resume(r2, .{});
+    while (r2.state == .yielded) @resume(r2, {});
 }

@@ -1,11 +1,11 @@
-// error: ZTaskContext.on_finish must return void
+// error: ZContext.on_finish must return void
 // The terminal call discards the result; a hook that produces one would leave a value with
 // nowhere to go.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn on_finish(self: *@This(), task: *@Task()) u32 {
         _ = self;
@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.value;
 }
 pub fn main() !void {

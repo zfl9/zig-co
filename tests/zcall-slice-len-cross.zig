@@ -3,12 +3,12 @@
 // (zCompScalarDataOk admits slice_len at the segment data gate).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn sliceRet(comptime T: type, s: []const T) []const T {
-    _ = @yield();
+    @yield();
     return s;
 }
 // Single sliceRet call + .len read (minimal optional-axis repro).
@@ -23,6 +23,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t = try @spawn(a, root, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 3) return error.Want3;
 }

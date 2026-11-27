@@ -3,10 +3,10 @@
 // it is built from the hook's signature, so a value of the wrong type is refused by the
 // argument's own coercion -- here at the element, naming the parameter type it wanted.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     seed: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), seed_value: u32) void {
         self.seed = seed_value;
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.seed;
 }
 

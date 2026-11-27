@@ -7,9 +7,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_finished: u32 = 0;
@@ -18,7 +18,7 @@ var g_units: u32 = 0;
 zfn step(units: u32) u32 {
     var i: u32 = 0;
     while (i < units) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
     return units;
 }
@@ -61,22 +61,22 @@ pub fn main() !void {
         round += 1;
         if (round > 32) return error.TooManyRounds;
         if (!fast_settled) {
-            if (fast.state == .yielded) @resume(fast, .{});
+            if (fast.state == .yielded) @resume(fast, {});
             fast_settled = fast.state == .done or fast.state == .canceled;
         }
         if (!steady_settled) {
-            if (steady.state == .yielded) @resume(steady, .{});
+            if (steady.state == .yielded) @resume(steady, {});
             steady_settled = steady.state == .done or steady.state == .canceled;
         }
         if (!slow_settled) {
-            if (slow.state == .yielded) @resume(slow, .{});
+            if (slow.state == .yielded) @resume(slow, {});
             slow_settled = slow.state == .done or slow.state == .canceled;
         }
         if (fast_settled and steady_settled and slow_settled) break;
         if (round == deadline_round) { // deadline: cancel whatever is still suspended
-            if (!fast_settled) @cancel(fast, .{});
-            if (!steady_settled) @cancel(steady, .{});
-            if (!slow_settled) @cancel(slow, .{});
+            if (!fast_settled) @cancel(fast, {});
+            if (!steady_settled) @cancel(steady, {});
+            if (!slow_settled) @cancel(slow, {});
         }
     }
     // Semantics, not timing: a cancelled worker ends in the terminal canceled state and contributes

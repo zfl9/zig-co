@@ -19,12 +19,12 @@ var failing_vtable: std.mem.Allocator.VTable = .{
 };
 var failing_alloc: std.mem.Allocator = .{ .ptr = &null_ctx, .vtable = &failing_vtable };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn counter() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 pub fn main() !void {

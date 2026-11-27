@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A drive in a switch's `else` prong: the one arm of the switch write-back the suite had no
 // anchor for. `tests/resume-in-label-switch-arm.zig` drives in two case prongs and only breaks
@@ -19,7 +19,7 @@ pub const ZTaskContext = struct {
 var g_drives: u32 = 0;
 zfn counter(limit: u32) u32 {
     var i: u32 = 0;
-    while (i < limit) : (i += 1) _ = @yield();
+    while (i < limit) : (i += 1) @yield();
     return limit;
 }
 fn drive(sel: u32) !u32 {
@@ -31,11 +31,11 @@ fn drive(sel: u32) !u32 {
     switch (sel) {
         0 => {},
         else => {
-            @resume(task, .{});
+            @resume(task, {});
             g_drives += 1;
         },
     }
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     return g_drives;
 }

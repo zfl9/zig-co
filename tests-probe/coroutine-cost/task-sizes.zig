@@ -3,7 +3,7 @@
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1, §4.3.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct { fd: u32, ev: u32 };
     pub const Queue = struct { next: ?*Queue, prev: ?*Queue };

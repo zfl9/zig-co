@@ -1,13 +1,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Three-level nesting: root -> mid -> leaf, with two suspend points in leaf
 zfn leaf(v: u32) u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return v * 2;
 }
 zfn mid() u32 {
@@ -27,7 +27,7 @@ pub fn main() !void {
     // 2 yields in the leaf, 2 drives (the spawn runs to the first yield).
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("resumes={d}\n", .{n});

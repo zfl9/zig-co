@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // New scenario (v48: the pre-scan recurses into nested loops): @yield inside a doubly nested loop.
 // Outer 4 rounds x inner 3 rounds = 12 suspends. Expect result = 12.
@@ -12,7 +12,7 @@ zfn nested() u32 {
     while (i < 4) : (i += 1) {
         var j: u32 = 0;
         while (j < 3) : (j += 1) {
-            _ = @yield();
+            @yield();
             total += 1;
         }
     }
@@ -27,7 +27,7 @@ pub fn main() !void {
     // 12 yields in nested loops, 12 drives (the spawn runs to the first yield).
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
         if (n > 200) return error.TooManyRounds;
     }

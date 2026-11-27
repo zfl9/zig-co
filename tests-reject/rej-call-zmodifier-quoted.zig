@@ -10,13 +10,13 @@
 // additionally trips the z lowering z instruction backstop, which is noise, not the verdict.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
@@ -29,5 +29,5 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, mid, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (rt.state == .yielded) @resume(rt, {});
 }

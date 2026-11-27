@@ -10,9 +10,9 @@ const Heap = @import("lib/Heap.zig");
 // V69 once silently produced 9009; V70's dep guard took the Full form (transform shapes including .@"try")
 // plus user-store reverse tagging (excluding framework write-backs), precisely rejecting genuine
 // user writes inside the window.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const E = error{Oops};
 
@@ -20,7 +20,7 @@ zfn job() E!u32 {
     var val: E!u32 = 5;
     const v = try val;
     val = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + try val;
 }
 
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 5009;
     const got: u32 = try task.state.done;
     if (got != expected) {

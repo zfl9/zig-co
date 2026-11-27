@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A suspend inside a while-let loop body: opt decrements 3->2->1 each round while acc accumulates;
 // expect 3+2+1=6.
@@ -12,7 +12,7 @@ zfn job() u32 {
     while (opt) |v| {
         acc += v;
         opt = if (v > 1) v - 1 else null;
-        _ = @yield();
+        @yield();
     }
     const result = acc;
     if (result != 6) @panic("while-let loop suspend violated");
@@ -24,6 +24,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 6) return error.WrongResult;
 }

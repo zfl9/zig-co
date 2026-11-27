@@ -3,10 +3,10 @@ const std = @import("std");
 // u32 Result lands at 32 bytes. The constant is a budget for "context plus dominant result", not
 // a layout oracle: the pass addresses fields by name and measures the head, so a context that
 // grows changes this pin only when the budget itself changes.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32 = 7,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 pub fn main() !void {
     const Task = @Task();

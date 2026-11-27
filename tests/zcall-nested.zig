@@ -1,12 +1,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf(v: u32) u32 {
-    _ = @yield();
-    _ = @yield();
+    @yield();
+    @yield();
     return v * 2;
 }
 zfn mid() u32 {
@@ -24,7 +24,7 @@ pub fn main() !void {
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // leaf(21)*2=42 -> mid +1=43 -> root +1=44
     if (task.state.done != 44) return error.Want44;
     std.debug.print("ok {d}\n", .{task.state.done});

@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // A body whose only z construct sits in a branch Sema prunes: it is lowered as a leaf with nothing
@@ -19,7 +19,7 @@ zfn pruned(g: std.mem.Allocator) u32 {
         // An ordinary defer, not a cancel cleanup: cleanups are cloned at zcall sites only, and this
         // body has none.
         defer n += 1;
-        if (off) _ = @yield();
+        if (off) @yield();
         n += 6;
     }
     return n;
@@ -45,14 +45,14 @@ pub fn main() !void {
     { // callee role: the compositor drives the call and the value crosses the call site
         const c = try @spawn(gpa, caller, .{gpa});
         defer c.free(gpa);
-        while (c.state == .yielded) @resume(c, .{});
+        while (c.state == .yielded) @resume(c, {});
         if (c.state != .done) return error.WantDoneCaller;
         if (c.state.done != 7) return error.WantSevenCaller;
     }
     { // a body with no suspension point completes at spawn, so a cancel request is the API no-op
         const k = try @spawn(gpa, pruned, .{gpa});
         defer k.free(gpa);
-        @cancel(k, .{});
+        @cancel(k, {});
         if (k.state != .done) return error.CancelChangedTerminal;
     }
     std.debug.print("ok: zcall into a body that never suspends\n", .{});

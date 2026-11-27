@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // An extra-wide frame with 80+ live values across 3 suspends (stress-big-frame has only ~15 live values)
 // 80 u32 locals across 3 @yields (the worst path for Air spilling plus frame-slot reload); each
@@ -88,7 +88,7 @@ zfn worker() u32 {
     const v77: u32 = 77;
     const v78: u32 = 78;
     const v79: u32 = 79;
-    _ = @yield();
+    @yield();
     v0 += 1;
     v10 += 1;
     v20 += 1;
@@ -97,7 +97,7 @@ zfn worker() u32 {
     v50 += 1;
     v60 += 1;
     v70 += 1;
-    _ = @yield();
+    @yield();
     v1 += 1;
     v11 += 1;
     v21 += 1;
@@ -106,7 +106,7 @@ zfn worker() u32 {
     v51 += 1;
     v61 += 1;
     v71 += 1;
-    _ = @yield();
+    @yield();
     var sum: u32 = 0;
     sum += v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9;
     sum += v10 + v11 + v12 + v13 + v14 + v15 + v16 + v17 + v18 + v19;
@@ -123,7 +123,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), worker, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // sum(0..79)=3160; each crossing adds 1 to 8 values, so +16 -> 3176
     if (task.state.done != 3176) return error.WideFrameMismatch;
 }

@@ -6,23 +6,23 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g: u32 = 0;
 
 zfn leafA() u32 {
     g = g + 1;
-    _ = @yield();
+    @yield();
     g = g + 10;
     return g;
 }
 
 zfn leafB() void {
     g = g + 100;
-    _ = @yield();
+    @yield();
     g = g + 1000;
 }
 
@@ -44,14 +44,14 @@ pub fn main() !void {
         else => return error.NotYielded1,
     }
     if (g != 1) return error.WrongSeg1;
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded2,
     }
     // leafA tail 11 -> a=11 -> g=22 -> leafB head 122
     if (g != 122) return error.WrongSeg2;
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => |v| {
             // leafB tail 1122 -> return g=1122

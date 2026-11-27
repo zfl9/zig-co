@@ -4,13 +4,13 @@
 // the body tree's container admission.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -50,14 +50,14 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task_a = try @spawn(alloc, guard_between, .{@as(u32, 5)});
     defer task_a.free(alloc);
-    while (task_a.state == .yielded) @resume(task_a, .{});
+    while (task_a.state == .yielded) @resume(task_a, {});
     if (task_a.state.done != 5) return error.WantGuardBetween;
     const task_b = try @spawn(alloc, scope_wrapped, .{@as(u32, 5)});
     defer task_b.free(alloc);
-    while (task_b.state == .yielded) @resume(task_b, .{});
+    while (task_b.state == .yielded) @resume(task_b, {});
     if (task_b.state.done != 5) return error.WantScopeWrapped;
     const task_c = try @spawn(alloc, cross_value_arg, .{@as(u32, 5)});
     defer task_c.free(alloc);
-    while (task_c.state == .yielded) @resume(task_c, .{});
+    while (task_c.state == .yielded) @resume(task_c, {});
     if (task_c.state.done != 5) return error.WantCrossValueArg;
 }

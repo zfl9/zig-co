@@ -5,15 +5,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Empty = struct {};
 
 zfn mixed(comptime e: Empty, comptime T: type, comptime v: void, x: u32) u32 {
-    _ = @yield();
+    @yield();
     _ = e;
     _ = v;
     if (T != void) return 0;
@@ -26,6 +26,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t = try @spawn(a, mixed, .{ Empty{}, void, {}, 41 });
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 42) return error.Want42;
 }

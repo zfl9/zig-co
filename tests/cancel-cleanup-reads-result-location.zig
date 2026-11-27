@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // What a cancel cleanup reads when it names the local a zcall assigns. The answer is not one value:
 // it is whatever the site's result location held when the site paused, and which write reached it
@@ -25,7 +25,7 @@ pub const ZTaskContext = struct {
 var g_forwarded: u32 = 0;
 var g_computed: u32 = 0;
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 // A compositor that hands its callee's result straight out: the caller's location is written by
@@ -59,16 +59,16 @@ pub fn main() !void {
         const task = try @spawn(alloc, worker_forwarded, .{5});
         defer task.free(alloc);
         if (task.state != .yielded) return error.WantParkedForwarded;
-        @cancel(task, .{});
-        while (task.state == .yielded) @resume(task, .{});
+        @cancel(task, {});
+        while (task.state == .yielded) @resume(task, {});
         if (task.state != .canceled) return error.WantCanceledForwarded;
     }
     {
         const task = try @spawn(alloc, worker_computed, .{5});
         defer task.free(alloc);
         if (task.state != .yielded) return error.WantParkedComputed;
-        @cancel(task, .{});
-        while (task.state == .yielded) @resume(task, .{});
+        @cancel(task, {});
+        while (task.state == .yielded) @resume(task, {});
         if (task.state != .canceled) return error.WantCanceledComputed;
     }
     // `leaf` delivered 6 (v + 1) through the forwarding compositor, so the cleanup read this drive's

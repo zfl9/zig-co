@@ -3,17 +3,17 @@
 // It is rejected at the syntax level (.zcall cannot parse as an expression), so the Sema graceful
 // "use zcall / @spawn" rejection path is unreachable (a dead path). This pins the syntax rejection;
 // the driver below follows the current z-dialect API (two-argument @resume, t.state.done) and carries
-// the unit's ZTaskContext, so if this syntax error ever stops firing the next diagnostic is the intended
+// the unit's ZContext, so if this syntax error ever stops firing the next diagnostic is the intended
 // semantic one instead of an argument-count/field mismatch.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
@@ -25,5 +25,5 @@ pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     const rt = try @spawn(alloc, mid, .{});
-    while (rt.state == .yielded) @resume(rt, .{});
+    while (rt.state == .yielded) @resume(rt, {});
 }

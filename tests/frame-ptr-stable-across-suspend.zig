@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // V72 graduated: pointer stability inside the frame across a suspend -- take &v before the suspend
 // and store it in a const, then
@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 zfn job() u32 {
     var v: u32 = 5;
     const p: *u32 = &v;
-    _ = @yield();
+    @yield();
     p.* = 9;
     return v; // Writing through the in-frame pointer, v reads back 9
 }
@@ -23,7 +23,7 @@ pub fn main() !void {
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, job, .{});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 9) {
         std.debug.print("FAIL frame-ptr-stable: {d}\n", .{task.state.done});
         return error.SnapshotViolation;

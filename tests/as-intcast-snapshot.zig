@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // V71 graduated: @as implicit intcast snapshot across a suspend (const v = @as(u32, small)),
 // where small is rewritten before the suspend -- snapshot semantics: v must be the 5 from
@@ -20,7 +20,7 @@ zfn job() u32 {
     var small: u8 = 5;
     const v = @as(u32, small);
     small = 9;
-    _ = @yield();
+    @yield();
     return @as(u32, v) * 1000 + @as(u32, small);
 }
 
@@ -29,7 +29,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 5009;
     if (task.state.done != expected) {
         std.debug.print("FAIL as-intcast-snapshot: got {d} want 5009\n", .{task.state.done});

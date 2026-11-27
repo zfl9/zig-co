@@ -7,20 +7,20 @@
 // pending run verification).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leafB(v: u32) bool {
     g += v;
-    _ = @yield();
+    @yield();
     return (g & 1) == 0;
 }
 zfn leafA(v: u32) void {
     g += v;
-    _ = @yield();
+    @yield();
 }
 zfn comp() u32 {
     if (zcall leafB(1)) {
@@ -43,7 +43,7 @@ pub fn main() !void {
             .yielded => {},
             else => return error.NotYielded,
         }
-        @resume(t, .{});
+        @resume(t, {});
     }
     switch (t.state) {
         .done => |v| {

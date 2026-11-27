@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // if-let optional capture across a suspend: acc captures opt's current value 5, opt is set to null, and
 // after the suspend acc*1000 + (opt orelse 0) = 5000.
@@ -13,7 +13,7 @@ zfn job() u32 {
         acc = val;
         opt = null;
     }
-    _ = @yield();
+    @yield();
     const result = acc * 1000 + (opt orelse 0);
     if (result != 5000) @panic("if-let capture cross-suspend violated");
     return result;
@@ -24,6 +24,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 5000) return error.WrongResult;
 }

@@ -1,15 +1,15 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // anytype two-parameter dedup (the comptime_args[j%len] path is the most sensitive):
 // u32 half via @spawn, all three instances (u32/f64/i32) via zcall from a call-flavor
 // root (gate-free as callees; the f64 sum narrows via @intFromFloat, admitted at the
 // segment data gate). Coverage: multi-instance anytype dedup on both paths.
 zfn add2(a: anytype, b: anytype) @TypeOf(a + b) {
-    _ = @yield();
+    @yield();
     return a + b;
 }
 zfn root() u32 {
@@ -24,10 +24,10 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t1 = try @spawn(a, add2, .{ @as(u32, 3), @as(u32, 4) });
     defer t1.free(a);
-    while (t1.state == .yielded) @resume(t1, .{});
+    while (t1.state == .yielded) @resume(t1, {});
     if (t1.state.done != 7) return error.U32Add2Fail;
     const t2 = try @spawn(a, root, .{});
     defer t2.free(a);
-    while (t2.state == .yielded) @resume(t2, .{});
+    while (t2.state == .yielded) @resume(t2, {});
     if (t2.state.done != 14) return error.RootWant14;
 }

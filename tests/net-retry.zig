@@ -6,9 +6,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_req: u32 = 0;
@@ -16,7 +16,7 @@ var g_retry: u32 = 0;
 
 zfn req(id: u32) anyerror!u32 {
     g_req += 1;
-    _ = @yield();
+    @yield();
     if (g_req == 1) return error.NetFail; // the first call must fail
     return id;
 }
@@ -40,7 +40,7 @@ pub fn main() !void {
     while (task.state == .yielded) {
         n += 1;
         if (n > 8) return error.TooManyResumes;
-        @resume(task, .{});
+        @resume(task, {});
     }
     if (task.state.done != 42) return error.Want42;
     if (g_req != 2) return error.ReqsWant2;

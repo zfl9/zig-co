@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // `@resume` in a `switch` case arm inside a defer body. The defer is cloned into the cancel cleanup
 // of the zcall below, so the cleanup copy of the drive sits in a `.case_body` rather than in the
@@ -19,11 +19,11 @@ var g_child_done: u32 = 0;
 var g_other: u32 = 0;
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn helper(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 2;
 }
 zfn worker(v: u32) u32 {
@@ -32,7 +32,7 @@ zfn worker(v: u32) u32 {
     defer {
         switch (v) {
             4 => {
-                while (h.state == .yielded) : (g_resumed += 1) @resume(h, .{});
+                while (h.state == .yielded) : (g_resumed += 1) @resume(h, {});
                 g_child_done = switch (h.state) {
                     .done => |d| d,
                     else => 0,
@@ -50,8 +50,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{4});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_resumed != 1) return error.CancelCleanupSwitchResumeSkipped;
     if (g_child_done != 8) return error.ChildNotDriven;

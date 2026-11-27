@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: three nesting levels. The innermost arm suspends, and values from BOTH outer
 // prefixes are read after the innermost container (outer def via the middle arm, middle def
@@ -14,7 +14,7 @@ zfn probe(src: *const [4]u32, a: u32, b: u32, c: u32) u32 {
         if (b == 1) {
             const y = x + src[1]; // middle arm prefix def (reads the outer def)
             if (c == 1) {
-                _ = @yield();
+                @yield();
                 sum += y; // in-arm read: needs the middle def on the resume path
             }
             sum += y; // middle-arm read past the innermost container
@@ -30,7 +30,7 @@ pub fn main() !void {
     var src = [_]u32{ 1, 2, 3, 4 };
     const task = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 1), @as(u32, 1) });
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 8) {
         std.debug.print("FAIL region-nested-3level: got {d}\n", .{task.state.done});
         return error.Want8;

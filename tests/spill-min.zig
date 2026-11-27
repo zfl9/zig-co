@@ -5,15 +5,15 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leaf(out: *u32) void {
     const x = g + 5; // seg0 def, surviving across the suspend
-    _ = @yield();
+    @yield();
     g = g + 10;
     out.* = x + g; // R use point: x reloaded through the frame
 }
@@ -30,7 +30,7 @@ pub fn main() !void {
         else => return error.NotYielded,
     }
     if (g != 0) return error.WrongSeg1;
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => {},
         else => return error.NotDone,

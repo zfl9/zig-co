@@ -1,4 +1,4 @@
-// error: ZTaskContext.Result must be able to hold a value, found 'error{}'
+// error: ZContext.Result must be able to hold a value, found 'error{}'
 // note: Result declared here
 // The completed state carries the Result payload in the task head, so the declaration has to name a
 // type a body can produce. An empty error set names no error: the body could only write `undefined`
@@ -8,7 +8,7 @@
 // the empty set stays accepted (`tests/zst-return-empty-error-union.zig`).
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{};
 };
 

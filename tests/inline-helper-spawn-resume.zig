@@ -6,19 +6,19 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(steps: u32) u32 {
     var i: u32 = 0;
-    while (i < steps) : (i += 1) _ = @yield();
+    while (i < steps) : (i += 1) @yield();
     return steps;
 }
 
 zfn cancellable() u32 {
-    _ = @yield();
+    @yield();
     if (@task().canceling) return 0;
     return 7;
 }
@@ -28,7 +28,7 @@ inline fn drive_counter(alloc: std.mem.Allocator, steps: u32) !u32 {
     defer task.free(alloc);
     var drives: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         drives += 1;
     }
     if (task.state.done != steps) return error.WrongState;
@@ -38,8 +38,8 @@ inline fn drive_counter(alloc: std.mem.Allocator, steps: u32) !u32 {
 inline fn cancel_mid_flight(alloc: std.mem.Allocator) !bool {
     const task = try @spawn(alloc, cancellable, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     return task.state == .canceled;
 }
 

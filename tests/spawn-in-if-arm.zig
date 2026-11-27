@@ -5,14 +5,14 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(limit: u32) void {
     _ = limit;
-    _ = @yield();
+    @yield();
 }
 
 fn drive(which: u32) !void {
@@ -24,7 +24,7 @@ fn drive(which: u32) !void {
     else
         try @spawn(alloc, counter, .{2});
     defer settle_and_free(task, alloc);
-    @resume(task, .{});
+    @resume(task, {});
     std.debug.assert(task.state == .done);
 }
 

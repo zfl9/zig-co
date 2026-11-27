@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Anonymous struct across a suspend (graduated after the Air-concrete collection pass):
 // var s = struct{...}{...}; the alloc type inferred at the resolve point is already known (a complete
@@ -15,7 +15,7 @@ zfn job() u32 {
     var s = struct { x: u32, y: u32 }{ .x = 5, .y = 3 };
     const v = s.x;
     s.x = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + s.x;
 }
 
@@ -24,7 +24,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok: {d}\n", .{task.state.done});
     if (task.state.done != 5009) {
         std.debug.print("FAIL anon-struct-field-read-cross: got {d} want 5009\n", .{task.state.done});

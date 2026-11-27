@@ -2,9 +2,9 @@
 // An indexable operand has a length and no `next`; the suspendable loop form only drives iterators.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {

@@ -27,15 +27,15 @@
 // Expect: 42.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g: u32 = 0;
 
 zfn idx(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -49,7 +49,7 @@ pub fn main() !void {
     {
         const t = try @spawn(gpa.allocator(), store_global, .{});
         defer t.free(gpa.allocator());
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 42) return error.BadResult;
         if (g != 42) return error.BadStore;
@@ -62,8 +62,8 @@ pub fn main() !void {
         const t = try @spawn(gpa.allocator(), store_global, .{});
         defer t.free(gpa.allocator());
         if (t.state != .yielded) return error.WantParked;
-        @cancel(t, .{});
-        while (t.state == .yielded) @resume(t, .{});
+        @cancel(t, {});
+        while (t.state == .yielded) @resume(t, {});
         if (t.state != .canceled) return error.WantCanceled;
         if (g != 42) return error.CanceledStoreLost;
     }

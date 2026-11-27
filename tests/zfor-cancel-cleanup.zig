@@ -4,9 +4,9 @@
 // `next` call.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_calls: u32 = 0;
@@ -18,7 +18,7 @@ const Resource = struct {
 
     zfn next(self: *Resource) ?u32 {
         g_calls += 1;
-        _ = @yield();
+        @yield();
         if (self.left == 0) return null;
         self.left -= 1;
         return self.left;
@@ -51,7 +51,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const normal = try @spawn(alloc, worker, .{});
-    while (normal.state == .yielded) @resume(normal, .{});
+    while (normal.state == .yielded) @resume(normal, {});
     if (normal.state.done != 2 + 1 + 0) return error.WrongSum;
     if (g_cleanups != 1) return error.CleanupNotRunOnDone;
     if (g_body != 3) return error.WrongBodyRuns;
@@ -66,8 +66,8 @@ pub fn main() !void {
         .yielded => {},
         else => return error.WantYielded,
     }
-    @cancel(canceled, .{});
-    while (canceled.state == .yielded) @resume(canceled, .{});
+    @cancel(canceled, {});
+    while (canceled.state == .yielded) @resume(canceled, {});
     switch (canceled.state) {
         .canceled => {},
         else => return error.WantCanceled,

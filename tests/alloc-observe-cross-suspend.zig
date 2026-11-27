@@ -15,9 +15,9 @@
 // not promote a read by itself.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 fn expect(actual: u32, expected: u32, what: []const u8) void {
@@ -32,14 +32,14 @@ fn expect(actual: u32, expected: u32, what: []const u8) void {
 zfn compare_after_yield() u32 {
     var x: u32 = 5;
     const p: *u32 = &x;
-    _ = @yield();
+    @yield();
     return if (p == &x) 1 else 0;
 }
 
 // `@prefetch` after the yield: the same address value, handed to a hint instead of a compare.
 zfn prefetch_after_yield() u32 {
     var x: u32 = 7;
-    _ = @yield();
+    @yield();
     @prefetch(&x, .{});
     return x;
 }
@@ -53,7 +53,7 @@ zfn prefetch_after_yield() u32 {
 zfn optimized_compare_after_yield() u32 {
     var x: u32 = 11;
     const p: *u32 = &x;
-    _ = @yield();
+    @yield();
     @setFloatMode(.optimized);
     return if (p == &x) 1 else 0;
 }
@@ -64,7 +64,7 @@ zfn optimized_compare_after_yield() u32 {
 zfn slice_len_after_yield() u32 {
     var a: [4]u32 = .{ 1, 2, 3, 4 };
     const s: []u32 = a[0..];
-    _ = @yield();
+    @yield();
     return @intCast(s.len);
 }
 
@@ -79,7 +79,7 @@ zfn union_tag_after_yield() u32 {
         .pointer => |p| p.*,
         .scalar => |v| v,
     };
-    _ = @yield();
+    @yield();
     const tag: u32 = switch (u) {
         .pointer => 1,
         .scalar => 0,
@@ -97,7 +97,7 @@ zfn observations_before_yield() u32 {
     const same: u32 = if (&a[1] == &s[1]) 1 else 0;
     @prefetch(&a[0], .{});
     const len: u32 = @intCast(s.len);
-    _ = @yield();
+    @yield();
     return same + len;
 }
 
@@ -109,7 +109,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, compare_after_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("compare_after_yield did not finish"),
@@ -118,7 +118,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, prefetch_after_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("prefetch_after_yield did not finish"),
@@ -127,7 +127,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, optimized_compare_after_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("optimized_compare_after_yield did not finish"),
@@ -136,7 +136,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, slice_len_after_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("slice_len_after_yield did not finish"),
@@ -145,7 +145,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, union_tag_after_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("union_tag_after_yield did not finish"),
@@ -154,7 +154,7 @@ pub fn main() !void {
     {
         const task = try @spawn(alloc, observations_before_yield, .{});
         defer task.free(alloc);
-        while (task.state == .yielded) @resume(task, .{});
+        while (task.state == .yielded) @resume(task, {});
         expect(switch (task.state) {
             .done => |value| value,
             else => @panic("observations_before_yield did not finish"),

@@ -1,13 +1,13 @@
 // error: @resume is not allowed in a comptime block
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn leaf() void {
-    _ = @yield();
+    @yield();
     comptime {
-        @resume(undefined, .{});
+        @resume(undefined, {});
     }
 }
 pub fn main() !void {

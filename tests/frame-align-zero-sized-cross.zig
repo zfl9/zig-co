@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A zero-sized local that declares an alignment above its type's, placed between two value locals
 // whose checksum must survive a suspend. The slot owns no bytes but pins an observable address, so
@@ -14,7 +14,7 @@ zfn job() u32 {
     var z: [0]u8 align(64) = .{};
     var b: u32 = 0x22222222;
     const za = @intFromPtr(&z);
-    _ = @yield();
+    @yield();
     if (@intFromPtr(&z) != za or za % 64 != 0) {
         std.debug.print("FAIL frame-align-zero-sized-cross: address moved or misaligned\n", .{});
         return 0xdead;
@@ -28,7 +28,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     // The frame holds pc(u8) + a(u32) + z([0]u8, align 64, no bytes) + b(u32) + a usize
     // spill. Honoring z's declared alignment pads the frame to 128 bytes; the head (24 for this
     // Result=u32 shape) is padded to the frame alignment (64), so the one allocation is 64 + 128 = 192.

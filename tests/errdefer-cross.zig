@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E4!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // errdefer modifies a global plus an error-path return across a suspend (the errdefer should fire when the
 // task's error propagates). Expect: error.Trigger (rt.result presentation of the error) and g_ev==100.
@@ -10,7 +10,7 @@ var g_ev: u32 = 0;
 const E4 = error{Trigger};
 zfn job() E4!u32 {
     errdefer g_ev += 100;
-    _ = @yield();
+    @yield();
     return error.Trigger;
 }
 pub fn main() !void {
@@ -18,7 +18,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done) |_| {
         std.debug.print("FAIL errdefer-cross: expected error\n", .{});
         return error.SnapshotViolation;

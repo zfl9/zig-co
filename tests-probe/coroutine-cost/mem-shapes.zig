@@ -4,13 +4,13 @@
 const std = @import("std");
 const builtin = @import("builtin");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn minimal() u32 {
-    _ = @yield();
+    @yield();
     return 1;
 }
 
@@ -18,7 +18,7 @@ zfn medium(seed: u32) u32 {
     var acc: u32 = seed;
     var i: u32 = 0;
     while (i < 2) : (i += 1) {
-        _ = @yield();
+        @yield();
         acc +%= i;
     }
     return acc;
@@ -27,7 +27,7 @@ zfn medium(seed: u32) u32 {
 zfn big(seed: u32) u32 {
     var buf: [1024]u8 = undefined;
     buf[0] = @intCast(seed & 0xff);
-    _ = @yield();
+    @yield();
     return buf[0];
 }
 
@@ -58,7 +58,7 @@ fn run(name: []const u8, alloc: std.mem.Allocator, count: usize, comptime f: any
         name, spawned, tasks[0].alloc_size, (after - before) / spawned,
     });
     for (tasks[0..spawned]) |t| {
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         t.free(alloc);
     }
     std.mem.doNotOptimizeAway(tasks[0..spawned].len);

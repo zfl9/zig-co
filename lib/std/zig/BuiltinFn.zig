@@ -807,7 +807,7 @@ pub const list = list: {
             .{
                 .tag = .spawn,
                 .eval_to_error = .maybe,
-                // Three arguments, or four with the ZTaskContext init arguments. The optional tail
+                // Three arguments, or four with the ZContext init arguments. The optional tail
                 // cannot be expressed as a fixed count, so the check moves into the "@spawn" branch
                 // of AstGen (the same escape hatch "@TypeOf" uses).
                 .param_count = null,

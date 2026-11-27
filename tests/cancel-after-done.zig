@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Cancelling a task that already finished is a no-op: the two finales are
 // mutually exclusive, and a finished result must not be re-judged). The shape that reaches it is a
@@ -18,15 +18,15 @@ pub const ZTaskContext = struct {
 var g_defer: u32 = 0;
 var g_tail: u32 = 0;
 zfn callee() error{OutOfMemory}!u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer g_defer += 1;
-    _ = @yield();
+    @yield();
     const sub = try @spawn(gpa, callee, .{});
     defer sub.free(gpa);
-    while (sub.state == .yielded) @resume(sub, .{});
+    while (sub.state == .yielded) @resume(sub, {});
     g_tail += 1;
     return 1;
 }
@@ -36,11 +36,11 @@ pub fn main() !void {
     const gpa = heap.allocator();
     const task = try @spawn(gpa, driver, .{gpa});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (g_defer != 1) return error.DeferSkipped;
     if (g_tail != 1) return error.TailSkipped;
-    @cancel(task, .{});
+    @cancel(task, {});
     if (task.state != .done) return error.CancelMovedTerminalState;
     if (task.canceling) return error.CancelFlaggedTerminalTask;
     if (g_defer != 1) return error.CancelRanDeferAgain;

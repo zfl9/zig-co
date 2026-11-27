@@ -3,13 +3,13 @@
 // the count the diagnostic reports is the user-side one: the declared parameters minus those three.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(a: u32) u32 {
-    _ = @yield();
+    @yield();
     return a;
 }
 

@@ -1,21 +1,21 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Stress: 8 zcall result slots plus a dependency chain -- each const result is used across later suspends
 // and they form arithmetic dependencies on each other (a later const's add depends on an earlier value).
 // Expect result = 1+2+...+8 = 36.
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 // The spec's z-element classification forbids mixing zcall and @yield in one body: the bare
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn many() u32 {
     const a = zcall leaf(1);
@@ -42,7 +42,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, many, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 36) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

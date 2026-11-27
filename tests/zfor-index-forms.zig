@@ -3,9 +3,9 @@
 // when the loop stops; the index and the payload both cross the condition site's suspension.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -13,7 +13,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -55,18 +55,18 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const zero = try @spawn(alloc, fromZero, .{});
-    while (zero.state == .yielded) @resume(zero, .{});
+    while (zero.state == .yielded) @resume(zero, {});
     // (0*10+0) + (1*10+1) + (2*10+2).
     if (zero.state.done != 33) return error.WrongFromZero;
     zero.free(alloc);
 
     const first = try @spawn(alloc, rangeFirst, .{});
-    while (first.state == .yielded) @resume(first, .{});
+    while (first.state == .yielded) @resume(first, {});
     if (first.state.done != 33) return error.WrongRangeFirst;
     first.free(alloc);
 
     const started = try @spawn(alloc, startedRange, .{});
-    while (started.state == .yielded) @resume(started, .{});
+    while (started.state == .yielded) @resume(started, {});
     // (0*10+1) + (1*10+2) + (2*10+3).
     if (started.state.done != 36) return error.WrongStartedRange;
     started.free(alloc);

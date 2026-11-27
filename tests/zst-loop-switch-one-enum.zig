@@ -6,9 +6,9 @@ const Heap = @import("lib/Heap.zig");
 
 const One = enum { only };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() u32 {
@@ -20,7 +20,7 @@ zfn worker() u32 {
             break :sw;
         },
     }
-    _ = @yield();
+    @yield();
     return n;
 }
 
@@ -30,7 +30,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| if (v != 3) return error.BadResult,
         else => return error.NotDone,

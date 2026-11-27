@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A global variable inside a zfn across a suspend (common in event loops: global state and log counters)
 var g_count: u32 = 0;
@@ -10,10 +10,10 @@ var g_buf: [4]u32 = .{ 1, 2, 3, 4 };
 zfn worker() u32 {
     g_count += 1;
     g_buf[0] += 10;
-    _ = @yield();
+    @yield();
     g_count += 1;
     g_buf[2] += 20;
-    _ = @yield();
+    @yield();
     return g_count;
 }
 pub fn main() !void {
@@ -25,7 +25,7 @@ pub fn main() !void {
     // 2 yields, 2 drives (the spawn runs to the first yield).
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("t:{d} g={d} buf={d}{d}{d}{d}\n", .{ n, g_count, g_buf[0], g_buf[1], g_buf[2], g_buf[3] });

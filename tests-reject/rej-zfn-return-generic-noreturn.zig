@@ -5,13 +5,13 @@
 // checked where the instantiation registers it, not only at the declaration.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn gen(comptime T: type) T {
-    _ = @yield();
+    @yield();
     unreachable;
 }
 

@@ -9,9 +9,9 @@ const Heap = @import("lib/Heap.zig");
 // reach the caller exactly alike.
 // The state is the observable contract, not .done: the root's result type is an error union and after a
 // cancel its .done payload is unreachable (0xAA in Debug, see tests/zfn-erru-cancel.zig).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Deep};
@@ -20,7 +20,7 @@ const E = error{Deep};
 var leaf_err_seen: u32 = 0;
 var leaf_tail: u32 = 0;
 zfn leaf() E!u32 {
-    _ = @yield();
+    @yield();
     if (@task().canceling) {
         leaf_err_seen += 1;
         return error.Deep;
@@ -57,8 +57,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, comp_caller, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (leaf_err_seen != 1) return error.LeafNeverReturnedError;
     if (leaf_tail != 0) return error.LeafTailRan;

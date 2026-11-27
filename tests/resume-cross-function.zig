@@ -1,12 +1,12 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const TaskPtr = *@Task();
 zfn worker(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 // A helper drives a task it never spawned: spawn and resume are allowed outside zfn, so the
@@ -14,7 +14,7 @@ zfn worker(v: u32) u32 {
 // value itself (the entry the spawn stored in the task head). Nail for the driver no longer
 // needing the spawn chain in scope.
 fn drive(t: TaskPtr) u32 {
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return t.state.done;
 }
 pub fn main() !void {

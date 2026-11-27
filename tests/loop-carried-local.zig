@@ -24,9 +24,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Mode = enum { a, b };
@@ -41,7 +41,7 @@ zfn spinner(id: u32) u32 {
             .b => sum += 100,
         }
         if (round == 1) mode = .b;
-        _ = @yield();
+        @yield();
     }
     return sum + id;
 }
@@ -55,7 +55,7 @@ zfn guarded(id: u32) u32 {
             x = 22;
         }
         sum += x;
-        _ = @yield();
+        @yield();
     }
     return sum + id;
 }
@@ -70,7 +70,7 @@ zfn nested(id: u32) u32 {
         while (inner < 2) : (inner += 1) {
             sum += flag;
         }
-        _ = @yield();
+        @yield();
     }
     return sum + id;
 }
@@ -85,7 +85,7 @@ zfn twin(id: u32, seed: u32) u32 {
     var round: u32 = 0;
     while (round < 2) : (round += 1) {
         sum += held;
-        _ = @yield();
+        @yield();
     }
     return sum + id;
 }
@@ -97,19 +97,19 @@ pub fn main() !void {
     const t = try @spawn(alloc, spinner, .{7});
     defer t.free(alloc);
     while (t.state != .done) {
-        if (t.state == .yielded) @resume(t, .{});
+        if (t.state == .yielded) @resume(t, {});
     }
     if (t.state.done != 209) return error.Want209;
     const g = try @spawn(alloc, guarded, .{7});
     defer g.free(alloc);
     while (g.state != .done) {
-        if (g.state == .yielded) @resume(g, .{});
+        if (g.state == .yielded) @resume(g, {});
     }
     if (g.state.done != 95) return error.Want95;
     const n = try @spawn(alloc, nested, .{7});
     defer n.free(alloc);
     while (n.state != .done) {
-        if (n.state == .yielded) @resume(n, .{});
+        if (n.state == .yielded) @resume(n, {});
     }
     if (n.state.done != 25) return error.Want25;
     const a = try @spawn(alloc, twin, .{ 1, 3 });
@@ -117,8 +117,8 @@ pub fn main() !void {
     const b = try @spawn(alloc, twin, .{ 2, 555 });
     defer b.free(alloc);
     while (a.state != .done or b.state != .done) {
-        if (a.state == .yielded) @resume(a, .{});
-        if (b.state == .yielded) @resume(b, .{});
+        if (a.state == .yielded) @resume(a, {});
+        if (b.state == .yielded) @resume(b, {});
     }
     if (a.state.done != 7) return error.Want7;
     if (b.state.done != 1112) return error.Want1112;

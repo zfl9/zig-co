@@ -18,18 +18,18 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // `noinline` keeps the call in the optimized IR: without it LLVM inlines the callee and the
 // roundtrip disappears for a reason that has nothing to do with the ABI.
 noinline zfn callee(v: u32) u32 {
     var x = v;
-    _ = @yield();
+    @yield();
     x = x *% 3 +% 7;
-    _ = @yield();
+    @yield();
     return x;
 }
 
@@ -51,6 +51,6 @@ pub fn main() !void {
     // n = 2: acc = 1; r = callee(1) = 10; acc = 11; acc = 12; r = callee(12) = 43; acc = 55.
     const t = try @spawn(alloc, caller, .{2});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 55) return error.Want55;
 }

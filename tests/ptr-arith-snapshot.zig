@@ -13,16 +13,16 @@ const Heap = @import("lib/Heap.zig");
 // roots, judges it a stack root (the task frame is writable) and, with a user write present, rejects it.
 // It once silently produced 9009: v was refreshed at the boundary (reading the post-write 9 instead
 // of the snapshot 7).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn job() u32 {
     var arr = [_]u32{ 5, 6, 7, 8 };
     const p: [*]u32 = &arr;
     const v = p[2];
     arr[2] = 9;
-    _ = @yield();
+    @yield();
     return v * 1000 + p[2];
 }
 
@@ -31,7 +31,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 7009;
     if (task.state.done != expected) {
         std.debug.print("FAIL ptr-arith-snapshot: got {d} want 7009\n", .{task.state.done});

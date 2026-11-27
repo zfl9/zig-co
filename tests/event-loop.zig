@@ -6,7 +6,7 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const Ev = union(enum) { tick: u32, stop: void };
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = Ev;
 };

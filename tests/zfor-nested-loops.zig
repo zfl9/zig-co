@@ -2,9 +2,9 @@
 // state, so an inner suspension cannot disturb the outer loop's condition.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -12,7 +12,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -54,13 +54,13 @@ pub fn main() !void {
 
     // (0+1+2) + (10+11+12) = 36.
     const nested = try @spawn(alloc, crossed, .{});
-    while (nested.state == .yielded) @resume(nested, .{});
+    while (nested.state == .yielded) @resume(nested, {});
     if (nested.state.done != 36) return error.WrongNested;
     nested.free(alloc);
 
     // First loop takes element 0; the second continues 1 + 2 + 3 = 6.
     const after_break = try @spawn(alloc, sequential, .{});
-    while (after_break.state == .yielded) @resume(after_break, .{});
+    while (after_break.state == .yielded) @resume(after_break, {});
     if (after_break.state.done != 6) return error.WrongSequential;
     after_break.free(alloc);
 }

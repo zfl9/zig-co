@@ -7,16 +7,16 @@
 // or run-time trap is reachable.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Wide = struct { x: u32 align(65536) };
 
 zfn worker(seed: u32) u32 {
     var buf: Wide = .{ .x = seed };
-    _ = @yield();
+    @yield();
     buf.x +%= 1;
     return buf.x;
 }
@@ -24,6 +24,6 @@ zfn worker(seed: u32) u32 {
 pub fn main() !void {
     const alloc = std.heap.smp_allocator;
     const task = try @spawn(alloc, worker, .{7});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     task.free(alloc);
 }

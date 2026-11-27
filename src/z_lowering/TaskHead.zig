@@ -444,7 +444,7 @@ const TerminalSequence = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_inst: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
-    /// ctx type (head field 0); void when the root declares no ZTaskContext. The type identifies
+    /// ctx type (head field 0); std.ztask.DefaultContext when none is declared. The type identifies
     /// the validated hook tuple Sema published, so both routes carry it rather than re-deriving it.
     ctx_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the

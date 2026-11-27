@@ -30,18 +30,18 @@ var count_vtable: std.mem.Allocator.VTable = .{
 };
 var count_alloc: std.mem.Allocator = .{ .ptr = &calls, .vtable = &count_vtable };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn worker(n: u32) u32 {
-    _ = @yield();
+    @yield();
     return n + 1;
 }
 pub fn main() !void {
     const task = @spawn(count_alloc, worker, .{41}) catch return;
     // One suspension; drive exactly to completion (signals are gone).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     std.debug.print("calls={d} len={d} r={d}\n", .{ calls, last_len, task.state.done });
     if (calls != 1) return error.AllocOnce;
     if (last_len == 0) return error.FrameNonzero;

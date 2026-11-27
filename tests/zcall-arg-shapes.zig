@@ -4,13 +4,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -32,7 +32,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, caller, .{2});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     // 3 + 4 + 6
     if (t.state.done != 13) return error.ResultWant13;
 }

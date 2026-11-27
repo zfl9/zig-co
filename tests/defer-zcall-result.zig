@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // defer interacting with a zcall result: the defer writes a global; after the suspend the main
 // path and the defer each
@@ -10,7 +10,7 @@ pub const ZTaskContext = struct {
 var g_result: u32 = 0;
 
 zfn helper() u32 {
-    _ = @yield();
+    @yield();
     return 42;
 }
 
@@ -18,7 +18,7 @@ zfn helper() u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn job() u32 {
     const r = zcall helper();
@@ -33,6 +33,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42 or g_result != 42) return error.WrongResult;
 }

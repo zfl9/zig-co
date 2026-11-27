@@ -1,14 +1,14 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // @yield inside a loop (multi-round suspends)
 zfn counter() u32 {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
     return i;
 }
@@ -21,7 +21,7 @@ pub fn main() !void {
     // 3 yields, 3 drives (the spawn runs to the first yield).
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
     }
     std.debug.print("n={d}\n", .{n});

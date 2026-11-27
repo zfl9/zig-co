@@ -1,9 +1,9 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Regression pin: &i (a frame-slot pointer) is used inside a segment after a suspend
 // -- once the frame-slot mechanism
@@ -14,7 +14,7 @@ fn use_ptr(p: *u32) u32 {
 }
 zfn worker() u32 {
     var i: u32 = 10;
-    _ = @yield();
+    @yield();
     return use_ptr(&i) + i; // Segment 1: &i passed as an argument plus a frame-slot read of i
 }
 pub fn main() !void {
@@ -24,7 +24,7 @@ pub fn main() !void {
     const task = try @spawn(alloc, worker, .{});
     defer settle_and_free(task, alloc);
     // One yield: one drive completes (re-driving done is UB).
-    @resume(task, .{});
+    @resume(task, {});
     switch (task.state) {
         .done => {},
         else => return error.NotDone,

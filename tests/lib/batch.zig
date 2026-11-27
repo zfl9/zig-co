@@ -1,7 +1,7 @@
 // Shared dispatcher for generated batch roots (`tests/.z-batch-*.zig`).
 //
 // A batch root is one compilation unit: it imports all cases that share a compatible
-// `ZTaskContext` and calls this module with a table mapping each case name to its `main`. The matrix
+// `ZContext` and calls this module with a table mapping each case name to its `main`. The matrix
 // engine runs the binary once per case with the case name as argv[1], so a panic or a process-global
 // value in one case cannot leak into another even though the code was compiled together.
 

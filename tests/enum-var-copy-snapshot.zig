@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // V71 graduated: enum value copy const binding across a suspend (const v: Color = c), with c rewritten
 // to .blue before the suspend -- snapshot semantics: v = green(1) from definition time (1002). This
@@ -22,7 +22,7 @@ zfn job() u32 {
     var c = Color.green;
     const v: Color = c;
     c = .blue;
-    _ = @yield();
+    @yield();
     return @as(u32, @intFromEnum(v)) * 1000 + @as(u32, @intFromEnum(c));
 }
 
@@ -31,7 +31,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const expected: u32 = 1002;
     if (task.state.done != expected) {
         std.debug.print("FAIL enum-var-copy-snapshot: got {d} want 1002\n", .{task.state.done});

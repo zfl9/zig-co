@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // `@spawn` (and the `@resume` it needs to finish) inside a defer body. The defer is cloned into
 // the cancel cleanup of the zcall below, so the cleanup holds its own copy of the spawn, of the
@@ -18,11 +18,11 @@ pub const ZTaskContext = struct {
 var g_spawned: u32 = 0;
 var g_child_done: u32 = 0;
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 zfn helper(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 100;
 }
 zfn worker(v: u32) u32 {
@@ -30,7 +30,7 @@ zfn worker(v: u32) u32 {
         if (@spawn(std.heap.page_allocator, helper, .{v})) |h| {
             defer h.free(std.heap.page_allocator);
             g_spawned += 1;
-            while (h.state == .yielded) @resume(h, .{});
+            while (h.state == .yielded) @resume(h, {});
             g_child_done = switch (h.state) {
                 .done => |d| d,
                 else => 0,
@@ -46,8 +46,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{5});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_spawned != 1) return error.CancelCleanupSpawnSkipped;
     if (g_child_done != 105) return error.ChildNotDriven;

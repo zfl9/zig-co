@@ -4,9 +4,9 @@
 // plus generic method ret_ty instantiation (zGenericMethodRetTy) now yields 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // std.heap.ArenaAllocator across a suspend with two allocations (the arena state crosses segments).
 // Expect: 42 (5+37).
@@ -17,7 +17,7 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer arena.deinit();
     const a = try arena.allocator().alloc(u32, 4);
     a[0] = 5;
-    _ = @yield();
+    @yield();
     const b = try arena.allocator().alloc(u32, 4);
     b[0] = 37;
     return a[0] + b[0];
@@ -27,7 +27,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) {
         std.debug.print("FAIL arena-alloc-cross: got {d} want 42\n", .{got});

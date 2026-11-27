@@ -3,18 +3,18 @@
 // only entered through the task entry pointer, never through its symbol name. `extern` is not
 // banned here because it cannot carry a body.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 export zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 pub fn main() !void {
     var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
     const a = gpa_state.allocator();
     const t = try @spawn(a, leaf, .{@as(u32, 41)});
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
 }

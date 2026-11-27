@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // aligncast variant: pa is *u8 (no has_align), p = @ptrCast(@alignCast(pa)) --
 // isolates a has_align promotion misjudgement; the companion case tests/aligncast-cross.zig covers
@@ -12,7 +12,7 @@ zfn job() u32 {
     const pa: *u8 = &arr[0];
     const p: *u32 = @ptrCast(@alignCast(pa));
     p.* = 5;
-    _ = @yield();
+    @yield();
     return p.* + p.*;
 }
 pub fn main() !void {
@@ -20,7 +20,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 10) {
         std.debug.print("FAIL p-aligncast-simple: got {d} want 10\n", .{got});

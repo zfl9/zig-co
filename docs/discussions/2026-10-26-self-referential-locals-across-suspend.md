@@ -16,7 +16,7 @@
 | `zfn` 内 `var node: Node`，执行 `node.next = &node`，跨挂起使用 | `Frame.locals` 槽 | 安全 | `&node` 被改写成帧槽地址；帧地址在 task 生命周期内不变 |
 | 指向上述帧内节点的指针被 spill | 帧 `locals` 组里 `register_value` 来源槽的指针值 | 安全 | 指针目标仍在帧内；task 存活期间地址稳定 |
 | `const copy = node` / 按值传参 / 返回 / 入数组后跨挂起 | 值拷贝（局部槽 / spill 槽 / 参数槽 / 结果位置） | **原对象存活时才安全** | 浅拷贝：内部指针仍指原对象，不指副本 |
-| `ZTaskContext` 里的节点，经 `init` 自链接 | `Task` 头部的 `ctx` 字段 | 安全 | `init` 在分配后、首次驱动前拿到 `&task.ctx` |
+| `ZContext` 里的节点，经 `init` 自链接 | `Task` 头部的 `ctx` 字段 | 安全 | `init` 在分配后、首次驱动前拿到 `&task.ctx` |
 | `zcall` 子帧内的局部自引用，子调用尚未返回期间 | 父帧 `child` 槽里的子帧 | 安全 | 子帧同样按 `Frame.locals` 规则驻留；子调用返回后槽可复用，指针不再受支持 |
 | 普通 `fn` 的栈局部，取地址后传给任务 | 原生栈 | **任务晚于 `fn` 返回则不安全** | 不在 `zfn` 帧提升范围内；`fn` 返回后指针悬空 |
 
@@ -49,7 +49,7 @@ var node: Node = undefined;
 node.init();
 ```
 
-对于任务头 `ctx` 里的自引用，唯一正确的构造点是 `ZTaskContext.init`：`@spawn` 在分配 task
+对于任务头 `ctx` 里的自引用，唯一正确的构造点是 `ZContext.init`：`@spawn` 在分配 task
 之后、首次驱动之前调用它（`emitSpawnCtx`），首参就是 `&task.ctx`。此时地址已经是最终地址，
 `ctx` 在 task 生命周期内不移动，所以 `init` 里可以把 `prev` / `next` 直接指向该字段自身。
 
@@ -158,7 +158,7 @@ AIR tag 必须同步登记到操作数遍历，否则这个保守兜底是维护
 | `tests/selfref-pair-cross-suspend.zig` | 两个局部结构体互相指向，跨挂起后双向链仍正确 |
 | `tests/selfref-array-slice-cross.zig` | 数组元素互相指向，slice 基址与元素指针跨挂起保持一致 |
 | `tests/frame-addr-taken-cross-suspend.zig` | 裸指针、全局变量、普通调用实参、整数洗白四种发布地址的形状都进帧 |
-| `tests/spawn-ctx-init-selfref.zig` | `ZTaskContext.init` 构造头内自引用节点，挂起前后及任务外部读回都保持 `prev == self && next == self` |
+| `tests/spawn-ctx-init-selfref.zig` | `ZContext.init` 构造头内自引用节点，挂起前后及任务外部读回都保持 `prev == self && next == self` |
 | `tests/addr-local.zig` | 调用方局部地址经 `zcall` 参数进入子帧，写入跨挂起可见 |
 
 ## 7. 源码锚点

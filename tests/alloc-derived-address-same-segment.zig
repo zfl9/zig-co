@@ -3,9 +3,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Pair = struct { a: u32, b: u32 };
@@ -15,7 +15,7 @@ zfn subscript() u32 {
     const p = &values[2];
     p.* += 10;
     const result = values[0] * 100 + values[2];
-    _ = @yield();
+    @yield();
     return result;
 }
 
@@ -24,7 +24,7 @@ zfn field() u32 {
     const p = &pair.b;
     p.* += 1;
     const result = pair.a * 100 + pair.b;
-    _ = @yield();
+    @yield();
     return result;
 }
 
@@ -33,7 +33,7 @@ zfn slice() u32 {
     const s = values[1..3];
     s[0] += 20;
     const result = values[1] * 100 + values[2];
-    _ = @yield();
+    @yield();
     return result;
 }
 
@@ -42,7 +42,7 @@ zfn ptr_cast() u32 {
     const p: *u32 = @ptrCast(&value);
     p.* += 1;
     const result = value;
-    _ = @yield();
+    @yield();
     return result;
 }
 
@@ -52,7 +52,7 @@ fn run(comptime f: anytype) !u32 {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return switch (t.state) {
         .done => |value| value,
         else => @panic("task did not finish"),

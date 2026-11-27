@@ -1,16 +1,16 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A bool parameter plus a two-suspend state machine: writes between segments and branch use of the parameter.
 // Expect: 42 ((1+1)*21).
 zfn job(mode: bool) u32 {
     var n: u32 = 1;
-    _ = @yield();
+    @yield();
     n += 1;
-    _ = @yield();
+    @yield();
     if (mode) n *= 21;
     return n;
 }
@@ -19,7 +19,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{true});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 42) {
         std.debug.print("FAIL state-machine-cross: got {d} want 42\n", .{got});

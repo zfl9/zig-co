@@ -33,7 +33,7 @@ quieter inventory.
 
 A message is kept when it names a z surface and contains a space, so bare tag spellings like
 `"zcall"` are not mistaken for messages. A z surface is either a primitive (`zfn`, `zcall`, `zfor`,
-`@yield`, `@spawn`, `@resume`, `@cancel`, `@task`, `@Task`), the context type (`ZTaskContext`), or the
+`@yield`, `@spawn`, `@resume`, `@cancel`, `@task`, `@Task`), the context type (`ZContext`), or the
 declarations the primitives read (`std.ztask`): the hook validators report against the field family,
 and the `@Task()`/`DriveStatus` chain reports against the std module, so a vocabulary that only knew
 primitives walked straight past both families.
@@ -173,7 +173,7 @@ Z_SURFACES = (
     "@cancel",
     "@task",
     "@Task",
-    "ZTaskContext",
+    "ZContext",
     "std.ztask",
 )
 

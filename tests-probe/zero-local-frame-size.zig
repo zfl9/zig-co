@@ -8,27 +8,27 @@ const Heap = @import("lib/Heap.zig");
 const Empty = struct {};
 const Aligned = struct { u: u0 align(64) };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn base(x: u32) u32 {
-    _ = @yield();
+    @yield();
     return x;
 }
 
 zfn zeroLocal(x: u32) u32 {
     var e: Empty = .{};
     const p = @intFromPtr(&e);
-    _ = @yield();
+    @yield();
     return x + @as(u32, @intFromBool(@intFromPtr(&e) == p));
 }
 
 zfn alignedLocal(x: u32) u32 {
     var e: Aligned = .{ .u = 0 };
     const p = @intFromPtr(&e);
-    _ = @yield();
+    @yield();
     return x + @as(u32, @intFromBool(@intFromPtr(&e) == p));
 }
 
@@ -39,7 +39,7 @@ pub fn main() !void {
     inline for (.{ .{ base, 2 }, .{ zeroLocal, 1 }, .{ alignedLocal, 1 } }) |case| {
         const t = try @spawn(a, case[0], .{case[1]});
         defer t.free(a);
-        while (t.state == .yielded) @resume(t, .{});
+        while (t.state == .yielded) @resume(t, {});
         switch (t.state) {
             .done => |v| if (v != 2) return error.BadResult,
             else => return error.NotDone,

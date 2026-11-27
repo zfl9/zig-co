@@ -23,7 +23,7 @@
 ```zig
 const std = @import("std");
 
-pub const ZTaskContext = struct { // 声明钩子：必须在 root 文件里声明
+pub const ZContext = struct { // 声明钩子：必须在 root 文件里声明
     pub const Result = u32;
     pub const ResumeArg = struct {};
 };
@@ -51,12 +51,12 @@ pub fn main() !void {
 更多可跑的形状见 `tests/` ✓：`basic-*.zig` ✓（最小原语）、`net-*.zig` ✓（事件循环/超时/取消）、
 `dogfood-task-pool-deadline.zig` ✓（任务池 + 截止期取消 ✓）、`zcall-*.zig` ✓（调用面）。
 
-## 3. 声明钩子：`ZTaskContext`
+## 3. 声明钩子：`ZContext`
 
 在**root 文件**声明 ✓（**只声明类型与常量、没有方法** ✓）
 
 ```zig
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;          // 任务的返回值类型（决定 state.done 的载荷）
     pub const ResumeArg = struct {};     // @resume 传进来的参数类型
 };
@@ -65,7 +65,7 @@ pub const ZTaskContext = struct {
 * 只认**编译根模块**里的那一份 —— 与 `std_options` 同理：被 `@import` 的模块里再声明一份**不会生效**，
   也**不报错**（只是被忽略）✓；
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
-* `@spawn` 时该字段有两种成形方式，由 `ZTaskContext` **有没有 `init`** 决定：
+* `@spawn` 时该字段有两种成形方式，由 `ZContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；
     某个字段**没有默认值** ⇒ spawn 处**编译错** ✓（与上游 `T{}` 同一条规则 ✓，钉子 `tests-reject/rej-spawn-ctx-no-default.zig` ✓）；
     此时 **不接第 4 参**（写了 ⇒ 编译错 ✓，`tests-reject/rej-spawn-ctx-init-required.zig` ✓）。
@@ -109,7 +109,7 @@ pub const ZTaskContext = struct {
 | `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
 | `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
 | `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
-| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZTaskContext.init` 的实参元组 |
+| `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |

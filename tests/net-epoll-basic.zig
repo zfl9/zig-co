@@ -6,13 +6,13 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 const epoll = @import("lib/epoll.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = i32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn proc(id: u32) i32 {
-    _ = @yield();
+    @yield();
     return @as(i32, @intCast(id * 100));
 }
 
@@ -21,7 +21,7 @@ zfn proc(id: u32) i32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn connio(id: u32) i32 {
     _ = zcall yield_leaf();
@@ -61,22 +61,22 @@ pub fn main() !void {
         var pending = false;
         if (sig[0] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, .{});
+            if (epoll.isReady(&plan, 0, rounds) and t0.state == .yielded) @resume(t0, {});
             if (t0.state == .done) sig[0] = 1;
         }
         if (sig[1] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, .{});
+            if (epoll.isReady(&plan, 1, rounds) and t1.state == .yielded) @resume(t1, {});
             if (t1.state == .done) sig[1] = 1;
         }
         if (sig[2] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 2, rounds) and t2.state == .yielded) @resume(t2, .{});
+            if (epoll.isReady(&plan, 2, rounds) and t2.state == .yielded) @resume(t2, {});
             if (t2.state == .done) sig[2] = 1;
         }
         if (sig[3] != 1) {
             pending = true;
-            if (epoll.isReady(&plan, 3, rounds) and t3.state == .yielded) @resume(t3, .{});
+            if (epoll.isReady(&plan, 3, rounds) and t3.state == .yielded) @resume(t3, {});
             if (t3.state == .done) sig[3] = 1;
         }
         if (!pending) break;

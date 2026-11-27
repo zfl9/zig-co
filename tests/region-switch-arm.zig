@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Probe: a case-arm prefix def read after a suspend nested one container deeper (both in-arm
 // and past the container). Expect 10.
@@ -12,7 +12,7 @@ zfn probe(src: *const [4]u32, tag: u32, flag2: u32) u32 {
         1 => {
             const x = src[0];
             if (flag2 == 2) {
-                _ = @yield();
+                @yield();
                 sum += x;
             }
             sum += x;
@@ -27,7 +27,7 @@ pub fn main() !void {
     var src = [_]u32{ 5, 20, 30, 40 };
     const task = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 2) });
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10) {
         std.debug.print("FAIL region-switch-arm: got {d}\n", .{task.state.done});
         return error.Want10;

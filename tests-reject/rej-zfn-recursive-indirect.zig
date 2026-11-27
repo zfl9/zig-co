@@ -10,9 +10,9 @@
 // ("zfn cannot mix zcall/zfor and @yield") would fire first and hide the recursion path.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn cycle_a(n: u32) u32 {

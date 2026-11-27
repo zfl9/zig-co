@@ -2,16 +2,16 @@
 // the body handles with `if`/`else` or `try` (the loop itself has no error channel).
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Fallible = struct {
     at: u32 = 0,
 
     zfn next(self: *Fallible) ?anyerror!u32 {
-        _ = @yield();
+        @yield();
         const at = self.at;
         self.at += 1;
         return switch (at) {
@@ -65,7 +65,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, worker, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 5 + 7) return error.WrongSum;
     task.free(alloc);
 }

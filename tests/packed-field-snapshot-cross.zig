@@ -10,16 +10,16 @@ const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 // packed bitfield snapshot read across a suspend plus a user write before the suspend.
 // Expect: 709 (7*100 + 9; v keeps the snapshot value 7 from read time and is not crossed by p.b=4).
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const P = packed struct { a: u3, b: u5, c: u8 };
 zfn job() u32 {
     var p: P = .{ .a = 3, .b = 7, .c = 9 };
     const v = p.b;
     p.b = 4;
-    _ = @yield();
+    @yield();
     return @as(u32, v) * 100 + p.c;
 }
 pub fn main() !void {
@@ -27,7 +27,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 709) {
         std.debug.print("FAIL p01-packed-field-cross: got {d} want 709\n", .{got});

@@ -5,10 +5,10 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     counter: u32,
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This()) void {
         self.counter = 7;
@@ -20,12 +20,12 @@ var seen_omitted: u32 = 0;
 
 zfn explicit_tuple() void {
     seen_explicit = @task().ctx.counter;
-    _ = @yield();
+    @yield();
 }
 
 zfn omitted_tuple() void {
     seen_omitted = @task().ctx.counter;
-    _ = @yield();
+    @yield();
 }
 
 pub fn main() !void {
@@ -39,6 +39,6 @@ pub fn main() !void {
     if (seen_explicit != 7) return error.ExplicitTupleNotConstructed;
     if (seen_omitted != 7) return error.OmittedArgumentNotConstructed;
     if (first.ctx.counter != 7 or second.ctx.counter != 7) return error.HeadNotConstructed;
-    while (first.state == .yielded) @resume(first, .{});
-    while (second.state == .yielded) @resume(second, .{});
+    while (first.state == .yielded) @resume(first, {});
+    while (second.state == .yielded) @resume(second, {});
 }

@@ -8,15 +8,15 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(limit: u32) void {
     var i: u32 = 0;
     while (i < limit) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
 }
 
@@ -31,12 +31,12 @@ fn drive(fail: bool) !void {
     const task = try @spawn(alloc, counter, .{2});
     defer settle_and_free(task, alloc);
     boom(fail) catch {
-        @resume(task, .{});
+        @resume(task, {});
     };
     boom(!fail) catch {
-        @resume(task, .{});
+        @resume(task, {});
     };
-    @resume(task, .{});
+    @resume(task, {});
     std.debug.assert(task.state == .done);
 }
 

@@ -3,7 +3,7 @@
 // reader observe a result that no worker ever produced, so the guard follows the pointer chain past the
 // union payload back to the head field that owns it.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
 };
 

@@ -3,12 +3,12 @@
 // follows the loop is the leaf's own unreachable tail. Expect 3*7 = 21.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn fill(buf: []u32, v: u32) u32 {
-    _ = @yield();
+    @yield();
     for (buf) |*b| b.* = v;
     return @intCast(buf.len);
 }
@@ -16,7 +16,7 @@ zfn fill(buf: []u32, v: u32) u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn worker() u32 {
     var data: [6]u32 = undefined;
@@ -35,6 +35,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 21) return error.Want21;
 }

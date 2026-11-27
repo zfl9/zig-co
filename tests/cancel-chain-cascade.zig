@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The cascade the cancel guard demands: every level of a zcall chain must notice the cancel and
 // unwind, one level at a time, each running the defers it had entered. The dangerous case is the
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 var g_o: u32 = 0;
 var g_m: u32 = 0;
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn middle() u32 {
@@ -30,8 +30,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, outer, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_o != 1) return error.OuterDeferSkipped;
     if (g_m != 1) return error.MiddleDeferSkipped;

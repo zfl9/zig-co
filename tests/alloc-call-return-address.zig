@@ -3,9 +3,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 fn identity(p: *u32) *u32 {
@@ -15,7 +15,7 @@ fn identity(p: *u32) *u32 {
 zfn caller() u32 {
     var value: u32 = 7;
     const p = identity(&value);
-    _ = @yield();
+    @yield();
     return p.*;
 }
 
@@ -25,7 +25,7 @@ pub fn main() !void {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, caller, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |value| if (value != 7) @panic("call-returned address"),
         else => @panic("task did not finish"),

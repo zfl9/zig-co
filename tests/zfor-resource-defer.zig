@@ -2,9 +2,9 @@
 // the defer runs exactly once on exhaustion, on `break`, and on an early `return`.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_freed: u32 = 0;
@@ -13,7 +13,7 @@ const Resource = struct {
     left: u32,
 
     zfn next(self: *Resource) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.left == 0) return null;
         self.left -= 1;
         return self.left;
@@ -67,7 +67,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const done = try @spawn(alloc, exhausted, .{});
-    while (done.state == .yielded) @resume(done, .{});
+    while (done.state == .yielded) @resume(done, {});
     // 0 + 1 + 2, and one cleanup.
     if (done.state.done != 3) return error.WrongExhausted;
     if (g_freed != 1) return error.FreedOnExhaustion;
@@ -75,14 +75,14 @@ pub fn main() !void {
 
     g_freed = 0;
     const broke = try @spawn(alloc, broken, .{});
-    while (broke.state == .yielded) @resume(broke, .{});
+    while (broke.state == .yielded) @resume(broke, {});
     if (broke.state.done != 2) return error.WrongBroken;
     if (g_freed != 1) return error.FreedOnBreak;
     broke.free(alloc);
 
     g_freed = 0;
     const returned = try @spawn(alloc, earlyReturn, .{true});
-    while (returned.state == .yielded) @resume(returned, .{});
+    while (returned.state == .yielded) @resume(returned, {});
     if (returned.state.done != 0xffff) return error.WrongEarlyReturn;
     if (g_freed != 1) return error.FreedOnReturn;
     returned.free(alloc);

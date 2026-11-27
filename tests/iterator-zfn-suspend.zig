@@ -4,9 +4,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -26,7 +26,7 @@ zfn sumBorrowed() u32 {
     var total: u32 = 0;
     for (&it) |value| {
         total += value;
-        _ = @yield();
+        @yield();
     }
     return total;
 }
@@ -35,7 +35,7 @@ zfn sumTemporary() u32 {
     var total: u32 = 0;
     for (Counter{ .end = 3 }) |value| {
         total += value;
-        _ = @yield();
+        @yield();
     }
     return total;
 }
@@ -47,11 +47,11 @@ pub fn main() !void {
 
     const borrowed = try @spawn(alloc, sumBorrowed, .{});
     defer borrowed.free(alloc);
-    while (borrowed.state == .yielded) @resume(borrowed, .{});
+    while (borrowed.state == .yielded) @resume(borrowed, {});
     if (borrowed.state.done != 0 + 1 + 2 + 3) return error.WrongBorrowed;
 
     const temporary = try @spawn(alloc, sumTemporary, .{});
     defer temporary.free(alloc);
-    while (temporary.state == .yielded) @resume(temporary, .{});
+    while (temporary.state == .yielded) @resume(temporary, {});
     if (temporary.state.done != 0 + 1 + 2) return error.WrongTemporary;
 }

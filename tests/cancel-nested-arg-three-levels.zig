@@ -27,9 +27,9 @@
 // three cancel runs all end `.canceled` with the defer counts above and `g_tail == 0`.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_tail: u32 = 0;
@@ -40,19 +40,19 @@ var g_defer_f: u32 = 0;
 // Innermost first: h returns v + 1, g returns v + 100, f returns v * 10.
 zfn h(v: u32) u32 {
     defer g_defer_h += 1;
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 
 zfn g(v: u32) u32 {
     defer g_defer_g += 1;
-    _ = @yield();
+    @yield();
     return v + 100;
 }
 
 zfn f(v: u32) u32 {
     defer g_defer_f += 1;
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 
@@ -98,7 +98,7 @@ pub fn main() !void {
         reset();
         const task = try @spawn(alloc, nested, .{});
         var drives: u32 = 1;
-        while (task.state == .yielded) : (drives += 1) @resume(task, .{});
+        while (task.state == .yielded) : (drives += 1) @resume(task, {});
         switch (task.state) {
             .done => |value| {
                 if (value != 1060) return error.Want1060;
@@ -132,11 +132,11 @@ pub fn main() !void {
         var taken: u32 = 0;
         while (taken < point.resumes) : (taken += 1) {
             if (task.state != .yielded) return error.CancelProbeNotParked;
-            @resume(task, .{});
+            @resume(task, {});
         }
         if (task.state != .yielded) return error.CancelProbeNotParked;
-        @cancel(task, .{});
-        while (task.state == .yielded) @resume(task, .{});
+        @cancel(task, {});
+        while (task.state == .yielded) @resume(task, {});
         if (task.state != .canceled) {
             std.debug.print("parked at {s}: final state {s}\n", .{ point.level, @tagName(task.state) });
             return error.WantCanceled;

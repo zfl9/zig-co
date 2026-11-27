@@ -52,7 +52,7 @@
 ## 与上游的差异：只做加法
 
 * 语法层：`zfn` / `zcall` 两个关键字 + `@spawn` / `@yield` / `@resume` / `@cancel` / `@Task` / `@task` 六个原语，
-  以及 `ZTaskContext` 声明钩子（用户侧 `Task` 结构的形状契约）。
+  以及 `ZContext` 声明钩子（用户侧 `Task` 结构的形状契约）。
 * **对上游零删除**：`async` 语法由上游自己在 0.15.0 整体删除；本仓的 `suspend` / `nosuspend` / `anyframe` /
   `@frame` / `@Frame` / `@frameAddress` 一律保持上游在册状态。对齐审计量出 D=0（没有删除任何上游文件），
   逐文件差异见 `docs/fork-divergence.md` §2。

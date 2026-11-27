@@ -3,7 +3,7 @@
 // store either fakes a cancel request or drops a real one. Reads stay legal -- sensing
 // `@task().canceling` is how a worker cooperates with cancelling.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
 };
 

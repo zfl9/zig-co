@@ -7,9 +7,9 @@
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 fn ordinary_fn(v: u32) u32 {
     return v + 1;
@@ -21,7 +21,7 @@ zfn mid(n: u32) u32 {
         sum += ordinary_fn(i);
         // A zfn body wants a z element; one suspend per iteration keeps the loop itself the
         // subject (loop + ordinary call inside a zfn).
-        _ = @yield();
+        @yield();
     }
     return sum;
 }
@@ -32,6 +32,6 @@ pub fn main() !void {
     const task = try @spawn(gpa, mid, .{3});
     defer task.free(gpa);
     // No yield: already done if it compiles (re-driving done is UB).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 6) return error.Bad;
 }

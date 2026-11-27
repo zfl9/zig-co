@@ -12,13 +12,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn idx(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v;
 }
 
@@ -35,7 +35,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), store_through_field, .{});
     defer t.free(gpa.allocator());
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;
 }

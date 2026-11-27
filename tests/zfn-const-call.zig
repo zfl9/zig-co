@@ -7,13 +7,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn rep(seed: u32) u32 {
-    _ = @yield();
+    @yield();
     return seed * 3; // 3: a compile-time constant; seed: passed in at the call site (5)
 }
 
@@ -25,7 +25,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
         if (n > 5) return error.TooManyResumes;
     }

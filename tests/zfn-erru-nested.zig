@@ -2,13 +2,13 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = anyerror!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn leaf(n: u32) anyerror!u32 {
-    _ = @yield();
+    @yield();
     if (n > 20) return error.TooDeep;
     return n + 1;
 }
@@ -17,7 +17,7 @@ zfn leaf(n: u32) anyerror!u32 {
 // suspension becomes a call into this leaf, which suspends the same number of times (zcall
 // only connects; the leaf owns the parking).
 zfn yield_leaf() void {
-    _ = @yield();
+    @yield();
 }
 zfn mid(n: u32) anyerror!u32 {
     const r = zcall leaf(n * 2);
@@ -40,7 +40,7 @@ pub fn main() !void {
     defer task.free(alloc);
     var n: u32 = 0;
     while (task.state == .yielded) {
-        @resume(task, .{});
+        @resume(task, {});
         n += 1;
         if (n > 10) return error.TooManyResumes;
     }
@@ -54,7 +54,7 @@ pub fn main() !void {
     defer t2.free(alloc);
     var m: u32 = 0;
     while (t2.state == .yielded) {
-        @resume(t2, .{});
+        @resume(t2, {});
         m += 1;
         if (m > 10) return error.TooManyResumes2;
     }

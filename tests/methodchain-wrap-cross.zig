@@ -8,9 +8,9 @@
 // Expect: link succeeds, RUN=0 (done payload == 42).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const Wrap = struct {
     alloc: std.mem.Allocator,
@@ -23,7 +23,7 @@ zfn job(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
     const a = try w.get().alloc(u32, 4);
     defer w.get().free(a);
     a[0] = 5;
-    _ = @yield();
+    @yield();
     const b = try w.get().alloc(u32, 4);
     defer w.get().free(b);
     b[0] = 37;
@@ -34,7 +34,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) return error.Bad;
     std.debug.print("ok methodchain-wrap-cross: {d}\n", .{got});

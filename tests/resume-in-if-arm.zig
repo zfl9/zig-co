@@ -5,15 +5,15 @@ const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn counter(limit: u32) void {
     var i: u32 = 0;
     while (i < limit) : (i += 1) {
-        _ = @yield();
+        @yield();
     }
 }
 
@@ -26,9 +26,9 @@ pub fn main() !void {
     var i: u32 = 0;
     while (i < 3) : (i += 1) {
         if (i == 0) {
-            @resume(task, .{});
+            @resume(task, {});
         } else {
-            @resume(task, .{});
+            @resume(task, {});
         }
     }
     std.debug.assert(task.state == .done);

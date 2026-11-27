@@ -3,12 +3,12 @@
 // (zCompScalarDataOk admits the int_from_float family at the segment data gate).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn f(val: anytype) @TypeOf(val) {
-    _ = @yield();
+    @yield();
     return val;
 }
 // Single f64 call + intFromFloat combine (minimal f64-axis repro).
@@ -22,6 +22,6 @@ pub fn main() !void {
     const a = gpa.allocator();
     const t = try @spawn(a, root, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 2) return error.Want2;
 }

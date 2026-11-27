@@ -5,7 +5,7 @@ The frame counts (`work/tools/instruments/frame-bytes.py`) measure the trailing 
 task also pays the `@Task()` head and the allocator's size-class rounding, and for the dominant
 `Result=u32` shape the head is two thirds of the requested bytes. This tool adds both:
 
-  * the head size is derived from each test's `ZTaskContext.Result` (mapped to the measured
+  * the head size is derived from each test's `ZContext.Result` (mapped to the measured
     16/24/32/40/48-byte u16-head tiers of this compiler build; `ResumeArg` and ctx fields are
     ignored, so a non-empty resume payload can be one tier larger than the mapping says);
   * the allocation class uses the power-of-two rule of `smp_allocator`/`DebugAllocator` and the
@@ -60,7 +60,7 @@ def parse_args(argv):
 
 
 def head_for(root, name):
-    """Head size for one test, derived from its root ZTaskContext.Result."""
+    """Head size for one test, derived from its root ZContext.Result."""
     path = os.path.join(root, "tests", name + ".zig")
     try:
         src = Path(path).read_text(encoding="utf-8")

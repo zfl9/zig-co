@@ -7,7 +7,7 @@ off-line is what separates them from the `work/run-*.sh` family, not being optio
 Each one drives a corpus that needs something the ordinary loop does not: qemu and Node for the
 cross-target matrix, a quiet machine and ReleaseFast for the cost probes, or -- for the `for`
 iterator protocol -- a corpus deliberately kept apart from the z acceptance set, whose batch roots
-key on `ZTaskContext` and whose cases have nothing to do with this language feature. The corpora
+key on `ZContext` and whose cases have nothing to do with this language feature. The corpora
 themselves live under `tests-probe/` (`cross-targets/`, `coroutine-cost/`, `iterator/`,
 `iterator-reject/`), beside the probes they are made of, whose README explains why they are
 subdirectories: the probe matrix only runs `tests-probe/*.zig`.

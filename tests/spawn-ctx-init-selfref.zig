@@ -16,11 +16,11 @@ const Node = struct {
     }
 };
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     node: Node,
     seed: u32,
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), seed_value: u32) void {
         self.node.init();
@@ -33,7 +33,7 @@ var selfref_ok: bool = false;
 zfn worker() void {
     const node = &@task().ctx.node;
     selfref_ok = node.prev == node and node.next == node;
-    _ = @yield();
+    @yield();
 }
 
 pub fn main() !void {
@@ -47,5 +47,5 @@ pub fn main() !void {
     const node = &task.ctx.node;
     if (node.prev != node or node.next != node) return error.LinksDriftedWhileParked;
     if (task.ctx.seed != 4242) return error.ConstructorArgumentLost;
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
 }

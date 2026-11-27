@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A scalar switch result across a suspend plus a snapshot kept after the source variable is written.
 // Expect: 23 (r=20 snapshot, n=3).
@@ -15,7 +15,7 @@ zfn job() u32 {
         else => 0,
     };
     n = 3;
-    _ = @yield();
+    @yield();
     return r + n;
 }
 pub fn main() !void {
@@ -23,7 +23,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 23) {
         std.debug.print("FAIL switch-scalar-cross: got {d} want 23\n", .{got});

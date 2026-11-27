@@ -12,9 +12,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn probe() u32 {
@@ -23,12 +23,12 @@ zfn probe() u32 {
         .spawning => {},
         else => mismatch = 1,
     }
-    _ = @yield();
+    @yield();
     switch (@task().state) {
         .resuming => {},
         else => mismatch = 2,
     }
-    _ = @yield();
+    @yield();
     switch (@task().state) {
         .resuming => {},
         else => mismatch = 3,
@@ -41,6 +41,6 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), probe, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.StateDuringRunWant42;
 }

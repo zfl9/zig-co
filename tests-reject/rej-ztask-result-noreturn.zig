@@ -1,4 +1,4 @@
-// error: ZTaskContext.Result must be able to hold a value, found 'noreturn'
+// error: ZContext.Result must be able to hold a value, found 'noreturn'
 // note: Result declared here
 // The completed state carries the Result payload in the task head, so the declaration has to name a
 // type a body can produce. A `noreturn` result would give the head a `state.done` no body can reach,
@@ -7,7 +7,7 @@
 // spawn target instead of the type that is wrong.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = noreturn;
 };
 

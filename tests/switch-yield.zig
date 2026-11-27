@@ -4,15 +4,15 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leaf(v: u32) void {
     g += v;
-    _ = @yield();
+    @yield();
     g += 1000;
 }
 zfn comp(k: u32) u32 {
@@ -34,7 +34,7 @@ pub fn main() !void {
         .yielded => {},
         else => return error.NotYielded,
     }
-    @resume(t, .{});
+    @resume(t, {});
     switch (t.state) {
         .done => |v| {
             if (v != 1010) return error.BadRes;

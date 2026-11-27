@@ -3,9 +3,9 @@
 // terminating null), in order, and the iterator state must survive each suspension.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_calls: u32 = 0;
@@ -16,7 +16,7 @@ const Counter = struct {
 
     zfn next(self: *Counter) ?u32 {
         g_calls += 1;
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at;
         self.at += 1;
@@ -39,7 +39,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const task = try @spawn(alloc, sum, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 0 + 1 + 2 + 3) return error.WrongSum;
     // Four payloads and the null that ends the loop.
     if (g_calls != 5) return error.WrongCallCount;

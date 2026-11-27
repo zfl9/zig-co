@@ -5,9 +5,9 @@ const Heap = @import("lib/Heap.zig");
 // tests/zcall-catch-if-fallback.zig: a probe over a LEAF callee), so the combination is the point here.
 // Hand-computed: leaf yields then returns 41; comp_child returns 42; nothing fails, so the arm must not
 // run and the root must see 42.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Deep};
@@ -16,7 +16,7 @@ var arm_runs: u32 = 0;
 var got: u32 = 0;
 
 zfn leaf() E!u32 {
-    _ = @yield();
+    @yield();
     return 41;
 }
 
@@ -39,7 +39,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (arm_runs != 0) return error.ArmsRan;
     if (got != 42) return error.Want42;

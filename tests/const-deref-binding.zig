@@ -8,16 +8,16 @@
 // The result is asserted: the pilot original only printed it.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn job() u32 {
     var x: u32 = 0x1234;
     const p: *u8 = @as(*u8, @ptrCast(&x));
     // A zfn body needs a z element; the z instruction also makes this a cross-suspend const binding,
     // which is the shape the case is about.
-    _ = @yield();
+    @yield();
     const v = p.*;
     return v;
 }
@@ -27,7 +27,7 @@ pub fn main() !void {
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
     // No yield: already done if it compiles (re-driving done is UB).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     // p is a *u8 over a u32: the deref yields the low byte of 0x1234 (0x34 = 52) on this target,
     // and what this case pins is the deref's type (a first-order slot read, not a value deref).

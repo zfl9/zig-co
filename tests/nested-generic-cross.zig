@@ -3,9 +3,9 @@
 // Expect 42 (6*7).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = error{OutOfMemory}!u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
@@ -17,7 +17,7 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer inner.deinit(alloc2);
     try inner.append(alloc2, 6);
     try outer.append(alloc2, inner);
-    _ = @yield();
+    @yield();
     try outer.append(alloc2, inner);
     return outer.items[0].items[0] * 7;
 }
@@ -27,7 +27,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) {
         std.debug.print("FAIL nested-generic-cross: got {d} want 42\n", .{got});

@@ -4,9 +4,9 @@
 // Expect: 49 (4*10+9).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // @shuffle reverse plus @splat fill across a suspend.
 // Expect: 49 (4*10+9).
@@ -16,7 +16,7 @@ zfn job() u32 {
     const mask = @Vector(4, i32){ 3, 2, 1, 0 };
     const w = @shuffle(u32, v, undefined, mask);
     const s: @Vector(4, u32) = @splat(@as(u32, 9));
-    _ = @yield();
+    @yield();
     return w[0] * 10 + s[2];
 }
 pub fn main() !void {
@@ -24,7 +24,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 49) {
         std.debug.print("FAIL shuffle-splat-cross: got {d} want 49\n", .{got});

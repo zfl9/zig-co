@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Stress: a large frame -- 30 explicit-type locals interleaved with @yield, all surviving across
 // suspends in frame slots.
@@ -18,7 +18,7 @@ zfn big_frame() u32 {
     var l7: u32 = 8;
     var l8: u32 = 9;
     var l9: u32 = 10;
-    _ = @yield();
+    @yield();
     // Force all vars to be mutable (otherwise Zig reports "consider using const");
     // the values become 2..31
     l0 += 1;
@@ -41,7 +41,7 @@ zfn big_frame() u32 {
     var l17: u32 = 18;
     var l18: u32 = 19;
     var l19: u32 = 20;
-    _ = @yield();
+    @yield();
     l10 += 1;
     l11 += 1;
     l12 += 1;
@@ -62,7 +62,7 @@ zfn big_frame() u32 {
     var l27: u32 = 28;
     var l28: u32 = 29;
     var l29: u32 = 30;
-    _ = @yield();
+    @yield();
     l20 += 1;
     l21 += 1;
     l22 += 1;
@@ -83,7 +83,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, big_frame, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 495) return error.ValueMismatch;
     std.debug.print("t:ok\n", .{});
 }

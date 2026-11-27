@@ -1,12 +1,12 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 zfn callee(x: u32) u32 {
-    _ = @yield();
+    @yield();
     return x + 1;
 }
 zfn caller() u32 {
@@ -21,7 +21,7 @@ pub fn main() !void {
     defer settle_and_free(task, alloc);
     // Single yield chain finishes on the first resume; ldone via state re-read
     // (re-driving a done task is UB).
-    @resume(task, .{});
+    @resume(task, {});
     switch (task.state) {
         .done => {},
         else => return error.NotDone,

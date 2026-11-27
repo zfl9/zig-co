@@ -2,9 +2,9 @@
 // `else` runs only on natural exhaustion (a `break` skips it).
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Counter = struct {
@@ -12,7 +12,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         const value = self.at * 10;
         self.at += 1;
@@ -55,11 +55,11 @@ pub fn main() !void {
 
     // 0 + 0, 10 + 1, 20 + 2.
     const indexed = try @spawn(alloc, sumWithIndex, .{});
-    while (indexed.state == .yielded) @resume(indexed, .{});
+    while (indexed.state == .yielded) @resume(indexed, {});
     if (indexed.state.done != 33) return error.WrongIndexed;
 
     const broken = try @spawn(alloc, breakSkipsElse, .{});
-    while (broken.state == .yielded) @resume(broken, .{});
+    while (broken.state == .yielded) @resume(broken, {});
     if (broken.state.done != 0) return error.WrongBreak;
     indexed.free(alloc);
     broken.free(alloc);

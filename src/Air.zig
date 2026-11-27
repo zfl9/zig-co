@@ -1384,7 +1384,7 @@ pub const ZSpawn = struct {
     /// (its own default field values; `.void_value` for a `void` context). `.none` when `init_fn`
     /// is present: the pass builds the field by calling `init_fn` with `&task.ctx` instead.
     ctx_value: Inst.Ref,
-    /// `ZTaskContext.init` as a function value, or `.none` when the context type declares none.
+    /// `ZContext.init` as a function value, or `.none` when the context type declares none.
     /// Sema has already checked that it takes `*@This()` and returns void, so the pass may
     /// connect it to a call without re-deriving the signature.
     init_fn: Inst.Ref,

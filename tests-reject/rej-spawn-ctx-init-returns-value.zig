@@ -1,11 +1,11 @@
-// error: ZTaskContext.init must return void
+// error: ZContext.init must return void
 // The head field is the object being built in place; a return value would have nowhere to go,
 // since nothing stores a result back over the field the hook is writing.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This()) u32 {
         self.value = 1;
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.value;
 }
 pub fn main() !void {

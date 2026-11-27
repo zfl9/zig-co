@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Pinned (2026-09-17): a cancel cuts the tail of every level of a zcall chain. Once the task is
 // cancelling, no statement after a zcall may run -- not in the caller, and not in a callee that
@@ -17,7 +17,7 @@ var g_defers: u32 = 0;
 var g_tail: u32 = 0;
 var g_result: u32 = 0;
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn middle() u32 {
@@ -40,8 +40,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, outer, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_defers != 2) return error.UnwindDidNotHappen;
     if (g_tail != 0) return error.TailRanAfterCancel;

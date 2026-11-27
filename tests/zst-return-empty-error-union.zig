@@ -9,13 +9,13 @@ const Heap = @import("lib/Heap.zig");
 const E = error{};
 const Empty = struct {};
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = E!Empty;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn worker() E!Empty {
-    _ = @yield();
+    @yield();
     return .{};
 }
 
@@ -25,7 +25,7 @@ pub fn main() !void {
     const a = gpa_state.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| {
             const got = v catch return error.UnexpectedError;

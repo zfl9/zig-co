@@ -2,9 +2,9 @@
 // `break` ends the loop without a further `next` call.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_calls: u32 = 0;
@@ -15,7 +15,7 @@ const Counter = struct {
 
     zfn next(self: *Counter) ?u32 {
         g_calls += 1;
-        _ = @yield();
+        @yield();
         if (self.at == self.end) return null;
         self.at += 1;
         return self.at;
@@ -46,13 +46,13 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const discarded = try @spawn(alloc, discardCapture, .{});
-    while (discarded.state == .yielded) @resume(discarded, .{});
+    while (discarded.state == .yielded) @resume(discarded, {});
     if (discarded.state.done != 0) return error.WrongDiscard;
     if (g_calls != 4) return error.WrongDiscardCalls;
 
     g_calls = 0;
     const broken = try @spawn(alloc, breakEarly, .{});
-    while (broken.state == .yielded) @resume(broken, .{});
+    while (broken.state == .yielded) @resume(broken, {});
     if (broken.state.done != 1) return error.WrongBreak;
     discarded.free(alloc);
     broken.free(alloc);

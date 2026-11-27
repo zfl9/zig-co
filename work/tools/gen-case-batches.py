@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Group the forward corpus into one compilation unit per compatible ZTaskContext.
+"""Group the forward corpus into one compilation unit per compatible ZContext.
 
 The matrix used to pay one compiler start per case. stage3 is a Debug build whose fixed start cost
 is several seconds, while the marginal cost of one more zfn is a few tens of milliseconds, so the
 compiler invocations are the expensive part. This tool keeps every case file untouched and writes a
-hidden batch root that imports the cases sharing one `ZTaskContext` contract:
+hidden batch root that imports the cases sharing one `ZContext` contract:
 
     tests/.z-batch-<hash>.zig
 
@@ -21,13 +21,13 @@ The plan is a tab-separated file consumed by work/run.sh:
 `run_arg` is `-` for a legacy unit (run the binary with no arguments). A batch unit receives the
 case name, which is what its generated `main` dispatches on.
 
-The classifier is deliberately conservative. It batches a case only when its `ZTaskContext` body
+The classifier is deliberately conservative. It batches a case only when its `ZContext` body
 consists solely of `Result` and `ResumeArg` declarations whose types are canonical/interned, when
-the case does not otherwise mention `ZTaskContext`, and when no root-level hook (`panic`, cImport,
+the case does not otherwise mention `ZContext`, and when no root-level hook (`panic`, cImport,
 std_options) changes the meaning of being an imported module. Everything else is legacy. A case
 that is not understood therefore loses speed, never semantics.
 
-Compatible cases are grouped by the exact `ZTaskContext` contract and by nothing else: a unit may
+Compatible cases are grouped by the exact `ZContext` contract and by nothing else: a unit may
 carry any number of cases sharing that contract. Corpus size is not a reason to split a unit; the
 engine's compile budget is per unit (`work/run.sh`), and a case that must be isolated is run with
 `ZIG_CO_NO_BATCH=1`.
@@ -98,12 +98,12 @@ PRIMITIVES = {
 }
 
 IDENTIFIER = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-CONTEXT_NAME = "ZTaskContext"
+CONTEXT_NAME = "ZContext"
 CONTEXT_FIELDS = ("Result", "ResumeArg")
 # The declaration that introduces a context container. The container's own span starts at `struct`,
 # so the prefix -- which carries the name -- has to be located separately when a scan has to ignore
 # the declaration as a whole.
-CONTEXT_DECL = re.compile(r"(?:pub\s+)?const\s+ZTaskContext\s*=\s*")
+CONTEXT_DECL = re.compile(r"(?:pub\s+)?const\s+ZContext\s*=\s*")
 
 
 def context_contract(record, source: SourceText) -> tuple[str, str] | None:
@@ -112,7 +112,7 @@ def context_contract(record, source: SourceText) -> tuple[str, str] | None:
     `None` covers the shapes a batch root cannot carry, and they are one answer because each would
     change what the case means rather than only how fast it runs:
 
-      * the file declares no `ZTaskContext`, which the shared root supplies as `void` / `void`;
+      * the file declares no `ZContext`, which the shared root supplies as `void` / `void`;
       * the context declares anything besides `Result` and `ResumeArg` -- a field, a hook, a nested
         declaration -- because copying that into the root would need names living outside the case;
       * either declaration is not one of the canonical spellings, because a named type in one file
@@ -121,7 +121,7 @@ def context_contract(record, source: SourceText) -> tuple[str, str] | None:
     The container and its declarations come from the index, so the read is exact: `Result` is a
     member declaration (`pub const Result = ...`), its type is the initializer or the annotated type,
     and a `{` inside a string literal cannot move the context's end the way a brace scan's read
-    would. A `ZTaskContext` whose body holds a nested container is not a member set at all, which is
+    would. A `ZContext` whose body holds a nested container is not a member set at all, which is
     why fields are checked as well as members.
     """
     contexts = [c for c in record["containers"] if c["name"] == CONTEXT_NAME]
@@ -167,7 +167,7 @@ def safe_type(expr: str) -> bool:
         return True
     # `struct {}` is the empty ResumeArg spelling used across the corpus. It has no fields and no
     # value representation beyond zero bytes; cases that need its identity in code name
-    # `ZTaskContext`, which the caller rejects below.
+    # `ZContext`, which the caller rejects below.
     if expr == "struct{}":
         return True
     if expr.startswith("anyerror!"):
@@ -245,13 +245,13 @@ def classify(path: Path, record, source: SourceText) -> dict:
     result_type, resume_type = contract
     if not safe_type(result_type) or not safe_type(resume_type):
         return result
-    # The imported case keeps its own `ZTaskContext` declaration, but Sema reads the root's. A case
+    # The imported case keeps its own `ZContext` declaration, but Sema reads the root's. A case
     # that names its own context type in code would then see a different type and fail or, worse,
     # be pinned by a shape this shortcut did not intend.
     #
-    # The declaration to exclude is `const ZTaskContext = struct { ... }` as a whole, and the
+    # The declaration to exclude is `const ZContext = struct { ... }` as a whole, and the
     # container's span starts at `struct`: the prefix carries the name, so removing only the span
-    # would leave `pub const ZTaskContext = ;` behind and refuse every case that has a context.
+    # would leave `pub const ZContext = ;` behind and refuse every case that has a context.
     context = contexts[0]
     prefix = CONTEXT_DECL.search(text, 0, context["span"]["start"])
     start = prefix.start() if prefix else context["span"]["start"]
@@ -285,7 +285,7 @@ def root_source(group: list[dict]) -> str:
     context = cases[0]["context"]
     lines = [
         "// Generated by work/tools/gen-case-batches.py; do not edit.",
-        "// One compilation unit per compatible ZTaskContext. Every case below remains a standalone",
+        "// One compilation unit per compatible ZContext. Every case below remains a standalone",
         "// source file; this root only imports them together and dispatches on argv[1].",
         "const batch = @import(\"lib/batch.zig\");",
         "",
@@ -294,7 +294,7 @@ def root_source(group: list[dict]) -> str:
         result_type, resume_type = context
         lines.extend(
             [
-                "pub const ZTaskContext = struct {",
+                "pub const ZContext = struct {",
                 f"    pub const Result = {result_type};",
                 f"    pub const ResumeArg = {resume_type};",
                 "};",

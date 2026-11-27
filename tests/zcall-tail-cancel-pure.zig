@@ -9,23 +9,23 @@ const std = @import("std");
 
 const Empty = struct {};
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn scalar_child(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 
 zfn aggregate_child() [4]u8 {
-    _ = @yield();
+    @yield();
     return .{ 1, 2, 3, 4 };
 }
 
 zfn empty_child() Empty {
-    _ = @yield();
+    @yield();
     return .{};
 }
 
@@ -54,7 +54,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
 
     const done = try @spawn(alloc, root_pure, .{41});
-    while (done.state == .yielded) @resume(done, .{});
+    while (done.state == .yielded) @resume(done, {});
     switch (done.state) {
         .done => |value| if (value != 42) return error.Want42,
         else => return error.WantDone,
@@ -62,13 +62,13 @@ pub fn main() !void {
     done.free(alloc);
 
     const canceled = try @spawn(alloc, root_pure, .{7});
-    @resume(canceled, .{});
+    @resume(canceled, {});
     switch (canceled.state) {
         .yielded => {},
         else => return error.WantYielded,
     }
-    @cancel(canceled, .{});
-    while (canceled.state == .yielded) @resume(canceled, .{});
+    @cancel(canceled, {});
+    while (canceled.state == .yielded) @resume(canceled, {});
     switch (canceled.state) {
         .canceled => {},
         else => return error.WantCanceled,

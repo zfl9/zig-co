@@ -91,7 +91,7 @@
 帧普查只给帧字节，不含头，也不含 size-class 取整。折算步骤（`corpus-footprint.py`）：
 
 1. 从运行目录的 `frame-bytes:` 行取每帧 `total`；
-2. 按每个用例的 `ZTaskContext.Result` 折算头大小：`void`/`error…!void`/≤2 B 载荷（`u8`/`u16`/`bool`）→24；
+2. 按每个用例的 `ZContext.Result` 折算头大小：`void`/`error…!void`/≤2 B 载荷（`u8`/`u16`/`bool`）→24；
    4–8 B 的 4 字节对齐载荷（`u32`/`i32`/`?u32`/`error…!u32`/8 B struct）→32；8 字节对齐载荷
    （`u64`/`i64`/`usize`/`f64`/指针）→40；16 B 载荷（切片）→48；`ctx` 非空的用例忽略（11 例）；
 3. 每帧请求字节 = 头 ＋ 帧；对齐浪费（`alignForward(head, A) - head`，`A` 以 4/8 为主）在噪声以下，折算不含；

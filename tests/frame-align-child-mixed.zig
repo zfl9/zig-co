@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // The shared child slot is sized for the largest child frame and carries the strictest child frame
 // alignment. This case makes the two demands disagree: the small child asks for more alignment than
@@ -15,7 +15,7 @@ pub const ZTaskContext = struct {
 zfn child_align64() u32 {
     var a: [8]u8 align(64) = [_]u8{0} ** 8;
     const b0 = @intFromPtr(&a[0]) % 64;
-    _ = @yield();
+    @yield();
     const b1 = @intFromPtr(&a[0]) % 64;
     return @intCast((b0 << 8) | b1);
 }
@@ -25,7 +25,7 @@ zfn child_align64() u32 {
 zfn child_align8() u32 {
     var big: [192]u8 align(8) = [_]u8{0} ** 192;
     const b0 = @intFromPtr(&big[0]) % 8;
-    _ = @yield();
+    @yield();
     const b1 = @intFromPtr(&big[0]) % 8;
     return @intCast((b0 << 8) | b1);
 }
@@ -56,7 +56,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 0) {
         std.debug.print("FAIL frame-align-child-mixed: got {d} want 0\n", .{got});

@@ -1,9 +1,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 // A labeled switch whose operand is `void`: legal Zig, and the one shape where the re-dispatch
@@ -21,7 +21,7 @@ zfn machine() u32 {
             break :sw;
         },
     }
-    _ = @yield();
+    @yield();
     return n;
 }
 
@@ -31,6 +31,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 3) return error.WantThreeRedispatchRounds;
 }

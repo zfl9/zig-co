@@ -6,9 +6,9 @@ const Heap = @import("lib/Heap.zig");
 // "discard of error capture; omit it instead". Both diagnostics come from upstream Sema, so this is a
 // language rule and not a z lowering pass restriction.
 // Hand-computed: maybe(77) returns error.Deep, so the arm runs once and produces 0.
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const E = error{Deep};
@@ -17,7 +17,7 @@ var arm_runs: u32 = 0;
 var got: u32 = 0;
 
 zfn maybe(v: u32) E!u32 {
-    _ = @yield();
+    @yield();
     if (v > 10) return error.Deep;
     return v;
 }
@@ -36,7 +36,7 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (arm_runs != 1) return error.ArmNeverRan;
     if (got != 0) return error.WantZero;

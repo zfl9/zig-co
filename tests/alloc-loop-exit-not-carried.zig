@@ -8,9 +8,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 /// One read, then the suspension, then the loop leaves. Nothing touches the array afterwards.
@@ -22,7 +22,7 @@ zfn exit_after_suspend() u32 {
         const slot = &values[1];
         slot.* += 3;
         captured = values[0] + slot.*;
-        _ = @yield();
+        @yield();
         break;
     }
     return captured;
@@ -37,7 +37,7 @@ zfn back_edge() u32 {
         const slot = &values[1];
         slot.* += 3;
         if (rounds == 1) captured = values[0] + slot.*;
-        _ = @yield();
+        @yield();
     }
     return captured;
 }
@@ -48,7 +48,7 @@ fn run(comptime f: anytype) !u32 {
     const alloc = gpa_state.allocator();
     const t = try @spawn(alloc, f, .{});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     return switch (t.state) {
         .done => |value| value,
         else => @panic("task did not finish"),

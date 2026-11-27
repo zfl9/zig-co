@@ -7,20 +7,20 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn leafA() void {
     g = g + 1;
-    _ = @yield();
+    @yield();
     g = g + 10;
 }
 zfn leafB(v: u32) void {
     g = g + v;
-    _ = @yield();
+    @yield();
     g = g + 1000;
 }
 zfn comp() u32 {
@@ -39,7 +39,7 @@ pub fn main() !void {
         else => return error.NotYielded1,
     }
     if (g != 1) return error.WrongSeg1;
-    @cancel(t, .{});
+    @cancel(t, {});
     if (g != 11) return error.NotRewound; // the leafA tail ran, but leafB did not
     switch (t.state) {
         .canceled => {},

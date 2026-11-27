@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A defer whose scope is the loop body, not the function body. It becomes live when execution
 // enters that body and must run exactly once if the cancel is detected at the call site inside the
@@ -11,7 +11,7 @@ pub const ZTaskContext = struct {
 // state `.canceled`.
 var g_d1: u32 = 0;
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 zfn worker() u32 {
@@ -29,8 +29,8 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    @cancel(task, .{});
-    while (task.state == .yielded) @resume(task, .{});
+    @cancel(task, {});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state != .canceled) return error.WantCanceled;
     if (g_d1 != 1) return error.ScopedDeferSkipped;
 }

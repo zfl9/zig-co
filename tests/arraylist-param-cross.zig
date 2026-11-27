@@ -3,13 +3,13 @@
 
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn sum_list(list: std.ArrayList(u32)) u32 {
-    _ = @yield();
+    @yield();
     var total: u32 = 0;
     for (list.items) |v| total += v;
     return total;
@@ -26,7 +26,7 @@ pub fn main() !void {
     try list.append(gpa, 30);
     const task = try @spawn(gpa, sum_list, .{list});
     defer task.free(gpa);
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 60) return error.Want60;
     std.debug.print("ok: ArrayList param\n", .{});
 }

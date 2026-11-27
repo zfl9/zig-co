@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // A local that declares an alignment override and crosses a suspend: promotion into the frame has
 // to keep what the declaration promised. Zig honors `align(N)` on a stack local, so a promoted one
@@ -13,7 +13,7 @@ pub const ZTaskContext = struct {
 zfn job() u32 {
     var arr: [8]u8 align(32) = [_]u8{0} ** 8;
     const before = @intFromPtr(&arr[0]) % 32;
-    _ = @yield();
+    @yield();
     const after = @intFromPtr(&arr[0]) % 32;
     if (before != 0 or after != 0) {
         std.debug.print("FAIL frame-align-32-cross: misaligned before={d} after={d}\n", .{ before, after });
@@ -26,7 +26,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 0) {
         std.debug.print("FAIL frame-align-32-cross: got {d} want 0\n", .{got});

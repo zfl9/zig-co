@@ -5,27 +5,27 @@
 // see the shape, because a defer body is analyzed first at depth 0 and re-analyzed only at the
 // exit point.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 var g: u32 = 0;
 
 zfn helper(v: u32) void {
     g += v;
-    _ = @yield();
+    @yield();
 }
 zfn leaf(v: u32) void {
     defer {
         zcall helper(v);
     }
     g += v;
-    _ = @yield();
+    @yield();
 }
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{1});
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
 }

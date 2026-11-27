@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Stress: two tasks alternating very deep (the reproduction shape for the unlowered-z-instruction pitfall) --
 // each task suspends 200 times inside a loop and they are resumed alternately 400 times.
@@ -13,7 +13,7 @@ zfn deep_a(n: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 1;
     while (i < n) : (i += 1) {
-        _ = @yield();
+        @yield();
         acc = acc + i * 3 + 1;
     }
     return acc;
@@ -22,7 +22,7 @@ zfn deep_b(m: u32) u32 {
     var i: u32 = 0;
     var acc: u32 = 2;
     while (i < m) : (i += 1) {
-        _ = @yield();
+        @yield();
         acc = acc + i * 5 + 7;
     }
     return acc;
@@ -42,11 +42,11 @@ pub fn main() !void {
     var round: usize = 0;
     while (!done_a or !done_b) {
         if (!done_a) {
-            if (ra.state == .yielded) @resume(ra, .{});
+            if (ra.state == .yielded) @resume(ra, {});
             if (ra.state == .done) done_a = true;
         }
         if (!done_b) {
-            if (rb.state == .yielded) @resume(rb, .{});
+            if (rb.state == .yielded) @resume(rb, {});
             if (rb.state == .done) done_b = true;
         }
         round += 1;

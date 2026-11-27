@@ -1,12 +1,12 @@
-// error: ZTaskContext.init must not take comptime parameters
+// error: ZContext.init must not take comptime parameters
 // A comptime argument would have to arrive as an interned value, and a spawn site's argument
 // tuple cannot carry one; refusing it here keeps the failure at the declaration instead of
 // leaving the monomorphizer to misread the assembled call.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn init(self: *@This(), comptime seed: u32) void {
         self.value = seed;
@@ -14,7 +14,7 @@ pub const ZTaskContext = struct {
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.value;
 }
 pub fn main() !void {

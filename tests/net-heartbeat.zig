@@ -7,9 +7,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = void;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 var g_beats: u32 = 0;
@@ -18,7 +18,7 @@ var g_stop: bool = false;
 zfn heartbeat() void {
     while (!g_stop) {
         g_beats += 1; // send one heartbeat
-        _ = @yield();
+        @yield();
     }
     // observes stop -> exits gracefully
 }
@@ -33,7 +33,7 @@ pub fn main() !void {
     while (task.state == .yielded) {
         round += 1;
         if (round > 100) return error.Stuck;
-        @resume(task, .{});
+        @resume(task, {});
         if (round == 5) g_stop = true; // notify stop at round 5
     }
     // Timing: g_stop is set only after round 5's resume returns -> the loop condition inside that

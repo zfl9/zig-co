@@ -3,9 +3,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const Phase = enum { first, second };
@@ -15,7 +15,7 @@ zfn worker(k: u32) u32 {
     sw: switch (@as(Phase, .first)) {
         .first => {
             acc +%= k;
-            _ = @yield();
+            @yield();
             continue :sw .second;
         },
         .second => {},
@@ -29,6 +29,6 @@ pub fn main() !void {
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, worker, .{9});
     defer t.free(alloc);
-    while (t.state == .yielded) @resume(t, .{});
+    while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 9) return error.ValueMismatch;
 }

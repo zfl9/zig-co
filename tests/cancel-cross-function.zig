@@ -3,18 +3,18 @@
 // never needs the spawn chain in scope.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 const TaskPtr = *@Task();
 zfn worker(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v + 1;
 }
 fn stopper(t: TaskPtr) void {
-    @cancel(t, .{});
-    while (t.state == .yielded) @resume(t, .{});
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
 }
 pub fn main() !void {
     var gpa_state: Heap = .{};

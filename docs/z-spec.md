@@ -93,8 +93,8 @@ zfn name(params) T { body }
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；
   泛型 f 按**实例化后**的 UserRet 逐个比较 —— 同一模板 `f(u8)` 可 spawn、`f(u16)` 被拒）
-- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ZTaskContext` 各字段默认值
-  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ZTaskContext`** ⇒ 字面量直接成该类型
+- @spawn 第 4 参**可选**（2026-09-20 用户决策）：省略 ≡ `.{ }`，即取 `ZContext` 各字段默认值
+  （无默认值的字段 ⇒ 编译错）；给出则该实参的**结果位置就是 `ZContext`** ⇒ 字面量直接成该类型
   （省略字段取默认值）、类型不符报**实参自身**的强转错误；参数个数不是 3/4 ⇒ `@spawn expects 3 or 4 arguments`
 - zcall callee 返回无限制（任何普通 fn 加 zfn 标记即可协程化）；**不设 Result 门** ——
   同一 zfn 经 zcall 使用时 UserRet 任意，只有作为 @spawn 目标时才比较
@@ -105,7 +105,7 @@ zfn name(params) T { body }
 // 声明钩子：**只声明类型/常量，不含行为**；
 // 结构体本体作为运行时载荷内联进 @Task()。
 // 声明序仅供阅读（实际偏移由自动布局决定）；pass 按**字段名**解析并校验索引与类型（`z_lowering.zig` 的 `TaskHead.resolve`，现位于 `src/z_lowering/TaskHead.zig`）。
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;                       // spawn 目标返回检查
     pub const ResumeArg = struct { fd: i32, ev: u32 }; // @yield 返回 / @resume 参数
     timer: ?Timer = null,  // ... 任意运行时 TCB 字段（可插拔）
@@ -134,13 +134,13 @@ pub const ZTaskContext = struct {
   （Sema 在无值读前返回、codegen 按 liveness 跳过它，body 没有 terminator；本仓只记账）。
 
 两族措辞：`… must not be comptime-only, found '<ty>'`、`… must be able to hold a value, found '<ty>'`；
-zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响。
+zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺省都是 `void`，不受影响；`ResumeArg` 取 `void` 使 `@yield()` 可直接作语句，无需 `_ =` 丢弃。
 
 ### 2. 类型层（编译器合成）
 
 ```zig
 @Task() = struct {
-    ctx: ZTaskContext or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
+    ctx: ZContext or struct{},   // 可插拔 TCB（内联；用户读 @task().ctx）
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
@@ -169,7 +169,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
   |---|---|---|---|---|
-  | 0 | `ctx` | `Context`（= `ZTaskContext` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
+  | 0 | `ctx` | `Context`（= `ZContext` 体；未声明时 `struct{}`） | `@spawn`：`init` 钩子或类型默认值 | 用户经 `@task().ctx` |
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u16`（= `A`，字节） | `@spawn` | load → 零扩展到 `usize` → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
@@ -380,7 +380,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 ### 5. 生命周期闭环
 
 #### 5.1 @spawn(alloc, f, args[, init_args]) —— 立即执行
-1. Sema 检查：f 是 zfn 且返回 == Result；root `ZTaskContext` 若声明 `init` / `on_finish`，其签名必须是
+1. Sema 检查：f 是 zfn 且返回 == Result；root `ZContext` 若声明 `init` / `on_finish`，其签名必须是
    `fn (*@This(), ...) void` / `fn (*@This(), *@Task()) void`（非泛型、无 `comptime` 形参），
    否则编译错。**零尺寸 ctx 不限制**（`less is more`：钩子只需一个指针，不需有数据可写）
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）

@@ -8,9 +8,9 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 zfn spinner(id: u32) u32 {
@@ -22,7 +22,7 @@ zfn spinner(id: u32) u32 {
     var round: u32 = 0;
     while (round < 3) : (round += 1) {
         sum += carried;
-        _ = @yield();
+        @yield();
     }
     return sum + id;
 }
@@ -34,7 +34,7 @@ pub fn main() !void {
     const t = try @spawn(alloc, spinner, .{7});
     defer t.free(alloc);
     while (t.state != .done) {
-        if (t.state == .yielded) @resume(t, .{});
+        if (t.state == .yielded) @resume(t, {});
     }
     if (t.state.done != 154) return error.Want154;
 }

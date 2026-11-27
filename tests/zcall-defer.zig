@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // defer interleaved with multiple z_calls (a user scenario):
 //   defer registration is expanded at compile time on the return path (in reverse); a suspend
@@ -12,7 +12,7 @@ pub const ZTaskContext = struct {
 //   across a suspend is not
 //   supported yet (variable spill-on-demand is a pending item -- the compiler aborts).
 zfn leaf(v: u32) u32 {
-    _ = @yield();
+    @yield();
     return v * 10;
 }
 zfn worker() u32 {
@@ -33,6 +33,6 @@ pub fn main() !void {
     defer task.free(alloc);
     // leaf(1) finishes -> worker suspends in leaf(2); leaf(2) finishes -> return ->
     // d3 d2 d1. Drive exactly to completion (re-driving done is UB).
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 30) return error.Want30;
 }

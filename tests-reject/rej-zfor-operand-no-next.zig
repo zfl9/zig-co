@@ -4,9 +4,9 @@
 // path instead of falling back to the ordinary for's indexable-operand message.
 const std = @import("std");
 
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 const NoNext = struct {

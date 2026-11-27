@@ -4,13 +4,13 @@
 // passes anything else is refused here instead of at a later stage that could only guess. `@cancel`
 // shares the handler and therefore the message (rej-cancel-task-operand.zig).
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 
 fn drive() void {
-    @resume(@as(u32, 42), .{});
+    @resume(@as(u32, 42), {});
 }
 
 pub fn main() void {

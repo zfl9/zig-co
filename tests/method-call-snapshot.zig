@@ -1,8 +1,8 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // Graduated from tests-bug/struct-method-call-link-crash.zig: a struct method
 // call snapshot read across a suspend.
@@ -34,7 +34,7 @@ zfn job() u32 {
     var c = Counter{ .n = 5 };
     const v = c.get();
     c.inc();
-    _ = @yield();
+    @yield();
     return v * 1000 + c.n;
 }
 
@@ -43,7 +43,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 5006) {
         std.debug.print("FAIL method-call-snapshot: got {d} want 5006\n", .{got});

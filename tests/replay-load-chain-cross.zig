@@ -6,9 +6,9 @@
 // Expected end state: the normal 2.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 };
 // [Replay-recompute survey A5] load binding followed by chained arithmetic: const v = x; const w = v*2;
 // x written to 5 afterwards. Semantics expect 2 (v lands in a snapshot slot = 1 -> w = 2); if w is
@@ -19,7 +19,7 @@ zfn job() u32 {
     const v = x;
     const w = v * 2;
     x = 5;
-    _ = @yield();
+    @yield();
     return w;
 }
 pub fn main() !void {
@@ -27,7 +27,7 @@ pub fn main() !void {
     defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{});
     defer task.free(gpa.allocator());
-    while (task.state == .yielded) @resume(task, .{});
+    while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 2) {
         std.debug.print("FAIL replay-load-chain: got {d} want 2\n", .{got});

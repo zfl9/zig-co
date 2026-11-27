@@ -163,7 +163,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
-- **批量 unit 的编译面是 unit，不是 case**：`run-tests.sh` 把同一 `ZTaskContext` 契约的用例编成一个
+- **批量 unit 的编译面是 unit，不是 case**：`run-tests.sh` 把同一 `ZContext` 契约的用例编成一个
   unit；keyword 只筛运行，**不改编译面**——同 unit 任一 case 编译失败会报给被选中的 case。要逐例编译 /
   隔离排障用 `ZIG_CO_NO_BATCH=1`。**它不是第二遍水线**（用户裁定 2026-11-09）：全量矩阵只跑批量
   这一遍，plan+batch 的加速就是为了让全量只付一次编译；该变量只留给逐例日志仪器
@@ -373,10 +373,10 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
 - **批量根是派生文件，不是用例**：`work/run-tests.sh` 先调用 `work/tools/gen-case-batches.py`，
-  把共享同一 `ZTaskContext` 契约的用例编译成一个隐藏根 `tests/.z-batch-<hash>.zig`，并写出
+  把共享同一 `ZContext` 契约的用例编译成一个隐藏根 `tests/.z-batch-<hash>.zig`，并写出
   `case -> unit -> run_arg` 的 plan；`run.sh` 每个 unit 只编译一次，每个 case 仍单独进程运行。
   批量键是 `Result` / `ResumeArg` 的精确类型；有 context 字段或 hook、命名类型、引用自身
-  `ZTaskContext`、自定义 `panic`/`@cImport` 等拿不准的形状退化为 legacy 单文件，绝不为了速度
+  `ZContext`、自定义 `panic`/`@cImport` 等拿不准的形状退化为 legacy 单文件，绝不为了速度
   改变语义。用例源文件保持独立可编译，
   批量根只是 derived：`/tests/.z-batch-*.zig` 进 `.gitignore`，由生成器按内容寻址覆盖，
   `--gc` 只允许手工或持有套件锁时清理陈旧根。`tests/lib/` 只放用例 import 的共享模块

@@ -3,20 +3,20 @@
 // gate (no new check needed); the terminal call runs to completion and never re-enters
 // the driver.
 const std = @import("std");
-pub const ZTaskContext = struct {
+pub const ZContext = struct {
     value: u32,
     pub const Result = u32;
-    pub const ResumeArg = struct {};
+    pub const ResumeArg = void;
 
     pub fn on_finish(self: *@This(), task: *@Task()) void {
         _ = self;
         _ = task;
-        _ = @yield();
+        @yield();
     }
 };
 
 zfn leaf() u32 {
-    _ = @yield();
+    @yield();
     return @task().ctx.value;
 }
 pub fn main() !void {
