@@ -4,6 +4,7 @@
 // observable is the object it borrowed: the iterator advances and the final state is the one the
 // last `next` wrote.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -35,9 +36,9 @@ zfn worker() u32 {
 
 pub fn main() !void {
     g_it = .{ .left = 3 };
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const task = try @spawn(alloc, worker, .{});
     while (task.state == .yielded) @resume(task, {});

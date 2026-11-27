@@ -1,6 +1,7 @@
 // Receiver forms a zfn `next` can declare: `Self` by value and `*const Self`. Neither can
 // advance state inside the object, so both drive a cursor that lives elsewhere.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -53,9 +54,9 @@ zfn byConstPointer() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     g_cursor = 0;
     const value = try @spawn(alloc, byValue, .{});

@@ -26,6 +26,7 @@
 // Pinned (2026-11-14): the normal run completes 1,060 in 4 drives with all three defers run; the
 // three cancel runs all end `.canceled` with the defer counts above and `g_tail == 0`.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -88,9 +89,9 @@ fn expectCounts(want: DeferCounts) !void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // Completion: the drive schedule the cancel runs below index into. Four drives means spawn plus
     // three resumes, one per level, which is what makes n = 0, 1 and 2 address the three park points.

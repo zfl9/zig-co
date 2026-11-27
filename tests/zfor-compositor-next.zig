@@ -1,6 +1,7 @@
 // A compositor `next`: an incomplete frame triggers a `zcall` to an I/O leaf, so one logical
 // call to `next` spans several drives. The parse position must stay in `next`'s own frame.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -43,9 +44,9 @@ zfn sum() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const task = try @spawn(alloc, sum, .{});
     while (task.state == .yielded) @resume(task, {});

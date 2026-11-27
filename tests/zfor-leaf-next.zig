@@ -2,6 +2,7 @@
 // `zcall` that suspends once. The loop must see N+1 logical calls (N elements plus the
 // terminating null), in order, and the iterator state must survive each suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -34,9 +35,9 @@ zfn sum() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const task = try @spawn(alloc, sum, .{});
     while (task.state == .yielded) @resume(task, {});

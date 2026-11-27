@@ -1,6 +1,7 @@
 // `next` returning `?E!T`: the optional is the loop protocol's, and the payload is an error union
 // the body handles with `if`/`else` or `try` (the loop itself has no error channel).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -60,9 +61,9 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const task = try @spawn(alloc, worker, .{});
     while (task.state == .yielded) @resume(task, {});

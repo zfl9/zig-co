@@ -1,6 +1,7 @@
 // The condition is evaluated for every iteration even when the body captures nothing, and a
 // `break` ends the loop without a further `next` call.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -41,9 +42,9 @@ zfn breakEarly() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const discarded = try @spawn(alloc, discardCapture, .{});
     while (discarded.state == .yielded) @resume(discarded, {});

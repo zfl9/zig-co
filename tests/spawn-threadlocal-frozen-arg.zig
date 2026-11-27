@@ -12,6 +12,7 @@
 // spawn point does. A per-drive re-evaluation of the argument would flip these two assertions, and
 // that semantics is refused in `docs/closed-issues.md`.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -40,9 +41,10 @@ fn drive(shared: *Shared) void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), store_arg, .{&g});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), store_arg, .{&g});
+    defer t.free(heap.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});

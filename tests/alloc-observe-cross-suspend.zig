@@ -14,6 +14,7 @@
 // same-segment side: the address never crosses, so that local stays on the stack and the rule must
 // not promote a read by itself.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -102,9 +103,9 @@ zfn observations_before_yield() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     {
         const task = try @spawn(alloc, compare_after_yield, .{});

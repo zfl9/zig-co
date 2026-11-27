@@ -1,6 +1,7 @@
 // `zfor (it, 0..)`: the index and the payload both cross the condition site's suspension, and
 // `else` runs only on natural exhaustion (a `break` skips it).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -49,9 +50,9 @@ zfn breakSkipsElse() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // 0 + 0, 10 + 1, 20 + 2.
     const indexed = try @spawn(alloc, sumWithIndex, .{});

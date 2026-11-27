@@ -4,6 +4,7 @@
 // `*Self`; `&place` + `Self` seeing a body write on the next call; `&place` + `*const Self`
 // through an external cursor; a `Self` receiver over a copied value.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -134,9 +135,9 @@ zfn sumSelfCopy() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const temporary = try @spawn(alloc, sumTemporary, .{});
     while (temporary.state == .yielded) @resume(temporary, {});

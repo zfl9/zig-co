@@ -1,6 +1,7 @@
 // A resource-owning iterator is cleaned up by an explicit block-scoped `defer`, not by the loop:
 // the defer runs exactly once on exhaustion, on `break`, and on an early `return`.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -62,9 +63,9 @@ zfn earlyReturn(stop: bool) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const done = try @spawn(alloc, exhausted, .{});
     while (done.state == .yielded) @resume(done, {});

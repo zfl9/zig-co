@@ -2,6 +2,7 @@
 // may start anywhere. It contributes a counter, never a length, so the iterator alone decides
 // when the loop stops; the index and the payload both cross the condition site's suspension.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -50,9 +51,9 @@ zfn startedRange() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const zero = try @spawn(alloc, fromZero, .{});
     while (zero.state == .yielded) @resume(zero, {});

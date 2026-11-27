@@ -3,6 +3,7 @@
 // address -- exactly once. The delivered `?T` is never observed: no body, no else, and no further
 // `next` call.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -46,9 +47,9 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const normal = try @spawn(alloc, worker, .{});
     while (normal.state == .yielded) @resume(normal, {});

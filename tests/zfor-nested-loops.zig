@@ -1,6 +1,7 @@
 // Two zfor sites nested in one zfn: each keeps its own child frame, payload slot and iterator
 // state, so an inner suspension cannot disturb the outer loop's condition.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -48,9 +49,9 @@ zfn sequential() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // (0+1+2) + (10+11+12) = 36.
     const nested = try @spawn(alloc, crossed, .{});

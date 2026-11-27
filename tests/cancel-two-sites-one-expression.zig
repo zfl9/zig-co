@@ -24,6 +24,7 @@
 // on the cooperative return the cancel drives. Pinned (2026-11-14): `g_*_tail` stay 0, the
 // second-site cleanup reads 30 (f(3) * 10), and both terminal states are `.canceled`.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -89,9 +90,9 @@ zfn cancel_at_second_site() u32 {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    defer _ = gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     {
         const task = try @spawn(alloc, cancel_at_first_site, .{});
