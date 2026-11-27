@@ -23,9 +23,9 @@ zfn comp() u32 {
     return g; // 1; g==10001 after the defer
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
     defer settle_and_free(t, alloc);

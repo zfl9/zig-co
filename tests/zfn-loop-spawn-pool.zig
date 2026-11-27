@@ -26,24 +26,24 @@ zfn leaf(v: u32) error{OutOfMemory}!u32 {
 
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
-zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
+zfn mid(alloc: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     @yield();
     var sum: u32 = 0;
     var i: u32 = 0;
     while (i < n) : (i += 1) {
-        const task = try @spawn(gpa, leaf, .{i + 1});
-        defer task.free(gpa);
+        const task = try @spawn(alloc, leaf, .{i + 1});
+        defer task.free(alloc);
         while (task.state == .yielded) @resume(task, {});
         sum += try task.state.done;
     }
     return sum;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{ gpa, 4 });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{ alloc, 4 });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     // sum = (1+2+3+4)*10 = 100
     const got: u32 = try task.state.done;

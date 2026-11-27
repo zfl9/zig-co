@@ -82,9 +82,9 @@ fn drive(alloc: std.mem.Allocator, comptime f: anytype, args: anytype, resume_ar
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     if (try drive(alloc, yield_same_segment, .{}, 4) != 5) return error.YieldSameSegmentWant5;
     if (try drive(alloc, yield_crossing, .{}, 4) != 5) return error.YieldCrossingWant5;
     if (try drive(alloc, yield_loop_same_segment, .{3}, 7) != 21) return error.YieldLoopSameSegmentWant21;

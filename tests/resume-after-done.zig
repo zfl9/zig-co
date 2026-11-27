@@ -11,9 +11,9 @@ zfn worker() u32 {
     return 7;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // Spawn already consumed the @yield -> one drive finishes; ldone is observed

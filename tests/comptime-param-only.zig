@@ -15,9 +15,9 @@ zfn f(comptime T: type, comptime n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, f, .{ u32, 42 });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

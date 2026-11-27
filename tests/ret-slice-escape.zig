@@ -15,10 +15,10 @@ zfn job() []u32 {
     return &buf;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), job, .{});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), job, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     const got: []u32 = task.state.done;
     std.debug.print("ret-slice-escape: got={d},{d},{d},{d}\n", .{ got[0], got[1], got[2], got[3] });

@@ -27,14 +27,14 @@ fn cancel_one(alloc: std.mem.Allocator) !void {
     if (task.state != .canceled) return error.WantCanceled;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const got = try drive_one(gpa, 4);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const got = try drive_one(alloc, 4);
     if (got != 12) {
         std.debug.print("FAIL drive_one: got {d} want 12\n", .{got});
         return error.ValueMismatch;
     }
-    try cancel_one(gpa);
+    try cancel_one(alloc);
     std.debug.print("ok spawn-anywhere-ordinary-fn: {d} canceled\n", .{got});
 }

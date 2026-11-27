@@ -17,9 +17,9 @@ zfn counter(limit: u32) u32 {
 // `pl_op`, next to the bodies) and the back edge has to keep handing the next operand back. Both
 // arms are entered, which is what says the arms the rewrite did not touch stayed intact.
 fn drive() !u32 {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 3)});
     defer task.free(alloc);
     var rounds: u32 = 0;

@@ -18,9 +18,9 @@ zfn counter(limit: u32) u32 {
 // re-serializes the whole switch payload: an arm whose items or ranges were dropped would stop
 // matching, and one whose body was lost would never resume its task.
 fn drive(which: u32) !u32 {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 3)});
     defer task.free(alloc);
     switch (which) {

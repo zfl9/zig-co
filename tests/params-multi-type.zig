@@ -13,9 +13,9 @@ zfn worker(n: u32, p: Point, b: bool) u32 {
     return r + n + @intFromBool(b); // 30 + 2 + 1 = 33
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{ 2, Point{ .x = 10, .y = 20 }, true });
     defer task.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).

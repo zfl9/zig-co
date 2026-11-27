@@ -45,9 +45,9 @@ zfn caller(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // n = 2: acc = 1; r = callee(1) = 10; acc = 11; acc = 12; r = callee(12) = 43; acc = 55.
     const t = try @spawn(alloc, caller, .{2});
     defer t.free(alloc);

@@ -21,9 +21,9 @@ zfn outer(comptime T: type, v: T) T {
     return @as(T, @intCast(tmp));
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, outer, .{ u32, @as(u32, 7) });
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

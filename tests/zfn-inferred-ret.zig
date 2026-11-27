@@ -16,16 +16,16 @@ zfn half(id: u32) !u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const ok_task = try @spawn(gpa, half, .{4});
-    defer ok_task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const ok_task = try @spawn(alloc, half, .{4});
+    defer ok_task.free(alloc);
     while (ok_task.state == .yielded) @resume(ok_task, {});
     const ok_value = ok_task.state.done catch return error.UnexpectedError;
     if (ok_value != 8) return error.WrongResult;
-    const err_task = try @spawn(gpa, half, .{11});
-    defer err_task.free(gpa);
+    const err_task = try @spawn(alloc, half, .{11});
+    defer err_task.free(alloc);
     while (err_task.state == .yielded) @resume(err_task, {});
     if (err_task.state.done != error.TooBig) return error.WrongError;
 }

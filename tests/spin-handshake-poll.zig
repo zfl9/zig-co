@@ -31,13 +31,13 @@ zfn consumer() u32 {
     return data + spins;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const rp = try @spawn(gpa, producer, .{});
-    defer rp.free(gpa);
-    const t_c = try @spawn(gpa, consumer, .{});
-    defer t_c.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const rp = try @spawn(alloc, producer, .{});
+    defer rp.free(alloc);
+    const t_c = try @spawn(alloc, consumer, .{});
+    defer t_c.free(alloc);
     while (rp.state == .yielded) @resume(rp, {});
     while (t_c.state == .yielded) @resume(t_c, {});
     if (t_c.state.done != 100) {

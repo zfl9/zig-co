@@ -12,9 +12,9 @@ zfn worker(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const N = 100;
     const first = try @spawn(a, worker, .{@as(u32, 0)});
     const TaskPtr = @TypeOf(first);

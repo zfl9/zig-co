@@ -52,9 +52,9 @@ zfn worker_computed(v: u32) u32 {
     return x;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     {
         const task = try @spawn(alloc, worker_forwarded, .{5});
         defer task.free(alloc);

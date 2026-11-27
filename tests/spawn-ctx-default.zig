@@ -19,11 +19,11 @@ zfn read_marker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, read_marker, .{});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, read_marker, .{});
+    defer task.free(alloc);
     // Written before the first lowered zfn call, so it is observable without any resume.
     if (task.ctx.marker != 0x5A5A5A5A) return error.CtxNotDefault;
     while (task.state == .yielded) @resume(task, {});

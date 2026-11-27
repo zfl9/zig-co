@@ -27,12 +27,12 @@ zfn orchestrator(buf: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var buf: u32 = 0;
-    const task = try @spawn(gpa, orchestrator, .{&buf});
-    defer task.free(gpa);
+    const task = try @spawn(alloc, orchestrator, .{&buf});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (buf != 999 or task.state.done != 999) {
         return error.Want999;

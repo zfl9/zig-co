@@ -18,9 +18,9 @@ zfn headAny(a: anytype, x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, headAny, .{ Empty{}, 10 });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

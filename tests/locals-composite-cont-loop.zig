@@ -21,9 +21,9 @@ zfn worker() u32 {
     return arr[0] * 10 + i;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // The spawn runs to the yield; one drive completes the task.

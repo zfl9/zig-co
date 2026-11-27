@@ -18,9 +18,9 @@ zfn job(comptime c: bool) u32 {
     }
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, job, .{true});
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

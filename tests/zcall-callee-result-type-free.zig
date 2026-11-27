@@ -23,10 +23,10 @@ zfn caller(a: u32, b: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const t = try @spawn(gpa.allocator(), caller, .{ 5, 7 });
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), caller, .{ 5, 7 });
+    defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     if (t.state.done != 12) return error.BadResult;
 }

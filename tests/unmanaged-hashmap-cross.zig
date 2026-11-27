@@ -19,10 +19,10 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     return m.get("a").? + m.get("b").?;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), job, .{heap.allocator()});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 42) {

@@ -20,10 +20,10 @@ zfn probe() u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), probe, .{});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), probe, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 8) {
         std.debug.print("FAIL region-loop-inarm: got {d}\n", .{task.state.done});

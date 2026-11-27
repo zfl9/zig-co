@@ -13,9 +13,9 @@ zfn counter() u32 {
     return i;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{});
     defer task.free(alloc);
     // 3 yields, 3 drives (the spawn runs to the first yield).

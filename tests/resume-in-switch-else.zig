@@ -23,9 +23,9 @@ zfn counter(limit: u32) u32 {
     return limit;
 }
 fn drive(sel: u32) !u32 {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 2)});
     defer task.free(alloc);
     switch (sel) {

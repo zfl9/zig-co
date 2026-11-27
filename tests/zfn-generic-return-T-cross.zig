@@ -14,9 +14,9 @@ zfn gen(comptime T: type, v: T) T {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const gpa_alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const gpa_alloc = heap.allocator();
     const t1 = try @spawn(gpa_alloc, gen, .{ u32, @as(u32, 42) });
     defer t1.free(gpa_alloc);
     while (t1.state == .yielded) @resume(t1, {});

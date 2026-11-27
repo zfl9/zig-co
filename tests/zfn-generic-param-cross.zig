@@ -16,9 +16,9 @@ zfn gen(comptime T: type, s: []const T) usize {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const arr = [_]u8{ 1, 2, 3 };
     const task = try @spawn(alloc, gen, .{ u8, &arr });
     defer task.free(alloc);

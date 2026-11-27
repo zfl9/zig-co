@@ -17,11 +17,11 @@ zfn job(sl: []u32) u32 {
     return v * 10 + sl[1];
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
+    var heap: Heap = .{};
+    defer heap.deinit();
     var buf: [2]u32 = .{ 5, 0 };
-    const task = try @spawn(gpa.allocator(), job, .{buf[0..]});
-    defer task.free(gpa.allocator());
+    const task = try @spawn(heap.allocator(), job, .{buf[0..]});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 59 or buf[1] != 9) {

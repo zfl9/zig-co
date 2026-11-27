@@ -27,9 +27,9 @@ zfn loop() u32 {
     }
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t = try @spawn(alloc, loop, .{});
     defer t.free(alloc);
     switch (t.state) {

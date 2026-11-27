@@ -21,11 +21,11 @@ zfn count() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, count, .{});
-    defer settle_and_free(task, gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, count, .{});
+    defer settle_and_free(task, alloc);
     if (task.ctx.counter != 0) return error.CtxNotDefault;
     @resume(task, 5);
     if (task.state != .yielded) return error.NotYielded;

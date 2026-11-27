@@ -45,9 +45,9 @@ zfn cross_value_arg(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task_a = try @spawn(alloc, guard_between, .{@as(u32, 5)});
     defer task_a.free(alloc);
     while (task_a.state == .yielded) @resume(task_a, {});

@@ -26,9 +26,9 @@ zfn driver() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, driver, .{}); // runs to the first suspend point (worker's z_yield #1)
     defer task.free(alloc);
     var resumes: u32 = 0;

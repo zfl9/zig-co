@@ -22,10 +22,10 @@ zfn worker() ?noreturn {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const t = try @spawn(gpa_state.allocator(), worker, .{});
-    defer settle_and_free(t, gpa_state.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), worker, .{});
+    defer settle_and_free(t, heap.allocator());
     if (t.state != .yielded) return error.BadFirstDrive;
     @resume(t, {});
     switch (t.state) {

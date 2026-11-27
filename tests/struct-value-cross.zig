@@ -15,10 +15,10 @@ zfn job() u32 {
     return p.a * 100 + p.c;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const task = try @spawn(gpa_state.allocator(), job, .{});
-    defer task.free(gpa_state.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), job, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = task.state.done;
     if (got != 507) {

@@ -22,9 +22,9 @@ zfn comp() u32 {
     return acc; // g=1,3,6 -> acc=1,4,10
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
     defer t.free(alloc);

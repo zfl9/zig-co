@@ -11,9 +11,9 @@ zfn inner(v: @Vector(4, u32)) u32 {
     return v[0] + v[3];
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var v: @Vector(4, u32) = .{ 100, 200, 300, 400 };
     _ = &v;
     const task = try @spawn(alloc, inner, .{v});

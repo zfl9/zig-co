@@ -32,9 +32,9 @@ zfn top(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // The success chain: top(0) -> mid(0+1=1) -> leaf(1*2=2) -> 2+1=3; after the return, each segment yields
     const task = try @spawn(alloc, top, .{0});
     defer task.free(alloc);

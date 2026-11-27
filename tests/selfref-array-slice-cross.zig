@@ -19,11 +19,11 @@ zfn job() u32 {
     return s[0].link.?.val * 100 + s[0].link.?.link.?.val;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, job, .{});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, job, .{});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 320) {
         std.debug.print("FAIL selfref-slice: {d}\n", .{task.state.done});

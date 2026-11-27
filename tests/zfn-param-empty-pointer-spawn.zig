@@ -19,9 +19,9 @@ zfn deref(e: Empty, p: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     var value: u32 = 77;
     const t = try @spawn(a, deref, .{ Empty{}, &value });
     defer t.free(a);

@@ -21,11 +21,11 @@ zfn cooperator() u32 {
     return 5;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, cooperator, .{});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, cooperator, .{});
+    defer task.free(alloc);
     if (task.state != .yielded) return error.WantYieldedAfterSpawn;
     if (g_parks != 1) return error.FirstParkMissing;
     @cancel(task, {});

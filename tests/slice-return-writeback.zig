@@ -17,12 +17,12 @@ zfn fill_slice(buf: []u32) []u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var buf: [4]u32 = .{ 1, 2, 3, 4 };
-    const task = try @spawn(gpa, fill_slice, .{&buf});
-    defer task.free(gpa);
+    const task = try @spawn(alloc, fill_slice, .{&buf});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     // the returned slice should point at main's buf (the write-back takes effect)
     const s = task.state.done;

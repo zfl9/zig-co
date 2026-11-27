@@ -26,11 +26,11 @@ zfn mid(n: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{3});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{3});
+    defer task.free(alloc);
     // No yield: already done if it compiles (re-driving done is UB).
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 6) return error.Bad;

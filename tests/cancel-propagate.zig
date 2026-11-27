@@ -18,9 +18,9 @@ zfn worker() u32 {
     return r + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Scenario A: cancel during the suspend -> propagation (worker finishes early, no printing)
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
@@ -29,9 +29,9 @@ pub fn main() !void {
 }
 // Scenario B: no cancel -> the normal path (prints no-cancel)
 pub fn main2() !void {
-    var gpa2: Heap = .{};
-    defer gpa2.deinit();
-    const alloc2 = gpa2.allocator();
+    var heap2: Heap = .{};
+    defer heap2.deinit();
+    const alloc2 = heap2.allocator();
     const t2 = try @spawn(alloc2, worker, .{});
     defer t2.free(alloc2);
     while (t2.state == .yielded) @resume(t2, {});

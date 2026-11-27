@@ -30,10 +30,10 @@ def emit_prologue(zfn: bool = True) -> None:
 def emit_spawn_main(zfn_name: str) -> None:
     """Drive the probe to completion, so a run measures the resume path instead of one spawn."""
     print("pub fn main() !void {")
-    print("    var gpa: Heap = .{};")
-    print("    defer gpa.deinit();")
-    print(f"    const task = try @spawn(gpa.allocator(), {zfn_name}, .{{7}});")
-    print("    defer task.free(gpa.allocator());")
+    print("    var heap: Heap = .{};")
+    print("    defer heap.deinit();")
+    print(f"    const task = try @spawn(heap.allocator(), {zfn_name}, .{{7}});")
+    print("    defer task.free(heap.allocator());")
     print("    while (task.state == .yielded) @resume(task, {});")
     print('    std.debug.print("ok {d}\\n", .{task.state.done});')
     print("}")

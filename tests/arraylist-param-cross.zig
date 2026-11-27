@@ -16,16 +16,16 @@ zfn sum_list(list: std.ArrayList(u32)) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var list: std.ArrayList(u32) = .empty;
-    defer list.deinit(gpa);
-    try list.append(gpa, 10);
-    try list.append(gpa, 20);
-    try list.append(gpa, 30);
-    const task = try @spawn(gpa, sum_list, .{list});
-    defer task.free(gpa);
+    defer list.deinit(alloc);
+    try list.append(alloc, 10);
+    try list.append(alloc, 20);
+    try list.append(alloc, 30);
+    const task = try @spawn(alloc, sum_list, .{list});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 60) return error.Want60;
     std.debug.print("ok: ArrayList param\n", .{});

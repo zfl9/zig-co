@@ -18,9 +18,9 @@ zfn worker() u32 {
     return use_ptr(&i) + i; // Segment 1: &i passed as an argument plus a frame-slot read of i
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer settle_and_free(task, alloc);
     // One yield: one drive completes (re-driving done is UB).

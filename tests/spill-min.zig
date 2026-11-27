@@ -18,9 +18,9 @@ zfn leaf(out: *u32) void {
     out.* = x + g; // R use point: x reloaded through the frame
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var out: u32 = 0;
     g = 0;
     const t = try @spawn(alloc, leaf, .{&out});

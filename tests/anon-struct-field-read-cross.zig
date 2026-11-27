@@ -20,10 +20,10 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), job, .{});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), job, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok: {d}\n", .{task.state.done});
     if (task.state.done != 5009) {

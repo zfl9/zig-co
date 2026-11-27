@@ -33,9 +33,9 @@ zfn alignedLocal(x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     inline for (.{ .{ base, 2 }, .{ zeroLocal, 1 }, .{ alignedLocal, 1 } }) |case| {
         const t = try @spawn(a, case[0], .{case[1]});
         defer t.free(a);

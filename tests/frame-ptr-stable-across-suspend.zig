@@ -18,11 +18,11 @@ zfn job() u32 {
     return v; // Writing through the in-frame pointer, v reads back 9
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, job, .{});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, job, .{});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 9) {
         std.debug.print("FAIL frame-ptr-stable: {d}\n", .{task.state.done});

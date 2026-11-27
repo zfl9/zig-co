@@ -17,9 +17,9 @@ zfn worker(flag: bool) u32 {
     }
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Interleaved driving: the true branch yields once, the false branch twice.
     // (Re-driving a done task is UB, so each task is driven exactly to completion.)
     const t1 = try @spawn(alloc, worker, .{true});

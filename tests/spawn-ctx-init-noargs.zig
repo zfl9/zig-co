@@ -29,13 +29,13 @@ zfn omitted_tuple() void {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const first = try @spawn(gpa, explicit_tuple, .{}, .{});
-    defer first.free(gpa);
-    const second = try @spawn(gpa, omitted_tuple, .{});
-    defer second.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const first = try @spawn(alloc, explicit_tuple, .{}, .{});
+    defer first.free(alloc);
+    const second = try @spawn(alloc, omitted_tuple, .{});
+    defer second.free(alloc);
     if (seen_explicit != 7) return error.ExplicitTupleNotConstructed;
     if (seen_omitted != 7) return error.OmittedArgumentNotConstructed;
     if (first.ctx.counter != 7 or second.ctx.counter != 7) return error.HeadNotConstructed;

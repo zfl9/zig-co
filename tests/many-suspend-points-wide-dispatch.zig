@@ -25,9 +25,9 @@ zfn many_suspend_points(x0: u32) u32 {
     return x;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, many_suspend_points, .{7});
     defer task.free(alloc);
     while (task.state == .yielded) {

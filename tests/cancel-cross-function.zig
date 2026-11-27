@@ -17,9 +17,9 @@ fn stopper(t: TaskPtr) void {
     while (t.state == .yielded) @resume(t, {});
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, worker, .{@as(u32, 41)});
     defer t.free(a);
     stopper(t);

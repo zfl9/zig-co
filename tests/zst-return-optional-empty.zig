@@ -16,9 +16,9 @@ zfn worker() ?Empty {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

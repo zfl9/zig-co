@@ -23,9 +23,9 @@ zfn worker() u32 {
     return grid[0].x * 100 + grid[1].y;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});

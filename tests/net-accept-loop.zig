@@ -28,9 +28,9 @@ zfn conn(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const c0 = try @spawn(alloc, conn, .{0});
     defer c0.free(alloc);
     const c1 = try @spawn(alloc, conn, .{1});

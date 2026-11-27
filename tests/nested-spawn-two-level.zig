@@ -23,9 +23,9 @@ zfn leaf(x: u32) error{OutOfMemory}!u32 {
 }
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
-zfn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
-    const sub = try @spawn(gpa, leaf, .{7});
-    defer sub.free(gpa);
+zfn mid(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
+    const sub = try @spawn(alloc, leaf, .{7});
+    defer sub.free(alloc);
     // wait for the spawned task to finish
     while (sub.state == .yielded) @resume(sub, {});
     // leaf's second role: zcall callee (non-root; callee R is unrestricted there).
@@ -33,11 +33,11 @@ zfn mid(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
     return (try sub.state.done) + direct + 1;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{gpa});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{alloc});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 111) {

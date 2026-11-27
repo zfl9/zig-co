@@ -15,11 +15,11 @@ zfn leaf(out: *u32) void {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
+    var heap: Heap = .{};
+    defer heap.deinit();
     var out: u32 = 0;
-    const t = try @spawn(gpa.allocator(), leaf, .{&out});
-    defer settle_and_free(t, gpa.allocator());
+    const t = try @spawn(heap.allocator(), leaf, .{&out});
+    defer settle_and_free(t, heap.allocator());
     @resume(t, 41);
     if (out != 41) return error.BadArg;
     switch (t.state) {

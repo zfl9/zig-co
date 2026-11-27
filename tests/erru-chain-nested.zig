@@ -30,18 +30,18 @@ zfn handler(id: u32) E!u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Scenario A: the success path
-    const t_a = try @spawn(gpa, handler, .{5});
-    defer t_a.free(gpa);
+    const t_a = try @spawn(alloc, handler, .{5});
+    defer t_a.free(alloc);
     while (t_a.state == .yielded) @resume(t_a, {});
     const va: u32 = try t_a.state.done;
     if (va != 51) return error.AWant51;
     // Scenario B: the error path (id=0 -> NotFound propagates)
-    const t_b = try @spawn(gpa, handler, .{0});
-    defer t_b.free(gpa);
+    const t_b = try @spawn(alloc, handler, .{0});
+    defer t_b.free(alloc);
     while (t_b.state == .yielded) @resume(t_b, {});
     const vb = t_b.state.done catch |err| blk: {
         if (err != error.NotFound) return error.BWantNotFound;

@@ -41,9 +41,9 @@ zfn sumTemporary() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const borrowed = try @spawn(alloc, sumBorrowed, .{});
     defer borrowed.free(alloc);

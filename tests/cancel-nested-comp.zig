@@ -33,9 +33,9 @@ zfn outer(v: u32) u32 {
     return r + 999; // never runs
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t = try @spawn(alloc, outer, .{@as(u32, 1)});
     defer settle_and_free(t, alloc);

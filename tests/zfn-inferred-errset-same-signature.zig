@@ -32,17 +32,17 @@ zfn inferred_b(id: u32) !u32 {
 }
 
 pub fn main() !void {
-    const gpa = std.heap.page_allocator;
+    const alloc = std.heap.page_allocator;
 
-    const ok = try @spawn(gpa, declared, .{7});
-    defer ok.free(gpa);
+    const ok = try @spawn(alloc, declared, .{7});
+    defer ok.free(alloc);
     while (ok.state == .yielded) @resume(ok, {});
     if (ok.state.done) |value| {
         if (value != 7) return error.DeclaredWrongValue;
     } else |_| return error.DeclaredFailed;
 
-    const a_err = try @spawn(gpa, inferred_a, .{1});
-    defer a_err.free(gpa);
+    const a_err = try @spawn(alloc, inferred_a, .{1});
+    defer a_err.free(alloc);
     while (a_err.state == .yielded) @resume(a_err, {});
     if (a_err.state.done) |_| {
         return error.AMissingError;
@@ -50,8 +50,8 @@ pub fn main() !void {
         if (err != error.A) return error.AWrongError;
     }
 
-    const b_err = try @spawn(gpa, inferred_b, .{2});
-    defer b_err.free(gpa);
+    const b_err = try @spawn(alloc, inferred_b, .{2});
+    defer b_err.free(alloc);
     while (b_err.state == .yielded) @resume(b_err, {});
     if (b_err.state.done) |_| {
         return error.BMissingError;
@@ -59,15 +59,15 @@ pub fn main() !void {
         if (err != error.B) return error.BWrongError;
     }
 
-    const a_ok = try @spawn(gpa, inferred_a, .{3});
-    defer a_ok.free(gpa);
+    const a_ok = try @spawn(alloc, inferred_a, .{3});
+    defer a_ok.free(alloc);
     while (a_ok.state == .yielded) @resume(a_ok, {});
     if (a_ok.state.done) |value| {
         if (value != 3) return error.AWrongValue;
     } else |_| return error.AUnexpectedError;
 
-    const b_ok = try @spawn(gpa, inferred_b, .{4});
-    defer b_ok.free(gpa);
+    const b_ok = try @spawn(alloc, inferred_b, .{4});
+    defer b_ok.free(alloc);
     while (b_ok.state == .yielded) @resume(b_ok, {});
     if (b_ok.state.done) |value| {
         if (value != 4) return error.BWrongValue;

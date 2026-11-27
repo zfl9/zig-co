@@ -315,10 +315,10 @@ zfn suspend_point_dense(x0: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), suspend_point_dense, .{7});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), suspend_point_dense, .{7});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     std.debug.print("ok {d}\n", .{task.state.done});
 }

@@ -15,12 +15,12 @@ zfn fill(buf: []u32, size: usize) u32 {
     return @intCast(size);
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var buf: [8]u32 = undefined;
-    const task = try @spawn(gpa, fill, .{ &buf, @as(usize, 8) });
-    defer task.free(gpa);
+    const task = try @spawn(alloc, fill, .{ &buf, @as(usize, 8) });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 8 or buf[7] != 14) {
         std.debug.print("FAIL comptime-const-arg: {d} {d}\n", .{ task.state.done, buf[7] });

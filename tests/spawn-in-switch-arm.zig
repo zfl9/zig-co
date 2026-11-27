@@ -17,9 +17,9 @@ zfn counter(limit: u32) u32 {
 // it was not rewriting (a dropped arm would fail to match at runtime, a corrupted one would hand
 // back another arm's value).
 fn drive(which: u32) !u32 {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = switch (which) {
         0 => try @spawn(alloc, counter, .{@as(u32, 1)}),
         1, 2 => try @spawn(alloc, counter, .{@as(u32, 2)}),

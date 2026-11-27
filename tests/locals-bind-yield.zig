@@ -28,9 +28,9 @@ zfn caller() u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, caller, .{});
     defer task.free(alloc);
     // The bare suspension this case was written with now rides the `yield_leaf` call

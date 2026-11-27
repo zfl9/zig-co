@@ -31,10 +31,10 @@ zfn store_through_field() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const t = try @spawn(gpa.allocator(), store_through_field, .{});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), store_through_field, .{});
+    defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;

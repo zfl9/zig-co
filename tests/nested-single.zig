@@ -14,9 +14,9 @@ zfn caller() u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, caller, .{});
     defer settle_and_free(task, alloc);
     // Single yield chain finishes on the first resume; ldone via state re-read

@@ -78,9 +78,9 @@ zfn big_frame() u32 {
         l20 + l21 + l22 + l23 + l24 + l25 + l26 + l27 + l28 + l29;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t = try @spawn(alloc, big_frame, .{});
     defer t.free(alloc);
     while (t.state == .yielded) @resume(t, {});

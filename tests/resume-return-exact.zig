@@ -22,9 +22,9 @@ zfn linear(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, linear, .{7});
     defer settle_and_free(task, alloc);
     // @spawn has already run to the first @yield. The first @resume continues:

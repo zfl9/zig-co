@@ -21,9 +21,9 @@ zfn mixed(comptime e: Empty, comptime T: type, comptime v: void, x: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, mixed, .{ Empty{}, void, {}, 41 });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

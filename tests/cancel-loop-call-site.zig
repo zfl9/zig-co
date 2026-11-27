@@ -26,9 +26,9 @@ zfn worker() u32 {
     return g_d1 + g_d2;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     @cancel(task, {});

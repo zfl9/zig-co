@@ -41,7 +41,7 @@ zfn worker(n: u32) u32 {
 
 pub fn main() !void {
     var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
+    defer std.debug.assert(gpa.deinit() == .ok);
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{5}); // 分配 Task + 帧；驱动一次
     defer task.free(alloc);

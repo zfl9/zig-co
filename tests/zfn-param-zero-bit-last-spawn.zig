@@ -19,9 +19,9 @@ zfn tailEmpty(x: u32, e: Empty) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, tailEmpty, .{ 10, Empty{} });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

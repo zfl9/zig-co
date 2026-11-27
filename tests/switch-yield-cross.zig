@@ -25,9 +25,9 @@ zfn pick(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     for ([_]u32{ 0, 1, 2 }) |n| {
         const t = try @spawn(a, pick, .{n});
         defer t.free(a);

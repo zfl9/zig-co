@@ -19,9 +19,9 @@ zfn leaf(k: u32, n: u32) u32 {
     return i * 100;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t0 = try @spawn(alloc, leaf, .{ 0, 3 });
     defer settle_and_free(t0, alloc);
     switch (t0.state) {

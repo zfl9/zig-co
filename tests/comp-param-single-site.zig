@@ -23,10 +23,10 @@ zfn comp(x: u32) void {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const t = try @spawn(gpa.allocator(), comp, .{@as(u32, 41)});
-    defer settle_and_free(t, gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), comp, .{@as(u32, 41)});
+    defer settle_and_free(t, heap.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

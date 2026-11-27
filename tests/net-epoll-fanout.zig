@@ -43,9 +43,9 @@ zfn w(id: u32, out: *Agg) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var agg: Agg = .{};
     const t0 = try @spawn(alloc, w, .{ 1, &agg });
     defer t0.free(alloc);

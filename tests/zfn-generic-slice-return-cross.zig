@@ -11,9 +11,9 @@ zfn sliceRet(comptime T: type, s: []const T) []const T {
     return s;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const arr = [_]u32{ 1, 2, 3 };
     const t = try @spawn(a, sliceRet, .{ u32, @as([]const u32, &arr) });
     defer t.free(a);

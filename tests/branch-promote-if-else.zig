@@ -19,9 +19,9 @@ zfn worker(flag: bool) u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{true});
     defer task.free(alloc);
     // One suspension; drive exactly to completion (the original second resume re-drove).

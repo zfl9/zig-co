@@ -26,9 +26,9 @@ zfn comp(fail: bool) anyerror!u32 {
     return g;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{false});
     defer settle_and_free(t1, alloc);

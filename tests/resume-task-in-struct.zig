@@ -13,9 +13,9 @@ zfn worker(v: u32) u32 {
 }
 const Holder = struct { t: TaskPtr };
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const h = Holder{ .t = try @spawn(a, worker, .{@as(u32, 41)}) };
     defer h.t.free(a);
     while (h.t.state == .yielded) @resume(h.t, {});

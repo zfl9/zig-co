@@ -18,9 +18,9 @@ zfn worker(x: E!u32) anyerror!u32 {
     return p.*;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const x: E!u32 = 42;
     const task = try @spawn(alloc, worker, .{x});
     defer task.free(alloc);

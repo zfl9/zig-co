@@ -41,11 +41,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const t = try @spawn(gpa, worker, .{}, .{});
-    defer t.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const t = try @spawn(alloc, worker, .{}, .{});
+    defer t.free(alloc);
     if (t.alloc_align != 64) return error.BadAllocAlign;
     if (@intFromPtr(t) % 64 != 0) return error.BadTaskAlignment;
     if (init_calls != 1) return error.InitSkippedOnZeroSize;

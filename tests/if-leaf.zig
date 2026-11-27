@@ -22,9 +22,9 @@ zfn leaf(c: bool, v: u32) u32 {
     return g;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t1 = try @spawn(alloc, leaf, .{ true, 1 });
     defer settle_and_free(t1, alloc);

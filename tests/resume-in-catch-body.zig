@@ -25,9 +25,9 @@ fn boom(fail: bool) !void {
 }
 
 fn drive(fail: bool) !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{2});
     defer settle_and_free(task, alloc);
     boom(fail) catch {

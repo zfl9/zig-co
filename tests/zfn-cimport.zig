@@ -18,11 +18,11 @@ zfn cabs(v: i32) i32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, cabs, .{-42});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, cabs, .{-42});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 42) return error.Want42;
     std.debug.print("ok: cimport abs\n", .{});

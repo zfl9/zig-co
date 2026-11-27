@@ -19,9 +19,9 @@ zfn middle(a: u32, e: Empty, b: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, middle, .{ 3, Empty{}, 7 });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

@@ -37,11 +37,11 @@ zfn worker() void {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, worker, .{}, .{4242});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, worker, .{}, .{4242});
+    defer task.free(alloc);
     if (!selfref_ok) return error.NodeNotSelfLinked;
     // Read back after the suspension, from outside the worker entirely.
     const node = &task.ctx.node;

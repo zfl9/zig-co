@@ -45,9 +45,9 @@ zfn worker(a: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{0});
     defer task.free(alloc);
     // One resume parks the leaf's yield, the next lets the leaf return and the done path continue.

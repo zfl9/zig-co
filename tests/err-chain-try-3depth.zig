@@ -29,9 +29,9 @@ zfn top(v: u32) E!u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, top, .{@as(u32, 5)});
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

@@ -104,9 +104,9 @@ fn expect(task: *const @Task(), want: u32, name: []const u8) !void {
     }
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t1 = try @spawn(alloc, zarm_single, .{true});
     defer t1.free(alloc);
     while (t1.state == .yielded) @resume(t1, {});

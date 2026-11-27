@@ -22,11 +22,11 @@ zfn probe(src: *const [4]u32, tag: u32, flag2: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
+    var heap: Heap = .{};
+    defer heap.deinit();
     var src = [_]u32{ 5, 20, 30, 40 };
-    const task = try @spawn(gpa.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 2) });
-    defer task.free(gpa.allocator());
+    const task = try @spawn(heap.allocator(), probe, .{ &src, @as(u32, 1), @as(u32, 2) });
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10) {
         std.debug.print("FAIL region-switch-arm: got {d}\n", .{task.state.done});

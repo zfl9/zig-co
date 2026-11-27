@@ -12,9 +12,9 @@ zfn worker(v: u32) u32 {
     return v + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t0 = try @spawn(a, worker, .{@as(u32, 0)});
     defer t0.free(a);
     const t1 = try @spawn(a, worker, .{@as(u32, 1)});

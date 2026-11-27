@@ -19,9 +19,9 @@ zfn leaf() u32 {
     return 7;
 }
 
-zfn mid(gpa: std.mem.Allocator) u32 {
-    const sub = @spawn(gpa, leaf, .{}) catch return 0;
-    defer sub.free(gpa);
+zfn mid(alloc: std.mem.Allocator) u32 {
+    const sub = @spawn(alloc, leaf, .{}) catch return 0;
+    defer sub.free(alloc);
     // Suspend between the spawn and the drive: the task handle stays live across the suspension.
     @yield();
     while (sub.state == .yielded) @resume(sub, {});
@@ -30,11 +30,11 @@ zfn mid(gpa: std.mem.Allocator) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{gpa});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{alloc});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (task.state.done != 7) return error.WantChildResult;

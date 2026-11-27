@@ -28,9 +28,9 @@ zfn root() u32 {
     return @as(u32, zcall worker(u16, 2, @as(u16, 3)));
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, worker, .{ u32, 5, 10 });
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

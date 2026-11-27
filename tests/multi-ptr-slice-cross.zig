@@ -20,10 +20,10 @@ zfn worker() u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), worker, .{});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), worker, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     // 1+10=11, +2+20=33, +3+30=66
     if (task.state.done != 66) return error.MultiPtrFail;

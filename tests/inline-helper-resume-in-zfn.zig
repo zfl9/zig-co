@@ -29,9 +29,9 @@ zfn outer(alloc: std.mem.Allocator) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t = try @spawn(alloc, outer, .{alloc});
     defer t.free(alloc);
     while (t.state == .yielded) @resume(t, {});

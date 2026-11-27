@@ -42,13 +42,13 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // Spawn first-drive straight to `.done`: hook runs synchronously inside `@spawn`.
-    const q = try @spawn(gpa, maybe_quick, .{}, .{6});
-    defer q.free(gpa);
+    const q = try @spawn(alloc, maybe_quick, .{}, .{6});
+    defer q.free(alloc);
     switch (q.state) {
         .done => |rv| if (rv != 7) return error.BadSpawnResult,
         else => return error.SpawnNotDone,
@@ -56,8 +56,8 @@ pub fn main() !void {
     if (finish_calls != 1) return error.SpawnHookMissing;
 
     // Drive to `.yielded`: hook must not run off-route.
-    const t = try @spawn(gpa, worker, .{}, .{41});
-    defer t.free(gpa);
+    const t = try @spawn(alloc, worker, .{}, .{41});
+    defer t.free(alloc);
     if (t.state != .yielded) return error.NotYielded;
     if (finish_calls != 1) return error.HookRanOnYield;
 
@@ -70,8 +70,8 @@ pub fn main() !void {
     if (finish_calls != 2) return error.HookCountWrong;
 
     // Cancel route: flag, drive to `.canceled`, hook runs on the cancel finale.
-    const c = try @spawn(gpa, worker, .{}, .{7});
-    defer c.free(gpa);
+    const c = try @spawn(alloc, worker, .{}, .{7});
+    defer c.free(alloc);
     expect_cancel = true;
     @cancel(c, {});
     while (c.state == .yielded) @resume(c, {});

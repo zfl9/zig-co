@@ -23,9 +23,9 @@ zfn root(v: u32) u32 {
     return b + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, root, .{3});
     defer task.free(alloc);
     // Only the leaf suspends: two resumes, the middle and top levels just re-drive.

@@ -19,10 +19,10 @@ zfn worker() u32 {
     return cb(x, 4);
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const task = try @spawn(gpa.allocator(), worker, .{});
-    defer task.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const task = try @spawn(heap.allocator(), worker, .{});
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 7) return error.CallbackCrossFail;
 }

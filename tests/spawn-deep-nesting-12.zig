@@ -11,7 +11,7 @@ zfn leaf(x: u32) error{OutOfMemory}!u32 {
     @yield();
     return x * 10;
 }
-zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
+zfn mid(alloc: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     const a = try zcall leaf(1);
     if (n > 0) {
         if (n > 1) {
@@ -25,8 +25,8 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
                                         if (n > 9) {
                                             if (n > 10) {
                                                 if (n > 11) {
-                                                    const sub = try @spawn(gpa, leaf, .{7});
-                                                    defer sub.free(gpa);
+                                                    const sub = try @spawn(alloc, leaf, .{7});
+                                                    defer sub.free(alloc);
                                                     while (sub.state == .yielded) @resume(sub, {});
                                                     const got: u32 = try sub.state.done;
                                                     return a + got + 1;
@@ -45,11 +45,11 @@ zfn mid(gpa: std.mem.Allocator, n: u32) error{OutOfMemory}!u32 {
     return 0;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{ gpa, 12 });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{ alloc, 12 });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     if (got != 81) {

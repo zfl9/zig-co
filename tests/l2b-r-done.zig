@@ -19,11 +19,11 @@ zfn root(out: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
+    var heap: Heap = .{};
+    defer heap.deinit();
     var out: u32 = 0;
-    const t = try @spawn(gpa.allocator(), root, .{&out});
-    defer settle_and_free(t, gpa.allocator());
+    const t = try @spawn(heap.allocator(), root, .{&out});
+    defer settle_and_free(t, heap.allocator());
     if (out != 99) return error.BadOut;
     switch (t.state) {
         .yielded => {},

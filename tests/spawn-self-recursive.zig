@@ -13,11 +13,11 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 
-zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
+zfn climb(alloc: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
     _ = live_levels.fetchAdd(1, .monotonic);
     if (depth == 0) return 0;
-    const task = try @spawn(gpa, climb, .{ gpa, depth - 1 });
-    defer task.free(gpa);
+    const task = try @spawn(alloc, climb, .{ alloc, depth - 1 });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     @yield();
     const below = switch (task.state) {
@@ -28,11 +28,11 @@ zfn climb(gpa: std.mem.Allocator, depth: u32) error{OutOfMemory}!u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, climb, .{ gpa, @as(u32, 3) });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, climb, .{ alloc, @as(u32, 3) });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     const got: u32 = try task.state.done;
     // 3 + 2 + 1 + 0

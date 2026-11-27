@@ -22,11 +22,11 @@ zfn job() u32 {
     return a.peer.?.tag * 100 + a.peer.?.peer.?.tag;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, job, .{});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, job, .{});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 2211) {
         std.debug.print("FAIL selfref-pair: {d}\n", .{task.state.done});

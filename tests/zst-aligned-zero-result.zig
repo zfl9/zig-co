@@ -25,9 +25,9 @@ zfn worker() AlignedZero {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, worker, .{});
     defer t.free(a);
     if (t.alloc_align != 64) return error.BadAllocAlign;

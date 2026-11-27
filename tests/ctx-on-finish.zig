@@ -40,12 +40,12 @@ zfn canceller() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     { // resume route
-        const t = try @spawn(gpa, worker, .{@as(u32, 7)});
-        defer t.free(gpa);
+        const t = try @spawn(alloc, worker, .{@as(u32, 7)});
+        defer t.free(alloc);
         while (t.state == .yielded) @resume(t, 1);
         const got = switch (t.state) {
             .done => |r| r,
@@ -56,8 +56,8 @@ pub fn main() !void {
         if (t.ctx.last_tag != 1) return error.HookSawWrongTagResume;
     }
     { // spawn route
-        const t = try @spawn(gpa, quick, .{});
-        defer t.free(gpa);
+        const t = try @spawn(alloc, quick, .{});
+        defer t.free(alloc);
         const got = switch (t.state) {
             .done => |r| r,
             else => return error.WantDoneSpawn,
@@ -67,8 +67,8 @@ pub fn main() !void {
         if (t.ctx.last_tag != 1) return error.HookSawWrongTagSpawn;
     }
     { // cancel route: the finale is `.canceled`, and the hook sees that tag
-        const t = try @spawn(gpa, canceller, .{});
-        defer t.free(gpa);
+        const t = try @spawn(alloc, canceller, .{});
+        defer t.free(alloc);
         @cancel(t, 2);
         if (t.state != .canceled) return error.WantCanceled;
         if (t.ctx.finished != 1) return error.HookNotRunOnceCancel;

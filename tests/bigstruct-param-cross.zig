@@ -36,9 +36,9 @@ zfn bigsum(v: Big) u64 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const big = Big{
         .a = 1,
         .b = 2,
@@ -59,8 +59,8 @@ pub fn main() !void {
         .q = 17,
         .r = 18,
     };
-    const task = try @spawn(gpa, bigsum, .{big});
-    defer task.free(gpa);
+    const task = try @spawn(alloc, bigsum, .{big});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     // sum(1..18) = 171
     if (task.state.done != 171) return error.Want171;

@@ -26,9 +26,9 @@ zfn chef(n: u32) u32 {
     return b + w;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // maybe(5)=10 succeeds -> b=10, w=20 -> 30
     const task = try @spawn(alloc, chef, .{5});
     defer task.free(alloc);

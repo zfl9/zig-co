@@ -19,9 +19,9 @@ zfn bad(n: u32) anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t1 = try @spawn(alloc, good, .{3});
     defer t1.free(alloc);
     const t2 = try @spawn(alloc, bad, .{0});

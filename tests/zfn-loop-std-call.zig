@@ -22,11 +22,11 @@ zfn mid(buf: []const u8, n: usize) usize {
     return total;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, mid, .{ "axbxcx", 3 });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, mid, .{ "axbxcx", 3 });
+    defer task.free(alloc);
     // No yield: already done if it compiles (re-driving done is UB).
     while (task.state == .yielded) @resume(task, {});
     const got: usize = task.state.done;

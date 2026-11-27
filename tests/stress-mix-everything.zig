@@ -49,9 +49,9 @@ zfn worker_c(n: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const n: u32 = 30;
     const t_a = try @spawn(alloc, worker_a, .{n});
     defer t_a.free(alloc);

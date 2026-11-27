@@ -31,9 +31,9 @@ zfn a() u32 {
     return r + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, a, .{});
     defer task.free(alloc);
     // @spawn consumes a's first suspend (leaf's @yield is consumed inside a's first drive by the zcall loop)

@@ -13,9 +13,9 @@ zfn f(comptime T: type, comptime N: usize, v: [N]T) T {
     return sum;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, f, .{ u8, 2, [2]u8{ 10, 20 } });
     defer t.free(a);
     while (t.state == .yielded) @resume(t, {});

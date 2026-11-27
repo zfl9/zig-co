@@ -38,9 +38,9 @@ const FailAlloc = struct {
 };
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const inner = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const inner = heap.allocator();
     var fa = FailAlloc{ .inner = inner, .fail_after = 0 };
     const fa_alloc = fa.allocator();
     const t = @spawn(fa_alloc, worker, .{@as(u32, 1)}) catch |e| {

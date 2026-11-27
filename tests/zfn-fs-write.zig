@@ -20,15 +20,15 @@ zfn logger(path: []const u8, msg: []const u8) anyerror!void {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, logger, .{ "fs-write-zfn.txt", "hello from zfn\n" });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, logger, .{ "fs-write-zfn.txt", "hello from zfn\n" });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     try task.state.done;
-    const content = try std.fs.cwd().readFileAlloc(gpa, "fs-write-zfn.txt", 1024);
-    defer gpa.free(content);
+    const content = try std.fs.cwd().readFileAlloc(alloc, "fs-write-zfn.txt", 1024);
+    defer alloc.free(content);
     if (!std.mem.eql(u8, content, "hello from zfn\n")) return error.BadContent;
     std.debug.print("ok zfn-fs-write: {d} bytes\n", .{content.len});
 }

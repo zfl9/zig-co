@@ -12,11 +12,11 @@ zfn job(found: bool) ?u32 {
     return null;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, job, .{true});
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, job, .{true});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     const v = task.state.done orelse {
         std.debug.print("FAIL ret-optional: null\n", .{});
@@ -26,8 +26,8 @@ pub fn main() !void {
         std.debug.print("FAIL ret-optional: {d}\n", .{v});
         return error.SnapshotViolation;
     }
-    const t2 = try @spawn(gpa, job, .{false});
-    defer t2.free(gpa);
+    const t2 = try @spawn(alloc, job, .{false});
+    defer t2.free(alloc);
     while (t2.state == .yielded) @resume(t2, {});
     if (t2.state.done != null) {
         std.debug.print("FAIL ret-optional: expected null\n", .{});

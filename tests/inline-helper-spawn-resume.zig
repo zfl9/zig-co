@@ -44,9 +44,9 @@ inline fn cancel_mid_flight(alloc: std.mem.Allocator) !bool {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Spawning drives the first segment: a leaf that never yields is already done, and each
     // further yield costs exactly one resume.
     const cold = try drive_counter(alloc, 0);

@@ -21,9 +21,9 @@ zfn worker(tag: u8) u32 {
     }
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // tag=1 takes two yields; drive exactly to completion (re-driving done is UB).
     const task = try @spawn(alloc, worker, .{1});
     defer settle_and_free(task, alloc);

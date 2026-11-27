@@ -25,15 +25,15 @@ zfn same_target(p1: *u32, p2: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // two-pointer swap
     var x: u32 = 3;
     var y: u32 = 5;
-    const t1 = try @spawn(gpa, swap, .{ &x, &y });
-    defer t1.free(gpa);
+    const t1 = try @spawn(alloc, swap, .{ &x, &y });
+    defer t1.free(alloc);
     while (t1.state == .yielded) @resume(t1, {});
     if (x != 5 or y != 3 or t1.state.done != 8) {
         return error.SwapWant538;
@@ -41,8 +41,8 @@ pub fn main() !void {
 
     // same-target alias
     var z: u32 = 0;
-    const t2 = try @spawn(gpa, same_target, .{ &z, &z });
-    defer t2.free(gpa);
+    const t2 = try @spawn(alloc, same_target, .{ &z, &z });
+    defer t2.free(alloc);
     while (t2.state == .yielded) @resume(t2, {});
     if (z != 11 or t2.state.done != 11) {
         return error.AliasWant11;

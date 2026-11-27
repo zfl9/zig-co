@@ -19,11 +19,11 @@ zfn probe2(src: *const [3]u32, flag: u32, flag2: u32) u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
+    var heap: Heap = .{};
+    defer heap.deinit();
     var src = [_]u32{ 10, 20, 30 };
-    const task = try @spawn(gpa.allocator(), probe2, .{ &src, @as(u32, 1), @as(u32, 2) });
-    defer task.free(gpa.allocator());
+    const task = try @spawn(heap.allocator(), probe2, .{ &src, @as(u32, 1), @as(u32, 2) });
+    defer task.free(heap.allocator());
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 10) {
         std.debug.print("FAIL outer-def-region-resume: got {d}\n", .{task.state.done});

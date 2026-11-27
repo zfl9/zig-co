@@ -21,11 +21,11 @@ zfn callee() error{OutOfMemory}!u32 {
     @yield();
     return 7;
 }
-zfn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
+zfn driver(alloc: std.mem.Allocator) error{OutOfMemory}!u32 {
     defer g_defer += 1;
     @yield();
-    const sub = try @spawn(gpa, callee, .{});
-    defer sub.free(gpa);
+    const sub = try @spawn(alloc, callee, .{});
+    defer sub.free(alloc);
     while (sub.state == .yielded) @resume(sub, {});
     g_tail += 1;
     return 1;
@@ -33,9 +33,9 @@ zfn driver(gpa: std.mem.Allocator) error{OutOfMemory}!u32 {
 pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
-    const gpa = heap.allocator();
-    const task = try @spawn(gpa, driver, .{gpa});
-    defer task.free(gpa);
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, driver, .{alloc});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state != .done) return error.WantDone;
     if (g_defer != 1) return error.DeferSkipped;

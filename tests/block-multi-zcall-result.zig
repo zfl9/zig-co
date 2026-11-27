@@ -20,9 +20,9 @@ zfn worker(n: u32) u32 {
     return x + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t1 = try @spawn(alloc, worker, .{@as(u32, 4)});
     defer t1.free(alloc);
     while (t1.state == .yielded) @resume(t1, {});

@@ -219,9 +219,9 @@ fn expectTask(alloc: std.mem.Allocator, comptime f: anytype, arg: u32, want: u32
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // A mutated array keeps the operands out of comptime: the branch decision stays in the
     // function the gate reads, instead of being folded before the IR exists. One value is inside

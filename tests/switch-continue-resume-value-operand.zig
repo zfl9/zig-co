@@ -25,9 +25,9 @@ zfn machine() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, machine, .{});
     defer settle_and_free(task, alloc);
     if (task.state != .yielded) return error.WantYield;

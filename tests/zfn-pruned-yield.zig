@@ -21,9 +21,9 @@ zfn leaf() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, leaf, .{});
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});

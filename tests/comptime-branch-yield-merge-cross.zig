@@ -23,9 +23,9 @@ zfn worker(comptime cond: bool, x: u32) u32 {
     return v;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, worker, .{ true, 5 });
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

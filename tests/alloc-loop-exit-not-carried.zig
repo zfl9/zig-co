@@ -43,9 +43,9 @@ zfn back_edge() u32 {
 }
 
 fn run(comptime f: anytype) !u32 {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const alloc = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const t = try @spawn(alloc, f, .{});
     defer t.free(alloc);
     while (t.state == .yielded) @resume(t, {});

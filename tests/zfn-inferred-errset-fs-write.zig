@@ -18,15 +18,15 @@ zfn logger(path: []const u8, msg: []const u8) !void {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, logger, .{ "r2-fs-test.txt", "hello from zfn\n" });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, logger, .{ "r2-fs-test.txt", "hello from zfn\n" });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     // verify the file content
-    const content = try std.fs.cwd().readFileAlloc(gpa, "r2-fs-test.txt", 1024);
-    defer gpa.free(content);
+    const content = try std.fs.cwd().readFileAlloc(alloc, "r2-fs-test.txt", 1024);
+    defer alloc.free(content);
     if (!std.mem.eql(u8, content, "hello from zfn\n")) {
         std.debug.panic("content mismatch: '{s}'", .{content});
     }

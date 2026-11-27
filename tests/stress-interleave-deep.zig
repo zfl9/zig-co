@@ -28,9 +28,9 @@ zfn deep_b(m: u32) u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const na: u32 = 200;
     const nb: u32 = 200;
     const t_a = try @spawn(alloc, deep_a, .{na});

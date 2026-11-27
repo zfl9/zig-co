@@ -9,23 +9,23 @@ pub const ZContext = struct {
 // error-union Result.
 // NOTE: the error set is spelled out so the spawn signatures name one root result type; an
 // inferred set works in a zfn too (tests/zfn-inferred-errset-fs-write.zig).
-zfn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
+zfn list_ptr(alloc: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemory}!u32 {
     @yield();
-    try list.append(gpa, 42);
+    try list.append(alloc, 42);
     var total: u32 = 0;
     for (list.items) |v| total += v;
     return total;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     var list: std.ArrayList(u32) = .empty;
-    defer list.deinit(gpa);
-    try list.append(gpa, 10);
-    try list.append(gpa, 20);
-    const t = try @spawn(gpa, list_ptr, .{ gpa, &list });
-    defer t.free(gpa);
+    defer list.deinit(alloc);
+    try list.append(alloc, 10);
+    try list.append(alloc, 20);
+    const t = try @spawn(alloc, list_ptr, .{ alloc, &list });
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, {});
     const v: u32 = try t.state.done;
     // 10+20+42 = 72

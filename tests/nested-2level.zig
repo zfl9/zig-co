@@ -14,9 +14,9 @@ zfn root() u32 {
     return b + 1;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, root, .{});
     defer task.free(alloc);
     // 2 yields in the leaf, 2 drives (the spawn runs to the first yield).

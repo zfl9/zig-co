@@ -24,10 +24,10 @@ zfn driver() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const t = try @spawn(gpa_state.allocator(), driver, .{});
-    defer t.free(gpa_state.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), driver, .{});
+    defer t.free(heap.allocator());
     while (t.state == .yielded) @resume(t, {});
     switch (t.state) {
         .done => |v| if (v != 1) return error.BadResult,

@@ -25,9 +25,9 @@ zfn outer() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const allocator = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const allocator = heap.allocator();
     const task = try @spawn(allocator, outer, .{});
     defer task.free(allocator);
     while (task.state == .yielded) @resume(task, {});

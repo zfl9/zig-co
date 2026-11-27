@@ -26,10 +26,10 @@ zfn sleeper() u32 {
 // issued it: the spawn writes the target zfn's lowered address into the task head, so the resume
 // that follows reads it from there rather than from any route-specific state.
 zfn driver(mode: u32) u32 {
-    const gpa = std.heap.page_allocator;
+    const alloc = std.heap.page_allocator;
     if (mode == 0) {
-        const t = @spawn(gpa, callee, .{10}) catch return 90;
-        defer t.free(gpa);
+        const t = @spawn(alloc, callee, .{10}) catch return 90;
+        defer t.free(alloc);
         const a = @yield(); // the task handle stays live across this suspension
         @resume(t, 5); // task: 15, suspends again
         const b = @yield();
@@ -39,8 +39,8 @@ zfn driver(mode: u32) u32 {
             else => 91,
         };
     }
-    const t = @spawn(gpa, sleeper, .{}) catch return 90;
-    defer t.free(gpa);
+    const t = @spawn(alloc, sleeper, .{}) catch return 90;
+    defer t.free(alloc);
     const a = @yield();
     // The task is parked at its yield, so the cancel re-drives it and it observes the flag.
     @cancel(t, 0);
@@ -51,10 +51,10 @@ zfn driver(mode: u32) u32 {
 }
 
 pub fn main() !void {
-    const gpa = std.heap.page_allocator;
+    const alloc = std.heap.page_allocator;
     { // resume path: two resumes from a leaf body, both task values observed
-        const t = try @spawn(gpa, driver, .{@as(u32, 0)});
-        defer t.free(gpa);
+        const t = try @spawn(alloc, driver, .{@as(u32, 0)});
+        defer t.free(alloc);
         if (t.state != .yielded) return error.WantYieldedFirst;
         @resume(t, 1);
         while (t.state == .yielded) @resume(t, 2);
@@ -66,8 +66,8 @@ pub fn main() !void {
         if (got != 25) return error.Want25;
     }
     { // cancel path: a leaf body cancels a suspended task and reads the finale
-        const t = try @spawn(gpa, driver, .{@as(u32, 1)});
-        defer t.free(gpa);
+        const t = try @spawn(alloc, driver, .{@as(u32, 1)});
+        defer t.free(alloc);
         if (t.state != .yielded) return error.WantYieldedCancel;
         @resume(t, 1);
         const got = switch (t.state) {

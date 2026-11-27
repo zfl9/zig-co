@@ -20,9 +20,9 @@ zfn worker() u32 {
     return grid[1][1] + (eu catch 0);
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
     // Re-driving a done task is UB, so drive exactly to completion.

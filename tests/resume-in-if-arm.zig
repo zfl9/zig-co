@@ -18,9 +18,9 @@ zfn counter(limit: u32) void {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, counter, .{3});
     defer settle_and_free(task, alloc);
     var i: u32 = 0;

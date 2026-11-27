@@ -16,9 +16,9 @@ zfn counter(limit: u32) void {
 }
 
 fn drive(which: u32) !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = if (which == 0)
         try @spawn(alloc, counter, .{1})
     else

@@ -21,9 +21,9 @@ fn driver(t: TaskPtr) u32 {
     return 0;
 }
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t = try @spawn(a, worker, .{@as(u32, 41)});
     defer settle_and_free(t, a);
     _ = driver(t);

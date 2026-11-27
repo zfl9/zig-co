@@ -16,9 +16,9 @@ zfn f(s: []const Empty) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const items = [_]Empty{ .{}, .{}, .{} };
     const t = try @spawn(a, f, .{items[0..]});
     defer t.free(a);

@@ -22,9 +22,9 @@ zfn caller(a: u32, b: u32, c: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, caller, .{ 1, 2, 3 });
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});

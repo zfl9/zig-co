@@ -21,16 +21,16 @@ zfn worker(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // NOTE: tasks driven round-robin via plain locals (no @TypeOf(spawn) array).
-    const t0 = try @spawn(gpa, worker, .{1});
-    defer t0.free(gpa);
-    const t1 = try @spawn(gpa, worker, .{2});
-    defer t1.free(gpa);
-    const t2 = try @spawn(gpa, worker, .{3});
-    defer t2.free(gpa);
+    const t0 = try @spawn(alloc, worker, .{1});
+    defer t0.free(alloc);
+    const t1 = try @spawn(alloc, worker, .{2});
+    defer t1.free(alloc);
+    const t2 = try @spawn(alloc, worker, .{3});
+    defer t2.free(alloc);
     var round: u32 = 0;
     while (t0.state == .yielded or t1.state == .yielded or t2.state == .yielded) {
         round += 1;

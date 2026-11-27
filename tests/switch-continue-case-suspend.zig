@@ -41,9 +41,9 @@ zfn canceling() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, machine, .{});
     defer task.free(alloc);
     if (task.state != .yielded) return error.SnapshotViolation;

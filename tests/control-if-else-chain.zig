@@ -26,9 +26,9 @@ zfn worker(s: u32) error{}!u8 {
     return @intCast(g.len);
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{@as(u32, 75)});
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});

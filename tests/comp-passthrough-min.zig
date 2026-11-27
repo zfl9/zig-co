@@ -14,8 +14,8 @@ zfn comp() void {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const t = try @spawn(gpa.allocator(), comp, .{});
-    defer settle_and_free(t, gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), comp, .{});
+    defer settle_and_free(t, heap.allocator());
 }

@@ -26,18 +26,18 @@ zfn mid(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Scenario A: normal completion
-    const task = try @spawn(gpa, mid, .{7});
-    defer task.free(gpa);
+    const task = try @spawn(alloc, mid, .{7});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     if (task.state.done != 8) return error.AWant8;
     // Scenario B: cancel during the suspend -> after mid resumes it checks @task().canceling ->
     // returns 0 early
-    const t2 = try @spawn(gpa, mid, .{7});
-    defer t2.free(gpa);
+    const t2 = try @spawn(alloc, mid, .{7});
+    defer t2.free(alloc);
     @cancel(t2, {});
     while (t2.state == .yielded) @resume(t2, {});
     // A canceled task settles .canceled even when the zfn returns early.

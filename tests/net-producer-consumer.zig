@@ -39,9 +39,9 @@ zfn consumer(limit: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const p = try @spawn(alloc, producer, .{4});
     defer p.free(alloc);
     const c = try @spawn(alloc, consumer, .{4});

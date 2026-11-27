@@ -38,9 +38,9 @@ zfn worker(units: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // NOTE: the three handles stay individually named for readability; an array of handles lowers
     // too (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const fast = try @spawn(alloc, worker, .{2});

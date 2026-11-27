@@ -24,9 +24,9 @@ zfn caller() u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
 
     const t1 = try @spawn(a, pack, .{ Empty, Empty{}, 10 });
     defer t1.free(a);

@@ -39,9 +39,9 @@ zfn crossing(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const same_segment = try @spawn(alloc, two_reads, .{3});
     defer same_segment.free(alloc);
     while (same_segment.state == .yielded) @resume(same_segment, {});

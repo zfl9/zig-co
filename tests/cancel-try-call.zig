@@ -45,9 +45,9 @@ zfn leaf_caller() anyerror!u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const t = try @spawn(alloc, leaf_caller, .{});
     defer t.free(alloc);

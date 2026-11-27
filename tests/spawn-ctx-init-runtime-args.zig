@@ -38,11 +38,11 @@ fn make_addend() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const gpa = gpa_state.allocator();
-    const task = try @spawn(gpa, worker, .{}, .{ make_addend(), @sizeOf(u64) });
-    defer task.free(gpa);
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const task = try @spawn(alloc, worker, .{}, .{ make_addend(), @sizeOf(u64) });
+    defer task.free(alloc);
     if (seen_total != 21) return error.RuntimeArgumentNotForwarded;
     if (seen_len != @sizeOf(u64)) return error.RuntimeLengthNotForwarded;
     if (seen_tag != 0xA5) return error.UntouchedFieldNotConstructed;

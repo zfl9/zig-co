@@ -32,9 +32,9 @@ zfn compB() u32 {
     return a + g;
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t1 = try @spawn(alloc, compA, .{});
     defer settle_and_free(t1, alloc);

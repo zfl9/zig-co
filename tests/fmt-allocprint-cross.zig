@@ -24,9 +24,9 @@ zfn worker(alloc2: std.mem.Allocator, a: u32) anyerror![]u8 {
     return std.fmt.allocPrint(alloc2, "{s}{d}!", .{ head, mid * 2 });
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{ alloc, @as(u32, 21) });
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});

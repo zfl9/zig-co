@@ -43,9 +43,9 @@ zfn call_result_bound_before_loop(n: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     const t = try @spawn(alloc, yield_bound_before_loop, .{});
     defer t.free(alloc);

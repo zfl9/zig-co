@@ -62,9 +62,9 @@ zfn takesEmpty(e: Empty, x: u32) Empty {
 }
 
 pub fn main() !void {
-    var gpa_state: Heap = .{};
-    defer gpa_state.deinit();
-    const a = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
 
     inline for (.{ passesCall, comparesCall, switchesCall, discardsCall }) |f| {
         const t = try @spawn(a, f, .{});

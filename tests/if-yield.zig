@@ -27,9 +27,9 @@ zfn comp(c: bool) u32 {
     return y + g; // c=true: 2002+2101=4103
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{true});
     defer settle_and_free(t, alloc);

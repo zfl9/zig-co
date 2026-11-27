@@ -17,9 +17,9 @@ zfn worker(v: u32) error{Bad}!u32 {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const a = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const a = heap.allocator();
     const t1 = try @spawn(a, worker, .{@as(u32, 7)});
     defer t1.free(a);
     while (t1.state == .yielded) @resume(t1, {});

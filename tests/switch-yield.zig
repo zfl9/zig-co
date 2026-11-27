@@ -24,9 +24,9 @@ zfn comp(k: u32) u32 {
     return g; // k=1: g=10->1010
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{1});
     defer settle_and_free(t, alloc);

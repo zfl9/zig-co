@@ -11,12 +11,12 @@ zfn gen(comptime T: type, v: T) void {
 }
 
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const t1 = try @spawn(gpa.allocator(), gen, .{ u32, @as(u32, 1) });
-    defer t1.free(gpa.allocator());
-    const t2 = try @spawn(gpa.allocator(), gen, .{ i64, @as(i64, 2) });
-    defer t2.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t1 = try @spawn(heap.allocator(), gen, .{ u32, @as(u32, 1) });
+    defer t1.free(heap.allocator());
+    const t2 = try @spawn(heap.allocator(), gen, .{ i64, @as(i64, 2) });
+    defer t2.free(heap.allocator());
     _ = .{ t1, t2 };
     while (t1.state == .yielded) @resume(t1, {});
     while (t2.state == .yielded) @resume(t2, {});

@@ -20,9 +20,9 @@ zfn worker(flag: bool) void {
     return {};
 }
 pub fn main() !void {
-    var gpa: Heap = .{};
-    defer gpa.deinit();
-    const alloc = gpa.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
     // Drive both paths: the arm with the call site suspends once, the suspension-free arm finishes at once.
     const with_suspend = try @spawn(alloc, worker, .{true});
     defer with_suspend.free(alloc);
