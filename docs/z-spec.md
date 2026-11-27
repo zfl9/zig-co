@@ -151,8 +151,8 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
     alloc_size: u32,   // 保留（整块分配长度：Allocator.free 收 slice，必须知道长度）
     state: union(enum) {
         spawning,                   // 首驱中（瞬态，无 payload；唯一写者 = spawn 头）
-        yielded,                    // 挂起（驱动侧可见）
         resuming: ResumeArg,        // 本次 drive 的接续上下文（resume/cancel 的 arg 写入；存留整个 drive）
+        yielded,                    // 挂起（驱动侧可见）
         done: Result,           // 终态，payload = root 结果
         canceled,                   // 终态（done/canceled 互斥）
     },
@@ -162,6 +162,9 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 - **三种“顺序”不得混淆**：① **逻辑索引**（pass 内部按**名**解析并校验索引与类型 ⇒ 重排/改名在降层时
   大声失败）**等于声明顺序**；② **物理布局**由 Zig 自动布局自由决定（**索引 ≠ 内存偏移**）⇒ 用户不得
   假设任何字段偏移；③ `state` 内变体索引是 `union(enum)` 的 tag 顺序，与字段索引是两套常量
+- **变体按“执行态 → 稳定态”排列**：`*-ing`（`spawning`/`resuming`）是同步 drive 内的瞬态，
+  `*-ed`（`yielded`/`done`/`canceled`）是驱动侧可观察的稳定态；声明顺序就是 tag 顺序，pass 的
+  `TaskStateIndex` 逐名校验它
 - **字段对照表**（索引/类型/写者；物理偏移见上条 ②）：
 
   | 逻辑索引 | 字段 | 类型 | 写者 | 驱动侧读点 |
@@ -170,7 +173,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   | 1 | `entry` | `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus` | `@spawn` | drive load → 间接 call |
   | 2 | `alloc_align` | `u16`（= `A`，字节） | `@spawn` | load → 零扩展到 `usize` → 派生帧偏移 |
   | 3 | `alloc_size` | `u32` | `@spawn` | 用户 `free`（头里携带，因任务可活过 spawn 作用域） |
-  | 4 | `state` | `union(enum) { spawning, yielded, resuming: ResumeArg, done: Result, canceled }` | spawn 头 / drive / lowered zfn（`done` payload 经 result 指针） | 门卫与终态判定 |
+  | 4 | `state` | `union(enum) { spawning, resuming: ResumeArg, yielded, done: Result, canceled }` | spawn 头 / drive / lowered zfn（`done` payload 经 result 指针） | 门卫与终态判定 |
   | 5 | `canceling` | `bool`（隐藏位） | spawn 头（false）/ `@cancel`（true） | leaf 协作感知 |
 
   `state` 的大小随 `Result` 变化（`.done` 的 payload 内联）⇒ `Result` 直接进头的大小预算

@@ -144,8 +144,8 @@ pub const DriveStatusIndex = struct {
 /// wrong state.
 pub const TaskStateIndex = struct {
     pub const spawning: u32 = 0;
-    pub const yielded: u32 = 1;
-    pub const resuming: u32 = 2;
+    pub const resuming: u32 = 1;
+    pub const yielded: u32 = 2;
     pub const done: u32 = 3;
     pub const canceled: u32 = 4;
 };
@@ -243,8 +243,8 @@ pub fn resolve(pt: Zcu.PerThread, task_ty: Type) Zcu.SemaError!TaskHead {
     const tag_type = union_type.loadTagType(ip);
     const state_variants = [_]struct { name: []const u8, index: u32 }{
         .{ .name = "spawning", .index = TaskStateIndex.spawning },
-        .{ .name = "yielded", .index = TaskStateIndex.yielded },
         .{ .name = "resuming", .index = TaskStateIndex.resuming },
+        .{ .name = "yielded", .index = TaskStateIndex.yielded },
         .{ .name = "done", .index = TaskStateIndex.done },
         .{ .name = "canceled", .index = TaskStateIndex.canceled },
     };

@@ -123,17 +123,18 @@ pub fn Task(
         alloc_size: u32,
         /// Task state (z-dialect reserved): the aggregate at the task root. A nested zcall
         /// returns `DriveStatus` to its caller and does not rewrite this field; only the root
-        /// drive settles it. `.yielded` and `.done` are driver-visible, the other three
-        /// transient. `.done` carries the root result, so this union's size follows `Result`.
+        /// drive settles it. The `*-ing` variants are transient drive states; the `*-ed` variants
+        /// are stable and driver-visible. `.done` carries the root result, so this union's size
+        /// follows `Result`.
         state: union(enum) {
             /// First drive (transient, driver-invisible; the spawn head is its only writer,
             /// no payload: a first drive carries no continuation).
             spawning,
-            /// Suspended (driver-visible, `@resume`-able).
-            yielded,
             /// Resume arg injected (transient; valid for the whole drive, the call site
             /// rewrites the tag once the lowered zfn returns).
             resuming: ResumeArg,
+            /// Suspended (driver-visible, `@resume`-able).
+            yielded,
             /// Terminal: payload is the root result (callee writes through the result pointer).
             done: Result,
             /// Terminal: cooperative cancel finale (mutually exclusive with `.done`).

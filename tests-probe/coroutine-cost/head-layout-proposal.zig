@@ -10,7 +10,7 @@ const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus;
 
 fn Heads(comptime R: type, comptime RA: type) type {
     return struct {
-        const State = union(enum) { spawning, yielded, resuming: RA, done: R, canceled };
+        const State = union(enum) { spawning, resuming: RA, yielded, done: R, canceled };
         const U16Only = struct {
             ctx: struct {} = .{},
             entry: Entry,
