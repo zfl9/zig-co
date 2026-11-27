@@ -1,8 +1,9 @@
 // `Task.free` hands the one allocation back from the head alone: the freeing side learns
 // the length and the alignment from the stored fields, bit for bit, so the allocator's slot
-// math agrees. Both terminal states free; a general-purpose allocator that finds no leak is
-// the evidence that the recorded pair was exact.
+// math agrees. Both terminal states free; the leak-checked heap finding no leak is the evidence
+// that the recorded pair was exact.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -20,19 +21,18 @@ zfn cancellee() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
-    const t = try @spawn(gpa, worker, .{});
+    const t = try @spawn(alloc, worker, .{});
     while (t.state == .yielded) @resume(t, {});
     if (t.state != .done) return error.NotDone;
-    t.free(gpa);
+    t.free(alloc);
 
-    const c = try @spawn(gpa, cancellee, .{});
+    const c = try @spawn(alloc, cancellee, .{});
     @cancel(c, {});
     while (c.state == .yielded) @resume(c, {});
     if (c.state != .canceled) return error.NotCanceled;
-    c.free(gpa);
-
-    if (gpa_state.deinit() == .leak) return error.Leaked;
+    c.free(alloc);
 }

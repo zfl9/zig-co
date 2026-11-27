@@ -7,9 +7,9 @@
 // pair each share with a `defer`, which is the user-space answer to C++ `z_Ref` RAII.
 // The fire-and-forget `launch` wrapper drops the creator's share up front, so the hook's
 // `unref` reaches zero and frees in-hook; the handle is never named again afterwards.
-// The general-purpose allocator's clean bill is the evidence that every task freed exactly
-// once.
+// The leak-checked heap's clean bill is the evidence that every task freed exactly once.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     refs: u32,
@@ -72,13 +72,14 @@ fn launch(allocator: std.mem.Allocator) !void {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
     // A block scope pairs each share with a `defer`: the releases run at the block's
-    // exit (watcher-first, creator-last), before the allocator is checked below.
+    // exit (watcher-first, creator-last), before the heap checks the books at exit.
     {
-        const t = try @spawn(gpa, owned_job, .{}, .{gpa});
+        const t = try @spawn(alloc, owned_job, .{}, .{alloc});
         if (t.ctx.refs != 2) return error.FlowShareMissing;
         // A second owner appears and pairs its share with a `defer`; the creator's own
         // share is the outer `defer`.
@@ -97,7 +98,5 @@ pub fn main() !void {
         if (t.ctx.refs != 2) return error.HookDidNotDropFlowShare;
     }
 
-    try launch(gpa);
-
-    if (gpa_state.deinit() == .leak) return error.Leaked;
+    try launch(alloc);
 }

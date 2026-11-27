@@ -11,6 +11,7 @@
 // than pass quietly. `tests/task-ctx-refcount.zig` covers the aligned case (its context holds an
 // `Allocator`, so no `@alignCast` is needed); this is the neighbouring boundary.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     count: u32,
@@ -40,10 +41,11 @@ zfn job() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
-    const gpa = gpa_state.allocator();
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
 
-    const t = try @spawn(gpa, job, .{}, .{});
+    const t = try @spawn(alloc, job, .{}, .{});
     // The driver side performs the same recovery from a read-only view of `&t.ctx`: if the cast
     // were only valid inside the zfn, this would disagree.
     // The driver side performs the same recovery from a read-only view of `&t.ctx`: only the helper
@@ -60,6 +62,5 @@ pub fn main() !void {
     }
     if (!task_ok) return error.TaskRecoveryMismatch;
 
-    t.free(gpa);
-    if (gpa_state.deinit() == .leak) return error.Leaked;
+    t.free(alloc);
 }

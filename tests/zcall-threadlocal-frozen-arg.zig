@@ -15,6 +15,7 @@
 // the completing drive's instantiation -- `tests/zcall-threadlocal-folded-const.zig`, which pins that
 // answer as the spec's (`z-spec.md` §6.9, the folded-binding rule).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -47,9 +48,10 @@ fn drive(shared: *Shared) void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), caller, .{});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), caller, .{});
+    defer t.free(heap.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});

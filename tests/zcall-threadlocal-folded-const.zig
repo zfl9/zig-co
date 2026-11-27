@@ -14,6 +14,7 @@
 // halves are asserted, so a change that makes `const` behave like `var` fails here rather than
 // passing quietly.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -47,9 +48,10 @@ fn drive(shared: *Shared) void {
 }
 
 pub fn main() !void {
-    var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
-    const t = try @spawn(gpa.allocator(), store_through_folded_binding, .{});
-    defer t.free(gpa.allocator());
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const t = try @spawn(heap.allocator(), store_through_folded_binding, .{});
+    defer t.free(heap.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});
