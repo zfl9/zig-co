@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -16,17 +17,19 @@ zfn counter(limit: u32) u32 {
 // it was not rewriting (a dropped arm would fail to match at runtime, a corrupted one would hand
 // back another arm's value).
 fn drive(which: u32) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
-    const rt = switch (which) {
+    const task = switch (which) {
         0 => try @spawn(alloc, counter, .{@as(u32, 1)}),
         1, 2 => try @spawn(alloc, counter, .{@as(u32, 2)}),
         3...5 => try @spawn(alloc, counter, .{@as(u32, 3)}),
         else => try @spawn(alloc, counter, .{@as(u32, 4)}),
     };
-    while (rt.state == .yielded) @resume(rt, .{});
-    if (rt.state != .done) return error.WantDone;
-    return rt.state.done;
+    defer task.free(alloc);
+    while (task.state == .yielded) @resume(task, .{});
+    if (task.state != .done) return error.WantDone;
+    return task.state.done;
 }
 
 pub fn main() !void {

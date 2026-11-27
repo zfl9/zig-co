@@ -2,6 +2,7 @@
 // out via br (a real user br operand).
 // Expect: PASS, RUN=0 (k=1 -> resume(.{}) -> done(7)).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const U = struct {};
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -14,9 +15,11 @@ zfn leaf(k: u32) u32 {
     return 7;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{1});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

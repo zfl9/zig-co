@@ -9,6 +9,7 @@
 // re-call value is unused).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
@@ -29,9 +30,11 @@ zfn comp() void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 100;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

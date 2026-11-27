@@ -4,6 +4,7 @@
 // plus the z instruction->load remap.
 // Expect: link succeeds, RUN=0; done payload == 111.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,9 +27,11 @@ zfn comp() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

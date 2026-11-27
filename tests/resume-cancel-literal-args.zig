@@ -4,6 +4,7 @@
 // resume drives comp zcall -> leaf, cancel on the same chain; fd passes through zcall with no
 // arguments (comp forwards without arguments).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const ResumeArg = struct {
@@ -21,8 +22,10 @@ zfn comp() void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     @resume(t, .{ .fd = 41 });
     // Guard (the drive entry requires state==.yielded): the leaf yields twice -- spawn stops at yield1,
     // the first resume runs seg1 and stops at yield2 (still yielded), the nested @cancel drive is legal,

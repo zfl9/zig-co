@@ -5,6 +5,7 @@
 // in cancel-basic.zig; reading `state.done` here would name an inactive union field, which is
 // what the original assertion did while this shape was still rejected at compile time.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -28,9 +29,11 @@ zfn worker() u32 {
     return acc;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     @resume(task, .{}); // leaf suspends
     @cancel(task, .{}); // cancel during the suspend
     // leaf finishes -> checks canceled -> returns early; re-driving done is UB.

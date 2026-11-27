@@ -4,6 +4,7 @@
 // sides address the same head and that the value survives the frame round trip.
 
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     counter: u32 = 0,
     pub const Result = u32;
@@ -19,9 +20,11 @@ zfn count() u32 {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     const task = try @spawn(gpa, count, .{});
+    defer task.free(gpa);
     if (task.ctx.counter != 0) return error.CtxNotDefault;
     @resume(task, 5);
     if (task.state != .yielded) return error.NotYielded;

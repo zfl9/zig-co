@@ -5,6 +5,7 @@
 // g=34 -> leafB head: g=134 yield -> leafB tail: g=1134 -> tail segment return g+7=1141.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -36,9 +37,11 @@ zfn comp() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 5;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

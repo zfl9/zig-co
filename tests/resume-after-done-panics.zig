@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 // The drive guard (TaskDrive.emitSequence in src/z_lowering/TaskDrive.zig) admits only a `.yielded` task, so resuming a
 // finished one is a use-after-terminal: the pass must turn it into a safety panic
@@ -37,9 +38,11 @@ zfn worker() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, .{});
     if (task.state != .done) return error.NotDone;
     armed = true;

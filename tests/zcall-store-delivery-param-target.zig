@@ -47,6 +47,7 @@ pub fn main() !void {
     var x: u32 = 0;
     {
         const t = try @spawn(alloc, store_through_param, .{&x});
+        defer t.free(alloc);
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 42) return error.BadResult;
@@ -58,6 +59,7 @@ pub fn main() !void {
     x = 0;
     {
         const t = try @spawn(alloc, store_through_param, .{&x});
+        defer t.free(alloc);
         if (t.state != .yielded) return error.WantParked;
         @cancel(t, .{});
         while (t.state == .yielded) @resume(t, .{});

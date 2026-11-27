@@ -5,6 +5,7 @@
 // previous-drive address would land in the wrong case. `loop-switch-placement` reports the operand
 // under `stack`; the placement-reach gate reads that line.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -40,9 +41,11 @@ zfn machine() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
     if (task.state != .yielded) return error.WantYield1;
     @resume(task, .{});
     if (task.state != .yielded) return error.WantYield2;

@@ -4,6 +4,7 @@
 // token appearing in the declaration -- and the task here finishes normally: the completion path
 // stores the `null` payload and the driver reads it back.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = ?noreturn;
@@ -20,8 +21,10 @@ zfn worker() ?noreturn {
 }
 
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const t = try @spawn(gpa_state.allocator(), worker, .{});
+    defer t.free(gpa_state.allocator());
     if (t.state != .yielded) return error.BadFirstDrive;
     @resume(t, .{});
     switch (t.state) {

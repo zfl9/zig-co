@@ -26,6 +26,7 @@
 // point: `U` has one possible value and no representation, so `hasRuntimeBits` is false and
 // `singleValueRef` answers with the interned `{}`. Expect: done with 9.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 const U = struct {};
 
@@ -48,9 +49,11 @@ zfn probe(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, probe, .{9});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

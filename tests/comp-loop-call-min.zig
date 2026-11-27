@@ -2,6 +2,7 @@
 // (var framing already proven; isomorphic to the leaf loop shape).
 // Expect: PASS, RUN=0 (n=2: done(2) after two yields, g==2).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,10 +21,12 @@ zfn comp(n: u32) u32 {
     return i;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{2});
+    defer t.free(alloc);
     @resume(t, .{});
     switch (t.state) {
         .yielded => {},

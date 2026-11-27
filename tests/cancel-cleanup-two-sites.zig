@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -44,9 +45,11 @@ zfn worker(a: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{0});
+    defer task.free(alloc);
     // One resume parks the leaf's yield, the next lets the leaf return and the done path continue.
     // Two resumes therefore leave the body parked inside the third site's leaf.
     for (0..2) |_| {

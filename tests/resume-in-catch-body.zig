@@ -5,6 +5,7 @@
 // must not run, because `boom(false)` does not fail), so the completion assert fails if either side
 // is wrong.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = void;
@@ -23,9 +24,11 @@ fn boom(fail: bool) !void {
 }
 
 fn drive(fail: bool) !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, counter, .{2});
+    defer task.free(alloc);
     boom(fail) catch {
         @resume(task, .{});
     };

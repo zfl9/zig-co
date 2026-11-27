@@ -2,13 +2,17 @@
 // written back).
 // Path: a zero-argument leaf spawn (handoff section 8, spawn0).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 zfn leaf() void {
     @yield();
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), leaf, .{});
-    _ = t;
+    defer t.free(gpa.allocator());
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
 }

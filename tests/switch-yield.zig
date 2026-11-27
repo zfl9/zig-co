@@ -2,6 +2,7 @@
 // Expect (flatten status quo): REJECT (switch_br lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with k=1 done payload == 1010, hand-computed, pending run verification).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -22,10 +23,12 @@ zfn comp(k: u32) u32 {
     return g; // k=1: g=10->1010
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{1});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

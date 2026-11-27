@@ -50,6 +50,7 @@ fn drive(shared: *Shared) void {
 pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     const t = try @spawn(gpa.allocator(), store_threadlocal_field, .{});
+    defer t.free(gpa.allocator());
     if (t.state != .yielded) return error.WantParked;
     var shared = Shared{ .task = t };
     const worker = try std.Thread.spawn(.{}, drive, .{&shared});

@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -12,9 +13,11 @@ zfn caller() u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, caller, .{});
+    defer task.free(alloc);
     // Single yield chain finishes on the first resume; ldone via state re-read
     // (re-driving a done task is UB).
     @resume(task, .{});

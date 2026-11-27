@@ -4,6 +4,7 @@
 // address, and a stack slot owned by a resume that already returned would answer with stale bytes.
 // RUN=0 (done payload == 5, hand-computed; the holder is `const` because it is only ever read).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -17,9 +18,11 @@ zfn comp() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

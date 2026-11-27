@@ -4,6 +4,7 @@
 // try/is_non_err comparison chain clobbered, so a stale value was observed -> SIGSEGV at 0. V77 added
 // z_store_index (Codegen two-step addressing straight from z_arg1_slot) to fix it.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -23,8 +24,10 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     return v * 7;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    defer task.free(gpa.allocator());
     while (task.state == .yielded) @resume(task, .{});
     const got: u32 = try task.state.done;
     if (got != 42) {

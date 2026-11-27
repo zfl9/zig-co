@@ -35,6 +35,7 @@ pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     {
         const t = try @spawn(gpa.allocator(), store_global_field, .{});
+        defer t.free(gpa.allocator());
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 42) return error.BadResult;
@@ -46,6 +47,7 @@ pub fn main() !void {
     g = .{ .hits = 0, .note = 0 };
     {
         const t = try @spawn(gpa.allocator(), store_global_field, .{});
+        defer t.free(gpa.allocator());
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (g.hits != 42) return error.BadStoreAgain;

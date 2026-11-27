@@ -3,6 +3,7 @@
 // Conclusion (2026-09-05 run): PASS (t1==111, t2==211, hand-computed values confirmed; two tasks
 // from the same fn interleave without interference).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -19,11 +20,14 @@ zfn comp(v: u32) u32 {
     return g;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{1});
+    defer t1.free(alloc);
     const t2 = try @spawn(alloc, comp, .{10});
+    defer t2.free(alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,

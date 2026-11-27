@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -37,7 +38,8 @@ const FailAlloc = struct {
 };
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const inner = gpa.allocator();
     var fa = FailAlloc{ .inner = inner, .fail_after = 0 };
     const fa_alloc = fa.allocator();

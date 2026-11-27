@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,9 +18,11 @@ zfn counter(limit: u32) u32 {
 // re-serializes the whole switch payload: an arm whose items or ranges were dropped would stop
 // matching, and one whose body was lost would never resume its task.
 fn drive(which: u32) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 3)});
+    defer task.free(alloc);
     switch (which) {
         0 => @resume(task, .{}),
         1, 2 => @resume(task, .{}),

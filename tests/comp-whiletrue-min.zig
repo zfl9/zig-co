@@ -2,6 +2,7 @@
 // iteration-cap early exit (k framing already proven).
 // Expect: PASS (k=2: on entry it runs two z_calls straight through (yield x2) then done, g==2).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
@@ -21,10 +22,12 @@ zfn comp() void {
     }
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     @resume(t, .{});
     switch (t.state) {
         .yielded => {},

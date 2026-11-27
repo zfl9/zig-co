@@ -6,6 +6,7 @@
 // Status (Slice B+ landed): PASS, RUN=0 (v=5: t=11, g=11 -> yield -> (u=12) g=23, ret=34;
 // v=0: t=1, passthrough ret=1).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -23,10 +24,12 @@ zfn leaf(v: u32) u32 {
     return t + g;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, leaf, .{5});
+    defer t1.free(alloc);
     switch (t1.state) {
         .yielded => {},
         else => return error.NotYielded1,
@@ -40,6 +43,7 @@ pub fn main() !void {
     }
     g = 0;
     const t2 = try @spawn(alloc, leaf, .{0});
+    defer t2.free(alloc);
     switch (t2.state) {
         .done => |x| {
             if (x != 1) return error.BadStraight;

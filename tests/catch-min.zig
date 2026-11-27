@@ -2,6 +2,7 @@
 // cond/block, no try_body).
 // Expect: PASS, RUN=0 (v=5 -> a=10 -> 11; v=0 -> a=0 -> 1).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
@@ -19,10 +20,12 @@ zfn leaf(v: u32) u32 {
     return a + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{5});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -36,6 +39,7 @@ pub fn main() !void {
     }
     if (g != 10) return error.BadG;
     const t2 = try @spawn(alloc, leaf, .{0});
+    defer t2.free(alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded2,

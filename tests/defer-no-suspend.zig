@@ -3,6 +3,7 @@
 // done payload == 1 and g == 10001 (the defer ran; hand-computed value confirmed by the run).
 // Target (keep-body): PASS, RUN=0 (done payload == 1 and g == 10001; the defer must run).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -21,10 +22,12 @@ zfn comp() u32 {
     return g; // 1; g==10001 after the defer
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

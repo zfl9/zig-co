@@ -3,6 +3,7 @@
 // Goal: gather evidence on whether Sema emits loop_switch_br (has_any_continues requires the switch
 // to be a direct loop operand).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
@@ -23,9 +24,11 @@ zfn leaf(k: u32) u32 {
     return i * 100;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{1});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

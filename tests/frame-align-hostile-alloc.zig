@@ -27,6 +27,7 @@ pub fn main() !void {
     // frame a base that is only 8 aligned, while a request for 64 still gets what the frame needs.
     _ = try fba.allocator().alloc(u8, 8);
     const task = try @spawn(fba.allocator(), job, .{});
+    defer task.free(fba.allocator());
     while (task.state == .yielded) @resume(task, .{});
     const got: u32 = task.state.done;
     if (got != 0) return error.AlignmentViolation;

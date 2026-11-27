@@ -4,6 +4,7 @@
 // Target (keep-body): PASS, RUN=0 (done payload == 14: buf={2,12}, hand-computed, pending run
 // verification; buf goes by promotion).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -21,9 +22,11 @@ zfn comp() u32 {
     return buf[0] + buf[1];
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

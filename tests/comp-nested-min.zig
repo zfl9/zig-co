@@ -1,6 +1,7 @@
 // Nested comp: an outer zcall wrapping an inner one, where the inner contains a suspending zcall leaf.
 // Expect: PASS (d0 yield -> d1 done=7; g=1 exactly).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,10 +21,12 @@ zfn outer(v: u32) u32 {
     return r;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, outer, .{@as(u32, 1)});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

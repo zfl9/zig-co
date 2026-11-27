@@ -4,6 +4,7 @@
 // returns naturally -> the done join sees
 // canceling -> inner rewinds (ret 7 never runs, the following leafB never runs); end state canceled, g==11.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -31,10 +32,12 @@ zfn outer(v: u32) u32 {
     return r + 999; // never runs
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, outer, .{@as(u32, 1)});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

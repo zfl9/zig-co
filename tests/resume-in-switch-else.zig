@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -22,9 +23,11 @@ zfn counter(limit: u32) u32 {
     return limit;
 }
 fn drive(sel: u32) !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 2)});
+    defer task.free(alloc);
     switch (sel) {
         0 => {},
         else => {

@@ -1,5 +1,6 @@
 // Expect: link succeeds + RUN=0 (user arguments enter frame slots).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 zfn leaf(out: *u32) void {
     out.* = 7;
@@ -7,9 +8,12 @@ zfn leaf(out: *u32) void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), leaf, .{&out});
-    _ = t;
+    defer t.free(gpa.allocator());
     if (out != 7) return error.BadResult;
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
 }

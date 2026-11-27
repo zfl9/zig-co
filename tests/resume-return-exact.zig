@@ -4,6 +4,7 @@
 // A linear task with two yields: spawn consumes yield#1 -> resume#1 suspends at yield#2
 // -> resume#2 finishes.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,9 +21,11 @@ zfn linear(v: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, linear, .{7});
+    defer task.free(alloc);
     // @spawn has already run to the first @yield. The first @resume continues:
     // runs acc+=1 -> suspends at the second @yield.
     @resume(task, .{});

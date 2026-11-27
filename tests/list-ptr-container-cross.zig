@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -16,13 +17,15 @@ zfn list_ptr(gpa: std.mem.Allocator, list: *std.ArrayList(u32)) error{OutOfMemor
     return total;
 }
 pub fn main() !void {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const gpa = gpa_state.allocator();
     var list: std.ArrayList(u32) = .empty;
     defer list.deinit(gpa);
     try list.append(gpa, 10);
     try list.append(gpa, 20);
     const t = try @spawn(gpa, list_ptr, .{ gpa, &list });
+    defer t.free(gpa);
     while (t.state == .yielded) @resume(t, .{});
     const v: u32 = try t.state.done;
     // 10+20+42 = 72

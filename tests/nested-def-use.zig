@@ -9,6 +9,7 @@
 //   iteration 2 base=6, tick 7 -> n=5+7*6=47
 //   iteration 3 base=48, stop -> return 47
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const Ev = union(enum) { tick: u32, stop: void };
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,9 +27,11 @@ zfn loop() u32 {
     }
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, loop, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

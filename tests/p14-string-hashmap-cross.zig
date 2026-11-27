@@ -3,6 +3,7 @@
 // (register-form suspend stores) --
 // the V77 z_store_index memory-form fix closes it.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -20,8 +21,10 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     return m.get("a").? + m.get("b").?;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    defer task.free(gpa.allocator());
     while (task.state == .yielded) @resume(task, .{});
     const got: u32 = try task.state.done;
     if (got != 42) {

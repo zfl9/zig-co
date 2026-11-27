@@ -4,6 +4,7 @@
 // pointer-derived writes
 // admitted / a dedicated airArg entry slot) now yields 42.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -23,8 +24,10 @@ zfn job(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     return p[0] + q[0];
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const task = try @spawn(gpa.allocator(), job, .{gpa.allocator()});
+    defer task.free(gpa.allocator());
     while (task.state == .yielded) @resume(task, .{});
     const got: u32 = try task.state.done;
     if (got != 42) {

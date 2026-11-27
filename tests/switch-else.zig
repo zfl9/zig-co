@@ -2,6 +2,7 @@
 // passing through.
 // Expect: PASS, RUN=0 (k=9 -> suspend -> resume -> done(101), g=100; k=1 -> straight to done(11), g=10).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
@@ -21,10 +22,12 @@ zfn leaf(k: u32) u32 {
     return g + 1;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, leaf, .{9});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -38,6 +41,7 @@ pub fn main() !void {
     }
     if (g != 100) return error.BadG;
     const t2 = try @spawn(alloc, leaf, .{1});
+    defer t2.free(alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != 11) return error.BadVal2;

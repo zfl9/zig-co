@@ -1,6 +1,7 @@
 // Expect: Sema passes (the custom ZTaskContext trio) -> TODO (LLVM) (a non-void R leaf is lowerable now,
 // blocked on the @resume = z_resume z instruction; once green it verifies the result-store done path).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,8 +18,10 @@ zfn root(out: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), root, .{&out});
+    defer t.free(gpa.allocator());
     @resume(t, .{ .fd = 1 });
 }

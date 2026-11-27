@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -16,9 +17,11 @@ zfn counter(limit: u32) u32 {
 // `pl_op`, next to the bodies) and the back edge has to keep handing the next operand back. Both
 // arms are entered, which is what says the arms the rewrite did not touch stayed intact.
 fn drive() !u32 {
-    var gpa_state = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa_state: Heap = .{};
+    defer gpa_state.deinit();
     const alloc = gpa_state.allocator();
     const task = try @spawn(alloc, counter, .{@as(u32, 3)});
+    defer task.free(alloc);
     var rounds: u32 = 0;
     sw: switch (@as(u32, 0)) {
         0 => {

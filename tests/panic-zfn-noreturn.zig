@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 // Panic parity: a zfn whose tail is `@panic` must behave exactly like an ordinary fn with the
 // same tail -- compile, then invoke the panic handler at run time (an ordinary fn compiles and
@@ -33,9 +34,11 @@ zfn comp() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, comp, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

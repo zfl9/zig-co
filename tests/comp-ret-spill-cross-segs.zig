@@ -3,6 +3,7 @@
 // x=g+5=5; leafA tail g=11; leafB(100) tail g=1111; return x -> done payload=5.
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -26,9 +27,11 @@ zfn comp() u32 {
     return x; // 5 (frame slot load at the chain tail)
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

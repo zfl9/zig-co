@@ -2,6 +2,7 @@
 // suspend (global g counts).
 // Expect: PASS (n=2: done after two yields, g==2).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = void;
     pub const ResumeArg = struct {};
@@ -19,10 +20,12 @@ zfn comp(n: u32) void {
     }
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{2});
+    defer t.free(alloc);
     @resume(t, .{});
     switch (t.state) {
         .yielded => {},

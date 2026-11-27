@@ -2,6 +2,7 @@
 // the yield's resume value from the `.resuming` payload in place.
 // Expect: PASS, RUN=0 (resume(41) -> done(41)).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
@@ -12,9 +13,11 @@ zfn leaf() u32 {
     return v;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

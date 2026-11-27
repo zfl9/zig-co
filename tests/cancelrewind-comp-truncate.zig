@@ -5,6 +5,7 @@
 // straight ret .done (leafB never runs, g stops at 11); end state .canceled.
 // Expect: link succeeds, RUN=0 (g==11 and state==.canceled).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,9 +28,11 @@ zfn comp() u32 {
     return 999; // never runs
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

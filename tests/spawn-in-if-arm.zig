@@ -2,6 +2,7 @@
 // The z instruction search reaches cond arms, so this lowers and runs -- which is what makes the switch-arm
 // case a statement about switch arms rather than about arms in general.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = void;
@@ -14,14 +15,16 @@ zfn counter(limit: u32) void {
 }
 
 fn drive(which: u32) !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
-    const root = if (which == 0)
+    const task = if (which == 0)
         try @spawn(alloc, counter, .{1})
     else
         try @spawn(alloc, counter, .{2});
-    @resume(root, .{});
-    std.debug.assert(root.state == .done);
+    defer task.free(alloc);
+    @resume(task, .{});
+    std.debug.assert(task.state == .done);
 }
 
 pub fn main() !void {

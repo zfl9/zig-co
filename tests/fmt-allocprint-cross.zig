@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     // The unit's root type: @spawn requires the target's return type to equal this exactly.
     pub const Result = anyerror![]u8;
@@ -23,9 +24,11 @@ zfn worker(alloc2: std.mem.Allocator, a: u32) anyerror![]u8 {
     return std.fmt.allocPrint(alloc2, "{s}{d}!", .{ head, mid * 2 });
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{ alloc, @as(u32, 21) });
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, .{});
     const s = try task.state.done;
     defer alloc.free(s);

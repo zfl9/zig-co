@@ -40,6 +40,7 @@ pub fn main() !void {
     var a: Counter = .{ .hits = 0, .misses = 0 };
     var b: Counter = .{ .hits = 0, .misses = 0 };
     const t = try @spawn(alloc, bump_rewritten, .{ &a, &b });
+    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 2) return error.BadResult;

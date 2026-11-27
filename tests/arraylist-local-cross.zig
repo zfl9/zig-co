@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = error{OutOfMemory}!u32;
     pub const ResumeArg = struct {};
@@ -29,9 +30,11 @@ zfn worker(alloc2: std.mem.Allocator) error{OutOfMemory}!u32 {
     return sum;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{alloc});
+    defer task.free(alloc);
     while (task.state == .yielded) @resume(task, .{});
     if ((try task.state.done) != 42) return error.Want42;
 }

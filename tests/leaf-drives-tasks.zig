@@ -29,6 +29,7 @@ zfn driver(mode: u32) u32 {
     const gpa = std.heap.page_allocator;
     if (mode == 0) {
         const t = @spawn(gpa, callee, .{10}) catch return 90;
+        defer t.free(gpa);
         const a = @yield(); // the task handle stays live across this suspension
         @resume(t, 5); // task: 15, suspends again
         const b = @yield();
@@ -39,6 +40,7 @@ zfn driver(mode: u32) u32 {
         };
     }
     const t = @spawn(gpa, sleeper, .{}) catch return 90;
+    defer t.free(gpa);
     const a = @yield();
     // The task is parked at its yield, so the cancel re-drives it and it observes the flag.
     @cancel(t, 0);
@@ -52,6 +54,7 @@ pub fn main() !void {
     const gpa = std.heap.page_allocator;
     { // resume path: two resumes from a leaf body, both task values observed
         const t = try @spawn(gpa, driver, .{@as(u32, 0)});
+        defer t.free(gpa);
         if (t.state != .yielded) return error.WantYieldedFirst;
         @resume(t, 1);
         while (t.state == .yielded) @resume(t, 2);
@@ -64,6 +67,7 @@ pub fn main() !void {
     }
     { // cancel path: a leaf body cancels a suspended task and reads the finale
         const t = try @spawn(gpa, driver, .{@as(u32, 1)});
+        defer t.free(gpa);
         if (t.state != .yielded) return error.WantYieldedCancel;
         @resume(t, 1);
         const got = switch (t.state) {

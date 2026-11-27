@@ -4,6 +4,7 @@
 // stores it into the loop-switch slot. The assertion pins that the case the switch takes is the one
 // the argument names.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -23,9 +24,11 @@ zfn machine() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
     if (task.state != .yielded) return error.WantYield;
     @resume(task, .done);
     switch (task.state) {

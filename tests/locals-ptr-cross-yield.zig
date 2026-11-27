@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -16,9 +17,11 @@ zfn worker() u32 {
     return use_ptr(&i) + i; // Segment 1: &i passed as an argument plus a frame-slot read of i
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, worker, .{});
+    defer task.free(alloc);
     // One yield: one drive completes (re-driving done is UB).
     @resume(task, .{});
     switch (task.state) {

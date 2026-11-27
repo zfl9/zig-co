@@ -39,6 +39,7 @@ pub fn main() !void {
     var c: Counter = .{ .hits = 0 };
     {
         const t = try @spawn(alloc, store_cast, .{&c});
+        defer t.free(alloc);
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 7) return error.BadResult;
@@ -51,6 +52,7 @@ pub fn main() !void {
     c.hits = 0;
     {
         const t = try @spawn(alloc, store_cast, .{&c});
+        defer t.free(alloc);
         if (t.state != .yielded) return error.WantParked;
         @cancel(t, .{});
         while (t.state == .yielded) @resume(t, .{});

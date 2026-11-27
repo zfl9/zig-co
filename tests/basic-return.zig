@@ -1,6 +1,7 @@
 // A zfn body must contain a z element, so the z instruction is conditional now --
 // the case still covers a spawn that completes without any drive and delivers the value.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -14,9 +15,11 @@ zfn root(n: u32) u32 {
     return n;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, root, .{0});
+    defer task.free(alloc);
     // No suspend taken: already done, no drive allowed (re-driving done is UB).
     switch (task.state) {
         .done => {},

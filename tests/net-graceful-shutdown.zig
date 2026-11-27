@@ -5,6 +5,7 @@
 // path checks root.canceled and returns without further processing). g_handled is only incremented
 // on the normal path.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -26,14 +27,19 @@ zfn handler(id: u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     // NOTE: tasks stay individually named here for readability; an array of handles lowers too
     // (tests/task-array-dynamic-index.zig pins the dynamic-index case).
     const t0 = try @spawn(alloc, handler, .{0});
+    defer t0.free(alloc);
     const t1 = try @spawn(alloc, handler, .{1});
+    defer t1.free(alloc);
     const t2 = try @spawn(alloc, handler, .{2});
+    defer t2.free(alloc);
     const t3 = try @spawn(alloc, handler, .{3});
+    defer t3.free(alloc);
     var sig: [4]u8 = .{ 0, 0, 0, 0 };
     // run one round: all suspend in io
     @resume(t0, .{});

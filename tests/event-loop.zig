@@ -4,6 +4,7 @@
 // Target (keep-body): PASS, RUN=0 (tick 5 + tick 7 + stop -> done payload == 12, hand-computed,
 // pending run verification).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 const Ev = union(enum) { tick: u32, stop: void };
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -20,9 +21,11 @@ zfn loop() u32 {
     }
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, loop, .{});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

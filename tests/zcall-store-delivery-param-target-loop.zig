@@ -46,6 +46,7 @@ pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     var x: u32 = 0;
     const t = try @spawn(gpa.allocator(), store_loop, .{ &x, 3 });
+    defer t.free(gpa.allocator());
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .done) return error.NotDone;
     // The last iteration writes 2 and the loop exits on `i == 3`.

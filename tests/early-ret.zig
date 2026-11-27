@@ -2,6 +2,7 @@
 // Expect (flatten status quo): REJECT (cond_br lands in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (c=false -> 999; c=true -> g==1 after leaf); both paths are exercised.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -18,10 +19,12 @@ zfn comp(c: bool) u32 {
     return g;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, comp, .{false});
+    defer t1.free(alloc);
     switch (t1.state) {
         .done => |v| {
             if (v != 999) return error.BadEarly;
@@ -29,6 +32,7 @@ pub fn main() !void {
         else => return error.NotDoneEarly,
     }
     const t2 = try @spawn(alloc, comp, .{true});
+    defer t2.free(alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded,

@@ -4,6 +4,7 @@
 // Numeric: inner R=7; leafB tail g=1111; 7+1000+1111=2118.
 // Expect: link succeeds, RUN=0 (done payload == 2118).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -27,9 +28,11 @@ zfn comp() u32 {
     return r + 1000 + g; // 7+1000+1111=2118
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     g = 0;
     const t = try @spawn(gpa.allocator(), comp, .{});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

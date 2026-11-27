@@ -2,6 +2,7 @@
 // arm plus a cross-suspend spill in the suffix).
 // Status (Slice C landed): PASS, RUN=0 (v=5: then passthrough, ret=1006; v=0: else suspends, ret=12).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -20,10 +21,12 @@ zfn leaf(v: u32) u32 {
     return x + g;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t1 = try @spawn(alloc, leaf, .{5});
+    defer t1.free(alloc);
     switch (t1.state) {
         .done => |rv| {
             if (rv != 1006) return error.BadStraight;
@@ -32,6 +35,7 @@ pub fn main() !void {
     }
     g = 0;
     const t2 = try @spawn(alloc, leaf, .{0});
+    defer t2.free(alloc);
     switch (t2.state) {
         .yielded => {},
         else => return error.NotYielded1,

@@ -3,6 +3,7 @@
 // Expect: PASS, RUN=0 (c=true: leaf(1) -> y=2 -> leaf(100) -> g=101 -> 103; c=false: leaf(10) ->
 // y=20 -> leaf(100) -> g=110 -> 130).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -24,10 +25,12 @@ zfn comp(c: bool) u32 {
     return y + g;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{true});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

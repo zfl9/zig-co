@@ -3,6 +3,7 @@
 // Observable: after done the global g == 42 (the parameter chain comp frame -> leaf frame is complete).
 // Expect: link succeeds, RUN=0.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const ResumeArg = struct {};
@@ -21,8 +22,10 @@ zfn comp(x: u32) void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const t = try @spawn(gpa.allocator(), comp, .{@as(u32, 41)});
+    defer t.free(gpa.allocator());
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

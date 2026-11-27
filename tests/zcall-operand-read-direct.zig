@@ -25,6 +25,7 @@ zfn operand_read(seed: u32) u32 {
 pub fn main() !void {
     var gpa: std.heap.GeneralPurposeAllocator(.{}) = .{};
     const t = try @spawn(gpa.allocator(), operand_read, .{41});
+    defer t.free(gpa.allocator());
     while (t.state == .yielded) @resume(t, .{});
     if (t.state != .done) return error.NotDone;
     if (t.state.done != 42) return error.BadResult;

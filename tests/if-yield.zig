@@ -3,6 +3,7 @@
 // Target (keep-body): PASS, RUN=0 (with c=true done payload == 4103, hand-computed, pending run
 // verification).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -25,10 +26,12 @@ zfn comp(c: bool) u32 {
     return y + g; // c=true: 2002+2101=4103
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{true});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded1,

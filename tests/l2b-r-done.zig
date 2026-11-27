@@ -4,6 +4,7 @@
 // writes back to the caller slot
 // through the resume-triggered done path); plus a liveness z_depth regression pin.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -17,9 +18,11 @@ zfn root(out: *u32) u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), root, .{&out});
+    defer t.free(gpa.allocator());
     if (out != 99) return error.BadOut;
     switch (t.state) {
         .yielded => {},

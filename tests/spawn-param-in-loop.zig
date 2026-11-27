@@ -15,7 +15,8 @@ zfn parent(p: *u32) void {
     var i: u32 = 0;
     while (i < 2) : (i += 1) {
         if (@spawn(std.heap.page_allocator, child, .{p})) |t| {
-            _ = t;
+            defer t.free(std.heap.page_allocator);
+            @resume(t, {});
         } else |_| {}
     }
     @yield();

@@ -50,6 +50,7 @@ pub fn main() !void {
     var c: Counter = .{ .hits = 0, .misses = 0 };
     {
         const t = try @spawn(alloc, bump_ordinary, .{&c});
+        defer t.free(alloc);
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 3) return error.BadResult;
@@ -57,6 +58,7 @@ pub fn main() !void {
     {
         // The loop starts at 1 and runs to `n == 4`, so the last store writes 3.
         const t = try @spawn(alloc, bump_loop, .{ &c, 4 });
+        defer t.free(alloc);
         while (t.state == .yielded) @resume(t, .{});
         if (t.state != .done) return error.NotDone;
         if (t.state.done != 3) return error.BadResult;

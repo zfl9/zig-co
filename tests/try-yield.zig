@@ -2,6 +2,7 @@
 // Expect (flatten status quo): REJECT (try/try_cold land in the deny-list, whole-function TODO).
 // Target (keep-body): PASS, RUN=0 (with v=5 done payload == 100, hand-computed, pending run verification).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = struct {};
@@ -22,10 +23,12 @@ zfn comp(v: u32) u32 {
     return a + g; // v=5: a=50, g=50 -> 100
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     g = 0;
     const t = try @spawn(alloc, comp, .{5});
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,

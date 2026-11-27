@@ -2,6 +2,7 @@
 // and the intermediate resume rewrites the resuming payload, so the value must survive through a frame slot.
 // Expect: link succeeds, RUN=0; after two resumes out == 41 (not the second resume's 7) and done.
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const ResumeArg = u32;
@@ -14,9 +15,11 @@ zfn leaf(out: *u32) void {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     var out: u32 = 0;
     const t = try @spawn(gpa.allocator(), leaf, .{&out});
+    defer t.free(gpa.allocator());
     @resume(t, 41);
     switch (t.state) {
         .yielded => {},

@@ -2,6 +2,7 @@
 // cross-suspend use (the frame slot survives the suspend).
 // Expect: PASS, RUN=0 (k=1 -> resume -> done(111); k=0 -> straight to done(101)).
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 pub const ZTaskContext = struct {
     pub const Result = u32;
     pub const ResumeArg = u32;
@@ -20,9 +21,11 @@ zfn leaf(k: u32, n: u32) u32 {
     return top;
 }
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const t = try @spawn(alloc, leaf, .{ 1, 5 });
+    defer t.free(alloc);
     switch (t.state) {
         .yielded => {},
         else => return error.NotYielded,
@@ -35,6 +38,7 @@ pub fn main() !void {
         else => return error.NotDone,
     }
     const t2 = try @spawn(alloc, leaf, .{ 0, 5 });
+    defer t2.free(alloc);
     switch (t2.state) {
         .done => |rv| {
             if (rv != 101) return error.BadVal2;

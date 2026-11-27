@@ -1,4 +1,5 @@
 const std = @import("std");
+const Heap = @import("lib/Heap.zig");
 
 pub const ZTaskContext = struct {
     pub const Result = u32;
@@ -40,14 +41,17 @@ zfn canceling() u32 {
 }
 
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    var gpa: Heap = .{};
+    defer gpa.deinit();
     const alloc = gpa.allocator();
     const task = try @spawn(alloc, machine, .{});
+    defer task.free(alloc);
     if (task.state != .yielded) return error.SnapshotViolation;
     @resume(task, .{});
     if (task.state.done != 11) return error.SnapshotViolation;
 
     const victim = try @spawn(alloc, canceling, .{});
+    defer victim.free(alloc);
     @cancel(victim, .{});
     while (victim.state == .yielded) @resume(victim, .{});
     switch (victim.state) {
