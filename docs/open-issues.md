@@ -77,43 +77,6 @@
 就是“每个 use 都被覆盖”的证明结构，不需要新的支配/segment 分组分析。参数路径已经证明这条优化可
 做，但形参的 store 固定在入口、只写一次；普通 spill 的 def 可以在任意位置，分组证明的面更大。
 
-### `for`/`zfor` 迭代器协议：提案 §9.3 的后续项
-
-**状态**：v1 与 `zfor` 已落地，2026-11-17 的 value/pointer 操作数规则同批落地。本条目只做
-跨文档台账入口，不重复判据。普通 `for` 的迭代器协议不在
-`docs/z-guide.md`/`docs/z-spec.md` 登记（与 z 方言无关）；可挂起的 `zfor` 是 z 方言循环，
-已登记在 `docs/z-guide.md` §4.1 与 `docs/z-spec.md` §1.1/§1.2，设计与重开条件见下文。
-
-- **自举**：`stage1/zig1.wasm` 重建后，`lib/std` 与编译器自身才能使用 `for (iterator)`
-  （以及 `zfor`）。
-- **操作数规则（2026-11-17 修订）**：只分 **value operand / pointer operand**：
-  值操作数（含 `for (it)`、`for (make().it)`、`for (getArray()[0])`、`for (@field(...))`、`for (p.*)`）
-  复制进 `iterator_slot`；指针操作数（`*It`/`*const It`，含 `&place`、`p`、返回指针的 call）
-  借用 pointee。`for (it)` 是快照，`for (&it)` 是借用；没有值类型 place 拒绝，也不再依赖
-  `ForOperandForm`/`operand_is_place`。`Self` 只 load copy，`*Self`/`*const Self` 传
-  `iterator_ptr`；`*const` 指针操作数配 `*Self` 报 mutable receiver（不复制 pointee），值操作数
-  复制进 mutable 槽，源 const 性不进入接收者。indexable 操作数先按既有值语义处理。
-- **操作数 RL（已调研，不采用）**：`for`/`zfor` 操作数没有声明类型，只能给 `.inferred_ptr`；
-  匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，新增 inferred slot 只移动 store，
-  不消除；`Self` 仍每次 copy。入口零拷贝用 typed local + `for (&it)`；将来若追求，先实现
-  call result location 与 typed 操作数，再另行评估。源码依据见 v1 §3.3.1。
-- **操作数判定**：只看 `typeOf(operand)`：非指针 -> value，复制进 `iterator_slot`；指向迭代器的
-  指针 -> pointer，借用。不按 AST place 判定、不追踪来源；实现仍只接受指向迭代器值的指针。
-  见 v1 §3.2。
-- **zfor（可挂起 `next`）**：普通 `for` 拒绝 zfn `next` 并提示 `zfor`；反方向 `zfor` 只接受
-  zfn `next`。用户裁定 2026-11-17 采用 `zfor` 作为 z 方言的循环形式，设计与判据见
-  `docs/discussions/2026-11-17-zfn-iterator-next.md`。`deinit` 不进协议：资源拥有型迭代器写
-  显式块作用域 + `defer`，取消由站点 cleanup 执行。zfn 内的普通 `next` 仍由
-  `tests/iterator-zfn-suspend.zig` 覆盖。
-- **反例注解门禁**：`annot`/`dup` 同读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；
-  侧套件反例用同一套 `// error:` / `// note:` 注解钉住报文。
-- **§8.2 重开项**：zip/多迭代器/`!?T`/完整存储判据仍不在 v1。
-
-**验收**：逐项按提案 §9.3 的判据；本条目不改变当前 v1 语义。**回归钉**：提案 §9.3 列出的
-`tests-probe/iterator{,-reject}/`（19/18 例）、`tests/zfor-*.zig`／`tests-reject/rej-zfor-*.zig`
-（14/17 例）、`tests/iterator-zfn-suspend.zig`、`zfor-pointer-operand-cross-suspend` 的
-`placement-reach` 放置读数与对应套件入口。
-
 ### lowering pass 模块边界与 API 组织复审（余项记录）
 
 **来源**：2026-11-20 按 `docs/conventions.md` §2.2 对 `src/z_lowering/*.zig` 的只读盘点；可落地的

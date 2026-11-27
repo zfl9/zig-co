@@ -88,7 +88,7 @@ zfn name(params) T { body }
   指针的 call）借用 pointee，`iterator_ptr = operand`。`zfor (it)` 是快照，`zfor (&it)` 推进原对象。
   `Self` 从 `iterator_ptr` load copy，`*Self`/`*const Self` 传 `iterator_ptr`；`*const` 指针配
   `*Self` 报 mutable receiver，值操作数复制后是 mutable 副本。详见
-  `docs/discussions/2026-11-16-iterator-protocol.md` §3.2。
+  `docs/discussions/2026-11-16-iterator-protocol.md` §2.2。
 
 - @resume/@cancel 返回 void；完成探测 = 用户 `switch (task.state)`
 - @spawn 目标约束：f 必须 zfn 且 **user return type == Result**（Sema 纯类型检查，零函数体分析；

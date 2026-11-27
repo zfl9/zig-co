@@ -154,42 +154,32 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 ## 2A. 非 z 的语言面差异：`for` 迭代器协议
 
-`for` 在 fork 里接受“类型（或一级指针目标）有可访问 `next` 方法”的迭代器；语义、所有权与诊断见
-`docs/discussions/2026-11-16-iterator-protocol.md`。这不是 z 方言的一部分，但同样是对上游
-0.15.2 的语言行为差异，pull 时按本表核对：
-
-| 文件 | 改动面 |
-|---|---|
-| `lib/std/zig/Zir.zig` | 三个新 tag `for_state`/`for_cond`/`for_capture`，全部落在既有 `pl_node` 载荷；`ForState`/`ForCapture` 是 extra 结构，不新增 `Data`/`FieldEnum` 成员（锁步表不变） |
-| `lib/std/zig/AstGen.zig` | `forExpr` 对每个非 range 输入以 `.rl = .none` 求值后发 `for_state`；条件改发 `for_cond`；捕获改发 `for_capture`；`for_state` 的 flags 只有 `is_inline`/`is_zfor`，不分类操作数语法 |
-| `src/Sema.zig` | 三个 handler、`for_loop_states` 状态表、`allocLocal`、`optionalPayloadValue`；操作数类型决定 value 复制进 `iterator_slot` 或 pointer 借用 pointee，接收者形式决定 `Self` load 或指针传参；`sema.code` 每次切换（内联调用体、泛型参数/返回类型求值）时同步换状态表，因为 key 是每文件 ZIR 索引 |
-| `src/print_zir.zig` | 三个 tag 的打印 |
-| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 加入 iterator 措辞并新增一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
-
-契约：indexable/range 操作数仍按既有值语义处理，绝不进入迭代器物化路径；迭代器操作数按类型分两类：
-非指针的值操作数复制进 mutable `iterator_slot`，指向迭代器的指针操作数借用 pointee。`for (it)` 是
-快照，`for (&it)` 是借用；不再有语法 place/rvalue 分类或值类型 place 拒绝。迭代器的 AIR 只用既有
-`.call`/`.load`/`.store`/`.alloc`/`.is_non_null`/`.optional_payload`/`.cmp_lt`/`elemVal`/`elemPtr`，
-不新增 AIR tag，`z_lowering.zig` 不感知。验收语料在 `tests-probe/iterator/` 与
-`tests-probe/iterator-reject/`，入口是 `work/suites/run-iterator.sh` 与
-`run-iterator-reject.sh`；它们不并入 z 语料（用户裁定，2026-11-16）。
-
-`zfor`（`next` 是 zfn 的可挂起迭代，见 `docs/discussions/2026-11-17-zfn-iterator-next.md`）是 z
-方言循环，与普通 `for` 共用同一批 tag：`ForState.Flags.is_zfor` 选路，`for_cond` 的载荷从
-`MultiOp` 换成 `ForCond{operands_len, cleanup_index, cleanup_len}`（仍在既有 `pl_node` 上，不新增
-`Data`/`FieldEnum` 成员），条件处的调用就是既有 `.z_call` 站点。触碰面：
+两件事都记在这里，因为 pull 时要一起看：`for` 接受「类型（或一级指针目标）有可访问 `next` 方法」
+的迭代器（非 z 语言面），`zfor` 是驱动 `zfn` 版 `next` 的 z 方言循环。语义、所有权与诊断见
+`docs/discussions/2026-11-16-iterator-protocol.md`（本文与它并行维护，判据冲突时以它为准）。
 
 | 文件 | 改动面 |
 |---|---|
 | `lib/std/zig/tokenizer.zig` | 新保留字 `zfor` |
 | `lib/std/zig/Parse.zig` | 接受 `keyword_zfor` 的入口与 `keyword_for` 同处（表达式、类型、标签、语句） |
-| `lib/std/zig/Zir.zig` | `ForState.Flags.is_zfor`；`ForCond` 载荷 |
-| `lib/std/zig/AstGen.zig` | `forExpr` 的 `zfor` 分支（分类、位置限制、纯 range 拒绝）、`noteZFor`、`cloneZDefers` |
-| `src/Sema.zig` | `zirForState` 的循环形式/callee 配对、zfn `next` 的签名读取、`zirForCond` 的 zcall 路径、`attachZCallCleanup` |
-| `src/print_zir.zig` | `for_cond` 的打印 |
-| `lib/std/zig/parser_test.zig` | `zig fmt` 往返 |
+| `lib/std/zig/Zir.zig` | 三个新 tag `for_state`/`for_cond`/`for_capture`，全部落在既有 `pl_node` 载荷（`ForState`/`ForCond`/`ForCapture` 是 extra 结构，不新增 `Data`/`FieldEnum` 成员，锁步表不变）；`ForState.Flags` 只有 `is_inline`/`is_zfor` |
+| `lib/std/zig/AstGen.zig` | `forExpr` 对每个非 range 输入以 `.rl = .none` 求值后发 `for_state`，条件发 `for_cond`，捕获发 `for_capture`；`zfor` 分支（分类、位置限制、纯 range 拒绝）、`noteZFor`、`cloneZDefers` |
+| `src/Sema.zig` | 三个 handler、`for_loop_states` 状态表、`allocLocal`、`optionalPayloadValue`；操作数类型决定 value 复制进 `iterator_slot` 或 pointer 借用 pointee，接收者形式决定 `Self` load 或指针传参；`zfor` 的循环形式/callee 配对、zfn `next` 的签名读取、`zirForCond` 的 zcall 路径、`attachZCallCleanup`；`sema.code` 每次切换（内联调用体、泛型参数/返回类型求值、zfn UserRet 求值）时同步换状态表，因为 key 是每文件 ZIR 索引 |
+| `src/print_zir.zig` | 三个 tag 的打印（含 `for_cond` 的 cleanup 范围） |
+| `lib/std/zig/parser_test.zig` | `zig fmt` 对 `zfor` 的往返 |
+| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable 的 note 加入 iterator 措辞并新增一条 receiver 形状说明；这是有意的语言差异，上游 fixture 更新时同步 |
 
-语料：`tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与 `tests-reject/rej-for-next-zfn.zig`。
+契约：indexable/range 操作数仍按既有值语义处理，绝不进入迭代器物化路径；迭代器操作数按类型分两类：
+非指针的值操作数复制进 mutable `iterator_slot`，指向迭代器的指针操作数借用 pointee。`for (it)` 是
+快照，`for (&it)` 是借用；没有语法 place/rvalue 分类，也没有值类型 place 拒绝。迭代器的 AIR 只用既有
+`.call`/`.load`/`.store`/`.alloc`/`.is_non_null`/`.optional_payload`/`.cmp_lt`/`elemVal`/`elemPtr`；
+`zfor` 的条件就是既有 `.z_call` 站点，`for_cond` 的载荷因带 cleanup 范围而从 `MultiOp` 换成
+`ForCond{operands_len, cleanup_index, cleanup_len}`。两者都不新增 AIR tag，`src/z_lowering/` 不感知。
+
+语料分域：`for` 的验收语料在 `tests-probe/iterator/` 与 `tests-probe/iterator-reject/`，入口是
+`work/suites/run-iterator.sh` 与 `run-iterator-reject.sh`，不并入 z 语料（用户裁定，2026-11-16）；
+`zfor` 按 z 语料放在 `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与
+`tests-reject/rej-for-next-zfn.zig`。
 
 ## 3. 六处需要人脑逐行审的改写点
 

@@ -1,1252 +1,570 @@
-# `for` 迭代器协议：提案与实现指南
+# `for` 迭代器协议与 `zfor`
 
-> 记录日期 2026-11-16；操作数规则修订 2026-11-17。本文是**提案与实现指南，不作判据**：
-> 现行行为以源码为准。本特性与 z 方言无关，用户可见规则、语料索引与实施状态写进本文与
-> `docs/fork-divergence.md` §2A，不登记到 `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16）。
-> 纪律与命名见 `docs/conventions.md`。
-> 基线为本树 stage3 `0.15.2+ztask.…` 与上游 0.15.2（`e4cbd752`）。
-> 调研读数按 2026-11-16 的 stage3 实测记录，不随实现改变；§2 是改造前的基线，现状与遗留见 §9。
+> 本文是**语言提案**，不是判据：现行行为以源码与 `docs/z-spec.md` 为准。
+> 普通 `for` 的迭代器协议与 z 方言无关，不登记 `docs/z-guide.md`／`docs/z-spec.md`；`zfor` 是 z 方言
+> 关键字，登记在 `docs/z-spec.md` §1.1／§1.2 与 `docs/z-guide.md` §4.1。上游触碰面见
+> `docs/fork-divergence.md` §2A，合并口径见 `docs/port-checklist.md`。
 >
-> **2026-11-17 操作数规则修订**：只分 **value operand（值操作数）** 与
-> **pointer operand（指针操作数）**。值操作数由循环复制进
-> `iterator_slot`；指针操作数直接借用 pointee。旧的“值类型 place 拒绝 /
-> `ForOperandForm` / `operand_is_place`”规则已删除。
+> 决策归属（用户裁定）：`zfor` 作为可挂起迭代的循环形式、普通 `for` 语义不变、`deinit` 不进协议、
+> 操作数按值/指针二分类，均为 2026-11-17；普通 `for` 的迭代器验收语料不并入 z 语料为 2026-11-16。
 
-## 0. 结论
+---
 
-1. 本树 0.15.2 的 `for` 没有迭代器协议（改造前基线；现状见 §9）：操作数必须是 indexable、range，或可 `inline for` 的
-   聚合值；多对象 `for` 要求有界操作数等长，不是 zip。自定义迭代器在改造前直接报
-   “not indexable and not a range”。
-2. 推荐在 ZIR 增加 `for_state`、`for_cond`、`for_capture` 三个指令，由 Sema 按类型分派；
-   AstGen 仍然只生成一次循环体，不复制 body ZIR，不新增 AIR tag。
-3. 操作数只按 **value operand / pointer operand** 分两类，不再按语法 place/rvalue 判定：
-   值操作数复制进 `iterator_slot`，`iterator_ptr = &slot`；指针操作数直接借用 pointee，
-   `iterator_ptr = operand`，不建槽。`Self` 从 `iterator_ptr` load copy；
-   `*Self`/`*const Self` 直接传 `iterator_ptr`。旧的值类型 place 拒绝规则作废。
-4. `inline for (iterator)` 拒绝；comptime 上下文中的普通 `for` 支持。接收者 `Self` 每次复制，
-   `*Self`/`*const Self` 都传地址；`*const Self` 也遵守“指针接收者不复制操作数”的规则，
-   不再有“只读所以允许值复制”的例外。
-5. 实施先从“骨架重构”开始：新 ZIR 先只实现 indexable/range 的等价行为，跑全量回归，再叠加
-   迭代器语义。实施顺序见 §7；落地状态见 §9。
+## 0. 摘要
 
-## 1. 目标与边界
+`for` 的迭代器协议把「有 `next` 方法的值」变成一种**结构化可迭代类型**，不需要接口、虚表或注册表：
 
-### 1.1 目标
+- 操作数按**类型**分两类：非指针的值操作数由循环复制进一块可变槽（*value operand*），指向迭代器的
+  指针操作数直接借用被指存储（*pointer operand*）。值操作数支持 `*Self` 接收者，指针操作数保持
+  借用语义。这是 `for (it)`（快照）与 `for (&it)`（借用）的分界。
+- 条件里恰好调用一次 `next`，返回 `?T`；`null` 终止循环，载荷写进循环自己的槽，`for_capture` 在
+  体内解包。indexable/range 操作数完全走既有值语义，不被物化。
+- `z 方言`另给一个循环形式 `zfor`，用于 `next` 声明为 `zfn` 的迭代器：每次条件求值是一条 `zcall`，
+  可能挂起。普通 `for` 遇到 `zfn` 的 `next` 报错并指向 `zfor`，反向亦然。
+- 两处实现都不新增 AIR tag，`src/z_lowering/` 不感知：`for` 只发出既有 `.call`／`.load`／`.store`／
+  `.alloc`／`.is_non_null`／`.optional_payload`／`.cmp_lt`／`elem_val`／`elem_ptr`；`zfor` 复用既有的
+  `.z_call` 站点。
 
-让以下写法成立，并且不引入用户可见的迭代器临时变量：
-
-```zig
-for (container.iterator()) |item| {
-    ...
-}
-```
-
-`container.iterator()` 返回一个值；该值拥有 `next` 方法。`for` 在每次迭代调用一次 `next`，
-`null` 表示迭代结束，非空时把 payload 绑定到 `item`。
-
-同时支持：
-
-- `for (container.iterator(), 0..) |item, index|`：迭代器负责终止，索引只做计数。
-- `for (&iter) |item|`：显式借用已有的迭代器状态；能否推进原对象由接收者形式决定。
-- `comptime` 上下文中的普通 `for`：只要迭代器和 `next` 可被 comptime 求值。
-- 三种接收者：`next(Self)`、`next(*Self)`、`next(*const Self)`。
-
-### 1.2 非目标
-
-- 不支持 `next() !?T` 这类可失败迭代器。`for` 没有错误传播通道；用户继续使用
-  `while (try it.next())`，或把返回类型写成 `?E!T`（optional 在外层）。
-- 不支持 `inline for (iterator)`。它与 comptime 上下文中的普通 `for` 是两件事，见 §3.5。
-- 不支持多个迭代器在同一个 `for` 里 zip，也不支持迭代器与有界数组/range 混用。见 §3.6。
-- 不引入 `Iterator` 接口类型、虚表或显式 marker。协议是结构化的：有可访问的 `next` 即可。
-- 不改变 indexable/range 操作数的既有值语义。
-- 在 `stage1/zig1.wasm` 更新之前，不在编译器自身源码和 `lib/std` 中使用该语法。见 §5.3。
-
-### 1.3 术语
+## 1. 术语
 
 | 术语 | 含义 |
 |---|---|
-| 迭代器 | 一个值或指向值的指针，其类型（或指针目标）有可访问的 `next` 方法，返回 optional |
-| 值操作数（value operand） | 非指针的迭代器值；循环求值一次后复制进 `iterator_slot` |
-| 指针操作数（pointer operand） | 指向迭代器值的指针（`*It`/`*const It`，含 `&place`、返回指针的 call）；循环直接借用 pointee |
-| 拥有（owned） | 值操作数的副本归循环所有，存放在 `iterator_slot` |
-| 借用（borrowed） | 指针操作数直接别名目标存储；不复制 |
-| 迭代器槽（iterator_slot） | 循环为值操作数分配的 mutable local；`iterator_ptr` 指向它 |
-| 语法 place | 仅描述 AST 形状（identifier/field/index/deref/optional unwrap/`@field`）；不再是操作数分类。`for (it)` 是值操作数，不是“place 操作数” |
+| 迭代器 | 一个值，或指向值的指针，其类型（指针则为目标类型）有可访问的 `next` 方法，返回 optional |
+| 值操作数（value operand） | 非指针的迭代器操作数；循环求值一次后复制进 `iterator_slot` |
+| 指针操作数（pointer operand） | 指向迭代器值的一级指针（`*It`／`*const It`）；循环直接借用 pointee，不建槽 |
+| `iterator_slot` | 循环为值操作数分配的 mutable 局部；`iterator_ptr` 指向它 |
+| `iterator_ptr` | 「`next` 被调用时作用的那块存储」的地址：`iterator_slot` 的地址，或指针操作数本身 |
+| 接收者形式 | `next` 第一个用户形参的形状：`Self`（值）、`*Self`、`*const Self` |
+| 载荷槽（payload slot） | 条件里存 `next` 返回值的那块 `?T` 存储；`for_capture` 从这里解包 |
+| 迭代器槽 vs 载荷槽 | 前者存**迭代器对象**（一份副本），后者存**本轮结果**；两者互不替代 |
 
-## 2. 现状调研
+## 2. 协议
 
-以下结论用本树 `build/stage3/bin/zig` 在 2026-11-16 实测。
+### 2.1 `next` 的形状
 
-### 2.1 `for` 接受的操作数
-
-| 操作数 | 支持情况 | 说明 |
-|---|---|---|
-| `[N]T` 数组 | 支持 | 取 `.len` |
-| `[]T` / `[:0]T` slice | 支持 | 取 `.len` |
-| `*[N]T` / `*const [N]T` | 支持 | 指针到数组 |
-| `*[]T`（指针到 slice） | 不支持 | 不是 indexable |
-| `[*]T` many-pointer | 有条件 | 没有 `.len`，必须配合另一个有界操作数，例如 `for (many, 0..n)` |
-| `start..end` / `start..` | 支持 | `0..n` 是 range，不是整数序列语法；`0..` 单独使用报 `unbounded for loop` |
-| tuple | 有条件 | 运行时索引要求 comptime；实际只能 `inline for` |
-| vector | 本树不支持 | `isIndexable` 认 vector，但 `for` 取 `.len` 时命中 “does not support field access” |
-| 任意带 `next` 的自定义类型 | 不支持 | 报 `type 'X' is not indexable and not a range` |
-
-`start..end` 的长度是 `end - start`，要求 `start <= end`；反向 range 在 comptime 会报整数溢出。
-
-### 2.2 多对象与长度检查
-
-`for (a, b) |x, y|` 的语义是**长度必须相等**，不是 zip：
-
-- 长度在 comptime 可知且不等：编译错误 `non-matching for loop lengths`。
-- 长度运行时才知道且不等：Debug/ReleaseSafe 插入 safety check，panic
-  `for loop over objects with non-equal lengths`。
-- ReleaseFast/ReleaseSmall 不插入检查。此时循环按某一个操作数的长度推进，长度不一致属于
-  safety-checked illegal behavior；不能依赖其行为。
-- `0..` 是无界索引，自身不提供长度，必须由另一个有界操作数驱动。
-- `for ... else` 的 `else` 在**正常走完循环**时执行（包括空集合）；`break` 不触发 else。
-
-### 2.3 没有迭代器协议
-
-当前 `for` 的 lowering 是结构化的，没有“调用 `next`”这个入口：
-
-```text
-AstGen forExpr:
-  计算 indexable / range
-  for_len：计算公共长度，做 runtime 长度检查
-  loop:
-    cmp_lt(index, len)
-    capture = elem_val / elem_ptr / (range start + index)
-    body
-    index += 1
-```
-
-`for_len` 只认 `isIndexable`；capture 只会 `elem_val`/`elem_ptr`。自定义类型无法进入这个流程。
-因此 `for (splitIterator)` 在 Sema 处直接报 “not indexable and not a range”。
-
-### 2.4 临时接收者的 const 问题
+一个值可以作为 `for` 的迭代器操作数，当且仅当它的类型（或指针操作数的目标类型）有可访问声明：
 
 ```zig
-fn make() It { return .{}; }
-
-while (make().next()) |v| { ... }
-// error: expected type '*It', found '*const It'
-// note: cast discards const qualifier
+fn next(self: Self) ?T          // 或 pub fn
+fn next(self: *Self) ?T         // 或 pub fn
+fn next(self: *const Self) ?T   // 或 pub fn
 ```
 
-`next(*Self)` 需要一个可变接收者；指向调用结果的 `&` 临时是 `*const It`，所以不能直接用它。
-编译器因此把值操作数复制进一个 mutable `iterator_slot`，再让 `next(*Self)` 操作这个槽。
-`next(Self)` 也可以直接使用这份副本；这是 §3.4 允许值接收者的一个原因。
+约束逐条：
 
-本树的 comptime 探针表明，`var it` + `&it` + `next(*Self)` 在 comptime 上下文中可以正常求值：
+- **返回 optional。** `T` 本身可以任意：error union、指针、optional、零位类型、聚合。终止信号永远
+  是外层 optional 的 `null`。
+- **不传播错误。** `!?T` 被拒：`for` 没有错误通道，外层 `!` 会让 body 隐式 `try`，语义不清。可失败
+  迭代器把 optional 放外层写成 `?E!T`，由 body 显式 `try`／`catch`。
+- **非泛型。** 循环在条件位置就要定下载荷类型并分配槽；未实例化的返回类型不满足这个要求。
+- **可访问。** 同文件可以是非 `pub`；跨文件必须 `pub`。
+- **与循环形式匹配。** 普通 `for` 只接受 `fn`；`zfor` 只接受 `zfn`（见 §3.5）。
+
+协议不要求 marker、接口类型或注册表：任何带合法 `next` 的类型都可以被 `for` 使用。查找是普通的
+命名空间查找 + 普通调用，跨文件可见性规则与任何其他声明相同。
+
+### 2.2 值操作数与指针操作数
+
+操作数**只按类型分类**，不看产生它的语法：
+
+| 操作数形状 | 循环做什么 | `next(Self)` | `next(*Self)` / `next(*const Self)` |
+|---|---|---|---|
+| 非指针的迭代器值：`for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))`、参数与捕获 | 复制进 `iterator_slot`；`iterator_ptr = &slot`；槽是 mutable 局部 | 允许，每次从 `iterator_ptr` load 一份 | 允许，传 `iterator_ptr`；副本的 mutable 性不受源 const 影响 |
+| 一级指针：`for (&place)`、`for (p)`、返回指针的 call | 借用；`iterator_ptr = operand`，不建槽 | 允许，每次 load 一份 | 允许，传 `iterator_ptr`；`*Self` 要求 pointee 可变 |
+
+indexable 操作数（数组、slice、指向数组的指针、tuple）在分类之前就被既有路径接走，绝不进入这里的
+物化路径：`for (arr)` 的值语义与 `|*x|` 的别名语义保持不变。
+
+三条推论，都直接来自「只看类型」这一条规则：
+
+- **值操作数统一是快照。** `for (it)` 复制 `it`；字段、数组元素、全局、`p.*`、`it.?`、`@field`
+  裸写时同样复制。要推进原对象就写 `for (&it)` 或传指针。
+- **指针操作数统一借用。** 循环不复制 pointee；`for (&it)` 借用的是 `it` 的存储，body 在两次调用
+  之间修改 `it`，下一次 `next` 读到的就是新值。
+- **不追踪来源。** `fn f(it: It)` 与 `|it|` 都是值操作数；`p: *It`、`|*p|` 才是指针操作数。分类只
+  发生在循环这一层，不做别名分析。
+
+`*Self` 的可变性检查落在指针操作数上：pointee 为 `const` 时报
+
+```
+error: iterator 'next' requires a mutable receiver
+note: the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'
+```
+
+值操作数不会触发这条诊断——它复制进 mutable 槽，源 const 性不进入接收者。
+
+### 2.3 接收者形式
+
+三种接收者只约束「迭代器对象自身的字段是否可变」，不约束外部状态：
+
+| 接收者 | 每次调用 | 可推进对象自身字段 | 适用 |
+|---|---|---|---|
+| `self: Self` | 复制一份值 | 否 | 重复型、无状态、小对象 + 外部游标 |
+| `self: *Self` | 传 `iterator_ptr` | 是 | 常规有状态迭代器 |
+| `self: *const Self` | 传 `iterator_ptr` | 否 | 大对象零拷贝只读视图、const 借用 |
+
+三者都可以通过字段指针、全局或副作用推进**外部**状态。接收者形式是类型作者的契约，编译器不诊断
+「有状态却按值」：签名就是契约，需要推进对象自身字段就得写 `*Self`。
+
+`Self` 的复制成本由作者承担——大对象改 `*const Self`，这不是编译错误。`Self` 与 `*const Self` 不是
+「只读的按值复制」的同义词：前者复制，后者零拷贝。
+
+### 2.4 捕获、`else` 与错误
+
+- **`next` 在条件里调用，每次迭代恰好一次。** 不能在 capture 里懒调用：body 可能在首次使用
+  `item` 之前就有副作用，`|_|` 也必须推进序列，`defer`／`continue` 会让调用次数错乱。
+- **载荷槽存 `?T`。** 条件里无条件 store，条件判断非空，`for_capture` 在 body 内解包。这样不需要在
+  条件里构造额外分支。
+- **`|*x|` 对迭代器元素拒绝。** 迭代器产出的是值，没有稳定原存储可指；`next` 返回 `?*T` 时用
+  `|x|` 直接得到指针。
+- **`else` 保持既有语义。** 正常耗尽（含空迭代器）执行 else；`break` 跳过。
+- **`break`／`continue`／标签沿用既有循环骨架。** `continue` 回到条件，下一轮重新调用 `next`；
+  `break` 立即退出，不再调用。
+- **调用次数是 `N+1`。** N 个元素加末尾的 `null`，除非中途 `break`；无限迭代器依赖显式 `break`。
+
+可失败迭代器推荐 `?E!T`：外层 optional 是终止信号，内层 error union 是载荷，body 自己决定继续、
+跳过还是中止：
 
 ```zig
-comptime {
-    var it = It{};
-    const p = &it;
-    while (p.next()) |v| { ... }
+for (&it) |item_or_err| {
+    const item = item_or_err catch |err| {
+        log(err);
+        continue;
+    };
+    use(item);
 }
 ```
 
-这说明普通 `for` 在 comptime 上下文的实现路径是存在的；§3.5 把它与 `inline for` 区分开。
+`suspend 错误 = 流结束` 也可以用 `?E!T`：出错时返回 error 载荷并把内部状态标为 exhausted，后续
+`next` 返回 `null`，`catch continue` 的循环正常结束。`!?T` 的优势只是**强制**调用方在每次 `next`
+处 `try`，代价是 `for` 无法直接使用——`std.fs.Walker`、`std.fs.Dir.Iterator` 属于这一类，继续用
+`while (try it.next())`。
 
-### 2.5 结论
+## 3. 语义边界
 
-- `for` 的扩展点不在 parser，而在 AstGen 的 `forExpr` 与 Sema 的 `for_len`/capture。
-- 操作数只按类型分两类：值操作数 -> 复制进 `iterator_slot`；指针操作数 -> 借用 pointee。
-  `Self` 只决定 load copy，指针接收者只决定传地址。没有语法 place/rvalue 分支。
-- 迭代器没有 `.len`，不能套用多对象的等长检查。
-
-## 3. 语义提案
-
-### 3.1 协议
-
-一个值可以作为 `for` 的迭代器操作数，当且仅当它（或指向它的指针目标）有可访问的声明：
-
-```zig
-pub fn next(self: Self) ?T
-// 或
-pub fn next(self: *Self) ?T
-// 或
-pub fn next(self: *const Self) ?T
-```
-
-要求：
-
-- `next` 的接收者可以是 `Self`、`*Self` 或 `*const Self`。`Self` 每次接收一份副本，不能推进
-  迭代器对象自身字段；`*Self` 可以；`*const Self` 只读。三种形式都允许通过字段指针、全局
-  状态或副作用推进外部状态。接收者形式只决定调用方式：`Self` 从 `iterator_ptr` load 一份值；
-  `*Self`/`*const Self` 传 `iterator_ptr`。操作数只决定值/指针两类存储方式；见 §3.2。
-- 返回类型必须是 optional。`T` 本身可以是 error union、tuple、指针、optional 等。
-- `next` 不能是泛型函数。`for_state` 阶段需要提前确定 payload 类型并分配槽位；未实例化的返回类型
-  不满足这个要求。
-- `next` 不能是 `zfn`（普通 `for`）。可挂起 `next` 用 `zfor`，见
-  `2026-11-17-zfn-iterator-next.md`；普通 `for` 不发 zcall。
-- `next` 必须可访问：同文件内可以是非 `pub`，跨文件必须是 `pub`。
-- 可失败迭代器推荐返回 `?E!T`：optional 负责终止，error union 作为 payload；`!?T` 不在 v1 的
-  `for` 支持范围，见 §3.7.1。
-
-协议不要求 marker、接口类型或注册表。任何带合法 `next` 的类型都可以被 `for` 使用。
-可挂起 `next`（`next` 是 `zfn`）不属于普通 `for`：它用 z 方言的 `zfor`，设计见
-`2026-11-17-zfn-iterator-next.md`。
-
-### 3.2 值操作数与指针操作数
-
-> 用户裁定 2026-11-17：操作数只看类型，不再看语法 place/rvalue。
-
-对每个非 range 迭代器操作数，先求值一次，再按类型分两类：
-
-| 操作数 | 循环做什么 | `next(Self)` | `next(*Self)` / `next(*const Self)` |
-|---|---|---|---|
-| **值操作数（value operand）**：非指针的迭代器值，含 `for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))` | 复制到 `iterator_slot`；`iterator_ptr = &slot`；槽是 mutable local | 允许；每次 `load *iterator_ptr` 一份 copy | 允许；传 `iterator_ptr`；复制后源对象的 const 性不影响槽 |
-| **指针操作数（pointer operand）**：指向迭代器值的指针，`*It`/`*const It`，含 `&place`、`p`、返回指针的 call | 借用；`iterator_ptr = operand`，不建 slot | 允许；每次 load 一份 copy | 允许；传 `iterator_ptr`；`*Self` 要求 pointee 可变 |
-
-indexable 操作数先按既有 indexable 路径处理（`for (arr)`/`for (slice)` 的值语义不变），
-不会进入这里的 value/pointer 分类。
-
-关键点：
-
-- **值操作数统一是快照**：`for (it)` 复制 `it`；`for (make().it)` 复制字段值；
-  `for (getArray()[0])` 复制元素值；`for (p.*)` 复制解引用后的值。没有“值类型 place 拒绝”，
-  也不需要 `&` 才能写 `for (it)`。
-- **指针操作数统一借用**：`for (&it)`、`for (p)`、`for (makePtr())` 都让 `iterator_ptr` 别名
-  目标存储；循环不复制 pointee。
-- **接收者形式决定调用**：`Self` 从 `iterator_ptr` load 一份 copy；`*Self`/`*const Self` 传
-  `iterator_ptr`。`Self` 的复制发生在调用边界，不是操作数绑定。
-- **`for (&it)` + `Self` 不是快照**：它借的是 `it` 的存储，每次调用读取当前值；如果 body
-  修改了 `it`，后续调用会看到。要入口快照，直接写 `for (it)`（值操作数）或显式绑定副本。
-- **`*Self` 的 mutability**：指针操作数得到 `*const` 时（`&const_local`、`*const` 指针、const
-  参数/capture 的 `&`），`*Self` 报 mutable receiver；改用 `*const Self`，或先把值复制到可变
-  局部再取指针。值操作数总是复制进可变槽，因此 const 源不影响 `*Self`。
-- **不追踪来源**：`fn f(it: It)` 和 `|it|` 都是值操作数；`for (it)` 复制这个局部值。
-  `p: *It` / `|*p|` 才是指针操作数，指向目标存储。循环只保证自己这一层的值/借用语义。
-
-这是上游 `for (arr)` / `for (&arr)` 的同款思路：值操作数快照，指针操作数借用；
-不再引入第三类“语法 place”。
-
-### 3.3 `for (iter)` 与 `for (&iter)`
-
-#### 3.3.1 值操作数由循环复制
-
-```zig
-for (container.iterator()) |item| { ... }
-for (it) |item| { ... } // 值操作数：复制 it
-// 概念上：
-// var __iter = operand;
-// while (__iter.next()) |item| { ... }
-```
-
-`container.iterator()` 或 `it` 在 header 求值一次；值操作数的结果被复制进编译器生成的
-`iterator_slot`。用户可以连续写多个这样的循环，每个循环各自求值一次、各自拥有一份迭代器值；
-状态是否真正独立，取决于迭代器内部是否持有共享指针：
-
-```zig
-for (container.iterator()) |item| { ... }
-for (container.iterator()) |item| { ... } // 新的迭代器值
-```
-
-这也是 `next(*Self)` 能作用于值操作数的原因：编译器提供了可变槽，绕开了 §2.4 的 const 限制。
-指针操作数不建槽，直接借用 pointee。
-
-**成本（2026-11-17，本树 stage3 实测）**：一个“值经 store 进入 `iterator_slot`”该花的代价就是它花的全部，
-没有第二次构造。AIR 形状与手写局部完全相同——`call`（操作数）+ `alloc`（槽）+ `store`：
-
-```
-%8  = call(<fn () It, makeIt>)
-%9  = alloc(*It)
-%10!= store_safe(%9, %8!)
-```
-
-Debug 的未优化 LLVM IR 里两种写法都多一次 `sret` 临时 + `sizeof(It)` 的 `memcpy`
-（12 B 与 68 B 的迭代器各测一次；`var it = makeIt(); for (&it)` 逐字同形），这是“聚合返回值先落
-调用者给的 sret 槽、再按 AIR 的 store 写进目的地”这一通用形状，不是循环加的；`-OReleaseFast`
-下 callee 直接写进 `iterator_slot`（`call makeIt(ptr %slot, ...)`），临时与 `memcpy` 都消失。开销在**循环
-入口一次**，与迭代次数无关；每次迭代 `by_pointer` 只把槽地址交给 `next`，不产生复制
-（`by_value` 的 `Self` 每次调用复制一份，那是接收者语义，`for` 与 `zfor` 相同）。操作数是
-indexable 时根本不建槽（§3.2），没有这条成本。
-
-**操作数没有结果位置（result location）语义**：AstGen 对非 range 输入用 `.rl = .none` 求值；
-range 的起止用 `.ty = usize`，不是指针 RL。`for (expr)` 没有类似 `p.* = expr` 的左侧目标
-可供传播，`iterator_slot` 是 Sema 后来 `alloc + store` 的目的地，不是 AstGen 的 RL。因此操作数必须是
-一个自身类型完整的表达式；`zfor` 走同一个 `forExpr`，同样没有 RL。上面的 Debug sret/memcpy
-与 ReleaseFast 消除，正是“先作为值产生、再 store 进槽”这条路径的读数。
-
-**不改成推断 RL（`inferred_ptr`）**：`for`/`zfor` 的操作数没有声明类型，AstGen 无法构造
-有类型的 `.ptr`，只能用 `.inferred_ptr`；它仍走 `store_to_inferred_ptr`
-（`lib/std/zig/AstGen.zig:11721`、`src/Sema.zig:5962`），不是直写。常见值操作数也不消费它：
-匿名 struct/array 初始化在 `.inferred_ptr` 下回退为“整体构造 + store”
-（`lib/std/zig/AstGen.zig:1577`、`:1879`）；显式 `T{...}` 初始化不走 RLS
-（`:1517`、`:1841`）；call 还没有 result location（`:10515` 的 TODO；
-`lib/std/zig/AstRlAnnotate.zig:348` 返回 false）；`@as` 也不转发（`:9176`）。`if`/`switch`
-只把 RL 转给分支，分支落到这些形式仍然复制。因此新增 inferred slot 只移动 store，不消除它；
-`Self` 每次 `next` 仍按协议 load copy。需要入口零拷贝时，用有类型的局部
-（`const it: It = if ... .{...} else .{...}; for (&it)`），或先实现 call 的 result location
-与 typed 操作数；ReleaseFast 已能把 call 直接写进 `iterator_slot`，Debug 的一次 store 是
-通用聚合返回值形状。
-
-#### 3.3.2 值操作数是快照，借用写 `&`
-
-值操作数统一复制，指针操作数统一借用：
+### 3.1 快照、借用与 `break` 之后
 
 ```zig
 var it = Counter{ ... };
-for (it) |item| { ... }   // 值操作数：复制 it；原对象不前进
-for (&it) |item| { ... }  // 指针操作数：借用；next(*Self) 推进 it
-
-for (makeCounter()) |item| { ... } // 值操作数：复制 call 结果
+for (it) |item| { ... }   // 值操作数：复制 it，原对象不前进
+for (&it) |item| { ... }  // 指针操作数：借用，next(*Self) 推进 it
 ```
 
-`const` 局部/参数/capture 也是值操作数：`for (it)` 复制到可变槽，因此 `next(*Self)` 操作的是
-副本；要推进原对象仍需 `for (&it)`/`for (p)`。`for (&it)` 对 `*const Self` 可以；对 `*Self`，
-`&it` 若是 `*const`，仍报 mutable receiver，需先把值复制到可变局部或改签名。
+显式借用允许共享存储，这是有意支持的能力：
 
 ```zig
-const it = Counter{ ... };
-for (it) |item| { ... }         // 复制到可变槽；next(*Self) 操作副本
-for (&it) |item| { ... }        // next(*const Self) 合法；next(*Self) 报 mutable receiver
-var copy = it;
-for (&copy) |item| { ... }      // next(*Self) 合法：推进的是 copy
+var it = container.iterator();      // next(*Self)
+for (&it) |item| { if (stop(item)) break; }
+for (&it) |item| { ... }            // 从上次停下的元素之后继续
 ```
 
-`for (&it)` + `Self` 借的是 `it` 的存储，每次调用读取当前值，不是入口快照。如果 body 修改了
-`it`，后续调用会看到；要快照，直接写 `for (it)`（值操作数）。
+但「借用同一份存储」不等于「下一次一定拿到新元素」：能否前进由接收者形式与外部状态决定。
+`for (container.iterator())` 每次求值都是一份新的迭代器值；状态是否共享由该 API 的内部指针决定。
 
-字段、数组元素、全局变量、`p.*`、`it.?`、`@field` 都是值操作数，裸写 `for (value)` 会复制；
-要借用就写 `&value` 或传指针。`for (p)` 本身是指针操作数，直接借用 pointee，不需要再 `&p`。
+### 3.2 资源所有权与清理
 
-没有“operand has a storage location”诊断，也没有 `&place` 的强制要求；值操作数和指针操作数
-各自只有一条路径。
+值操作数归循环所有，`iterator_slot` 是编译器生成的、用户拿不到名字，因此**无法为它注册 `defer`**。
+`for ... else` 不是清理钩子：它只在正常耗尽时执行，`break`、`return`、body 中传播的错误都不执行它。
 
-#### 3.3.3 多次借用与 `break` 后续
-
-显式借用允许共享同一个对象：
-
-```zig
-var it = container.iterator(); // next(*Self)
-for (&it) |item| {
-    if (should_stop(item)) break; // it 没有耗尽
-}
-for (&it) |item| { ... } // next(*Self) 时从上次停下的位置继续
-```
-
-这是有意支持的能力，但“继续”需要接收者能推进状态。每个 `for (container.iterator())` 都
-求值出一份新的迭代器值；只有 `for (&it)` 或 `for (ptr)` 明确共享同一份存储。若迭代器类型
-内部持有共享指针，多次 `container.iterator()` 是否共享由该 API 决定。`break` 不会额外调用
-`next`；在 `next(*Self)` 下，第二个 `for (&it)` 从下一个元素继续；`next(Self)`/
-`next(*const Self)` 只共享存储，不保证推进。
-
-共享状态能否真正推进，取决于 `next` 是否能修改它：
-
-- `next(*Self)` 可以修改迭代器对象自身字段；`for (&it)` 因此能推进 `it` 本身；
-- `next(Self)` 每次拿一份副本，不能推进对象自身字段；`for (&it)`/`for (p)` 只改变值的读取
-  位置，不保证 `it` 前进；
-- `next(*const Self)` 不能通过 `self` 修改对象自身字段；同样只有状态在外部（字段指针、全局、
-  内部可变）时才会推进。
-
-不要把“借用了同一个对象”误当成“下一次一定拿到新元素”。借用只保证同一份存储被反复读取；
-能否前进由接收者形式和外部状态决定。
-
-#### 3.3.4 为什么值操作数不自动借用
-
-`for (it)` 的规则是**值快照**，要借用就显式写 `for (&it)`。这与上游 `for (arr)` / `for (&arr)`
-一致，也把所有权写在源码里。
-
-另一种设计是让 `for (it)` 对可变局部自动借用；它会让值操作数的含义随“有没有名字”变化，
-与 `for (arr)` 的值语义不一致，并且要求 AstGen 根据语法选择 `.rl = .ref` 或 `.rl = .none`，
-同时保持 indexable 的 `|*x|` 语义不变。v1 不采用自动借用：值操作数复制，指针操作数借用，
-只有这两类。
-
-#### 3.3.5 资源所有权与清理
-
-`for (obj.iter())` 和 `for (it)` 的值操作数归循环所有，用户拿不到编译器生成的槽，因此**无法为它注册
-`defer`**。如果迭代器持有需要释放的资源（文件句柄、walker 缓冲区、分配器资源等），值操作数
-形态会在循环结束时留下一个未清理的副本。
-
-`for ... else` 不是清理钩子：`else` 只在循环正常耗尽时执行；`break`、`return`、body 中
-传播的错误都不会执行它。即使循环正常耗尽，值操作数形态也没有可供 `deinit` 的名字。
-
-持有资源的迭代器应采用命名借用 + 作用域清理，并用块把名字限制在循环附近：
+持有资源的迭代器因此采用**命名借用 + 作用域清理**：
 
 ```zig
 {
     var it = try ResourceIterator.open(...);
-    defer it.deinit(); // 注册在块作用域，不要放进循环体
+    defer it.deinit();          // 注册在块作用域，不进循环体
     for (&it) |item| {
         if (should_stop(item)) break;
     }
 }
 ```
 
-`deinit` **不在协议内**：编译器不按名字探测、也不隐式调用它（用户裁定 2026-11-17：
-显式优于隐式；所有权矩阵没有唯一的自动清理答案）。`zfor` 站点的 cancel cleanup 会执行
-这条显式 `defer`，取消路径同样不需要隐式析构。
+`defer` 覆盖该块的每一条退出路径：正常耗尽、`break`、`return`、错误传播。不要用 `errdefer`（只覆盖
+错误路径），也不要把 `defer` 放进循环体（每轮都执行，且在迭代器仍被使用时提前清理）。
 
-这里假定 `next(*Self)`；若 `next` 是 `Self`/`*const Self`，`for (&it)` 不会推进对象自身字段，
-资源拥有迭代器通常应写 `*Self`。
+`deinit` **不在协议内**：编译器不按名字探测、不隐式调用。把 `for` 降糖成
+`{ var it = expr; defer it.deinit(); ... }` 看似能消掉 `&`，但那对值操作数与指针操作数不成立，且
+「该不该 `deinit`」不是编译器能判断的事实。所有权矩阵没有唯一答案时，显式写法就是答案。
+`zfor` 站点的取消清理会执行同一条 `defer`（§3.5），取消路径不需要隐式析构。
 
-`defer` 在该作用域的任何退出路径执行：正常耗尽、`break`、`return`、错误传播。不要用
-`errdefer`（只覆盖错误路径），也不要把 `defer` 放进循环体（每轮都会执行，且在迭代器仍被
-使用时提前清理）。
+### 3.3 推断结果位置（不采用）
 
-注意：v1 的 `for` 只接受 `next() ?T`。`std.fs.Walker`、`std.fs.Dir.Iterator` 等返回
-`!?T` 的迭代器仍应使用 `while (try it.next())`；资源清理同样是作用域 `defer`，不是
-`for ... else`。`Dir.Iterator` 的 fd 通常属于被遍历的 `Dir`，不是 iterator 自己；真正
-拥有资源、需要 `deinit` 的迭代器（例如 `Walker`）更能说明这个区别。
+操作数没有声明类型，AstGen 只能用 `.inferred_ptr`：匿名 struct/array 初始化在 `.inferred_ptr` 下
+回退为「整体构造 + store」；显式 `T{...}` 初始化、call、`@as` 都不直写。因此新增 inferred 槽只
+**移动** store，不消除它，`Self` 仍每次 load copy。
 
-### 3.4 接收者形式
+**读数（2026-11-17，本树 stage3）**：AIR 形状与手写局部逐字同形——`call`（操作数）+`alloc`（槽）+
+`store`。Debug 的未优化 IR 里两种写法都多一次 `sret` 临时 + `sizeof(It)` 的 `memcpy`（12 B 与 68 B
+各测一次），那是「聚合返回值先落 sret 槽、再按 AIR 的 store 写进目的地」的通用形状，不是循环加的；
+`-OReleaseFast` 下 callee 直接写进 `iterator_slot`，临时与 `memcpy` 都消失。开销在循环**入口一次**，
+与迭代次数无关。
 
-允许三种接收者。它们只约束“迭代器对象自身的字段是否可变”，不约束外部状态：
+要入口零拷贝，写有类型的局部再借用（`const it: It = ...; for (&it)`），或另行实现 call 的 result
+location 与有类型操作数。
 
-| 接收者 | 每次调用 | 能推进对象自身字段 | 典型用途 |
-|---|---|---|---|
-| `self: Self` | 复制值 | 否 | repeat、无状态、小对象外部游标视图 |
-| `self: *Self` | 传指针 | 是 | 内部游标、常规有状态迭代器 |
-| `self: *const Self` | 传指针 | 否（通过 `self`） | 大对象零拷贝只读视图、const 借用、外部状态 |
+### 3.4 多操作数
 
-三种形式都可以通过字段里的指针、全局状态或副作用推进外部状态。接收者形式是类型作者的契约，
-也是调用点的方式声明：`Self` 从 `iterator_ptr` load 一份值，`*Self`/`*const Self` 传
-`iterator_ptr`。操作数只决定值/指针两类存储（§3.2）。
+- 最多一个迭代器操作数。
+- 迭代器可以与**无界** range 组合：`for (it, 0..) |item, i|`；`0..` 只贡献计数器，顺序任意，起点
+  任意（`1..` 从 1 数起），不参与长度。
+- 迭代器不能与 indexable 或**有界** range 组合。
 
-- 依赖自身字段作为游标的迭代器应写 `*Self`；写 `Self` 时那个游标不会前进，属于类型作者的
-  语义错误。编译器无法可靠检测“是否有状态”，也不应尝试用字段名或大小去猜。
-- 无状态/重复型/小对象外部游标适合 `Self`；它不需要左值，值操作数可以直接复制后调用，语义上明确表示
-  “这次调用不修改迭代器对象自身字段”。
-- 大对象只读视图、`const` 借用适合 `*const Self`；它避免每次调用复制整个值。`Self` 不是
-  `*const Self` 的替代品：前者复制，后者零拷贝。`*const Self` 是“指针/不复制”的声明，
-  不是“只读的 `Self` 复制”；有名字的值用它时必须写 `for (&it)`/`for (p)`。
-- 三种形式都允许 `for (&it)` 和 `for (p)` 的指针操作数；值操作数 `for (it)` 则复制后再调用。
-  `Self`/`*const Self` 不会因为借用而推进对象自身字段，只有外部状态可能推进。
-  const 指针配 `*Self` 仍按 §4.5 报可变接收者错误。
+理由是既有规则本身：多对象 `for` 的语义是「所有有界操作数长度相等」并带 comptime／运行期检查，
+而迭代器没有 `.len`，等长规则无从检查。把它定义成 zip（短者停）会改变既有规则，并与 ReleaseFast 下
+「长度不一致属于 safety-checked illegal behavior」冲突。需要「最多 n 次」时写
+`for (it, 0..) |item, i| { if (i == n) break; }`。
 
-`Self` 的复制成本由类型作者承担：小对象无所谓；大对象应改用 `*const Self`。这是文档建议，不是
-编译错误。无限 `for (repeat)` 需要显式 `break`；`else` 永远不会触发；comptime 下的无限迭代会
-撞 eval branch quota。
+### 3.5 可挂起的迭代：`zfor`
 
-按值接收者不再被拒绝。在接收者维度上，编译器只拒绝无法匹配这三种形式的签名，例如
-`**Self`、`[]Self`、`?*Self`。
-
-### 3.5 comptime 与 `inline for`
-
-#### 3.5.1 comptime 上下文中的普通 `for`
-
-普通 `for` 在 comptime 上下文（`comptime {}`、`comptime f(...)`、comptime 参数触发的函数求值）
-应当工作。Sema 在 comptime block 中把 `.loop` 当作 comptime 控制流执行，等价于 comptime 的
-`while`；不需要语法展开。
-
-实现要求：
-
-- `block.isComptime()` 时，状态槽和 payload 槽走 `analyzeComptimeAlloc`；
-- `for_cond` 在 `next` 的结果是 comptime 值时折叠 `is_non_null`，让 `condbr_inline` 得到
-  comptime bool；
-- `for_capture` 在 payload 是 comptime 值时直接返回 payload，不要求 runtime block；
-- `next` 必须能被 comptime 求值；否则按 Zig 既有规则报 “unable to resolve comptime value”。
-
-示例（普通函数、命名可变局部用显式借用）：
+z 方言另给一个循环形式，用于「`next` 是 `zfn`」的迭代器：
 
 ```zig
-fn countParts(text: []const u8) usize {
-    var it = std.mem.splitScalar(u8, text, ',');
-    var n: usize = 0;
-    for (&it) |_| n += 1;
-    return n;
-}
-
-comptime {
-    _ = countParts("a,b,c"); // 3；函数体在 comptime 求值
-}
-
-// 同一个函数用运行时参数调用时走 runtime 路径，源码不变：
-// _ = countParts(runtime_text);
+zfor (operand) |capture| { ... }
+zfor (operand, 0..) |capture, index| { ... }
+label: zfor (operand) |capture| { ... }
 ```
 
-直接写值操作数时不需要 `&`：
+**为什么需要一个新的关键字。** 普通 `for` 驱动的是普通调用；`zfn` 的 ABI 不接受普通调用，而
+`zfor` 的条件求值是一条 `zcall`，可能挂起。把这件事写成词法可见的，读者看到 `zfor` 就知道这里有
+挂起点与取消清理，AstGen 也能在分类阶段直接看见它——这与 `zfn`／`zcall` 同类成本。
+隐式放宽（`for` 按操作数类型决定是否发 zcall）会让同一条 `for` 的挂起语义随类型变化，并且需要
+分类阶段的额外状态，不采用。
 
-```zig
-comptime {
-    for (std.mem.splitScalar(u8, "a,b,c", ',')) |part| {
-        // part 是 comptime 已知的 []const u8
-    }
-}
-```
+**语义。** 操作数规则、接收者形式、载荷槽、`else`／`break`／`continue`、多操作数限制与 §2–§3.4
+逐条相同；差别只有条件处的那条调用：
 
-一个普通的 runtime fn 在 comptime 被调用时，函数体按 comptime 规则求值；只要其中的 `for` 操作数
-和 `next` 都是 comptime 可求值的，就走同一条路径。函数的参数不需要声明成 `comptime` 形参；
-调用点传入 comptime 已知值时，普通参数也会在 comptime 求值。命名局部仍遵守 §3.2：
-值操作数 `for (it)` 复制，借用写 `for (&it)`/指针；与接收者形式无关。
+| 方面 | `for` | `zfor` |
+|---|---|---|
+| `next` 的声明形式 | `fn` | `zfn` |
+| 条件处的调用 | 普通调用 | `zcall`，可能挂起 |
+| 用户形参数 | 声明的全部形参 | 声明的形参去掉隐藏的 task/frame/result 三参；必须恰好 1 个 |
+| 返回值类型 | `fn` 的返回类型 | 声明的**用户返回类型**（z 侧登记，机器返回类型是 `DriveStatus`） |
+| 取消清理 | 无（没有挂起点） | 站点携带循环头处仍然存活的 plain `defer` |
+| 所在函数 | 任意 | compositor（`zfor` 与 `zcall` 一样置 `has_call`） |
 
-#### 3.5.2 拒绝 `inline for (iterator)`
+**配对。** 两个方向都报错，措辞以「用户要改的那一侧」为主语：
 
-`inline for` 是**显式展开**：它要求操作数的长度、索引和元素访问在 comptime 可解析，Sema 把每个
-索引绑定到一份展开后的 body，逐个分析。对迭代器来说：
+| 场景 | 主错误 | note |
+|---|---|---|
+| 普通 `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call` |
+| `zfor` + 普通 next | `'zfor' requires next to be declared 'zfn'; use 'for'` | `a zfor condition emits a zcall` |
 
-- 迭代器没有 `.len`，终止条件是每次调用 `next` 的返回值；
-- `next` 是方法调用，可能携带可变/外部状态，不是对聚合值的索引；
-- 即使迭代器值本身 comptime 已知，也要处理 `next` 的调用、外部状态与逐步终止，不能套用
-  按索引展开的模型。
+**位置限制**与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`／`errdefer` 体内、comptime 上下文里；
+`inline zfor` 拒绝（挂起循环不按索引展开）；leaf（含 `@yield`）与 `zfor` 互斥。这些检查在 AstGen
+（词法与 `z_defer_depth` 是它独有的事实），comptime 帧另由 Sema 在 `zirForState` 再检一次，与
+`@spawn`／`@resume`／`@cancel`／`zcall` 同形。
 
-因此 v1 直接拒绝：
+**取消。** `next` 内部被取消时，callee 在 `canceling` 下清理并返回；`.z_call` 的 done 路先查
+`TaskHead.canceling`，命中就跳 cleanup／done，**不执行续点**。因此 `zfor` 站点不会把未投递的 `?T`
+写进载荷槽、不进入循环体、不执行 `else`、不再调用 `next`；站点自己的取消清理（循环头处仍存活的
+plain `defer`）各跑一次，终态是 `.canceled`。`errdefer` 不跑，与显式 `zcall` 一致。
 
-```text
-error: inline for cannot iterate an iterator
-note: use 'for'; a comptime block executes it at comptime without unrolling
-```
+**调用次数与驱动次数。** 逻辑调用次数仍是 `N+1`；一次逻辑调用可以经历多次 drive（`next` 内部挂起
+再恢复）。用户可见的是调用次数，不是 drive 次数。
 
-这与“comptime 上下文中的普通 `for`”不冲突：后者由 Sema 执行 comptime 控制流，不承诺把循环体
-按元素展开成独立的 IR。
+**帧后果。** `zfor (&it)` 的 `it` 地址经 `zcall` 实参进入孩子帧，callee 跨挂起仍会通过它读写，因此
+`it` 必须提升进 caller 帧（`.z_call` 的既有 `escape` 判据）。`iterator_slot` 与载荷槽跨条件站点的
+挂起，按既有跨挂起判据提升或 spill。
 
-### 3.6 多操作数限制
+### 3.6 `inline for` 与 comptime 上下文
 
-v1 的规则：
+两者是不同的事，不能混为一谈：
 
-- 最多一个迭代器操作数；
-- 迭代器可以与无界 range 组合：`for (it, 0..) |item, i|`；
-- 迭代器不能与 indexable 或有界 range 组合。
+- **comptime 上下文里的普通 `for` 支持。** `comptime {}`、`comptime f(...)`、comptime 参数触发的
+  函数求值都走 Sema 的 comptime 控制流，与 comptime 的 `while` 同类。要求 `next` 可 comptime 求值，
+  否则报既有的「unable to resolve comptime value」。命名局部仍遵守 §2.2：值操作数复制，借用写 `&`。
+- **`inline for (iterator)` 拒绝。** `inline for` 是显式展开模型：要求长度、索引、元素访问在
+  comptime 可解析，body 按元素展开。迭代器没有 `.len`，终止条件是方法调用的返回值，而且可能携带
+  可变或外部状态，套不进「按索引展开」的模型。
+- **comptime-only 的迭代器或载荷在 runtime block 中拒绝**：报
+  `value with comptime-only type 'X' depends on runtime control flow`。运行期循环需要把迭代器状态放进
+  运行期槽，而 comptime-only 值没有这样的存储；正确写法是把整个循环放进 comptime 上下文。注意
+  `FuncType.is_generic` 对「返回类型 comptime-only」的函数也为真，所以这条检查必须排在泛型签名检查
+  之前，否则 `?type` 会被误报成「泛型」。
 
-拒绝理由：
+`zfor` 在 comptime 帧里同样拒绝（§3.5），与 `for` 的 comptime 支持不冲突：前者是挂起原语，后者是
+普通控制流。
 
-- indexable/range 的多对象规则是“所有有界操作数长度相等”，并带 comptime/runtime 检查；
-- 迭代器没有 `.len`，无法验证“长度一样”；
-- 把它定义成 zip（短者停）会改变既有规则，并且在 ReleaseFast 下与“长度不一致是 UB”的
-  既有行为冲突；
-- 需要“最多 n 次”时，写成 `for (it, 0..) |item, i| { if (i == n) break; ... }`。
-
-诊断：
-
-```text
-error: cannot combine an iterator with an indexable or bounded-range operand
-note: the iterator has no length, so the equal-length rule cannot be checked
-note: use an unbounded index range '0..' if an index is needed
-```
-
-多个迭代器：
-
-```text
-error: a loop supports at most one iterator operand
-```
-
-zip 语义、多迭代器、迭代器与数组的混合都不在 v1。将来若要支持，需要单独定义终止规则并实现
-短路条件，不能静默套用现有等长规则。
-
-### 3.7 捕获、`else` 与错误
-
-- `next` 在**条件**中调用，每次迭代恰好一次。不能把调用懒放到 capture 里：
-  - body 可能在 `item` 第一次使用之前有副作用；
-  - `|_|` 丢弃捕获时也必须调用 `next`（推进序列；不一定是对象自身字段）；
-  - `defer`/`continue` 会让调用次数错乱。
-- payload 以 `?T` 存进编译器槽；条件判断非空；body 只在非空时执行；`for_capture` 在 body 内
-  unwrap。这样不需要在条件里构造额外的 null 分支。
-- `|*x|` 对迭代器元素拒绝。迭代器 yield 的是值，没有稳定的原存储可指；如果 `next` 返回 `?*T`，
-  用 `|x|` 直接得到 `*T`，通过它修改目标。
-- `for ... else` 保持既有语义：正常耗尽时执行 else；`break` 跳过 else。
-- `break`/`continue`/标签沿用现有循环骨架。`continue` 回到条件，下一次迭代调用 `next`；
-  `break` 立即退出，不再调用 `next`。
-- 有限迭代器总共调用 `next` N+1 次（N 个元素 + 最后的 null），除非中途 `break`；无限迭代器
-  依赖 `break` 终止。
-
-#### 3.7.1 可失败迭代器：optional 在外层
-
-推荐 `fn next(self: *Self) ?E!T`：外层 optional 是终止信号，内层 error union 是 payload。
-`for` 只判断 optional，不传播错误；body 自己决定继续、跳过还是中止：
-
-```zig
-for (&it) |item_or_err| {
-    const item = item_or_err catch |err| {
-        log(err);
-        continue; // 也可以 break / return err
-    };
-    use(item);
-}
-```
-
-如果错误应当中止整轮迭代，直接 `try item_or_err`（所在函数返回对应错误集）；作用域 `defer`
-仍会清理。
-
-`fn next(self: *Self) E!?T` 不推荐用于 `for`：错误在外层，`for` 没有传播通道，只能退回
-`while (try it.next())`。`std.fs.Walker`/`Dir.Iterator` 就是这种形状；新写的迭代器如果希望
-直接支持 `for`，把 optional 放外层。
-
-即使错误表示“迭代器损坏、循环必须终止”，也可以用 `?E!T`：出错时返回 error payload，并把
-内部状态标记为 exhausted，后续 `next` 返回 null。这样 body 的 `try` 会立即退出；`catch`
-则在下一轮看到 null 结束。`!?T` 不是表达能力上的必需，它的价值是**强制调用方在每次
-`next` 处 `try`**；代价是 `for` 无法直接使用。把 `!?T` 适配成 `?E!T` 的 terminal-error
-形状：
-
-```zig
-pub fn next(self: *Adapter) ?Error!Item {
-    if (self.failed) return null;
-    const maybe = self.inner.next() catch |err| {
-        self.failed = true;
-        return err; // 作为 error payload 返回；下一次 next 走 null
-    };
-    if (maybe) |item| return item;
-    return null;
-}
-```
-
-这里必须显式 `if`：`?Item` 不能隐式转成 `?E!Item`。`Item -> E!Item` 和
-`Item -> ?E!Item` 都合法，但 `?Item -> ?E!Item` 不合法。更准确地说，两者的内存表示不同
-（error union 多了 error tag，optional 又多了 null tag），而 Zig 的 optional-to-optional
-隐式转换只走内存兼容的 payload 路径（例如 `?*T -> ?*const T`、`?[]T -> ?[]const T`），
-不会为 payload 生成 unwrap + error-union wrap 的分支。`?u8 -> ?u16` 同样不合法，可见这不是
-error union 特有的；区别在于 `if` 显式展开了 null 分支，让 `Item` 先在结果位置转成
-`E!Item`。需要转换时写：
-
-```zig
-return if (maybe) |item| item else null;
-```
-
-这种形状也意味着 body 可以选择 `catch` 或忽略错误；`!?T` + `while (try ...)` 的强制处理
-更强。选择取决于 API 想把错误当作“流元素”还是“每次迭代都必须处理的失败”。
-
-### 3.8 用户 API 命名
-
-- `.items()` / `.keys()` / `.values()`：能返回 slice 就返回 slice。slice 已经可以被 `for`
-  直接迭代，并保留 `.len`、索引和 `|*x|` 的能力；不要为了新语法把它降级成迭代器。
-- `.iterator()` / `.iter()`：返回有状态的迭代器类型，实现 `next`。用于无法用连续 slice 表达的
-  遍历（split、filter、chunk、map entry 等）。
-- 迭代器类型内部的接收者有状态写 `*Self`；无状态/重复型/小对象外部游标可以写 `Self`；
-  大对象只读视图用 `*const Self`。
-- 对可失败遍历，优先返回 `?E!T`（optional 在外层），让 body 用 `try`/`catch` 处理每个元素；
-  致命错误也用它（返回 error payload 后把迭代器标记为 exhausted）。`!?T` 只用于兼容现有
-  std，或用于强制调用方在每次 `next` 处 `try` 的 API。
-
-### 3.9 讨论补充与取舍
-
-讨论中确认或提出以下约束，本文的语义按此收敛：
-
-- **`inline for (iterator)` 拒绝。** 理由不只是“长度必须 comptime 已知”：`inline for` 是显式
-  展开模型，要求整个迭代在 comptime 可解析；迭代器没有 `.len`，`next` 是带可变状态的方法调用。
-  comptime 上下文中的普通 `for` 是另一条路径，支持；两者不能混为一谈。
-- **comptime 上下文中的普通 `for` 支持。** `comptime {}` 中的循环、`comptime f(...)` 触发的
-  普通函数求值都走 Sema 的 comptime 控制流，和 comptime 的 `while` 同类。命名局部遵守 §3.2：
-  值操作数 `for (it)` 复制；借用写 `for (&it)`/指针；与接收者形式无关。
-- **显式取出的迭代器对象。** `var`/`const` 局部、函数参数、capture、字段、数组元素、全局、
-  `p.*`、`it.?`、`@field` 都是值操作数；裸写 `for (value)` 复制到 `iterator_slot`，要借用则写
-  `for (&value)` 或传指针。`*const Self` 配合指针操作数时仍受 pointee const 约束；值操作数的
-  副本是 mutable 的，所以 const 源不影响 `*Self`。
-- **三种接收者都允许。** `Self` 适合 repeat/无状态/小对象外部游标；`*Self` 是常规有状态形式；
-  `*const Self` 适合大对象零拷贝只读视图和 const 借用。接收者形式只决定调用方式：`Self` 每次从
-  `iterator_ptr` load copy；两个指针形式直接传 `iterator_ptr`。操作数只决定值/指针两类存储。
-- **`for (&it)` 可以共享存储。** 多个 `for (&it)` 使用同一个存储位置；在 `next(*Self)` 下，
-  第一个循环条件 `break` 后，第二个循环从停下的位置继续。`next(Self)`/`next(*const Self)`
-  只共享存储，不保证推进。`for (it)` 则是独立副本；`for (container.iterator())` 每次都是新的
-  迭代器值。
-- **资源拥有迭代器必须用命名借用。** `for (obj.iter())`/`for (it)` 的值操作数 `iterator_slot` 没有名字，
-  无法 `defer` 清理；`for ... else` 只在正常耗尽时执行，不是清理钩子。持有资源的迭代器应写
-  `var it = ...; defer it.deinit(); for (&it) ...`；`!?T` 迭代器在 v1 用
-  `while (try it.next())` + `defer`。
-- **可失败形状推荐 `?E!T`。** optional 在外层给 `for` 终止信号，error union 在内层交给 body
-  的 `try`/`catch`；致命错误也用它（返回 error payload 后标记 exhausted，后续 `next` 返回
-  null）。`!?T` 只用于兼容现有 std，或需要强制每次 `next` 都 `try` 的 API。
-
-## 4. 实现指南
+## 4. 实现
 
 ### 4.1 总体路线
 
-改动集中在：
+改动集中在 `lib/std/zig/AstGen.zig` 的 `forExpr`、`lib/std/zig/Zir.zig` 的 tag 与载荷、
+`src/Sema.zig` 的类型分派与槽位分配、`src/print_zir.zig` 的打印；`zfor` 另加
+`lib/std/zig/tokenizer.zig`、`lib/std/zig/Parse.zig`、`lib/std/zig/Ast/Render.zig` 与
+`lib/std/zig/parser_test.zig`。不改 parser 的 AST 形状、AIR、codegen，也不改 `src/z_lowering/`。
 
-- `lib/std/zig/AstGen.zig` 的 `forExpr`；
-- `lib/std/zig/Zir.zig` 的 tag 与 payload 表；
-- `src/Sema.zig` 的类型分派与槽位分配；
-- `src/print_zir.zig` 的打印。
-
-不改 parser、AST、AIR、codegen，也不改 `z_lowering.zig`：Sema 只发出既有的 `.call`、`.load`、
-`.store`、`.alloc`、`.is_non_null`、`.optional_payload`、`.cmp_lt` 与 `elemVal`/`elemPtr`。
-这使改动对 z-dialect 的 lowering 面为零。
+`for` 与 `zfor` 共用 `forExpr` 与 `zirForState`，只由 `ForState.Flags.is_zfor` 选路——两套循环语义
+只有一处判定，不制造分叉。
 
 ### 4.2 ZIR 契约
 
-新增三个 ZIR tag，全部映射到已有的 `pl_node` 载荷字段，不新增 `Zir.Inst.Data` 成员：
+`for` 的三个新 tag 全部映射到既有的 `pl_node` 载荷字段，不新增 `Zir.Inst.Data` 成员：
 
 | tag | 载荷 | 作用 |
 |---|---|---|
-| `for_state` | `pl_node` + `ForState { operand, input_index, flags }` | 对一个非 range 输入做类型分派；indexable 原样返回，iterator 建立状态槽 |
-| `for_cond` | `pl_node` + `MultiOp(index, len, state...)` | 产生 bool：有 iterator 时调用 `next` 并判空；否则 `index < len` |
-| `for_capture` | `pl_node` + `ForCapture { state, index, flags }` | indexable 走既有 elem 路径；iterator 读 payload 槽并 unwrap |
+| `for_state` | `pl_node` + `ForState { operand, input_index, flags }` | 对一个非 range 输入做类型分派：indexable 原样返回，迭代器建立状态 |
+| `for_cond` | `pl_node` + `ForCond` + 尾随 refs | 产生 `bool`：有迭代器时调用 `next` 并判空，否则 `cmp_lt(index, len)` |
+| `for_capture` | `pl_node` + `ForCapture { state, index, flags }` | indexable 走既有 elem 路径；迭代器读载荷槽并解包 |
 
-`ForState.flags` 使用 `u32` 位域而不是 packed struct，因为 `extraData` 只接受它列出的标量类型：
+标志位：
 
-- bit 0：`is_inline`；
-- 不再有 `operand_is_place` / `operand_is_deref` 位。值/指针的判定完全在 Sema 按操作数类型完成，
-  AstGen 不分类语法 place。
+- `ForState.Flags` 是 `u32` 位域（`extraData` 只接受标量），bit 0 `is_inline`，bit 1 `is_zfor`。
+  **不含操作数形态**：值/指针的判定完全在 Sema 按 `typeOf(operand)` 完成。
+- `ForCapture.Flags` bit 0 是 `is_ptr`（`|*x|`）。
 
-`ForCapture.flags`：
+`for_cond` 的尾随 refs 顺序是 `index`、`len`，随后每个非 range 输入一个 `for_state` ref：
+`operands_len` 是这三段的总数，`sema.code.refSlice(extra.end, operands_len)` 一次取完。
+`cleanup_{index, len}` 是 `zfor` 在循环头克隆的取消清理体范围，普通 `for` 恒为 `(0, 0)`。把清理范围
+放行内而不是另设标量指令，是因为它与站点是同一条 AIR 的生命周期，与显式 `zcall` 的
+`.z_defer_cleanup` 走同一个消费者（§4.4）。
 
-- bit 0：`is_ptr`（`|*x|` 捕获）。
-
-`for_len` 的 pair 继续使用 `Zir.Inst.MultiOp`。非 range 输入的 pair 是 `{ state, .none }`；
-unbounded range 是 `{ .none, .none }`；有界 range 是 `{ start, end }`。`for_state` 的 ZIR ref
-是这个输入独有的，作为 Sema 状态表的 key。
-
-当整个循环只有迭代器和无界 range 时，`for_len` 返回一个 dummy `usize`（例如
-`Air.Inst.Ref.zero_usize`），因为 `for_cond` 在该模式下不使用 `len`。这一点必须在
-`for_len` 与 `for_cond` 的源码注释中写明，避免后来人把它当成真实长度。
+`for_len` 继续用 `MultiOp`，每个非 range 输入的 pair 是 `{ state, .none }`；只有迭代器与无界 range
+时它返回 dummy `usize`，因为 `for_cond` 在该模式下不读 `len`。这一点必须在 `for_len` 与 `for_cond`
+的源码注释里写明，否则后来人会把它当成真实长度。
 
 ### 4.3 AstGen
 
-在 `forExpr` 中：
+`forExpr` 的改动：
 
-1. 计算 `is_inline`，供 `for_state` 使用。
-2. 对每个非 range 输入，在求值后发出 `for_state`：
-
-   ```zig
-   const operand = try expr(parent_gz, scope, .{ .rl = .none }, input);
-   const state = try parent_gz.addPlNode(.for_state, node, Zir.Inst.ForState{
-       .operand = operand,
-       .input_index = input_index,
-       .flags = flags,
-   });
-   indexable_ref.* = state;
-   len_refs.* = .{ state, .none };
-   ```
-
-   flags 只有 `is_inline`（`zfor` 再加 `is_zfor`），不含操作数形态；不重新求值操作数。
-
+1. 求 `is_inline` 与 `is_zfor`（`for_token` 的 token tag）供 `for_state` 使用。
+2. 对每个非 range 输入求值后发 `for_state`：操作数以 `.rl = .none` 求值——循环没有可传播的左侧
+   目标，`iterator_slot` 是 Sema 后来 `alloc + store` 的目的地，不是 AstGen 的 RL。
 3. 条件从 `cmp_lt(index, len)` 改为 `for_cond(index, len, states...)`。
-4. 捕获：
-   - range 继续用 `.add(start, index)`；
-   - 非 range 用 `for_capture(state, index, is_ptr)`。
+4. 捕获：range 继续 `add(start, index)`，非 range 走 `for_capture(state, index, is_ptr)`。
+5. `zfor` 另需：`noteZFor`（zfn 归属、`z_defer_depth`、leaf 混用——报在循环处而不是声明处）、
+   纯 range 拒绝（排在既有的 `unbounded for loop` 之前，否则 `zfor (0..)` 会报成「无界循环」）、
+   `inline`／comptime 拒绝、以及在循环头 `cloneZDefers` 取一次取消清理范围。
 
-操作数求值仍是 `.rl = .none`，AstGen 不判断它是不是 place、是不是 rvalue：
-
-```zig
-const operand = try expr(parent_gz, scope, .{ .rl = .none }, input);
-```
-
-`forOperandForm`、`operand_is_place`、`operand_is_deref` 都不再存在。值操作数和指针操作数
-由 Sema 依据 `typeOf(operand)` 分类；`&place` 只是普通的取地址表达式，求值出来就是指针操作数。
+`cloneZDefers` 是从 `emitZDeferCleanup` 拆出的纯体生成函数：按 `normal_only` 遍历作用域、追加 live
+plain defer 体、补上分析器要求的尾随 `break_inline`（没有显式 defer 体的 body 会走到范围之外），
+最后把成员写进 `air_extra` 风格的范围记录并返回 `{index, len}`。空的范围返回 `(0, 0)`，站点因此
+不产生指令、不产生表项、不产生 splice——三层对「无 live plain defer ⇒ 无事可做」的约定一致。
 
 ### 4.4 Sema
 
 #### `zirForState`
 
-```text
+```
 operand = resolveInst
-ty = typeOf(operand)
+ty      = typeOf(operand)
 
-if ty.isIndexable:
-    record .indexable
-    return operand
-
-if ty 是 pointer to iterator and pointee has next:
-    iterator_ty = pointee
-    iterator_ptr = operand          // pointer operand: borrow; iterator_ptr aliases pointee
-    is_value_operand = false
-else if ty 自身有 next:
-    iterator_ty = ty
-    is_value_operand = true
-else:
-    既有错误：type is not indexable and not a range
-
-if is_inline: 报 inline for 拒绝
-
-next = namespaceLookupVal(iterator_ty 的 namespace, "next")
-校验：函数、非 zfn、非泛型、返回 optional
-
-param0 = next_fn_ty 的第一个参数类型
-if param0 == iterator_ty:
-    receiver_kind = .by_value
-else if param0 是 pointer whose child == iterator_ty:
-    receiver_kind = .by_pointer
-    receiver_is_const = param0.isConstPtr
-else:
-    报“'next' must take Self, *Self or *const Self”
-
-if is_value_operand:
-    iterator_ptr = allocLocal(iterator_ty)   // iterator_slot
-    store(iterator_ptr, operand)             // copy value operand
-
-if !is_value_operand and receiver_kind == .by_pointer and !receiver_is_const
-   and iterator_ptr 是 const:
-    报“next requires a mutable receiver”
-
+if is_zfor and block.isComptime(): 拒（同其它 z 原语，走 failIfComptime）
+if ty.isIndexable():  zfor 拒绝；for 记 .indexable 并原样返回
+if ty 是一级指针且目标有 next:  指针操作数，iterator_ty = 目标，iterator_ptr = operand
+else if ty 自身有 next:          值操作数，iterator_ty = ty
+else: zfor 报「无 next 方法」，for 报「not indexable and not a range」
+if is_inline: 拒绝
+if next 跨文件不可访问: 拒绝
+读 next 的声明类型，按循环形式选路（见下）
+配对检查（for ↔ fn，zfor ↔ zfn）
+comptime-only 的 iterator 类型在 runtime block 拒绝
+分析 next 的签名 → { receiver, receiver_is_const, payload_ty }
+指针操作数 × `*const` × `*Self`: 报 mutable receiver
+if 值操作数: iterator_ptr = allocLocal(iterator_ty); store(iterator_ptr, operand)
 payload_slot = allocLocal(?payload_ty)
-record .iterator{ iterator_ptr, next_fn, next_fn_ty, payload_slot, receiver_kind }
-return iterator_ptr
+记 .iterator{ iterator_ptr, next_fn, next_fn_ty, payload_slot, receiver, is_zfor }
+返回 iterator_ptr
 ```
 
-注意：
+顺序不是随意的，四处顺序本身就是判据：
 
-- 必须先判 `isIndexable`。`*[N]T` 是数组，不是迭代器；`*It` 才是借用迭代器。
-- `allocLocal` 从 `zirAlloc` 抽出，保留 `maybe_comptime_allocs` 与 `base_allocs` 的登记。
-  不要直接 `block.addTy(.alloc, ...)`。
-- `block.isComptime()` 走 `analyzeComptimeAlloc`；`is_inline` 且非 comptime 时，迭代器直接
-  报拒绝，indexable 的 inline for 保持既有行为。
-- comptime-only 的迭代器类型（或 payload 类型）在 runtime block 中拒绝：报既有的
-  `value with comptime-only type '{f}' depends on runtime control flow`，要求把整个循环放进 comptime
-  上下文。理由是运行期循环需要把迭代器状态放进运行期槽，而 comptime 值没有这样的存储。
-- `receiver_kind` 是 Sema 状态表的一部分，不放进 ZIR flags；`Self` 的复制语义由 `for_cond`
-  的 load 实现。`receiver_is_const` 只在 `for_state` 分类时用于指针操作数的 `*Self`
-  可变性检查，不进状态表。
-- 值操作数（非指针）统一复制到 `iterator_slot`；没有“值类型 place 拒绝”，也不在复制前做任何
-  语法判定。`for (it)`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)` 都走这条路径。
-- 指针操作数直接借用，不建槽；`&place`、`p`、返回指针的 call 都是指针操作数。`*const` 指针配
-  `*Self` 报 mutable receiver；值操作数复制到 mutable 槽，不受源 const 性影响。
-- 没有 `operand_is_place` / `forOperandForm`；是否指针只看 `typeOf(operand)`。
-- `|*x|` 对迭代器在 `for_capture` 报错，不在 `for_state`。
+- **先判 indexable。** `*[N]T` 是数组不是迭代器；`*It` 才是借用迭代器。
+- **配对检查排在复制与接收者诊断之前。** 循环形式与 callee 形式是整个循环的属性，先如实报告它，
+  否则用户会拿到一条关于「复制/接收者」的诊断，而真正要改的是关键字。
+- **`inline` 拒绝排在可访问性检查之前。** 该形式永远不会发出调用，私有的 `next` 不该掩盖它。
+- **泛型检查排在读用户返回类型之前**（`zfor`）：z 侧的表按实例登记，泛型 zfn 还没有登记项，先读
+  会报成「尚未注册」而不是真原因。
 
-#### 命名
+`zfor` 读签名时，用户形参数是 `Type.zAbiHiddenStart(true, param_types.len)`（去掉隐藏的
+task/frame/result 三参），必须恰好 1 个；返回类型是 `zUserRetTypeOfCallee` 取到的**用户**返回类型，
+不是 `FuncType.return_type`（后者是 `DriveStatus`）。
 
-术语按“操作数 / 存储 / 调用”分层，不再使用 `value_expression`/`place` 操作数分类：
+`allocLocal` 从 `zirAlloc` 抽出，保留 `maybe_comptime_allocs` 与 `base_allocs` 的登记：漏掉会让
+comptime alloc 跟踪与 `checkKnownAllocPtr` 失效。`block.isComptime()` 走 `analyzeComptimeAlloc`。
 
-| 概念 | 规范名 | 说明 |
-|---|---|---|
-| 值操作数 | `value_operand`（值操作数） | 非指针的迭代器值；`for (it)`、`for (make())`、`for (make().it)`、`for (p.*)` 等 |
-| 指针操作数 | `pointer_operand`（指针操作数） | 指向迭代器值的指针；`for (&it)`、`for (p)`、返回指针的 call |
-| 迭代器槽 | `iterator_slot`（迭代器槽） | 值操作数的 mutable local；`iterator_ptr` 指向它 |
-| 迭代器指针 | `iterator_ptr` | 指向 `iterator_slot`，或就是指针操作数；不区分来源 |
-| 动作 | `copy`（复制） | value operand → `iterator_slot`；不要叫 materialize/rvalue |
-| 存储/调用 | 分开决定 | 值/指针操作数决定 copy/borrow；接收者形式决定 `Self` load vs 指针传递 |
-
-#### `zirForLen`
-
-按 pair 处理：
-
-- `{ .none, .none }`：unbounded range，跳过。
-- `{ state, .none }`：查状态表：
-  - `.indexable`：走既有 `.len` 计算、comptime 比较和 runtime safety check；
-  - `.iterator`：`iterator_count += 1`，不产生长度。
-- `{ start, end }`：有界 range，既有逻辑。
-
-第一遍结束后：
-
-- `iterator_count > 1`：报“最多一个 iterator 操作数”。
-- `iterator_count > 0` 且有界操作数 > 0：报混用错误。
-- `len == .none` 且 `iterator_count == 0`：既有 `unbounded for loop`。
-- `len == .none` 且 `iterator_count > 0`：返回 dummy `usize`。
-
-#### `zirForCond`
-
-```text
-states = 解析 index/len/state refs
-if 没有 iterator:
-    return sema.analyzeCmp(block, src, index, len, .lt, src, src, false)
-
-assert 恰好一个 iterator
-receiver = switch (receiver_kind) {
-    .by_value   => analyzeLoad(block, src, iterator_ptr, src),
-    .by_pointer => iterator_ptr,
-}
-next_val = analyzeCall(block, next_fn, next_fn_ty,
-                       .resolved args = [receiver], .auto, .call)
-storePtr2(payload_slot, next_val, .store)
-return sema.analyzeIsNull(block, next_val, true)
-```
-
-- `next` 在条件里调用，保证 body 的副作用之前已经推进。
-- `by_value` 每次都 load `iterator_ptr` 再传值；`by_pointer` 直接传 `iterator_ptr`。`*const Self`
-  属于 `by_pointer` + const，正常 coercion。
-- 存 `?T` 而不是 `T`：body 只在非空时执行，`for_capture` 里 unwrap 是安全的。
-- `analyzeCmp` 与 `analyzeIsNull` 是既有 helper，保留 coercion、comptime 折叠和诊断行为；
-  不要直接用 `block.addBinOp(.cmp_lt, ...)` 或手写 `is_non_null`，否则 `inline for`/comptime
-  路径会拿不到 comptime bool。
-- 空迭代器仍然调用一次 `next` 得到 null，然后走 `else`。
-
-#### `zirForCapture`
-
-```text
-switch 状态表[state_ref]:
-  .indexable:
-      if is_ptr: 复用 zirElemPtr 的逻辑（含 for_capture_from_input 错误）
-      else:      sema.elemVal(block, src, state, index, src, false)
-  .iterator:
-      if is_ptr: 报“不能对 iterator 元素做 |*x| 捕获”
-      opt = analyzeLoad(payload_slot)
-      return optionalPayloadValue(block, src, opt, safety=false)
-```
-
-`optionalPayloadValue` 从现有 `zirOptionalPayload` 抽出；indexable 的 `elemVal`/`elemPtr` 保持
-`oob_safety=false`，因为 for 的索引由公共长度保证在界内。
-
-#### 状态表与辅助函数
-
-在 `Sema` 增加：
+#### 状态表
 
 ```zig
 for_loop_states: std.AutoHashMapUnmanaged(Zir.Inst.Index, ForLoopState) = .empty,
 ```
 
-- key 是 `for_state` 的 ZIR index；每个 for 输入的 `for_state` 是独立 ref，嵌套循环不会撞。
-  ZIR index 是**每文件**的，所以凡 `sema.code` 被换掉的地方（内联/ comptime 调用体、泛型参数与
-  返回类型求值），`for_loop_states` 必须同批换栈：保存外层表、置 `.empty`、退出时 deinit 内层表
-  并恢复。否则跨文件或同函数递归分析会用同一 key 覆盖仍在使用的状态。
-- `deinit` 里释放当前表。
-- 值包含 `iterator_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver`；indexable 只需一个 tag。
-  `receiver_is_const` 只在 `for_state` 分类时用于指针操作数的 `*Self` 可变性检查，
-  不再决定复制语义，也不被 `for_cond`/`for_capture` 读取，因此不进表。
-- `allocLocal` 负责 runtime/comptime alloc 与 `Naked` 函数检查。
-- `optionalPayloadValue` 负责 comptime 折叠与 runtime `.optional_payload`。
+key 是 `for_state` 的 ZIR index，不是操作数的 AIR ref——否则嵌套的 `for (self.it)` 与两个
+`for (ptr)` 会互相覆盖载荷槽。
 
-### 4.5 诊断
+ZIR index 是**每文件**的，所以凡 `sema.code` 被换掉的地方都必须同批换栈：保存外层表、置 `.empty`、
+退出时 deinit 内层表并恢复。四个切换点是 `analyzeCall` 里的调用体分析、泛型参数类型求值、泛型返回
+类型求值，以及 `evalZFnUserRetType`。漏一个，跨文件或同函数递归分析就会用同一 key 覆盖仍在使用的
+状态。
 
-建议的错误与 note：
+表值只存 `iterator_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver` 与 `is_zfor`。
+`receiver_is_const` 只在分类时用于 `*Self` 的可变性检查，不被 `for_cond`／`for_capture` 读取，不进表。
+
+#### `zirForCond`
+
+```
+if 没有 iterator: return analyzeCmp(index, len, .lt)
+
+receiver = switch (receiver_kind) {
+    .by_value   => analyzeLoad(iterator_ptr),
+    .by_pointer => iterator_ptr,
+}
+if is_zfor:
+    args[0] = receiver；args[1..] = 隐藏参数的 typed undef（pass 回填）
+    checkCallArgumentCount(args.len)
+    next_val = expandZCall(.resolved, args_len = 1, ensure_result_used = false, call_dbg_node = null)
+    if cleanup_len != 0: attachZCallCleanup(next_val, cleanup_body)
+else:
+    next_val = analyzeCall(next_fn, .resolved [receiver], .call)
+store(payload_slot, next_val)
+return analyzeIsNull(next_val)
+```
+
+`analyzeCmp` 与 `analyzeIsNull` 是既有 helper，必须复用：它们带着 coercion、comptime 折叠与诊断
+行为，直接 `addBinOp(.cmp_lt, ...)` 或手写 `is_non_null` 会让 comptime 路径拿不到 comptime `bool`。
+
+有两个独立理由把 `next` 的调用放在条件里：body 的副作用必须在推进之后，以及 `|_|` 也必须推进序列。
+
+`zfor` 的 `call_dbg_node` 是 `null`：条件没有自己的 `dbg_stmt` 可指向，循环节点就是站点。
+
+取消清理**属于站点，不属于某一次迭代**：每次 drive 重新进入同一条臂，克隆在循环头只取一次。
+`attachZCallCleanup` 因此被显式 `zcall`（`.z_defer_cleanup` 标量指令）与 `zfor` 条件共用：它把清理
+体当普通 body 分析（尾随 `break_inline` 由 `error.ComptimeBreak` 收下），成员追加进 `air_extra`，并把
+`{off, len}` 写进**站点自己的** `Air.ZCall` 载荷——关系是 AIR-to-AIR，因此随指令一同回滚。
+没有站点的 clone 只分析后丢弃（它自己的诊断与入队分析仍是程序的一部分），空体退化为跳过。
+
+#### `zirForCapture`
+
+```
+switch 状态表[state_ref]:
+  .indexable: is_ptr -> 复用 elem_ptr 逻辑（含 for_capture_from_input 的错误位置）；否则 elem_val
+  .iterator:  is_ptr -> 报「不能对迭代器元素做 |*x| 捕获」
+              else   -> analyzeLoad(payload_slot) -> optionalPayloadValue
+```
+
+indexable 的 `elem_val`／`elem_ptr` 保持 `oob_safety = false`：索引由公共长度保证在界内。
+
+#### `zirForLen`
+
+按 pair 逐项归约：`{ .none, .none }` 是无界 range，跳过；`{ state, .none }` 查状态表——
+`.indexable` 走既有的 `.len` 计算、comptime 比较与运行期长度检查，`.iterator` 只累加计数、不产生
+长度；`{ start, end }` 走有界 range 的既有逻辑。收尾先报「最多一个迭代器」，再报「与有界操作数
+混用」，最后才轮到既有的 `unbounded for loop`——顺序即优先级，诊断要报用户真正写错的那一件事。
+
+### 4.5 lowering
+
+**零改动。** `zfor` 的条件站与显式 `zcall` 站点同形：`collectSites` 从载荷读站点与清理范围，
+`emitChildCall` 建孩子帧、写实参、标定恢复点、挂 cancel guard。循环体内与条件内的站点跨迭代复用
+（上一轮 callee 已 `.done`，下一轮 setup 重写 `pc` 与实参），由
+`tests-probe/zcall-loop-reuse.zig` 与 `zcall-while-condition.zig` 钉住形状。
+
+需要复核的只有帧布局：`next` 的孩子帧进 caller 帧，`zfor` 的迭代器槽与载荷槽按跨挂起判据提升。
+
+## 5. 诊断
+
+主错误按「用户要改的那一侧」命名主语，note 说明原因并指向声明处。`for` 与 `zfor` 共用一条路径，
+措辞里的循环关键字与函数关键字由 `is_zfor` 选出，不维护第二套报文。
 
 | 场景 | 主错误 | note |
 |---|---|---|
-| 不是 indexable、不是 range、没有 `next` | `type 'X' is not indexable and not a range` | `for loop operand must be an indexable value, a range, or an iterator`；`an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'` |
-| 跨文件非 `pub` 的 `next` | `'next' of type 'X' is not marked 'pub'` | `declared here`（指向声明）；主错误带迭代器类型名 |
-| `next` 不是函数/签名错误 | `'next' cannot drive a for loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'` | 指向声明位置 |
-| 非 optional 返回 | `iterator 'next' must return an optional type, found '...'` | `'for' stops when 'next' returns null` |
-| 可失败迭代器 | 同上，展示 `!?T` | `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'` |
-| 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the loop starts` |
-| `zfn` 作为普通 `for` 的 `next` | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call`；可挂起形式是 `zfor`，见 `2026-11-17-zfn-iterator-next.md` |
-| const 指针 + `*Self` 接收者 | `iterator 'next' requires a mutable receiver` | `the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'` |
-| `\|*x\|` 捕获迭代器 | `cannot capture a reference to an iterator element` | `capture the value; if 'next' returns '?*T', the value is already a pointer` |
-| 混用 | `cannot combine an iterator with an indexable or bounded-range operand` | `iterator here`、`indexable operand here` 或 `bounded range here`（指向具体输入）；`the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
-| 多迭代器 | `a loop supports at most one iterator operand` | — |
-| inline for | `inline for cannot iterate an iterator` | `use 'for'; a comptime block executes it at comptime without unrolling` |
-| comptime-only 迭代器或 payload（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note；把整个循环放进 comptime 上下文 |
+| 不是 indexable、不是 range、没有 `next` | `type 'X' is not indexable and not a range` | `for loop operand must be an indexable value, a range, or an iterator`；`an iterator declares next as 'fn (Self) ?T', 'fn (*Self) ?T' or 'fn (*const Self) ?T'`；操作数是 error union 时另有 `consider using 'try', 'catch', or 'if'` |
+| 签名形状不符 | `'next' cannot drive a for loop / zfor loop: expected 'fn (X) ?T', 'fn (*X) ?T' or 'fn (*const X) ?T'` | `declared here` |
+| 返回非 optional | `iterator 'next' must return an optional type, found 'X'` | `'for' stops when 'next' returns null`；`!?T` 时改为 `for cannot propagate errors; use 'while (try it.next())' or declare next as '?E!T'`；`declared here` |
+| 泛型 `next` | `iterator 'next' must have a concrete signature` | `the payload type must be known when the loop starts`；`declared here` |
+| 跨文件非 `pub` | `'next' of type 'X' is not marked 'pub'` | `declared here` |
+| `const` pointee + `*Self` | `iterator 'next' requires a mutable receiver` | `the iterator operand points to a const value; use a mutable pointer, or declare next as '*const Self'` |
+| `\|*x\|` 捕获 | `cannot capture a reference to an iterator element` | `capture the value; if 'next' returns '?*T', the value is already a pointer` |
+| 与 indexable / 有界 range 混用 | `cannot combine an iterator with an indexable or bounded-range operand` | 每个参与输入一条 `iterator here`／`indexable operand here`／`bounded range here`；`the iterator has no length, so the equal-length rule cannot be checked`；`use an unbounded index range '0..' if an index is needed` |
+| 两个迭代器 | `a loop supports at most one iterator operand` | 每个迭代器输入一条 `iterator here` |
+| `inline for` 迭代器 | `inline for cannot iterate an iterator` | `use 'for'; a comptime block executes it at comptime without unrolling` |
+| comptime-only 的迭代器或载荷（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note |
+| `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call`；`declared here` |
+| `zfor` + 普通 next | `'zfor' requires next to be declared 'zfn'; use 'for'` | `a zfor condition emits a zcall`；`declared here` |
+| `zfor` + indexable | `'zfor' requires an iterator, found indexable type 'X'; use 'for'` | — |
+| `zfor` + 纯 range | `'zfor' requires an iterator operand` | — |
+| `zfor` 的操作数没有 `next` | `'zfor' operand has no 'next' method` | `zfor requires next as 'zfn (Self) ?T', 'zfn (*Self) ?T' or 'zfn (*const Self) ?T'` |
+| `zfor` 在普通 `fn` 里 | `zfor is not allowed outside a zfn` | — |
+| `zfor` 在 `defer`／`errdefer` 里 | `zfor is not allowed in a defer or errdefer` | — |
+| `zfor` 在 comptime 上下文 | `zfor is not allowed in a comptime block`（AstGen 词法检查；Sema 帧检查同 `zcall`） | — |
+| `inline zfor` | `inline zfor is not supported` | `zfor is a suspendable loop; it is not unrolled`（note 落在 `inline` token） |
+| leaf 里的 `zfor` | `zfn cannot mix zcall/zfor and @yield` | 指向本体的第一个 `@yield` |
 
-`next(Self)` 不改变操作数规则：值操作数 `for (it)` 复制后调用，指针操作数 `for (&it)` 借用；
-`Self` 只是从 `iterator_ptr` load 一份 copy，不能推进迭代器对象自身字段。编译器不诊断“有状态但按值”的类型，
-签名就是契约；需要推进对象自身字段时由类型作者改用 `*Self`。`*const Self` 是指针接收者，有名字的值
-要借用时写 `&`；不要把它当成“只读的按值复制”。`inline for` 的拒绝先于
-`next` 的可访问性检查：该循环形式不会发出调用，所以私有 `next` 也先报 inline for。如果操作数是
-error union，
-保留既有 note：`consider using 'try', 'catch', or 'if'`。所有诊断的
-source location 应指向 `for` 的对应输入或 capture，沿用 `for_input` /
-`for_capture_from_input` 的 `LazySrcLoc`。
+所有位置都指向 `for` 的对应输入或 capture（沿用 `for_input`／`for_capture_from_input` 的
+`LazySrcLoc`）；`zfor` 的普通 fn／defer 诊断由 AstGen 在关键字处给出。
 
-### 4.6 不采用的设计
+`zfor` 作为词法元素进入了另两条既有报文：`zfn must contain zcall, zfor or @yield`，以及
+`zfn cannot mix zcall/zfor and @yield`。它们是分类规则的直接结果——只含 `zfor` 的 zfn 天然是
+compositor，不需要放宽任何分类门。
+
+## 6. 语料与门
+
+两批语料分开，因为两件事的语言归属不同：
+
+| 语料 | 内容 | 入口 | 绿集 |
+|---|---|---|---|
+| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 普通 `for`：19 / 18 例 | `work/suites/run-iterator{,-reject}.sh` | PASS / REJECT |
+| `tests/zfor-*.zig`、`tests-reject/rej-*.zig` | `zfor` 与普通 `for` 的 z 侧交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
+
+普通 `for` 的语料留在 `tests-probe/` 的产线外套件里，不并入 `tests/`：那批用例的批量根按
+`ZContext` 契约分单元，与这个语言特性无关。`zfor` 是 z 关键字，语料按 z 语料命名（§6 的域规则见
+`docs/conventions.md` §3）。
+
+**断言风格。** `tests-probe/iterator/` 的值断言用 `tests-probe/iterator/lib/assert.zig` 的 panic
+断言（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，会被优化掉，不能用来证明
+三档读数一致。`tests/` 的用例按仓库常规断言。
+
+**门。** `annot`／`dup` 同时读 `work/log/run-reject` 与 `work/log/run-iterator-reject` 两份
+transcript，反例的 `// error:`／`// note:` 注解由第二份对账，报文漂移是红门。`zir-lockstep` 覆盖三个
+新 tag 落在既有 `pl_node` 上、不新增 `Data` 成员这一事实。`placement-reach` 用
+`tests/zfor-pointer-operand-cross-suspend.zig` 钉住「`zfor` 的指针操作数是跨挂起的 register 值，
+必须进帧」这一读数。
+
+**上游 fixture 是有意差异。** `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 的
+not-indexable note 加入了 iterator 措辞与 receiver 形状说明；上游若在这两个文件上改动，按本仓措辞
+合并，不要静默退回旧 note（见 `docs/port-checklist.md`）。
+
+**梳理门槛。** Debug 是日常档；ReleaseSafe／ReleaseFast 在里程碑跑。取消与帧提升属于「只在
+Release* 才现形」的危险类，改动它们时随改动补一次 ReleaseFast。
+
+## 7. 决策记录
+
+### 7.1 不采用的设计
 
 | 设计 | 不采用的理由 |
 |---|---|
-| AstGen 双分支展开 | 每个 `for` 都要生成两份 body ZIR；`\|*x\|`、comptime、inline for 都要维护两份；ZIR 体积和 AstGen 时间翻倍 |
-| 在 capture 里懒调用 `next` | body 的副作用会早于 `next`；`\|_\|` 不会调用 `next`，序列不前进；调用次数错乱 |
+| AstGen 双分支展开（每个 `for` 生成两份 body ZIR） | ZIR 体积与 AstGen 时间翻倍，`\|*x\|`／comptime／inline 各要维护两份 |
+| 在 capture 里懒调用 `next` | body 的副作用会早于推进，`\|_\|` 不推进序列，调用次数错乱 |
 | 统一 `var it = operand` | 对 indexable 会复制整个数组，破坏 `\|*x\|` 的别名语义 |
-| 扩展 `isIndexable` 支持 `len` + `get` | 不是用户要的 `next` 协议；会改变用户可见的 `a[i]` 语义；每元素方法调用 |
-| 自动借用可变局部 | 与 Zig 值语义不一致；需要按语法选择 `.rl = .ref`，并保持 indexable 的 `\|*x\|` 语义不变，改动面大 |
-| 只允许指针接收者 | 排除 repeat/无状态/小对象外部游标的 `Self` 形式；`*const Self` 不是 `Self` 的替代品 |
-| 禁止 `*const Self` | 排除大对象零拷贝只读视图；const 借用失去合法形式 |
-| 支持 `inline for` 迭代器 | 需要为 `next` 调用、外部状态与逐步终止建立独立的展开模型；与普通 comptime 循环语义重叠 |
-| 支持 `!?T` | `for` 没有错误传播通道；会让循环 body 隐式 `try`，语义不清 |
+| 扩展 `isIndexable` 支持 `len` + `get` | 不是用户要的 `next` 协议，会改变用户可见的 `a[i]` 语义 |
+| `for (it)` 对可变局部自动借用 | 只省 `&` 不省名字，与 `for (arr)` 的值语义冲突，且要按语法选 RL |
+| 只允许指针接收者，或禁止 `*const Self` | 前者排除重复型/无状态迭代器，后者排除大对象零拷贝视图；`*const Self` 不是「只读的 `Self`」 |
+| 支持 `inline for (iterator)` | 需要为方法调用、外部状态与逐步终止另立展开模型，与 comptime 普通循环语义重叠 |
+| 支持 `!?T` | `for` 没有错误通道，会让 body 隐式 `try` |
+| 隐式 `for` + `zfn` next | zcall 不可见，且同一条 `for` 的挂起语义随操作数类型变化 |
+| `zcall for (...)` | zcall 的对象是每轮的 `next`，不是循环头或操作数表达式 |
+| 隐式 `deinit`／按名字探测 | 所有权矩阵无唯一答案；隐藏析构；`std_options` 是只读配置，不是生命周期 |
+| 操作数推断结果位置（0 拷贝） | 见 §3.3：只移动 store 不消除，`Self` 仍每次 copy |
+| 把 `for`／`zfor` 降糖成 `block { var it = ...; defer it.deinit(); ... }` | 对值操作数与指针操作数两种形态不成立，且「该不该 deinit」不是编译器能判断的事实 |
 
-### 4.7 文件清单
+### 7.2 未纳入本协议的方向
 
-| 文件 | 改动 |
-|---|---|
-| `lib/std/zig/AstGen.zig` | `forExpr`；`addEnsureResult` 的 value 组；`for_state` 的 `is_inline`/`is_zfor` flags；不再有 `forOperandForm`/place flags |
-| `lib/std/zig/Zir.zig` | 新增 `for_state`/`for_cond`/`for_capture`；`ForState`/`ForCapture`；`data_tags`、`isNoReturn`、`isAlwaysVoid`、`findTrackableInner` |
-| `src/Sema.zig` | 三个 handler；值/指针操作数分类（value -> `iterator_slot` copy；pointer -> borrow）；`for_loop_states` 状态表（`sema.code` 每次切换时换栈）；`allocLocal`；`optionalPayloadValue`；`zirForLen` 调整 |
-| `src/print_zir.zig` | 三个 tag 的打印 |
-| `test/cases/compile_errors/for.zig`、`for_loop_error_union.zig` | not-indexable note 的 iterator 措辞与 receiver 说明 |
-| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 值操作数快照与指针借用的正例；反例只保留形状/签名/混用拒绝 |
-| `work/suites/run-iterator{,-reject}.sh`、`work/run.sh`、`work/tools/gates/check-work-tree-hygiene.sh` | 嵌套语料目录的 suite 名推导与入口 |
-| `work/tools/lib/dir.sh` | run 目录裁剪锚定 stamp，避免前缀 suite 互相删除 |
-| `docs/fork-divergence.md` §2A、`docs/port-checklist.md` | 非 z 语言面差异与上游合并口径 |
+以下方向**不是待办**：每一条都需要单独定义语义并举证。列在这里是为了让「重开」有判据。
 
-不需要改：`lib/std/zig/Parse.zig`、`Ast.zig`、`src/Air.zig`、`src/codegen/**`、
-`src/z_lowering/`。
-
-## 5. 失败模式与边界
-
-### 5.1 语义
-
-1. **复制 vs 借用**
-   值操作数（非指针）复制进 `iterator_slot`；指针操作数被借用，`iterator_ptr` 直接别名 pointee。
-   `for (it)` 是值快照，`for (&it)`/`for (p)` 是借用；没有值类型 place 拒绝。
-   `Self` 从 `iterator_ptr` load copy；`*Self`/`*const Self` 传 `iterator_ptr`。循环不追踪值的来源。
-
-2. **`next` 的调用时机**
-   必须在条件里调用，不能等到 capture。body 的副作用、`|_|` 捕获、`continue` 都依赖这一点。
-
-3. **payload 槽存 `?T`**
-   条件里无条件 store，body 里 unwrap。存 `T` 需要额外的 null 分支，得不偿失。
-
-4. **不能复制 indexable**
-   `for (arr)` 的既有值语义和 `|*x|` 的指针捕获不能被统一复制破坏。`for_state` 对 indexable
-   必须原样返回操作数。
-
-5. **多对象长度契约**
-   迭代器没有 `.len`；不要把它和数组/有界 range 混用。ReleaseFast 下既有 mismatch 是 UB，不是 zip。
-
-6. **`|*x|`**
-   迭代器元素是值；没有稳定原存储。`next` 返回 `?*T` 时用 `|x|` 拿指针。
-
-7. **可失败迭代器**
-   推荐 `?E!T`（optional 在外层）；`std.fs.Dir.Iterator`/`Walker` 这类 `!?T` 在 v1 用
-   `while (try ...)`，不要为了 `for` 去改 std。致命错误也可以用 `?E!T`：返回 error payload
-   后标记 exhausted，后续 `next` 返回 null；`!?T` 的优势是强制 `try`，不是表达能力。
-
-8. **`for ... else`**
-   else 在正常耗尽时执行，不是只在空集合时执行；`break` 跳过。测试要覆盖两种路径。
-
-9. **多次借用与接收者**
-   `for (&it)` 共享同一份存储；第二个循环读取的是同一个对象，但只有 `next(*Self)` 才会推进
-   `it` 自身字段。`next(Self)`/`next(*const Self)` 的借用只影响读取位置；可推进性由接收者
-   和外部状态决定。这个差异要写进用户指南。
-
-10. **容器生命周期与析构**
-    迭代器只保存容器指针时，容器必须活得比循环长。Zig 没有析构器，`for` 不会调用
-    `it.deinit()`（协议不含 `deinit`，见 §3.3.5），也不会清理循环拥有的副本；持有资源的
-    迭代器用块作用域 + `defer` 清理，`zfor` 的 cancel cleanup 执行同一条 defer。
-    `for ... else` 不是清理钩子；`break`/`return`/错误都不会执行 else。
-
-11. **大 payload**
-    `item` 是 payload 的按值拷贝；需要避免拷贝时让 `next` 返回 `?*T`。
-
-### 5.2 编译器实现
-
-1. **状态表 key**
-   必须用 `for_state` 的 ZIR ref，不能用原始 operand 的 Air ref。否则嵌套
-   `for (self.it)` / 两个 `for (ptr)` 会互相覆盖 payload 槽。
-
-2. **`allocLocal` 的登记**
-   复制 `zirAlloc` 的 `maybe_comptime_allocs` / `base_allocs` 登记；漏掉会让 comptime alloc
-   跟踪与 `checkKnownAllocPtr` 失效。
-
-3. **comptime 下的 `is_non_null`**
-   `for_cond` 必须折叠 comptime optional；否则 `condbr_inline` 会报 “unable to resolve
-   comptime value”。
-
-4. **`for_len` 的 dummy 值**
-   只在 iterator-only 模式下返回，且 `for_cond` 不使用 `len`。注释清楚，防止误用。
-
-5. **`inline for` 的区分**
-   `is_inline` 只用于拒绝迭代器；不能把它当作 comptime 的判据。普通 `for` 在 comptime block
-   中由 `block.isComptime()` 决定 alloc/fold。
-
-6. **`zfn` 检测顺序**
-   在参数数量检查之前检测 `next` 的 `.isZFn`，否则隐藏参数会让错误变成参数个数不匹配。
-
-7. **上游 fixture**
-   `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 固定了旧 note。若更新
-   note 加入 iterator，必须同步这两处，并在 `port-checklist.md` 记录这是有意的语言行为差异。
-
-8. **接收者分类**
-   `Self` 走 `analyzeLoad(iterator_ptr)`，`*Self`/`*const Self` 直接传 `iterator_ptr`。值操作数
-   统一复制进 `iterator_slot`（包括 `for (it)`、`for (make().it)`、`for (getArray()[0])`）；
-   指针操作数统一借用（`for (&it)`、`for (p)`、`for (makePtr())`）。没有值类型 place 拒绝，
-   也没有按语法选择 `.rl = .ref`/`.none`。`receiver_is_const` 只用于指针操作数的 `*Self`
-   可变性检查。不要把 `Self` 误判成“会推进副本”，否则 repeat/外部游标形式会被错误拒绝。
-
-### 5.3 构建与自举
-
-`stage1/zig1.wasm` 是 stock 0.15.2。`work/build.sh --full` 会用它编译本树源码；如果编译器
-自身源码或 `lib/std` 里出现 `for (iterator)`，会在 zig1.wasm 处 parse error。因此：
-
-- 实现本身用旧语法写；
-- 新语法只出现在 `tests/` / `tests-reject/` 的用户代码里；
-- 增量构建的 zig2 也是由旧编译器构建的，同样不能编译新语法；
-- 等 stage3 稳定后，用新 stage3 重建 `zig1.wasm`，再让 std/编译器自己使用该语法。这是独立的
-  bootstrap 步骤，不在本次改动内。
-
-## 6. 测试计划
-
-> 落地语料索引：§6.1 对应 `tests-probe/iterator/`，§6.2 对应
-> `tests-probe/iterator-reject/`；当前计数与入口以 `work/suites/README.md` 为准，每个文件的
-> 头部写明覆盖点。
-
-### 6.1 正例
-
-- `std.mem.splitScalar` 值操作数直接 `for`。
-- 自定义 `Counter`，`next(*Self) ?u32`。
-- `for (it)` 且 `next(*Self)`：验证值操作数复制进 `iterator_slot`，原 `it` 不前进。
-- `for (makeCounter())`：值操作数复制进 `iterator_slot`，验证 `next(*Self)` 的槽地址路径。
-- `for (makeCounter())` 且 `next(Self)`：验证槽上的每次 load copy。
-- `for (make().it)`、`for (getArray()[0])`、`for (@field(holder, "it"))`、`for (p.*)`：均验证值操作数快照。
-- `for (&it)` 且 `next(*Self)`：验证原变量被推进；`break` 后第二个 `for (&it)` 继续。
-- `for (&it)` 且 `next(Self)`：验证借用 + 每次 load copy；body 修改 `it` 后后续调用可见。
-- `for (&const_it)` 且 `next(Self)`/`next(*const Self)`：验证 const 借用；`next(*Self)` 的反例见 §6.2。
-- `@as`/`if`/`switch`/block 值操作数 + `Self`/`*Self`/`*const Self`：验证 `iterator_slot` 复制路径。
-- 字段/数组元素/全局的裸值 `for (value)` + `Self`/`*Self`/`*const Self`：验证副本；`for (&value)` 验证借用。
-- indexable（`for (arr)`、`for (slice)`、`for (ptr_to_array)`）：先按既有 indexable 值语义处理，
-  不被误判成迭代器操作数；`|*x|` 的别名语义不变。
-- 指针操作数 `for (p)` + `Self`/`*Self`/`*const Self`：验证借用指针；`*Self` 的 const 检查见 §6.2。
-- `next` 调用次数恰好 N+1；body 有副作用时验证顺序。
-- `break` / `continue` / 标签 / `else`。
-- `for (it, 0..) |item, i|`。
-- `next` 返回 `?*T` 时通过 `|x|` 修改目标。
-- 嵌套 `for` 使用同一个变量，验证状态表不串。
-- 空迭代器 + `else`。
-- comptime：值操作数直接 `for`；普通 fn 在 comptime 调用，内部 `for (it)` 复制或 `for (&it)` 借用。
-- comptime-only 的迭代器对象（值操作数与 `for (&it)` 命名局部）、`?comptime_int` payload、
-  `?type` payload、`Self`/`*const Self` 接收者；runtime block 仍拒绝同样的声明。
-- 同一泛型函数体的 `u8`/`u64` 实例分别拥有独立循环状态；一个实例在 comptime 求值。
-- `??u32` 的 inner null 是 payload 而非终止；`?noreturn` 只能以 null 终止。
-- `Self` 接收者的 repeat/无限迭代器：`for (Repeat{...})` + `break`，验证 `next` 调用次数。
-- `Self` 接收者的外部游标：`struct { cursor: *usize }`，`next(Self)` 推进外部状态并最终返回 null。
-- `Self` 接收者 + `for (&var_it)`：借用 + 每次 load copy，不推进自身字段；body 修改可见。
-- `Self` 接收者 + 指针操作数 `for (p)`：每次 load `p.*`，不推进 `p.*` 自身字段。
-- 资源拥有迭代器：`var it = ...; defer it.deinit(); for (&it)`；分别在正常耗尽、`break`、
-  `return` 路径验证 `deinit` 被调用一次。
-- fallible 迭代器：`next() !?T` 不能用 `for`；验证 `while (try it.next())` + `defer it.deinit()`
-  的清理路径。
-- `next() ?E!T` 迭代器：`for (&it) |item_or_err|`，分别验证 `catch continue`（跳过坏元素）和
-  `try`（中止并清理）两条路径。
-- `?E!T` 的 terminal error：出错时返回 error payload 并把迭代器标记为 exhausted；验证下一次
-  `next` 返回 null，`catch continue` 的循环正常结束，`try` 的循环立即中止并清理。
-
-### 6.2 反例
-
-> 旧规则下的值类型 place 反例（`for (var it)`、字段/元素/全局/`p.*`/`it.?`/`@field` 裸写）
-> 已转为正例，快照断言并入 `tests-probe/iterator/{operand-forms,stored-borrows}.zig`；
-> 这些形状不再有拒绝用例。
-
-- `for (p)` 其中 `p: *It` 被误写成 `for (&p)`（`**It`）。
-- `next` 的接收者不是 `Self`、`*Self`、`*const Self`（例如 `**Self`、`[]Self`）。
-- `next` 返回非 optional。
-- `next` 返回 `!?T`。
-- `next` 是泛型函数（runtime 与 comptime block 各一例）。
-- `next` 是 `zfn`（普通 `for` 拒绝并提示 `zfor`；`zfor` 的正反例见
-  `2026-11-17-zfn-iterator-next.md` §6）。
-- 跨文件非 `pub` 的 `next`。
-- `for (p)` 其中 `p: *const It` 且 `next(*Self)`：指针操作数的 mutable receiver 诊断（note
-  描述被指对象，不假定操作数写作 `&it`）。
-- `for (&const_it)` 且 `next(*Self)`（指针操作数的 const 错误）。
-- 迭代器 + 数组 / 有界 range。
-- 两个迭代器。
-- `|*x|` 捕获迭代器元素。
-- `inline for (iterator)`。
-- `inline for` + 私有 `next`：inline-for 拒绝先于 `next` 的可访问性检查。
-
-### 6.3 模式与门禁
-
-- Debug、ReleaseSafe、ReleaseFast 三档跑新增用例；ReleaseFast 下确认没有依赖 safety check
-  的终止行为。正例的值断言统一走 `tests-probe/iterator/lib/assert.zig` 的
-  `std.debug.panic`（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，
-  会被优化掉，不能用来证明三档读数一致。
-- 语料与入口（用户裁定 2026-11-16：本特性与 z 方言无关，不并入 z 语料）：
-
-  ```sh
-  ./work/build.sh
-  ./work/suites/run-iterator.sh        # 正例：tests-probe/iterator/
-  ./work/suites/run-iterator-reject.sh # 反例：tests-probe/iterator-reject/
-  ```
-
-- 两个套件复用 `work/run.sh` 引擎，语料是 `tests-probe/` 的子目录（引擎只扫 `*.zig` 顶层，
-  批量子目录天然不混入）；反例套件是 reverse 模式，绿集是 `REJECT`。
-- `./work/gates.sh --only zir-lockstep`：新增 tag 全部映射到既有 `pl_node`，不新增 `Data` 字段。
-  `annot`/`dup` 同读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；for 迭代器反例的
-  `// error:` / `// note:` 注解由第二个 transcript 对账，报文漂移是红门。
-- 上游 `test/cases/compile_errors/for.zig` 与 `for_loop_error_union.zig` 的 note fixture 已同批更新。
-
-## 7. 实施顺序
-
-> 以下顺序描述实施路径；当前状态、与提案的差异与遗留事项见 §9。
-
-### 7.1 骨架重构
-
-新增 `for_state`/`for_cond`/`for_capture`，但只实现 indexable/range 的等价行为：
-
-- `for_state` 对 indexable 原样返回；非 indexable 仍走旧诊断文本，暂不提 iterator；
-- `for_cond` 只做 `analyzeCmp(.lt)`；
-- `for_capture` 只走 `elemVal`/`elemPtr`。
-
-跑全量回归，证明新的 ZIR 骨架与旧 lowering 语义等价。这一步风险最高，必须先过。旧诊断文本
-在这一步保持不变，避免把上游 note fixture 和本步的等价性验证混在一起。
-
-### 7.2 迭代器语义
-
-- `for_state` 识别 `next`、分配状态槽和 payload 槽；
-- `for_cond` 调用 `next`、写 payload；
-- `for_capture` 读 payload；
-- 更新 not-indexable note，加入 iterator；同步上游 note fixture；
-- 值/指针操作数分类（value -> `iterator_slot` copy；pointer -> borrow）、`inline for` 拒绝、
-  混用限制；删除值类型 place 诊断与 `forOperandForm`/place flags。
-
-### 7.3 comptime 与借用
-
-- `block.isComptime()` 的 alloc 与折叠；
-- 值操作数 + `iterator_slot`、指针操作数 + borrow、`for (&it)`、`Self`/`*const Self`；
-- 普通 fn 在 comptime 调用的用例；
-- `inline for` 拒绝的边界。
-
-### 7.4 文档与诊断收尾
-
-- `docs/fork-divergence.md` §2A：记为非 z 的语言面差异，列出触碰文件与 AIR 契约（不新增 AIR tag）。
-- `docs/port-checklist.md`：登记上游 for fixture 的 note 差异与合并口径，以及两个 side suite 的入口。
-- 不登记到 `docs/z-guide.md`/`docs/z-spec.md`：本特性与 z 方言无关（用户裁定 2026-11-16）。
-- 清理一次性探针，转正 `tests-probe/iterator/` 与 `tests-probe/iterator-reject/`。
-
-## 8. 决策与待确认
-
-### 8.1 已确认
-
-| 事项 | 决策 |
-|---|---|
-| `Self` 值接收者 | 允许；从 `iterator_ptr` load 一份 copy；不能推进迭代器对象自身字段。值操作数先复制，指针操作数借用；`for (it)` 与 `for (&it)` 都可用 |
-| `*const Self` | 保留。指针接收者：传 `iterator_ptr`；值操作数复制后不受源 const 性影响，指针操作数若为 `*const` 则只读；不是“只读的 `Self` 复制” |
-| `for (&it)` / `for (p)` 配 `Self` | 允许。指针操作数借用 + 每次 load copy；不保证推进；body 修改存储时后续调用可见 |
-| 操作数分类（2026-11-17 修订） | 只分 value operand / pointer operand：值操作数复制进 `iterator_slot`；指针操作数借用 pointee。旧的语法 place/rvalue 分类与值类型 place 拒绝作废 |
-| 存储值判定 | 只看 `typeOf(operand)`：非指针 -> value；指向迭代器的指针 -> pointer。不做 AST place 判定、不追踪来源 |
-| 值类型 place | 统一作为值操作数复制；不再报 `has a storage location`。`for (it)` 是快照，`for (&it)` 是借用 |
-| `const` 局部/函数参数/capture | 值是值操作数，复制到 mutable 槽；`for (&it)` 才是指针操作数，`*Self` 需要 pointee 可变 |
-| comptime 普通 `for` | 支持；值操作数复制、指针操作数借用；与接收者形式无关 |
-| `inline for (iterator)` | 拒绝；与 comptime 普通循环区分 |
-| 资源拥有迭代器 | 用命名借用 + 作用域 `defer` 清理；值操作数（含 `for (it)`）不负责清理 |
-| 语料落点 | `tests-probe/iterator{,-reject}/` + `work/suites/run-iterator{,-reject}.sh`；不并入 z 语料（用户裁定 2026-11-16） |
-| comptime-only 迭代器/payload | runtime block 拒绝，要求把整个循环放进 comptime 上下文；具体签名在该上下文中可调用 |
-
-### 8.2 v1 默认（已随 v1 落地；重开需新证据）
-
-| 事项 | 建议 | 说明 |
+| 方向 | 现状 | 重开条件 |
 |---|---|---|
-| 迭代器 + 有界操作数 | 拒绝 | zip 语义不在 v1 |
-| 多迭代器 | 拒绝 | 最多一个 |
-| 可失败 `!?T` | 不支持 | 用 `while (try ...)`；新迭代器推荐 `?E!T`，致命错误用 error payload + exhausted |
-| 上游 note fixture | 更新 | 旧 note 不再覆盖 iterator |
-| 显式 marker | 不加 | 保持“有 `next` 即可”的结构化协议 |
-| `Self` 大对象复制 | 文档建议，不报错 | 大对象只读视图建议 `*const Self`；编译器不按大小拒绝 |
-| 有状态但 `Self` 接收者 | 不诊断 | 类型作者的语义错误；签名即契约，文档说明用 `*Self` 才能推进对象字段 |
-| 操作数 inferred RL（0 拷贝） | 不采用 | 操作数没有声明类型，只能给 `.inferred_ptr`；匿名 init、显式 `T{...}` 初始化、call、`@as` 都不直写，只移动 store。入口零拷贝用 typed local + `for (&it)`，或先实现 call result location。详见 §3.3.1 |
+| zip 语义（短者停） | 拒绝：会改变既有「长度必须相等」规则，并与 ReleaseFast 下「长度不一致是 unchecked UB」冲突 | 先定义 zip 的终止规则与短路条件，并取得用户裁定改写既有等长规则 |
+| 多个迭代器 | 拒绝 | 同上：需要先定义多源终止规则 |
+| `!?T` 迭代器 | 拒绝 | 需要 `for` 具备错误传播通道（目前窄拒绝清单不含这一条，只能新增语言面） |
+| 完整存储位置判据（把「是不是 place」变成操作数分类） | 不做：分类只看 `typeOf`，不追踪来源 | 需要举证一个只有来源追踪才能表达、而值/指针二分类表达不了的语义 |
+| 操作数的推断结果位置（入口零拷贝） | 不做（§3.3） | 先实现 call 的 result location 与有类型操作数；或上游前端停止「整体构造 + store」的回退 |
 
-## 9. 实施状态与遗留事项
+## 8. 与其它 z 原语共有的约束
 
-状态：`zfor` 与 v1 已落地 value/pointer 操作数规则：值操作数复制进 `iterator_slot`，指针操作数
-借用 pointee；`ForOperandForm`/`operand_is_place` 已删除。§9.1 的读数是当前指纹上的三档实测。
-
-### 9.1 已验证
-
-| 项 | 读数（2026-11-18，最终 stage3） |
-|---|---|
-| 源指纹 | `dfc90e6359bda797c17f20fe29cf9e3095d75403708033116dd7f6ffc38a310d` |
-| 构建 | `./work/build.sh` **BUILD OK**（增量 4m33s） |
-| ZIR 锁步 | `zir-lockstep` 门通过：三个新 tag 均映射到既有 `pl_node`，不新增 `Data` 成员 |
-| 正例语料 | `tests-probe/iterator/` 19 例；Debug / ReleaseSafe / ReleaseFast 三档 PASS |
-| 侧套件断言 | `tests-probe/iterator/lib/assert.zig` 的 panic 断言；ReleaseFast 下值检查仍然生效 |
-| 反例语料 | `tests-probe/iterator-reject/` 18 例；三档 REJECT；注解对账 mismatch=0、重复诊断 0 |
-| z 语料定向 | `tests/zfor-*.zig` 13 例 PASS（Debug / ReleaseSafe / ReleaseFast）；`tests-reject/rej-zfor-*.zig` 17 例 REJECT（Debug） |
-| z 反例 | 118/118 REJECT（Debug）；注解对账 mismatch=0、重复诊断 0 |
-| 全量 z 正例 | 714/714 PASS（Debug） |
-| 编译器单测 | 91/91 |
-| 结构门 | pass=44 red=0 skip=0 (total=44) |
-
-### 9.2 与提案的差异（现状）
-
-- 操作数分类只看 `typeOf(operand)`：非指针的值操作数由循环复制进 mutable `iterator_slot`，
-  指向迭代器的一级指针借用 pointee；`for (it)` 是快照，`for (&it)` 是借用。`*const` 指针配
-  `*Self` 报 mutable receiver，值操作数复制后是 mutable 副本。`for` 与 `zfor` 共用同一条
-  Sema 路径（`zirForState`），AstGen 只发 `is_inline`/`is_zfor` flags。
-- `for_loop_states` 在 `sema.code` 每次切换时换栈（内联/comptime 调用体、泛型参数与返回类型
-  求值），不只是“嵌套循环 key 不撞”：ZIR 索引是每文件的，跨文件索引会撞键。
-  `tests-probe/iterator/recursive-comptime.zig` 钉住同函数递归分析。
-- 状态表值只存 `iterator_ptr`、`next_fn`、`next_fn_ty`、`payload_slot`、`receiver` 与
-  `is_zfor`；`receiver_is_const` 只在 `for_state` 分类时用于显式指针的 `*Self` 检查，
-  不进表。
-- comptime-only 的迭代器类型或 payload 在 runtime block 中拒绝，沿用既有的
-  `value with comptime-only type '{f}' depends on runtime control flow`。注意
-  `func_ty_info.is_generic` 对“返回类型 comptime-only”的函数为真，因此该检查排在泛型签名检查
-  之前，否则 `?type` 会被误报成“泛型”。在 comptime block 中，泛型检查只把 `generic_poison`
-  的参数/返回类型视为未解析；具体 comptime-only 签名可调用，由 `comptime-only.zig` 覆盖。
-- 普通 `for` 的语料放在 `tests-probe/iterator{,-reject}/`，入口
-  `work/suites/run-iterator{,-reject}.sh`；普通 `for` 的迭代器协议不登记
-  `docs/z-guide.md`/`docs/z-spec.md`（用户裁定 2026-11-16：与 z 方言无关）。
-  `zfor` 是 z 方言循环，已登记 `docs/z-spec.md` §1.1/§1.2 与 `docs/z-guide.md` §4.1，
-  语料在 `tests/zfor-*.zig` 与 `tests-reject/rej-zfor-*.zig`。
-- zfn 内的普通 `next`（含循环体 `@yield` 的跨挂起）已在 Debug / ReleaseSafe / ReleaseFast
-  验证：`tests/iterator-zfn-suspend.zig`。`next` 本身是 zfn 的普通 `for` 仍按 §6.2 拒绝；
-  可挂起形式 `zfor` 已落地，设计与判据见 `2026-11-17-zfn-iterator-next.md`。
-
-### 9.3 遗留事项
-
-> 台账入口：`docs/open-issues.md` 的 `for` 迭代器协议条目；本节保留判据、重开条件与细节。
-
-- **自举**：`stage1/zig1.wasm` 仍是 stock 0.15.2，`lib/std` 与编译器源码不能使用
-  `for (iterator)`。等 stage3 稳定后用它重建 zig1.wasm，再让 std/编译器自身使用该语法；
-  这是独立的自举步骤，不在本次改动内。
-- **zfor（可挂起 `next`）**：普通 `for` 不支持 zfn `next`（提示 `zfor`）。用户裁定 2026-11-17
-  采用 `zfor` 作为 z 方言的循环形式，已随设计与判据（`2026-11-17-zfn-iterator-next.md`）
-  落地；zfn 内的普通 `next` 由 `tests/iterator-zfn-suspend.zig` 覆盖，不涉及这条路径。
-- **放置/帧读数**：`docs/open-issues.md` §2 的 store-delivery 与语料级 placement 读数仍来自
-  旧指纹 `375fe…`，未在当前指纹上重取；§9.1 只记录全量矩阵、单元与结构门。
-- **§8.2 的未确认项**（zip、多迭代器、`!?T` 支持）仍不在 v1；它记录的是重开条件，不是待办实现。
+- **`lib/std` 与 `src/` 不使用这两个语法面。** `stage1/zig1.wasm` 是 stock 0.15.2，构建链的第一步
+  由它完成；`for (iterator)` 与 `zfor` 都是它不认识的语法，和 `zfn`／`zcall` 一样，出现即 parse
+  error。这条约束与本 fork 的其它 z 面同源、同一条规则：**新语法只出现在 `tests/` 与
+  `tests-reject/` 的用户代码里**，编译器自身与标准库用旧语法写。让它们能用新语法需要重建
+  `zig1.wasm`，那不是本协议的验收项，也不改变协议本身。
+- **语料分域。** 普通 `for` 属于「普通循环形式」，`zfor` 属于「z 方言循环」；两者的用例命名、套件
+  入口与门禁都按这个域划分（`docs/conventions.md` §3）。
+- **命名。** `value_operand`／`pointer_operand`／`iterator_slot`／`iterator_ptr`／`payload_slot`／
+  `receiver` 是本协议的词表，`for` 与 `zfor` 共用，不引入第二套。
