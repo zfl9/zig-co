@@ -34,7 +34,7 @@ zfn caller() void {
 }
 ```
 
-临时取证文件在 `work/tmp/scratch/void-caller-store.zig`（未跟踪）。现有语料有 `void` zfn +
+最小复现已作为在账铁证落在 `tests-bug/zcall-void-caller-local-store-ice.zig`。现有语料有 `void` zfn +
 zcall，但没有“`void` caller + 单消费者 store 到本地”的 `.store` 直投组合，所以没抓到。
 
 **机理**：`Emitter.callResultLocation` 在 `switch (target)` 之前无条件
