@@ -739,8 +739,9 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
   四组决策彼此独立，不合并。
 - 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` /
   `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskHead.resolve` / `expandSpawnOne` /
-  `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」——十一条 no-split 判词，
-  理由随行（`open-issues.md`）。
+  `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」「`locateNextExpansionRec` /
+  `locateInstRec` / `splitBodyParams` 嵌得太深」——已退役：判词、读数与重开判据在
+  `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”行。
 - 「这里没有单测」——先确认它不是运行期语义（§6.1）。
 - 「`Delivery` 与 `PlanTables` 互相 import 是环」——已被裁定为同一张记录的两半（§1）。
 - 「`TagSets.count = 221` 是手工维护的清单」——它是上游 tag 数的编译期钉，上游合并时故意红。
