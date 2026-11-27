@@ -30,7 +30,8 @@ alias or a `comptime` type parameter and may name the declaration. The third is 
 -- whose declared type the index cannot resolve (a call initializer, a relative alias, a type
 outside the indexed set): `value.method(...)` through it may name this declaration, so the fact is
 kept by name. When the declared type resolves (the annotation, or the initializer of an inferred
-declaration), the member is classified strictly like a `Namespace.member` receiver. A nested `pub`
+declaration, read in the file that declares the value), the member is classified strictly like a
+`Namespace.member` receiver. A nested `pub`
 is additionally kept only when the owner container can leave the file through a public signature,
 field, or root alias; a member's own header cannot expose its owner, and a generic function
 returning a type exposes its body through a public alias even though the index cannot name that

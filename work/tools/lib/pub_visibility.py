@@ -476,20 +476,27 @@ class FileSymbols:
         gives the member the same owner-qualified identity a `Namespace.member` receiver has. A
         type the facts cannot name answers `None`, and the caller keeps the member by name; an
         alias that itself resolves to a value is followed until it names a container or stops.
+
+        The annotation is spelled where the value is declared, so both the type text and the scope
+        that resolves it come from the declaring file. Reading them through the referencing file
+        would answer a same-named declaration there -- a different type with the same member name
+        would then classify the member as somebody else's, and `--apply` would remove a `pub` the
+        caller needs.
         """
         if symbol.kind not in ("const", "var"):
             return None
         key = (symbol.path, symbol.owner, symbol.name)
         if key in seen:
             return None
-        text = self.declaration_type_text(symbol)
+        file = self if symbol.path == self.path else workspace.file(symbol.path)
+        text = file.declaration_type_text(symbol)
         if text is None:
             return None
         text = POINTER_TYPE_PREFIX.sub("", text, count=1).strip()
         receiver = parse_receiver(text)
         if receiver is None or receiver.start != 0:
             return None
-        target = self.resolve_receiver(receiver, workspace, frozenset(), Scope(self.path, symbol.owner))
+        target = file.resolve_receiver(receiver, workspace, frozenset(), Scope(symbol.path, symbol.owner))
         if target is None or target.external:
             return None
         if target.scope is not None:
@@ -502,10 +509,14 @@ class FileSymbols:
         scope = scope or Scope(self.path)
         item = self.root_declarations.get(name) if scope.owner == () else None
         if item is not None and item.get("is_import"):
-            receiver = parse_receiver(self.initializer(item))
-            if receiver is None or receiver.start != 0 or receiver.import_spec is None:
-                return Target(external=True)
-            return self.import_target(receiver.import_spec, workspace)
+            # The initializer's trailing selector is part of the answer: `pub const Counter =
+            # @import("./internal.zig").Counter` names the container, not the imported file's
+            # root. Stopping at the import call would make `Counter.make()` look like a call of
+            # a file-root `make` that does not exist, and the real `make` would lose its caller.
+            target = self.initializer_target(item, workspace, seen)
+            # An initializer that is not a plain import-and-select chain is not a namespace the
+            # facts can name; the caller must treat it as outside the indexed set.
+            return target if target is not None else Target(external=True)
         symbol = self.symbol_at(scope, name)
         if symbol is None and scope.owner != ():
             # A container body also sees the file's declarations; a name it does not declare itself

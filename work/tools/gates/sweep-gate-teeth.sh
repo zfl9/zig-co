@@ -2262,6 +2262,160 @@ expect_green pub_visibility_namespace_value_apply \
 expect_green pub_visibility_namespace_value_survivor \
     grep -q 'pub fn bump' "$T/pub_visibility_namespace_value_apply/src/foo/internal.zig"
 
+# The declared type of a namespace-level value is spelled where the value is declared, so a facade
+# re-export (`pub var value: Counter = .{}` in `foo.zig`) classifies against `Counter` even when the
+# call is written in another file. Reading the type through the referencing file would find no type
+# and fall back to the name-only answer, which cannot tell `Counter.bump` from another container's.
+prepare pub_visibility_value_receiver_cross_file
+mkdir -p "$T/pub_visibility_value_receiver_cross_file/src/foo"
+cat >"$T/pub_visibility_value_receiver_cross_file/src/foo.zig" <<'EOF'
+pub const Counter = @import("foo/internal.zig").Counter;
+pub var value: Counter = .{};
+EOF
+cat >"$T/pub_visibility_value_receiver_cross_file/src/foo/internal.zig" <<'EOF'
+pub const Counter = struct {
+    value: u32 = 0,
+
+    pub fn bump(self: *Counter) void {
+        self.value += 1;
+    }
+};
+EOF
+cat >"$T/pub_visibility_value_receiver_cross_file/src/external.zig" <<'EOF'
+const foo = @import("foo.zig");
+
+fn probe() void {
+    _ = foo.Counter;
+    foo.value.bump();
+}
+EOF
+expect_green pub_visibility_value_receiver_cross_file \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_value_receiver_cross_file/src/foo.zig" \
+    --refs "$T/pub_visibility_value_receiver_cross_file/src"
+
+# The same receiver is strict: `value` holds a `Counter`, so `bump` is that container's member and
+# the same-named `bump` of `Other` has no caller. A resolver that stopped at the imported file's
+# root would resolve neither and keep both, which is the fallback this tooth exists to exclude.
+prepare pub_visibility_value_receiver_other
+mkdir -p "$T/pub_visibility_value_receiver_other/src/foo"
+cat >"$T/pub_visibility_value_receiver_other/src/foo.zig" <<'EOF'
+pub const Counter = @import("foo/internal.zig").Counter;
+pub const Other = @import("foo/internal.zig").Other;
+pub var value: Counter = .{};
+EOF
+cat >"$T/pub_visibility_value_receiver_other/src/foo/internal.zig" <<'EOF'
+pub const Counter = struct {
+    value: u32 = 0,
+
+    pub fn bump(self: *Counter) void {
+        self.value += 1;
+    }
+};
+
+pub const Other = struct {
+    value: u8 = 0,
+
+    pub fn bump(self: *Other) void {
+        self.value += 1;
+    }
+};
+EOF
+cat >"$T/pub_visibility_value_receiver_other/src/external.zig" <<'EOF'
+const foo = @import("foo.zig");
+
+fn probe() void {
+    _ = foo.Counter;
+    _ = foo.Other;
+    foo.value.bump();
+}
+EOF
+expect_red pub_visibility_value_receiver_other \
+    'internal.zig:[0-9]+: pub fn .bump. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_value_receiver_other/src/foo.zig" \
+    --refs "$T/pub_visibility_value_receiver_other/src"
+
+# The referencing file may declare a same-named value of its own. Its type must not be read as the
+# type of the facade's value: `foo.value` is the facade's `Other`, so `Other.bump` is named by that
+# call even though this file's `value` is a `Local`. Reading the type through the referencing file
+# would classify against `Local` and report the `pub` the call needs, and `--apply` would remove it.
+prepare pub_visibility_value_receiver_shadowed
+mkdir -p "$T/pub_visibility_value_receiver_shadowed/src/foo"
+cat >"$T/pub_visibility_value_receiver_shadowed/src/foo.zig" <<'EOF'
+pub const Other = @import("foo/internal.zig").Other;
+pub var value: Other = .{};
+EOF
+cat >"$T/pub_visibility_value_receiver_shadowed/src/foo/internal.zig" <<'EOF'
+pub const Other = struct {
+    value: u8 = 0,
+
+    pub fn bump(self: *Other) void {
+        self.value += 1;
+    }
+};
+EOF
+cat >"$T/pub_visibility_value_receiver_shadowed/src/external.zig" <<'EOF'
+const foo = @import("foo.zig");
+
+const Local = struct {
+    fn bump(self: *Local) void {
+        _ = self;
+    }
+};
+
+const value: Local = .{};
+
+fn probe() void {
+    _ = foo.Other;
+    foo.value.bump();
+}
+EOF
+expect_green pub_visibility_value_receiver_shadowed \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_value_receiver_shadowed/src/foo.zig" \
+    --refs "$T/pub_visibility_value_receiver_shadowed/src"
+prepare pub_visibility_value_receiver_shadowed_apply
+cp -R "$T/pub_visibility_value_receiver_shadowed/." "$T/pub_visibility_value_receiver_shadowed_apply/"
+python3 "$TOOLS/../audit-pub-visibility.py" \
+    --facade "$T/pub_visibility_value_receiver_shadowed_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_value_receiver_shadowed_apply/src" --apply >/dev/null
+expect_green pub_visibility_value_receiver_shadowed_apply \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_value_receiver_shadowed_apply/src/foo.zig" \
+    --refs "$T/pub_visibility_value_receiver_shadowed_apply/src"
+expect_green pub_visibility_value_receiver_shadowed_survivor \
+    grep -q 'pub fn bump' "$T/pub_visibility_value_receiver_shadowed_apply/src/foo/internal.zig"
+
+# A root alias re-exports a container from an internal module. `Counter.make()` names that
+# container's static function; stopping at the imported file's root would look for a file-root
+# `make`, find none, and report the declaration the call actually names.
+prepare pub_visibility_root_alias_selector
+mkdir -p "$T/pub_visibility_root_alias_selector/src/foo"
+cat >"$T/pub_visibility_root_alias_selector/src/foo.zig" <<'EOF'
+pub const Counter = @import("foo/internal.zig").Counter;
+EOF
+cat >"$T/pub_visibility_root_alias_selector/src/foo/internal.zig" <<'EOF'
+pub const Counter = struct {
+    pub fn make() u32 {
+        return 1;
+    }
+};
+EOF
+cat >"$T/pub_visibility_root_alias_selector/src/external.zig" <<'EOF'
+const Counter = @import("foo/internal.zig").Counter;
+const facade = @import("foo.zig");
+
+fn probe() void {
+    _ = facade.Counter;
+    _ = Counter.make();
+}
+EOF
+expect_green pub_visibility_root_alias_selector \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_root_alias_selector/src/foo.zig" \
+    --refs "$T/pub_visibility_root_alias_selector/src"
+
 # A builder alias (`pub const Exposed = Builder(void)`) binds a name to the literal the builder
 # returns. Its members are reachable as `Exposed.member`, so a sibling member the importer never
 # names is a real surplus while the one it does name must stay public.
