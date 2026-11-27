@@ -581,8 +581,9 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 - **牵动**：`failure-origins`（每条 verdict 有自己的族 token）、`air-data`、`live-across-suspend-reach`。
 - **第一处**：`check` 的参数表——它把"要证明什么"列成了参数（frame ptr、result ptr、两个出口 label、
   `missed_refs`），读这张表就知道这个验证器覆盖什么、**不覆盖什么**（SSA/支配细项归 LLVM verifier）。
-- **易误判**：`assertAllocPlacements` 的 5 层嵌套是可顺手压平的小项（已登记在 `open-issues.md`
-  的 deep-nesting 读数里），但它不是缺陷；也不要把它当成"放置判据在这里重算"——它只重放。
+- **易误判**：`assertAllocPlacements` 拆成 `assertStackUsesOf`/`assertLaidDownStackUse`/
+  `assertAppendedStackUse` 三层，读起来像"又算了一遍放置"；它只重放判据（发射序的 `pos_of` 与
+  `crossesSuspend`），不改 AIR，也不是缺陷。
 
 #### `Pass.zig`（212 行，1 pub）
 - **职责**：入口：数 z 指令、两条 alwaysAssert（`z_yield`/`z_task` 只能在 zfn 内）、
@@ -732,10 +733,14 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 - 「`alwaysAssert` 应该改成返回错误」——见 §5.1。
 - 「`else => .escape` 是漏写」——见 §5.2。
-- 「`SlotLayout.init` 太长，应该拆」——已登记 deferred（`open-issues.md`），判词是"四个决策彼此独立，
-  顺手改到它时再拆"。
-- 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` / `BodyTree.walkBody` /
-  `expandSpawnOne` / `Emitter.emitChildCall` 太长」——十一条 no-split 判词，理由随行（`open-issues.md`）。
+- 「`SlotLayout.init` 太长，应该拆」——它已是相位脚本（`appendPreambleSlots`/
+  `placeLoopSwitchOperands`/`placeValueContainers`/`promoteLocals`/`placeCallResults`/
+  `placeResumeValues`/`placeSpilledValues`/`appendChildSlot`），`init` 只剩调用序，就是契约；
+  四组决策彼此独立，不合并。
+- 「`Operands.visit` / `AllocStorage.useRole` / `Flow.classify` / `SuspensionGraph.build` /
+  `BodyTree.walkBody` / `EmissionOrder.recordBody` / `TaskHead.resolve` / `expandSpawnOne` /
+  `Emitter.emitChildCall` / `SpawnSite.decode` / `Emitter.emitBody` 太长」——十一条 no-split 判词，
+  理由随行（`open-issues.md`）。
 - 「这里没有单测」——先确认它不是运行期语义（§6.1）。
 - 「`Delivery` 与 `PlanTables` 互相 import 是环」——已被裁定为同一张记录的两半（§1）。
 - 「`TagSets.count = 221` 是手工维护的清单」——它是上游 tag 数的编译期钉，上游合并时故意红。
