@@ -206,7 +206,7 @@ z_drive_status_ty: InternPool.Index = .none,
 /// lock question: see `z_ctx_ty` below.
 z_task_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
-/// (`.void_type` when the root declares no `ZContext`). One context governs a compilation
+/// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
 /// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
 /// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and

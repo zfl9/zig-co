@@ -1381,7 +1381,7 @@ pub const ZSpawn = struct {
     /// is carved out of its first bytes and the frame fills the rest.
     allocation: Inst.Ref,
     /// The head's `ctx` field value materialized by Sema when the context type declares no `init`
-    /// (its own default field values; `.void_value` for a `void` context). `.none` when `init_fn`
+    /// (its own default field values, empty for the default context). `.none` when `init_fn`
     /// is present: the pass builds the field by calling `init_fn` with `&task.ctx` instead.
     ctx_value: Inst.Ref,
     /// `ZContext.init` as a function value, or `.none` when the context type declares none.

@@ -7934,7 +7934,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const context_ref: ?Air.Inst.Ref = try sema.namespaceLookupVal(block, src, root_ns, str_task_context);
+    const ctx_ref: ?Air.Inst.Ref = try sema.namespaceLookupVal(block, src, root_ns, str_task_context);
 
     // Look up the std template before choosing the context: an absent root declaration uses
     // `DefaultContext`, whose Result and ResumeArg are both void. Keeping ResumeArg void means
@@ -7956,7 +7956,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         return sema.fail(block, src, "std.ztask.DefaultContext not found", .{});
     const default_ctx_ty = try sema.analyzeAsType(block, src, default_ctx_ref);
 
-    const ctx_ty: Type = if (context_ref) |ref|
+    const ctx_ty: Type = if (ctx_ref) |ref|
         try sema.analyzeAsType(block, src, ref)
     else
         default_ctx_ty;
@@ -9009,9 +9009,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //  - no `init`: the spawn site takes three arguments, and the field takes the context type's
     //    own default field values -- the very value a literal of that type with no field named
     //    would produce, including "missing struct field" for a field that declares no default
-    //    (upstream's rule: a value is complete or it is an error). A `void` context declaration
-    //    (none at the root) is zero sized, which the pass recognizes and skips the store for;
-    //    getZTaskInfo already vetted the type, so non-void means struct.
+    //    (upstream's rule: a value is complete or it is an error). An absent root declaration
+    //    uses `std.ztask.DefaultContext`, which is zero sized, so the pass skips the store;
+    //    getZTaskInfo already vetted the type, so it is always a struct here.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
     // produces dominates every use.
@@ -9051,7 +9051,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .{},
         );
     } else {
-        ctx_ref = if (info.ctx_ty.toIntern() == .void_type) .void_value else try sema.structInitEmpty(block, info.ctx_ty, src, src);
+        ctx_ref = try sema.structInitEmpty(block, info.ctx_ty, src, src);
     }
     const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
     const alloc_call_ty = sema.typeOf(alloc_call);
