@@ -78,8 +78,12 @@ EXACT = {
     "alloc-derived-address-same-segment": {"total": 5, "stack": 5, "frame": 0},
     "alloc-derived-address-cross-segment": {"total": 10, "stack": 0, "frame": 10},
     "alloc-derived-address-loop-carried": {"total": 2, "stack": 0, "frame": 2},
-    "alloc-drive-arg-same-segment": {"total": 1, "stack": 1, "frame": 0},
-    "alloc-drive-arg-cross-segment": {"total": 1, "stack": 0, "frame": 1},
+    # The explicit `task.free(alloc)` in the spawning zfn materializes the task handle as a second
+    # `.alloc`, so each pin has one more total/stack slot than the storage shape alone. The frame
+    # count is unchanged: the same-segment pointee stays on the stack, and the cross-segment one
+    # still moves to the frame.
+    "alloc-drive-arg-same-segment": {"total": 2, "stack": 2, "frame": 0},
+    "alloc-drive-arg-cross-segment": {"total": 2, "stack": 1, "frame": 1},
     "alloc-call-return-address": {"total": 1, "stack": 0, "frame": 1},
     # Four locals: the block-result address read after the yield, the one whose reads all precede the
     # yield, and the two the loop-carried shape promotes (its accumulator is read after the yield and

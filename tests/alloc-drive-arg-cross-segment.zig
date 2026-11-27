@@ -19,12 +19,12 @@ zfn caller(alloc: std.mem.Allocator) u32 {
     const p = &value;
     _ = @yield();
     const t = @spawn(alloc, callee, .{p}) catch return 0;
-    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     const got = switch (t.state) {
         .done => |result| result,
         else => return 0,
     };
+    t.free(alloc);
     return got + value;
 }
 

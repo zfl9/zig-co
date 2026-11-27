@@ -17,12 +17,12 @@ zfn callee(p: *u32) u32 {
 zfn caller(alloc: std.mem.Allocator) u32 {
     var value: u32 = 41;
     const t = @spawn(alloc, callee, .{&value}) catch return 0;
-    defer t.free(alloc);
     while (t.state == .yielded) @resume(t, .{});
     const got = switch (t.state) {
         .done => |result| result,
         else => return 0,
     };
+    t.free(alloc);
     const result = got + value;
     _ = @yield();
     return result;
