@@ -758,10 +758,18 @@ const ReadGroups = struct {
 /// all of them at the same frequency. A reader the emission flow can reach from that anchor only
 /// through a suspension starts a new group: a drive that resumes at a continuation enters after
 /// the earlier anchor, so the group's load would not have run on that reader's path.
+///
+/// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
+/// container they share, which is the only step that changes how often the load runs.
+///
+/// `def_node` is the definition's emission position, which is where its slot store runs; the
+/// preheader guard compares it with the container's position.
 fn groupReaders(
     self: *BodyPrologue,
+    def_node: u32,
     readers: []Air.Inst.Index,
     unshared: ReadAnchorKind,
+    entry_root: u32,
 ) FailureChannel.Error!ReadGroups {
     const pos_of = &self.emission_order.pos_of;
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
@@ -798,15 +806,76 @@ fn groupReaders(
     }
     for (groups.groups.items) |*group| {
         if (group.members.items.len > 1) group.kind = .body_first;
+        if (try self.preheaderFor(group, def_node, entry_root)) |container| {
+            group.anchor = container;
+            group.kind = .container;
+        }
     }
     return groups;
+}
+
+/// The cycle container whose preheader can carry one group's load, or null when the group cannot
+/// prove it. Every member has to repeat inside one drive and share one container, the container's
+/// preheader has to be behind the definition's store and reachable from one drive root only, and no
+/// suspend point may stand between the container and any member it serves: a resumed drive enters
+/// at a continuation, and a load that did not run there would leave its readers naming it anyway.
+///
+/// The frequency argument is positional, not measured: the anchor is the container and the members
+/// are inside its body, so the load runs at most once per entry instead of once per reader per
+/// iteration, and the store that fills the slot runs at least as often.
+fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, entry_root: u32) FailureChannel.Error!?Air.Inst.Index {
+    const pos_of = &self.emission_order.pos_of;
+    var container: ?Air.Inst.Index = null;
+    for (group.members.items) |member| {
+        // A cleanup body is entered by the cancel arm, which is not a drive; the shared graph
+        // deliberately has no edge into it, and `cycleContainer` refuses the query. Readers there
+        // keep their own loads, which is the conservative side of a question the graph cannot
+        // answer.
+        switch (self.cleanupOwner(self.readerBodyId(member))) {
+            .not_cleanup => {},
+            .body => return null,
+        }
+        const node = pos_of.get(member) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
+        if (!self.graph.hasCycleWithinDrive(node)) return null;
+        const found = self.cycleContainer(member);
+        if (container) |known| {
+            if (known != found) return null;
+        } else {
+            container = found;
+        }
+    }
+    const found = container orelse return null;
+    const container_node = pos_of.get(found) orelse
+        abortCompilation("a cycle container is not in the emission order: inst={d}", .{@intFromEnum(found)});
+    // The load runs in front of the container instruction, so the store that fills the slot has to
+    // be behind that point. A definition inside the container body is laid after the container
+    // (AIR indices follow emission order for the pair), which is why the comparison rejects it.
+    if (def_node >= container_node) return null;
+    const roots: SuspensionGraph.DriveRootSet = self.graph.driveRootSet(entry_root, container_node);
+    switch (roots) {
+        // A root strictly inside the container means a drive can resume past the container
+        // instruction; a root at the container is admissible because the continuation label is laid
+        // down by the suspend point's emitter, ahead of the load registered on the container.
+        .single => |root| if (container_node < root) return null,
+        .multiple, .none => return null,
+    }
+    for (group.members.items) |member| {
+        // A loop-switch head is its own container: the load sits in front of the head instruction
+        // itself, and a dispatch that jumps back to the head runs it. The head is not a read of
+        // anything, so the read-to-read query cannot serve as the guard for itself.
+        if (member == found) continue;
+        if (!self.graph.anchorReachesInSegment(pos_of, found, member)) return null;
+    }
+    return found;
 }
 
 /// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
 /// it; the emitter replays that store where the definition is laid down. The readers a suspension
 /// separates from the definition then name the loads that read the slot back, and those loads are
-/// grouped by where their readers run (see `groupReaders`): one load per body segment, and one per
-/// reader the group's anchor cannot serve.
+/// grouped by where their readers run (see `groupReaders`): one load per body segment, one per
+/// cycle container whose preheader proves it runs before every reader, and one per reader for the
+/// rest.
 ///
 /// The `spill-load` event is the only measurement of how many loads one definition costs: the
 /// placement counts say which values took a frame slot, not how often the slot is read back. One
@@ -818,6 +887,8 @@ fn groupReaders(
 /// An operand walk that cannot model a reader returns `error.ZLoweringFail` through the failure
 /// sink; an allocation failure keeps travelling unchanged.
 pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
+    const entry_root = self.emission_order.bodyEntry(0) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     // The users index was built before this material existed, so the walk below visits the
     // instructions that existed then; the material itself carries no cross-suspend operand.
     for (self.spill.defs.items) |def| {
@@ -826,6 +897,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // is those two steps disagreeing, so it names the definition rather than loading through null.
         const def_ty: Type = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
         const slot: u32 = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
+        const def_node = self.emission_order.pos_of.get(def) orelse
+            abortCompilation("a spilled definition is not in the emission order: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
@@ -853,7 +926,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             try readers.append(self.gpa, user);
         }
         if (readers.items.len == 0) continue;
-        var groups = try self.groupReaders(readers.items, .def_reader);
+        var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         var spill_walker: RefRewriter = .{ .sema = self.sema };
         const load_ty_ref = Air.internedToRef(def_ty.toIntern());

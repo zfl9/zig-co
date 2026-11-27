@@ -69,7 +69,7 @@ CASES = (
     ("zfn-spill-load-yield-between", ((2, 2), (1, 1)), "def_reader", "reader"),
     ("zfn-spill-load-zcall-between", ((2, 2), (1, 1)), "def_reader", "reader"),
     ("zfn-spill-load-if-arms", ((2, 2),), "def_reader", "reader"),
-    ("zfn-spill-load-loop-body", ((2, 1),), "body_first", "reader"),
+    ("zfn-spill-load-loop-body", ((2, 1),), "container", "preheader"),
     ("zfn-spill-load-container-def", ((1, 1),), "def_reader", "reader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
@@ -189,18 +189,35 @@ def block_of_line(lines: list[str], line_index: int) -> str:
     return block
 
 
+def back_edge_targets(body: str) -> set[str]:
+    """The blocks some later block branches back to: a loop's head."""
+    lines = body.splitlines()
+    bounds = block_bounds(lines)
+    targets: set[str] = set()
+    for name, (start, end) in bounds.items():
+        for line in lines[start:end]:
+            if re.search(r"\bbr\b", line) is None:
+                continue
+            for target in BRANCH_TARGET.findall(line):
+                if target in bounds and bounds[target][0] < start:
+                    targets.add(target)
+    return targets
+
+
 def is_preheader(body: str, block: str) -> bool:
-    """Whether the block ends by branching to a block that starts before it (a loop head)."""
+    """Whether the block branches into a loop head: the load runs once per entry, not per iteration."""
     lines = body.splitlines()
     bounds = block_bounds(lines)
     if block not in bounds:
         return False
     start, end = bounds[block]
-    targets: set[str] = set()
+    heads = back_edge_targets(body)
     for line in lines[start:end]:
-        if re.search(r"\bbr\b", line) is not None:
-            targets.update(BRANCH_TARGET.findall(line))
-    return any(target in bounds and bounds[target][0] < start for target in targets)
+        if re.search(r"\bbr\b", line) is None:
+            continue
+        if heads & set(BRANCH_TARGET.findall(line)):
+            return True
+    return False
 
 
 def main(argv: list[str]) -> int:
