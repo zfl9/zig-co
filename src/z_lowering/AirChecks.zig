@@ -92,6 +92,26 @@ fn enqueueBody(
     return null;
 }
 
+/// Queue every body a switch owns at one level below the switch: the case bodies in case order,
+/// then the else body. A switch stores variable-width case records instead of fixed slots, so it
+/// cannot go through `childrenOf` and asks the payload check before borrowing an arm.
+fn enqueueSwitchArms(
+    sema: *const Sema,
+    gpa: std.mem.Allocator,
+    bodies: *std.ArrayListUnmanaged(QueuedBody),
+    switch_inst: Air.Inst.Index,
+    depth: u32,
+) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
+    AirView.assertSwitchPayloadFits(sema, switch_inst);
+    const switch_view = AirView.of(sema);
+    const unwrapped_switch = switch_view.unwrapSwitch(switch_inst);
+    var case_iter = unwrapped_switch.iterateCases();
+    while (case_iter.next()) |switch_case| {
+        if (try enqueueBody(gpa, bodies, switch_case.body, depth)) |violation| return violation;
+    }
+    return enqueueBody(gpa, bodies, case_iter.elseBody(), depth);
+}
+
 /// The `main_block` header decoded without trusting any of its words. Every offset is widened to
 /// `usize` before addition, so a corrupt length fails as a violation instead of wrapping a `u32`
 /// and slicing past the live array.
@@ -164,14 +184,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
             // `childrenOf`'s fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
-                AirView.assertSwitchPayloadFits(sema, inst);
-                const switch_view = AirView.of(sema);
-                const unwrapped_switch = switch_view.unwrapSwitch(inst);
-                var case_iter = unwrapped_switch.iterateCases();
-                while (case_iter.next()) |switch_case| {
-                    if (try enqueueBody(gpa, &bodies, switch_case.body, queued.depth + 1)) |violation| return violation;
-                }
-                if (try enqueueBody(gpa, &bodies, case_iter.elseBody(), queued.depth + 1)) |violation| return violation;
+                if (try enqueueSwitchArms(sema, gpa, &bodies, inst, queued.depth + 1)) |violation| return violation;
                 continue;
             }
             const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
