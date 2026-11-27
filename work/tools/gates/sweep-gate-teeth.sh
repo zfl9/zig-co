@@ -1260,7 +1260,7 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 start = t.index('const PromotionReason = enum {')
 end = t.index('\n};', start)
-old = '    address_escape,\n'
+old = '    crosses_suspend,\n'
 assert t.count(old, start, end) == 1
 at = t.rindex(old, start, end)
 t = t[:at] + old + '    sweep_extra,\n' + t[at + len(old):]
