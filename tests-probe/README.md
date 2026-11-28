@@ -25,6 +25,20 @@ Shape probes (each header states its expected result or rejection):
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
+Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
+`spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is
+`direct` (the read loads the driver's `.resuming` payload, no slot) or `frame` (the save at the
+yield's continuation fills a `locals` slot), and it is decided per yield by
+`SlotLayout.zInstResultStaysInSegment` — one reader beyond a suspension is enough for the frame.
+
+| file | shape | measured |
+|---|---|---|
+| `resume-value-direct-switch.zig` | `switch (@yield())` | `total=1 direct=1`; the switch operand loads the payload |
+| `resume-value-loop-body.zig` | yield in a loop, read right after its continuation | `total=1 direct=1`; the loop's own vars are `alloc` frame (`reason=crosses_suspend`), which is a different gear |
+| `resume-value-two-yields.zig` | two yields, one `add` reads both | `total=2 direct=1 frame=1`; `spill-load: anchor_kind=continuation uses=1 loads=1` for the first |
+| `resume-value-var-local.zig` | `var v = @yield(); v.xx = 10;` | `total=1 direct=1` and `alloc-placement frame=1`: the assignment writes the promoted local, not the resume value |
+| `resume-value-var-second-yield.zig` | the reader is the store `v = x` after a second yield | `total=2 direct=1 frame=1`; the framed value's one load sits at its continuation |
+
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
 `leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
 positive control for the caller-owned result location: the same pointer is threaded through the
