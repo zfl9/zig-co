@@ -1120,8 +1120,12 @@ iterator **19/19**、iterator-reject **18/18**；`./work/gates.sh` **pass=51 red
 不支配谁），但对**单 reader** 它把 load 提前到段的开头：静态条数不变、运行时执行次数从“reader 执行时”
 变成“每次进段”、live range 还要跨过段内的分支。改后 157 个 call-result def 与 18 个 payload def 的锚点
 变成 `def_reader`（各自与新增的钉合计 159／19），`segment_entry` 只剩真正的多 reader 形状
-（93 ＝ 61×2 ＋ 28×3 ＋ 4×4；payload 5）。`loads` 一条没变，`spill-load` 与帧读数逐项未动——判据是
-“没有取舍面”：静态不变、动态只减不增、live range 只减不增。
+（93 ＝ 61×2 ＋ 28×3 ＋ 4×4；payload 5）。`loads` 一条没变，`spill-load` 与帧读数逐项未动。判据当时写成
+“没有取舍面：静态不变、动态只减不增、live range 只减不增”——**这句话在环内 reader 上不成立**：单 reader
+在循环体里时，锚在 reader 上等于每迭代一条，段入口是每次进段一条（`tests-probe/zdirect-one-reader-loop.zig`
+与 `zcall-result-one-reader-loop.zig` 给出这个形状的读数：两条半边都是 `def_reader`、load 在环内）。这条
+形状又是同一取舍曲线，规则取了 live range 这一端；真正的动态最优是容器 preheader（每次进环一条），这也
+是落槽半边 `preheaderFor` 与形参 `classify` 已经有的那一挡，两个 direct 半边还没有。
 
 **同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **738/738 PASS**；
 `./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 72/72）；
