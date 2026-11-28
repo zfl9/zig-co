@@ -11,7 +11,39 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-（当前无 open 条目。）
+### zcall 结果的 load 仍按 reader 各读一次（三个放置挡位都可共享）
+
+**症状**：`tests-probe/zcall-result-two-reads.zig` 的 caller 体里对结果槽没有任何 `store`，却有两条
+`load i32, ptr %4`（两个 reader，同一个 `.stack` 槽）；`tests-probe/zcall-result-across-call.zig` 是
+`.frame(.call_result)` 挡位（`call-result-placement: total=2 stack=1 frame=1`）。复现：
+`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zcall-result`。
+
+**机理**：`BodyPrologue.placeCallResultReads` 对每个 zcall 结果调 `placeReads(.slot = …)`，后者每 reader
+一条 `loadRedirect`（`appendLoad` + `loads_before.add(reader, load)`）。三种槽由
+`SlotLayout.Placement.callResult` 选：`.stack`（caller 的 entry-zone alloca，读与交付同段）、
+`.frame(.call_result)`（读跨挂起）、`.direct(dispatch)`（loop-switch 槽，由 dispatch 每次 drive 重写）。
+
+**为什么可做**（修正 `closed-issues.md` 原来的第 ② 条）：共享需要的不是“body 里一条可定位的 store”，
+而是“该存储在续点之后持有本次调用的值”。交付契约给出这一点——callee 通过 spawn 时传入的结果指针写
+（`ret_ptr` 被重定向到它），写发生在 callee 最后一次 drive、caller 恢复之前；caller 体里对结果槽没有
+任何 store（探针 IR 可证）。于是三个挡位各有自己的锚点：
+
+- `.stack`：与 direct resume value 的 payload 半边同形——读全在同段，锚点取续点段的段入口
+  （`SuspensionGraph.resumedSegmentEntry`），一条 load 服务全部 reader（含彼此无序的 `if` 两臂）；
+- `.frame(.call_result)`：与 framed resume value 同形——`groupReaders`／`preheaderFor`，位置守卫用
+  `pos_of[z_call]`（交付在续点之前，所以这个界是保守的）；
+- `.direct(dispatch)`：写者是 dispatch（entry zone 每次 drive 重写 loop-switch 槽），不是 callee；读同段
+  这一点与 `.stack` 相同，但“哪一个 dispatch 写它、写点是否在每个 reader 之前”要单独证明后才可挂段入口。
+
+**修法**：把 `placeDirectYieldReads` 的锚点部分抽成参数化过程（“段入口 + 全 reader 可达”），`.stack`
+挡位复用它；`.frame` 挡位直接复用 `groupReaders`；`.direct` 挡位先给出上面那条证明或保持 per-reader。
+读数面新增一行（字段同 `spill-load`：`def`/`anchor`/`anchor_kind`/`uses`/`loads`），因为现在没有任何
+计数行覆盖 call result 的读回。
+
+**验收**：`zcall-result-two-reads` 的 IR 从 2 条 load 降到 1 条；三个挡位各一条 pin（`.stack` 同段两读、
+`.frame` 跨调用、`.direct` dispatch 槽）；`call-result-placement` 四项读数与 `frame-bytes` 逐项 Δ0；
+`spill-load`／`payload-load` 不新增行（不同来源）。回归钉：`run-tests.sh zcall`、`zcall-frame-transfer`／
+`zcall-pc-store`／`zcall-tail-cancel` 三个门，以及新增的那条计数行的门。
 
 ## 2. 当前水线（唯一基准）
 

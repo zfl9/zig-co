@@ -25,6 +25,16 @@ Shape probes (each header states its expected result or rejection):
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
+Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
+the callee before the caller resumes -- the caller's body holds no store to it -- so its reads could
+share a load the same way a resume value's do. Today `placeCallResultReads` gives every reader its
+own.
+
+| file | shape | measured |
+|---|---|---|
+| `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; the caller's IR loads the slot twice |
+| `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear, one load for its single reader |
+
 Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
 `spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is
 `direct` (the read loads the driver's `.resuming` payload, no slot) or `frame` (the save at the
