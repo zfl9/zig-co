@@ -7,61 +7,12 @@
 
 ## 1. 当前 open 条目
 
+**当前没有 open 条目。** 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在
+`maintenance.md` 对应小节、源码注释与测试里。
+
 新症状先登记为条目再动手，写明症状（可复现的命令或用例）、机理（哪张表／哪条边／哪段代码）、
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
-
-### 同段兄弟 body 的帧槽 reader 仍各付一条 load（段入口可直接服务）
-
-**症状**：`tests-probe/zcall-result-frame-if-arms.zig` 里同一个函数两个值、同样两个 reader 分居 `if`
-两臂——`.stack` 的 call result 报 `segment_entry uses=2 loads=1`，跨挂起的那个报
-`continuation uses=2 loads=2`（每条 load 读同一个帧槽）。`tests/zfn-spill-load-if-arms.zig` 是
-register value 的同形状反向钉（2 条，门 `spill-load` 的期望值就是 2）。复现：
-`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j1 zcall-result-frame-if-arms`。
-
-**机理**：`BodyPrologue.groupReaders` 按 `readerBodyId` 分 body 组，`if` 两臂是两个 body，于是每组只有
-一个 reader、各付一条 load。改锚点的三道证明（`anchorReachesInSegment`、`preheaderFor`）都只认
-“组内最早 reader”或“环容器 preheader”，没有“段入口”这一档——而段入口恰恰是唯一一个不需要支配分析
-就能支配兄弟 body 的位置。
-
-**为什么可做**：一个段（续点之后的那段）由 emitter 在续点处唯一打开，段入口支配段内全部节点；帧槽的
-store 在更早的段（callee 交付或 resume value save），到段入口时该存储已持有本次的值。所以对每个 body
-组只需再问三条，判据与 direct 半边同形：组内 reader 全在同一个段、段入口在 store 之后
-（`entry_node > def_node`）、`crossesSuspend(entry, member)` 对每个成员为假。三条都过就把该组锚点从
-“最早 reader”换成段入口，报 `segment_entry`；否则保持现状。**不需要** `closed-issues.md` 里规则 C 的
-指令级支配树——那条判词说的是“没有支配分析可选共同支配点”，段入口是结构事实。
-
-**修法**：在 `groupReaders` 的 body 分组之后、`preheaderFor` 之前（或之后，二者互斥）加一步
-“段入口替代”，复用 `BodyPrologue.segmentEntryServing` 的判据形状（它现在按 def 取续点段，这里要按组
-取成员所在段的入口——`SuspensionGraph` 需要一条“节点所在段的入口”查询，或按最近的支配挂起点反推）。
-
-**收益只有静态条数**：两臂互斥，运行时每次进段只执行**一条** load——换成段入口之后仍然是一条
-（若只有其中一条臂读这个值，段入口反而会多执行一次）。所以这个形状的差别是：
-
-| 维度 | 现状（每臂一条） | 段入口（一条） |
-|---|---|---|
-| 静态条数 | 2 | **1** |
-| 运行时执行次数 | 每次进段 1 次 | 每次进段 1 次（只有一条臂读时 **更多**） |
-| 值的 live range | 在臂内，短 | **跨分支**，多一个活跃值（可能多寄存器／多 spill） |
-| 帧字节／放置读数 | — | Δ0 |
-
-**为什么它可能不值得做**：`groupReaders` 把 load 放在**最早的 reader** 上，这本身就是“尽量晚、尽量
-短 live range”的做法，和 spill 半边“同体多 reader 共享”不是同一件事——后者的 reader 在同一条执行
-路径上，共享是纯赚（动态次数不变、静态更少、live range 不变）；兄弟臂则是互斥路径，共享只省静态条数，
-还付 live range。而且**这个 live range 在这条形状上躲不掉**：任何支配两臂 reader 的位置都在 `if` 的
-分支指令或更早，“省一条又不挪动 load”的锚点不存在。规则 C 的指令级支配分析最多把锚点从段入口挪到
-`if` 那条分支指令上、把延长量压到最小，静态条数与动态次数都不变；它真正能赚的是“共同代码在分支之后”
-的另一种形状，不是这个。
-
-**验收（若做）**：`zfn-spill-load-if-arms` 从 `def_reader` 2 条变 `segment_entry` 1 条，门 `spill-load`
-的期望值随之翻转（那条钉本来就是“这一形状不共享”的反向钉，翻转要同时改它的注释与门）；
-`zcall-result-frame-if-arms` 的 `continuation` 行变 `segment_entry uses=2 loads=1`。语料级静态上限：§2.39
-的 `continuation` 65 个 def 里 6 个是 `uses=2 loads=2`，即最多省 6 条（337 的 1.8%）。
-
-**倾向判词：不做**——收益只剩静态条数，动态次数不变或更差，还付 live range；单独为它引入“节点所在
-段入口”查询换不到运行时收益。条目留在这里等裁定：若关闭，写进 `closed-issues.md`，重开条件是出现
-“两条 reader 之外还有一个更晚的支配点”的形状（兄弟 body 没有：它们的共同支配点就是分支指令或更早），
-或规则 C 因别的理由开工时顺带复用那份支配分析。
 
 ## 2. 当前水线（唯一基准）
 

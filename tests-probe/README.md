@@ -35,7 +35,7 @@ loop-switch slot) keeps one load per reader, because a re-entry writes another o
 |---|---|---|
 | `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 segment_entry`, and the caller's IR holds one load |
 | `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`segment_entry`), one load each |
-| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | the framed one `continuation uses=2 loads=2` (one per arm body), the stack one `segment_entry uses=2 loads=1`: the remaining gap is the frame gear's per-body anchor |
+| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | the framed one `continuation uses=2 loads=2` (one per arm body), the stack one `segment_entry uses=2 loads=1`: the frame gear's per-body anchor is deliberate, and `closed-issues.md` records why the entry anchor is not taken for it |
 | `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `def_reader uses=1 loads=1` with the load inside the arm: a single reader is its own anchor, so the load runs only where the value is read |
 
 Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
