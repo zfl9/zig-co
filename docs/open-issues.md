@@ -11,61 +11,19 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### zcall 结果的 load 仍按 reader 各读一次（三个放置挡位都可共享）
-
-**症状**：`tests-probe/zcall-result-two-reads.zig` 的 caller 体里对结果槽没有任何 `store`，却有两条
-`load i32, ptr %4`（两个 reader，同一个 `.stack` 槽）；`tests-probe/zcall-result-across-call.zig` 是
-`.frame(.call_result)` 挡位（`call-result-placement: total=2 stack=1 frame=1`）。复现：
-`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zcall-result`。
-
-**机理**：`BodyPrologue.placeCallResultReads` 只服务 `PlanTables.call_result_frame_requests`，对每个
-结果调 `placeReads(.slot = …)`，后者每 reader 一条 `loadRedirect`（`appendLoad` +
-`loads_before.add(reader, load)`）。这些站点由 `SlotLayout.Placement.callResult` 分三个挡位：
-`.stack`（caller 的 entry-zone alloca，读与交付同段）、`.frame(.call_result)`（读跨挂起）、
-`.direct(dispatch)`（`switch_dispatch` 的 loop-switch 槽；`call-result-placement` 的 `direct=` 把这个
-挡位与四个 `CallResultTarget` 形状合计，但只有它进请求表）。
-
-**另外四个 direct 形状不进本条目**：`Delivery.CallResultTarget` 的 `result`（`return zcall …`，没有读者）、
-`container`（callee 直接写容器槽，容器的读者由 `placeContainerReads` 服务——那是 `value_container`
-来源，判词在 `closed-issues.md`）、`store`（callee 直接写用户目的地，之后读到的是用户自己的 load，永不
-可代合并），以及 `dispatch` 之外的普通读者（由本条目覆盖）。所以“call result 的 load 可共享”只涉及
-`.stack`／`.frame`／`.direct(dispatch)` 三个挡位。
-
-**为什么可做**（修正 `closed-issues.md` 原来的第 ② 条）：共享需要的不是“body 里一条可定位的 store”，
-而是“该存储在续点之后持有本次调用的值”。交付契约给出这一点——callee 通过 spawn 时传入的结果指针写
-（`ret_ptr` 被重定向到它），写发生在 callee 最后一次 drive、caller 恢复之前；caller 体里对结果槽没有
-任何 store（探针 IR 可证）。于是三个挡位各有自己的锚点：
-
-- `.stack`：与 direct resume value 的 payload 半边同形——读全在同段，锚点取续点段的段入口
-  （`SuspensionGraph.resumedSegmentEntry`），一条 load 服务全部 reader（含彼此无序的 `if` 两臂）；
-- `.frame(.call_result)`：与 framed resume value 同形——`groupReaders`／`preheaderFor`，位置守卫用
-  `pos_of[z_call]`（交付在续点之前，所以这个界是保守的）；
-- `.direct(dispatch)`：写者仍是 callee（`Emitter.callResultLocation` 把 `loopSwitchSlot` 交给它），写点在
-  续点之前，与 `.stack` 相同；但这个槽同时是环的操作数槽——switch head 与 `switch_dispatch` 会在重入时
-  写它，而重入是**回边不是挂起点**，`liveAcrossSuspend` 看不到。所以这一挡位要额外一条“从交付到 reader
-  之间没有重入写”的证明（或把锚点限制在没有重入路径的段内）；证不出来就保持 per-reader。
-
-**修法**：把 `placeDirectYieldReads` 的锚点部分抽成参数化过程（“段入口 + 全 reader 可达”），`.stack`
-挡位复用它；`.frame` 挡位直接复用 `groupReaders`；`.direct` 挡位先给出上面那条证明或保持 per-reader。
-读数面新增一行（字段同 `spill-load`：`def`/`anchor`/`anchor_kind`/`uses`/`loads`），因为现在没有任何
-计数行覆盖 call result 的读回。
-
-**验收**：`zcall-result-two-reads` 的 IR 从 2 条 load 降到 1 条；三个挡位各一条 pin（`.stack` 同段两读、
-`.frame` 跨调用、`.direct` dispatch 槽）；`call-result-placement` 四项读数与 `frame-bytes` 逐项 Δ0；
-`spill-load`／`payload-load` 不新增行（不同来源）。回归钉：`run-tests.sh zcall`、`zcall-frame-transfer`／
-`zcall-pc-store`／`zcall-tail-cancel` 三个门，以及新增的那条计数行的门。
+（当前无 open 条目。）
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `110d90524b49df39f5c602bbc8c833285f73cea313fa32d90fed261dd2d16da7`
+指纹 `8cfc84eaa2ec84cf7fdac8dbe305d0158bf5a411415cdde5f508a89112b27e1e`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **733/733 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **736/736 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
-`./work/gates.sh` **pass=50 red=0 skip=0 (total=50)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**142/142**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+`./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**144/144**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
@@ -75,8 +33,8 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 50（`spill-load` 与 `payload-load` 是
-两个存储各一道门）：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`spill-load`、`payload-load` 与
+`call-result-load` 是三个存储各一道门）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
