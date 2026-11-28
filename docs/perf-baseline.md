@@ -1128,3 +1128,38 @@ iterator **19/19**、iterator-reject **18/18**；`./work/gates.sh` **pass=51 red
 iterator **19/19**、iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；
 `./work/gates.sh` **pass=51 red=0 skip=0**；牙齿 **144/144**。发布档本指纹未复跑，不隐含通过。
 
+### 2.41 形参的 reader 按 body 合并（2026-11-28，本机，Debug）
+
+**口径**：指纹 `168bed68`（`cat build/stage3/.source-stamp`）。形参半边没有计数事件（只有
+`param-root-set`／`param-cleanup-load` 两条轨道日志），所以这条读数的观测面是**钉子**与**一次
+`ZIG_CO_IR=pre` 全量静态清点**，不是 `*-load` 计数行。
+
+**钉子**：`tests/zfn-param-two-reads-one-block.zig`（一次挂起之后 `p +% p *% 2`）——门
+`zfn-param-load` 的新形状 `one-body` 断言 caller 体里**一条** `load i32`、不在 `Entry`、不是
+preheader，且它的使用者多于一个。改前同形状是两条（每个 reader 一条）。
+
+**探针**：`tests-probe/zparam-read-three-times.zig`（`p + p * 2 + p * 3`）改前在 `pre` 与 `opt` 里
+都是 3 条 `load i32`，改后两个模块都是 **1 条**：静态 −2、动态从“每次进块 3 条”降到 1 条。Debug 的
+`opt` 模块不合并这类重复读，所以这不是“留给 LLVM 就行”的形状。
+
+**全量静态清点**（`ZIG_CO_IR=pre` 全量 Debug，85 个 batch 模块；按帧字段清点，排除 pc）：
+
+| 量 | 改前（738 例） | 改后（739 例） | 同一用例集 |
+|---|---|---|---|
+| 0 store 帧字段（形参 + `call_result` 帧槽 + 容器） | 752 个字段 | 753 个字段 | 752 |
+| 它们的 load 总数 | 965 | 933 | **932**（−33） |
+| 其中带 >1 条 load 的字段 ／ load 数 | 133 ／ 346 | 125 ／ 305 | — |
+| **同一 block 里两条 load** 的字段 ／ load 数 | 17 ／ 66 | **0 ／ 0** | — |
+| 1 store 以上的帧字段（落槽值／容器） | 758 ／ 1351 | 758 ／ 1351 | **逐项不变** |
+
+“同一 block 两条 load”是分组生效的家族不可能出现的形状（每个 body/段至多一个锚点），所以这 17 个
+字段就是本次被合并的形参多读点；`st1+` 逐项不变说明落槽值与 `value_container` 的判词没有被顺手改掉。
+`catch-min` 一类 catch 容器的同块多读仍在（`st1+` 侧），那是 `closed-issues.md` 的容器判词。
+
+**帧字节**：新钉的帧 8 字节（pc 1 + 参数 4），别的用例 Δ0——合并 load 不改变帧版式。
+
+**同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **739/739 PASS**；
+`./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**；iterator **19/19**、
+iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；`./work/gates.sh`
+**pass=51 red=0**；牙齿 **144/144**。发布档本指纹未复跑，不隐含通过。
+
