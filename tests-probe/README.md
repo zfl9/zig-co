@@ -38,6 +38,9 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-two-yields.zig` | two yields, one `add` reads both | `total=2 direct=1 frame=1`; `spill-load: anchor_kind=continuation uses=1 loads=1` for the first |
 | `resume-value-var-local.zig` | `var v = @yield(); v.xx = 10;` | `total=1 direct=1` and `alloc-placement frame=1`: the assignment writes the promoted local, not the resume value |
 | `resume-value-var-second-yield.zig` | the reader is the store `v = x` after a second yield | `total=2 direct=1 frame=1`; the framed value's one load sits at its continuation |
+| `resume-value-call-same-ref.zig` | `add(v, v)` on a framed value | `uses=1 loads=1`: one record naming the value twice is one reader (`UsersIndex` keeps one edge per `(def, user)`), and one redirect rewrites both operand slots |
+| `resume-value-call-two-records.zig` | `add(v, v * 2)` on a framed value | `uses=2 loads=1` with `anchor_kind=body_first`: two ordered readers in one segment share the load |
+| `resume-value-direct-two-records.zig` | the same two readers with a direct value | `total=1 direct=1`; the pre-opt IR holds two payload loads -- the gap the grouping does not close for direct reads |
 | `resume-value-call-args.zig` | `add(@yield(), @yield())` | `total=2 direct=1 frame=1`: both values are operands of the one `call`, which runs behind the second yield, so the first is framed and the second stays direct |
 | `resume-value-discarded.zig` | `_ = @yield();` | `total=1 direct=1` with `frame-bytes locals=0`: the value has no reader, so no slot, save or load -- the yield still parks |
 | `resume-value-if-arm-after-yield.zig` | `if (v > 0)` after the yield, the arm reads `v` behind a second yield | `total=2 direct=1 frame=1`: one far reader is enough for the frame, and `spill-load uses=2 loads=2` because the two readers stand in different drives |
