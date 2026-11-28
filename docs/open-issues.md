@@ -11,7 +11,40 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-（当前无 open 条目。）
+### 同段兄弟 body 的帧槽 reader 仍各付一条 load（段入口可直接服务）
+
+**症状**：`tests-probe/zcall-result-frame-if-arms.zig` 里同一个函数两个值、同样两个 reader 分居 `if`
+两臂——`.stack` 的 call result 报 `segment_entry uses=2 loads=1`，跨挂起的那个报
+`continuation uses=2 loads=2`（每条 load 读同一个帧槽）。`tests/zfn-spill-load-if-arms.zig` 是
+register value 的同形状反向钉（2 条，门 `spill-load` 的期望值就是 2）。复现：
+`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j1 zcall-result-frame-if-arms`。
+
+**机理**：`BodyPrologue.groupReaders` 按 `readerBodyId` 分 body 组，`if` 两臂是两个 body，于是每组只有
+一个 reader、各付一条 load。改锚点的三道证明（`anchorReachesInSegment`、`preheaderFor`）都只认
+“组内最早 reader”或“环容器 preheader”，没有“段入口”这一档——而段入口恰恰是唯一一个不需要支配分析
+就能支配兄弟 body 的位置。
+
+**为什么可做**：一个段（续点之后的那段）由 emitter 在续点处唯一打开，段入口支配段内全部节点；帧槽的
+store 在更早的段（callee 交付或 resume value save），到段入口时该存储已持有本次的值。所以对每个 body
+组只需再问三条，判据与 direct 半边同形：组内 reader 全在同一个段、段入口在 store 之后
+（`entry_node > def_node`）、`crossesSuspend(entry, member)` 对每个成员为假。三条都过就把该组锚点从
+“最早 reader”换成段入口，报 `segment_entry`；否则保持现状。**不需要** `closed-issues.md` 里规则 C 的
+指令级支配树——那条判词说的是“没有支配分析可选共同支配点”，段入口是结构事实。
+
+**修法**：在 `groupReaders` 的 body 分组之后、`preheaderFor` 之前（或之后，二者互斥）加一步
+“段入口替代”，复用 `BodyPrologue.segmentEntryServing` 的判据形状（它现在按 def 取续点段，这里要按组
+取成员所在段的入口——`SuspensionGraph` 需要一条“节点所在段的入口”查询，或按最近的支配挂起点反推）。
+
+**验收**：`zfn-spill-load-if-arms` 从 `def_reader` 2 条变 `segment_entry` 1 条，门 `spill-load` 的
+期望值随之翻转（那条钉本来就是“这一形状不共享”的反向钉，翻转要同时改它的注释与门）；
+`zcall-result-frame-if-arms` 的 `continuation` 行变 `segment_entry uses=2 loads=1`；`zfn-call-result-load-*`
+三个 pin 与 `zfn-payload-load-*` 的读数不变（那些形状同段同 body 或已被 direct 覆盖）。语料级：§2.39 的
+`continuation` 65 个 def 里 6 个是 `uses=2 loads=2`，上限是省 6 条（占 337 的 1.8%），实际取决于它们是否
+真在同一段内。回归面：`spill-load`、`payload-load`、`call-result-load` 三道门与三套 pin 全绿。
+
+**重开判据（若暂不做）**：形状本身“理论上存在收益、ROI 低”就够做——判据是 `spill-load` 的
+`anchor_kind` 分布里 `def_reader`／`continuation` 同段多 body 的占比；若某个语料把它推到可观比例，
+或某处已经需要“节点所在段入口”这条查询（第二次消费者），就按上面修法落地。
 
 ## 2. 当前水线（唯一基准）
 
