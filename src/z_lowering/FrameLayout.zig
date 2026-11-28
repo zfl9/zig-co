@@ -112,7 +112,9 @@ pub const FrameSlotSource = enum {
     /// share one segment.
     value_container,
     /// A register value whose definition and a read are separated by a suspension, so it parks in
-    /// its slot where it is defined and reloads at every read (see `SpillRecord`).
+    /// its slot where it is defined and is read back through it. The reads share a load per body
+    /// segment, and a loop whose repetitions share one drive entry and one container is served from
+    /// that container's preheader; the rest keep one load per read (see `BodyPrologue.emitSpills`).
     register_value,
 };
 
