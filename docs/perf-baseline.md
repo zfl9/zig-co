@@ -1060,3 +1060,41 @@ comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所�
 `./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**；iterator **19/19**、
 iterator-reject **18/18**；`./work/gates.sh` **pass=50 red=0 skip=0**；牙齿 **142/142**；
 `./work/run-shape.sh` **156/156 PASS**。发布档本指纹未复跑。
+### 2.39 call result 的读回 load 按段入口与 body 共享（2026-11-28，本机，Debug）
+
+**口径**：指纹 `8cfc84ea`（`cat build/stage3/.source-stamp`）。同一批 736 例（含本改动新增的三个
+`tests/zfn-call-result-load-*`）的**改前／改后各一次**全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering"
+./work/run-tests.sh`：改前是把 `BodyPrologue.placeCallResultReads` 临时退化成“每个 reader 一条 load”
+的同一棵树（`run-tests-1128-130516`），改后是最终树（`run-tests-1128-131106`）。两次的 case 集与
+unit 组成一致，所以下面的 Δ 只来自共享。`call-result-load:` 行按 `def`/`anchor_kind`/`uses`/`loads`
+求和；放置与帧读数按各事件求和。改前的形状由构造确定（每个 reader 一条 load），改前那次运行也实测
+`uses == loads`。
+
+| 量 | 改前（每 reader 一条） | 改后（段入口 ＋ 分组） |
+|---|---|---|
+| `call-result-load` 行数（至少一读的 def） | **322** | **322** |
+| reader 数（`uses=` 之和） | **474** | **474** |
+| load 数（`loads=` 之和） | **474** | **337** |
+| `uses/loads` | **1.000** | **1.407** |
+| `anchor_kind` 分布 | `def_reader` 322 | `segment_entry` 250 ／ `continuation` 65 ／ `body_first` 6 ／ `def_reader` 1 |
+
+**读法**：省下 **137 条静态 load（−28.9%）**，两个半边分摊：`.stack` 挡位 272 个站点里 250 个有
+读回的 def（157 个只有一条，93 个共享：61 个 `uses=2`、28 个 `uses=3`、4 个 `uses=4`）合计 379 uses
+→ 250 loads，省 129；`.frame` 挡位 71 个站点（65 `continuation` ＋ 6 `body_first`，后者每个 def 都
+有两个组）合计 94 uses → 86 loads，省 8；`.direct` 挡位唯一的站点
+（`switch-continue-call-result-operand`，loop-switch 槽）保持 1/1，因为重入（回边，不是挂起点）会重写
+那个槽，这一挡位按规则不共享。`segment_entry` 的 157 个 `uses=1` 行说明共享只改变“有第二个 reader”
+的定义的代价，改不了单 reader 的定义——收益的量级由读者数分布决定，不由语料规模决定。
+
+**没动到的一面**：`spill-load` 与 §2.37 逐项相同（def 345 ／ uses 438 ／ loads 403，`body_first` 22 ／
+`container` 3 ／ `continuation` 9 ／ `def_reader` 311），`payload-load` 与 §2.38 相同（23 ／ 28 ／ 23，
+`segment_entry` 23），说明另外两个存储的读回没有被这次改动碰到；`call-result-placement` 合计
+`total=427 direct=84 stack=272 frame=71`（335 行），比上一水线多 3 个站点，正好是三个新 pin
+（`stack +2`、`frame +1`）——放置本身未动；`frame-bytes` total **22314 → 22343**（+29），由三个新 pin
+的六个 zfn 精确解释（worker 2／12／12 与 child 1／1／1）。
+
+**同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **736/736 PASS**；
+`./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 72/72）；
+iterator **19/19**、iterator-reject **18/18**；`./work/gates.sh` **pass=51 red=0 skip=0**；牙齿
+**144/144**；`./work/run-shape.sh` **156/156 PASS**。发布档本指纹未复跑，不隐含通过。
+

@@ -394,8 +394,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `Delivery.CallResultTarget`），字段与
   `spill-load` 相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
-  `anchor_kind` 用同一个闭集，当前形状是每个 reader 一条 load（`def_reader`），因此 `uses == loads`；
-  `uses/loads` 是这一半的收益观测面。`check-call-result-load.py`（门 `call-result-load`）拿它和
+  三个放置挡位各有一种形状：`.stack`（entry-zone alloca，读全在同段）报 `segment_entry`；`.frame`
+  （`call_result` 帧槽，读跨挂起）走与落槽 register value 相同的分组，报 `body_first`／`container`／
+  `continuation`；`.direct`（`switch_dispatch` 的 loop-switch 槽）报 `def_reader`——该槽同时是环的操作数
+  槽，重入会写入另一个操作数，而重入是回边不是挂起点，所以这一挡位保持每 reader 一条。`uses/loads` 是这一半的
+  收益观测面，`uses == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，

@@ -10,11 +10,11 @@ serves every reader, and the `call-result-load` line reports which shape a defin
 Three pins, one per placement gear:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
-    the entry-zone alloca is the storage;
+    the entry-zone alloca is the storage and one load at the segment's entry serves both;
   * `zfn-call-result-load-if-arms`: two readers in the two arms of an `if`, which no reader anchor can
-    order against each other;
+    order against each other -- only the segment entry dominates both;
   * `zfn-call-result-load-frame`: a second `zcall` separates the result from its readers, so the slot
-    is a `call_result` frame field.
+    is a `call_result` frame field and the reads are grouped like a spilled register value's.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -55,9 +55,9 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # Every pin has two readers of the same result, so the pair is also the statement the rule makes: one
 # load serves both.
 CASES = (
-    ("zfn-call-result-load-same-segment", (2, 2), "def_reader"),
-    ("zfn-call-result-load-if-arms", (2, 2), "def_reader"),
-    ("zfn-call-result-load-frame", (2, 2), "def_reader"),
+    ("zfn-call-result-load-same-segment", (2, 1), "segment_entry"),
+    ("zfn-call-result-load-if-arms", (2, 1), "segment_entry"),
+    ("zfn-call-result-load-frame", (2, 1), "body_first"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"

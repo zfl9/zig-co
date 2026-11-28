@@ -29,8 +29,16 @@
   reader 之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。
 - 本次落 **两级规则**（同体分组、容器 preheader），两级都只在“能证明”的分组上共享，证明不出来一律
   回退到 per-reader load。回退是恒等变换，不是次优解。
-- 覆盖面：本次把 `register_value` 与 `resume_value` 两个帧槽来源一起纳入（用户裁定 2026-11-28）。
-  `alloc`／`call_result`／`value_container` 三个来源不做，判词与重开判据在 `docs/closed-issues.md`。
+- 覆盖面：把 `register_value`、`resume_value` 与 `call_result` 三个来源纳入（前两个由用户裁定
+  2026-11-28；`call_result` 由交付契约的论证补上，见 §9）。`alloc`／`value_container` 两个来源不做，
+  判词与重开判据在 `docs/closed-issues.md`——它们的存储在同一段里会被多次改写，合并一条 load 会读到
+  其中某一版，那是语义理由而非“锚点找不到”。
+- **第三个存储的判词修正**：原来的判词说“共享要求槽的写点能在 body 的 CFG 里定位”，并因此排除
+  `call_result`（写点在 callee 里）。真实前提更弱：**该存储在续点之后持有本次调用的值**。callee 在
+  `ret` 处通过调用时传入的结果指针写，这次写发生在 caller 恢复续点之前，caller 体里对该存储没有
+  store——于是 `.stack` 挡位用段入口、`.frame` 挡位用分组引擎，`.direct`（loop-switch 槽）保持
+  per-reader（重入写，见 §9）。读数：load 474 → 337（`uses/loads` 1.000 → 1.407），见
+  `perf-baseline.md` §2.39。
 
 ## 2. 现状与机理
 
@@ -210,13 +218,16 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 
 三级规则里，“证明与谁共用”是策略，“怎么铺”是引擎。落地后的分工：
 
-- 策略按 source 分，写在 `BodyPrologue` 内：`register_value`（`emitSpills`）与 `resume_value`
-  （`placeGroupedYieldReads`）各有自己的 collect，共用 `groupReaders`／`preheaderFor`（两者的位置
-  判据差异见 §9，守卫本身见 §6），**没有**合并成一个内部 `switch (source)` 的大函数。
+- 策略按 source 分，写在 `BodyPrologue` 内：`register_value`（`emitSpills`）、`resume_value`
+  （`placeGroupedYieldReads`／`placeDirectYieldReads`）与 `call_result`（`placeCallResultReads`）各有
+  自己的 collect，共用 `groupReaders`／`preheaderFor`／`segmentEntryServing`（位置判据差异见 §9，守卫
+  本身见 §6），**没有**合并成一个内部 `switch (source)` 的大函数。
 - 引擎抽一份：`ReadGroup`/`ReadGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
-  全组 `redirectRead` ＋ 每 def 一行 `spill-load`；`redirectRead` 的 `alwaysAssert` 就是“每个组员的
-  重定向真的落到了引用”那条断言。`ParamReaders` 没并进来：它的 cleanup／cycle 分类回答的“reader 的
-  执行上下文”与 spill 的两种 source 证据不同，并进来只会让两套判据共用一个外壳。
+  全组 `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`；每个调用方打印自己的
+  计数行（`spill-load`／`payload-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
+  `check-log-schema.py` 只认字面格式串。`redirectRead` 的 `alwaysAssert` 就是“每个组员的重定向真的
+  落到了引用”那条断言。`ParamReaders` 没并进来：它的 cleanup／cycle 分类回答的“reader 的执行上下文”
+  与这三个 source 的证据不同，并进来只会让两套判据共用一个外壳。
 - 复用 `loads_before`／`redirectRead`／`assertSplicesLaid` 一行都没新加机制。锚点必须是
   `emission_order.order` 里的指令（规则 A 的锚点是 reader，规则 B 的是容器，两者都在）；若将来引入
   “pass 自建指令当锚点”，`assertSplicesLaid` 与 `emitLoadsFor` 的假设会被打破，需要重新设计。
@@ -233,9 +244,11 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 
 **事件**：`spill-load: def=… anchor=… anchor_kind=… uses=… loads=…`，per-def 一行，只在至少一条
 load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor_kind` 是闭集：`def_reader`
-（register value 的 per-reader 回退）／`continuation`（resume value 的 per-reader 回退：槽在 yield
-续点之后才被填）／`body_first`（规则 A）／`container`（规则 B）。回退形态也要报——否则“没共享”与
-“没读数”分不开。一个 def 的 load 分处多个锚点时，这一行报最早的那条（按发射位置）。同步面：
+（per-reader 回退）／`continuation`（写点在续点的 per-reader 回退）／`body_first`（规则 A）／
+`container`（规则 B）／`segment_entry`（direct 存储的段入口）。回退形态也要报——否则“没共享”与
+“没读数”分不开。一个 def 的 load 分处多个锚点时，这一行报最早的那条（按发射位置）。另两个存储各有
+一行同形事件：`payload-load`（direct resume value）与 `call-result-load`（call result 的读回，三个
+挡位都报），同一个定义只出现在属于它的那一行。同步面：
 `work/tools/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
 诊断行清单。
 
@@ -272,15 +285,15 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 `run-unit` ＋ `gates`，逐项对照 `alloc-placement`／`register-value-placement`／`locals-placement`／
 `frame-bytes` 读数（同语料配对读数：全项 Δ0），收口前补 ReleaseSafe／ReleaseFast。
 
-## 9. 两个 source 的判据差异
+## 9. 三个 source 的判据差异
 
-| | `register_value`（本次） | `resume_value`（本次一起纳入） |
-|---|---|---|
-| 槽由谁写 | `BodyPrologue.emitSpills` 在 def 的发射点发 `store`（`store_by_def`） | `Emitter.emitYield` 在 continuation label 之后发 `payload load → slot store`（`emitYieldResumeSave`） |
-| 每 drive 写几次 | def 在环内则每轮一次 | 每 drive 一次（该 yield 被驱动时） |
-| 锚点约束 | store 支配锚点（§6.2）＋ 锚点→组员无挂起点（§6.1） | 写点在续点，§6.2 由构造成立；§6.1 仍适用 |
-| 与形参的关系 | 写点在 body 内，形参在 body 前 | 写点在 drive 入口，**与形参同形** |
-| 是否可共用引擎 | 是 | 是 |
+| | `register_value` | `resume_value` | `call_result` |
+|---|---|---|---|
+| 存储由谁写 | `BodyPrologue.emitSpills` 在 def 的发射点发 `store`（`store_by_def`） | slot 半边：`Emitter.emitYield` 在 continuation label 之后发 `payload load → slot store`（`emitYieldResumeSave`）；direct 半边：driver 写 `.resuming` 载荷 | callee 在 `ret` 处通过调用时传入的结果指针写（`Emitter.callResultLocation`） |
+| 每 drive 写几次 | def 在环内则每轮一次 | 每 drive 一次（该 yield 被驱动时） | 每次调用一次，`.direct` 的 loop-switch 槽还会被重入重写 |
+| 锚点约束 | store 支配锚点（§6.2）＋ 锚点→组员无挂起点（§6.1） | 落槽半边同左；direct 半边用段入口（§6.1 由 `.none` 判据保证） | `.stack`：段入口；`.frame`：分组引擎（§6.1 ＋ §6.2 的 `def_node` 界）；`.direct`：保持 per-reader |
+| 与形参的关系 | 写点在 body 内，形参在 body 前 | 落槽半边写点在 drive 入口，**与形参同形** | 写点在 callee 里、续点之前，**与形参同形** |
+| 是否可共用引擎 | 是 | 是 | `.stack`／`.frame` 是（`installGroupedLoads`），`.direct` 否（保持回退） |
 
 `resume_value` 的 slot 指针由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
 「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`yield_frame` 走
@@ -293,6 +306,14 @@ dispatch 重写的 `.resuming` payload，所以锚点不能是"某条 reader"（
 证明不出来时回退到每 reader 一条，`anchor_kind` 报 `def_reader` 而不是 `segment_entry`。这条规则与
 `register_value`／`yield_frame` 的共同点是"锚点必须是发射序里的指令、每条 load 都要有读者"，
 不同点是"谁是锚点"：那两半的共享锚点是 reader 或环容器，direct 的锚点是段入口。
+
+`call_result` 的三挡位（`placeCallResultReads`，事件 `call-result-load`）把这两条规则各用一次：`.stack`
+的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，所以走 `segmentEntryServing`；`.frame`
+的存储是 `call_result` 帧槽，读跨挂起，所以走 `groupReaders` ＋ `preheaderFor`。`.direct` 的存储是
+`switch_dispatch` 的 loop-switch 槽——它既是 callee 的交付目的地，又是环的操作数槽，`switch_dispatch`
+在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位保持
+每 reader 一条（`def_reader`）。直投给 `ret`／容器／store 目的地的三个形状没有这个 pass 的
+load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者归 `placeContainerReads`。
 
 ## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 
@@ -311,6 +332,11 @@ dispatch 重写的 `.resuming` payload，所以锚点不能是"某条 reader"（
 6. **收口**：`maintenance.md` §1.2.9（规则与同步点）、`glossary.md` 的 `spill`／yield 恢复值放置行、
    `perf-baseline.md` §2.37／§2.38（配对读数）、`open-issues.md` 清条目。配对读数：`uses/loads`
    1.000 → 1.087（槽）与 1.000 → 1.217（payload），四条放置读数与帧字节逐项 Δ0。
+7. **call result 的读回**（条目关闭时落地）：先加 `call-result-load` 事件与门
+   `call-result-load`（三个 pin，零语义改动），再按挡位共享：`.stack` 复用
+   `segmentEntryServing`（原 `payloadSegmentEntry` 改名，两处共用）、`.frame` 复用 `groupReaders`、
+   `.direct` 保持 per-reader 并把重入的理由写进注释。读数 474 → 337 loads（`uses/loads` 1.000 →
+   1.407），`spill-load`／`payload-load` 逐项不变，帧字节只随三个新 pin 增加。
 
 ## 11. 早期信号的实测结论
 
@@ -337,5 +363,5 @@ spill user 保持 per-user load，`spill-load` 事件据实报 `anchor_kind=def_
 
 本条目的症状、机理与验收在本文；`open-issues.md` 曾有它的入口锚点。规则已落进
 `docs/maintenance.md` §1.2.9、`glossary.md` 的 `spill` 行与 `src/z_lowering/BodyPrologue.zig` /
-`src/z_lowering/SuspensionGraph.zig` 的注释，读数在 `perf-baseline.md` §2.36／§2.37，入口锚点随之
-关闭。机制叙述留在本文（本文随当前树更新，不是冻结快照）。
+`src/z_lowering/SuspensionGraph.zig` 的注释，读数在 `perf-baseline.md` §2.36／§2.37／§2.39，入口锚点
+随之关闭。机制叙述留在本文（本文随当前树更新，不是冻结快照）。

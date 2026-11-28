@@ -1200,7 +1200,29 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         if (readers.items.len == 0) continue;
         var groups: ReadGroups = .{};
         defer groups.deinit(self.gpa);
-        try self.unsharedGroups(&groups, readers.items, .def_reader);
+        if (self.layout.call_result_stack.contains(z_inst)) {
+            // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
+            // settles the alloca only then), so the segment's entry serves them all -- including
+            // readers that do not order against each other, which no reader anchor could serve.
+            if (self.segmentEntryServing(z_inst, readers.items)) |entry| {
+                try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
+                try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
+            } else {
+                try self.unsharedGroups(&groups, readers.items, .def_reader);
+            }
+        } else if (self.tables.dispatch_delivery.contains(z_inst)) {
+            // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
+            // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
+            // a suspend point, so no query here can rule that the slot still holds this result when
+            // a reader runs; the reads keep their own loads until a proof exists.
+            try self.unsharedGroups(&groups, readers.items, .def_reader);
+        } else {
+            const def_node = self.emission_order.pos_of.get(z_inst) orelse
+                abortCompilation("a framed call result is not in the emission order: inst={d}", .{@intFromEnum(z_inst)});
+            const entry_root = self.emission_order.bodyEntry(0) orelse
+                return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+            groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
+        }
         const summary = try self.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
             @intFromEnum(z_inst),
@@ -1341,7 +1363,7 @@ fn placeDirectYieldReads(
     if (readers.items.len == 0) return;
     var groups: ReadGroups = .{};
     defer groups.deinit(self.gpa);
-    if (self.payloadSegmentEntry(inst, readers.items)) |entry| {
+    if (self.segmentEntryServing(inst, readers.items)) |entry| {
         try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
         try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
     } else {
@@ -1372,19 +1394,23 @@ fn unsharedGroups(
     }
 }
 
-/// The segment entry one direct resume value's readers can share, or null when the graph cannot
-/// prove it. Three things have to hold, and each of them is a way the load would otherwise read
+/// The segment entry the readers of one direct value can share, or null when the graph cannot prove
+/// it. Two sources ask: a resume value reads the `.resuming` payload, which the driver wrote before
+/// it dispatched, and a call result reads the storage the callee filled at its `ret`, which ran
+/// inside the drive that resumed the caller. Both writes are therefore behind the suspend point's
+/// continuation, and a load at the first instruction of the segment it resumes into reads this
+/// drive's value. Three things have to hold, and each of them is a way the load would otherwise read
 /// storage that does not hold this drive's value yet or no longer does:
 ///
 ///   * the plan recorded a continuation the emitter laid down (`resumedSegmentEntry`);
-///   * that continuation stands behind the yield. A yield that ends a loop body resumes at the loop's
-///     head, whose instruction precedes the yield, and a load there would read what the previous
-///     dispatch left in the payload;
+///   * that continuation stands behind the definition. A yield that ends a loop body resumes at the
+///     loop's head, whose instruction precedes the yield, and a load there would read what the
+///     previous dispatch left in the payload;
 ///   * no suspension separates the entry from a reader, so every reader is in that segment and the
 ///     load has run on every path that reaches it. `crossesSuspend` starts at the entry and cuts the
 ///     paths that come back through it, so a loop carrying the reader around to the same entry does
 ///     not count its own head as a crossing.
-fn payloadSegmentEntry(self: *BodyPrologue, inst: Air.Inst.Index, readers: []const Air.Inst.Index) ?Air.Inst.Index {
+fn segmentEntryServing(self: *BodyPrologue, inst: Air.Inst.Index, readers: []const Air.Inst.Index) ?Air.Inst.Index {
     const pos_of = &self.emission_order.pos_of;
     const entry_node = self.graph.resumedSegmentEntry(pos_of, inst) orelse return null;
     // A node id is an index into the emission order, so the instruction is a table read; a node past
