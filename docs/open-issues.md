@@ -105,7 +105,7 @@ Debug 口径下是实打实地多两条 load。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `4f97f83ca866943fdfc7ea4a08545b01e8affb767e8b0f85cc29b4a338012886`
+指纹 `887eb9b78933548ebd6961d7525e680ec288456fb7c78917b3c838754efca3e2`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
