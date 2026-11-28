@@ -1163,3 +1163,24 @@ preheader，且它的使用者多于一个。改前同形状是两条（每个 r
 iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；`./work/gates.sh`
 **pass=51 red=0**；牙齿 **144/144**。发布档本指纹未复跑，不隐含通过。
 
+### 2.42 direct/`.stack` 段入口的两处读数（2026-11-28，本机，Debug 与 ReleaseFast）
+
+**口径**：源码指纹 `168bed68`。Debug 侧 `ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering"
+./work/run-probe.sh -j2 zcall-result-…`；Release 侧
+`ZIG_CO_IR=opt ZIG_CO_ZFLAGS='-OReleaseFast' ./work/run-probe.sh -j2 zcall-result-frame-if-arms`
+（`conventions.md` §4.1：`opt` 模块只有在 ZFLAGS 里带 `-OReleaseFast` 时才是优化面）。
+
+**段入口的代价面**：`zcall-result-entry-early-exit`（两个 reader 都在 `if (flag == 0) return 0;`
+之后）报 `segment_entry uses=2 loads=1`，pre 模块里那条 `load i32, ptr %slot` 站在 `flag` 测试**之前**：
+早退的那次 drive 付一条 load、不读任何 reader。逐 reader 锚点能省掉这次执行，代价是静态 +1 条（两臂
+形状动态相等、静态 +1）。两个方向是同一取舍曲线的两端，帧槽半边选“每 body 一条”，direct／`.stack`
+选“每段一条”，理由与重开判据在 `closed-issues.md`。
+
+**LLVM 面**：`zcall-result-frame-if-arms` 的 framed 半边（`.frame` 槽，两臂各一条，Debug 报
+`continuation uses=2 loads=2`）在 `-OReleaseFast` 的 `opt` 模块里**合并回一条**：两臂的计算
+（`+7`／`*7`）共享同一条 `load i32` 再 `select`，两臂之间的 store 写的是同一个基址的其它常量偏移
+（BasicAA 能分开）。同一个 case 的 `.stack` 半边在 Release 模块里连槽都没有了（该值只在不需要跨挂起的
+路径上活，槽被提起）。Debug 档相反：`pre` 与 `opt` 同形，重复的 load 一条都合并不掉（§2.41 的形参
+三点读是同一现象）。结论：**能不能让 LLVM 代劳取决于优化级与别名面，不取决于“帧槽／栈槽／payload”
+这个分类**；pass 的放置不能建立在 LLVM 会合并的假设上。
+
