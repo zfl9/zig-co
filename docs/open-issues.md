@@ -60,6 +60,42 @@ store 在更早的段（callee 交付或 resume value save），到段入口时�
 段入口”查询换不到运行时收益。条目留在这里等裁定：若关闭，写进 `closed-issues.md` 并注明“规则 C 的支配
 分析若因别的理由重新开工，最晚共同支配点顺手覆盖此形状”。
 
+### 单 reader 的 direct 值仍把 load 提前到段入口（运行时多执行）
+
+**症状**：`tests-probe/zcall-result-one-conditional-read.zig`——`.stack` 挡位的 call result 只有一个
+reader，且在 `if` 臂内：`call-result-load` 报 `segment_entry uses=1 loads=1`，IR 里那条 load 落在
+**续点段入口**（`ZLabel5`），于是 `flag == 0` 不读它的那次也执行：
+
+```
+ZLabel5:                     ; 段入口
+  %18 = load i32, ptr %5     ; 提前到这里
+  store i32 3, ptr %4
+ZLabel6:
+  %20 = icmp ne i32 %19, 0
+  br i1 %20, label %ZLabel7, label %ZLabel8
+ZLabel7:                     ; 只有这个臂读 r
+```
+
+**机理**：`BodyPrologue.placeDirectYieldReads` 与 `placeCallResultReads` 对**所有** direct 值都先试
+`segmentEntryServing`，不区分几个 reader。段入口在**多 reader** 时是必需的（`if` 两臂之间没有先后，只
+有段入口支配两者），但对**单 reader** 它是纯代价：静态条数相同（1 条），运行时执行次数
+“段进入次数 ≥ reader 执行次数”，且值的 live range 被拉长到跨分支。
+
+**修法**：`readers.len == 1` 时锚点取那条 reader（`kind = def_reader`），段入口只服务多 reader；两条
+direct 半边共用这个判断。仍需一条守卫：reader 的位置必须在定义之后（`pos_of[reader] > pos_of[def]`），
+否则退回今天的形态——yield 结束循环体时续点是环头，环头读者在发射序里早于 yield，那里的 load 会读上一次
+dispatch 的载荷（`segmentEntryServing` 的第二条判据就是这件事）。
+
+**验收**：probe 的 `call-result-load` 行变 `def_reader uses=1 loads=1`，IR 里 load 落进 `ZLabel7`；
+`tests/zfn-call-result-load-{same-segment,if-arms}` 与 `tests/zfn-payload-load-*` 的读数不变（都是两个
+reader 的形状）；新钉一个“单 reader 在条件臂内”的 pin 钉 `def_reader` 与“load 在分支之后”。语料级：
+§2.39 的 `segment_entry` 250 行里 157 行是 `uses=1`，§2.38 的 payload 23 行里 18 行是 `uses=1`，
+这些 def 的 `loads` 不变、`anchor_kind` 变（`segment_entry` → `def_reader`）；`frame-bytes`、放置读数、
+`spill-load` 逐项 Δ0。
+
+**为什么值得做**：静态条数不变、动态只减不增、live range 只减不增——没有取舍面。它与“兄弟臂共享”那条
+相反：那条拿 live range 换静态条数，这条两边都赚，只是今天的判据没区分 reader 个数。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `8cfc84eaa2ec84cf7fdac8dbe305d0158bf5a411415cdde5f508a89112b27e1e`
