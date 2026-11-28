@@ -18,10 +18,18 @@
 `.frame(.call_result)` 挡位（`call-result-placement: total=2 stack=1 frame=1`）。复现：
 `ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zcall-result`。
 
-**机理**：`BodyPrologue.placeCallResultReads` 对每个 zcall 结果调 `placeReads(.slot = …)`，后者每 reader
-一条 `loadRedirect`（`appendLoad` + `loads_before.add(reader, load)`）。三种槽由
-`SlotLayout.Placement.callResult` 选：`.stack`（caller 的 entry-zone alloca，读与交付同段）、
-`.frame(.call_result)`（读跨挂起）、`.direct(dispatch)`（loop-switch 槽，由 dispatch 每次 drive 重写）。
+**机理**：`BodyPrologue.placeCallResultReads` 只服务 `PlanTables.call_result_frame_requests`，对每个
+结果调 `placeReads(.slot = …)`，后者每 reader 一条 `loadRedirect`（`appendLoad` +
+`loads_before.add(reader, load)`）。这些站点由 `SlotLayout.Placement.callResult` 分三个挡位：
+`.stack`（caller 的 entry-zone alloca，读与交付同段）、`.frame(.call_result)`（读跨挂起）、
+`.direct(dispatch)`（`switch_dispatch` 的 loop-switch 槽；`call-result-placement` 的 `direct=` 把这个
+挡位与四个 `CallResultTarget` 形状合计，但只有它进请求表）。
+
+**另外四个 direct 形状不进本条目**：`Delivery.CallResultTarget` 的 `result`（`return zcall …`，没有读者）、
+`container`（callee 直接写容器槽，容器的读者由 `placeContainerReads` 服务——那是 `value_container`
+来源，判词在 `closed-issues.md`）、`store`（callee 直接写用户目的地，之后读到的是用户自己的 load，永不
+可代合并），以及 `dispatch` 之外的普通读者（由本条目覆盖）。所以“call result 的 load 可共享”只涉及
+`.stack`／`.frame`／`.direct(dispatch)` 三个挡位。
 
 **为什么可做**（修正 `closed-issues.md` 原来的第 ② 条）：共享需要的不是“body 里一条可定位的 store”，
 而是“该存储在续点之后持有本次调用的值”。交付契约给出这一点——callee 通过 spawn 时传入的结果指针写
@@ -32,8 +40,10 @@
   （`SuspensionGraph.resumedSegmentEntry`），一条 load 服务全部 reader（含彼此无序的 `if` 两臂）；
 - `.frame(.call_result)`：与 framed resume value 同形——`groupReaders`／`preheaderFor`，位置守卫用
   `pos_of[z_call]`（交付在续点之前，所以这个界是保守的）；
-- `.direct(dispatch)`：写者是 dispatch（entry zone 每次 drive 重写 loop-switch 槽），不是 callee；读同段
-  这一点与 `.stack` 相同，但“哪一个 dispatch 写它、写点是否在每个 reader 之前”要单独证明后才可挂段入口。
+- `.direct(dispatch)`：写者仍是 callee（`Emitter.callResultLocation` 把 `loopSwitchSlot` 交给它），写点在
+  续点之前，与 `.stack` 相同；但这个槽同时是环的操作数槽——switch head 与 `switch_dispatch` 会在重入时
+  写它，而重入是**回边不是挂起点**，`liveAcrossSuspend` 看不到。所以这一挡位要额外一条“从交付到 reader
+  之间没有重入写”的证明（或把锚点限制在没有重入路径的段内）；证不出来就保持 per-reader。
 
 **修法**：把 `placeDirectYieldReads` 的锚点部分抽成参数化过程（“段入口 + 全 reader 可达”），`.stack`
 挡位复用它；`.frame` 挡位直接复用 `groupReaders`；`.direct` 挡位先给出上面那条证明或保持 per-reader。
