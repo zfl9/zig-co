@@ -875,6 +875,51 @@ fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, ent
     return found;
 }
 
+/// What one definition's load grouping came to: the group the emitter reaches first, and the totals
+/// its counter line reports. The caller prints the line, because its format literal is where the
+/// event's name lives -- the log-schema gate reads that literal off the `log` call, and a helper that
+/// formatted it would leave the event invisible to the gate.
+const LoadSummary = struct {
+    anchor: Air.Inst.Index,
+    kind: ReadAnchorKind,
+    uses: u32,
+    loads: u32,
+};
+
+/// Lay down one load per group and point every member at it.
+///
+/// The three sources of grouped reads group their readers differently -- a slot's groups follow the
+/// bodies and cycle containers the readers run in, a direct source's load stands at a segment entry
+/// -- but the emission has one shape, so the sources share it and only their report differs.
+fn installGroupedLoads(
+    self: *BodyPrologue,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    groups: *const ReadGroups,
+) FailureChannel.Error!LoadSummary {
+    var walker: RefRewriter = .{ .sema = self.sema };
+    const load_ty_ref = Air.internedToRef(def_ty.toIntern());
+    for (groups.groups.items) |group| {
+        const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
+        try self.loads_before.add(self.gpa, group.anchor, load);
+        for (group.members.items) |user| {
+            try self.redirectRead(&walker, user, def, load.toRef());
+        }
+    }
+    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+        "a grouped load has no anchor: inst={d}",
+        .{@intFromEnum(def)},
+    );
+    const first_group = groups.groups.items[first];
+    return .{
+        .anchor = first_group.anchor,
+        .kind = first_group.kind,
+        .uses = groups.totalMembers(),
+        .loads = @intCast(groups.groups.items.len),
+    };
+}
+
 /// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
 /// it; the emitter replays that store where the definition is laid down. The readers a suspension
 /// separates from the definition then name the loads that read the slot back, and those loads are
@@ -1109,6 +1154,12 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 
 /// A call result lands in the caller-side slot the frame reserved for it, in the alloca that
 /// serves the reads in this segment, or in the loop switch's slot a dispatch re-enters.
+///
+/// The callee writes that storage at its `ret`, through the result pointer the call hands it, so the
+/// write is behind the call site's continuation however the reads are placed; a load may therefore
+/// stand anywhere the reads are reachable from. The `call-result-load` line reports the shape a
+/// definition took, one line per definition that lays at least one load: `loads` equal to `uses` is
+/// the reader-per-load fallback, and the gap between them is the sharing the placement proved.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.tables.call_result_frame_requests.items) |z_inst| {
         const site: CallSite = requirePresent(
@@ -1138,7 +1189,26 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
         };
-        try self.placeReads(z_inst, callee_result_ty, .{ .slot = slot_ptr });
+        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer readers.deinit(self.gpa);
+        var user_cursor = self.emission_order.users.cursor(z_inst);
+        while (user_cursor.next()) |user| {
+            if (user == z_inst) continue;
+            if (!self.isEmittedRead(z_inst, user)) continue;
+            try readers.append(self.gpa, user);
+        }
+        if (readers.items.len == 0) continue;
+        var groups: ReadGroups = .{};
+        defer groups.deinit(self.gpa);
+        try self.unsharedGroups(&groups, readers.items, .def_reader);
+        const summary = try self.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups);
+        log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+            @intFromEnum(z_inst),
+            @intFromEnum(summary.anchor),
+            summary.kind.token(),
+            summary.uses,
+            summary.loads,
+        });
     }
     return;
 }
@@ -1225,26 +1295,13 @@ fn placeGroupedYieldReads(
         abortCompilation("a yield whose resume value takes a slot is not in the emission order: inst={d}", .{@intFromEnum(inst)});
     var groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
-    var walker: RefRewriter = .{ .sema = self.sema };
-    const load_ty_ref = Air.internedToRef(yield_ty.toIntern());
-    for (groups.groups.items) |group| {
-        const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
-        try self.loads_before.add(self.gpa, group.anchor, load);
-        for (group.members.items) |user| {
-            try self.redirectRead(&walker, user, inst, load.toRef());
-        }
-    }
-    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
-        "a framed yield with readers has no load group: inst={d}",
-        .{@intFromEnum(inst)},
-    );
-    const first_group = groups.groups.items[first];
+    const summary = try self.installGroupedLoads(inst, yield_ty, slot_ptr, &groups);
     log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
-        @intFromEnum(first_group.anchor),
-        first_group.kind.token(),
-        groups.totalMembers(),
-        @as(u32, @intCast(groups.groups.items.len)),
+        @intFromEnum(summary.anchor),
+        summary.kind.token(),
+        summary.uses,
+        summary.loads,
     });
 }
 
@@ -1288,32 +1345,31 @@ fn placeDirectYieldReads(
         try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
         try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
     } else {
-        for (readers.items) |reader| {
-            try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = .def_reader });
-            try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
-        }
+        try self.unsharedGroups(&groups, readers.items, .def_reader);
     }
-    var walker: RefRewriter = .{ .sema = self.sema };
-    const load_ty_ref = Air.internedToRef(yield_ty.toIntern());
-    for (groups.groups.items) |group| {
-        const load = try self.writer.appendLoad(load_ty_ref, storage_ptr.toRef());
-        try self.loads_before.add(self.gpa, group.anchor, load);
-        for (group.members.items) |user| {
-            try self.redirectRead(&walker, user, inst, load.toRef());
-        }
-    }
-    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
-        "a direct yield with readers has no load group: inst={d}",
-        .{@intFromEnum(inst)},
-    );
-    const first_group = groups.groups.items[first];
+    const summary = try self.installGroupedLoads(inst, yield_ty, storage_ptr, &groups);
     log.debug("payload-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
-        @intFromEnum(first_group.anchor),
-        first_group.kind.token(),
-        groups.totalMembers(),
-        @as(u32, @intCast(groups.groups.items.len)),
+        @intFromEnum(summary.anchor),
+        summary.kind.token(),
+        summary.uses,
+        summary.loads,
     });
+}
+
+/// One group per reader, the fallback both direct sources share: a load the graph could not prove
+/// belongs at a shared anchor stays at the reader that consumes it, and the count line then reports
+/// `loads` equal to `uses`.
+fn unsharedGroups(
+    self: *BodyPrologue,
+    groups: *ReadGroups,
+    readers: []const Air.Inst.Index,
+    kind: ReadAnchorKind,
+) FailureChannel.Error!void {
+    for (readers) |reader| {
+        try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = kind });
+        try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
+    }
 }
 
 /// The segment entry one direct resume value's readers can share, or null when the graph cannot

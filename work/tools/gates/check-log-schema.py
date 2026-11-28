@@ -63,6 +63,7 @@ EVENTS = {
     "param-root-set",
     "spill-load",
     "payload-load",
+    "call-result-load",
     "plan",
     "plan-audit-fail",
     "unlowered",

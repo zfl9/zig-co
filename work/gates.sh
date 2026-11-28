@@ -467,6 +467,12 @@ gate spill-load python3 "$G/check-spill-load.py"
 # own load -- the count line reports which shape ran, and only the pre-optimization IR says where the
 # load sits (work/tools/gates/check-payload-load.py).
 gate payload-load python3 "$G/check-payload-load.py"
+# Call-result load placement: the callee writes the result through the pointer the call hands it, and
+# every reader used to read it back with its own load. The write is behind the call site's
+# continuation, so the segment's entry serves readers that do not order (the two arms of an `if`) and
+# a framed result's reads are grouped like a spilled value's; only the pre-optimization IR says where
+# the load sits (work/tools/gates/check-call-result-load.py).
+gate call-result-load python3 "$G/check-call-result-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their

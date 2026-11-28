@@ -2737,5 +2737,86 @@ PY
         python3 "$TOOLS/check-payload-load.py" "$T/payload_load_ir"
 fi
 
+# Call-result load: the count line is the only statement of how many loads one call result's readers
+# cost, and a value with no line reads as zero, so a deleted line has to fail rather than pass as
+# "nothing to check". The run directory is the gate's own (a prior
+# `./work/gates.sh --only call-result-load` run), like the two cases above.
+prepare call_result_load
+call_result_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-call-result-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    call_result_run="$candidate"
+done
+if [ -z "$call_result_run" ]; then
+    echo "SWEEP SKIP call_result_load: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$call_result_run/." "$T/call_result_load/"
+    call_result_log="$(grep -ls 'call-result-load:' "$T"/call_result_load/t_*.c.log | head -1)"
+    python3 - "$call_result_log" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "call-result-load:" not in line]
+p.write_text("".join(lines))
+PY
+    expect_red call_result_load 'stopped being counted' \
+        python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load"
+fi
+
+# Call-result load: a caller that spends more loads through the result pointer than its count line
+# claims. The pointer is found the way the gate finds it -- the child call's loaded pointer argument
+# -- and a second copy of the load through it is inserted, which is the shape a grouping regression
+# leaves behind when the segment entry falls back to one load per reader.
+prepare call_result_load_ir
+call_result_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-call-result-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    call_result_run="$candidate"
+done
+if [ -z "$call_result_run" ]; then
+    echo "SWEEP SKIP call_result_load_ir: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$call_result_run/." "$T/call_result_load_ir/"
+    python3 - "$T/call_result_load_ir" "$TOOLS/check-call-result-load.py" <<'PY'
+import importlib.util, pathlib, re, sys
+# Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
+# in its own body, which is too late for its own compilation.
+sys.dont_write_bytecode = True
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("call_result_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+case = "zfn-call-result-load-same-segment"
+for ir_path in sorted(root.glob("t_*.pre.ll")):
+    lines = ir_path.read_text(errors="replace").splitlines(True)
+    body = gate.function_body("".join(lines), f"{case}.worker")
+    if body is None:
+        continue
+    storage = gate.result_storage(body, case)
+    keys = gate.storage_keys(body)
+    worker = re.compile(r"^define [^\n]*@" + re.escape(case) + r"\.worker\([^\n]*\{$")
+    start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
+    if start is None:
+        sys.exit("missing the same-segment pin's define line")
+    # `function_body` starts right after the define line's `{`, so its first `splitlines` entry is the
+    # empty remainder of that line and body line `i` is file line `start + i`.
+    for index, line in enumerate(body.splitlines(True)):
+        fact = gate.LOAD.match(line)
+        if fact is None or keys.get(fact.group(3), fact.group(3)) != storage:
+            continue
+        lines.insert(start + index + 1, line)
+        ir_path.write_text("".join(lines))
+        break
+    else:
+        sys.exit("the fixture case no longer loads the call result")
+    break
+else:
+    sys.exit("missing the same-segment pin's module: the gate ran no pins")
+PY
+    expect_red call_result_load_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_ir"
+fi
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

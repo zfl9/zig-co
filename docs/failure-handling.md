@@ -389,6 +389,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   是这一半的收益观测面，`uses == loads` 就是回退形态。`check-payload-load.py`（门 `payload-load`）
   拿它和 pre-opt IR 里通过 payload 指针的 load 数对账。`spill-load` 与 `payload-load` 的分工是存储：
   前者数帧槽的读回，后者数 payload 的读回，同一个 `@yield` 只会出现在其中一行。
+- `call-result-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 第三个存储：每个
+  `zcall` 结果一行（只覆盖进 `call_result_frame_requests`、因而由本 pass 铺读回 load 的站点；直接投递
+  给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `Delivery.CallResultTarget`），字段与
+  `spill-load` 相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
+  结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
+  `anchor_kind` 用同一个闭集，当前形状是每个 reader 一条 load（`def_reader`），因此 `uses == loads`；
+  `uses/loads` 是这一半的收益观测面。`check-call-result-load.py`（门 `call-result-load`）拿它和
+  pre-opt IR 里通过结果指针的 load 数对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。
