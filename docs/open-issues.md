@@ -35,16 +35,30 @@ store 在更早的段（callee 交付或 resume value save），到段入口时�
 “段入口替代”，复用 `BodyPrologue.segmentEntryServing` 的判据形状（它现在按 def 取续点段，这里要按组
 取成员所在段的入口——`SuspensionGraph` 需要一条“节点所在段的入口”查询，或按最近的支配挂起点反推）。
 
-**验收**：`zfn-spill-load-if-arms` 从 `def_reader` 2 条变 `segment_entry` 1 条，门 `spill-load` 的
-期望值随之翻转（那条钉本来就是“这一形状不共享”的反向钉，翻转要同时改它的注释与门）；
-`zcall-result-frame-if-arms` 的 `continuation` 行变 `segment_entry uses=2 loads=1`；`zfn-call-result-load-*`
-三个 pin 与 `zfn-payload-load-*` 的读数不变（那些形状同段同 body 或已被 direct 覆盖）。语料级：§2.39 的
-`continuation` 65 个 def 里 6 个是 `uses=2 loads=2`，上限是省 6 条（占 337 的 1.8%），实际取决于它们是否
-真在同一段内。回归面：`spill-load`、`payload-load`、`call-result-load` 三道门与三套 pin 全绿。
+**收益只有静态条数**：两臂互斥，运行时每次进段只执行**一条** load——换成段入口之后仍然是一条
+（若只有其中一条臂读这个值，段入口反而会多执行一次）。所以这个形状的差别是：
 
-**重开判据（若暂不做）**：形状本身“理论上存在收益、ROI 低”就够做——判据是 `spill-load` 的
-`anchor_kind` 分布里 `def_reader`／`continuation` 同段多 body 的占比；若某个语料把它推到可观比例，
-或某处已经需要“节点所在段入口”这条查询（第二次消费者），就按上面修法落地。
+| 维度 | 现状（每臂一条） | 段入口（一条） |
+|---|---|---|
+| 静态条数 | 2 | **1** |
+| 运行时执行次数 | 每次进段 1 次 | 每次进段 1 次（只有一条臂读时 **更多**） |
+| 值的 live range | 在臂内，短 | **跨分支**，多一个活跃值（可能多寄存器／多 spill） |
+| 帧字节／放置读数 | — | Δ0 |
+
+**为什么它可能不值得做**：`groupReaders` 把 load 放在**最早的 reader** 上，这本身就是“尽量晚、尽量
+短 live range”的做法，和 spill 半边“同体多 reader 共享”不是同一件事——后者的 reader 在同一条执行
+路径上，共享是纯赚（动态次数不变、静态更少、live range 不变）；兄弟臂则是互斥路径，共享只省静态条数，
+还付 live range。要真正改善（既省条数又不延长 live range）需要“支配全部读者的**最晚**位置”，那是
+`closed-issues.md` 里规则 C 的指令级支配分析；段入口只是最保守的那个支配点，等价于把 load 提前。
+
+**验收（若做）**：`zfn-spill-load-if-arms` 从 `def_reader` 2 条变 `segment_entry` 1 条，门 `spill-load`
+的期望值随之翻转（那条钉本来就是“这一形状不共享”的反向钉，翻转要同时改它的注释与门）；
+`zcall-result-frame-if-arms` 的 `continuation` 行变 `segment_entry uses=2 loads=1`。语料级静态上限：§2.39
+的 `continuation` 65 个 def 里 6 个是 `uses=2 loads=2`，即最多省 6 条（337 的 1.8%）。
+
+**倾向判词：不做**——收益只剩静态条数，动态次数不变或更差，还付 live range；单独为它引入“节点所在
+段入口”查询换不到运行时收益。条目留在这里等裁定：若关闭，写进 `closed-issues.md` 并注明“规则 C 的支配
+分析若因别的理由重新开工，最晚共同支配点顺手覆盖此形状”。
 
 ## 2. 当前水线（唯一基准）
 
