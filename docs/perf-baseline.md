@@ -1193,8 +1193,8 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 
 **口径**：源码指纹 `62bba5f2`。Debug 侧 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`；
 探针对照 `ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j8 …`。
-语料是同一 739 例配对：741 例的总数里减去两个新钉（`zfn-call-result-load-loop`、
-`zfn-payload-load-loop`，各 1 条 load）。
+语料是同一 739 例配对：742 例的总数里减去三个新钉（`zfn-call-result-load-loop`、
+`zfn-payload-load-loop` 各 1 条 load，`zfn-call-result-load-loop-resume` 2 条）。
 
 **改了什么**：`BodyPrologue.placeDirectYieldReads` 与 `placeCallResultReads` 的 `.stack` 分支改调
 `groupReaders`，与帧槽／`.frame` 共用同一套分组与 `preheaderFor`；`directAnchor`／
@@ -1213,6 +1213,7 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 | `resume-value-direct-two-records`（同 body 两 reader） | `segment_entry 2/1` | `body_first 2/1` |
 | `resume-value-direct-if-arms`（两 `if` 臂） | `segment_entry 2/1` | `def_reader 2/2`（每臂一条） |
 | `resume-value-loop-body`（环含 `@yield`） | `def_reader 1/1` | **不变**：preheader 被 `def_node` 拒，per-reader 是强制的 |
+| `zcall-result-loop-resume-refused`（环内有 `zcall`，续点在容器内） | 未计 | `continuation 2/2`，两条 load 都留在环内：preheader 被 `driveRootsAtOrBefore` 拒（根站在容器内） |
 | `zspill-one-reader-loop`／`zspill-arm-and-join` | `container 1/1`／`continuation 2/2` | **逐项相同** |
 
 **语料读数**（同 739 例；`anchor_kind` 按 def 的最早一组计）：
@@ -1224,7 +1225,7 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 | `payload-load` 行数 ／ uses ／ loads | 24 ／ 29 ／ 24 | 24 ／ 29 ／ **28**（+4） |
 | `payload-load` 的 `anchor_kind` | `segment_entry` 5 ／ `def_reader` 19 | `def_reader` 23 ／ `body_first` 1 |
 | `spill-load` | 345 ／ 438 ／ 403（`def_reader` 311 ／ `continuation` 9 ／ `body_first` 22 ／ `container` 3） | **逐项相同** |
-| `frame-bytes` total（741 例） | 22372（739 例） | **22376**（+4 = 两个新钉的帧；本项不动槽版式） |
+| `frame-bytes` total（742 例） | 22372（739 例） | **22398**（+26 = 三个新钉的帧：+4 ＋ 环内续点 case 的 22；本项不动槽版式） |
 
 **读法**：`loads` 的 +99 全部来自兄弟 body 形状——原来一个 def 一条段入口 load，现在每个 body 各
 一条；这些 load 只在各自那条路径上执行，所以**动态次数不增**（每次进段的执行次数相等，进段但不读任何
@@ -1232,9 +1233,10 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 `body_first` 从 6 涨到 33）。环内单 reader 的两个形状从每迭代一条变成每进环一条，这正是
 `groupReaders` 的 preheader 挡位；`zcall` 之后的环能拿到它，靠的是 `driveRootsAtOrBefore` 的放宽。
 `spill-load` 逐项不变说明槽聚集的既有形状没有被这次放宽改动，`frame-bytes` 只随新钉增加说明本项
-不碰版式。
+不碰版式。环内续点的钉子（`zfn-call-result-load-loop-resume`）把放宽的边界钉在反方向：容器里站着
+一个 drive 根时 preheader 必须被拒，两条 load 留在环内；把任一条提到环前，门会报“load 不在环内”。
 
-**同批水线（Debug，`62bba5f2`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **741/741**；
+**同批水线（Debug，`62bba5f2`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **742/742**；
 `./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **122/122**（z_lowering 73/73，新增
 `driveRootsAtOrBefore` 一例）；`run-iterator.sh` 19/19、`run-iterator-reject.sh` 18/18；
 `./work/run-shape.sh` 156/156；`./work/gates.sh` **51/51 red=0**；牙齿 **144/144**。发布档本指纹未复跑，

@@ -426,14 +426,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   resume value 变体）。“def 在容器内、user 在容器外”对寄存器值构造不出来（操作数只能引用更早的
   指令、body 指令连续、作用域不离开 body），位置判据因此没有自己的红例；同侧由“容器内 def 的
   load 留在容器内”那条 pin 钉住。
-- `work/tools/gates/check-call-result-load.py`（门 `call-result-load`）读 5 个 pin 的 pre-opt IR 与
+- `work/tools/gates/check-call-result-load.py`（门 `call-result-load`）读 6 个 pin 的 pre-opt IR 与
   `call-result-load` 计数行：结果指针按“child 调用的实参里，被 caller load 的那一个”定位，**按指针命
   名的存储比较**而不是 SSA 名（帧槽地址在每次 drive 里重派生，callee 拿到的是新 GEP，读者用的是
   prologue 那条），断言 IR 里通过它的 load 数 == 计数行、每条 load 都被读、每条 reader 都铺在 load
   之后、`anchor_kind` 与 `(uses, loads)` 对得上。pin 还按形状断言落点：单 reader 的 pin 要 load 落在
   **分支之后的 block 内**（与它的读者同块），环 pin 要 load 的 block 是**preheader**（它以 `br label`
-  进环、且后面的 block 有回边），兄弟臂 pin 要两条 load 分处两个 block。五个 pin 是
-  `tests/zfn-call-result-load-{same-segment,if-arms,frame,one-reader,loop}.zig`。
+  进环、且后面的 block 有回边），兄弟臂 pin 要两条 load 分处两个 block，环内续点 pin 要每条 load 落在
+  **包含其读者的最内层回边区间**里（环内 `zcall` 的续点是容器内的根，preheader 必须被拒）。六个 pin
+  是 `tests/zfn-call-result-load-{same-segment,if-arms,frame,one-reader,loop,loop-resume}.zig`。
 - `work/tools/gates/check-payload-load.py`（门 `payload-load`）读 4 个 pin 的 pre-opt IR 与
   `payload-load` 计数行：payload 指针按“task 参数 → `.resuming` union 字段 0”的 GEP 链定位，断言
   IR 里通过它的 load 数 == 计数行、每条 load 都被读、每条 reader 都铺在 load 之后、`anchor_kind`
