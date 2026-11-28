@@ -26,14 +26,15 @@ Shape probes (each header states its expected result or rejection):
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
-the callee before the caller resumes -- the caller's body holds no store to it -- so its reads could
-share a load the same way a resume value's do. Today `placeCallResultReads` gives every reader its
-own.
+the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
+a load the way a resume value's do. `placeCallResultReads` puts `.stack` reads at the segment's entry
+and groups `.frame` reads like a spilled value; `.direct` (a loop-switch slot) keeps one load per
+reader, because a re-entry writes another operand into it.
 
 | file | shape | measured |
 |---|---|---|
-| `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; the caller's IR loads the slot twice |
-| `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear, one load for its single reader |
+| `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 segment_entry`, and the caller's IR holds one load |
+| `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`segment_entry`), one load each |
 
 Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
 `spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is
