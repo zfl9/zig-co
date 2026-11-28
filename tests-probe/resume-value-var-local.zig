@@ -1,8 +1,11 @@
-// `var v = @yield()` gives the resume value a direct gear and `v` an `alloc` gear, and they are
-// separate decisions: the value is read by the store that initializes `v` in the continuation segment,
-// while the alloca itself is issued before the yield and first accessed after it, so `v` is promoted
-// (`alloc-placement frame=1`). Later assignments (`v.xx = 10`) write the promoted local, not the
-// resume value, so they never touch the payload or a resume slot.
+// `var v = @yield()` gives the resume value a direct gear and `v` an `alloc` gear, and the two
+// decisions do not share an anchor: the value's reads are the initializing store, in the continuation
+// segment, while the promotion is asked of the **alloca** (`AllocStorage.noteCrossesSuspend` starts at
+// `alloc_inst`). Sema creates the var's storage first and lowers the initializer into it, so the
+// alloca runs in the drive before the yield and its first access is behind the resume: the storage
+// the pointer names is gone by then, which is what `alloc-promotion reason=crosses_suspend` says.
+// `resume-value-var-after-yield.zig` is the control -- same value flow, `var` after the yield, stack.
+// Later assignments (`v.xx = 10`) write the promoted local, not the resume value.
 const std = @import("std");
 
 pub const ZContext = struct {

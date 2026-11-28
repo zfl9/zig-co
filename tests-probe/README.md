@@ -38,6 +38,8 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-two-yields.zig` | two yields, one `add` reads both | `total=2 direct=1 frame=1`; `spill-load: anchor_kind=continuation uses=1 loads=1` for the first |
 | `resume-value-var-local.zig` | `var v = @yield(); v.xx = 10;` | `total=1 direct=1` and `alloc-placement frame=1`: the assignment writes the promoted local, not the resume value |
 | `resume-value-var-second-yield.zig` | the reader is the store `v = x` after a second yield | `total=2 direct=1 frame=1`; the framed value's one load sits at its continuation |
+| `resume-value-var-after-yield.zig` | the same value flow with the `var` created after the yield | `alloc-placement stack=1` and `total=1 direct=1`: the alloca's own position decides the `var`'s gear, not the value's |
+| `resume-value-var-declared-first.zig` | `var` written before the yield, reassigned after | `alloc-placement frame=1`: here the storage really does hold a value across the drive, so the promotion is not over-conservative |
 
 Direct-return result-pointer control (measured 2026-10-29): `zcall-result-chain-alias.zig` runs
 `leaf -> middle -> outer` with `Result = u32` and every layer `return zcall ...`. It is the
