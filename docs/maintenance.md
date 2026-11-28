@@ -311,8 +311,12 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `BodyPrologue.readerRepeatsWithinDrive`：只服务非 cleanup reader，`hasCycleWithinDrive` 答同
   drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、属主链断/环
   都是内部不变量（`abortCompilation`），不是可回退的答案。
-- 放置四态：reader 旁、cleanup entry、容器 preheader、序言；preheader 只在单根且容器在该根之后，
-  多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
+- 放置四态：body（该 body 最早 reader 旁，一个 body 一条）、cleanup entry、容器 preheader、序言；
+  body 态用 `BodyPrologue.groupByBody`——与落槽值同一份分组（按 `readerBodyId` 分 body、按发射序取
+  最早 reader、`anchorReachesInSegment` 为假才开新组），区别只在形参槽没有 def store，所以不需要
+  `def_node` 守卫，也不需要 `preheaderFor`（重复 reader 已由 `classify` 取走）。一列多读因此是静态
+  −(k−1)、动态不变；同一 block 的多读是纯赚（原来每次进块执行 k 条）。preheader 只在单根且容器在该根
+  之后，多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
   `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
@@ -341,8 +345,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   落点，因为 `Emitter.assertSplicesLaid` 在 walk 结束时要求每张表的登记总数等于已铺下条数；
   `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
   store 查询点。
-- 测试：`work/tools/gates/check-zfn-param-load.py` 的 reader／prologue／preheader／
-  switch-preheader／cleanup-entry 五种 pin（preheader 分首驱根与 continuation-root 两侧；
+- 测试：`work/tools/gates/check-zfn-param-load.py` 的 body／prologue／preheader／
+  switch-preheader／cleanup-entry 五种 pin（`one-body` 是 body 态的多 reader 侧：1 条 load 且
+  它的使用者多于一个；preheader 分首驱根与 continuation-root 两侧；
   cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、
   同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”，
   并要求两条事件同 `body_id`／`first_inst`），

@@ -19,11 +19,13 @@
   **刻意不声明 `noalias`**（理由在 `EmittedBody.assertHiddenRegionsStayTyped` 的 doc），且相邻 use 之间
   常隔 `zcall`、cancel 门、`zspawn` 这类调用与 store。多读一次帧槽 LLVM 既不能证明同址也不能跨调用
   保活，所以共享必须由 pass 自己做，不能指望 GVN。
-- **形参是特例**：`ParamReaders` 的四态放置（reader／cleanup entry／容器 preheader／序言）已经证明
-  这套“按执行位置分组、每组一条 load、组内全部重定向”是可行的。spill 路径与它的差别不在发射能力
-  （两者共用 `LoadsBefore`／`redirectRead`／`assertSplicesLaid`），而在**分组判据**：形参槽在 body
-  跑第一句之前就由调用者写好，spill 槽的写点在 body 内部。后者并不比前者难：槽的地址从不出现在
-  AIR 操作数里，所以没有指针别名、逃逸或“第二个写者”的形状，见 §6.0。
+- **形参是特例**：`ParamReaders` 的四态放置（body——该 body 最早 reader／cleanup entry／容器
+  preheader／序言）已经证明这套“按执行位置分组、每组一条 load、组内全部重定向”是可行的。spill 路径
+  与它的差别不在发射能力（两者共用 `LoadsBefore`／`redirectRead`／`assertSplicesLaid`，body 分组
+  现在也共用 `groupByBody`），而在**分组判据**：形参槽在 body 跑第一句之前就由调用者写好，spill 槽
+  的写点在 body 内部，所以 preheader 一侧多一条“锚点在 store 之后、且不在 store 的外层”的判据。
+  后者并不比前者难：槽的地址从不出现在 AIR 操作数里，所以没有指针别名、逃逸或“第二个写者”的形状，
+  见 §6.0。
 - **判据比条目里写的多一条**：`@yield`／`zcall` 的续点是 drive 的**重新进入点**，挂在锚点上的 load 在
   resume 驱动里不执行，所以“组员必须能从锚点一次到达而不穿挂起点”是硬条件，不是优化。条目里“两个
   reader 之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。

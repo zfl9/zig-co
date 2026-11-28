@@ -283,7 +283,9 @@ const ParamReaders = struct {
     }
 
     /// Lay down the one field pointer the parameter's loads share, then one load per placement
-    /// its readers were sorted into. The all-uses sweep closes the parameter: it is the audit for
+    /// its readers were sorted into -- one per body for the ordinary readers, one per cleanup body,
+    /// one per cycle container, and the single prologue load that replaces all of them when the
+    /// cycle proof falls back. The all-uses sweep closes the parameter: it is the audit for
     /// a reference the users index did not report, and it has to run after every placement.
     /// Between them it would re-point the readers whose own redirect has not been written yet --
     /// cleanup groups and container preheaders both sit after the prologue -- and their
@@ -298,7 +300,6 @@ const ParamReaders = struct {
         inst_count: u32,
     ) FailureChannel.Error!void {
         const field = FrameLayout.paramSlotFieldAt(slot_pos);
-        const arg_ty = AirView.dataOf(prologue.sema, arg_inst).arg.ty.toType();
         // All placements share the one field pointer; the loads differ only in where they run.
         const field_ptr = try FrameLayout.emitParamFieldPtr(prologue.pt, prologue.writer, prologue.frame_ptr_inst, arg_inst, field);
         try prologue.emitted_body.append(prologue.gpa, field_ptr);
@@ -341,8 +342,19 @@ const ParamReaders = struct {
                     try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
                 }
             }
-            for (self.plain_readers.items) |user| {
-                try prologue.loadRedirect(&walker, user, arg_inst, arg_ty, field_ptr);
+            // Ordinary readers group by body like a spilled value's, because a parameter's slot
+            // supports the same argument: it is filled before the first drive and never stored in
+            // the body, so an earlier reader in the same body is behind every later one, and the
+            // only separation left is a drive that resumes between them. `classify` already took
+            // the readers that repeat inside a drive, so no group here can reach a preheader.
+            var body_groups = try prologue.groupByBody(self.plain_readers.items, .def_reader);
+            defer body_groups.deinit(prologue.gpa);
+            for (body_groups.groups.items) |group| {
+                const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
+                try prologue.loads_before.add(prologue.gpa, group.anchor, load);
+                for (group.members.items) |user| {
+                    try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
+                }
             }
         }
 
@@ -769,12 +781,36 @@ const ReadGroups = struct {
 ///
 /// `def_node` is the definition's emission position, which is where its slot store runs; the
 /// preheader guard compares it with the container's position.
+///
+/// The body grouping is the part a frame parameter's readers share (`ParamReaders.emit`): its slot
+/// is written before the first drive and never in the body, so only the drive-resume question above
+/// applies to it, and the preheader step is already covered by `ParamReaders.classify`.
 fn groupReaders(
     self: *BodyPrologue,
     def_node: u32,
     readers: []Air.Inst.Index,
     unshared: ReadAnchorKind,
     entry_root: u32,
+) FailureChannel.Error!ReadGroups {
+    var groups = try self.groupByBody(readers, unshared);
+    errdefer groups.deinit(self.gpa);
+    for (groups.groups.items) |*group| {
+        if (try self.preheaderFor(group, def_node, entry_root)) |container| {
+            group.anchor = container;
+            group.kind = .container;
+        }
+    }
+    return groups;
+}
+
+/// The body-grouping half of `groupReaders`: one group per body, anchored at that body's earliest
+/// reader, and a new group for a reader no earlier anchor in its body reaches without a suspension.
+/// A group of several members reports `body_first`; the caller decides whether a later step moves
+/// it.
+fn groupByBody(
+    self: *BodyPrologue,
+    readers: []Air.Inst.Index,
+    unshared: ReadAnchorKind,
 ) FailureChannel.Error!ReadGroups {
     const pos_of = &self.emission_order.pos_of;
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
@@ -811,10 +847,6 @@ fn groupReaders(
     }
     for (groups.groups.items) |*group| {
         if (group.members.items.len > 1) group.kind = .body_first;
-        if (try self.preheaderFor(group, def_node, entry_root)) |container| {
-            group.anchor = container;
-            group.kind = .container;
-        }
     }
     return groups;
 }

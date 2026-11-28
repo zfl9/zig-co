@@ -38,13 +38,13 @@ loop-switch slot) keeps one load per reader, because a re-entry writes another o
 | `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | the framed one `continuation uses=2 loads=2` (one per arm body), the stack one `segment_entry uses=2 loads=1`: the remaining gap is the frame gear's per-body anchor |
 | `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `def_reader uses=1 loads=1` with the load inside the arm: a single reader is its own anchor, so the load runs only where the value is read |
 
-Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half places one load per reader.
-Whether that is the optimum depends on the readers' shape -- one reader, one load; several readers in
-one body, currently one load each.
+Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
+that body's earliest reader, the way the frame-slot half does. The probe keeps that rule visible: the
+two loads after the first reading were what the placement emitted before the body grouping existed.
 
 | file | shape | measured |
 |---|---|---|
-| `zparam-read-three-times.zig` | one parameter read three times in one block, behind a suspension | three `load i32` in the caller's body, in `pre` and in `opt` alike: the parameter half has no same-body grouping |
+| `zparam-read-three-times.zig` | one parameter read three times in one block, behind a suspension | one `load i32` in the caller's body, in `pre` and in `opt` alike, read by all three uses; before the body grouping the same shape carried three |
 
 Frame-slot shapes evaluated for the load census (`./work/run-probe.sh -j2 zspill-`):
 

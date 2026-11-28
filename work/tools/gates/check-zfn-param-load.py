@@ -4,8 +4,9 @@
 The prologue used to load every stored parameter before dispatch, so a drive that never reads the
 parameter still paid the load. The placement rule now has four outcomes:
 
-  * every ordinary reader executes at most once in a drive: one shared field pointer in the prologue
-    and one load at each reader; a reader-free drive pays nothing;
+  * ordinary readers that execute at most once in a drive: one shared field pointer in the prologue
+    and one load per body, at that body's earliest reader (a body is a linear region, so the load
+    costs the executions the readers did); a reader-free drive pays nothing;
   * an ordinary reader repeats in a drive but all repetitions share one drive root and one enclosing
     cycle container: one load in the container's preheader, which a dispatch or loop back edge skips;
   * a cleanup reader runs in a body the cancel arm enters at most once per task: one load at the
@@ -14,15 +15,18 @@ parameter still paid the load. The placement rule now has four outcomes:
     several possible roots), or its body/entry cannot be resolved: one prologue load, because only
     the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of fifteen corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of sixteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
-eleven added shapes pin the new boundary: a dispatch after a yield, a natural loop before the yields,
-a yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
-zcall, and four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
-cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader),
-and one cleanup body reading two parameters, which carries one load per parameter in front of the
-same first member.
+eleven boundary shapes pin a dispatch after a yield, a natural loop before the yields, a
+yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
+zcall, four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
+cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader), and
+one cleanup body reading two parameters, which carries one load per parameter in front of the same
+first member. The sixteenth pin covers the body grouping: two readers of one parameter in one block
+share one load at the earlier of them, and the gate requires that load to have more than one use --
+the one shape here where the number of uses is the point, because the load used to be one per
+reader.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
@@ -65,6 +69,7 @@ CASES = (
     ("zfn-param-cleanup-inner-loop", "cleanup-entry", 1),
     ("zfn-param-cleanup-multi-root", "cleanup-entry", 1),
     ("zfn-param-cleanup-two-params", "cleanup-entry-multi", 2),
+    ("zfn-param-two-reads-one-block", "one-body", 1),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -136,6 +141,15 @@ def load_result_is_read(body: str, load_line: str) -> bool:
         return False
     pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
     return len(re.findall(pattern, body)) > 1
+
+
+def load_use_count(body: str, load_line: str) -> int:
+    """How many instructions name the value this load defines (the load's own line excluded)."""
+    result = load_line.split("=", 1)[0].strip()
+    if not result.startswith("%"):
+        return 0
+    pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
+    return sum(1 for line in body.splitlines() if re.search(pattern, line) and line.strip() != load_line)
 
 
 def block_bounds(lines: list[str], name: str) -> tuple[int, int] | None:
@@ -238,7 +252,7 @@ def is_preheader(body: str, block: str) -> bool:
 
 
 def main() -> int:
-    # One engine run for every pin, so the fifteen compiles overlap at the engine's slot count. The
+    # One engine run for every pin, so the sixteen compiles overlap at the engine's slot count. The
     # module has to be per case and the flag that writes it takes one path per invocation, which is
     # what ZIG_CO_IR is for: with no plan each case is its own unit, so the engine names the module
     # after it (`t_<case>.pre.ll`, the module the lowering pass emits). One invocation per case would
@@ -306,6 +320,17 @@ def main() -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
+        elif shape == "one-body":
+            # Two readers of one parameter in one block: one load, and it has to be the load both of
+            # them read -- a load per reader is what this pin exists to see gone, and a load nobody
+            # shares is the shape an anchor moved past a reader leaves behind.
+            if len(loads) != 1 or blocks[0] == "Entry":
+                sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
+            if is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
+            uses = load_use_count(body, loads[0][2])
+            if uses < 2:
+                sys.exit(f"{case}: the load has {uses} use(s): it serves one reader, not the body")
         elif shape == "cleanup-entry":
             events = list(CLEANUP_EVENT.finditer(pins.text(case)))
             if not events:
