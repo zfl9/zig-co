@@ -1031,3 +1031,32 @@ comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所�
 `./work/gates.sh` **pass=49 red=0 skip=0 (total=49)**；牙齿
 `./work/tools/gates/sweep-gate-teeth.sh` **140/140**。发布档（ReleaseSafe／ReleaseFast）本指纹未复跑，
 不隐含通过；本项只动 load 落点，但收口读数仍只覆盖 Debug。
+
+### 2.38 direct resume value 的 payload load 按段入口共享（2026-11-28，本机，Debug）
+
+**口径**：指纹 `110d9052`（`cat build/stage3/.source-stamp`）。同一批 733 例（含本改动新增的两个
+`tests/zfn-payload-load-*`）一次全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+（`run-tests-1128-115556`）。`payload-load` 行按 `def`/`uses`/`loads` 求和；改前没有这一行，但改前的
+形状由构造确定：direct 半边每条 reader 一条 payload load，所以改前 `loads == uses`。
+
+| 量 | 改前（每 reader 一条） | 改后（段入口一条） |
+|---|---|---|
+| `payload-load` 行数（direct 且至少一读的 def） | 23 | **23** |
+| reader 数（`uses=` 之和） | **28** | 28 |
+| load 数（`loads=` 之和） | **28** | **23** |
+| `uses/loads` | **1.000** | **1.217** |
+| `anchor_kind` 分布 | （未计） | `segment_entry` 23；`def_reader` 0 |
+
+**读法**：语料里 23 个 direct 值只有 5 个有第二个 reader，省下 5 条静态 load（28 → 23，−17.9%）；
+没有一个回退（`def_reader` 为 0），说明段入口判据在这批语料上没有拒绝任何形状。收益的量级由“一个
+值有几个 reader”决定，不由语料规模决定——语料只是分母。
+
+**没动到的一面**：`spill-load` 的合计与 §2.37 逐项相同（def 345 ／ uses 438 ／ loads 403，`body_first`
+22 ／ `container` 3 ／ `continuation` 9 ／ `def_reader` 311），说明 slot 半边没有被这次改动碰到；
+`frame-bytes`／四条放置读数只随新增的两个 pin 增加（`frame-bytes` total 22305 → 22314，
+`resume-value-placement` 70/59/11 → 72/61/11），与“只挪 load 落点”一致。
+
+**同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **733/733 PASS**；
+`./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**；iterator **19/19**、
+iterator-reject **18/18**；`./work/gates.sh` **pass=50 red=0 skip=0**；牙齿 **142/142**；
+`./work/run-shape.sh` **156/156 PASS**。发布档本指纹未复跑。

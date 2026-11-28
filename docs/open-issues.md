@@ -11,48 +11,19 @@
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
 
-### direct 挡位的 resume value 仍按 reader 各读一次 payload
-
-**症状**：`tests-probe/resume-value-direct-two-records.zig`（`const v: u32 = @yield(); return add(v, v * 2);`）
-的 pre-opt IR 里有两条 `load i32, ptr %.resuming payload`；同样的两条 reader 换成 framed 挡位
-（`tests-probe/resume-value-call-two-records.zig`）只有一条槽 load。复现：
-`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 resume-value-direct-two-records`。
-
-**机理**：`BodyPrologue.placeYieldReads` 的 direct 半边直接调 `placeReads(.slot)`，后者对每个 user 调
-一次 `loadRedirect`（`appendLoad` + `loads_before.add(user, load)`），所以 N 个 user 就是 N 条 payload
-load。帧槽半边走 `placeGroupedYieldReads`（`groupReaders`／`preheaderFor`），本次的共享只覆盖那一半。
-
-**为什么比规则 C 简单**：`SlotLayout.zInstResultStaysInSegment` 的 `.none` 要求每个 reader 都与续点同段，
-所以 direct 的 reader 全部落在同一个段里；段入口支配该段的全部 reader（含 `if` 两臂这种无先后关系的
-情形），因此不需要支配点分析。cleanup body 里的读会让该值进 frame（图答 `unknown`／不可达都算 crossing），
-所以 direct 的 reader 集合里没有 cleanup 读，也不必与 cancel arm 打交道。
-
-**修法**：给 direct 半边加"段入口锚"——取续点段第一条 laid-down 指令（`emission_order.order` 里 yield
-之后的第一条；若这条读不稳定，就新增一个段入口锚种类并给 `ReadAnchorKind` 加一枚 token），一条
-`appendLoad` ＋ `loads_before.add(段入口, load)`，然后对每个 user 走 `redirectRead`（与 `placeReads`
-共用 `isEmittedRead` 过滤和"必须替换到引用"的 `alwaysAssert`）。锚点必须是 `emission_order.order`
-里的指令：pass 自建指令当锚点会打破 `assertSplicesLaid` 与 `emitLoadsFor` 的假设。
-
-**验收**：`resume-value-direct-two-records` 的 IR 从 2 条 payload load 降到 1 条；单 reader 的
-`resume-value-direct-switch` 与每轮一次的 `resume-value-loop-body` 不变；`resume-value-placement`
-四项读数不变、`frame-bytes` 逐项 Δ0；`spill-load` 不新增行（direct 无槽）。回归钉：`tests-probe/` 的
-十二个 `resume-value-*` 探针、`tests/zfn-spill-load-resume-*` 三例、门 `spill-load` 的九例。
-
-**读数面**：direct 的 load 数目前没有计数行（`spill-load` 只覆盖有槽的 def，direct 无槽）。实施时一并
-决定是给它加一行、还是复用 `resume-value-placement` 的字段，并顺手记下语料里 direct 值的 user 数
-（`resume-value-placement` 的 `direct=` 是 59/70，user 数没有计数）。
+（当前无 open 条目。）
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `4664be42e021becbdd5afd8582ad2bd0a3cd6a9fd17d62dd137b22e792ca3cf1`
+指纹 `110d90524b49df39f5c602bbc8c833285f73cea313fa32d90fed261dd2d16da7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **731/731 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **733/733 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
-`./work/gates.sh` **pass=49 red=0 skip=0 (total=49)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**140/140**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+`./work/gates.sh` **pass=50 red=0 skip=0 (total=50)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**142/142**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
@@ -62,7 +33,8 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 49（新增 `spill-load`）：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 50（`spill-load` 与 `payload-load` 是
+两个存储各一道门）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
