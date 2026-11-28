@@ -1,7 +1,7 @@
-// Two readers of one directly placed resume value sit in one segment: one payload load at the
-// segment's entry serves both, so `payload-load` reports uses=2 loads=1 and the IR holds one load
-// from the `.resuming` payload. A reader the entry could not reach would fall back to one load per
-// reader and report load=2, which is the shape the gate refuses.
+// Two readers of one directly placed resume value sit in one body: one payload load at the earlier
+// reader serves both, so `payload-load` reports uses=2 loads=1 and the IR holds one load from the
+// `.resuming` payload. A reader the anchor could not reach would keep its own load and report
+// load=2, which is the shape the gate refuses.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

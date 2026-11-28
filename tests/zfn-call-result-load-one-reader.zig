@@ -1,7 +1,5 @@
-// One reader of a call result inside an `if` arm: the load goes at that reader, not at the segment's
-// entry. The entry anchor would run the load on every way into the segment -- including the path that
-// does not read the value -- and would carry it across the branch; with one reader there is nothing
-// to share, so the reader itself is the latest legal anchor.
+// One reader of a call result inside an `if` arm: with nothing to share, the grouping anchors the
+// load at the reader, so it runs only on the path that reads the value.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -7,18 +7,24 @@ load per reader. The storage is filled before the caller resumes -- at the calle
 inside the drive that returns the value -- so a load may stand anywhere behind the continuation that
 serves every reader, and the `call-result-load` line reports which shape a definition took.
 
-Three pins, one per placement gear:
+The `.stack` and `.frame` gears place their loads the same way, by grouping the readers: one load
+per body at that body's earliest reader, one per cycle container's preheader when the body repeats
+inside one drive, and one per reader when no shared anchor orders them. Four pins state those
+shapes, plus the loop hoist:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
-    the entry-zone alloca is the storage and one load at the segment's entry serves both;
-  * `zfn-call-result-load-if-arms`: two readers in the two arms of an `if`, which no reader anchor can
-    order against each other -- only the segment entry dominates both;
+    the entry-zone alloca is the storage and one load at the earlier reader serves both;
+  * `zfn-call-result-load-if-arms`: two readers in the two arms of an `if`. The arms are separate
+    bodies, so each keeps its own load; a shared anchor would have to stand at or before the branch,
+    which is the trade `closed-issues.md` records as not taken;
   * `zfn-call-result-load-frame`: a second `zcall` separates the result from its readers, so the slot
     is a `call_result` frame field and the reads are grouped like a spilled register value's;
   * `zfn-call-result-load-one-reader`: one reader, inside an `if` arm. Nothing can be shared, so the
-    reader itself is the anchor and the load lives in the arm -- an entry anchor would run it on the
-    path that does not read the value. The case pins "the load sits in a block behind a conditional
-    branch, with nothing left in front of the reader".
+    reader itself is the anchor and the load lives in the arm. The case pins "the load sits in a
+    block behind a conditional branch, with nothing left in front of the reader";
+  * `zfn-call-result-load-loop`: one reader inside a loop body, so the load is hoisted to the loop's
+    preheader. The case pins that the load's block is a preheader -- its terminator branches to a
+    head some later block branches back to -- and that the reader is inside the loop.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -35,7 +41,7 @@ Blind spots, by construction:
   * the order check compares line indexes, which is emission order for one straight-line region: a
     load placed in an earlier block after the readers' block would pass, so the gate pins the count
     and the reachability the lowering has to prove, not dominance itself;
-  * only the three pins are read, so another corpus case may spend more loads without failing here.
+  * only the pins are read, so another corpus case may spend more loads without failing here.
 
 Usage:
     python3 work/tools/gates/check-call-result-load.py [run-dir]
@@ -56,14 +62,15 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 
 RUN_ROOT = "work/log/gate-call-result-load"
 # case, the (uses, loads) pair its counted line has to report, the anchor kind that line names, and
-# whether the load has to sit in the arm that reads it (the one-reader pin). The three multi-reader
-# pins state the rule "one load serves both"; the single-reader pin states the other half: with
-# nothing to share, the anchor is the reader, not the segment's entry.
+# the shape whose position the gate also pins: `shared` (one load for several readers), `per_arm`
+# (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
+# hoisted to the loop's preheader).
 CASES = (
-    ("zfn-call-result-load-same-segment", (2, 1), "segment_entry", False),
-    ("zfn-call-result-load-if-arms", (2, 1), "segment_entry", False),
-    ("zfn-call-result-load-frame", (2, 1), "body_first", False),
-    ("zfn-call-result-load-one-reader", (1, 1), "def_reader", True),
+    ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
+    ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
+    ("zfn-call-result-load-frame", (2, 1), "body_first", "shared"),
+    ("zfn-call-result-load-one-reader", (1, 1), "def_reader", "one_reader"),
+    ("zfn-call-result-load-loop", (1, 1), "container", "loop"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -164,6 +171,31 @@ def load_result_is_read(body: str, result: str) -> bool:
     return len(re.findall(pattern, body)) > 1
 
 
+def preheader_head(lines: list[str], index: int) -> str | None:
+    """The loop head a preheader load stands in front of, or None.
+
+    The load is registered on the cycle container, so it is the last instruction of the preheader
+    block and that block's terminator is the branch into the loop. The head counts only when some
+    later block branches back to it: that is what makes the load's block a preheader rather than
+    any block in front of a conditional.
+    """
+    start, end = block_span(lines, index)
+    # LLVM separates blocks with a blank line, so the terminator is the last non-empty line.
+    terminator = ""
+    for line in reversed(lines[start:end]):
+        if line.strip():
+            terminator = line.strip()
+            break
+    match = re.match(r"br label %([-A-Za-z$._0-9]+)", terminator)
+    if match is None:
+        return None
+    head = match.group(1)
+    back_edge = re.compile(r"label %" + re.escape(head) + r"(?:,|\s*$)")
+    if not any(back_edge.search(line) for line in lines[end:]):
+        return None
+    return head
+
+
 def consumer_lines(body: str, result: str) -> list[int]:
     """The line indexes that name `result`, excluding the load that defines it."""
     pattern = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
@@ -181,7 +213,7 @@ def main(argv: list[str]) -> int:
         pins = run_pins(tuple(case for case, *_ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run_dir = pins.run_dir
-    for case, expected, kind_wanted, lazy in CASES:
+    for case, expected, kind_wanted, shape in CASES:
         ir_path = run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
@@ -246,23 +278,59 @@ def main(argv: list[str]) -> int:
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"
                 )
-            if not lazy:
-                continue
             start, end = block_span(lines, index)
-            if start <= 0:
-                sys.exit(
-                    f"{case}: {result}: the load stands in the entry block, so it runs on every path "
-                    "into the segment even though only one reader wants it"
+            if shape == "one_reader":
+                if start <= 0:
+                    sys.exit(
+                        f"{case}: {result}: the load stands in the entry block, so it runs on every "
+                        "path into the segment even though only one reader wants it"
+                    )
+                if not any(BRANCH.match(line) for line in lines[:start]):
+                    sys.exit(
+                        f"{case}: {result}: no conditional branch precedes the load's block, so the "
+                        "pin no longer has a path that skips the read"
+                    )
+                if any(not start < line < end for line in consumers):
+                    sys.exit(
+                        f"{case}: {result}: a reader stands outside the load's block, so this is no "
+                        "longer the one-reader shape the rule is about"
+                    )
+            elif shape == "loop":
+                if start <= 0:
+                    sys.exit(
+                        f"{case}: {result}: the load stands in the entry block, so it runs once per "
+                        "drive instead of once per loop entry"
+                    )
+                head = preheader_head(lines, index)
+                if head is None:
+                    sys.exit(
+                        f"{case}: {result}: the load's block is not a loop preheader, so the load is "
+                        "not hoisted out of the loop"
+                    )
+                if any(start < line < end for line in consumers):
+                    sys.exit(
+                        f"{case}: {result}: a reader stands in the preheader, so the case no longer "
+                        "pins the hoisted shape"
+                    )
+                head_line = next(
+                    (
+                        at
+                        for at in range(index + 1, len(lines))
+                        if lines[at].strip().startswith(head + ":")
+                    ),
+                    None,
                 )
-            if not any(BRANCH.match(line) for line in lines[:start]):
+                if head_line is None or any(line < head_line for line in consumers):
+                    sys.exit(
+                        f"{case}: {result}: a reader stands before the loop head, so the preheader "
+                        "load has not run on that path"
+                    )
+        if shape == "per_arm":
+            blocks = {block_span(lines, index)[0] for _, index in loads}
+            if len(blocks) != len(loads):
                 sys.exit(
-                    f"{case}: {result}: no conditional branch precedes the load's block, so the pin "
-                    "no longer has a path that skips the read"
-                )
-            if any(not start < line < end for line in consumers):
-                sys.exit(
-                    f"{case}: {result}: a reader stands outside the load's block, so this is no "
-                    "longer the one-reader shape the rule is about"
+                    f"{case}: the {len(loads)} loads stand in {len(blocks)} block(s), one arm's "
+                    "load is serving the other arm's readers"
                 )
         print(
             f"{case}: call_result_loads={len(loads)} readers={expected[0]} "

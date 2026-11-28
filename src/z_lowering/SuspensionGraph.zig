@@ -346,19 +346,52 @@ pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
 /// questions must not disagree about a yield.
 pub fn driveRootSet(self: *SuspensionGraph, entry_root: u32, node: u32) DriveRootSet {
     if (self.is_yield[node]) return .none;
+    const walk = self.walkDriveRoots(entry_root, node, null);
+    const first = walk.first orelse return .none;
+    return if (walk.multiple) .multiple else .{ .single = first };
+}
+
+/// Whether every drive entry that can reach `node` stands at or before it. A load registered on
+/// `node` runs on every path from such an entry to `node`, so it has run by the time a reader the
+/// anchor reaches does; a root past `node` is a resume point inside the cycle, whose drive enters
+/// after the load and would reach a reader without running it. `none` and a yield node answer
+/// `false`, the two refusals `driveRootSet` also makes.
+pub fn driveRootsAtOrBefore(self: *SuspensionGraph, entry_root: u32, node: u32) bool {
+    if (self.is_yield[node]) return false;
+    const walk = self.walkDriveRoots(entry_root, node, node);
+    return walk.first != null and !walk.past;
+}
+
+const DriveRootWalk = struct {
+    first: ?u32 = null,
+    multiple: bool = false,
+    past: bool = false,
+};
+
+/// The traversal behind the two drive-root queries: reverse edges, the yield cut (a resumed drive
+/// enters at the yield's continuation, so the edge back into the yield is not walked), and it keeps
+/// walking past a recorded root so a second root behind a `zcall` continuation is not missed.
+/// `bound` asks every recorded root's position against one node; `null` only collects the set.
+fn walkDriveRoots(self: *SuspensionGraph, entry_root: u32, node: u32, bound: ?u32) DriveRootWalk {
     const stamp = self.nextQueryStamp();
     self.query_seen[node] = stamp;
     self.query_stack[0] = node;
     var len: usize = 1;
-    var root: ?u32 = null;
+    var walk: DriveRootWalk = .{};
     while (len > 0) {
+        // Both answers are final once they are known: `driveRootSet` only has to report that the set
+        // is not a single root, and a bound already exceeded stays exceeded.
+        if (walk.past or (bound == null and walk.multiple)) break;
         len -= 1;
         const current = self.query_stack[len];
         if (current == entry_root or self.is_continuation[current]) {
-            if (root) |found| {
-                if (found != current) return .multiple;
+            if (walk.first) |found| {
+                if (found != current) walk.multiple = true;
             } else {
-                root = current;
+                walk.first = current;
+            }
+            if (bound) |b| {
+                if (b < current) walk.past = true;
             }
         }
         for (self.predecessors(current)) |predecessor| {
@@ -369,7 +402,7 @@ pub fn driveRootSet(self: *SuspensionGraph, entry_root: u32, node: u32) DriveRoo
             len += 1;
         }
     }
-    return if (root) |found| .{ .single = found } else .none;
+    return walk;
 }
 
 /// Which suspend points stand between a definition and a read of it, and in which direction.
@@ -535,25 +568,6 @@ pub fn anchorReachesInSegment(
     reader: Air.Inst.Index,
 ) bool {
     return self.classifyReadToRead(pos_of, anchor, reader).crossing == .none;
-}
-
-/// The node a suspend point resumes into: the first instruction laid down in the segment that
-/// follows it, which is also where a definition at that point becomes available (see
-/// `availabilityPoint`). `null` for a node the recording did not lay down, and for a suspend point
-/// whose continuation the emitter never wrote.
-///
-/// A load anchored here runs on every path the segment holds, which is what a direct resume value
-/// needs: its storage is the `.resuming` payload the driver wrote before the dispatch, so one load
-/// at the segment's entry serves readers that no shared anchor orders -- the two arms of an `if`
-/// are laid down in no order relative to each other. The caller still has to prove each reader is in
-/// that segment; this query only names the candidate.
-pub fn resumedSegmentEntry(
-    self: *const SuspensionGraph,
-    pos_of: *const InstTable,
-    inst: Air.Inst.Index,
-) ?u32 {
-    const node = pos_of.get(inst) orelse return null;
-    return self.availabilityPoint(node);
 }
 
 /// The node a definition's live range becomes available at: a suspend point delivers its value
@@ -1509,6 +1523,34 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
         const roots = fixture.graph.driveRootSet(0, 1);
         try std.testing.expectEqual(@as(u32, 0), roots.single);
         try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 2)) == .none);
+    }
+}
+
+test "a preheader load covers every root that stands at or before its container" {
+    const gpa = std.testing.allocator;
+    // 0 entry -> 1 loop head -> 2 body -> 1. One root, and it stands before the head, so a load
+    // registered on the head runs on the only path that reaches it.
+    const loop_edges = [_]u32{ 1, 2, 1 };
+    const loop_offsets = [_]u32{ 0, 1, 2, 3 };
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &loop_edges, &loop_offsets, &.{});
+        defer fixture.deinit(gpa);
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 1));
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 2));
+    }
+    // The same loop with a resume point inside it (2 -> 3 -> 1): the drive that enters at 3 stands
+    // past the head, so the head's load has not run on the path that reaches a reader that way.
+    const resume_edges = [_]u32{ 1, 2, 3, 1 };
+    const resume_offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    {
+        var fixture = try SuspendCrossingFixture.init(gpa, &resume_edges, &resume_offsets, &.{
+            .{ .node = 2, .continuation = 3 },
+        });
+        defer fixture.deinit(gpa);
+        try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 1));
+        try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 2));
+        // A node at or past every root qualifies: the continuation is the last one.
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 3));
     }
 }
 

@@ -1,6 +1,6 @@
 // Two readers of one call result run in the segment the callee wrote it in: the caller-side alloca
 // is the storage, the callee fills it through the result pointer before the caller resumes, and one
-// load can serve both readers.
+// load at the earlier reader serves both.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

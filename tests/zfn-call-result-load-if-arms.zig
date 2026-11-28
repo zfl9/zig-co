@@ -1,6 +1,7 @@
-// Two readers of one call result sit in the two arms of an `if`, so no reader anchor can serve
-// both: each arm runs on its own path. The segment entry can, because it is the only way into the
-// segment and therefore dominates both.
+// Two readers of one call result sit in the two arms of an `if`: the arms are separate bodies, so
+// each keeps its own load. A shared anchor would have to stand at or before the branch, which buys
+// one static instruction and pays a longer live range -- the trade `closed-issues.md` records as
+// not taken.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

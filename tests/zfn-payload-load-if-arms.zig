@@ -1,7 +1,7 @@
-// The two readers of one directly placed resume value sit in the two arms of an `if`, which no
-// shared reader anchor can serve: each arm runs on its own path. The segment entry can, because it
-// dominates both, so `payload-load` still reports uses=2 loads=1 -- the case that separates this
-// anchor from the slot half's earliest-reader rule.
+// The two readers of one directly placed resume value sit in the two arms of an `if`: the arms are
+// separate bodies, so each keeps its own load and `payload-load` reports uses=2 loads=2. A shared
+// anchor would have to stand at or before the branch, the trade `closed-issues.md` records as not
+// taken.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

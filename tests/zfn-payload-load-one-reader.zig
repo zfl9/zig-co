@@ -1,6 +1,5 @@
 // One reader of a directly placed resume value inside an `if` arm: the payload load goes at that
-// reader, so it runs only when the value is read. An entry anchor would pay the load on the path
-// that never reads it, which is the same trade the call-result half refuses for one reader.
+// reader, so it runs only when the value is read.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
