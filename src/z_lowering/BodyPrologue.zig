@@ -1202,10 +1202,10 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         defer groups.deinit(self.gpa);
         if (self.layout.call_result_stack.contains(z_inst)) {
             // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
-            // settles the alloca only then), so the segment's entry serves them all -- including
-            // readers that do not order against each other, which no reader anchor could serve.
-            if (self.segmentEntryServing(z_inst, readers.items)) |entry| {
-                try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
+            // settles the alloca only then), so one load behind them serves them all: at the one
+            // reader when there is only one, at the segment's entry when no reader orders the rest.
+            if (self.directAnchor(z_inst, readers.items)) |anchor| {
+                try groups.groups.append(self.gpa, .{ .anchor = anchor.inst, .kind = anchor.kind });
                 try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
             } else {
                 try self.unsharedGroups(&groups, readers.items, .def_reader);
@@ -1363,8 +1363,8 @@ fn placeDirectYieldReads(
     if (readers.items.len == 0) return;
     var groups: ReadGroups = .{};
     defer groups.deinit(self.gpa);
-    if (self.segmentEntryServing(inst, readers.items)) |entry| {
-        try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
+    if (self.directAnchor(inst, readers.items)) |anchor| {
+        try groups.groups.append(self.gpa, .{ .anchor = anchor.inst, .kind = anchor.kind });
         try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
     } else {
         try self.unsharedGroups(&groups, readers.items, .def_reader);
@@ -1392,6 +1392,38 @@ fn unsharedGroups(
         try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = kind });
         try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
     }
+}
+
+/// The one anchor a direct source's load takes, and why. A single reader is its own anchor; several
+/// readers need the segment entry, because no reader anchor orders them.
+const DirectAnchor = struct { inst: Air.Inst.Index, kind: ReadAnchorKind };
+
+/// Where one direct source's load stands, or null when the placement can prove no shared anchor and
+/// every reader takes its own load.
+///
+/// A single reader is the anchor itself: the load then runs exactly when the reader runs and the
+/// value's live range stops at the block that consumes it, while an entry anchor runs the load on
+/// every path into the segment -- including the paths that never read the value -- and carries it
+/// across whatever branches the segment holds. Two or more readers need the entry: the two arms of
+/// an `if` run on separate paths, so only a point that dominates both can serve them, and the
+/// segment's entry is that point without any dominance analysis.
+///
+/// A single reader the emission order puts before the definition is not an anchor: a yield that ends
+/// a loop body resumes at the loop's head, and a load beside a head reader would read what the
+/// previous dispatch left in the payload. That shape keeps the placement it had.
+fn directAnchor(self: *BodyPrologue, inst: Air.Inst.Index, readers: []const Air.Inst.Index) ?DirectAnchor {
+    const pos_of = &self.emission_order.pos_of;
+    if (readers.len == 1) {
+        const reader = readers[0];
+        const reader_node = pos_of.get(reader) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
+        const def_node = pos_of.get(inst) orelse
+            abortCompilation("a direct definition is not in the emission order: inst={d}", .{@intFromEnum(inst)});
+        if (reader_node <= def_node) return null;
+        return .{ .inst = reader, .kind = .def_reader };
+    }
+    const entry = self.segmentEntryServing(inst, readers) orelse return null;
+    return .{ .inst = entry, .kind = .segment_entry };
 }
 
 /// The segment entry the readers of one direct value can share, or null when the graph cannot prove

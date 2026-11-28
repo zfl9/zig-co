@@ -1098,3 +1098,33 @@ unit 组成一致，所以下面的 Δ 只来自共享。`call-result-load:` 行
 iterator **19/19**、iterator-reject **18/18**；`./work/gates.sh` **pass=51 red=0 skip=0**；牙齿
 **144/144**；`./work/run-shape.sh` **156/156 PASS**。发布档本指纹未复跑，不隐含通过。
 
+### 2.40 单 reader 的 direct 值改锚在 reader 上（2026-11-28，本机，Debug）
+
+**口径**：指纹 `4f97f83c`（`cat build/stage3/.source-stamp`）。同一批 738 例（含本改动新增的两个
+`tests/zfn-*-load-one-reader.zig`）一次全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+（`run-tests-1128-155858`）。两个读数的差值由 §2.39／§2.38 的已记录合计给出，两边同语料口径：本改动
+不改 `loads`，只把“只有一个 reader”的 def 的锚点从段入口移到那条 reader。
+
+| 量 | 改前（§2.38／§2.39） | 改后 |
+|---|---|---|
+| `call-result-load` 行数 | 322 | **323**（+1 是本改动的新钉） |
+| reader 数 | 474 | **475**（+1） |
+| load 数 | 337 | **338**（+1） |
+| `anchor_kind` 分布 | `segment_entry` 250 ／ `def_reader` 1 ／ `continuation` 65 ／ `body_first` 6 | `segment_entry` **93** ／ `def_reader` **159** ／ `continuation` 65 ／ `body_first` 6 |
+| `payload-load` 行数 ／ uses ／ loads | 23 ／ 28 ／ 23 | **24 ／ 29 ／ 24**（+1 是新钉） |
+| `payload-load` 的 `anchor_kind` | `segment_entry` 23 | `segment_entry` **5** ／ `def_reader` **19** |
+| `spill-load` | 345 ／ 438 ／ 403（`body_first` 22 ／ `container` 3 ／ `continuation` 9 ／ `def_reader` 311） | **逐项相同** |
+| `frame-bytes` total | 22343 | **22364**（+21 = 两个新钉的帧：call-result 的 child 1 ＋ worker 12，payload 的 worker 8） |
+
+**读法**：这条修的是一处方向性退化，不是新收益。段入口锚点在**多 reader** 时是必需的（`if` 两臂谁都
+不支配谁），但对**单 reader** 它把 load 提前到段的开头：静态条数不变、运行时执行次数从“reader 执行时”
+变成“每次进段”、live range 还要跨过段内的分支。改后 157 个 call-result def 与 18 个 payload def 的锚点
+变成 `def_reader`（各自与新增的钉合计 159／19），`segment_entry` 只剩真正的多 reader 形状
+（93 ＝ 61×2 ＋ 28×3 ＋ 4×4；payload 5）。`loads` 一条没变，`spill-load` 与帧读数逐项未动——判据是
+“没有取舍面”：静态不变、动态只减不增、live range 只减不增。
+
+**同批水线（Debug）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **738/738 PASS**；
+`./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 72/72）；
+iterator **19/19**、iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；
+`./work/gates.sh` **pass=51 red=0 skip=0**；牙齿 **144/144**。发布档本指纹未复跑，不隐含通过。
+

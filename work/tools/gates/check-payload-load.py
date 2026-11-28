@@ -21,7 +21,10 @@ compile logs:
   * two readers in one segment: one payload load for both;
   * two readers in the two arms of an `if`: still one payload load, because the entry and not a
     reader is the anchor. This is the case that separates the rule from the slot half's "earliest
-    reader" group, and the one a regression to reader anchors turns red.
+    reader" group, and the one a regression to reader anchors turns red;
+  * one reader inside an `if` arm: the reader is the anchor, so the load lives in the arm. An entry
+    anchor would run it on the path that does not read the value, which is the trade a single reader
+    must not pay -- the same rule the call-result half follows for its one-reader shape.
 
 The payload pointer is found structurally: a `getelementptr` into the task's `.resuming` union, whose
 own base is a `getelementptr` into the task parameter. The count of loads through it must equal the
@@ -55,13 +58,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-payload-load"
-# case and the (uses, loads) pair its one `payload-load` line has to report. Both cases have two
-# readers, so the pair is also the statement the rule makes: one load serves both.
+# case, the (uses, loads) pair its one `payload-load` line has to report, the anchor kind that line
+# names, and whether the load has to sit in the arm that reads it. The two multi-reader cases state
+# "one load serves both"; the one-reader case states the other half: with nothing to share, the
+# anchor is the reader, not the segment's entry.
 CASES = (
-    ("zfn-payload-load-same-segment", (2, 1)),
-    ("zfn-payload-load-if-arms", (2, 1)),
+    ("zfn-payload-load-same-segment", (2, 1), "segment_entry", False),
+    ("zfn-payload-load-if-arms", (2, 1), "segment_entry", False),
+    ("zfn-payload-load-one-reader", (1, 1), "def_reader", True),
 )
-ANCHOR_KIND = "segment_entry"
 EVENT = re.compile(
     r"payload-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
@@ -70,6 +75,8 @@ GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds (.*?), ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
 )
 LOAD = re.compile(r"^\s*(" + VALUE + r") = load (i8|" + VALUE + r"|[^,\n]*), ptr (" + VALUE + r")")
+LABEL = re.compile(r"^[A-Za-z0-9_.$]+:$|^[A-Za-z0-9_.$]+:.*$")
+BRANCH = re.compile(r"^\s*(?:br i1 |switch )")
 TASK_UNION = re.compile(r'^%"[^"]*__union_\d+"$')
 TASK = re.compile(r'^%".*Task\(.*\)"$')
 
@@ -108,6 +115,17 @@ def payload_pointers(body: str) -> set[str]:
     return found
 
 
+def block_span(lines: list[str], index: int) -> tuple[int, int]:
+    """The label line and the end of the basic block that holds `index`."""
+    start = index
+    while start >= 0 and LABEL.match(lines[start]) is None:
+        start -= 1
+    end = index + 1
+    while end < len(lines) and LABEL.match(lines[end]) is None:
+        end += 1
+    return start, end
+
+
 def load_result_is_read(body: str, result: str) -> bool:
     """Whether some other instruction in the body names the value this load defines."""
     pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
@@ -128,10 +146,10 @@ def main(argv: list[str]) -> int:
         if not run_dir.is_dir():
             sys.exit(f"{run_dir}: not a run directory")
     else:
-        pins = run_pins(tuple(case for case, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins = run_pins(tuple(case for case, *_ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run_dir = pins.run_dir
-    for case, expected in CASES:
+    for case, expected, kind_wanted, lazy in CASES:
         ir_path = run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
@@ -153,10 +171,9 @@ def main(argv: list[str]) -> int:
             )
         event = events[0]
         kind = event.group(3)
-        if kind != ANCHOR_KIND:
+        if kind != kind_wanted:
             sys.exit(
-                f"{case}: {event.group(0)}: anchor_kind={kind}, expected {ANCHOR_KIND}: a shared "
-                "payload load is anchored at the segment entry, not at a reader"
+                f"{case}: {event.group(0)}: anchor_kind={kind}, expected {kind_wanted}"
             )
         got = (int(event.group(4)), int(event.group(5)))
         if got != expected:
@@ -195,6 +212,24 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"
+                )
+            if not lazy:
+                continue
+            start, end = block_span(lines, index)
+            if start <= 0:
+                sys.exit(
+                    f"{case}: {result}: the load stands in the entry block, so it runs on every path "
+                    "into the segment even though only one reader wants it"
+                )
+            if not any(BRANCH.match(line) for line in lines[:start]):
+                sys.exit(
+                    f"{case}: {result}: no conditional branch precedes the load's block, so the pin "
+                    "no longer has a path that skips the read"
+                )
+            if any(not start < line < end for line in consumers):
+                sys.exit(
+                    f"{case}: {result}: a reader stands outside the load's block, so this is no "
+                    "longer the one-reader shape the rule is about"
                 )
         print(
             f"{case}: payload_loads={len(loads)} readers={expected[0]} "

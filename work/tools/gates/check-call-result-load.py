@@ -14,7 +14,11 @@ Three pins, one per placement gear:
   * `zfn-call-result-load-if-arms`: two readers in the two arms of an `if`, which no reader anchor can
     order against each other -- only the segment entry dominates both;
   * `zfn-call-result-load-frame`: a second `zcall` separates the result from its readers, so the slot
-    is a `call_result` frame field and the reads are grouped like a spilled register value's.
+    is a `call_result` frame field and the reads are grouped like a spilled register value's;
+  * `zfn-call-result-load-one-reader`: one reader, inside an `if` arm. Nothing can be shared, so the
+    reader itself is the anchor and the load lives in the arm -- an entry anchor would run it on the
+    path that does not read the value. The case pins "the load sits in a block behind a conditional
+    branch, with nothing left in front of the reader".
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -51,13 +55,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-call-result-load"
-# case, the (uses, loads) pair its counted line has to report, and the anchor kind that line names.
-# Every pin has two readers of the same result, so the pair is also the statement the rule makes: one
-# load serves both.
+# case, the (uses, loads) pair its counted line has to report, the anchor kind that line names, and
+# whether the load has to sit in the arm that reads it (the one-reader pin). The three multi-reader
+# pins state the rule "one load serves both"; the single-reader pin states the other half: with
+# nothing to share, the anchor is the reader, not the segment's entry.
 CASES = (
-    ("zfn-call-result-load-same-segment", (2, 1), "segment_entry"),
-    ("zfn-call-result-load-if-arms", (2, 1), "segment_entry"),
-    ("zfn-call-result-load-frame", (2, 1), "body_first"),
+    ("zfn-call-result-load-same-segment", (2, 1), "segment_entry", False),
+    ("zfn-call-result-load-if-arms", (2, 1), "segment_entry", False),
+    ("zfn-call-result-load-frame", (2, 1), "body_first", False),
+    ("zfn-call-result-load-one-reader", (1, 1), "def_reader", True),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -69,6 +75,8 @@ ARG = re.compile(r"ptr (?:[a-z0-9]+(?:\([0-9]+\))? )*(" + VALUE + r")")
 GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds (.*?), ptr (" + VALUE + r")((?:, i32 \d+)*)$"
 )
+LABEL = re.compile(r"^[A-Za-z0-9_.$]+:$|^[A-Za-z0-9_.$]+:.*$")
+BRANCH = re.compile(r"^\s*(?:br i1 |switch )")
 
 
 def function_body(ir: str, symbol: str) -> str | None:
@@ -139,6 +147,17 @@ def result_storage(body: str, case: str) -> str:
     return loaded_arguments[0]
 
 
+def block_span(lines: list[str], index: int) -> tuple[int, int]:
+    """The label line and the end of the basic block that holds `index`."""
+    start = index
+    while start >= 0 and LABEL.match(lines[start]) is None:
+        start -= 1
+    end = index + 1
+    while end < len(lines) and LABEL.match(lines[end]) is None:
+        end += 1
+    return start, end
+
+
 def load_result_is_read(body: str, result: str) -> bool:
     """Whether some other instruction in the body names the value this load defines."""
     pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
@@ -159,10 +178,10 @@ def main(argv: list[str]) -> int:
         if not run_dir.is_dir():
             sys.exit(f"{run_dir}: not a run directory")
     else:
-        pins = run_pins(tuple(case for case, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins = run_pins(tuple(case for case, *_ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
         pins.require_pass()
         run_dir = pins.run_dir
-    for case, expected, kind_wanted in CASES:
+    for case, expected, kind_wanted, lazy in CASES:
         ir_path = run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
@@ -226,6 +245,24 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"
+                )
+            if not lazy:
+                continue
+            start, end = block_span(lines, index)
+            if start <= 0:
+                sys.exit(
+                    f"{case}: {result}: the load stands in the entry block, so it runs on every path "
+                    "into the segment even though only one reader wants it"
+                )
+            if not any(BRANCH.match(line) for line in lines[:start]):
+                sys.exit(
+                    f"{case}: {result}: no conditional branch precedes the load's block, so the pin "
+                    "no longer has a path that skips the read"
+                )
+            if any(not start < line < end for line in consumers):
+                sys.exit(
+                    f"{case}: {result}: a reader stands outside the load's block, so this is no "
+                    "longer the one-reader shape the rule is about"
                 )
         print(
             f"{case}: call_result_loads={len(loads)} readers={expected[0]} "

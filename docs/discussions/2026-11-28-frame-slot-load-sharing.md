@@ -301,14 +301,17 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 这个 reader 过滤；`placeReads` 继续服务容器与调用结果。
 
 `yield_direct` 半边有自己的一条规则（`payload-load`，`placeDirectYieldReads`）：它的存储是每次
-dispatch 重写的 `.resuming` payload，所以锚点不能是"某条 reader"（`if` 两臂之间没有先后），而是**续点
-段的段入口**——段入口是该段唯一的入口，支配段内全部 reader，且 `.none` 判据保证段内没有挂起点。
-证明不出来时回退到每 reader 一条，`anchor_kind` 报 `def_reader` 而不是 `segment_entry`。这条规则与
+dispatch 重写的 `.resuming` payload，所以**多 reader** 时锚点不能是"某条 reader"（`if` 两臂之间没有
+先后），而是**续点段的段入口**——段入口是该段唯一的入口，支配段内全部 reader，且 `.none` 判据保证段内
+没有挂起点。**单 reader 时相反**：锚在那条 reader 上（`directAnchor`），因为段入口会把它提前到段首，
+静态条数相同而运行时多执行、live range 变长（`perf-baseline.md` §2.40）。证明不出来时回退到每 reader
+一条，`anchor_kind` 报 `def_reader`。这条规则与
 `register_value`／`yield_frame` 的共同点是"锚点必须是发射序里的指令、每条 load 都要有读者"，
 不同点是"谁是锚点"：那两半的共享锚点是 reader 或环容器，direct 的锚点是段入口。
 
 `call_result` 的三挡位（`placeCallResultReads`，事件 `call-result-load`）把这两条规则各用一次：`.stack`
-的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，所以走 `segmentEntryServing`；`.frame`
+的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，所以走 `directAnchor`（单 reader 取该
+reader，多 reader 取 `segmentEntryServing` 的段入口）；`.frame`
 的存储是 `call_result` 帧槽，读跨挂起，所以走 `groupReaders` ＋ `preheaderFor`。`.direct` 的存储是
 `switch_dispatch` 的 loop-switch 槽——它既是 callee 的交付目的地，又是环的操作数槽，`switch_dispatch`
 在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位保持
@@ -337,6 +340,11 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `segmentEntryServing`（原 `payloadSegmentEntry` 改名，两处共用）、`.frame` 复用 `groupReaders`、
    `.direct` 保持 per-reader 并把重入的理由写进注释。读数 474 → 337 loads（`uses/loads` 1.000 →
    1.407），`spill-load`／`payload-load` 逐项不变，帧字节只随三个新 pin 增加。
+8. **单 reader 的锚点**（补正）：两个 direct 半边的锚点选择收进 `BodyPrologue.directAnchor`——单 reader
+   锚它自己（`def_reader`），多 reader 才用段入口（`segment_entry`），并保留“reader 在定义之后”的守卫。
+   `loads` 一条不变，157 个 call-result def 与 18 个 payload def 的 `anchor_kind` 从 `segment_entry`
+   移到 `def_reader`（`perf-baseline.md` §2.40）；两个门各加一个“单 reader 在条件臂内”的 pin，断言
+   `def_reader` 且 load 落在分支之后的 block 内。
 
 ## 11. 早期信号的实测结论
 
