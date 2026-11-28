@@ -59,6 +59,32 @@ AIR：
 
 `const res = foo(); _ = &res;` 在取址点物化；声明点不物化。C/C++ 不存在“const 绑定默认无存储”的对应关系。
 
+### 3.3 目标类型不同：coercion 是值指令，不是存储
+
+以 `x`、`y` 为 `u32` 运行期参数为例：
+
+```zig
+const r: u64 = x + y;              // 隐式扩宽
+const s: u16 = @intCast(x + y);    // 手动窄化
+```
+
+实测 AIR：
+
+```text
+%4 = add_safe(%0!, %1!)
+%5 = intcast(u64, %4!)       // r 的 Ref；无 alloc/store
+%6 = intcast_safe(u16, %4!)  // s 的 Ref；无 alloc/store，Debug 下有检查
+```
+
+直接写 `const s: u16 = x + y` 会被拒绝：
+
+```text
+error: expected type 'u16', found 'u32'
+note: unsigned 16-bit int cannot represent all possible unsigned 32-bit values
+```
+
+类型不同带来的是 coercion 指令或编译错误，不是物化槽。源操作数全 comptime 已知时，coercion 直接在 InternPool 折叠，连指令都没有。
+
 ## 4. AIR 值与内存指令
 
 ### 4.1 类型层次
