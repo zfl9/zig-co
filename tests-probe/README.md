@@ -27,16 +27,31 @@ Shape probes (each header states its expected result or rejection):
 
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
-a load the way a resume value's do. `placeCallResultReads` puts `.stack` reads at the segment's entry
-and groups `.frame` reads like a spilled value; `.direct` (a loop-switch slot) keeps one load per
-reader, because a re-entry writes another operand into it.
+a load the way a resume value's do. `placeCallResultReads` puts a single `.stack` read at that reader
+and several at the segment's entry, and groups `.frame` reads like a spilled value; `.direct` (a
+loop-switch slot) keeps one load per reader, because a re-entry writes another operand into it.
 
 | file | shape | measured |
 |---|---|---|
 | `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 segment_entry`, and the caller's IR holds one load |
 | `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`segment_entry`), one load each |
 | `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | the framed one `continuation uses=2 loads=2` (one per arm body), the stack one `segment_entry uses=2 loads=1`: the remaining gap is the frame gear's per-body anchor |
-| `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `segment_entry uses=1 loads=1` with the load above the branch: a single reader needs no entry anchor, and the load runs on the path that does not read it |
+| `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `def_reader uses=1 loads=1` with the load inside the arm: a single reader is its own anchor, so the load runs only where the value is read |
+
+Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half places one load per reader.
+Whether that is the optimum depends on the readers' shape -- one reader, one load; several readers in
+one body, currently one load each.
+
+| file | shape | measured |
+|---|---|---|
+| `zparam-read-three-times.zig` | one parameter read three times in one block, behind a suspension | three `load i32` in the caller's body, in `pre` and in `opt` alike: the parameter half has no same-body grouping |
+
+Frame-slot shapes evaluated for the load census (`./work/run-probe.sh -j2 zspill-`):
+
+| file | shape | measured |
+|---|---|---|
+| `zspill-one-reader-loop.zig` | one reader of a spilled value inside a loop body | `container uses=1 loads=1`: the preheader rule does not need a second reader, so one load serves the loop at one execution per entry |
+| `zspill-arm-and-join.zig` | the same spilled value read in an `if` arm and again after the join | `continuation uses=2 loads=2`: the two readers are in different bodies, which is what keeps a group from spanning a branch -- an anchor in one arm cannot serve a read the other arm reaches |
 
 Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
 `spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is

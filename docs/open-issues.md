@@ -60,6 +60,49 @@ store 在更早的段（callee 交付或 resume value save），到段入口时�
 段入口”查询换不到运行时收益。条目留在这里等裁定：若关闭，写进 `closed-issues.md` 并注明“规则 C 的支配
 分析若因别的理由重新开工，最晚共同支配点顺手覆盖此形状”。
 
+### 同一 body 的多条形参 load 没有合并（逐 reader 一条）
+
+**症状**：一个形参在同一个 body 里被读 k 次，就有 k 条 load，落点就是那 k 个 reader 各自的位置。
+`tests-probe/zparam-read-three-times.zig`（一次挂起之后 `p + p * 2 + p * 3`）在 `pre` 与 `opt` 两个模块里
+都是 **3 条** `load i32, ptr %5`；语料里同形状更小：`catch-min.leaf` 的 `ZLabel1` 对同一帧字段
+（`{ i8, [3 x i8], i32, i32 }` 的字段 3）连读两次，两条 load 同块。复现：
+`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j1 zparam-read-three-times`。
+两个模块里都是 3 条：本仓库的 `opt` 就是 Debug 档优化后的模块，它没有把这三条合并掉，所以这个形状在
+Debug 口径下是实打实地多两条 load。
+
+**机理**：`BodyPrologue.ParamReaders.emit`（`plain_readers` 那一支，`BodyPrologue.zig` 的 `loadRedirect`）
+对每个 reader 各铺一条 load。四态放置里“reader 旁”这一态是**逐 reader** 的，不做同 body 合并；同 body
+合并是帧槽半边 `BodyPrologue.groupReaders` 的 `body_first` 规则，形参半边没有对应的一步。
+
+**为什么它可以合并**：形参槽在 spawn 侧写一次，body 里没有 store（门
+`check-zfn-param-load.py` 每例都断言“参数槽只读”），所以 load 的位置只取决于“哪条 reader 在它之后”，
+不取决于挂在哪个段。同一 body 的成员按发射序线性执行（这正是 `groupReaders` 用 `readerBodyId` 分组
+的安全前提，`tests-probe/zspill-arm-and-join.zig` 反向钉住了它的边界：`if` 两臂分属两个 body，所以
+`continuation uses=2 loads=2`），因此把 load 放在该 body 最早的 reader 上，动态执行次数不变、静态条数
+从 k 降到 1；同 block 的情形更进一步——现在一条 block 执行两次 load，合并后只执行一次。
+
+**读数面**：语料（`ZIG_CO_IR=pre` 全量 738 例，85 个 batch 模块）静态清点：0 store 的帧字段 752 个、
+共 965 条 load，其中 133 个字段带 >1 条 load（346 条）；**17 个字段出现“同一个 block 里两条 load”**
+（66 条 load）——这是只有形参（或 `value_container`，见下）能出现的形状，分组生效的家族在同一个 block
+里不会有第二条。`spill-load` 的 `body_first` 22 个 def 说明帧槽半边已经在做这件事。
+
+**修法**：形参四态里只改“reader 旁”一态的粒度——按 `readerBodyId` 分组、组内锚在该 body 最早的 reader
+（与 `groupReaders` 的 body 分组同一条规则，不需要 `preheaderFor`／`segmentEntryServing` 的任何证明，
+也不需要 `def_node` 守卫：形参槽没有 def store）。`cycle_readers`／`cleanup_groups`／序言三态不动；
+`fallback_to_prologue` 的粗粒度也不动（一旦序言 load 存在，所有 ordinary reader 都用它，动态次数不变、
+静态更少）。
+
+**不做/不混进来的**：兄弟 body（`if` 两臂）不合并——那是上一条目的静态-only 取舍；`value_container`
+仍按 `closed-issues.md` 的判词逐 reader（它的存储在同一段里会被多个互斥投递点改写）。
+
+**验收**：新 pin `tests/zfn-param-two-reads-one-block.zig`（挂起后 `p + p`），门 `check-zfn-param-load.py`
+新增形状项（1 条 load、落在两个 reader 所在的那个 block），并保持 `both_mut`（两臂各一条）、
+`late_done`（单 reader 在臂内）、循环/cleanup 五例的期望不变；语料里 17 个同 block 重复字段应清零，
+`loads` 面下降、`frame-bytes` Δ0（`value_container` 的逐 reader 判词不变，它仍可能同块重复）。
+
+**回退判据**：若合并后某个 pin 的 block 从“reader 所在块”变成别处（例如有人把整组 anchor 挪到段入口），
+那是把“最近 reader”换成了“最保守支配点”，动态次数不再有保证，应回退而不是改期望。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `4f97f83ca866943fdfc7ea4a08545b01e8affb767e8b0f85cc29b4a338012886`
