@@ -1,6 +1,6 @@
 // A framed call result read in the two arms of an `if`: the reads are in different bodies, so the
-// slot half's grouping opens one group per arm and pays two loads -- the shape a segment entry could
-// serve with one, and the reason the `if` arms of a framed value stay a gap.
+// grouping opens one group per arm and pays two loads. That is the per-arm trade `closed-issues.md`
+// records, and a stack result read the same way now takes the same shape.
 const std = @import("std");
 
 pub const ZContext = struct {

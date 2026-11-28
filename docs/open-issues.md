@@ -7,40 +7,8 @@
 
 ## 1. 当前 open 条目
 
-已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
-源码注释与测试里。
-
-### direct/`.stack` 的 reader 锚点缺 body 与环两挡（单 reader 在环内每迭代一条）
-
-**症状**：`tests-probe/zdirect-one-reader-loop.zig`（一个 reader 在循环体内）报 `payload-load: … anchor_kind=
-def_reader uses=1 loads=1`，`zcall-result-one-reader-loop.zig` 对 `.stack` 报同样的行，两条 load 都落在环内
-block——每迭代执行一次。`tests-probe/zcall-result-entry-early-exit.zig`（同 body 两 reader，都在
-`if (flag == 0) return 0;` 之后）报 `segment_entry uses=2 loads=1`，load 在 `flag` 测试之前：早退的 drive
-白跑一条。复现：`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zdirect- zcall-result-`。
-
-**机理**：两个 direct 半边（`BodyPrologue.placeDirectYieldReads` 与 `placeCallResultReads` 的
-`layout.call_result_stack` 分支）走 `BodyPrologue.directAnchor`：单 reader → 该 reader，多 reader →
-`segmentEntryServing` 的段入口。落槽半边与形参半边的两挡没有接进来——`groupByBody`（同 body 最早 reader
-＝线性 body 的最近支配点）与 `preheaderFor`（环容器 preheader）。于是同 body 多 reader 用了比最近支配点
-更早的段入口（静态相同、动态与 live range 更差），单 reader 在环内又用了比段入口更晚的 reader 锚点
-（每迭代一条）。
-
-**修法**：两处改调 `groupReaders(def_node, readers, .def_reader, entry_root)`（`.stack` 的 `def_node` 取
-zcall、payload 取 `@yield`；`placeDirectYieldReads` 要把 `entry_root` 传进来），删掉 `directAnchor`／
-`DirectAnchor`／`segmentEntryServing`，`ReadAnchorKind.segment_entry` 与 `check-log-schema.py`／
-`failure-handling.md` 的闭集同步删除。`preheaderFor` 的三道证明对 direct 存储正好成立：环在续点段内时
-preheader 也在段内（drive 从续点进入必先经过它），`def_node < container_node` 排除“环里有挂起点”的形状
-（那种形状里 payload 每次 dispatch 重写，留在每 reader 是**强制**的）。
-
-**验收**：`zfn-call-result-load-same-segment` 的 `(2,1) segment_entry` → `body_first`；
-`zfn-call-result-load-if-arms` 与 `zfn-payload-load-if-arms` 的 `(2,1) segment_entry` → `(2,2) def_reader`
-（兄弟臂回到 `closed-issues.md` 判词的那一端）；两个 loop 探针 → `container (1,1)` 且 load 在 preheader
-block；`zcall-result-entry-early-exit` 的 load 落到 `flag` 测试之后（门补一条“load 不在早退分支之前”）。
-语料 `anchor_kind` 分布：`call-result-load` 的 `segment_entry` 93 与 `payload-load` 的 5 清零，`loads` 只在
-兄弟臂形状 +1，`frame-bytes` Δ0。
-
-**回归钉**：两个 `one-reader` pin 保持 `def_reader`（懒锚点不能回退）；兄弟臂的 `(2,2)` 与判词一致，
-不要为了回到 1 条重新引入段入口。
+**当前没有 open 条目。** 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在
+`maintenance.md` 对应小节、源码注释与测试里。
 
 新症状先登记为条目再动手，写明症状（可复现的命令或用例）、机理（哪张表／哪条边／哪段代码）、
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
@@ -48,13 +16,13 @@ block；`zcall-result-entry-early-exit` 的 load 落到 `flag` 测试之后（�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `168bed68614b35cacbef9406e81a7eb0bf53af38bfc2c78db7dbfaa52182d1ac`
+指纹 `62bba5f2f8399efb7fd3fda23f959d6b3237cfd4ee55ef73f765922974f001d7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **739/739 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **741/741 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **121/121**（`z_lowering` 过滤 **72/72**）；
+**18/18 REJECT**；`./work/run-unit.sh` **122/122**（`z_lowering` 过滤 **73/73**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **144/144**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 

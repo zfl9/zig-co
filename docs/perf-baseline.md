@@ -1177,8 +1177,9 @@ iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；`./work/gat
 **段入口的代价面**：`zcall-result-entry-early-exit`（两个 reader 都在 `if (flag == 0) return 0;`
 之后）报 `segment_entry uses=2 loads=1`，pre 模块里那条 `load i32, ptr %slot` 站在 `flag` 测试**之前**：
 早退的那次 drive 付一条 load、不读任何 reader。逐 reader 锚点能省掉这次执行，代价是静态 +1 条（两臂
-形状动态相等、静态 +1）。两个方向是同一取舍曲线的两端，帧槽半边选“每 body 一条”，direct／`.stack`
-选“每段一条”，理由与重开判据在 `closed-issues.md`。
+形状动态相等、静态 +1）。两个方向是同一取舍曲线的两端：帧槽半边选“每 body 一条”，本节的
+direct／`.stack` 两半当时选“每段一条”。随后两半并入了同一分组规则（§2.43），理由与重开判据在
+`closed-issues.md`。
 
 **LLVM 面**：`zcall-result-frame-if-arms` 的 framed 半边（`.frame` 槽，两臂各一条，Debug 报
 `continuation uses=2 loads=2`）在 `-OReleaseFast` 的 `opt` 模块里**合并回一条**：两臂的计算
@@ -1188,3 +1189,53 @@ iterator-reject **18/18**；`./work/run-shape.sh` **156/156 PASS**；`./work/gat
 三点读是同一现象）。结论：**能不能让 LLVM 代劳取决于优化级与别名面，不取决于“帧槽／栈槽／payload”
 这个分类**；pass 的放置不能建立在 LLVM 会合并的假设上。
 
+### 2.43 direct/`.stack` 的读回 load 并入分组引擎（2026-11-28，本机，Debug）
+
+**口径**：源码指纹 `62bba5f2`。Debug 侧 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`；
+探针对照 `ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j8 …`。
+语料是同一 739 例配对：741 例的总数里减去两个新钉（`zfn-call-result-load-loop`、
+`zfn-payload-load-loop`，各 1 条 load）。
+
+**改了什么**：`BodyPrologue.placeDirectYieldReads` 与 `placeCallResultReads` 的 `.stack` 分支改调
+`groupReaders`，与帧槽／`.frame` 共用同一套分组与 `preheaderFor`；`directAnchor`／
+`segmentEntryServing`／`ReadAnchorKind.segment_entry`／`SuspensionGraph.resumedSegmentEntry` 退役。
+`preheaderFor` 的单根判据换成 `SuspensionGraph.driveRootsAtOrBefore`——`zcall` 续点与发起它的 entry
+同时可达，单根要求会把“call 之后的环”全部挡在 preheader 外。
+
+**探针读数**（`pre`，Debug；`uses/loads`）：
+
+| 探针 | 改前 | 改后 |
+|---|---|---|
+| `zdirect-one-reader-loop`（payload，单 reader 在环内） | `def_reader 1/1`，load 在环内 | `container 1/1`，load 在 preheader |
+| `zcall-result-one-reader-loop`（`.stack`，同一形状） | `def_reader 1/1`，load 在环内 | `container 1/1`，load 在 preheader |
+| `zcall-result-entry-early-exit`（同 body 两 reader，都在早退测试之后） | `segment_entry 2/1`，load 在 `flag` 测试前 | `body_first 2/1`，load 移到测试之后 |
+| `zcall-result-two-reads`（同 body 两 reader） | `segment_entry 2/1` | `body_first 2/1` |
+| `resume-value-direct-two-records`（同 body 两 reader） | `segment_entry 2/1` | `body_first 2/1` |
+| `resume-value-direct-if-arms`（两 `if` 臂） | `segment_entry 2/1` | `def_reader 2/2`（每臂一条） |
+| `resume-value-loop-body`（环含 `@yield`） | `def_reader 1/1` | **不变**：preheader 被 `def_node` 拒，per-reader 是强制的 |
+| `zspill-one-reader-loop`／`zspill-arm-and-join` | `container 1/1`／`continuation 2/2` | **逐项相同** |
+
+**语料读数**（同 739 例；`anchor_kind` 按 def 的最早一组计）：
+
+| 量 | 改前 | 改后（同 739 例） |
+|---|---|---|
+| `call-result-load` 行数 ／ uses ／ loads | 323 ／ 475 ／ 338 | 323 ／ 475 ／ **437**（+99） |
+| `call-result-load` 的 `anchor_kind` | `segment_entry` 93 ／ `def_reader` 159 ／ `continuation` 65 ／ `body_first` 6 | `def_reader` **225** ／ `body_first` **33** ／ `continuation` 65 ／ `container` 0 |
+| `payload-load` 行数 ／ uses ／ loads | 24 ／ 29 ／ 24 | 24 ／ 29 ／ **28**（+4） |
+| `payload-load` 的 `anchor_kind` | `segment_entry` 5 ／ `def_reader` 19 | `def_reader` 23 ／ `body_first` 1 |
+| `spill-load` | 345 ／ 438 ／ 403（`def_reader` 311 ／ `continuation` 9 ／ `body_first` 22 ／ `container` 3） | **逐项相同** |
+| `frame-bytes` total（741 例） | 22372（739 例） | **22376**（+4 = 两个新钉的帧；本项不动槽版式） |
+
+**读法**：`loads` 的 +99 全部来自兄弟 body 形状——原来一个 def 一条段入口 load，现在每个 body 各
+一条；这些 load 只在各自那条路径上执行，所以**动态次数不增**（每次进段的执行次数相等，进段但不读任何
+臂的路径降到 0）。同 body 的 27 个 def 静态不变、动态只减、live range 变短（`segment_entry` 不再出现，
+`body_first` 从 6 涨到 33）。环内单 reader 的两个形状从每迭代一条变成每进环一条，这正是
+`groupReaders` 的 preheader 挡位；`zcall` 之后的环能拿到它，靠的是 `driveRootsAtOrBefore` 的放宽。
+`spill-load` 逐项不变说明槽聚集的既有形状没有被这次放宽改动，`frame-bytes` 只随新钉增加说明本项
+不碰版式。
+
+**同批水线（Debug，`62bba5f2`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **741/741**；
+`./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **122/122**（z_lowering 73/73，新增
+`driveRootsAtOrBefore` 一例）；`run-iterator.sh` 19/19、`run-iterator-reject.sh` 18/18；
+`./work/run-shape.sh` 156/156；`./work/gates.sh` **51/51 red=0**；牙齿 **144/144**。发布档本指纹未复跑，
+不隐含通过。

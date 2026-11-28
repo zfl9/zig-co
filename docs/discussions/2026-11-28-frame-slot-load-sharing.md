@@ -38,9 +38,9 @@
 - **第三个存储的判词修正**：原来的判词说“共享要求槽的写点能在 body 的 CFG 里定位”，并因此排除
   `call_result`（写点在 callee 里）。真实前提更弱：**该存储在续点之后持有本次调用的值**。callee 在
   `ret` 处通过调用时传入的结果指针写，这次写发生在 caller 恢复续点之前，caller 体里对该存储没有
-  store——于是 `.stack` 挡位用段入口、`.frame` 挡位用分组引擎，`.direct`（loop-switch 槽）保持
+  store——于是 `.stack` 与 `.frame` 两个挡位都用分组引擎，`.direct`（loop-switch 槽）保持
   per-reader（重入写，见 §9）。读数：load 474 → 337（`uses/loads` 1.000 → 1.407），见
-  `perf-baseline.md` §2.39。
+  `perf-baseline.md` §2.39；两个存储统一走分组引擎后的读数见 §2.43。
 
 ## 2. 现状与机理
 
@@ -222,8 +222,9 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 
 - 策略按 source 分，写在 `BodyPrologue` 内：`register_value`（`emitSpills`）、`resume_value`
   （`placeGroupedYieldReads`／`placeDirectYieldReads`）与 `call_result`（`placeCallResultReads`）各有
-  自己的 collect，共用 `groupReaders`／`preheaderFor`／`segmentEntryServing`（位置判据差异见 §9，守卫
-  本身见 §6），**没有**合并成一个内部 `switch (source)` 的大函数。
+  自己的 collect，共用 `groupReaders`／`preheaderFor`（位置判据差异见 §9，守卫本身见 §6），**没有**
+  合并成一个内部 `switch (source)` 的大函数。段入口锚点退役后，“多 reader 用哪个锚点”只剩这一组
+  判据（§10 第 9 步）。
 - 引擎抽一份：`ReadGroup`/`ReadGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
   全组 `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`；每个调用方打印自己的
   计数行（`spill-load`／`payload-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
@@ -247,7 +248,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 **事件**：`spill-load: def=… anchor=… anchor_kind=… uses=… loads=…`，per-def 一行，只在至少一条
 load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor_kind` 是闭集：`def_reader`
 （per-reader 回退）／`continuation`（写点在续点的 per-reader 回退）／`body_first`（规则 A）／
-`container`（规则 B）／`segment_entry`（direct 存储的段入口）。回退形态也要报——否则“没共享”与
+`container`（规则 B）；direct 存储的入口锚点已退役，它同样只报这四枚。回退形态也要报——否则“没共享”与
 “没读数”分不开。一个 def 的 load 分处多个锚点时，这一行报最早的那条（按发射位置）。另两个存储各有
 一行同形事件：`payload-load`（direct resume value）与 `call-result-load`（call result 的读回，三个
 挡位都报），同一个定义只出现在属于它的那一行。同步面：
@@ -293,7 +294,7 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 |---|---|---|---|
 | 存储由谁写 | `BodyPrologue.emitSpills` 在 def 的发射点发 `store`（`store_by_def`） | slot 半边：`Emitter.emitYield` 在 continuation label 之后发 `payload load → slot store`（`emitYieldResumeSave`）；direct 半边：driver 写 `.resuming` 载荷 | callee 在 `ret` 处通过调用时传入的结果指针写（`Emitter.callResultLocation`） |
 | 每 drive 写几次 | def 在环内则每轮一次 | 每 drive 一次（该 yield 被驱动时） | 每次调用一次，`.direct` 的 loop-switch 槽还会被重入重写 |
-| 锚点约束 | store 支配锚点（§6.2）＋ 锚点→组员无挂起点（§6.1） | 落槽半边同左；direct 半边用段入口（§6.1 由 `.none` 判据保证） | `.stack`：段入口；`.frame`：分组引擎（§6.1 ＋ §6.2 的 `def_node` 界）；`.direct`：保持 per-reader |
+| 锚点约束 | store 支配锚点（§6.2）＋ 锚点→组员无挂起点（§6.1） | 两个半边同左（direct 的 `.none` 判据保证读了 payload 的 reader 都在同一段） | `.stack` 与 `.frame`：分组引擎（§6.1 ＋ §6.2 的 `def_node` 界）；`.direct`：保持 per-reader |
 | 与形参的关系 | 写点在 body 内，形参在 body 前 | 落槽半边写点在 drive 入口，**与形参同形** | 写点在 callee 里、续点之前，**与形参同形** |
 | 是否可共用引擎 | 是 | 是 | `.stack`／`.frame` 是（`installGroupedLoads`），`.direct` 否（保持回退） |
 
@@ -302,19 +303,19 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 `placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
 这个 reader 过滤；`placeReads` 继续服务容器与调用结果。
 
-`yield_direct` 半边有自己的一条规则（`payload-load`，`placeDirectYieldReads`）：它的存储是每次
-dispatch 重写的 `.resuming` payload，所以**多 reader** 时锚点不能是"某条 reader"（`if` 两臂之间没有
-先后），而是**续点段的段入口**——段入口是该段唯一的入口，支配段内全部 reader，且 `.none` 判据保证段内
-没有挂起点。**单 reader 时相反**：锚在那条 reader 上（`directAnchor`），因为段入口会把它提前到段首，
-静态条数相同而运行时多执行、live range 变长（`perf-baseline.md` §2.40）。证明不出来时回退到每 reader
-一条，`anchor_kind` 报 `def_reader`。这条规则与
-`register_value`／`yield_frame` 的共同点是"锚点必须是发射序里的指令、每条 load 都要有读者"，
-不同点是"谁是锚点"：那两半的共享锚点是 reader 或环容器，direct 的锚点是段入口。
+`yield_direct` 半边（`payload-load`，`placeDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
+每次 dispatch 重写的 `.resuming` payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为
+它写的那一段里，所以锚点取该段的 reader 或环容器 preheader——同 body 最早 reader（`body_first`）、
+drive 内重复的组取容器（`container`）、兄弟 body 各一条（`def_reader`）。`def_node` 是 `@yield` 的
+位置，yield 结束循环体时容器早于它、preheader 被拒（payload 每次 dispatch 重写，环外的 load 会读到
+上一次的值），per-reader 在这种形状是强制的。原“多 reader 用续点段段入口、单 reader 锚自己”的
+`directAnchor`／`segmentEntryServing` 已退役：同 body 的最早 reader 是更晚的共同支配点，兄弟 body 之间
+没有可省的共同支配点（`closed-issues.md` 的兄弟臂判词）。读数见 `perf-baseline.md` §2.43。
 
-`call_result` 的三挡位（`placeCallResultReads`，事件 `call-result-load`）把这两条规则各用一次：`.stack`
-的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，所以走 `directAnchor`（单 reader 取该
-reader，多 reader 取 `segmentEntryServing` 的段入口）；`.frame`
-的存储是 `call_result` 帧槽，读跨挂起，所以走 `groupReaders` ＋ `preheaderFor`。`.direct` 的存储是
+`call_result` 的三挡位（`placeCallResultReads`，事件 `call-result-load`）共用一套读回分组：`.stack`
+的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，`.frame` 的存储是 `call_result` 帧槽、读
+跨挂起，两者都走 `groupReaders` ＋ `preheaderFor`（同 body 最早 reader／环容器 preheader／兄弟 body
+各一条）。`.direct` 的存储是
 `switch_dispatch` 的 loop-switch 槽——它既是 callee 的交付目的地，又是环的操作数槽，`switch_dispatch`
 在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位保持
 每 reader 一条（`def_reader`）。直投给 `ret`／容器／store 目的地的三个形状没有这个 pass 的
@@ -347,6 +348,14 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `loads` 一条不变，157 个 call-result def 与 18 个 payload def 的 `anchor_kind` 从 `segment_entry`
    移到 `def_reader`（`perf-baseline.md` §2.40）；两个门各加一个“单 reader 在条件臂内”的 pin，断言
    `def_reader` 且 load 落在分支之后的 block 内。
+9. **两个 direct 半边并入分组引擎**（本条关闭时落地）：`placeDirectYieldReads` 与
+   `placeCallResultReads` 的 `.stack` 分支改调 `groupReaders`，`directAnchor`／`segmentEntryServing`／
+   `ReadAnchorKind.segment_entry` 与 `SuspensionGraph.resumedSegmentEntry` 退役；`preheaderFor` 的单根
+   判据换成 `SuspensionGraph.driveRootsAtOrBefore`（每个根都在容器之前即可），否则 `zcall` 续点与发起
+   它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。验收：同 body 两读 `body_first (2,1)`、
+   兄弟臂 `(2,2)`、环内单 reader `container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
+   739 例，兄弟臂每条各付一条），`payload-load` 24 → 28，`spill-load` 逐项不变，`frame-bytes` 只随两
+   个新钉增加（`perf-baseline.md` §2.43）。
 
 ## 11. 早期信号的实测结论
 
@@ -373,5 +382,5 @@ spill user 保持 per-user load，`spill-load` 事件据实报 `anchor_kind=def_
 
 本条目的症状、机理与验收在本文；`open-issues.md` 曾有它的入口锚点。规则已落进
 `docs/maintenance.md` §1.2.9、`glossary.md` 的 `spill` 行与 `src/z_lowering/BodyPrologue.zig` /
-`src/z_lowering/SuspensionGraph.zig` 的注释，读数在 `perf-baseline.md` §2.36／§2.37／§2.39，入口锚点
-随之关闭。机制叙述留在本文（本文随当前树更新，不是冻结快照）。
+`src/z_lowering/SuspensionGraph.zig` 的注释，读数在 `perf-baseline.md` §2.36／§2.37／§2.39／§2.43，
+入口锚点随之关闭。机制叙述留在本文（本文随当前树更新，不是冻结快照）。

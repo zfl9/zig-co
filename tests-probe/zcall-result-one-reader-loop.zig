@@ -1,6 +1,6 @@
-// One reader of a stack call result inside a loop body: same shape as `zdirect-one-reader-loop`, with
-// the call-result storage instead of the payload. The reader is the anchor, so the load is inside the
-// loop and runs per iteration; the segment entry would run it once per drive-entry.
+// The same shape for a stack call result: one reader in a loop body, grouped to the loop's preheader
+// (one per loop entry). The drive that resumes the caller enters at the call's continuation, and
+// every drive root that reaches the container stands before it -- what the preheader guard proves.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

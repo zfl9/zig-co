@@ -1,7 +1,7 @@
-// The unordered case: two readers in the two arms of one `if`, which no shared reader anchor can
-// serve. The segment entry can -- it is the `if` container's own instruction, and both arms are
-// laid down after it with no suspension between -- so one payload load serves both readers
-// (`payload-load ... uses=2 loads=1 anchor_kind=segment_entry`).
+// The unordered case: two readers in the two arms of one `if`. The arms are separate bodies, so the
+// grouping gives each its own payload load (`payload-load ... uses=2 loads=2 anchor_kind=def_reader`).
+// A single shared load would have to stand at or before the branch: one static instruction bought
+// with a longer live range, the trade `closed-issues.md` records as not taken.
 const std = @import("std");
 
 pub const ZContext = struct {

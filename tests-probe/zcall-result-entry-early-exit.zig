@@ -1,7 +1,6 @@
-// Two readers of a stack call result, both behind an early exit: the segment-entry anchor puts the load
-// above the branch, so a drive that returns early pays it without reading anything. The entry is the
-// only anchor that serves the two readers without a dominance query; per-reader loads would skip the
-// early path at the price of one more instruction.
+// Two readers of a stack call result, both behind an early exit: they sit in one body, so the load
+// stands at the earlier reader -- behind the branch. A drive that returns early runs no load at all;
+// a segment-entry anchor would have paid one before the test.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

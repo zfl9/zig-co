@@ -1,6 +1,7 @@
-// One reader of a directly placed value inside a loop body: the reader is its own anchor, so the load
-// runs once per iteration. The segment entry would run it once per drive-entry, and a preheader once
-// per loop entry; both buy the dynamic count with a longer live range.
+// One reader of a directly placed value inside a loop body: the reader repeats within one drive, so
+// the grouping moves the payload load to the loop's preheader -- one per loop entry instead of one
+// per iteration. The preheader pays a longer live range, the trade the grouping makes for a repeated
+// shape.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -1,8 +1,8 @@
 // The same two ordered readers as `resume-value-call-two-records.zig`, with the value direct: the
-// loads come from the `.resuming` payload, and one load at the segment's entry serves both
-// (`payload-load ... uses=2 loads=1 anchor_kind=segment_entry`). The entry, not the earlier reader,
-// is the anchor because a payload read has no order guarantee between its readers -- see
-// `resume-value-direct-if-arms.zig`, where the two readers are the two arms of one `if`.
+// loads come from the `.resuming` payload and sit at the earlier reader, so one load serves both
+// (`payload-load ... uses=2 loads=1 anchor_kind=body_first`). The direct half takes the same
+// grouping the framed value does; `resume-value-direct-if-arms.zig` is the shape where the two
+// readers are in different bodies and each keeps a load.
 const std = @import("std");
 
 pub const ZContext = struct {

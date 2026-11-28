@@ -27,19 +27,19 @@ Shape probes (each header states its expected result or rejection):
 
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
-a load the way a resume value's do. `placeCallResultReads` puts a single `.stack` read at that reader
-and several at the segment's entry, and groups `.frame` reads like a spilled value; `.direct` (a
-loop-switch slot) keeps one load per reader, because a re-entry writes another operand into it.
+a load the way a resume value's do. `placeCallResultReads` groups both `.stack` and `.frame` reads the
+same way -- one load per body at its earliest reader, one per loop preheader, one per arm; `.direct`
+(a loop-switch slot) keeps one load per reader, because a re-entry writes another operand into it.
 
 | file | shape | measured |
 |---|---|---|
-| `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 segment_entry`, and the caller's IR holds one load |
-| `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`segment_entry`), one load each |
-| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | Debug: the framed one `continuation uses=2 loads=2` (one per arm body), the stack one `segment_entry uses=2 loads=1`; the frame gear's per-body anchor is deliberate, and `closed-issues.md` records why the entry anchor is not taken for it. `-OReleaseFast`: the framed pair is one load again (the arms share it, the two computations select), so at the release level that static saving is LLVM's, not the placement's |
+| `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 body_first`, and the caller's IR holds one load at the earlier reader |
+| `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`def_reader`), one load each |
+| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | Debug: the framed one `continuation uses=2 loads=2` and the stack one `def_reader uses=2 loads=2`, one per arm body; that per-arm shape is the trade `closed-issues.md` records. `-OReleaseFast`: the framed pair is one load again (the arms share it, the two computations select), so at the release level that static saving is LLVM's, not the placement's |
 | `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `def_reader uses=1 loads=1` with the load inside the arm: a single reader is its own anchor, so the load runs only where the value is read |
-| `zcall-result-entry-early-exit.zig` | two readers of a stack result, both behind `if (flag == 0) return 0` | `segment_entry uses=2 loads=1` with the load in front of the `flag` test: the entry dominates both readers, so a drive that returns early pays the load without reading. Per-reader loads would skip it at the price of one more instruction; `closed-issues.md` records why the entry stays |
-| `zdirect-one-reader-loop.zig` | one reader of a direct resume value inside a loop body | `payload-load def_reader uses=1 loads=1` with the load in the loop block: the reader anchor runs it once per iteration, where the segment entry runs once per drive-entry and a container preheader once per loop entry |
-| `zcall-result-one-reader-loop.zig` | the same shape for a stack call result | `call-result-load def_reader uses=1 loads=1`, likewise inside the loop: the `.stack` gear has no preheader step either |
+| `zcall-result-entry-early-exit.zig` | two readers of a stack result, both behind `if (flag == 0) return 0` | `body_first uses=2 loads=1` with the load behind the `flag` test, at the earlier reader: a drive that returns early runs no load. A segment-entry anchor used to stand in front of the test and pay it |
+| `zdirect-one-reader-loop.zig` | one reader of a direct resume value inside a loop body | `payload-load container uses=1 loads=1`: the load sits in the loop's preheader, one per loop entry, where a reader anchor would run it once per iteration |
+| `zcall-result-one-reader-loop.zig` | the same shape for a stack call result | `call-result-load container uses=1 loads=1`, likewise in the preheader; the preheader guard accepts the `zcall` continuation together with the dispatch entry |
 
 Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
 that body's earliest reader, the way the frame-slot half does. The probe keeps that rule visible: the
@@ -71,8 +71,8 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-var-second-yield.zig` | the reader is the store `v = x` after a second yield | `total=2 direct=1 frame=1`; the framed value's one load sits at its continuation |
 | `resume-value-call-same-ref.zig` | `add(v, v)` on a framed value | `uses=1 loads=1`: one record naming the value twice is one reader (`UsersIndex` keeps one edge per `(def, user)`), and one redirect rewrites both operand slots |
 | `resume-value-call-two-records.zig` | `add(v, v * 2)` on a framed value | `uses=2 loads=1` with `anchor_kind=body_first`: two ordered readers in one segment share the load |
-| `resume-value-direct-two-records.zig` | the same two readers with a direct value | `total=1 direct=1`; one payload load at the segment entry (`payload-load ... uses=2 loads=1 anchor_kind=segment_entry`) where the per-reader placement spent two |
-| `resume-value-direct-if-arms.zig` | the same value read in the two arms of one `if` | `total=1 direct=1`; still one payload load, because the entry and not a reader is the anchor |
+| `resume-value-direct-two-records.zig` | the same two readers with a direct value | `total=1 direct=1`; one payload load at the earlier reader (`payload-load ... uses=2 loads=1 anchor_kind=body_first`), the same grouping the framed value takes |
+| `resume-value-direct-if-arms.zig` | the same value read in the two arms of one `if` | `total=1 direct=1`; `payload-load ... uses=2 loads=2 anchor_kind=def_reader`, one per arm body -- the per-arm trade, not a missed share |
 | `resume-value-call-args.zig` | `add(@yield(), @yield())` | `total=2 direct=1 frame=1`: both values are operands of the one `call`, which runs behind the second yield, so the first is framed and the second stays direct |
 | `resume-value-discarded.zig` | `_ = @yield();` | `total=1 direct=1` with `frame-bytes locals=0`: the value has no reader, so no slot, save or load -- the yield still parks |
 | `resume-value-if-arm-after-yield.zig` | `if (v > 0)` after the yield, the arm reads `v` behind a second yield | `total=2 direct=1 frame=1`: one far reader is enough for the frame, and `spill-load uses=2 loads=2` because the two readers stand in different drives |
