@@ -40,6 +40,7 @@ same way -- one load per body at its earliest reader, one per loop preheader, on
 | `zcall-result-entry-early-exit.zig` | two readers of a stack result, both behind `if (flag == 0) return 0` | `body_first uses=2 loads=1` with the load behind the `flag` test, at the earlier reader: a drive that returns early runs no load. A segment-entry anchor used to stand in front of the test and pay it |
 | `zdirect-one-reader-loop.zig` | one reader of a direct resume value inside a loop body | `payload-load container uses=1 loads=1`: the load sits in the loop's preheader, one per loop entry, where a reader anchor would run it once per iteration |
 | `zcall-result-one-reader-loop.zig` | the same shape for a stack call result | `call-result-load container uses=1 loads=1`, likewise in the preheader; the preheader guard accepts the `zcall` continuation together with the dispatch entry |
+| `zcall-result-loop-resume-refused.zig` | a loop whose body holds a `zcall`, so a drive can resume inside the loop | `call-result-load continuation uses=2 loads=2`: a loop-carried path crosses the body's suspend, so the two reads split, and both loads stay inside the loop. The preheader is refused because the inner call's continuation is a drive root inside the container; hoisting either load in front of the loop would leave the resumed drive reading a load that never ran |
 
 Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
 that body's earliest reader, the way the frame-slot half does. The probe keeps that rule visible: the

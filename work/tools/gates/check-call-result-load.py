@@ -24,7 +24,11 @@ shapes, plus the loop hoist:
     block behind a conditional branch, with nothing left in front of the reader";
   * `zfn-call-result-load-loop`: one reader inside a loop body, so the load is hoisted to the loop's
     preheader. The case pins that the load's block is a preheader -- its terminator branches to a
-    head some later block branches back to -- and that the reader is inside the loop.
+    head some later block branches back to -- and that the reader is inside the loop;
+  * `zfn-call-result-load-loop-resume`: a loop whose body holds a `zcall`, so a drive can resume
+    inside the loop. The preheader is refused (a drive root stands inside the container) and the
+    loads stay inside the loop: the case pins that each load is enclosed by the loop that holds its
+    readers, not hoisted in front of it.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -71,6 +75,7 @@ CASES = (
     ("zfn-call-result-load-frame", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-one-reader", (1, 1), "def_reader", "one_reader"),
     ("zfn-call-result-load-loop", (1, 1), "container", "loop"),
+    ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -196,6 +201,39 @@ def preheader_head(lines: list[str], index: int) -> str | None:
     return head
 
 
+def enclosing_loop(lines: list[str], consumers: list[int]) -> tuple[int, int] | None:
+    """The narrowest back edge that encloses every consumer, as (head line, branch line).
+
+    A back edge is a branch to a label the branch is laid after; the interval between the label and
+    the branch is the loop. The narrowest such interval is the innermost loop holding the readers:
+    an outer state-machine edge can enclose the same lines, and a load hoisted in front of the loop
+    must not be able to borrow that wider interval.
+    """
+    labels: dict[str, int] = {}
+    for at, line in enumerate(lines):
+        if LABEL.match(line) is not None and line.strip().endswith(":"):
+            labels[line.strip()[:-1]] = at
+    best: tuple[int, int] | None = None
+    for at, line in enumerate(lines):
+        if not re.match(r"^\s*br ", line):
+            continue
+        for target in re.findall(r"label %([-A-Za-z$._0-9]+)", line):
+            head = labels.get(target)
+            if head is None or head >= at:
+                continue
+            if not all(head < consumer < at for consumer in consumers):
+                continue
+            if best is None or at - head < best[1] - best[0]:
+                best = (head, at)
+    return best
+
+
+def inside_loop(lines: list[str], index: int, consumers: list[int]) -> bool:
+    """Whether the innermost loop holding the readers also holds the load."""
+    loop = enclosing_loop(lines, consumers)
+    return loop is not None and loop[0] < index < loop[1]
+
+
 def consumer_lines(body: str, result: str) -> list[int]:
     """The line indexes that name `result`, excluding the load that defines it."""
     pattern = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
@@ -294,6 +332,13 @@ def main(argv: list[str]) -> int:
                     sys.exit(
                         f"{case}: {result}: a reader stands outside the load's block, so this is no "
                         "longer the one-reader shape the rule is about"
+                    )
+            elif shape == "loop_refused":
+                if not inside_loop(lines, index, consumers):
+                    sys.exit(
+                        f"{case}: {result}: no back edge encloses the load and its readers, so the "
+                        "load is not inside the loop (the preheader guard was relaxed past a root "
+                        "that stands inside the container)"
                     )
             elif shape == "loop":
                 if start <= 0:
