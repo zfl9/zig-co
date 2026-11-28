@@ -283,10 +283,16 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 | 是否可共用引擎 | 是 | 是 |
 
 `resume_value` 的 slot 指针由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
-「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`placeReads` 继续服务
-`yield_direct`（payload 只在那一段有效，per-reader 放置就是那条判据的答案）与容器／调用结果；
-`yield_frame` 走 `placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与
-`isEmittedRead` 这个 reader 过滤。
+「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`yield_frame` 走
+`placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
+这个 reader 过滤；`placeReads` 继续服务容器与调用结果。
+
+`yield_direct` 半边有自己的一条规则（`payload-load`，`placeDirectYieldReads`）：它的存储是每次
+dispatch 重写的 `.resuming` payload，所以锚点不能是"某条 reader"（`if` 两臂之间没有先后），而是**续点
+段的段入口**——段入口是该段唯一的入口，支配段内全部 reader，且 `.none` 判据保证段内没有挂起点。
+证明不出来时回退到每 reader 一条，`anchor_kind` 报 `def_reader` 而不是 `segment_entry`。这条规则与
+`register_value`／`yield_frame` 的共同点是"锚点必须是发射序里的指令、每条 load 都要有读者"，
+不同点是"谁是锚点"：那两半的共享锚点是 reader 或环容器，direct 的锚点是段入口。
 
 ## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 
@@ -299,9 +305,12 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
    半边分组、`yield_direct` 半边保持 per-reader（§9）；未共享锚点报 `continuation`。三个钉子。
 4. **规则 B**：`BodyPrologue.preheaderFor`（三条证明 ＋ 位置守卫 ＋ 入口守卫），把重复组的锚点换成
    最外层环容器。
-5. **收口**：`maintenance.md` §1.2.9（规则与同步点）、`glossary.md` 的 `spill` 行、`perf-baseline.md`
-   §2.37（配对读数）、`open-issues.md` 清条目。配对读数：`uses/loads` 1.000 → 1.087，load 438 → 403，
-   四条放置读数与帧字节逐项 Δ0。
+5. **direct 半边**（后补，条目关闭时落地）：`placeDirectYieldReads` ＋ `payload-load` ＋ 门
+   `payload-load` 与两个钉子。锚点是续点段的段入口（`SuspensionGraph.resumedSegmentEntry`），读数
+   28 uses → 23 loads。
+6. **收口**：`maintenance.md` §1.2.9（规则与同步点）、`glossary.md` 的 `spill`／yield 恢复值放置行、
+   `perf-baseline.md` §2.37／§2.38（配对读数）、`open-issues.md` 清条目。配对读数：`uses/loads`
+   1.000 → 1.087（槽）与 1.000 → 1.217（payload），四条放置读数与帧字节逐项 Δ0。
 
 ## 11. 早期信号的实测结论
 

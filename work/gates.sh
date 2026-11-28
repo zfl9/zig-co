@@ -461,6 +461,12 @@ gate zfn-param-load python3 "$G/check-zfn-param-load.py"
 # Both halves are invisible to the program's result, so the pre-optimization IR and the `spill-load`
 # count line of six pins are the only evidence (work/tools/gates/check-spill-load.py).
 gate spill-load python3 "$G/check-spill-load.py"
+# Payload-load placement check: a directly placed resume value reads the `.resuming` payload, and the
+# load used to sit at every reader. One load at the segment's entry serves readers that no reader
+# anchor can order (the two arms of an `if`), and a reader the entry cannot reach falls back to its
+# own load -- the count line reports which shape ran, and only the pre-optimization IR says where the
+# load sits (work/tools/gates/check-payload-load.py).
+gate payload-load python3 "$G/check-payload-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their

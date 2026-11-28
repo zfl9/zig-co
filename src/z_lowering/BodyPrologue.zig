@@ -679,20 +679,24 @@ fn redirectRead(
     return;
 }
 
-/// Where a grouped load is anchored, and why. The token is the `spill-load` event's
-/// `anchor_kind`, so these four names are a closed vocabulary a transcript reader may switch on.
+/// Where a grouped load is anchored, and why. The token is the `spill-load` and `payload-load`
+/// event's `anchor_kind`, so these names are a closed vocabulary a transcript reader may switch on.
 ///
-/// `def_reader` and `continuation` are the unshared form of the two sources this walk groups: the
-/// load sits at the one reader that consumes it. A register value's slot is filled where the value
-/// is defined and read where each reader runs, so an unshared load names that reader; a resume
-/// value's only write point is the yield's continuation, so an unshared load is the read after it.
-/// The other two carry more than one reader: `body_first` is the earliest reader of one body,
-/// `container` is the preheader of a cycle container.
+/// `def_reader` and `continuation` are the unshared form of the sources this walk groups: the load
+/// sits at the one reader that consumes it. A register value's slot is filled where the value is
+/// defined and read where each reader runs, so an unshared load names that reader; a resume value's
+/// only write point is the yield's continuation, so an unshared load is the read after it.
+/// `body_first` is the earliest reader of one body, `container` is the preheader of a cycle
+/// container, and `segment_entry` is the first instruction of the segment a direct resume value is
+/// read in -- the anchor that serves readers with no order between them, which is why the payload
+/// half of `placeYieldReads` needs it and the slot half does not (a slot's shared anchors are
+/// readers, and its repeated groups have a container).
 const ReadAnchorKind = enum {
     def_reader,
     continuation,
     body_first,
     container,
+    segment_entry,
 
     fn token(self: ReadAnchorKind) []const u8 {
         return switch (self) {
@@ -700,6 +704,7 @@ const ReadAnchorKind = enum {
             .continuation => "continuation",
             .body_first => "body_first",
             .container => "container",
+            .segment_entry => "segment_entry",
         };
     }
 };
@@ -1147,9 +1152,12 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// A framed resume value's reads are grouped exactly like a spilled register value's, and the
 /// `spill-load` event reports them the same way: the definition it names is the `@yield`
 /// instruction, and the slot's only write is the save laid down at that yield's continuation, so
-/// every anchor the grouping accepts is behind the write. A directly placed value is not grouped:
-/// its storage is the payload every dispatch rewrites, so a read may only use it in the segment
-/// the driver wrote it for, and its per-reader placement is that criterion's own answer.
+/// every anchor the grouping accepts is behind the write. A directly placed value is grouped
+/// against a different anchor: its storage is the payload every dispatch rewrites, so all of its
+/// reads are in the segment the driver wrote it for (`zInstResultStaysInSegment` answers `.none`
+/// only then), and one load at that segment's entry serves them however they order against each
+/// other. `payload-load` reports that half, one line per definition, because no slot is involved and
+/// `spill-load` is the frame's measurement.
 pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
     const entry_root = self.emission_order.bodyEntry(0) orelse
@@ -1157,7 +1165,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
     for (self.tables.yield_frame_requests.items) |inst| {
         const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
-        const slot_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
+        const storage_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
             // The access pointer was issued only when some yield reads straight from the payload;
             // this branch is that set, so a null here is `payloadStatePointer` disagreeing with
             // `yield_direct` rather than a yield without a value.
@@ -1186,10 +1194,10 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             break :frame_slot field_ptr;
         };
         if (self.layout.yield_direct.contains(inst)) {
-            try self.placeReads(inst, yield_ty, .{ .slot = slot_ptr });
+            try self.placeDirectYieldReads(inst, yield_ty, storage_ptr);
             continue;
         }
-        try self.placeGroupedYieldReads(inst, yield_ty, slot_ptr, entry_root);
+        try self.placeGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root);
     }
     return;
 }
@@ -1238,6 +1246,101 @@ fn placeGroupedYieldReads(
         groups.totalMembers(),
         @as(u32, @intCast(groups.groups.items.len)),
     });
+}
+
+/// Lay down a directly placed resume value's reads: one load at the entry of the segment the yield
+/// resumes into, or one per reader when the graph cannot prove that entry serves them all.
+///
+/// A direct value's storage is the `.resuming` payload, which the driver writes before every
+/// dispatch, so a load may stand anywhere in the segment behind the resume if it runs before the
+/// reader. The segment's first instruction is exactly that point: it is the only way into the
+/// segment, so it dominates the readers whether or not they order against each other (the two arms
+/// of an `if` do not), and no suspend point can stand between it and a reader -- a reader behind one
+/// would have taken the value into the frame instead, which is `zInstResultStaysInSegment`'s answer.
+///
+/// `storage_ptr` is the payload pointer, issued once per body (`payloadStatePointer`), not a frame
+/// field: every direct value in the body reads through the same pointer.
+///
+/// The unshared form is one load per reader, which is what the payload placement started with. It
+/// stays as the fallback for a segment the graph cannot prove, and the `payload-load` line reports
+/// which shape a definition took: `loads` against `uses`, one line per definition that lays at least
+/// one load (an absent line is zero, like the placement family). The two numbers are equal for the
+/// fallback and the gap is the sharing that happened, which is why a fallback stays measurable
+/// instead of silently reading as a shape the pass proved.
+fn placeDirectYieldReads(
+    self: *BodyPrologue,
+    inst: Air.Inst.Index,
+    yield_ty: Type,
+    storage_ptr: Air.Inst.Index,
+) FailureChannel.Error!void {
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
+    var user_cursor = self.emission_order.users.cursor(inst);
+    while (user_cursor.next()) |user| {
+        if (user == inst) continue;
+        if (!self.isEmittedRead(inst, user)) continue;
+        try readers.append(self.gpa, user);
+    }
+    if (readers.items.len == 0) return;
+    var groups: ReadGroups = .{};
+    defer groups.deinit(self.gpa);
+    if (self.payloadSegmentEntry(inst, readers.items)) |entry| {
+        try groups.groups.append(self.gpa, .{ .anchor = entry, .kind = .segment_entry });
+        try groups.groups.items[0].members.appendSlice(self.gpa, readers.items);
+    } else {
+        for (readers.items) |reader| {
+            try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = .def_reader });
+            try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
+        }
+    }
+    var walker: RefRewriter = .{ .sema = self.sema };
+    const load_ty_ref = Air.internedToRef(yield_ty.toIntern());
+    for (groups.groups.items) |group| {
+        const load = try self.writer.appendLoad(load_ty_ref, storage_ptr.toRef());
+        try self.loads_before.add(self.gpa, group.anchor, load);
+        for (group.members.items) |user| {
+            try self.redirectRead(&walker, user, inst, load.toRef());
+        }
+    }
+    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+        "a direct yield with readers has no load group: inst={d}",
+        .{@intFromEnum(inst)},
+    );
+    const first_group = groups.groups.items[first];
+    log.debug("payload-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        @intFromEnum(inst),
+        @intFromEnum(first_group.anchor),
+        first_group.kind.token(),
+        groups.totalMembers(),
+        @as(u32, @intCast(groups.groups.items.len)),
+    });
+}
+
+/// The segment entry one direct resume value's readers can share, or null when the graph cannot
+/// prove it. Three things have to hold, and each of them is a way the load would otherwise read
+/// storage that does not hold this drive's value yet or no longer does:
+///
+///   * the plan recorded a continuation the emitter laid down (`resumedSegmentEntry`);
+///   * that continuation stands behind the yield. A yield that ends a loop body resumes at the loop's
+///     head, whose instruction precedes the yield, and a load there would read what the previous
+///     dispatch left in the payload;
+///   * no suspension separates the entry from a reader, so every reader is in that segment and the
+///     load has run on every path that reaches it. `crossesSuspend` starts at the entry and cuts the
+///     paths that come back through it, so a loop carrying the reader around to the same entry does
+///     not count its own head as a crossing.
+fn payloadSegmentEntry(self: *BodyPrologue, inst: Air.Inst.Index, readers: []const Air.Inst.Index) ?Air.Inst.Index {
+    const pos_of = &self.emission_order.pos_of;
+    const entry_node = self.graph.resumedSegmentEntry(pos_of, inst) orelse return null;
+    // A node id is an index into the emission order, so the instruction is a table read; a node past
+    // the list would be the graph and the recording disagreeing rather than a shape to place.
+    if (entry_node >= self.emission_order.order.items.len) return null;
+    const def_node = pos_of.get(inst) orelse return null;
+    if (entry_node <= def_node) return null;
+    const entry = self.emission_order.order.items[entry_node];
+    for (readers) |reader| {
+        if (self.graph.crossesSuspend(pos_of, entry, reader)) return null;
+    }
+    return entry;
 }
 
 /// A suspension whose value has no runtime bits: a `z_yield` with a zero-width resume type, or a

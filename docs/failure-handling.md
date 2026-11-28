@@ -381,6 +381,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   一条 load 服务整个 drive 内重复的组）。一个
   定义的 load 分处多个锚点时，这一行报最早的那一条，`loads` 仍然数全部。`check-spill-load.py`
   （门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
+- `payload-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 另一个半边：每个**直接**
+  放置（没有帧槽、读 `.resuming` payload）的 `@yield` resume value 一行，字段含义与 `spill-load`
+  相同，同样只在至少铺一条 load 时打印。它的存储是 driver 每次 dispatch 重写的 payload，所以锚点只有两
+  种：`segment_entry`（续点段的第一条 laid-down 指令，一条 load 服务该段内全部 reader，包括 `if`
+  两臂这种彼此无序的 reader）与 `def_reader`（回退：段入口证明不出来时每个 reader 一条）。`uses/loads`
+  是这一半的收益观测面，`uses == loads` 就是回退形态。`check-payload-load.py`（门 `payload-load`）
+  拿它和 pre-opt IR 里通过 payload 指针的 load 数对账。`spill-load` 与 `payload-load` 的分工是存储：
+  前者数帧槽的读回，后者数 payload 的读回，同一个 `@yield` 只会出现在其中一行。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。

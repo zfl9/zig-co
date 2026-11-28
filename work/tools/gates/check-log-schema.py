@@ -62,6 +62,7 @@ EVENTS = {
     "param-cleanup-load",
     "param-root-set",
     "spill-load",
+    "payload-load",
     "plan",
     "plan-audit-fail",
     "unlowered",

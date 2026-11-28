@@ -2656,5 +2656,86 @@ PY
         python3 "$TOOLS/check-spill-load.py" "$T/spill_load_ir"
 fi
 
+# Payload-load placement: the count line is the only statement of how many payload loads one direct
+# resume value costs, and a value with no line reads as zero, so a deleted line has to fail rather
+# than pass as "nothing to check". The run directory is the gate's own (a prior
+# `--only payload-load` run), like the spill cases above.
+prepare payload_load
+payload_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-payload-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    payload_run="$candidate"
+done
+if [ -z "$payload_run" ]; then
+    echo "SWEEP SKIP payload_load: no work/log/gate-payload-load run (run ./work/gates.sh --only payload-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$payload_run/." "$T/payload_load/"
+    payload_log="$(grep -ls 'payload-load:' "$T"/payload_load/t_*.c.log | head -1)"
+    python3 - "$payload_log" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "payload-load:" not in line]
+p.write_text("".join(lines))
+PY
+    expect_red payload_load 'stopped being counted' \
+        python3 "$TOOLS/check-payload-load.py" "$T/payload_load"
+fi
+
+# Payload-load placement: a body that spends more payload loads than its count line claims. The
+# pointer is found the way the gate finds it -- a GEP into the task's `.resuming` union -- and a
+# second copy of the load through it is inserted, which is the shape a grouping regression leaves
+# behind when the segment entry falls back to one load per reader.
+prepare payload_load_ir
+payload_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-payload-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    payload_run="$candidate"
+done
+if [ -z "$payload_run" ]; then
+    echo "SWEEP SKIP payload_load_ir: no work/log/gate-payload-load run (run ./work/gates.sh --only payload-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$payload_run/." "$T/payload_load_ir/"
+    python3 - "$T/payload_load_ir" "$TOOLS/check-payload-load.py" <<'PY'
+import importlib.util, pathlib, re, sys
+# Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
+# in its own body, which is too late for its own compilation.
+sys.dont_write_bytecode = True
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("payload_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+for ir_path in sorted(root.glob("t_*.pre.ll")):
+    lines = ir_path.read_text(errors="replace").splitlines(True)
+    body = gate.function_body("".join(lines), "zfn-payload-load-same-segment.worker")
+    if body is None:
+        continue
+    pointers = gate.payload_pointers(body)
+    if len(pointers) != 1:
+        sys.exit("the fixture case no longer has one payload pointer")
+    worker = re.compile(r"^define [^\n]*@zfn-payload-load-same-segment\.worker\([^\n]*\{$")
+    start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
+    if start is None:
+        sys.exit("missing the same-segment pin's define line")
+    # `function_body` starts right after the define line's `{`, so its first `splitlines` entry is the
+    # empty remainder of that line and body line `i` is file line `start + i`.
+    for index, line in enumerate(body.splitlines(True)):
+        fact = gate.LOAD.match(line)
+        if fact is None or fact.group(3) not in pointers:
+            continue
+        lines.insert(start + index + 1, line)
+        ir_path.write_text("".join(lines))
+        break
+    else:
+        sys.exit("the fixture case no longer loads the payload")
+    break
+else:
+    sys.exit("missing the same-segment pin's module: the gate ran no pins")
+PY
+    expect_red payload_load_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-payload-load.py" "$T/payload_load_ir"
+fi
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

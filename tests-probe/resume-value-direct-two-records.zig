@@ -1,9 +1,8 @@
 // The same two ordered readers as `resume-value-call-two-records.zig`, with the value direct: the
-// loads come from the `.resuming` payload and each reader gets its own, so the pre-opt IR holds two
-// payload loads where the framed gear spends one slot load. Direct reads are not grouped -- the
-// payload is rewritten by every dispatch, and two readers with no order between them (`if` arms)
-// have no anchor that reaches both; that anchor question is the dominance rule this pass does not
-// implement.
+// loads come from the `.resuming` payload, and one load at the segment's entry serves both
+// (`payload-load ... uses=2 loads=1 anchor_kind=segment_entry`). The entry, not the earlier reader,
+// is the anchor because a payload read has no order guarantee between its readers -- see
+// `resume-value-direct-if-arms.zig`, where the two readers are the two arms of one `if`.
 const std = @import("std");
 
 pub const ZContext = struct {

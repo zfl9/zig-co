@@ -537,6 +537,25 @@ pub fn anchorReachesInSegment(
     return self.classifyReadToRead(pos_of, anchor, reader).crossing == .none;
 }
 
+/// The node a suspend point resumes into: the first instruction laid down in the segment that
+/// follows it, which is also where a definition at that point becomes available (see
+/// `availabilityPoint`). `null` for a node the recording did not lay down, and for a suspend point
+/// whose continuation the emitter never wrote.
+///
+/// A load anchored here runs on every path the segment holds, which is what a direct resume value
+/// needs: its storage is the `.resuming` payload the driver wrote before the dispatch, so one load
+/// at the segment's entry serves readers that no shared anchor orders -- the two arms of an `if`
+/// are laid down in no order relative to each other. The caller still has to prove each reader is in
+/// that segment; this query only names the candidate.
+pub fn resumedSegmentEntry(
+    self: *const SuspensionGraph,
+    pos_of: *const InstTable,
+    inst: Air.Inst.Index,
+) ?u32 {
+    const node = pos_of.get(inst) orelse return null;
+    return self.availabilityPoint(node);
+}
+
 /// The node a definition's live range becomes available at: a suspend point delivers its value
 /// only after the resume, so the first instruction of the new segment is where its storage first
 /// holds the value. `null` when that suspend point has no continuation the emitter wrote, which
