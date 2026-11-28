@@ -85,6 +85,43 @@ note: unsigned 16-bit int cannot represent all possible unsigned 32-bit values
 
 类型不同带来的是 coercion 指令或编译错误，不是物化槽。源操作数全 comptime 已知时，coercion 直接在 InternPool 折叠，连指令都没有。
 
+### 3.4 匿名初始化消费结果指针
+
+“初始化表达式消费结果指针”指表达式接受 `.ptr` RL 并用它发射写入，而不是先产出独立值。`AstRlAnnotate` 对 local const 用 `ResultInfo.typed_ptr` 注解有显式类型的初始化表达式；匿名 init `.{...}` 在有期望类型时把该 RL 转发给每个字段并返回 `ri.have_ptr = true`，于是 const 节点进入 `nodes_need_rl`。`AstGen` 的 local const 快路径要求节点不在该集合里；命中后走慢路径，创建 typed `alloc` 并给 `.ptr` RL。
+
+以 `S = struct { a: u32, b: u32 }`、字段值为运行期参数为例：
+
+```zig
+const obj: S = .{ .a = x, .b = y };  // 消费结果指针
+const val: S = S{ .a = x, .b = y };  // typed init 不参与 RLS
+```
+
+实测 AIR：
+
+```text
+// obj
+%4 = alloc(*S)
+%5 = struct_field_ptr_index_0(*u32, %4)
+%6 = store_safe(%5!, %0!)
+%7 = struct_field_ptr_index_1(*u32, %4)
+%8 = store_safe(%7!, %1!)
+%9 = bitcast(*const S, %4!)
+%10 = dbg_var_ptr(%9, "obj")
+
+// val
+%4 = aggregate_init(S, [%0!, %1!])
+%5 = dbg_var_val(%4, "val")
+```
+
+`obj` 的 `alloc` 是 const 对象本身的存储，不是待拷贝的临时值；后续读字段会发 `load`。`val` 仍是纯值绑定。
+
+边界：
+
+- 匿名 init 必须**有期望类型**才消费指针；`const obj = .{...}` 无类型标注走值绑定。
+- typed init `S{...}` 的源码注释是 “Explicitly typed init does not participate in RLS”，不进入 `nodes_need_rl`。
+- 字段全 comptime 已知时，`zirStructInitEmptyResult` / 常量路径把整个对象折成 UAV 指针常量，AIR 里没有运行期 `alloc`/`store`。
+- `align(...)` 无论初始化表达式形状如何都走慢路径。
+
 ## 4. AIR 值与内存指令
 
 ### 4.1 类型层次
