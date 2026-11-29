@@ -1173,6 +1173,9 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// definition that lays at least one load: `loads` equal to `uses` is the reader-per-load fallback,
 /// and the gap between them is the sharing the placement proved.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
+    // A body with no request has no load to place and no use for the entry root, so it is not
+    // refused for a missing one; the lookup still happens once per body, not once per definition.
+    if (self.tables.call_result_frame_requests.items.len == 0) return;
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.tables.call_result_frame_requests.items) |z_inst| {
