@@ -1037,10 +1037,14 @@ fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, ent
     // preheader for every loop behind a call.
     if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;
     for (group.members.items) |member| {
-        // A loop-switch head is its own container: the load is laid in front of the head's initial
-        // store, which a dispatch does not repeat (it jumps to the head label), so the load still
-        // runs once per switch entry. The head is not a read of anything, so the read-to-read query
-        // cannot serve as the guard for itself.
+        // A loop-switch head is its own container, and it can be one of its own readers: `switch (n)`
+        // reads `n` at the initial store, in front of the head label, which a dispatch does not
+        // repeat (it jumps to the label). The read-to-read query would then be a self-query with
+        // nothing to prove, so the head member skips it. The root proof above is still asked of it,
+        // and refusing there is harmless rather than wrong: the group keeps its anchor, which for a
+        // head member is the head itself -- the same instruction a preheader load would be
+        // registered on. A parameter's head reader is the case that needs more than that, because
+        // its fallback is the prologue, a different instruction (see `ParamReaders.classify`).
         if (member == found) continue;
         if (!self.graph.anchorReachesInSegment(pos_of, found, member)) return null;
     }
