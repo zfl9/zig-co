@@ -107,29 +107,36 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 
 结论：扁平 AIR 是**结论**而不是输入；能前移到发射之前的只有**拓扑**，不是放置。
 
-### 3.2 拓扑表已经是预计算产物
+### 3.2 拓扑先行，但图不读标签表
 
-关键事实：`plan.body_label_of`、`plan.join_label_of`、`plan.continuation_label_of` 全部在 `PlanSession.build` 里分配，
-**早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由 `checkPlan` 的两项断言守着
-（label cursor 与已发标签一致、每个 body 的 break/continue/fall-through 都解析到目标）。
-
-发射期 `next_label` 只分配 `label_count` **之上**的块：yield edge、cancel guard、
+设计稿注意到 `plan.body_label_of`、`plan.join_label_of`、`plan.continuation_label_of` 全部在
+`PlanSession.build` 里分配，**早于 `EmissionOrder` 与帧版式**，密集覆盖 `[0, label_count)`，并由
+`checkPlan` 的两项断言守着（label cursor 与已发标签一致、每个 body 的 break/continue/fall-through
+都解析到目标）。发射期 `next_label` 只分配 `label_count` **之上**的块：yield edge、cancel guard、
 loop-switch head、`zcall` 续点、try 续点。这些是线性拼接或在 `join_label_of` 汇合的内部块，
 **不改变用户指令之间的可达性**，所以放置分析可以忽略它们。
 
-于是图是这三张表的纯函数，全部在 `EmissionOrder` 与帧版式之前可用：
+设计稿据此把图写成：
 
 ```
 CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / continuation_label_of)
 ```
 
+实际落地没有采用这条标签公式：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链
+（`first_of` / `next_in_body` / `body_of_node`）与挂起续点派生边，不读 `FlatPlan` 的任何标签。
+`EmissionOrder` 已在本阶段完成记录，图随它在 `PlanSession` 中构建，因此仍满足“放置前拿到拓扑”，
+同时与帧版式和 label 分配完全解耦。上面的公式只说明当时论证过拓扑前移的可行性，不是现行输入。
+
 ### 3.3 节点与边
 
-**节点 = 指令**。理由：`seg_of`、`pos_of`、支配自检都定义在指令上，帧版式按指令序落成，
-挂起点是单条指令，行活性也需要指令粒度。代价是 join 在 body 层面是隐含的（无 phi，join 由
-Sema 的 block 结果承担），实测最坏几百个节点。
+**节点 = 指令**。理由：`pos_of` 按指令编号，帧版式按指令序落成，挂起点是单条指令，
+行活性也需要指令粒度。代价是 join 在 body 层面是隐含的（无 phi，join 由 Sema 的 block 结果承担），
+实测最坏几百个节点。
 
-边规则（与 emitter 的展开一一对应，见 `emitBody` / `emitChild` / `emitBr` / `emitRepeat` /
+下表用设计稿的 label 词汇写出 tag 级边语义；现行 builder 不读这些 label 表，而是从
+`EmissionOrder` 的成员链与挂起续点派生实际边，见 `SuspensionGraph.build`。表里的
+`join_label_of` / loop label 应读作“边的目标语义”，不是图的输入；lowering 后的 `try` 由替身
+承载。边规则（与 emitter 的展开一一对应，见 `emitBody` / `emitChild` / `emitBr` / `emitRepeat` /
 `emitSwitch` / `emitSwitchDispatch` / `emitTryArm` / `emitCondBrArm`）：
 
 | 成员 | 后继 |
@@ -184,11 +191,12 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 | 扁平化后建图 | ✗ | §3.1 的三个硬约束；要成立就得把 AIR 换成可重编号的 IR |
 | 两阶段发射（skeleton 干跑 → 分析 → 真发射） | ✗ | 要在 emitter 每个 append 站点加模式分支（最热的函数长出模式位），而拓扑根本不依赖数据搬运 |
 | 另写一套 mirror emitter 的下降逻辑 | ✗ | 这正是 `EmissionOrder` 今天的状态（其 doc 直言 “must descend into exactly the tags the emitter descends into”），靠 `check-body-container-lockstep.py` 兜 |
-| **从拓扑表派生** | ✓ | 三张表已存在且已自检；无 emitter 模式、无重复下降、无回滚 |
+| **从发射序的成员链派生** | ✓ | `first_of` / `next_in_body` / `body_of_node` 与挂起续点已在放置前可用；无 emitter 模式、无重复下降、无回滚 |
 
-**真值校验**：扁平输出就是真值。发射完成后把派生边集与实际发射出的 label/branch 序列做一次
-**同构断言**（Debug 期，`EmittedBody.check` 已经在走 emitted body），比再写一个 python 门强：
-它在每次 Debug 构建编译器时都跑，而不是只在关闸时跑。
+**真值校验尚未实现**：设计上扁平输出是真值；曾计划在发射完成后把派生边集与 label/branch 序列做
+Debug 期同构断言（`EmittedBody.check` 已在走 emitted body）。现行保证只有静态的
+`suspension-graph-arms` 门与语料钉子；实现该断言还是裁定不做，见 `docs/open-issues.md` 的
+“发射后边集同构断言未实现（待裁定）”。
 
 ## 4. 层 1 的裁决（落地后的形态）
 
@@ -260,10 +268,10 @@ classifySuspendCrossing(d, u) =
 - **朴素 `LiveIn(d) ∩ LiveOut(u)`**：方向相反，`@yield(); var x; use(x);` 会误报（两个集合都含
   s，但一个问“谁能到达 d”，一个问“u 能到达谁”）。
 
-支配自检：pass 的放置是支配正确的，承载它的性质是 `loadRedirect` 把每条 load 摆在读之前。
-按会话决定**不新增 shadow 门**；判定为 `none` 的每一对由 `checkEmitOrder`
-（`emit-verify-dominance`）在检查构建里兜底——它本来就在验证输出体，节点 2 期间正是它先报出了
-cleanup 体的那次重复记录。
+支配自检：pass 的放置不改变支配，承载它的性质是 `loadRedirect` 把每条 load 摆在读之前。
+按会话决定**不新增 shadow 门**。发射后的支配由 `EmittedBody.check` 的 `checkVisibility` /
+`dominatorIntervals` 验证；`checkEmitOrder`（`emit-verify-dominance`）只做发射序上的线性
+use-before-def 检查，不是支配证明。cleanup 体的重复走查在落地期间由现有检查暴露（§4.1 第 4 条）。
 
 
 ## 5. 层 2 的现状与封闭世界
@@ -398,7 +406,9 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    `segment-decisions` 事件与影子字段随两条旧判据一起退役。
    外围工具（`check-live-across-suspend-reach.py`、`check-alloc-storage-reach.py`、`frame-bytes.py`、
    `log-schema`）已改；`perf-baseline.md` 的历史读数不重写，新读数见 §11。
-7. 支配自检没有单独进 pass：见 §4.3 末——`checkEmitOrder` 已经在做，而且真报了错（§4.1 第 4 条）。
+7. 支配自检没有单独进 pass：见 §4.3 末——发射后的支配由 `EmittedBody.check` /
+   `dominatorIntervals` 兜底；`checkEmitOrder` 只做线性 use-before-def 检查。cleanup 体的重复
+   走查在落地期间由现有检查暴露（§4.1 第 4 条）。
 
 **验收读数**（见 §11）：`run-tests` 661/661，`alloc-placement` 只有 1 个局部换到栈、没有反向；
 `frame_bytes` 组和 12,511 → 12,384；`spills` 的 `frame` 232 → 217。新增钉子
@@ -491,11 +501,12 @@ entry 函数指针）和"展开自己刚造出来的"指针；而实参在 Sema 
 3. **栈籍 `alloc` 的发射位置**：若节点 2 的支配自检在「循环体里的栈籍 alloc」上报伪失败，
    授权把它挪进统一入口带；`zfn_blocks` / `zfn_insts` 读数变化追进 `perf-baseline.md`。
 
-仍待实现的细节（不阻塞开始）：
+图的所有者已经落定：
 
-4. **图的消费者与所有者**：节点 1 把 `SuspensionGraph` 放在 `EmissionOrder` 旁（同一模块、同一生命周期），
-   只服务放置判据。若将来要复用（区域分析、指令线性化），再提升位置；上游 `Air.Liveness`
-   不能当这张图的基础（§3.3 末）。
+4. **图的消费者与所有者**：`SuspensionGraph` 独立成模块，作为 `PlanSession.graph` 与
+   `EmissionOrder` 同期构建、同生命周期持有；它不再只服务放置判据，load-sharing 与
+   frame-signature 审计也查询它。上游 `Air.Liveness` 不能当这张图的基础（§3.3 末）。
+   后续出现新消费者时沿用这一所有权，不再建平行控制流模型。
 
 ## 10. 三个核心组件与「能否退役」的结论
 
