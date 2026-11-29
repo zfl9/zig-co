@@ -245,7 +245,7 @@ label: zfor (operand) |capture| { ... }
 
 | 场景 | 主错误 | note |
 |---|---|---|
-| 普通 `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call` |
+| 普通 `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for condition emits an ordinary call` |
 | `zfor` + 普通 next | `'zfor' requires next to be declared 'zfn'; use 'for'` | `a zfor condition emits a zcall` |
 
 **位置限制**与 `zcall` 相同：`zfor` 不能在普通 `fn`、`defer`／`errdefer` 体内、comptime 上下文里；
@@ -477,7 +477,7 @@ indexable 的 `elem_val`／`elem_ptr` 保持 `oob_safety = false`：索引由公
 | 两个迭代器 | `a loop supports at most one iterator operand` | 每个迭代器输入一条 `iterator here` |
 | `inline for` 迭代器 | `inline for cannot iterate an iterator` | `use 'for'; a comptime block executes it at comptime without unrolling` |
 | comptime-only 的迭代器或载荷（runtime block） | `value with comptime-only type 'X' depends on runtime control flow` | 无 note |
-| `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for loop emits an ordinary call`；`declared here` |
+| `for` + `zfn` next | `'for' requires next to be declared 'fn'; use 'zfor'` | `a for condition emits an ordinary call`；`declared here` |
 | `zfor` + 普通 next | `'zfor' requires next to be declared 'zfn'; use 'for'` | `a zfor condition emits a zcall`；`declared here` |
 | `zfor` + indexable | `'zfor' requires an iterator, found indexable type 'X'; use 'for'` | — |
 | `zfor` + 纯 range | `'zfor' requires an iterator operand` | — |

@@ -4650,7 +4650,7 @@ fn zirForState(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
         return sema.failWithOwnedErrorMsg(block, msg: {
             const msg = try sema.errMsg(src, "'for' requires next to be declared 'fn'; use 'zfor'", .{});
             errdefer msg.destroy(gpa);
-            try sema.errNote(src, msg, "a for loop emits an ordinary call", .{});
+            try sema.errNote(src, msg, "a for condition emits an ordinary call", .{});
             try sema.errNote(zcu.navSrcLoc(next_decl.nav), msg, "declared here", .{});
             break :msg msg;
         });
