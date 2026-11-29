@@ -1,4 +1,4 @@
-# 放置判据：CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
+# 跨挂起判据：SuspensionGraph 的 CFG 可达性取代静态段号，兼谈地址逃逸的封闭世界
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `EmissionOrder`、改造前的 `useIsLoopCarried`、
 > `suspendPointRunsAfterUse`、`isValueRedefinedBefore`（三者均已退役）、`AllocStorage.Flow`，以及
@@ -12,6 +12,10 @@
 > **术语**：本文的 **segment** 指发射序 CFG 上不穿挂起点的一段执行（现行判据的单位）；
 > **segment number（段号，`seg_of`）** 指退役的线性近似（一条指令之前有几个挂起点）。
 > 两者不是同一个东西：前者由可达性回答，后者由发射序位置回答。
+>
+> **现行入口**：完整判定是 `SuspensionGraph.classifyCrossing`（`.crossing` 四态加 `.reachable`）；
+> 放置路径经 `crossesSuspend` / `liveAcrossSuspend` 取布尔并按需记事件，load-sharing 与发射后审计
+> 各用 `isSameSegment` / `crossesSuspend`。图本身见 `src/z_lowering/SuspensionGraph.zig`。
 
 ## 1. 改造前的形态：一个近似、五个所有者（已由 §4 取代，函数名不再存在）
 
@@ -20,10 +24,10 @@
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `classifySuspendCrossing != .none` |
-| spill 改写 | 同一子句 ⇒ 不改写该读 | 同一 `classifySuspendCrossing` |
-| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | 同一 `classifySuspendCrossing` |
-| value container | 所有读共享同一段，且挂起点不在读之后 | 同一 `classifySuspendCrossing`，锚在投递点 |
+| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
+| spill 改写 | 同一子句 ⇒ 不改写该读 | 同一由 `crossesSuspend` 建立的 `SpillRecord` |
+| `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | `liveAcrossSuspend(.z_value)` |
+| value container | 所有读共享同一段，且挂起点不在读之后 | `liveAcrossSuspend(.container)`，锚在投递点 |
 | `alloc` 局部 | `use_seg != local_seg` ⇒ `different_segment`；回边 ⇒ `loop_carried` | 层 1 + 层 2 |
 
 段号只有一个本事：回答「a 在 b 之前的静态位置上吗」。它的缺陷不是算错，而是把**发射序**
@@ -208,7 +212,7 @@ Debug 期同构断言（`EmittedBody.check` 已在走 emitted body）。现行�
    （扣掉 d 自己那次挂起，剪掉绕回 d 的路径）。这一步才是“值在同一个 segment 里还活着”。
 
 ```
-classifySuspendCrossing(d, u) =
+classifyCrossing(d, u).crossing =
     | u 不在 reach(可用点(d))            → forward（u 写在 d 之后）/ back_edge（写在之前或同时）
     | ∃s: d 可达 s，cont(s) 可达 u      → back_edge（s 落在 u 之后）/ forward（落在之前）
     | 否则                               → none
@@ -350,7 +354,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label_of, join_label_of, continuation_label_of}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
-2. 一张全局 `can_reach_suspend` 行集，加 `classifySuspendCrossing` 按定义重建的 `cut_rows`（从续点播种，
+2. 一张全局 `can_reach_suspend` 行集，加 `classifyCrossing` 按定义重建的 `cut_rows`（从续点播种，
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
@@ -398,7 +402,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 5. `AllocStorage.decidePlacement` / `SlotLayout.Placement.zInstResultStaysInSegment` / `SlotLayout.Placement.valueContainerStaysInSegment` / `SpillAnalysis.analyze` /
    `emitSpills` 都改为消费同一个判定；`useIsLoopCarried`、`suspendPointRunsAfterUse`、
    `isValueRedefinedBefore`、`commonLoopBody`、`CrossSuspendValue` 与四处 `seg_of` 比较子句已删除。
-   **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifySuspendCrossing` 对未知指令
+   **迁移纪律**（成立）：每个站点原有的“跳过未收录 user”过滤都保留，`classifyCrossing` 对未知指令
    返回 `.unknown` 并算作跨挂起——少了这层过滤就会凭空多要帧槽。
 6. `AllocStorage.PromotionReason` 收敛为两条：`crosses_suspend` / `address_escape`。
    漏参考与读不懂的操作数在 `buildUsersIndex` 放置前就拒绝整个 body，不是提升理由；alloc/使用
@@ -585,7 +589,8 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
 
 - 新增 caller suspend point：`PlanSession.build` 的 `suspend_points` / `continuation_label_of` / `suspend_ordinal_of`，
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
-  `suspend_nodes` / `classifySuspendCrossing`，emitter 的续点与 dispatch 表，以及回边形状的测试。
+  `suspend_nodes` / `classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`，emitter 的续点与
+  dispatch 表，以及回边形状的测试。
 - 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走

@@ -77,7 +77,7 @@
 “经过”由发射序给出（`EmissionOrder.order`／`body_of`／`next_in_body`：同一 body 的成员按发射序执行，
 容器子体夹在中间但不会让某个成员被跳过）；“次数”由 `hasCycleWithinDrive` 与 def 所在的环上下文给出。
 
-注意 `isSameSegment` 与 `classifySuspendCrossing` 的分工：前者两侧都是读，起点是本读、不剪回边；
+注意 `isSameSegment` 与 `classifyCrossing` 的分工：前者两侧都是读，起点是本读、不剪回边；
 后者以**定义**为锚点，live range 从挂起点的续点开始。选锚点时问的是前者，不要拿后者当“两个 use 同
 segment”的判据。
 
@@ -86,7 +86,7 @@ segment”的判据。
 1. **cleanup entry 不能抄**。形参在 cleanup body 入口的 load 安全，是因为槽在 body 跑第一句之前已经
    被调用者写好。spill 槽不是：cancel arm 进入 cleanup 时 def 很可能从未执行，入口那条 load 读到的是
    未写的帧字节。而且共享的 `SuspensionGraph` **故意没有 cancel arm → cleanup body 的边**
-   （`classifySuspendCrossing` 的 `reachable=false` 一档就靠这个），给它补边会翻转 spill 判据。所以
+   （`classifyCrossing` 的 `.reachable=false` 一档就靠这个），给它补边会翻转 spill 判据。所以
    cleanup 体里的 spill user 保持 per-user load，作为**判据缺失**记录（不做理由见 §12）。
 2. **def 侧多一条约束**。形参只需问 reader 侧的频率；spill 还要问 def 侧：锚点必须与 def 处在同一个
    环上下文里。反例：def 在循环体内、use 在循环之后 —— store 在环里，锚点若被提到 preheader 或任何
@@ -390,7 +390,7 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内（§4 第 1 条）。给它做共享需要一条只服务放置的
 overlay 图（cancel 边 ＋ 每任务至多一次的入口语义），本次不做：把 overlay 加进共享图会翻转
-`classifySuspendCrossing` 的判据，而独立 overlay 又是一份与主图并行维护的控制流模型。cleanup 体里的
+`classifyCrossing` 的判据，而独立 overlay 又是一份与主图并行维护的控制流模型。cleanup 体里的
 spill user 保持 per-user load，`spill-load` 事件据实报 `anchor_kind=def_reader` 与多 load。
 
 ## 13. 与 `open-issues.md` 的关系

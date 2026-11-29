@@ -16,12 +16,12 @@
 `EmissionOrder.order` 的索引；发射后没有任何代码把这张派生图的边集与 `EmittedBody` 的 block
 successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 operand 可见性／支配（`checkVisibility`
 与 `dominatorIntervals`），只回答“这个 use 的定义是否支配它”，不回答“派生图里这条边是否真的存在”。
-`docs/discussions/2026-11-09-cfg-reachability-placement.md` §3.5 仍把这件事写成“真值校验”，同一档
+`docs/discussions/2026-11-09-cfg-suspend-crossing.md` §3.5 仍把这件事写成“真值校验”，同一档
 的落地清单已注明未实现，两处需要一致。
 
 **背景**：两张图的粒度不同——派生的 `SuspensionGraph` 是指令节点图，`EmittedBody` 的 block 由
 `z_label` 分隔。缺一条边是静默的：`can_reach_suspend` 与 `cut_rows` 会少走一条路径，
-`classifySuspendCrossing` 可能回答 `.none`，值留在寄存器／栈上，resume 后读到旧存储；
+`classifyCrossing` 的 `.crossing` 可能回答 `.none`，值留在寄存器／栈上，resume 后读到旧存储；
 `EmittedBody.check` 也救不了，因为没有生成 load 就没有东西可检查。现行机械保证是静态的
 `suspension-graph-arms` 门（每个控制流 tag 必须被分类，期望集由上游 `Liveness.analyzeInst` 派生）
 加语料钉子；门检查“tag 有没有臂”，不检查“臂连到的后继是否与 emitter 一致”。
@@ -40,7 +40,7 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 
 **现状**：`src/z_lowering/EmissionOrder.zig` 的模块注释仍写 “the order in which the emitter lays its
 members down is the only order in which a definition dominates its uses”。实际的支配不变量来自合法
-SSA AIR，发射序只用于定位与线性检查。`docs/discussions/2026-11-09-cfg-reachability-placement.md`
+SSA AIR，发射序只用于定位与线性检查。`docs/discussions/2026-11-09-cfg-suspend-crossing.md`
 §4.3 与拓扑图落地清单里把支配自检归给 `AirChecks.checkEmitOrder` 的那一条仍这样写；它用单调
 `seen` 集合，是 use-before-def 的线性检查，真正的支配检查是发射后的 `EmittedBody.check`
 （`checkVisibility` 用 `dominatorIntervals` 建在 `z_label` block 图上）。
@@ -68,7 +68,7 @@ go to the verifier”，不需要改。
 
 **验收**：全量 `run-tests` 与放置 census（`alloc-storage-reach`、`frame-bytes`）逐项不变；单测给
 挂起前的直线定义、挂起后的直线定义与环上定义各一例，复用路径与重建路径的
-`classifySuspendCrossing` 答案逐项相同；若加重建计数，挂起前的直线定义应为 0；随机图差分
+`classifyCrossing` 答案逐项相同；若加重建计数，挂起前的直线定义应为 0；随机图差分
 （`SuspendCrossingFixture`）把两条路径的对拍加进去。**回归钉**：`loop-carried-local` 一类的回边
 形状、`isSameSegment` 现有 fixtures、`suspension-graph-arms`。
 

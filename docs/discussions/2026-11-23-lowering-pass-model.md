@@ -163,8 +163,9 @@ review 时最容易犯的错，是把两个相邻但不同的问题当成一个�
 
 ### 3.2 跨挂起判据：SuspensionGraph
 
-放置判据（`z-spec.md` §3.1）在代码里的唯一形式是 `SuspensionGraph.classifySuspendCrossing`：
-四态 `none` / `forward` / `back_edge` / `unknown`，只有 `none` 保住栈籍。三个易读错的地方：
+放置判据（`z-spec.md` §3.1）在代码里的唯一形式是 `SuspensionGraph.classifyCrossing`：
+`.crossing` 四态 `none` / `forward` / `back_edge` / `unknown`，只有 `none` 保住栈籍；
+放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费它。三个易读错的地方：
 
 1. **挂起点是潜在挂起**：`zcall` 即使 callee 同步完成也切 segment。所以 `zcall` 的 out-edge 留在同一
    drive 里（`is_yield = false`），`@yield` 的 out-edge 属于下一次 drive。
@@ -446,7 +447,7 @@ review `Delivery` 与 `Emitter.callResultLocation` 时，先确认它问的是"�
 
 #### `SuspensionGraph.zig`（1412 行，10 pub，12 test）
 - **职责**：发射序 CFG（`offsets`/`succ`/`pred`）、挂起位集（`can_reach_suspend`/`cut_rows`）、
-  `classifySuspendCrossing`/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
+  `classifyCrossing`/`classifySuspendCrossing`（四态窄化）/`classifyReadToRead`、`crossesSuspend`/`isSameSegment`、
   `hasCycleWithinDrive`/`driveRootsAtOrBefore`、`liveAcrossSuspend`（唯一的 back-edge 事件记录点）。
 - **不做**：值级判定。它回答关系，不回答放置。
 - **牵动**：`suspension-graph-arms`（12 个臂）、`SuspendCrossingFixture` 四条边界的单测、

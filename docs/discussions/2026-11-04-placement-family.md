@@ -1,8 +1,9 @@
 # placement 家族：局部值放置与寄存器值 spill
 
 > **现行判据**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；跨挂起问题由
-> `SuspensionGraph.classifySuspendCrossing` 回答。按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
-> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4–§6，扩展步骤见 `docs/maintenance.md` §1。
+> `SuspensionGraph.classifyCrossing` 回答，放置路径经 `crossesSuspend` / `liveAcrossSuspend` 消费。
+> 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
+> `docs/discussions/2026-11-09-cfg-suspend-crossing.md` §4–§6，扩展步骤见 `docs/maintenance.md` §1。
 > **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
 > 否则按 reader 一条；见 `docs/discussions/2026-11-28-frame-slot-load-sharing.md` 与
 > `docs/maintenance.md` §1.2.9。
@@ -68,9 +69,9 @@ segment 内完成这次创建/驱动，不切 segment。
 
 两者共同点是只保证当前 segment 有效；下一次 resume 读到的会是另一次 drive 的栈，而不是原来的值。
 
-**回边不是另一条判据**。`SuspensionGraph.classifySuspendCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
+**回边不是另一条判据**。`SuspensionGraph.classifyCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
 `@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
-投递判据都消费同一个 `classifySuspendCrossing`，不再各自维护 `loop_carried` 条款。
+投递判据都消费同一份分类答案，不再各自维护 `loop_carried` 条款。
 读回 load 的锚点另有 `BodyPrologue.anchorDominatesReader` 与
 `SuspensionGraph.anchorReachesInSegment`／`isSameSegment` 等查询：它们回答“一条 load 能否服务某个
 reader”，不是 placement 判据。
@@ -307,7 +308,7 @@ head 把初始操作数写进槽；每次 `continue :sw` 的 `switch_dispatch` �
 ## 8. `spills`：跨挂起的寄存器值
 
 `spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义与某个读被
-`SuspensionGraph.classifySuspendCrossing` 判为跨段（含 `.back_edge`）时，resume 边上的读者就找不到
+`SuspensionGraph.crossesSuspend` 判为跨段（含 `.back_edge`）时，resume 边上的读者就找不到
 仍然有效的定义。lowering 在定义处把值存进 `locals` 组的帧槽；读回 load 按执行位置分组——可证明
 同一锚点支配或同段时一组一条，无法证明时按 reader 一条。标量和聚合走同一条放置路径。
 
@@ -343,7 +344,7 @@ register-value-placement: total=<值定义> direct=<就地读> frame=<槽位> di
 寄存器值只有两个可能的终点：它自己的指令（`direct`），或帧槽（`frame`）。`entry-zone alloca`
 是投递与 loop-switch 操作数的存储，不是寄存器值的去向，所以这个事件没有 `stack` 档 —— 与
 `resume-value-placement` 的形状相同。它也没有地址，`address_escape` 那类判据不适用；spill 与
-promotion、投递共用同一个 `SuspensionGraph.classifySuspendCrossing`，不另设回边规则——
+promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，不另设回边规则——
 `.back_edge` 只是该判据的一种结果。
 
 ### 与 promotion / 投递放置的分工

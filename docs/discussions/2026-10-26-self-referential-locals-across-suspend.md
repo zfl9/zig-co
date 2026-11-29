@@ -63,7 +63,7 @@ node.init();
 
 `AllocStorage.decidePlacement` 返回一个 `zfn` 局部存放位置的判定（`.stack` = 留在原生栈，
 `.frame(reason)` = 进帧并携带理由）。判定是 `AllocStorage.Flow` 的地址派生闭包：从 `alloc` 出发
-沿可追踪派生传播地址，每个派生的存储访问都过 `SuspensionGraph.classifySuspendCrossing`，读不懂的
+沿可追踪派生传播地址，每个派生的存储访问都过 `SuspensionGraph.liveAcrossSuspend`，读不懂的
 派生、追不到的持有者与任何存储发布一律收敛为 `address_escape`。两条理由就是这两个问题：
 `crosses_suspend` 与 `address_escape`。
 

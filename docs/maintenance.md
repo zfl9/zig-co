@@ -56,7 +56,7 @@
 pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少答一个就会留下静默缺口：
 
 1. **走查看见了吗？** `EmissionOrder` 的成员链（`first_of` / `next_in_body` / `body_of_node`）与
-   `order` 记录发射序；没被记录的指令没有节点，`classifySuspendCrossing` 只能回答 `.unknown`。
+   `order` 记录发射序；没被记录的指令没有节点，`classifyCrossing` 只能回答 `.unknown`。
 2. **图看见了吗？** `SuspensionGraph.build` 的边规则决定哪些挂起点能截断一个 segment。漏一条边，
    前向/反向 sweep 都会少走一条路径，错误方向是“看起来同 segment，实际跨挂起”。
 3. **放置分类看见了吗？** `AllocStorage.Flow.classify` 给一个地址 use 一个 `AllocStorage.UseRole`：
@@ -91,7 +91,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   续点标签从 `plan.continuation_label_of` 取。
 - `work/tools/gates/check-suspension-graph-arms.py` 从这份源码表读出挂起集合（不再自己写一份字面量），
   所以"图少一条跨挂起边"这件事由集合本身而不是由门的常量决定。
-- `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifySuspendCrossing` 的“定义自己那次挂起
+- `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifyCrossing` 的“定义自己那次挂起
   不算”都依赖这两个表；新挂起点必须能被 `availabilityPoint` 找到续点。
 - emitter：挂起点必须切在同一个位置，并让 done 路继续走到下一个成员；续点必须成为 dispatch 表的一项。
 - 测试：至少一条“读写在挂起之前、回边把它带到挂起之后”的 `live-across-suspend` 形状，以及一条
@@ -489,11 +489,11 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 
 | 旧条目 | 状态 | 现行规则 |
 |---|---|---|
-| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifySuspendCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=alloc` 区分 |
+| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifyCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=alloc` 区分 |
 | `live-across-suspend: kind=z_inst` | 已更名 | 同一事件现记 `kind=z_value`（一条 z 指令的产出：调用结果或 `@yield` resume 值）；`z_inst` 现在只指 `Air.Inst.Index` 的局部量（`conventions.md` §8.1）。历史读数（如 `perf-baseline.md` 的 `z_inst 2/1`）保留当时的拼写 |
 | `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
 | `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
-| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifySuspendCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |
+| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifyCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |
 | `seg_of` / 段号表 | 已退役 | `pos_of` 兼任“走查记录过这条指令”的判据；代码里不再有“一条指令之前有几个挂起点”这个概念 |
 | “写前屏障 / 子体内的写不算屏障” | 已退役 | 屏障是 CFG 边与可达性，不是词法 body 扫描；子体内的写按节点参与图 |
 | “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |

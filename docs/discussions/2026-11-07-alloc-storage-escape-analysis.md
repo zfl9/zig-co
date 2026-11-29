@@ -3,8 +3,8 @@
 本文解释 `AllocStorage.Flow` 的地址流：一个 `.alloc` 局部能否留在原生栈，取决于它的地址
 有没有（1）跨挂起运行、或（2）逃逸出可追踪的闭包。语义规则在 `docs/z-spec.md` §3.1，
 回归钉在 `tests/alloc-{derived-address,drive-arg}-*.zig` 与门 `alloc-storage-reach`；跨挂起可达性本身
-（`SuspensionGraph.classifySuspendCrossing`）见 `docs/discussions/2026-11-09-cfg-reachability-placement.md`，
-本文只讲地址流这一半。
+（`SuspensionGraph.classifyCrossing`，放置路径经 `liveAcrossSuspend` 消费）见
+`docs/discussions/2026-11-09-cfg-suspend-crossing.md`，本文只讲地址流这一半。
 
 ## 判据
 
@@ -54,7 +54,7 @@
 * 外部代码也拿不到这个地址。
 
 因此所有能访问 `x` 存储的指针，必然在从 `origin` 出发的派生闭包里。闭包里的每个 access
-都通过 `SuspensionGraph.classifySuspendCrossing` 的 segment 判据之后，栈上的 `x` 在其被访问的每个 segment 里
+都通过 `SuspensionGraph.liveAcrossSuspend` 的 segment 判据之后，栈上的 `x` 在其被访问的每个 segment 里
 都还活着。反过来，一旦某个地址逃逸，本设计不再声称知道谁会读它，直接进帧。
 
 这条论证也是“把地址写进内存”必须 fail-closed 的原因：一旦 store 把地址写进内存，后续
@@ -97,7 +97,7 @@ const State = enum {
 **site** 而不属于 tag：表里四个 `.call*` 一律 `.escape`（只有 tag 时唯一安全的答案），`classify`
 在查表之前用 `EmissionOrder.SpawnFirstCalls` 把 `@spawn` 首驱判成 `.borrow`。逐 tag 表对同一个
 需要状态的 tag 没有答案（缺 arm）是内部不变量，`abortCompilation` 报 ICE。`solve()` 对 `access`、`borrow`、`observe` 与 `carrier_field` 调
-`noteCrossesSuspend`（`SuspensionGraph.classifySuspendCrossing`），对
+`noteCrossesSuspend`（`SuspensionGraph.liveAcrossSuspend`），对
 `derive` 调 `noteCrossesSuspend` 后把状态 `merge` 到目标（`derive` 这一支带着状态与目标指令）；`merge` 用显式 `AllocStorage.joinState` 合并，
 cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲突：值可能两种形状都成立，记
 `address_escape`（放置理由的词表不变），并由 `alloc-state-join` 事件点名实际原因。
@@ -332,7 +332,7 @@ while (round < 4) : (round += 1) {
 }
 ```
 
-`SuspensionGraph.classifySuspendCrossing` 的 `back_edge` 回答的正是“写在挂起之前、回边又把它带到挂起
+`SuspensionGraph.classifyCrossing` 的 `.back_edge` 回答的正是“写在挂起之前、回边又把它带到挂起
 之后执行”的读；位置比较看不见这种形状。`tests/alloc-derived-address-loop-carried.zig` 与
 `tests/loop-carried-local.zig` 钉住它。
 
@@ -354,8 +354,9 @@ while (round < 4) : (round += 1) {
   `.frame(reason)` 进帧）；`SlotLayout.init` 用穷尽 `switch` 决定是否进 `alloc_stack`，
   剩下的由下面的帧循环分配 `alloc_frame`。
 * `assertAllocPlacements`：发射完成后在最终体上复验栈籍 local 的 use；节点走同一个
-  `classifySuspendCrossing`，非节点的发射器 append 只允许是写地址值的 store。
-* `SuspensionGraph.classifySuspendCrossing`：跨挂起判定；`UsersIndex`/`buildUsersIndex`：操作数反向边；
+  `crossesSuspend`，非节点的发射器 append 只允许是写地址值的 store。
+* `SuspensionGraph.classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`：跨挂起判定；
+  `UsersIndex`/`buildUsersIndex`：操作数反向边；
   `SpillAnalysis.analyze`：值级 spill 的同一套 segment 判据。
 * `SlotLayout.init`：只读这些结果并分配帧槽；帧组、槽分配、`redirectUses` 与 `emitSpills`
   不因地址流改变。
@@ -419,7 +420,7 @@ while (round < 4) : (round += 1) {
   （`AllocStorage.State`、`AllocStorage.useRole`、`AllocStorage.joinState`、`classify`、`noteCrossesSuspend`、`merge`、
   `trackedOperandState`）、`EmissionOrder.SpawnFirstCalls`、`EmissionOrder.collectSpawnFirstCalls`、
   `assertAllocPlacements`、`AllocStorage.PromotionReason`、
-  `SuspensionGraph.classifySuspendCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
+  `SuspensionGraph.classifyCrossing`、`EmissionOrder.pos_of`、`UsersIndex`、`buildUsersIndex`、
   `SlotLayout.init`、`PlacementAudit.report`。
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
