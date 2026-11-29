@@ -1448,7 +1448,8 @@ return 都是到容器的 branch）。一个 branch 在锚点之前就把控制�
 
 **改了什么**：`ParamReaders.classify` 只对**非头** reader 询问 `driveRootsAtOrBefore`：`user == container`
 的 loop-switch 头两问都跳过，报 `admissible`。`preheaderFor` 的 root 判据**保留**——它是
-`zfn-spill-load-root-in-loop` 唯一拒绝 preheader 的那道证明。`PlacementReason.root_not_before` 与
+`zfn-spill-load-root-in-loop` 唯一拒绝 preheader 的那道证明；本节末的补充说明该判据后来对头成员也
+随同一份判据一起豁免。`PlacementReason.root_not_before` 与
 `param-load-placement` 的 `root-not-before` 词表保留给非头 reader（本语料没有非头形参形状用它；反例钉
 在帧槽一侧）。
 
@@ -1492,6 +1493,13 @@ anchor 判据在容器到 reader 之间没有挂起点，所以 root 判据有�
 `prologue-root-not-before` 换成 `switch-head-preheader`）；`call-result-load` 11 个、`payload-load` 4 个。
 `./work/gates.sh` **51/51 red=0**；牙齿 **146/146**（`zfn_param_load_reason` 的 red-path 改为 head
 preheader 的 `admissible`）。
+
+**后续：豁免随判据移进 `preheaderAdmissible`（`98ec48a4`，指纹 `8f50a7ed…`）**。两问原先在
+`ParamReaders.classify` 与 `preheaderFor` 各写一遍，头豁免只进了前者；合并后 `preheaderFor` 也走同一
+答案，于是**全部成员都是头**的分组首次通过 preheader 步骤。生成代码不变（load 仍注册在头指令上，
+`loads` 与 IR 逐条相同），变的只是事件词：`spill-load` 的 `anchor_kind` 由 `def_reader` 303／
+`container` 3 变成 **302／4**（`continuation` 9、`body_first` 32、总数 347 与 `loads` 390 不变）。
+上表的 303／3 是 `67b3d17c` 的水线，不改写；`param-load-placement` 的 24／30 与本改动前后一致。
 
 **同批水线（Debug，`67b3d17c…`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **750/750**；
 `./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
