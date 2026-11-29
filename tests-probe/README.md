@@ -56,6 +56,7 @@ Frame-slot shapes evaluated for the load census (`./work/run-probe.sh -j2 zspill
 |---|---|---|
 | `zspill-one-reader-loop.zig` | one reader of a spilled value inside a loop body | `container uses=1 loads=1`: the preheader rule does not need a second reader, so one load serves the loop at one execution per entry |
 | `zspill-arm-and-join.zig` | the same spilled value read in an `if` arm and again after the join | `continuation uses=2 loads=2`: the two readers are in different bodies, which is what keeps a group from spanning a branch -- an anchor in one arm cannot serve a read the other arm reaches |
+| `param-loop-after-zcall.zig` | a parameter read in a loop that stands after a `zcall`, next to a call result serving the same loop | `param-root-set: roots=multiple placement=prologue reason=root-not-single` while `call-result-load` reports `anchor_kind=container`: the call's continuation and the entry body are both drive entries standing before the loop, and only the parameter half's single-root rule refuses the hoist |
 
 Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
 `spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is
