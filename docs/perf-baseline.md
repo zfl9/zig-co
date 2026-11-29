@@ -36,7 +36,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
-| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **18 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）；preheader 判据与其它五个来源共用同一组位置证明，其中两例钉两个半边给同一容器与 `root-not-before` 那一问**（2026-11-29，`a365b8a5`，Debug） | 门 `zfn-param-load`；`param-load-placement` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.44，前两项水线见 §2.23／§2.24 |
+| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **18 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）；preheader 判据与其它五个来源共用同一组位置证明，其中两例钉两个半边给同一容器与 `root-not-before` 那一问**（2026-11-29，`a6648ba7`，Debug；规则面落在 `a365b8a5`） | 门 `zfn-param-load`；`param-load-placement` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.44，前两项水线见 §2.23／§2.24 |
 | 直投 store 的常数地址目的 | **`call-result-placement direct=70 stack=208 frame=66`，帧字节 Δ0**（2026-11-13，`decce64a`，Debug） | `compileStoreDestination` 的常量支（interned 常量地址，`threadlocal` 除外）；两侧钉子与反向验证见 §2.26 |
 | 直投 store 的形参目的 | **`call-result-placement total=355 direct=74 stack=213 frame=68`，帧字节 13,234 B / 均帧 14.1**（2026-11-15，`31826590`，Debug，691 例） | `compileStoreDestination` 的形参支：投放点在续点后重读 frame 的 param 槽，判据不再依赖放置阶段；八例钉子读数与仪器口径见 §2.28 |
 | 直投 store 的目的地在投放点重新派生（`threadlocal` 可准入） | **`call-result-placement total=356 direct=77 stack=211 frame=68`**（2026-11-15，`9c8c86ea`，Debug，692 例） | `DeliveryPlace`：place 的纯计算在 label 之后按步骤重发；`derived-field` 与 `threadlocal-target` 转 `direct=1`，跨线程用例转正；读数与机制见 §2.29 |
@@ -1259,7 +1259,7 @@ loop-switch 头是它自己的容器时跳过第二问。单根查询 `Suspensio
 `container`/`reader`/`placement`/`reason`，`reason` 词表改成失败的那一问
 （`admissible`／`root-not-before`／`anchor-crosses-suspend`）。
 
-**census（同一次全量跑，742 例）**：
+**census（同一次全量跑，744 例）**：
 
 | 量 | 读数 |
 |---|---|
@@ -1291,7 +1291,7 @@ entry 那条不变；两条新 load 各自服务不同的 reader，都在同一 
 （`param-load-placement: container=18 reader=26 placement=preheader reason=admissible` 与
 `call-result-load: def=7 anchor=18 anchor_kind=container uses=1 loads=1`）。
 
-**同批水线（Debug，`a365b8a5`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **744/744**；
+**同批水线（Debug，`a6648ba7`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **744/744**；
 `./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **122/122**；`./work/run-shape.sh` **156/156**；
 `./work/gates.sh` **51/51 red=0**；牙齿 **146/146**。
 发布档本指纹未复跑，不隐含通过。
