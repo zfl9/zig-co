@@ -305,10 +305,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `SuspensionGraph.driveRootsAtOrBefore`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。它回答“每个能到达该节点的 drive
   入口都站在它之前吗”：多个根只要都符合即可，`zcall` 续点同时从发起它的 entry 可达，按根数判定会
-  把这种环全部挡掉。`preheaderFor` 与 `classify` 的非头 reader 共用这一个查询：preheader 的
-  充要条件是“每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。`classify` 的头 reader
-  （`user == container`）豁免这个查询：它的读是 head label 之前的初始 store，dispatch 跳到 head
-  label 不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
+  把这种环全部挡掉。`preheaderAdmissible` 是它唯一的调用点（`preheaderFor` 与形参的非头 reader
+  都经它）：preheader 的充要条件是“每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。
+  同一函数还答第二问（`anchorReachesInSegment`），并在进查询之前豁免头 reader（`user == container`）：
+  头的读是 head label 之前的初始 store，dispatch 跳到 head label 不重跑该 store，臂内的续点也不
+  重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
@@ -321,9 +322,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `anchorDominatesReader` 证明锚点支配该 reader，再以 `anchorReachesInSegment` 排除跨挂起；同一个 body
   是支配的特例），区别只在形参槽没有 def store，所以不需要 `def_node` 守卫，也不需要 `preheaderFor`
   （重复 reader 已由 `classify` 取走）。多个 reader 因此是静态 −(k−1)、动态不变；同一 block 或
-  “block 内先读、父 body 后读”是纯赚（原来每次进块执行 k 条）。preheader 要走与
-  `preheaderFor` 同一组证明（只对非头 reader）：`driveRootsAtOrBefore(entry_root, container_node)`
-  为真，且 `anchorReachesInSegment(container, reader)` 为真；任一为假即整参数退回序言，
+  “block 内先读、父 body 后读”是纯赚（原来每次进块执行 k 条）。preheader 要求
+  `preheaderAdmissible(container, reader, entry_root)` 报 `admissible`（头 reader 直接报它，见下）；
+  该函数内含两问：`driveRootsAtOrBefore(entry_root, container_node)` 与
+  `anchorReachesInSegment(container, reader)`。任一为假即整参数退回序言，
   `param-load-placement` 的 `reason` 记下是哪一问答否（`root-not-before` / `anchor-crosses-suspend`）。
   头就是 reader 的形状（`user == container`）两问都跳过：它的读是 head label 之前的初始 store，
   dispatch 跳到 head label 不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条
