@@ -10,33 +10,6 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### 同段跨 body 的 reader 不共享（labeled block 自成 body）
-
-**症状**：`tests-probe/zcall-result-labeled-block.zig`（`zcall` 结果在带标签的 block 内读一次、block
-之后读一次；block 无条件进入，reader 在唯一的 `break` 之前）报
-`call-result-load: ... anchor_kind=def_reader uses=2 loads=2`。两条 reader 都在 callee 写结果的同一
-segment 内，block reader 支配 block 之后的 reader，一条 load 就够。对照
-`tests-probe/zcall-result-block-and-parent.zig`（匿名 `{}` block 的同一形状）报
-`body_first uses=2 loads=1`：匿名 block 不单独成 body，带标签的 block 成 body。复现：`ZIG_CO_IR=pre
-ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zcall-result-labeled-block
-zcall-result-block-and-parent`。
-
-**机理**：`BodyPrologue.groupByBody` 只把新 reader 并进“同一 body 的最近组”（`latest_of_body` 以
-`readerBodyId` 为键），跨 body 从不问 `anchorReachesInSegment`；而 `anchorReachesInSegment` 回答的是段
-（挂起）问题，不是支配问题。block body 可以有 `break` 提前退出，锚点只有在它之前才支配后面的 reader，
-所以合并需要一条支配证明，不是段查询。
-
-**修法**：给 `groupByBody` 加一条“锚点 body 是 block/inline body、且锚点支配该 reader”的证明（发射前
-的位置规则：锚点在 block 的 reader 链上，且它到 block 结束之间没有 `break`/`return`；或发射后的支配树
-查询），通过则把 reader 并入锚点组，不通过保持两组。
-
-**验收**：`zcall-result-labeled-block` 的 `uses=2 loads=2` → `body_first 2/1`（load 在 block 的 reader，
-block 之后的 reader 读同一条）；锚点之前就有 `break` 的反向形状保持 `2/2`。
-
-**回归钉**：`tests/zfn-param-two-reads-one-block.zig`（同 body 合并）与
-`tests/zfn-call-result-load-same-segment.zig`（同段同 body `body_first 2/1`）；反向形状需要一条新钉，
-钉住“锚点不支配时不合并”。
-
 ### loop-switch 头 reader 的 root 判据可能是保守的（待验证）
 
 **症状（已观测）**：`tests/zfn-param-loop-switch-zcall.zig` 报
@@ -80,11 +53,11 @@ reader 之间不跨挂起点地到达 reader，则 anchor 判据没有覆盖它�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `e6a5ed7db20c8f77124389300ddc5a77066a6c5cbe96df17b4cb91141443cdc7`
+指纹 `6fcf7b4ecfb70b0823ce1d80af30c9970a5795affc6ed1b45436892041c8efeb`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-29）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **745/745 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **749/749 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`

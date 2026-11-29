@@ -28,19 +28,23 @@ Shape probes (each header states its expected result or rejection):
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
 a load the way a resume value's do. `placeCallResultReads` groups both `.stack` and `.frame` reads the
-same way -- one load per body at its earliest reader, one per loop preheader, one per arm; `.direct`
-(a loop-switch slot) groups within a body only, because a re-entry writes another operand into the
-slot: the load cannot move in front of the loop, but a body's members run in order and a dispatch that
-re-enters from the head re-runs its earliest reader (and the load) first. Two probes below measure
-that boundary: `zcall-result-dispatch-two-reads` is the body-local `.direct` shape (its pin is
-`tests/zfn-call-result-load-dispatch.zig`), and `zcall-result-labeled-block` is a same-segment read
-split by a body boundary (`docs/open-issues.md` keeps the latter as the open item).
+same way -- at an anchor that dominates its readers: the earliest reader of a body, a `block`/`inline`
+body's reader whose only exits follow it, or a reader in an ancestor body; one per loop preheader, one
+per reader when no earlier anchor covers it. `.direct` (a loop-switch slot) groups within the case body
+and the blocks it dominates, because a re-entry writes another operand into the slot: the load cannot
+move in front of the loop, but a body's members run in order and a dispatch that re-enters from the
+head re-runs its earliest reader (and the load) first. Two probes below measure that boundary:
+`zcall-result-dispatch-two-reads` is the `.direct` shape (its pin is
+`tests/zfn-call-result-load-dispatch.zig`), and `zcall-result-labeled-block` is the labeled-block
+shape, now sharing one load (its pin is `tests/zfn-call-result-load-labeled-block.zig`; the reverse
+with the `break` before the block reader is `...-labeled-block-break`, and the parent-before-child
+shapes are `...-parent-arm` and `...-parent-loop`).
 
 | file | shape | measured |
 |---|---|---|
 | `zcall-result-two-reads.zig` | two readers of one result in one segment | `call-result-placement stack=1`; `call-result-load uses=2 loads=1 body_first`, and the caller's IR holds one load at the earlier reader |
 | `zcall-result-across-call.zig` | a second `zcall` between the result and its reader | `total=2 stack=1 frame=1`: the framed gear (`continuation`, one reader) beside the stack gear (`def_reader`), one load each |
-| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | Debug: the framed one `continuation uses=2 loads=2` and the stack one `def_reader uses=2 loads=2`, one per arm body; that per-arm shape is the trade `closed-issues.md` records. `-OReleaseFast`: the framed pair is one load again (the arms share it, the two computations select), so at the release level that static saving is LLVM's, not the placement's |
+| `zcall-result-frame-if-arms.zig` | a framed result read in the two arms of an `if`, beside a stack result read the same way | Debug: the framed one `continuation uses=2 loads=2` and the stack one `def_reader uses=2 loads=2`, one per arm body; with no parent reader before the `if` that per-arm shape is the trade `closed-issues.md` records (a parent reader would cover both, as `zfn-call-result-load-parent-arm` pins). `-OReleaseFast`: the framed pair is one load again (the arms share it, the two computations select), so at the release level that static saving is LLVM's, not the placement's |
 | `zcall-result-one-conditional-read.zig` | one reader of a stack result, inside an `if` arm | `def_reader uses=1 loads=1` with the load inside the arm: a single reader is its own anchor, so the load runs only where the value is read |
 | `zcall-result-entry-early-exit.zig` | two readers of a stack result, both behind `if (flag == 0) return 0` | `body_first uses=2 loads=1` with the load behind the `flag` test, at the earlier reader: a drive that returns early runs no load. A segment-entry anchor used to stand in front of the test and pay it |
 | `zdirect-one-reader-loop.zig` | one reader of a direct resume value inside a loop body | `payload-load container uses=1 loads=1`: the load sits in the loop's preheader, one per loop entry, where a reader anchor would run it once per iteration |
@@ -48,10 +52,11 @@ split by a body boundary (`docs/open-issues.md` keeps the latter as the open ite
 | `zcall-result-loop-resume-refused.zig` | a loop whose body holds a `zcall`, so a drive can resume inside the loop | `call-result-load continuation uses=2 loads=2`: a loop-carried path crosses the body's suspend, so the two reads split, and both loads stay inside the loop. The preheader is refused because the inner call's continuation is a drive root inside the container; hoisting either load in front of the loop would leave the resumed drive reading a load that never ran |
 | `zcall-result-dispatch-two-reads.zig` | a `zcall` result used directly as a `continue :sw` dispatch operand and read once more before that dispatch | `call-result-placement direct=1`; `call-result-load body_first uses=2 loads=1`: both reads stand in the case body behind the call's continuation and before the dispatch, so one load at the earlier reader serves both; the delivery's own suspension does not separate them, a second one would. The pin is `tests/zfn-call-result-load-dispatch.zig` |
 | `zcall-result-block-and-parent.zig` | a `zcall` result read inside an anonymous `{ ... }` block and after it | `body_first uses=2 loads=1`: an anonymous block does not open a body, so `groupByBody` already shares the one load |
-| `zcall-result-labeled-block.zig` | the same shape with a labeled block whose reader stands before the only `break` | `def_reader uses=2 loads=2`: the labeled block is its own body, so the block reader and the parent reader open two groups although the block is entered unconditionally and its reader dominates the parent read; the missing dominance proof is the open item in `docs/open-issues.md` |
+| `zcall-result-labeled-block.zig` | the same shape with a labeled block whose reader stands before the only `break` | `body_first uses=2 loads=1`: the block reader's load dominates the parent read and serves both. The pin is `tests/zfn-call-result-load-labeled-block.zig`; the reverse, with the `break` before the block reader, stays `def_reader 2/2` in `...-labeled-block-break` |
 
-Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
-that body's earliest reader, the way the frame-slot half does. The probe keeps that rule visible: the
+Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load at the
+covering anchor (the same body, or a block/ancestor reader that dominates the rest), the way the
+frame-slot half does. The probe keeps that rule visible: the
 two loads after the first reading were what the placement emitted before the body grouping existed.
 
 | file | shape | measured |
@@ -63,7 +68,7 @@ Frame-slot shapes evaluated for the load census (`./work/run-probe.sh -j2 zspill
 | file | shape | measured |
 |---|---|---|
 | `zspill-one-reader-loop.zig` | one reader of a spilled value inside a loop body | `container uses=1 loads=1`: the preheader rule does not need a second reader, so one load serves the loop at one execution per entry |
-| `zspill-arm-and-join.zig` | the same spilled value read in an `if` arm and again after the join | `continuation uses=2 loads=2`: the two readers are in different bodies, which is what keeps a group from spanning a branch -- an anchor in one arm cannot serve a read the other arm reaches |
+| `zspill-arm-and-join.zig` | the same spilled value read in an `if` arm and again after the join | `continuation uses=2 loads=2`: the two readers are in the two arms, and neither arm's anchor can serve the other; a parent reader before the branch would be a covering anchor (the call-result pin `zfn-call-result-load-parent-arm`), without one each arm keeps its own load |
 
 Resume-value gears (`./work/run-probe.sh -j5 resume-value`; `resume-value-placement` and
 `spill-load` readings below are what the probes print): the gear of a `@yield()` resume value is
@@ -81,7 +86,7 @@ yield's continuation fills a `locals` slot), and it is decided per yield by
 | `resume-value-call-same-ref.zig` | `add(v, v)` on a framed value | `uses=1 loads=1`: one record naming the value twice is one reader (`UsersIndex` keeps one edge per `(def, user)`), and one redirect rewrites both operand slots |
 | `resume-value-call-two-records.zig` | `add(v, v * 2)` on a framed value | `uses=2 loads=1` with `anchor_kind=body_first`: two ordered readers in one segment share the load |
 | `resume-value-direct-two-records.zig` | the same two readers with a direct value | `total=1 direct=1`; one payload load at the earlier reader (`payload-load ... uses=2 loads=1 anchor_kind=body_first`), the same grouping the framed value takes |
-| `resume-value-direct-if-arms.zig` | the same value read in the two arms of one `if` | `total=1 direct=1`; `payload-load ... uses=2 loads=2 anchor_kind=def_reader`, one per arm body -- the per-arm trade, not a missed share |
+| `resume-value-direct-if-arms.zig` | the same value read in the two arms of one `if` | `total=1 direct=1`; `payload-load ... uses=2 loads=2 anchor_kind=def_reader`, one per arm body -- the per-arm trade with no parent reader before the `if`, not a missed share |
 | `resume-value-call-args.zig` | `add(@yield(), @yield())` | `total=2 direct=1 frame=1`: both values are operands of the one `call`, which runs behind the second yield, so the first is framed and the second stays direct |
 | `resume-value-discarded.zig` | `_ = @yield();` | `total=1 direct=1` with `frame-bytes locals=0`: the value has no reader, so no slot, save or load -- the yield still parks |
 | `resume-value-if-arm-after-yield.zig` | `if (v > 0)` after the yield, the arm reads `v` behind a second yield | `total=2 direct=1 frame=1`: one far reader is enough for the frame, and `spill-load uses=2 loads=2` because the two readers stand in different drives |

@@ -1367,3 +1367,70 @@ call-result load 计数里排除，再断言共享的那条被两个 reader 读�
 `./work/suites/run-iterator.sh` **19/19**；`./work/suites/run-iterator-reject.sh` **18/18**；
 `./work/run-shape.sh` **156/156**；`./work/gates.sh` **51/51 red=0**；
 `./work/tools/gates/sweep-gate-teeth.sh` **146/146**。发布档本指纹未复跑，不隐含通过。
+
+### 2.47 跨 body 的支配共享：call-result 与帧槽的 `body_first` 覆盖 block/父体（2026-11-29，本机，Debug）
+
+**口径**：源码指纹 `6fcf7b4ecfb70b0823ce1d80af30c9970a5795affc6ed1b45436892041c8efeb`；全量 749 例，
+`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` 一次跑同时给出 verdict 与计数行。新钉的逐例
+读数用 `ZIG_CO_NO_BATCH=1` 补取。与 §2.46 的 745 例基线比较时，四个新钉的贡献按逐例读数扣除
+（`call-result-load` 每个新钉都是一行，见下表）。
+
+**改了什么**：`BodyPrologue.groupByBody` 不再只把新 reader 并进“同一 body 的最近组”。它按发射序扫描
+已有组，选**最近的、能满足 `anchorDominatesReader(anchor, reader)` 的组**加入；没有覆盖它的组才开新组。
+`anchorDominatesReader` 是 body 树的支配证明：同 body 是最早 reader 的特例；`block`/`inline` body 的
+reader 只有在块内没有先于它的、回到该容器的 branch 时才把 load 带到父 body；祖先 body 的 reader 天然
+站在子 body 的每个入口之前；两个 sibling 子树只有锚点侧是单入口 block/inline 且到达 join 时才覆盖
+reader 侧。cleanup body 不是普通 child（cancel arm 进入），两侧必须同 cleanup domain。`parentBody`／
+`bodyDepth`／`sameCleanupDomain` 是这条证明的支撑，`latest_of_body` 的“每个 body 只能并最近组”假设
+随 cross-body 候选一起删除。分组之后的 `anchorReachesInSegment`（`.direct` 用
+`...Delivered`）仍是第二道门：跨挂起一律不共享。
+
+**为什么安全**：`block`/`inline` body 只有一个入口；它的退出都在 `branches_of` 里（`break` 与 inline
+return 都是到容器的 branch）。一个 branch 在锚点之前就把控制送到父 body 的下一成员，父 body 的 reader
+会跳过锚点，所以拒绝；在锚点之后则锚点已经执行。`loop`／`then`／`case`／`try` body 的 join 可以在不进入
+该 body 的情况下到达，故不能作为锚点到父 body 的通道。祖先 body 的锚点按发射序必然在通往 reader 的
+第一个子容器之前（子 body 的成员排在容器之后、下一个父成员之前），所以它支配子 reader，子 body 是否
+分支、是否循环都不影响。跨域（cleanup）两侧没有这条路径。挂起仍由第二道门拒绝：drive 从 continuation
+进入，锚点的 load 在 resume 路径上没有执行。
+
+**读数**：
+
+| 量 | 745 例（改前） | 749 例（改后） | 745 例基线（改后扣除四个新钉） |
+|---|---|---|---|
+| `call-result-load` 行数 ／ uses ／ loads | 328 ／ 482 ／ **443** | 332 ／ 491 ／ **385** | 328 ／ 482 ／ **380** |
+| `call-result-load` 的 `anchor_kind` | `def_reader` **226** ／ `continuation` **66** ／ `body_first` **34** ／ `container` 2 | `def_reader` 208 ／ `continuation` 60 ／ `body_first` **62** ／ `container` 2 | `def_reader` **207** ／ `continuation` **60** ／ `body_first` **59** ／ `container` 2 |
+| `spill-load` 行数 ／ uses ／ loads | 346 ／ 439 ／ **404** | 346 ／ 439 ／ **389** | 346 ／ 439 ／ **389** |
+| `spill-load` 的 `anchor_kind` | `def_reader` **312** ／ `continuation` 9 ／ `body_first` **22** ／ `container` 3 | `def_reader` 302 ／ `continuation` 9 ／ `body_first` **32** ／ `container` 3 | 同 749（四个新钉不产生 spill load） |
+| `payload-load` 行数 ／ uses ／ loads | 25 ／ 30 ／ 29 | 25 ／ 30 ／ 29 | 同左（逐项不变） |
+| `call-result-placement` | 433 ／ direct 85 ／ stack 276 ／ frame 72 | 437 ／ 85 ／ 280 ／ 72 | 433 ／ 85 ／ 276 ／ 72 |
+| `frame-bytes` 合计 | — | **22531** | — |
+
+四个新钉的逐例读数（`ZIG_CO_NO_BATCH=1`）：
+
+| 钉 | 形状 | 读数 |
+|---|---|---|
+| `zfn-call-result-load-labeled-block` | block reader 在唯一 `break` 之前，父 body 再读一次 | `body_first uses=2 loads=1`；`frame-bytes` 8 与 16 |
+| `zfn-call-result-load-labeled-block-break` | 唯一 `break` 在 block reader 之前，父 body 再读一次 | `def_reader uses=2 loads=2`；`frame-bytes` 8 与 16 |
+| `zfn-call-result-load-parent-arm` | 父 body 在 `if` 前读一次，`then` 臂读一次，join 后再读一次 | `body_first uses=3 loads=1`；`frame-bytes` 1 与 12 |
+| `zfn-call-result-load-parent-loop` | 父 body 在循环前读一次，循环体读一次 | `body_first uses=2 loads=1`；`frame-bytes` 1 与 2 |
+
+**语料账**：改后的 745 例基线与 §2.46 的 745 例逐项相比，`call-result-load` 的 uses 不变（482），loads
+从 **443 降到 380（−63）**：`def_reader` −19、`continuation` −6、`body_first` +25（`container` 不变）；
+`spill-load` 的 uses 不变（439），loads 从 **404 降到 389（−15）**：`def_reader` −10、`body_first` +10。
+两组合计 **−78 条静态 load**，全部来自“已有锚点覆盖了它支配的 reader”，没有新增锚点，也没有把 load
+抬到环前。`payload-load` 不变；`call-result-placement` 的四项在 745 基线上与改前逐项相同。
+`frame-bytes` 的 22531 是 749 例合计；§2.43 的 22398 是 742 例，差值含 742→749 之间新增的 7 个用例
+（本节四个钉贡献 64 字节，其余为 §2.44／§2.46 的用例）。
+
+**门**：`check-call-result-load.py` 从 7 个 pin 扩到 **11** 个：新增 `labeled-block`（`body_first 2/1`）、
+`labeled-block-break`（`def_reader 2/2`，`split_body` 形状要求两条 load 分处两个 block）、
+`parent-arm`（`body_first 3/1`）、`parent-loop`（`body_first 2/1`）。`spill-load`／`payload-load`／
+`zfn-param-load`／`placement-reach` 的 pin 不变且全部通过；兄弟臂的 `if-arms` 仍是 `def_reader 2/2`，
+环内续点仍是 `continuation 2/2`，单 reader 仍是 `def_reader 1/1`。
+
+**同批水线（Debug，`6fcf7b4e…`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **749/749**；
+`./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
+`./work/suites/run-iterator.sh` **19/19**；`./work/suites/run-iterator-reject.sh` **18/18**；
+`./work/run-shape.sh` **156/156**；`./work/gates.sh` **51/51 red=0**；
+`./work/tools/gates/sweep-gate-teeth.sh` **146/146**。probe 集合 42 例：**41 pass + 1 已登记 CRASH**
+（`void-switch-ordinary`，普通函数的零位 loop-switch 对照，与本改动无关）。发布档本指纹未复跑，不隐含通过。

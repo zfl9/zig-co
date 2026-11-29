@@ -378,15 +378,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
   `def_reader`（load 就压在读它的 reader 上，寄存器值的 per-reader 回退）、`continuation`（同上，
   但定义是 resume value：槽在 yield 续点之后才被填，所以未共享的 load 落在续点之后的那个 reader 上）、
-  `body_first`（一个 body 内最早的那个 reader 一条 load 服务全组）、`container`（环容器的 preheader
-  一条 load 服务整个 drive 内重复的组）。一个
+  `body_first`（覆盖全组的最早 anchor 一条 load 服务全组：同 body 的最早 reader，或它支配的
+  block/父体 reader）、`container`（环容器的 preheader 一条 load 服务整个 drive 内重复的组）。一个
   定义的 load 分处多个锚点时，这一行报最早的那一条，`loads` 仍然数全部。`check-spill-load.py`
   （门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
 - `payload-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 另一个半边：每个**直接**
   放置（没有帧槽、读 `.resuming` payload）的 `@yield` resume value 一行，字段含义与 `spill-load`
   相同，同样只在至少铺一条 load 时打印。它的存储是 driver 每次 dispatch 重写的 payload，读回 load
-  与 `spill-load` 共用同一套分组：`body_first`（同 body 最早 reader 一条服务全组）、`container`
-  （环容器 preheader，drive 内重复的组）、`def_reader`（单 reader，或兄弟 body 各一条的未共享形态）。
+  与 `spill-load` 共用同一套分组：`body_first`（覆盖全组的最早 anchor 一条服务全组，同 body 或被它支配的
+  block/父体 reader）、`container`（环容器 preheader，drive 内重复的组）、`def_reader`（单 reader，
+  或没有覆盖锚点的未共享形态）。
   `uses/loads` 是这一半的收益观测面，`uses == loads` 就是每 reader 一条的形态。`check-payload-load.py`（门 `payload-load`）
   拿它和 pre-opt IR 里通过 payload 指针的 load 数对账。`spill-load` 与 `payload-load` 的分工是存储：
   前者数帧槽的读回，后者数 payload 的读回，同一个 `@yield` 只会出现在其中一行。
@@ -397,8 +398,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
   register value 相同的分组，报 `body_first`／`container`／`def_reader`（`.frame` 的未共享锚点报
-  `continuation`）；`.direct`（`switch_dispatch` 的 loop-switch 槽）报 `def_reader`——该槽同时是环的
-  操作数槽，重入会写入另一个操作数，而重入是回边不是挂起点，所以这一挡位保持每 reader 一条。`uses/loads` 是这一半的
+  `continuation`）；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
+  （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
+  操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其
+  load。`uses/loads` 是这一半的
   收益观测面，`uses == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
