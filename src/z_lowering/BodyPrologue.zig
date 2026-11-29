@@ -263,8 +263,8 @@ const ParamReaders = struct {
     }
 
     /// Lay down the one field pointer the parameter's loads share, then one load per placement
-    /// its readers were sorted into -- one per body for the ordinary readers, one per cleanup body,
-    /// one per cycle container, and the single prologue load that replaces all of them when the
+    /// its readers were sorted into -- one per covering anchor for the ordinary readers, one per
+    /// cleanup body, one per cycle container, and the single prologue load that replaces all of them when the
     /// cycle proof falls back. The all-uses sweep closes the parameter: it is the audit for
     /// a reference the users index did not report, and it has to run after every placement.
     /// Between them it would re-point the readers whose own redirect has not been written yet --
@@ -322,11 +322,11 @@ const ParamReaders = struct {
                     try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
                 }
             }
-            // Ordinary readers group by body like a spilled value's, because a parameter's slot
-            // supports the same argument: it is filled before the first drive and never stored in
-            // the body, so an earlier reader in the same body is behind every later one, and the
-            // only separation left is a drive that resumes between them. `classify` already took
-            // the readers that repeat inside a drive, so no group here can reach a preheader.
+            // Ordinary readers take the same grouping as a spilled value's: a parameter's slot
+            // supports the same argument (filled before the first drive and never stored in the
+            // body), so an earlier anchor that dominates a later reader covers it, and the only
+            // separation left is a drive that resumes between them. `classify` already took the
+            // readers that repeat inside a drive, so no group here can reach a preheader.
             var body_groups = try prologue.groupByBody(self.plain_readers.items, .def_reader, null);
             defer body_groups.deinit(prologue.gpa);
             for (body_groups.groups.items) |group| {
@@ -464,6 +464,138 @@ fn cleanupOwner(self: *const BodyPrologue, body_id: u32) CleanupOwner {
             });
         steps += 1;
     }
+}
+
+/// The body that contains `body_id`'s owner instruction, or null for the function body. The owner
+/// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
+/// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
+/// enters the cleanup. `anchorDominatesReader` guards that difference with the cleanup domain.
+fn parentBody(self: *const BodyPrologue, body_id: u32) ?u32 {
+    const body_tree = self.emission_order.body_tree;
+    if (@as(usize, body_id) >= body_tree.bodies.items.len) {
+        abortCompilation("body owner chain left the body table: body={d}", .{body_id});
+    }
+    const info = body_tree.bodies.items[body_id];
+    const owner = info.owner orelse return null;
+    return body_tree.body_of.get(owner) orelse
+        abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+            body_id, @intFromEnum(owner),
+        });
+}
+
+/// Number of owner edges between `body_id` and the function body. The body tree is parent-first
+/// and bounded by `BodyTree.max_body_nesting`, but the walk still counts its steps: a cycle is a
+/// body-tree/emission-order disagreement, not an answer this predicate may spin on.
+fn bodyDepth(self: *const BodyPrologue, body_id: u32) u32 {
+    const limit = self.emission_order.body_tree.bodies.items.len;
+    var depth: u32 = 0;
+    var current = body_id;
+    while (self.parentBody(current)) |parent| {
+        depth += 1;
+        if (depth > limit) {
+            abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
+        }
+        current = parent;
+    }
+    return depth;
+}
+
+/// Whether both bodies stand in the same cleanup domain. A cleanup body is entered by the cancel
+/// arm, not by the call's fall-through, so an anchor outside it does not dominate a reader inside
+/// it (or the reverse), even though the body tree makes the cleanup a child of the calling body.
+fn sameCleanupDomain(self: *const BodyPrologue, a: u32, b: u32) bool {
+    return switch (self.cleanupOwner(a)) {
+        .not_cleanup => switch (self.cleanupOwner(b)) {
+            .not_cleanup => true,
+            .body => false,
+        },
+        .body => |cleanup| switch (self.cleanupOwner(b)) {
+            .not_cleanup => false,
+            .body => |other| other == cleanup,
+        },
+    };
+}
+
+/// Whether every path from the function entry to `reader` runs through `anchor`. The pair is
+/// ordered by emission position already, so only the body tree can make the answer false.
+///
+/// The two bodies meet at their lowest common ancestor:
+///   * the anchor is in the ancestor itself: it is a member laid before the child container that
+///     leads to the reader (a later member would stand after the child body in the emission order),
+///     so every path into that child passed it. The child may be conditional or repeat; a path that
+///     skips the child skips the reader too.
+///   * the anchor is in a descendant body: it must reach that body's continuation, and every body
+///     between it and the ancestor must be a single-entry `block` or `inline` body. A branch to
+///     such a body's container leaves at the parent's next member, so one before the anchor bypasses
+///     it and one after does not; a return, a branch to an outer container, or a loop edge either
+///     leaves the function or skips the reader, so it cannot reach the reader without the anchor.
+///     A `loop` or conditional body is not single-entry: its continuation is reachable without
+///     entering it.
+///   * the two bodies are in different child subtrees: the anchor's chain up to its child of the
+///     ancestor must be single-entry and reach that child's continuation; the reader's child
+///     follows it in the ancestor's member order (an earlier one would put the reader before the
+///     anchor), so every path to the reader passed the anchor.
+fn anchorDominatesReader(self: *const BodyPrologue, anchor: Air.Inst.Index, reader: Air.Inst.Index) bool {
+    const anchor_body = self.readerBodyId(anchor);
+    const reader_body = self.readerBodyId(reader);
+    const anchor_node = self.emission_order.pos_of.get(anchor) orelse
+        abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(anchor)});
+    const reader_node = self.emission_order.pos_of.get(reader) orelse
+        abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
+    alwaysAssert(anchor_node < reader_node, "a later anchor cannot dominate an earlier reader: anchor={d} reader={d}", .{
+        @intFromEnum(anchor), @intFromEnum(reader),
+    });
+    if (!self.sameCleanupDomain(anchor_body, reader_body)) return false;
+    var a = anchor_body;
+    var r = reader_body;
+    var a_depth = self.bodyDepth(a);
+    var r_depth = self.bodyDepth(r);
+    // The first body below the common ancestor on the anchor's path; null when the anchor is the
+    // ancestor itself.
+    var child_a: ?u32 = null;
+    while (a_depth > r_depth) {
+        child_a = a;
+        a = self.parentBody(a) orelse
+            abortCompilation("body owner chain ended before the reader's: body={d}", .{anchor_body});
+        a_depth -= 1;
+    }
+    while (r_depth > a_depth) {
+        r = self.parentBody(r) orelse
+            abortCompilation("body owner chain ended before the anchor's: body={d}", .{reader_body});
+        r_depth -= 1;
+    }
+    var steps: usize = 0;
+    while (a != r) {
+        child_a = a;
+        a = self.parentBody(a) orelse
+            abortCompilation("body owner chain ended before a common ancestor: body={d}", .{anchor_body});
+        r = self.parentBody(r) orelse
+            abortCompilation("body owner chain ended before a common ancestor: body={d}", .{reader_body});
+        steps += 1;
+        if (steps > self.emission_order.body_tree.bodies.items.len) {
+            abortCompilation("body owner chains do not meet: anchor={d} reader={d}", .{
+                anchor_body, reader_body,
+            });
+        }
+    }
+    if (child_a == null) return true;
+    var current = anchor_body;
+    while (current != a) {
+        const info = self.emission_order.body_tree.bodies.items[current];
+        if (info.body_kind != .block_body and info.body_kind != .inline_body) return false;
+        const owner = info.owner orelse
+            abortCompilation("a single-entry body has no owner: body={d}", .{current});
+        if (self.emission_order.branches_of.get(owner)) |branches| {
+            for (branches.items) |branch| {
+                const node = self.emission_order.pos_of.get(branch) orelse
+                    abortCompilation("a branch to a single-entry container has no node: inst={d}", .{@intFromEnum(branch)});
+                if (node < anchor_node) return false;
+            }
+        }
+        current = self.parentBody(current) orelse
+            abortCompilation("body owner chain ended before the common ancestor: body={d}", .{current});
+    }
+    return true;
 }
 
 /// The first member of a tabled body. A load placed at a cleanup entry rides in front of this
@@ -670,10 +802,11 @@ fn redirectRead(
 /// sits at the one reader that consumes it. A register value's slot is filled where the value is
 /// defined and read where each reader runs, so an unshared load names that reader; the storage of a
 /// resume value or a framed call result is filled at the continuation the reader follows, so its
-/// unshared load names that read. `body_first` is the earliest reader of one body and `container`
-/// is the preheader of a cycle container; both are what the grouping produces, for every source
-/// whose readers this pass places -- a direct source included, because its storage is written
-/// behind the resume and the same late anchor serves it.
+/// unshared load names that read. `body_first` is an anchor at the earliest reader of a body that
+/// dominates the rest of its group (the group may include readers in a child or parent body), and
+/// `container` is the preheader of a cycle container; both are what the grouping produces, for
+/// every source whose readers this pass places -- a direct source included, because its storage is
+/// written behind the resume and the same late anchor serves it.
 const ReadAnchorKind = enum {
     def_reader,
     continuation,
@@ -736,14 +869,17 @@ const ReadGroups = struct {
     }
 };
 
-/// Split one definition's crossing readers into the groups their loads serve: one group per body,
-/// anchored at that body's earliest reader, plus one group per reader the anchor cannot serve.
+/// Split one definition's crossing readers into the groups their loads serve: one group per anchor
+/// that dominates its readers without a suspension between them, plus one group per reader no
+/// earlier anchor covers.
 ///
-/// Readers are sorted by emission position and grouped by body: a body's members execute in
-/// emission order, so its earliest reader runs before every later one and one load there serves
-/// all of them at the same frequency. A reader the emission flow can reach from that anchor only
-/// through a suspension starts a new group: a drive that resumes at a continuation enters after
-/// the earlier anchor, so the group's load would not have run on that reader's path.
+/// Readers are sorted by emission position. A body's members execute in order, so its earliest
+/// reader runs before every later one; a single-entry `block`/`inline` body's reader also carries
+/// into the parent unless a branch to the block stands before it; and an anchor in an ancestor
+/// body stands before the branch into every child body on the reader's path. A reader the emission
+/// flow can reach from that anchor only through a suspension starts a new group: a drive that
+/// resumes at a continuation enters after the earlier anchor, so the group's load would not have
+/// run on that reader's path. The details are `anchorDominatesReader` and `groupByBody`.
 ///
 /// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
 /// container they share, which is the only step that changes how often the load runs.
@@ -778,10 +914,18 @@ fn groupReaders(
     return groups;
 }
 
-/// The body-grouping half of `groupReaders`: one group per body, anchored at that body's earliest
-/// reader, and a new group for a reader no earlier anchor in its body reaches without a suspension.
-/// A group of several members reports `body_first`; the caller decides whether a later step moves
-/// it.
+/// The body-grouping half of `groupReaders`: one group per anchor that covers its readers without
+/// a suspension between the anchor and the reader, plus a new group for a reader no earlier anchor
+/// covers. A group of several members reports `body_first`; the caller decides whether a later step
+/// moves it.
+///
+/// Readers are sorted by emission position. A reader joins an earlier group when the group's anchor
+/// dominates it (`anchorDominatesReader`) and the graph reports no suspension between the two: a
+/// body's members run in order, a `block` body's anchor carries past every `break` that follows it
+/// into the parent, and an anchor in an ancestor body already stands before every child container
+/// on the reader's path. The latest covering group is chosen, so the load stays as close to the
+/// reader as the proof allows; an earlier group keeps the members it already has, so choosing a
+/// later one never drops a load that some reader still needs.
 ///
 /// `delivered_by` names the suspend point whose value these readers read back, for a load that
 /// lives at the anchor rather than at the definition: the delivery's own suspension does not
@@ -809,26 +953,24 @@ fn groupByBody(
     }.lessThan);
     var groups: ReadGroups = .{};
     errdefer groups.deinit(self.gpa);
-    // The latest group opened for each body. Readers of one body arrive in emission order, so this
-    // is the only group a new reader can join; testing every group of that body again would ask the
-    // same question of anchors the new reader is even further from.
-    var latest_of_body: std.AutoHashMapUnmanaged(u32, usize) = .empty;
-    defer latest_of_body.deinit(self.gpa);
     for (readers) |reader| {
-        const body_id = self.readerBodyId(reader);
-        if (latest_of_body.get(body_id)) |index| {
-            const group = &groups.groups.items[index];
+        // The groups are in anchor order, so the last covering group is the one whose load sits
+        // closest to this reader. Earlier groups stay as they are: a reader joining a later one
+        // does not remove the load their own members read.
+        var holder: ?usize = null;
+        for (groups.groups.items, 0..) |group, index| {
+            if (!self.anchorDominatesReader(group.anchor, reader)) continue;
             const reaches = if (delivered_by) |delivery|
                 self.graph.anchorReachesInSegmentDelivered(pos_of, group.anchor, reader, delivery)
             else
                 self.graph.anchorReachesInSegment(pos_of, group.anchor, reader);
-            if (reaches) {
-                try group.members.append(self.gpa, reader);
-                continue;
-            }
+            if (reaches) holder = index;
+        }
+        if (holder) |index| {
+            try groups.groups.items[index].members.append(self.gpa, reader);
+            continue;
         }
         try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = unshared });
-        try latest_of_body.put(self.gpa, body_id, groups.groups.items.len - 1);
         try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
     }
     for (groups.groups.items) |*group| {
@@ -949,7 +1091,7 @@ fn installGroupedLoads(
 /// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
 /// it; the emitter replays that store where the definition is laid down. The readers a suspension
 /// separates from the definition then name the loads that read the slot back, and those loads are
-/// grouped by where their readers run (see `groupReaders`): one load per body segment, one per
+/// grouped by where their readers run (see `groupReaders`): one load per covering anchor, one per
 /// cycle container whose preheader proves it runs before every reader, and one per reader for the
 /// rest.
 ///
@@ -1235,9 +1377,11 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         if (self.layout.call_result_stack.contains(z_inst)) {
             // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
             // settles the alloca only then), so the storage holds this call's value anywhere behind
-            // the continuation and the slot's grouping applies unchanged: one load per body at its
-            // earliest reader, or at a cycle container's preheader when the body repeats inside one
-            // drive. Readers no shared anchor orders (the two arms of an `if`) keep one load each.
+            // the continuation and the slot's grouping applies unchanged: one load at the earliest
+            // covering anchor (a reader in the same body, a block body's reader that reaches its
+            // parent, or an ancestor-body reader), or at a cycle container's preheader when the body
+            // repeats inside one drive. Readers no shared anchor dominates (the two arms of an `if`
+            // with no parent reader) keep one load each.
             groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
         } else if (self.tables.dispatch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
@@ -1245,8 +1389,10 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // a suspend point, so it cannot be hoisted across: a load at the body's first reader is
             // safe because the body's members run in order and a dispatch that leaves it re-enters
             // at the head, which re-executes that reader (and its load) before this later reader.
-            // Readers in another body are not ordered by the same execution, so they keep their own
-            // loads; `groupByBody` is exactly that body-local grouping.
+            // Readers in another body are ordered by the body proof `groupByBody` asks, not by the
+            // case-body execution: a block body's reader carries into its parent when no branch to
+            // the block precedes it, and an ancestor-body reader covers a child. Readers the proof
+            // cannot cover keep their own loads.
             groups = try self.groupByBody(readers.items, .def_reader, z_inst);
         } else {
             groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);

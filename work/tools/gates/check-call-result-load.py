@@ -8,8 +8,11 @@ inside the drive that returns the value -- so a load may stand anywhere behind t
 serves every reader, and the `call-result-load` line reports which shape a definition took.
 
 The `.stack` and `.frame` gears place their loads the same way, by grouping the readers: one load
-per body at that body's earliest reader, one per cycle container's preheader when the body repeats
-inside one drive, and one per reader when no shared anchor orders them. Seven pins state those
+at an anchor that reaches every reader in the group, one per cycle container's preheader when the
+body repeats inside one drive, and one per reader when no shared anchor reaches them. A body's
+members run in order, so its earliest reader is an anchor; a reader in an ancestor body stands before
+the branch into a child body, so it covers the child; and a `block`/`inline` body's reader can also
+anchor its parent body's reader when no branch to the block precedes it. Eleven pins state those
 shapes:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
@@ -32,7 +35,18 @@ shapes:
   * `zfn-call-result-load-dispatch`: the result is the loop-switch dispatch operand and is read
     twice in the case body before the dispatch. Both reads share the load at the earlier reader;
     the switch head's own load of the same slot is not a call-result read, so the case pins the
-    sharing separately from the dispatch's operand load.
+    sharing separately from the dispatch's operand load;
+  * `zfn-call-result-load-labeled-block`: a reader inside a labeled block stands before the only
+    `break`, and a second reader follows the block. The block reader's load dominates the parent
+    read, so the two share it across the body boundary;
+  * `zfn-call-result-load-labeled-block-break`: the same block with its only `break` before the
+    block reader. The break reaches the parent read without running the block reader, so the two
+    keep one load each; the case pins that the block boundary is not shared blindly;
+  * `zfn-call-result-load-parent-arm`: a reader before an `if` and a reader in its arm. The parent
+    reader's load dominates the arm, so the arm joins it instead of opening a body of its own;
+  * `zfn-call-result-load-parent-loop`: a reader before a loop and a reader in the loop body. The
+    parent load runs before the loop and serves every iteration; the group holds a non-repeating
+    member, so it cannot move to the preheader.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -72,7 +86,8 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # case, the (uses, loads) pair its counted line has to report, the anchor kind that line names, and
 # the shape whose position the gate also pins: `shared` (one load for several readers), `per_arm`
 # (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
-# hoisted to the loop's preheader).
+# hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
+# own loads in distinct blocks).
 CASES = (
     ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -81,6 +96,10 @@ CASES = (
     ("zfn-call-result-load-loop", (1, 1), "container", "loop"),
     ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
     ("zfn-call-result-load-dispatch", (2, 1), "body_first", "shared_slot"),
+    ("zfn-call-result-load-labeled-block", (2, 1), "body_first", "shared"),
+    ("zfn-call-result-load-labeled-block-break", (2, 2), "def_reader", "split_body"),
+    ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
+    ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -403,6 +422,13 @@ def main(argv: list[str]) -> int:
                 sys.exit(
                     f"{case}: the {len(loads)} loads stand in {len(blocks)} block(s), one arm's "
                     "load is serving the other arm's readers"
+                )
+        if shape == "split_body":
+            blocks = {block_span(lines, index)[0] for _, index in loads}
+            if len(blocks) != len(loads):
+                sys.exit(
+                    f"{case}: the {len(loads)} loads stand in {len(blocks)} block(s), so the "
+                    "block reader and its parent reader no longer keep separate loads"
                 )
         print(
             f"{case}: call_result_loads={len(counted)} readers={expected[0]} "
