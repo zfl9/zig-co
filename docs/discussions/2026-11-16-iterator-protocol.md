@@ -12,7 +12,7 @@
 
 ## 0. 摘要
 
-`for` 的迭代器协议把「有 `next` 方法的值」变成一种**结构化可迭代类型**，不需要接口、虚表或注册表：
+`for` 的迭代器协议把「有 `next` 方法的对象」变成一种**结构化可迭代类型**，不需要接口、虚表或注册表：
 
 - 操作数按**类型**分两类：非指针的值操作数由循环复制进一块可变槽（*value operand*），指向迭代器的
   指针操作数直接借用被指存储（*pointer operand*）。值操作数支持 `*Self` 接收者，指针操作数保持
@@ -29,9 +29,9 @@
 
 | 术语 | 含义 |
 |---|---|
-| 迭代器 | 一个值，或指向值的指针，其类型（指针则为目标类型）有可访问的 `next` 方法，返回 optional |
+| 迭代器 | 一个对象，或指向对象的指针，其类型（指针则为目标类型）有可访问的 `next` 方法，返回 optional |
 | 值操作数（value operand） | 非指针的迭代器操作数；循环求值一次后复制进 `iterator_slot` |
-| 指针操作数（pointer operand） | 指向迭代器值的一级指针（`*It`／`*const It`）；循环直接借用 pointee，不建槽 |
+| 指针操作数（pointer operand） | 指向迭代器对象的一级指针（`*It`／`*const It`）；循环直接借用 pointee，不建槽 |
 | `iterator_slot` | 循环为值操作数分配的 mutable 局部；`iterator_ptr` 指向它 |
 | `iterator_ptr` | 「`next` 被调用时作用的那块存储」的地址：`iterator_slot` 的地址，或指针操作数本身 |
 | 接收者形式 | `next` 第一个用户形参的形状：`Self`（值）、`*Self`、`*const Self` |
@@ -42,7 +42,7 @@
 
 ### 2.1 `next` 的形状
 
-一个值可以作为 `for` 的迭代器操作数，当且仅当它的类型（或指针操作数的目标类型）有可访问声明：
+一个对象可以作为 `for` 的迭代器操作数，当且仅当它的类型（或指针操作数的目标类型）有可访问声明：
 
 ```zig
 fn next(self: Self) ?T          // 或 pub fn
@@ -69,7 +69,7 @@ fn next(self: *const Self) ?T   // 或 pub fn
 
 | 操作数形状 | 循环做什么 | `next(Self)` | `next(*Self)` / `next(*const Self)` |
 |---|---|---|---|
-| 非指针的迭代器值：`for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))`、参数与捕获 | 复制进 `iterator_slot`；`iterator_ptr = &slot`；槽是 mutable 局部 | 允许，每次从 `iterator_ptr` load 一份 | 允许，传 `iterator_ptr`；副本的 mutable 性不受源 const 影响 |
+| 非指针的迭代器对象：`for (it)`、`for (make())`、`for (make().it)`、`for (getArray()[0])`、`for (p.*)`、`for (@field(...))`、参数与捕获 | 复制进 `iterator_slot`；`iterator_ptr = &slot`；槽是 mutable 局部 | 允许，每次从 `iterator_ptr` load 一份 | 允许，传 `iterator_ptr`；副本的 mutable 性不受源 const 影响 |
 | 一级指针：`for (&place)`、`for (p)`、返回指针的 call | 借用；`iterator_ptr = operand`，不建槽 | 允许，每次 load 一份 | 允许，传 `iterator_ptr`；`*Self` 要求 pointee 可变 |
 
 indexable 操作数（数组、slice、指向数组的指针、tuple）在分类之前就被既有路径接走，绝不进入这里的
@@ -159,7 +159,7 @@ for (&it) |item| { ... }            // 从上次停下的元素之后继续
 ```
 
 但「借用同一份存储」不等于「下一次一定拿到新元素」：能否前进由接收者形式与外部状态决定。
-`for (container.iterator())` 每次求值都是一份新的迭代器值；状态是否共享由该 API 的内部指针决定。
+`for (container.iterator())` 每次求值都是一份新的迭代器对象；状态是否共享由该 API 的内部指针决定。
 
 ### 3.2 资源所有权与清理
 
