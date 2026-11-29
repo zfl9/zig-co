@@ -362,7 +362,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   环形参 reader 一行：`placement` 是 `preheader` 或 `prologue`，`reason` 给出该 reader 保留或失去
   preheader 的原因（`admissible`／`root-not-before`／`anchor-crosses-suspend`，后两者是形参
   preheader 两问的否）。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
-  `zfn-param-load` 门钉落点。
+  `zfn-param-load` 门钉落点。该事件原名 `param-root-set`，更名前的读数按当时的名字引用，
+  数字不变（`perf-baseline.md` §2.23、§2.25）。
 - `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
   —— 每个 cleanup body 一条共享形参 load：`body_id` 是 cleanup body，`first_inst` 是它前面
   发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel

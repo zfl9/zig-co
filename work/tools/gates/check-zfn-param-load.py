@@ -17,7 +17,7 @@ parameter still paid the load. The placement rule now has four outcomes:
     suspension between the container and the reader), or its body/entry cannot be resolved: one
     prologue load, because only the prologue dominates every entry.
 
-This gate reads the pre-optimization IR of sixteen corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of eighteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
 eleven boundary shapes pin a dispatch after a yield, a natural loop before the yields, a
@@ -29,6 +29,15 @@ first member. The sixteenth pin covers the body grouping: two readers of one par
 share one load at the earlier of them, and the gate requires that load to have more than one use --
 the one shape here where the number of uses is the point, because the load used to be one per
 reader.
+
+The last two pins carry the preheader proof itself, because a placement rule that answers a shape
+two ways can be right on either side and wrong as a rule. `loop-after-zcall` reads a parameter and a
+call result in one loop behind a call: both halves must name the same container, and the gate
+compares the parameter's `param-load-placement` container with the result's `call-result-load`
+anchor. `loop-switch-zcall` puts the call in a loop-switch arm before the jump back to the head: the
+continuation reaches the head while standing past it, so the root proof refuses on its own and the
+transcript must say so (`reason=root-not-before`) -- the anchor proof cannot, because the reader
+sits before the call.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
@@ -52,12 +61,12 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
+from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-zfn-param-load"
 CASES = (
     ("zfn-param-late-done", "late", 1),
-    ("zfn-param-sparse-read", "prologue", 1),
+    ("zfn-param-sparse-read", "prologue-anchor", 1),
     ("zfn-param-loop-switch", "switch-preheader", 1),
     ("zfn-param-switch-dispatch-after-yield", "reader", 1),
     ("zfn-param-both-mut", "both", 1),
@@ -65,13 +74,15 @@ CASES = (
     ("zfn-param-yield-before-loop", "preheader-continuation", 1),
     ("zfn-param-yield-tail", "reader", 1),
     ("zfn-param-break-loop", "reader", 1),
-    ("zfn-param-zcall-loop", "prologue", 1),
+    ("zfn-param-zcall-loop", "prologue-anchor", 1),
     ("zfn-param-cleanup-outside", "cleanup-entry", 1),
     ("zfn-param-cleanup-loop", "cleanup-entry", 1),
     ("zfn-param-cleanup-inner-loop", "cleanup-entry", 1),
     ("zfn-param-cleanup-multi-root", "cleanup-entry", 1),
     ("zfn-param-cleanup-two-params", "cleanup-entry-multi", 2),
     ("zfn-param-two-reads-one-block", "one-body", 1),
+    ("zfn-param-loop-after-zcall", "preheader-pair", 1),
+    ("zfn-param-loop-switch-zcall", "prologue-root-not-before", 1),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -253,14 +264,22 @@ def is_preheader(body: str, block: str) -> bool:
     return bool(block_branch_targets(body, block) & back_edge_targets(body))
 
 
-def main() -> int:
-    # One engine run for every pin, so the sixteen compiles overlap at the engine's slot count. The
-    # module has to be per case and the flag that writes it takes one path per invocation, which is
-    # what ZIG_CO_IR is for: with no plan each case is its own unit, so the engine names the module
-    # after it (`t_<case>.pre.ll`, the module the lowering pass emits). One invocation per case would
-    # compile them one after another and pay the engine's start-up fifteen times.
-    pins = run_pins(tuple(case for case, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
-    pins.require_pass()
+def main(argv: list[str]) -> int:
+    if len(argv) > 1:
+        sys.exit("usage: check-zfn-param-load.py [run-dir]")
+    if argv:
+        run_dir = Path(argv[0])
+        if not run_dir.is_dir():
+            sys.exit(f"{run_dir}: not a run directory")
+        pins = Pins(run_dir=run_dir, rc=0, output="")
+    else:
+        # One engine run for every pin, so the eighteen compiles overlap at the engine's slot count.
+        # The module has to be per case and the flag that writes it takes one path per invocation,
+        # which is what ZIG_CO_IR is for: with no plan each case is its own unit, so the engine names
+        # the module after it (`t_<case>.pre.ll`, the module the lowering pass emits). One invocation
+        # per case would compile them one after another and pay the engine's start-up eighteen times.
+        pins = run_pins(tuple(case for case, _, _ in CASES), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+        pins.require_pass()
     for case, shape, params in CASES:
         ir_path = pins.run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
@@ -287,9 +306,19 @@ def main() -> int:
         if shape == "late":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
-        elif shape == "prologue":
+        elif shape in ("prologue-anchor", "prologue-root-not-before"):
+            # A prologue load is the fallback for both proofs, and which one refused is what a
+            # reader of the transcript acts on: the anchor proof covers a suspension between the
+            # container and the reader, the root proof covers a drive that enters past the container
+            # altogether. Pinning the token keeps the two from being reported interchangeably.
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one prologue load in Entry, found {len(loads)} in {blocks}")
+            log = pins.text(case)
+            want = "anchor-crosses-suspend" if shape == "prologue-anchor" else "root-not-before"
+            if f"reason={want}" not in log:
+                sys.exit(f"{case}: the prologue fallback does not name {want}")
+            if f"reason={want} placement=preheader" in log or "placement=preheader" in log:
+                sys.exit(f"{case}: a cycle reader kept a preheader load while the fallback is the pin")
         elif shape == "preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
@@ -325,6 +354,33 @@ def main() -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
+        elif shape == "preheader-pair":
+            # One loop, two sources: the parameter's preheader load and the call result's framed
+            # load have to stand on the same container. Two halves of one rule naming two anchors is
+            # the defect this pin exists for, and comparing the ids is the only way to see it -- each
+            # half on its own is admissible.
+            if len(loads) != 1:
+                sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
+            if not is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
+            log = pins.text(case)
+            decision = re.search(
+                r"param-load-placement: container=(\d+) reader=\d+ placement=preheader reason=admissible",
+                log,
+            )
+            if decision is None:
+                sys.exit(f"{case}: no admissible preheader decision for the parameter")
+            anchors = {
+                match.group(1)
+                for match in re.finditer(
+                    r"call-result-load: def=\d+ anchor=(\d+) anchor_kind=container", log
+                )
+            }
+            if decision.group(1) not in anchors:
+                sys.exit(
+                    f"{case}: the parameter's preheader names container {decision.group(1)} while the "
+                    f"call result reads back from {sorted(anchors) or 'no container'}"
+                )
         elif shape == "one-body":
             # Two readers of one parameter in one block: one load, and it has to be the load both of
             # them read -- a load per reader is what this pin exists to see gone, and a load nobody
@@ -396,4 +452,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

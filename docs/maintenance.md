@@ -353,16 +353,23 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
   store 查询点。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 body／prologue／preheader／
-  switch-preheader／cleanup-entry 五种 pin（`one-body` 是 body 态的多 reader 侧：1 条 load 且
+  switch-preheader／cleanup-entry 五类 pin（`one-body` 是 body 态的多 reader 侧：1 条 load 且
   它的使用者多于一个；preheader 分首驱根与 continuation-root 两侧，后者要求 `reason=admissible`，
   即续点根这一形状也走同一组证明；
   cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、
   同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”，
-  并要求两条事件同 `body_id`／`first_inst`），
+  并要求两条事件同 `body_id`／`first_inst`）；另有两例钉判据本身：
+  `zfn-param-loop-after-zcall` 要求形参 `param-load-placement` 的 `container` 与同一环里
+  `call-result-load` 的 `anchor` 是同一个 id（两个半边给同一答案），
+  `zfn-param-loop-switch-zcall` 要求 loop-switch 臂内 `zcall` 之后的那条拒绝报
+  `reason=root-not-before`（续点回边站在头之前的位置判据，anchor 判据在此不生效，因为 reader
+  在 `zcall` 之前）；
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
-  yield-before-loop、cleanup 五例；`SuspensionGraph` 的 yield/zcall/drive 根单测。
+  yield-before-loop、cleanup 五例、loop-after-zcall 与 loop-switch-zcall；`SuspensionGraph` 的
+  yield/zcall/drive 根单测。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`（改日志让两个半边
+  指向不同容器）与 `zfn_param_load_reason`（把 `root-not-before` 换成另一条理由）。
 - 日志：`param-load-placement` 逐环 reader 报 `container`/`reader`/`placement`/`reason`（`admissible`、
   `root-not-before`、`anchor-crosses-suspend`：后两者是上面两问的否）；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/

@@ -1,8 +1,10 @@
-// A parameter and a call result read in the same loop that stands after a `zcall`: the call's
+// A parameter and a call result read in the same loop that stands behind a `zcall`: the call's
 // continuation is a second drive entry, and it (like the entry body) stands before the loop's
-// container. Both halves answer the preheader question with the same proof, so both name that
-// container: `param-load-placement ... placement=preheader` and
-// `call-result-load ... anchor_kind=container` report the same `container` and `anchor` id.
+// container. Both halves of the load placement ask the same two proofs, so both name that
+// container -- the parameter's preheader load and the call result's load read back from the same
+// point. This is the pin for the answer itself: while the parameter half asked "is there exactly
+// one drive root", it refused the hoist and kept a prologue load that every drive paid, for the one
+// loop the result half was hoisting.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

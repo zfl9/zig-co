@@ -2818,5 +2818,58 @@ PY
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_ir"
 fi
 
+# Parameter-load placement: the transcript and the IR are two halves of one decision, so each pin is
+# doctored on the half it reads. This gate also compares two sources' anchors, which means a doctored
+# log can make the halves disagree without touching an instruction.
+prepare zfn_param_load_pair
+zfn_param_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-zfn-param-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    zfn_param_run="$candidate"
+done
+if [ -z "$zfn_param_run" ]; then
+    echo "SWEEP SKIP zfn_param_load_pair: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_param_run/." "$T/zfn_param_load_pair/"
+    # Re-point the parameter's preheader decision at a container no call result anchors on: the two
+    # halves then name different loops, which is the shape this pin exists to catch.
+    python3 - "$T/zfn_param_load_pair" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-param-loop-after-zcall.c.log"
+text = log.read_text(errors="replace")
+containers = {int(m.group(1)) for m in re.finditer(r"param-load-placement: container=(\d+)", text)}
+if not containers:
+    sys.exit("the pair pin no longer logs a container")
+moved = max(containers) + 100
+log.write_text(re.sub(r"(param-load-placement: container=)\d+", lambda m: f"{m.group(1)}{moved}", text))
+PY
+    expect_red zfn_param_load_pair 'preheader names container 1[0-9]{2} while the call result reads back from' \
+        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_pair"
+fi
+
+# The same gate, on the refusal side: the prologue fallback has to name the proof that refused it. A
+# reader that keeps the prologue for a different reason than the pinned one is a rule that changed
+# shape while the block stayed put.
+prepare zfn_param_load_reason
+if [ -z "$zfn_param_run" ]; then
+    echo "SWEEP SKIP zfn_param_load_reason: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_param_run/." "$T/zfn_param_load_reason/"
+    python3 - "$T/zfn_param_load_reason" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-param-loop-switch-zcall.c.log"
+text = log.read_text(errors="replace")
+if "reason=root-not-before" not in text:
+    sys.exit("the loop-switch pin no longer reports the root proof")
+log.write_text(text.replace("reason=root-not-before", "reason=anchor-crosses-suspend"))
+PY
+    expect_red zfn_param_load_reason 'the prologue fallback does not name root-not-before' \
+        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
+fi
+
 echo "sweep: pass=$pass fail=$fail skip=$skip"
 exit $((fail > 0))

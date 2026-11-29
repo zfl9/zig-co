@@ -36,7 +36,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
-| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **16 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）；preheader 判据与其它五个来源共用同一组位置证明**（2026-11-29，`a365b8a5`，Debug） | 门 `zfn-param-load`；`param-load-placement` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.44，前两项水线见 §2.23／§2.24 |
+| 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **18 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）；preheader 判据与其它五个来源共用同一组位置证明，其中两例钉两个半边给同一容器与 `root-not-before` 那一问**（2026-11-29，`a365b8a5`，Debug） | 门 `zfn-param-load`；`param-load-placement` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.44，前两项水线见 §2.23／§2.24 |
 | 直投 store 的常数地址目的 | **`call-result-placement direct=70 stack=208 frame=66`，帧字节 Δ0**（2026-11-13，`decce64a`，Debug） | `compileStoreDestination` 的常量支（interned 常量地址，`threadlocal` 除外）；两侧钉子与反向验证见 §2.26 |
 | 直投 store 的形参目的 | **`call-result-placement total=355 direct=74 stack=213 frame=68`，帧字节 13,234 B / 均帧 14.1**（2026-11-15，`31826590`，Debug，691 例） | `compileStoreDestination` 的形参支：投放点在续点后重读 frame 的 param 槽，判据不再依赖放置阶段；八例钉子读数与仪器口径见 §2.28 |
 | 直投 store 的目的地在投放点重新派生（`threadlocal` 可准入） | **`call-result-placement total=356 direct=77 stack=211 frame=68`**（2026-11-15，`9c8c86ea`，Debug，692 例） | `DeliveryPlace`：place 的纯计算在 label 之后按步骤重发；`derived-field` 与 `threadlocal-target` 转 `direct=1`，跨线程用例转正；读数与机制见 §2.29 |
@@ -565,17 +565,17 @@ done 路消失；非纯 tail（`return zcall f() + 1`、读结果、live `defer`
 ### 2.23 形参 load 的同 drive 环与容器 preheader（2026-11-09，本机 WSL2，Debug）
 
 **口径**：编译器指纹 `56ea529c`；矩阵 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-留下逐例 `param-root-set` 行（不叠 `ZIG_CO_NO_BATCH=1` 时按 unit 分组，reader 行数不变，但“例”无法按文件数出）；
+留下逐例 `param-load-placement` 行（不叠 `ZIG_CO_NO_BATCH=1` 时按 unit 分组，reader 行数不变，但“例”无法按文件数出）；
 落点读数来自门 `zfn-param-load` 的优化前 IR（`--verbose-llvm-ir`）。本节的 `cleanup-reader`
-pin 与 12 个 pin 是该次水线的读数；现行 gate 已改名为 `cleanup-entry` 并增加到 15 个 pin，
-最新读数见 §2.25。
+pin 与 12 个 pin 是该次水线的读数；同一形状在门里后来叫 `cleanup-entry`，pin 数与最新读数见
+§2.44。
 本项只移动有槽形参的 `load`：序言、reader 旁、或最外层 cycle 容器的 preheader；不改帧版式、
 ABI 或 spill/container 的放置。
 
 | 量 | 读数 |
 |---|---|
 | 语料 / reject / 单测 / 门 | **673/673** Debug ＋ **673/673** ReleaseSafe ＋ **672/673** ReleaseFast（`resume-after-done-panics` safety-only）／**99/99**／**82/82**／**41/41** |
-| `param-root-set` 决策 | **35** 个有容器的环 reader：**17** preheader（3 个首驱根、14 个续点根）＋ **18** 多根退回序言；**10** 例命中 preheader |
+| `param-load-placement` 决策 | **35** 个有容器的环 reader：**17** preheader（3 个首驱根、14 个续点根）＋ **18** 多根退回序言；**10** 例命中 preheader |
 | 门 `zfn-param-load` | **12** 个 pin，五种落点：reader、prologue、preheader（首驱根与 continuation-root）、switch-preheader、cleanup-reader |
 | 新增钉子 | dispatch-after-yield、自然环（首驱跑完循环、两次 resume）、yield-before-loop（continuation-root preheader）、yield-tail、break、loop 内 zcall、cleanup 两侧 |
 
@@ -601,7 +601,7 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 | 语料 / reject / 单测 / 门 | **675/675** Debug ＋ **675/675** ReleaseSafe ＋ **674/675** ReleaseFast ＋ **674/675** ReleaseSmall（唯一 `resume-after-done-panics` 为 safety-only）／**99/99**／**82/82**／**41/41** |
 | 门 `zfn-param-load` | **13** 个 pin，五种落点：reader、prologue、preheader（首驱根与 continuation-root）、switch-preheader、cleanup-entry；cleanup-entry 三角色 = owner 在环外、owner 在环内、cleanup 内部循环 |
 | cleanup reader 落点 | 三个用例各 **1** 条 cleanup entry load：`zfn-param-cleanup-{outside,loop,inner-loop}`；cleanup 内部循环每轮只读这一条，owner 所在 loop 不再使它退回序言 |
-| `param-root-set` / `param-cleanup-load` | 前者只记非 cleanup 环形 reader；后者逐 cleanup body 记 `body_id`/`param_inst`/`first_inst`/`reader_count`/`placement=cleanup-entry`。§2.23 的 35 个环 reader census 是 cleanup reader 分离之前的普通 reader 水线，本项不把它改写成今天的数字 |
+| `param-load-placement` / `param-cleanup-load` | 前者只记非 cleanup 环形 reader；后者逐 cleanup body 记 `body_id`/`param_inst`/`first_inst`/`reader_count`/`placement=cleanup-entry`。§2.23 的 35 个环 reader census 是 cleanup reader 分离之前的普通 reader 水线，本项不把它改写成今天的数字 |
 | 帧字节 | **Δ0**（本项只移动 load，不改帧版式；未重跑 `frame-bytes.py`，不以未测读数报通过） |
 
 **读法**：cleanup body 每任务至多进入一次（cancel guard → `.canceled`），所以首成员一条 load
@@ -616,7 +616,7 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 ### 2.25 cleanup entry 的 load 不被序言 sweep 覆盖（2026-11-10，本机 WSL2，Debug）
 
 **口径**：编译器指纹 `93ce7543`；矩阵 `./work/run-tests.sh`（全量 Debug）；落点读数来自门
-`zfn-param-load` 的优化前 IR（`--verbose-llvm-ir`），`param-root-set`／`param-cleanup-load` 来自
+`zfn-param-load` 的优化前 IR（`--verbose-llvm-ir`），`param-load-placement`／`param-cleanup-load` 来自
 `--debug-log z_lowering`。本项只改重定向顺序（序言 all-uses sweep 移到全部放置之后）与
 `redirectRead` 的自检；不改帧版式、ABI、放置判据本身，也不改 spill/container 的放置。
 
@@ -625,11 +625,11 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 | 语料 / reject / 单测 / 门 | **677/677** Debug（`zfn-param-cleanup-multi-root`、`zfn-param-cleanup-two-params` 已入语料）／**99/99**／**82/82**／**41/41**；ReleaseSafe／ReleaseFast／ReleaseSmall 未在本指纹复跑，不隐含通过 |
 | 门 `zfn-param-load` | **15** 个 pin；每个 pin 的每条形参 load 都必须有使用者（`load_result_is_read`），死 load 即红 |
 | 多参数 cleanup | 同一 cleanup body 读两个参数：入口处 `%17 = load i32, ptr %5`、`%18 = load i32, ptr %6` 两条，各喂自己的读者，事件两行同 `body_id=1`／`first_inst=9`、不同 `param_inst`；非 cancel 的 defer 路径仍每读者一条 |
-| 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=multiple … placement=prologue` 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
+| 混合形状 | 同一参数同时有“多根环 reader（退回序言）”与 cleanup reader：`param-root-set … roots=multiple … placement=prologue`（该指纹下的名字，今 `param-load-placement`） 与 `param-cleanup-load … reader_count=1 placement=cleanup-entry` 同时成立，修复前 cleanup reader 实际读的是序言 load（那条 cleanup load 无使用者），修复后两条 load 各服务各自的 reader |
 | 帧字节 | **Δ0**（本项只改重定向顺序；未重跑 `frame-bytes.py`，不以未测读数报通过） |
 
 **读法**：cleanup 每任务的静态成本是每个被读参数一条 load（单参数 cleanup 即一条，而不是每个
-drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-root-set` 的 `placement`
+drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-load-placement` 的 `placement`
 与真实重定向一致。
 这是**诊断与静态频率**的修正，没有墙钟配对读数。
 
@@ -1136,7 +1136,7 @@ iterator **19/19**、iterator-reject **18/18**；`./work/run-shape.sh` **156/156
 ### 2.41 形参的 reader 按 body 合并（2026-11-28，本机，Debug）
 
 **口径**：指纹 `168bed68`（`cat build/stage3/.source-stamp`）。形参半边没有计数事件（只有
-`param-root-set`／`param-cleanup-load` 两条轨道日志），所以这条读数的观测面是**钉子**与**一次
+`param-load-placement`／`param-cleanup-load` 两条轨道日志），所以这条读数的观测面是**钉子**与**一次
 `ZIG_CO_IR=pre` 全量静态清点**，不是 `*-load` 计数行。
 
 **钉子**：`tests/zfn-param-two-reads-one-block.zig`（一次挂起之后 `p +% p *% 2`）——门
@@ -1245,7 +1245,8 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 
 ### 2.44 形参的 preheader 判据与其它来源统一（2026-11-29，本机，Debug）
 
-**口径**：源码指纹 `a365b8a5`。Debug 侧 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+**口径**：`z_lowering` 的改动落在 `a365b8a5`；两条新钉加入后的全量读数在 `a6648ba7`（该指纹只在其后
+改了一处 `Sema.zig` 注释措辞，`z_lowering` 未变）。Debug 侧 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
 （全量 742 例，一次跑同时给出 `param-load-placement`／`param-cleanup-load` census）；
 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh zfn-param` 用于逐例核对；
 `ZIG_CO_IR=pre` 读门 `zfn-param-load` 的优化前 IR。
@@ -1262,16 +1263,17 @@ loop-switch 头是它自己的容器时跳过第二问。单根查询 `Suspensio
 
 | 量 | 读数 |
 |---|---|
-| `param-load-placement` 行数 | **52** 个有容器的环 reader |
-| 其中 `placement=preheader reason=admissible` | **22** |
+| `param-load-placement` 行数 | **54** 个有容器的环 reader（744 例，含两条新钉） |
+| 其中 `placement=preheader reason=admissible` | **23** |
 | 其中 `placement=prologue reason=anchor-crosses-suspend` | **30** |
-| 其中 `placement=prologue reason=root-not-before` | **0** |
+| 其中 `placement=prologue reason=root-not-before` | **1**（`zfn-param-loop-switch-zcall`） |
 | `param-cleanup-load` 行数 | **16** |
 
-**读法**：本语料里**每一**条被拒的形参 preheader 都是“容器到 reader 之间跨挂起点”，没有一条是
-“某个 drive 入口站在容器之后”。这不是说第二个判据多余：`preheaderFor` 对其它五个来源仍先问它，
-形参与它们共用同一组证明才是这次改动的目的；它只说明在形参这一侧，真正拦住 `zcall` 环与
-sparse-read 的是第二问——单根规则当年给出的 `root-not-single` 把两件事混成了一个结论。
+**读法**：在添加下面那条 loop-switch 钉子之前，语料里每一​条被拒的形参 preheader 都是“容器到
+reader 之间跨挂起点”，零条是“某个 drive 入口站在容器之后”。两个判据都不能省：`zcall` 环与
+sparse-read 由第二问拒绝（reader 在 `zcall` 之后，续点进环，preheader 没跑过），而 loop-switch
+臂内 `zcall` 的形状反过来——reader 在 `zcall` **之前**，anchor 判据走通，只有“续点回边站在头之后”
+这一问能挡住它。单根规则当年把两件事混成一个 `root-not-single`，因此两种形状看起来是同一类拒绝。
 
 **落点变化**：只有 `zfn-param-cleanup-inner-loop` 的环 reader 从序言移到容器 preheader（该参数的静态
 load 2 → 3：`Entry` 的一条序言 load 拆成“首驱路径上的 body load”与“容器 preheader”两条，cleanup
@@ -1279,12 +1281,17 @@ entry 那条不变；两条新 load 各自服务不同的 reader，都在同一 
 其余 pin 的落点逐项不变，`zfn-param-zcall-loop` 与 `zfn-param-sparse-read` 仍是序言——原因现在写成
 `anchor-crosses-suspend`。
 
-**探针读数**：`tests-probe/param-loop-after-zcall.zig` 是同一环节上两个半边的对照：改前
-`param-root-set ... placement=prologue reason=root-not-single` 与 `call-result-load ... anchor_kind=container`
-互相矛盾；改后两侧都指向同一个容器（`param-load-placement: container=18 reader=26 placement=preheader
-reason=admissible` 与 `call-result-load: def=7 anchor=18 anchor_kind=container uses=1 loads=1`）。
+**门牙**：两条新钉各自被 `sweep-gate-teeth.sh` 破坏一次——`zfn_param_load_pair` 把形参的
+`container` 改成没有 call result 落点的 id（两个半边不再同指），`zfn_param_load_reason` 把
+`root-not-before` 改成另一条理由（拒绝理由与落点脱钩）；两次都必须报出各自的红字。
 
-**同批水线（Debug，`a365b8a5`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **742/742**；
+**探针读数**（该探针已随本项提升为钉子 `tests/zfn-param-loop-after-zcall.zig`）：同一环节上两个
+半边的对照。改前 `param-root-set ... placement=prologue reason=root-not-single` 与
+`call-result-load ... anchor_kind=container` 互相矛盾；改后两侧都指向同一个容器
+（`param-load-placement: container=18 reader=26 placement=preheader reason=admissible` 与
+`call-result-load: def=7 anchor=18 anchor_kind=container uses=1 loads=1`）。
+
+**同批水线（Debug，`a365b8a5`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **744/744**；
 `./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **122/122**；`./work/run-shape.sh` **156/156**；
-`./work/gates.sh` **51/51 red=0**；牙齿 **144/144**；`./work/run-probe.sh param-loop-after-zcall` 1/1。
+`./work/gates.sh` **51/51 red=0**；牙齿 **146/146**。
 发布档本指纹未复跑，不隐含通过。

@@ -381,8 +381,8 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
   entry load 的落点）。
 - 测试与门：`tests/zfn-param-{late-done,sparse-read,loop-switch,both-mut}.zig` 与十一个新钉子
   （含 `yield-before-loop` 的 continuation-root preheader、cleanup 五例）；
-  `work/tools/gates/check-zfn-param-load.py`（15 个 pin 的 pre-opt IR ＋ callee params 组无
-  store）；`SuspensionGraph` 的环/根集合单测。
+  `work/tools/gates/check-zfn-param-load.py`（pre-opt IR ＋ callee params 组无 store，pin 数随语料
+  增加，见 `docs/perf-baseline.md`）；`SuspensionGraph` 的环/drive 根单测。
 - 现行规则：`docs/maintenance.md` 的形参 load 条目；本项替换的是放置机制，不改变其语义边界。
 - 相关设计记录：`docs/discussions/2026-11-09-cfg-reachability-placement.md`（CFG 取代段号、
   cleanup 独立入口域、`z_yield`/`z_call` 都是挂起点但控制流不合并）。
