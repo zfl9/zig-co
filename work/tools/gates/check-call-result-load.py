@@ -9,8 +9,8 @@ serves every reader, and the `call-result-load` line reports which shape a defin
 
 The `.stack` and `.frame` gears place their loads the same way, by grouping the readers: one load
 per body at that body's earliest reader, one per cycle container's preheader when the body repeats
-inside one drive, and one per reader when no shared anchor orders them. Four pins state those
-shapes, plus the loop hoist:
+inside one drive, and one per reader when no shared anchor orders them. Six pins state those
+shapes:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
     the entry-zone alloca is the storage and one load at the earlier reader serves both;

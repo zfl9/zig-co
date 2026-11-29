@@ -1060,6 +1060,7 @@ comptime 索引的 `slice_elem_ptr`。拒绝方向仍是 caller-side slot，所�
 `./work/run-reject.sh` **124/124 REJECT**；`./work/run-unit.sh` **121/121**；iterator **19/19**、
 iterator-reject **18/18**；`./work/gates.sh` **pass=50 red=0 skip=0**；牙齿 **142/142**；
 `./work/run-shape.sh` **156/156 PASS**。发布档本指纹未复跑。
+
 ### 2.39 call result 的读回 load 按段入口与 body 共享（2026-11-28，本机，Debug）
 
 **口径**：指纹 `8cfc84ea`（`cat build/stage3/.source-stamp`）。同一批 736 例（含本改动新增的三个
