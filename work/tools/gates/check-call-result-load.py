@@ -9,7 +9,7 @@ serves every reader, and the `call-result-load` line reports which shape a defin
 
 The `.stack` and `.frame` gears place their loads the same way, by grouping the readers: one load
 per body at that body's earliest reader, one per cycle container's preheader when the body repeats
-inside one drive, and one per reader when no shared anchor orders them. Six pins state those
+inside one drive, and one per reader when no shared anchor orders them. Seven pins state those
 shapes:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
@@ -28,7 +28,11 @@ shapes:
   * `zfn-call-result-load-loop-resume`: a loop whose body holds a `zcall`, so a drive can resume
     inside the loop. The preheader is refused (a drive root stands inside the container) and the
     loads stay inside the loop: the case pins that each load is enclosed by the loop that holds its
-    readers, not hoisted in front of it.
+    readers, not hoisted in front of it;
+  * `zfn-call-result-load-dispatch`: the result is the loop-switch dispatch operand and is read
+    twice in the case body before the dispatch. Both reads share the load at the earlier reader;
+    the switch head's own load of the same slot is not a call-result read, so the case pins the
+    sharing separately from the dispatch's operand load.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -76,6 +80,7 @@ CASES = (
     ("zfn-call-result-load-one-reader", (1, 1), "def_reader", "one_reader"),
     ("zfn-call-result-load-loop", (1, 1), "container", "loop"),
     ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
+    ("zfn-call-result-load-dispatch", (2, 1), "body_first", "shared_slot"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -89,6 +94,7 @@ GEP = re.compile(
 )
 LABEL = re.compile(r"^[A-Za-z0-9_.$]+:$|^[A-Za-z0-9_.$]+:.*$")
 BRANCH = re.compile(r"^\s*(?:br i1 |switch )")
+SWITCH = re.compile(r"^\s*switch ")
 
 
 def function_body(ir: str, symbol: str) -> str | None:
@@ -299,9 +305,25 @@ def main(argv: list[str]) -> int:
             if (fact := LOAD.match(line)) is not None
             and keys.get(fact.group(3), fact.group(3)) == storage
         ]
-        if len(loads) != expected[1]:
+        consumers_of = {
+            result: [line for line in consumer_lines(body, result) if line != index]
+            for result, index in loads
+        }
+        # A loop-switch dispatch slot is also loaded by the switch head to read its operand. That
+        # load is the dispatch's own read, not a call-result read the placement counts, so the
+        # shared-slot shape subtracts the loads whose only consumers are switch instructions.
+        counted = loads
+        counted_set: set[str] = set()
+        if shape == "shared_slot":
+            counted = [
+                load
+                for load in loads
+                if not all(SWITCH.match(lines[line]) for line in consumers_of[load[0]])
+            ]
+            counted_set = {result for result, _ in counted}
+        if len(counted) != expected[1]:
             sys.exit(
-                f"{case}: the IR loads the result storage {len(loads)} time(s), the log says "
+                f"{case}: the IR loads the result storage {len(counted)} time(s), the log says "
                 f"{expected[1]}: the count line and the body disagree"
             )
         for result, index in loads:
@@ -310,11 +332,16 @@ def main(argv: list[str]) -> int:
                     f"{case}: {result}: the load is read by nothing, so the reader it was hung for "
                     "was re-pointed by an earlier rewrite"
                 )
-            consumers = [line for line in consumer_lines(body, result) if line != index]
+            consumers = consumers_of[result]
             if any(line < index for line in consumers):
                 sys.exit(
                     f"{case}: {result}: a reader is laid down before the load, so the load does not "
                     "run on every path that reads it"
+                )
+            if shape == "shared_slot" and result in counted_set and len(consumers) < 2:
+                sys.exit(
+                    f"{case}: {result}: the call-result load is read by fewer than two readers, so "
+                    "the pin no longer shows the shared dispatch shape"
                 )
             start, end = block_span(lines, index)
             if shape == "one_reader":
@@ -378,7 +405,7 @@ def main(argv: list[str]) -> int:
                     "load is serving the other arm's readers"
                 )
         print(
-            f"{case}: call_result_loads={len(loads)} readers={expected[0]} "
+            f"{case}: call_result_loads={len(counted)} readers={expected[0]} "
             f"anchor_kind={kind} storage={storage}"
         )
     return 0

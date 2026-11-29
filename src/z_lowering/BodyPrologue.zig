@@ -327,7 +327,7 @@ const ParamReaders = struct {
             // the body, so an earlier reader in the same body is behind every later one, and the
             // only separation left is a drive that resumes between them. `classify` already took
             // the readers that repeat inside a drive, so no group here can reach a preheader.
-            var body_groups = try prologue.groupByBody(self.plain_readers.items, .def_reader);
+            var body_groups = try prologue.groupByBody(self.plain_readers.items, .def_reader, null);
             defer body_groups.deinit(prologue.gpa);
             for (body_groups.groups.items) |group| {
                 const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
@@ -767,7 +767,7 @@ fn groupReaders(
     unshared: ReadAnchorKind,
     entry_root: u32,
 ) FailureChannel.Error!ReadGroups {
-    var groups = try self.groupByBody(readers, unshared);
+    var groups = try self.groupByBody(readers, unshared, null);
     errdefer groups.deinit(self.gpa);
     for (groups.groups.items) |*group| {
         if (try self.preheaderFor(group, def_node, entry_root)) |container| {
@@ -782,10 +782,17 @@ fn groupReaders(
 /// reader, and a new group for a reader no earlier anchor in its body reaches without a suspension.
 /// A group of several members reports `body_first`; the caller decides whether a later step moves
 /// it.
+///
+/// `delivered_by` names the suspend point whose value these readers read back, for a load that
+/// lives at the anchor rather than at the definition: the delivery's own suspension does not
+/// separate the anchor from a later reader, because the anchor runs after that continuation (a
+/// loop that re-executes the delivery re-executes the anchor too). Null for readers that are not
+/// deliveries, such as a parameter's.
 fn groupByBody(
     self: *BodyPrologue,
     readers: []Air.Inst.Index,
     unshared: ReadAnchorKind,
+    delivered_by: ?Air.Inst.Index,
 ) FailureChannel.Error!ReadGroups {
     const pos_of = &self.emission_order.pos_of;
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
@@ -811,7 +818,11 @@ fn groupByBody(
         const body_id = self.readerBodyId(reader);
         if (latest_of_body.get(body_id)) |index| {
             const group = &groups.groups.items[index];
-            if (self.graph.anchorReachesInSegment(pos_of, group.anchor, reader)) {
+            const reaches = if (delivered_by) |delivery|
+                self.graph.anchorReachesInSegmentDelivered(pos_of, group.anchor, reader, delivery)
+            else
+                self.graph.anchorReachesInSegment(pos_of, group.anchor, reader);
+            if (reaches) {
                 try group.members.append(self.gpa, reader);
                 continue;
             }
@@ -897,7 +908,7 @@ const LoadSummary = struct {
 
 /// Lay down one load per group and point every member at it.
 ///
-/// Every grouped source hands in the same shape (`groupReaders`, or `unsharedGroups` for the
+/// Every grouped source hands in the same shape (`groupReaders`, or `groupByBody` for the
 /// loop-switch slot, whose storage a re-entry rewrites), so the emission is one loop and only the
 /// callers' report lines differ. A caller that has to name the reader it failed on passes
 /// `on_refuse`; `emitSpills` is the only one that does, because `spill-rewrite` reports the use the
@@ -1167,9 +1178,9 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// The callee writes that storage at its `ret`, through the result pointer the call hands it, so the
 /// write is behind the call site's continuation however the reads are placed; a load may therefore
 /// stand anywhere the reads are reachable from. The three gears differ in where the storage lives,
-/// not in how the loads are placed: `.stack` and `.frame` both group their readers with
-/// `groupReaders`, and `.direct` keeps one load per reader because a re-entry rewrites the loop
-/// switch's slot. The `call-result-load` line reports the shape a definition took, one line per
+/// not in how the loads are placed: `.stack` and `.frame` group their readers across the segment
+/// with `groupReaders`, while `.direct` groups only within a body because a re-entry rewrites the
+/// loop switch's slot. The `call-result-load` line reports the shape a definition took, one line per
 /// definition that lays at least one load: `loads` equal to `uses` is the reader-per-load fallback,
 /// and the gap between them is the sharing the placement proved.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
@@ -1231,9 +1242,12 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         } else if (self.tables.dispatch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
             // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
-            // a suspend point, so no query here can rule that the slot still holds this result when
-            // a reader runs; the reads keep their own loads until a proof exists.
-            try self.unsharedGroups(&groups, readers.items, .def_reader);
+            // a suspend point, so it cannot be hoisted across: a load at the body's first reader is
+            // safe because the body's members run in order and a dispatch that leaves it re-enters
+            // at the head, which re-executes that reader (and its load) before this later reader.
+            // Readers in another body are not ordered by the same execution, so they keep their own
+            // loads; `groupByBody` is exactly that body-local grouping.
+            groups = try self.groupByBody(readers.items, .def_reader, z_inst);
         } else {
             groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
         }
@@ -1387,21 +1401,6 @@ fn placeDirectYieldReads(
         summary.uses,
         summary.loads,
     });
-}
-
-/// One group per reader, the fallback the loop-switch slot keeps: a re-entry rewrites that slot, so
-/// no query here can prove it still holds the value when a reader runs, and the count line then
-/// reports `loads` equal to `uses`.
-fn unsharedGroups(
-    self: *BodyPrologue,
-    groups: *ReadGroups,
-    readers: []const Air.Inst.Index,
-    kind: ReadAnchorKind,
-) FailureChannel.Error!void {
-    for (readers) |reader| {
-        try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = kind });
-        try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
-    }
 }
 
 /// A suspension whose value has no runtime bits: a `z_yield` with a zero-width resume type, or a
