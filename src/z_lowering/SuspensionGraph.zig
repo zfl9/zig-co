@@ -289,6 +289,14 @@ fn nextQueryStamp(self: *SuspensionGraph) u32 {
 /// begins in the drive its own suspension created, so reaching it again costs a suspension by
 /// definition. Seeding the search there would walk forward from the continuation and report a cycle
 /// out of a loop that surrounds both -- a cycle no single drive can execute.
+///
+/// The `zcall` answer stays conservative on purpose: it keeps the edge even for a callee whose every
+/// path yields, because proving that needs a summary of the callee's body -- a cross-function
+/// analysis this pass does not do. Such a loop is reported as repeating within one drive, and a read
+/// behind the call then falls back to the prologue load: the preheader proof refuses it, because a
+/// drive that resumes at the continuation enters inside the loop. A summary would cut the edge, make
+/// the read an ordinary one, and place a load at it; the difference is a load on the drives that
+/// never reach this loop, never correctness.
 pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
     if (self.is_yield[node]) return false;
     const stamp = self.nextQueryStamp();

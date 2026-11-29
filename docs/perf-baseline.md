@@ -36,6 +36,7 @@
 | pass 热点形状耗时 | 见 §2.11（2026-10-18） | 宽体 / 深层 / 挂起点密集三类 |
 | 直接 `zcall` 的调用实参与 child frame | **caller AIR 60 条 / 540 B、优化前 IR 24 条**（2026-11-07，`9c1dcbeb`，Debug） | `tests/zcall-param-frame-transfer.zig`；修前对照见 §2.12，pc 槽指针复用序言那一条见 §2.20 |
 | `zcall` 的 pc 死写与纯 tail cancel guard | **caller AIR 57 条 / 513 B；纯 tail 无 cancel load，保留 guard 权重 {1,2000}**（2026-11-08，`93edc616`，Debug） | `tests/zcall-param-frame-transfer.zig`、`tests/zcall-result-placement.zig`、三个 `zcall-tail-cancel-*` 钉子；读数见 §2.22 |
+| `hasCycleWithinDrive` 的查询成本 | **1976 次查询 / 1362 个函数体，35,178 个节点访问，矩阵 744/744**（2026-11-29，本机，Debug） | 每函数体 median 1 次、max 64；图规模 median 18 节点。不是编译热点，强连通分量表无收益；读数与方法见 §2.45 |
 | 形参 load 的同 drive 环 / 容器 preheader / cleanup entry | **18 个 pin；cleanup 五例都落在 cleanup entry（单参数一条，双参数每参数一条）；preheader 判据与其它五个来源共用同一组位置证明，其中两例钉两个半边给同一容器与 `root-not-before` 那一问**（2026-11-29，`a6648ba7`，Debug；规则面落在 `a365b8a5`） | 门 `zfn-param-load`；`param-load-placement` 只记非 cleanup 环 reader，`param-cleanup-load` 记 cleanup body 首成员共享 load；每个 pin 的每条形参 load 都必须有使用者；读数见 §2.44，前两项水线见 §2.23／§2.24 |
 | 直投 store 的常数地址目的 | **`call-result-placement direct=70 stack=208 frame=66`，帧字节 Δ0**（2026-11-13，`decce64a`，Debug） | `compileStoreDestination` 的常量支（interned 常量地址，`threadlocal` 除外）；两侧钉子与反向验证见 §2.26 |
 | 直投 store 的形参目的 | **`call-result-placement total=355 direct=74 stack=213 frame=68`，帧字节 13,234 B / 均帧 14.1**（2026-11-15，`31826590`，Debug，691 例） | `compileStoreDestination` 的形参支：投放点在续点后重读 frame 的 param 槽，判据不再依赖放置阶段；八例钉子读数与仪器口径见 §2.28 |
@@ -609,8 +610,8 @@ reader、容器 preheader 与序言三条路径不变；不改帧版式、ABI、
 普通 reader 的收益与 §2.23 相同，仍是静态 load 频率，没有墙钟配对。
 
 **钉子**：`tests/zfn-param-cleanup-{outside,loop,inner-loop}.zig`；门 `zfn-param-load` 的
-`cleanup-entry` pin 与 `param-cleanup-load` 事件；机制与设计记录见
-`docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2。
+`cleanup-entry` pin 与 `param-cleanup-load` 事件；机制与落点判据见 `docs/maintenance.md` 的
+形参 load 条目。
 
 
 ### 2.25 cleanup entry 的 load 不被序言 sweep 覆盖（2026-11-10，本机 WSL2，Debug）
@@ -635,8 +636,7 @@ drive 一条序言 load）；`param-cleanup-load` 的 `reader_count` 与 `param-
 
 **钉子**：`tests/zfn-param-cleanup-multi-root.zig`；门 `zfn-param-load` 的 `cleanup-entry` pin；
 `redirectRead` 的 `alwaysAssert`（`UsersIndex` 报出的 reader 必须确实持有被重定向的值）；顺序契约见
-`maintenance.md` 的 `rewriteStorage` 条目，机制见
-`docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md` §4.2。
+`maintenance.md` 的 `rewriteStorage` 条目，机制见同文件的形参 load 条目。
 
 ### 2.26 直投 store 也接受链接期固定的目的地址（2026-11-13，本机，Debug）
 
@@ -1295,3 +1295,29 @@ entry 那条不变；两条新 load 各自服务不同的 reader，都在同一 
 `./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **122/122**；`./work/run-shape.sh` **156/156**；
 `./work/gates.sh` **51/51 red=0**；牙齿 **146/146**。
 发布档本指纹未复跑，不隐含通过。
+
+### 2.45 `hasCycleWithinDrive` 的查询成本（2026-11-29，本机，Debug）
+
+**口径**：源码指纹 `56685816`。Debug 侧，`SuspensionGraph` 里临时加两个计数器（`hasCycleWithinDrive` 每进一次加一，
+DFS 每压栈一个节点加一）和 `deinit` 处一行 `cycle-query-probe` 输出，跑
+`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`（744 例），再按函数体聚合。计数器不入库，
+本节的数字是它的读数。
+
+| 量 | 读数 |
+|---|---|
+| 有图的函数体 | **1362** |
+| 查询总数 / 每函数体 | **1976** / mean 1.45，median 1，p95 5，max 64 |
+| 每函数体查询数分布 | 0 次 **411**，1 次 **540**，2–4 次 **337**，≥5 次 **74** |
+| 访问节点总数 | **35,178**；单次查询最多 **227** 个节点 |
+| 图规模（节点/函数体） | mean **30.9**，median **18**，max **4417** |
+| 同批矩阵 | 744/744，wall **67 s**（user 8 m 50 s） |
+
+**读法**：整个语料一共压栈 35,178 个节点，量级是毫秒的千分之几，相对 67 s 的 wall 可以忽略；查询
+次数由“被放置的 reader 数”决定而不是由节点数决定——每函数体中位数 1，最大的 64 次出现在参数多、
+环 reader 多的形状里。所以 `hasCycleWithinDrive` 不是编译热点，把每查询一次 DFS 换成 Tarjan／
+Kosaraju 的强连通分量表在当前调用面下没有收益：只有把查询推到“每个节点一次”的那种调用面才会
+变成 O(N²)，而现在的两个调用者（`readerRepeatsWithinDrive`、`preheaderFor`）都按 reader 计。
+`driveRootsAtOrBefore` 形状相同（每个环 reader 至多一次反向遍历），量级同此表。
+
+**钉子**：`SuspensionGraph` 的 drive 根与同 drive 环单测（`hasCycleWithinDrive` 的
+yield／zcall 两侧）；调用面由 `zfn-param-*` 与 `zfn-spill-load-*` 等放置钉子覆盖。

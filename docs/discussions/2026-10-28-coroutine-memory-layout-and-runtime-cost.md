@@ -484,7 +484,7 @@ workaround 是临时 buffer 放普通 `fn`、从 arena 取、或帧内只放指�
 |---|---|
 | `perf-baseline.md` §1/§2.18 | 帧分解与每任务请求字节的**口径与当前读数**（均帧 ≠ 每任务成本） |
 | `closed-issues.md`（「含挂起点的 zfn 循环改单入口」） | `zfn` 里含挂起的循环为何丢环、判“不做”的理由与重开判据（详细读数在 git 历史） |
-| `z-spec.md` §1.1 | 形参 load 按 reader 位置分档的规则（推导见 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`） |
+| `z-spec.md` §1.1 | 形参 load 按 reader 位置分档的规则（判据与回退见 `docs/maintenance.md` 的形参 load 条目） |
 | `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.7 ＋ `tests-probe/cross-module-inline/` | 跨 `-M` 内联是 flag 顺序的测量假象：`-M` 不是代码生成边界 |
 | `z-spec.md` §2 | 任务头 `alloc_align` 的 u16 契约与 32768 上限；读数见 `perf-baseline.md` §2.18 |
 | `z-guide.md` §6 | 用户向的运行期注意：分配器选择、size-class、`&local` 的存活边界 |

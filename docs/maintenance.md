@@ -323,7 +323,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `anchorReachesInSegment(container, reader)` 对每个 reader 为真（loop-switch 头是它自己的容器，
   跳过第二问）；任一为假即整参数退回序言，`param-load-placement` 的 `reason` 记下是哪一问答否
   （`root-not-before` / `anchor-crosses-suspend`）。形参没有 def store，`def_node` 守卫不适用：
-  槽在首驱之前就已写好。图节点、属主链、首成员缺失一律 abort。
+  槽在首驱之前就已写好。图节点、属主链、首成员缺失一律 abort。头就是 reader 的形状（read 是
+  该 switch 的操作数）也走这条路：`user == container`，preheader 挂在头之前，dispatch 回边跳到
+  head label 而不经过它，所以那条 load 每个 switch 入口只执行一次。
   `isEmittedRead` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或

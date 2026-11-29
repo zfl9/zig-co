@@ -5,8 +5,8 @@
 > `Emitter.emitLoadsFor`。**设计记录，不作判据**：落地后机制进源码注释，规则进 `docs/maintenance.md`，
 > 读数进 `docs/perf-baseline.md`；现行规则以 `z-spec.md` 与源码注释为准。
 >
-> 相关：`docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`（形参 load 的四态放置，
-> 本文复用其判据与发射骨架）、`docs/discussions/2026-11-04-placement-family.md`（放置家族与计数形）、
+> 相关：`docs/maintenance.md` 的形参 load 条目（四态放置，本文复用其判据与发射骨架）、
+> `docs/discussions/2026-11-04-placement-family.md`（放置家族与计数形）、
 > `docs/failure-handling.md`（`spill-load` 事件要加进诊断行清单）、
 > `work/tools/gates/check-zfn-param-load.py`（新门 `check-spill-load.py` 的形状模板）。
 

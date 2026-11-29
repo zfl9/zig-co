@@ -157,9 +157,8 @@ child frame 指针重新 load。
 图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
 所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
 形参 load 也走 `loads_before` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
-（容器结果、调用结果、yield 值、普通寄存器值）。规则见 `docs/maintenance.md` 的形参 load
-条目，机制与回退条件见 `docs/discussions/2026-11-09-param-load-placement-on-the-cfg.md`
-§4–§6。
+（容器结果、调用结果、yield 值、普通寄存器值）。规则、两问判据与回退条件见
+`docs/maintenance.md` 的形参 load 条目，计数见 `docs/perf-baseline.md` §2.44。
 
 ## 5. `undef` 兜底与 call 的实参
 
