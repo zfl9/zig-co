@@ -201,25 +201,6 @@ const CrossingAnswer = struct {
     reachable: bool,
 };
 
-/// Which drive entries can reach a node along the same-drive edges. A `single` root is the only
-/// shape a container preheader can use: the container must sit after that root, so the load runs at
-/// most once per drive and dominates every reader in its body. `multiple` has no single position that
-/// dominates every entry, and `none` is a node no drive entry reaches (a cleanup body is entered from
-/// the cancel arm) or one no load may be anchored to (a `@yield`, see `driveRootSet`) -- the prologue
-/// is the fallback for all three.
-pub const DriveRootSet = union(enum) {
-    single: u32,
-    none,
-    multiple,
-
-    /// The case name, for the `param-root-set` transcript: `multiple` is a class, never a count, so the
-    /// log names the class and not a number. `@tagName` reads the active field of a tagged union
-    /// directly, so no `activeTag` step is needed.
-    pub fn token(self: DriveRootSet) []const u8 {
-        return @tagName(self);
-    }
-};
-
 /// Allocate and zero the per-node, per-suspend and per-query tables. The production builder and the
 /// cross-suspension fixture both start here, so a table added to the row sets or the scratch cannot
 /// leave one of them with an uninitialized slice: `deinit` frees whatever this function allocated,
@@ -334,65 +315,33 @@ pub fn hasCycleWithinDrive(self: *SuspensionGraph, node: u32) bool {
     return false;
 }
 
-/// The drive entries that can reach `node` along the same-drive edges. Reverse traversal stops
-/// at a root only for recording; it keeps going so a second root reachable through a `zcall`
-/// continuation cannot be missed. A reverse edge whose source is a `@yield` is the cut forward
-/// edge, so it is not traversed.
+/// Whether every drive entry that can reach `node` stands at or before it, which is the condition a
+/// load hung on `node` needs: the load runs on every path from such an entry to `node`, so it has
+/// run by the time a reader `node` reaches does. A root past `node` is a resume point inside the
+/// cycle, whose drive enters after the load and would reach a reader without running it. A node no
+/// drive entry reaches answers `false`, and so does a `@yield`: a resumed drive enters at the
+/// yield's continuation, so no root before the yield would have run on a path that reaches it again.
+/// `hasCycleWithinDrive` refuses that node too, and the two questions must not disagree about it.
 ///
-/// A `@yield` node answers `none` without a walk, although its predecessors belong to the same
-/// drive: a resumed drive enters at the yield's continuation, so a load placed at any root would not
-/// have run on a path that reaches the yield again. `none` is the answer that sends the reader to the
-/// prologue, which is where `hasCycleWithinDrive`'s own `false` for this node sends it too -- the two
-/// questions must not disagree about a yield.
-pub fn driveRootSet(self: *SuspensionGraph, entry_root: u32, node: u32) DriveRootSet {
-    if (self.is_yield[node]) return .none;
-    const walk = self.walkDriveRoots(entry_root, node, null);
-    const first = walk.first orelse return .none;
-    return if (walk.multiple) .multiple else .{ .single = first };
-}
-
-/// Whether every drive entry that can reach `node` stands at or before it. A load registered on
-/// `node` runs on every path from such an entry to `node`, so it has run by the time a reader the
-/// anchor reaches does; a root past `node` is a resume point inside the cycle, whose drive enters
-/// after the load and would reach a reader without running it. `none` and a yield node answer
-/// `false`, the two refusals `driveRootSet` also makes.
+/// Several roots are fine as long as each one measures up. A `zcall` continuation is also reachable
+/// from the entry that dispatched the call, and refusing that pair would drop the preheader for
+/// every loop behind a call.
 pub fn driveRootsAtOrBefore(self: *SuspensionGraph, entry_root: u32, node: u32) bool {
     if (self.is_yield[node]) return false;
-    const walk = self.walkDriveRoots(entry_root, node, node);
-    return walk.first != null and !walk.past;
-}
-
-const DriveRootWalk = struct {
-    first: ?u32 = null,
-    multiple: bool = false,
-    past: bool = false,
-};
-
-/// The traversal behind the two drive-root queries: reverse edges, the yield cut (a resumed drive
-/// enters at the yield's continuation, so the edge back into the yield is not walked), and it keeps
-/// walking past a recorded root so a second root behind a `zcall` continuation is not missed.
-/// `bound` asks every recorded root's position against one node; `null` only collects the set.
-fn walkDriveRoots(self: *SuspensionGraph, entry_root: u32, node: u32, bound: ?u32) DriveRootWalk {
     const stamp = self.nextQueryStamp();
     self.query_seen[node] = stamp;
     self.query_stack[0] = node;
     var len: usize = 1;
-    var walk: DriveRootWalk = .{};
+    var found = false;
+    // Reverse edges, and the yield cut: a reverse edge whose source is a `@yield` is the cut forward
+    // edge, so it is not traversed. The walk keeps going past a recorded root so a second one
+    // behind a `zcall` continuation is not missed, and it stops at the first root past `node`.
     while (len > 0) {
-        // Both answers are final once they are known: `driveRootSet` only has to report that the set
-        // is not a single root, and a bound already exceeded stays exceeded.
-        if (walk.past or (bound == null and walk.multiple)) break;
         len -= 1;
         const current = self.query_stack[len];
         if (current == entry_root or self.is_continuation[current]) {
-            if (walk.first) |found| {
-                if (found != current) walk.multiple = true;
-            } else {
-                walk.first = current;
-            }
-            if (bound) |b| {
-                if (b < current) walk.past = true;
-            }
+            if (node < current) return false;
+            found = true;
         }
         for (self.predecessors(current)) |predecessor| {
             if (self.is_yield[predecessor]) continue;
@@ -402,7 +351,7 @@ fn walkDriveRoots(self: *SuspensionGraph, entry_root: u32, node: u32, bound: ?u3
             len += 1;
         }
     }
-    return walk;
+    return found;
 }
 
 /// Which suspend points stand between a definition and a read of it, and in which direction.
@@ -1496,7 +1445,9 @@ test "the same-drive cycle cuts at a yield and keeps a zcall" {
 test "the drive roots stop at a yield and follow a zcall back to the entry" {
     const gpa = std.testing.allocator;
     // 0 entry -> 1 suspend -> 2 continuation -> 3 reader. A yield makes 2 the only root of 3; a
-    // zcall keeps the same-drive edge back to the entry, so 3 has two possible drive entries.
+    // zcall keeps the same-drive edge back to the entry, so 3 has two possible drive entries. Both
+    // answers are admissible for 3: the difference between them is how many roots there are, and a
+    // load hung on 3 needs each of them at or before it, not that there be one.
     const edges = [_]u32{ 1, 2, 3 };
     const offsets = [_]u32{ 0, 1, 2, 3, 3 };
     {
@@ -1504,25 +1455,26 @@ test "the drive roots stop at a yield and follow a zcall back to the entry" {
             .{ .node = 1, .continuation = 2, .is_yield = true },
         });
         defer fixture.deinit(gpa);
-        const roots = fixture.graph.driveRootSet(0, 3);
-        try std.testing.expectEqual(@as(u32, 2), roots.single);
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 3));
+        // The yield itself is the one node no load may be anchored to: its own drive entered at 1
+        // and left through the suspension, so nothing before it ran on the drive that comes back.
+        try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 1));
     }
     {
         var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
             .{ .node = 1, .continuation = 2 },
         });
         defer fixture.deinit(gpa);
-        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 3)) == .multiple);
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 3));
     }
-    // A linear body has one root; an isolated node has none.
+    // A linear body's one root stands before its reader; a node no root reaches does not answer.
     {
         const linear_edges = [_]u32{1};
         const linear_offsets = [_]u32{ 0, 1, 1, 1 };
         var fixture = try SuspendCrossingFixture.init(gpa, &linear_edges, &linear_offsets, &.{});
         defer fixture.deinit(gpa);
-        const roots = fixture.graph.driveRootSet(0, 1);
-        try std.testing.expectEqual(@as(u32, 0), roots.single);
-        try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 2)) == .none);
+        try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 1));
+        try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 2));
     }
 }
 
@@ -1564,10 +1516,9 @@ test "a yield node has no drive root of its own" {
         .{ .node = 1, .continuation = 2, .is_yield = true },
     });
     defer fixture.deinit(gpa);
-    try std.testing.expect(std.meta.activeTag(fixture.graph.driveRootSet(0, 1)) == .none);
+    try std.testing.expect(!fixture.graph.driveRootsAtOrBefore(0, 1));
     // The continuation is the root of everything after it, which is what the caller places against.
-    const roots = fixture.graph.driveRootSet(0, 2);
-    try std.testing.expectEqual(@as(u32, 2), roots.single);
+    try std.testing.expect(fixture.graph.driveRootsAtOrBefore(0, 2));
     // The same node answers "no same-drive cycle", which is what routes a yield reader to the
     // prologue; the two queries agree instead of one of them claiming a root the other denies.
     try std.testing.expect(!fixture.graph.hasCycleWithinDrive(1));

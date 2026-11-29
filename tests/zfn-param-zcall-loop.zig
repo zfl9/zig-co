@@ -1,5 +1,8 @@
 // A parameter read after a zcall inside a loop: the zcall continuation can reach the reader in the
-// same drive, so the reader repeats within a drive and the load stays in the prologue.
+// same drive, so the reader repeats within a drive. The load still stays in the prologue, and the
+// reason is the suspension between the container and the reader rather than the number of roots: a
+// drive that resumes at the continuation enters inside the loop, so the preheader's load has not run
+// on the path that reaches this reader (`param-load-placement ... reason=anchor-crosses-suspend`).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

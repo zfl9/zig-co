@@ -358,11 +358,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
-- `param-root-set: container=... reader=... roots=... entry=... placement=... reason=...` —— 每个有容器的
-  同 drive 环形参 reader 一行：`roots` 是 drive 入口根集合的类别（`single` / `multiple` / `none`），
-  `entry` 表示单根是否首驱入口，`placement` 是 `preheader` 或 `prologue`，`reason` 给出该 reader
-  保留或失去 preheader 的原因。它同时是放置判定的诊断和 `perf-baseline.md` §2.23 的 census
-  读数；`zfn-param-load` 门钉落点。
+- `param-load-placement: container=... reader=... placement=... reason=...` —— 每个有容器的同 drive
+  环形参 reader 一行：`placement` 是 `preheader` 或 `prologue`，`reason` 给出该 reader 保留或失去
+  preheader 的原因（`admissible`／`root-not-before`／`anchor-crosses-suspend`，后两者是形参
+  preheader 两问的否）。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
+  `zfn-param-load` 门钉落点。
 - `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
   —— 每个 cleanup body 一条共享形参 load：`body_id` 是 cleanup body，`first_inst` 是它前面
   发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel

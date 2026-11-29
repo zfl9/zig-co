@@ -7,13 +7,15 @@ parameter still paid the load. The placement rule now has four outcomes:
   * ordinary readers that execute at most once in a drive: one shared field pointer in the prologue
     and one load per body, at that body's earliest reader (a body is a linear region, so the load
     costs the executions the readers did); a reader-free drive pays nothing;
-  * an ordinary reader repeats in a drive but all repetitions share one drive root and one enclosing
-    cycle container: one load in the container's preheader, which a dispatch or loop back edge skips;
+  * an ordinary reader repeats in a drive and one enclosing cycle container can serve it -- every drive
+    root that reaches the container stands at or before it, and no suspend point stands between the
+    container and the reader: one load in the container's preheader, which a dispatch or loop back edge
+    skips;
   * a cleanup reader runs in a body the cancel arm enters at most once per task: one load at the
     cleanup body's first member, regardless of loops around or inside the cleanup;
-  * an ordinary reader repeats in a drive with no such container (a root inside the container or
-    several possible roots), or its body/entry cannot be resolved: one prologue load, because only
-    the prologue dominates every entry.
+  * an ordinary reader repeats in a drive with no such container (a root past the container, or a
+    suspension between the container and the reader), or its body/entry cannot be resolved: one
+    prologue load, because only the prologue dominates every entry.
 
 This gate reads the pre-optimization IR of sixteen corpus cases. The four original shapes pin one
 reader load (`late_done`), the prologue load that a resume inside the loop can force
@@ -299,10 +301,13 @@ def main() -> int:
             if not is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
             log = pins.text(case)
-            if "param-root-set:" not in log:
-                sys.exit(f"{case}: no param-root-set line in the compile log")
-            if "roots=single" not in log or "entry=false" not in log:
-                sys.exit(f"{case}: the reader's drive root is not a single continuation root")
+            if "param-load-placement:" not in log:
+                sys.exit(f"{case}: no param-load-placement line in the compile log")
+            # The continuation root is the only drive entry that reaches this reader, and it stands
+            # before the container, so both proofs hold. `admissible` is what says so now that the
+            # transcript names the failing proof rather than the root-set class.
+            if "reason=admissible" not in log:
+                sys.exit(f"{case}: a cycle reader lost its preheader proof")
             if "placement=prologue" in log:
                 sys.exit(f"{case}: a cycle reader fell back to the prologue")
             if "placement=preheader" not in log:

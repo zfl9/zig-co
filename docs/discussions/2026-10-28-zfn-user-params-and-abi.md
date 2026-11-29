@@ -36,9 +36,10 @@
    源码签名；error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数，不在反射面里（§6）。
 7. **成本在帧上**：每个占槽参数一个 `params` 槽（未使用也建）、站点一条 `store`；callee 侧的
    `load` 按 reader 分档：无环 reader 在 reader 前各一条；有环 reader 由
-   `SuspensionGraph.driveRootSet` 求 drive 入口根集合，单根且最外层 cycle 容器在根之后时在容器
-   preheader 发一条，多根、根落在容器内、cleanup 域或图/属主缺失才退回序言一条；无 reader 不发
-   （见 `maintenance.md` 的形参 load 条目）。形参不需要跨挂起 spill。
+   `SuspensionGraph.driveRootsAtOrBefore` 判定每个能到达容器的 drive 入口是否都站在它之前，
+   再加上“锚点到 reader 之间无挂起点”，两问都成立时在容器 preheader 发一条，任一为假、cleanup
+   域或图/属主缺失则退回序言一条；无 reader 不发（见 `maintenance.md` 的形参 load 条目）。
+   形参不需要跨挂起 spill。
 8. **不是运行时机制**：隐藏参数边界是编译期换路；不存在“先传进去再删掉”的阶段。
 
 ## 2. 隐藏参数的边界
@@ -150,9 +151,10 @@ child frame 指针重新 load。
 放在 body 开头（定义先于 frame access），发射时它们只是死值。
 
 **形参不跨挂起 spill**。无环 reader 的 `load` 放在 reader 前；有环 reader 先由
-`SuspensionGraph.driveRootSet` 求 drive 入口根集合：单根且最外层 cycle 容器在根之后时，在容器
-preheader 发一条共享 load（`loads_before[container]`，dispatch 或回边跳过它）；多根、根落在
-容器内、cleanup 域或图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
+`SuspensionGraph.driveRootsAtOrBefore` 判定每个能到达容器的 drive 入口都在容器之前，并且
+`anchorReachesInSegment(container, reader)` 对每个 reader 成立：两问都成立时在容器 preheader 发
+一条共享 load（`loads_before[container]`，dispatch 或回边跳过它）；任一为假、cleanup 域或
+图/属主缺失时退回入口 dispatch 前的序言一条。每次 drive 都从函数入口重入，
 所以序言 load 支配所有 continuation label；preheader load 支配该容器覆盖的 reader。per-reader 的
 形参 load 也走 `loads_before` 作为发射钩子，但它不是 spill 槽；spill 槽服务于其它跨挂起值
 （容器结果、调用结果、yield 值、普通寄存器值）。规则见 `docs/maintenance.md` 的形参 load
@@ -290,7 +292,7 @@ python3 work/tools/instruments/frame-bytes.py
 ## 9. 形参 `load` 的放置 vs LLVM 的环优化（2026-11-07 读数，指纹 `9c1dcbeb`）
 
 > **状态（2026-11-09）**：当时的 `has_loop_reader`／`readerInLoop`／`bodyIsInLoop` 已被
-> `SuspensionGraph.hasCycleWithinDrive` ＋ `driveRootSet` 取代；本节“若将来要再动”的方向已落地为
+> `SuspensionGraph.hasCycleWithinDrive` ＋ `driveRootsAtOrBefore` 取代；本节“若将来要再动”的方向已落地为
 > 容器 preheader。现行规则见 `maintenance.md` 的形参 load 条目，读数见 `perf-baseline.md` §2.23；下面的读数是
 > 当时的水线，保留不动。
 

@@ -1,7 +1,7 @@
 # 形参 load 放置：CFG 判环与单入口 cycle 的边界
 
 > 记录日期 2026-11-09；对象是 `src/z_lowering/` 的 `BodyPrologue.rewriteStorage`、
-> `SuspensionGraph.hasCycleWithinDrive`/`driveRootSet`、`readerRepeatsWithinDrive`/`cycleContainer`/
+> `SuspensionGraph.hasCycleWithinDrive`/`driveRootsAtOrBefore`、`readerRepeatsWithinDrive`/`cycleContainer`/
 > `cleanupOwner`/`firstBodyMember`，以及形参 load 的容器 preheader 与 cleanup entry。**已落地**；
 > 本文是设计记录，只作参考、**不作判据**：机制进源码注释，现行规则见
 > `docs/maintenance.md` 的形参 load 条目，
@@ -43,7 +43,7 @@
 |---|---|---|---|
 | `BodyTree.loop_depth`/`enclosing_loop` | 词法 body（`.loop` 祖先） | **已退役**（无生产者、无消费者） | 曾经只能当交叉检查的对照；现在不再存在 |
 | `SuspensionGraph.hasCycleWithinDrive` | 发射 CFG 的指令节点 | 形参 load 的频率判定 | 是；`@yield` 切出边、`zcall` 保留 |
-| `SuspensionGraph.driveRootSet` | 同一张图 + 反向边 | 单入口 cycle 的根集合 | 是；单根才允许容器 preheader |
+| `SuspensionGraph.driveRootsAtOrBefore` | 同一张图 + 反向边 | 容器 preheader 的位置判据 | 是；每个能到达容器的 drive 入口都在它之前即可，不要求只有一个根 |
 | `SuspensionGraph.classifySuspendCrossing` 等 | 同一张图 | `crossesSuspend`／五个跨挂起站点 | 是；回答值是否需要帧 |
 | `dominatorIntervals` | **发射后**的 block 图 | `DefinitionVisibility`/`checkEmitOrder` | 当前只在发射后使用，且按单入口 0 号 block 写；不是发射前的指令图 |
 
@@ -57,7 +57,7 @@
 - `can_reach_suspend`（节点能到达哪些挂起点），以及 `classifySuspendCrossing` 的 per-definition scratch
   （`reach` / `cut_rows`；`cut_rows` 从续点播种，剪掉绕回定义的路径）；
 - `is_yield`/`is_continuation`、反向 `pred` 边与 `query_seen`/`query_stack` scratch 支撑
-  `hasCycleWithinDrive` 与 `driveRootSet`。
+  `hasCycleWithinDrive` 与 `driveRootsAtOrBefore`。
 
 图在 `PlanSession.build` 的 `buildEmissionAnalysis` 之后、`SpillAnalysis.analyze` 与帧版式之前构建；`BodyPrologue`
 已经持有 `graph`，放置决策不需要新增 pass 遍历或新的图。
@@ -250,9 +250,14 @@ hasCycleWithinDrive(node):
 **不能直接复用现有的挂起可达行集**：`can_reach_suspend` / `cut_rows` 回答的是“哪些挂起点能截断
 一个 segment”，种子在挂起点或其续点上、沿所有边传播，会跨 drive 累计；而且它们没有首驱入口这一位。
 拿它们当根集合会把“从 C1 出发、先经过 yield2 才到 reader”误算成 C1 的贡献，也会漏掉首驱入口。
-根集合由 `SuspensionGraph.driveRootSet` 提供：反向边 ＋ 同一张切 yield、留 zcall 的图。
+这条问句由 `SuspensionGraph.driveRootsAtOrBefore` 回答：反向边 ＋ 同一张切 yield、留 zcall 的图，
+遇到第一个位置在节点之后的根就返回假。
 
 ### 5.3 单根 ⇒ 根支配，落点可以在 cycle 容器
+
+> 已被更弱的判据取代：现行规则只要求**每个能到达容器的 drive 入口都站在它之前**
+> （`driveRootsAtOrBefore`），单根是它的特例而不是前提。§5.3–§5.4 保留当时的推导，读
+> “多根退回序言”一类结论时以 `docs/maintenance.md` 的形参 load 条目为准。
 
 如果 reader 的根集合只有一个元素 R，那么从任何到达 reader 的 drive 出发，路径都从 R 开始；
 R 支配 reader。于是：
@@ -283,6 +288,9 @@ R 支配 reader。于是：
 次数不差，按体积读数取舍。
 
 ### 5.4 多根、以及“环内有挂起点”的边界
+
+> 现行规则下“多根”本身不再是拒绝理由，见 §5.3 的提示；本节剩下的判据是**根的位置**，
+> 以及“锚点到 reader 之间有没有挂起点”。
 
 多根时，本节的简单判据直接退回序言：R1 的 load 不支配从 R2 进入的路径，R2 同理；AIR
 没有 phi，不能把两个定义在 loop header 合并。**多根不绝对意味着没有更紧的共同支配点**
@@ -328,13 +336,14 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 测量：
 
 - Debug-only census：对每个“同 drive 环”的 reader/container 记录
-  `param-root-set: container=<id> reader=<id> roots=<single|multiple|none> entry=<bool> placement=<preheader|prologue> reason=<...>`；
-  当前语料（673 例）读数 **35** 个环 reader：**17** preheader（3 个首驱根、14 个续点根）＋ **18**
-  多根退序言，**10** 例命中；
+  `param-root-set: container=<id> reader=<id> placement=<preheader|prologue> reason=<admissible|root-not-before|anchor-crosses-suspend>`；
+  记录当日的语料（673 例）读数 **35** 个环 reader：**17** preheader（3 个首驱根、14 个续点根）＋
+  **18** 退回序言，**10** 例命中；`roots`／`entry` 两个字段随单根判据一起退役，现行读法见
+  `docs/failure-handling.md` 的日志表。
 - `tests-probe/param-load-natural-loop.zig` 是首驱入口测量夹具；`tests/zfn-param-natural-loop.zig`
   是“首驱跑完循环、之后两次 resume”的正式钉子；`tests/zfn-param-yield-before-loop.zig` 是续点
-  入口的正式钉子（yield 之后的循环，单根 continuation，门同时断言 `param-root-set` 的
-  `roots=single entry=false placement=preheader`）；
+  入口的正式钉子（yield 之后的循环，续点就是唯一根，门断言 `param-root-set` 的
+  `placement=preheader reason=admissible`）；
 - `bench-late-param` 是“循环每轮挂起、reader 在循环之后”的形状，不是本项；
 - 读数进 `docs/perf-baseline.md`，并与 `bench-resume` 的噪声对比。
 
@@ -354,8 +363,9 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
    环形 reader 的分布，`param-cleanup-load` 记录 cleanup body 的共享 load。
 2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
-3. **单入口 preheader**：根集合查询 `driveRootSet` + 最外层 cycle 容器已放置
-   `loads_before[container]`；多根、容器在根之前退回序言，cleanup reader 由 §4.2 单独放置。
+3. **容器 preheader**：位置判据 `driveRootsAtOrBefore` + 最外层 cycle 容器已放置
+   `loads_before[container]`；根在容器之后、锚点到 reader 之间跨挂起点退回序言，cleanup reader
+   由 §4.2 单独放置。
    Debug 全量 census：35 个环 reader 决策 = 17 preheader（3 个首驱根、14 个续点根）＋ 18 多根
    序言，10 例命中；该读数是 cleanup reader 分离之前的水线，读数见 `perf-baseline.md` §2.23。
 4. **词法字段退役**：`BodyTree.loop_depth`/`enclosing_loop` 已删除；`body_kind == .loop_body`
@@ -364,7 +374,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 ## 7. 指针与验算
 
 - 源码：`SuspensionGraph`/`SuspensionGraph.build`（图的节点、边、挂起集，以及
-  `hasCycleWithinDrive`/`driveRootSet`）、`BodyPrologue.rewriteStorage`（放置入口）、
+  `hasCycleWithinDrive`/`driveRootsAtOrBefore`）、`BodyPrologue.rewriteStorage`（放置入口）、
   `readerRepeatsWithinDrive`/`cycleContainer`/`cleanupOwner`/`firstBodyMember`、`emitChildCall`
   （`zcall` 的条件续点）、`emitYield`（`@yield` 的硬边界）、`emitSwitch`（loop-switch head
   label 在初始 store 之后）、`emitBody` 的 `loads_before` 成员钩子（preheader 与 cleanup
@@ -383,20 +393,20 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 |---|---|---|---|---|
 | `late_done` | false | false | false | 每 reader 一条 |
 | `both_mut` | false | false | false | 每 reader 一条 |
-| `sparse_read` | true | true | true | 序言（根集合多根） |
+| `sparse_read` | true | true | true | 序言（容器到 reader 之间跨挂起点） |
 | `loop_switch` dispatch 在 yield 前 | true | true | true | 容器 preheader |
 | `loop_switch` dispatch 在 yield 后 | true | true | false | 每 reader 一条 |
 | `while (...) { use k; }` 然后 yield | true | true | true | 容器 preheader（单根） |
 | `@yield(); while (...) { use k; }` | true | true | true | 容器 preheader（续点单根） |
 | `while (...) { use k; @yield(); }` | true | true | false | 每 reader 一条 |
 | `while (...) { @yield(); use k; }` | true | true | false | 每 reader 一条 |
-| `while (...) { use k; if (c) @yield(); }` | true | true | true | 序言（非 yield 臂可回边，根集合多根） |
-| `while (...) { zcall leaf(); use k; }` | true | true | true（zcall 边保留） | 序言（防回退钉，根集合多根） |
+| `while (...) { use k; if (c) @yield(); }` | true | true | true | 序言（续点在环内，容器到 reader 跨挂起点） |
+| `while (...) { zcall leaf(); use k; }` | true | true | true（zcall 边保留） | 序言（防回退钉，续点在环内） |
 | `while (i < n) { use k; break; }` | true | false | false | 每 reader 一条 |
 | cleanup（owner 在环上，cleanup 无内部环） | true | cleanup 节点 false，owner true | owner true | cleanup entry 一条 |
 | cleanup（owner 不在环上，cleanup 无内部环） | false | false | false | cleanup entry 一条 |
 | cleanup（cleanup 内部循环） | true | cleanup 节点 true | cleanup 节点 true | cleanup entry 一条 |
 
-多根、根落在容器内一律退回序言；单根且容器在根之后的形状走容器 preheader。cleanup 域不参与
+根落在容器之后、或锚点到 reader 之间跨挂起点时退回序言；两问都成立的形状走容器 preheader（根数不限）。cleanup 域不参与
 这两条：它由 §4.2 的 cleanup entry 放置，且它是**按参数**计数的——cleanup body 读到几个参数就
 几条 load，与 body 内循环无关。

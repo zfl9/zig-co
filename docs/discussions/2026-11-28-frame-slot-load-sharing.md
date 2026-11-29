@@ -1,7 +1,7 @@
 # 帧槽 load 共享：把 per-reader load 收成 per-group load
 
 > 记录日期 2026-11-28。对象是 `src/z_lowering/` 的 `BodyPrologue.emitSpills`／`ParamReaders`、
-> `SuspensionGraph.isSameSegment`／`hasCycleWithinDrive`／`driveRootSet`、`SpliceTables.LoadsBefore`、
+> `SuspensionGraph.isSameSegment`／`hasCycleWithinDrive`／`driveRootsAtOrBefore`、`SpliceTables.LoadsBefore`、
 > `Emitter.emitLoadsFor`。**设计记录，不作判据**：落地后机制进源码注释，规则进 `docs/maintenance.md`，
 > 读数进 `docs/perf-baseline.md`；现行规则以 `z-spec.md` 与源码注释为准。
 >
@@ -66,7 +66,7 @@
 | 单位 | 查询 | 回答 |
 |---|---|---|
 | segment | `SuspensionGraph.isSameSegment`（`classifyReadToRead`） | 两条**读**之间有没有挂起点：决定两个 use 能不能共用一条 load |
-| drive | `hasCycleWithinDrive`／`driveRootSet` | 同一个 drive 内会不会重复执行：决定 load 放这里会不会每轮多付 |
+| drive | `hasCycleWithinDrive`／`driveRootsAtOrBefore` | 同一个 drive 内会不会重复执行、以及每个能到达容器的 drive 入口是否都在它之前：决定 load 放这里会不会每轮多付 |
 | store 支配 | 无现成查询，本次只用 body 内成员序 | 载荷有没有可能读到“还没写”或“上一轮写的”字节 |
 
 整个改动的全部正确性内容只有一句：
@@ -120,7 +120,8 @@ def 与若干 crossing user 同属一个 body（`emission_order.body_of` 相等�
 
 user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 
-- `driveRootSet` 单根，容器在该根之后（判据同形参：严格不等式 `container_node < root_node`）；
+- `driveRootsAtOrBefore(entry_root, container_node)`（判据同形参：每个能到达容器的 drive 入口都站在
+  它之前，根数不限）；
 - **def 在容器之外**（§6.2 的位置守卫：容器在 def 之前即拒绝，若 def 本就在容器 body 内则这些
   user 属规则 A，不归这里）；
 - **锚点到组员无挂起点**（同规则 A 的第一条守卫，容器到组员）。
@@ -352,7 +353,9 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `placeCallResultReads` 的 `.stack` 分支改调 `groupReaders`，`directAnchor`／`segmentEntryServing`／
    `ReadAnchorKind.segment_entry` 与 `SuspensionGraph.resumedSegmentEntry` 退役；`preheaderFor` 的单根
    判据换成 `SuspensionGraph.driveRootsAtOrBefore`（每个根都在容器之前即可），否则 `zcall` 续点与发起
-   它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。验收：同 body 两读 `body_first (2,1)`、
+   它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。形参 `classify` 此后也不再单独
+   持有单根查询：`DriveRootSet`／`driveRootSet` 的最后一个消费者就是它，两处统一后该查询一并删除，
+   两个半边对同一棵环给出同一个 `container`。验收：同 body 两读 `body_first (2,1)`、
    兄弟臂 `(2,2)`、环内单 reader `container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
    739 例，兄弟臂每条各付一条），`payload-load` 24 → 28，`spill-load` 逐项不变，`frame-bytes` 只随两
    个新钉增加（`perf-baseline.md` §2.43）。

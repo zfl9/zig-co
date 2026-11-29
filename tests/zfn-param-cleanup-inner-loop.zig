@@ -1,6 +1,8 @@
-// A parameter read only in a cancel cleanup whose body contains a loop: the cleanup runs at most
-// once per task, so its reader shares one load at the cleanup entry; the loop repeats inside that
-// one entry and must not move the load back to the prologue or into the loop.
+// A parameter read in a `defer` whose body contains a loop: the cleanup runs at most once per task,
+// so its reader shares one load at the cleanup entry, and the loop repeats inside that one entry
+// without moving the load back to the prologue or into the loop. The same `defer` body is also laid
+// down on the normal return path, where its reader is an ordinary one inside a loop and gets the
+// container's preheader load; the two placements serve different readers and coexist.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

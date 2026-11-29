@@ -9,9 +9,10 @@
 // `Emitter.callResultLocation`). The slot is frame storage the call setup wrote before the first
 // drive, so the read names the caller's pointer on every drive.
 //
-// The loop is load-bearing: the `zcall`'s continuation is a drive root inside the loop, so every
-// cycle reader of the parameter falls back to the prologue (`param-root-set ... roots=2
-// placement=prologue`). That makes this the shape where a parameter load was already prologue-derived
+// The loop is load-bearing: a drive that resumes at the `zcall`'s continuation enters inside the
+// loop, so the loop's preheader load has not run on the path that reaches the parameter reader and the
+// reader falls back to the prologue (`param-load-placement ... reason=anchor-crosses-suspend`). That makes
+// this the shape where a parameter load was already prologue-derived
 // before the delivery could re-read, which is why the count line is the pin rather than the value: a
 // rule that placed the result in the caller-side slot would still produce 2, and only
 // `call-result-placement: total=1 direct=1 stack=0` together with the absence of a stack alloca

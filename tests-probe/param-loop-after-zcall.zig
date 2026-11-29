@@ -1,7 +1,8 @@
-// A parameter read in a loop that stands after a `zcall`: the call's continuation is a second drive
-// entry, and it (like the entry body) stands before the loop's container. The parameter half's
-// single-root rule refuses the preheader and keeps the prologue load, so a drive that stops at the
-// call still pays it; the call result serving the same loop is hoisted to the container's preheader.
+// A parameter and a call result read in the same loop that stands after a `zcall`: the call's
+// continuation is a second drive entry, and it (like the entry body) stands before the loop's
+// container. Both halves answer the preheader question with the same proof, so both name that
+// container: `param-load-placement ... placement=preheader` and
+// `call-result-load ... anchor_kind=container` report the same `container` and `anchor` id.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

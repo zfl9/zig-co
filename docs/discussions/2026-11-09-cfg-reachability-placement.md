@@ -153,7 +153,7 @@ Sema 的 block 结果承担），实测最坏几百个节点。
 因此对带 z tag 的 body 直接跳过上游 liveness。本 pass 的 AIR 又没有 `label`/`br` 循环结构
 （全部扁平化），所以既拿不到 LoopInfo 也拿不到现成的支配树，图与环判定都得自建。
 `BodyTree` 曾经提供的 `enclosing_loop` / `loop_depth` 词法环信息已随旧形参判据退役；
-现行环判定由 `SuspensionGraph.hasCycleWithinDrive` / `driveRootSet` 在发射图上回答。
+现行环判定由 `SuspensionGraph.hasCycleWithinDrive` / `driveRootsAtOrBefore` 在发射图上回答。
 
 ### 3.4 落地后的五条修正（实现期量出来的，不是设计期的猜测）
 

@@ -70,40 +70,36 @@ const ParamCleanupGroup = struct {
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// One parameter's cycle readers that share a container, plus the single drive root the container is
-/// reached from. A group is one preheader load: every reader in it is redirected to that load.
+/// One parameter's cycle readers that share a container. A group is one preheader load: every
+/// reader in it is redirected to that load.
 const ParamCycleGroup = struct {
     container: Air.Inst.Index,
-    root_node: u32,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// Why one cycle reader kept or lost its preheader load. The reason travels with the decision so a
-/// fallback names the reader that caused it instead of only showing the aggregate result.
+/// Why one cycle reader kept or lost its preheader load, named after the proof that failed. The
+/// reason travels with the decision so a fallback names the reader that caused it instead of only
+/// showing the aggregate result.
 const RootDecisionReason = enum {
     admissible,
-    root_not_single,
-    root_inside_container,
-    root_conflict,
+    root_not_before,
+    anchor_crosses_suspend,
 
     fn token(self: RootDecisionReason) []const u8 {
         return switch (self) {
             .admissible => "admissible",
-            .root_not_single => "root-not-single",
-            .root_inside_container => "root-inside-container",
-            .root_conflict => "root-conflict",
+            .root_not_before => "root-not-before",
+            .anchor_crosses_suspend => "anchor-crosses-suspend",
         };
     }
 };
 
-/// One cycle reader's drive-root answer and the reason it kept or lost its preheader load. Every
-/// cycle reader gets a decision, even after the parameter has fallen back, so the transcript names
-/// all of them.
+/// One cycle reader's container and the reason it kept or lost its preheader load. Every cycle
+/// reader gets a decision, even after the parameter has fallen back, so the transcript names all of
+/// them.
 const ParamRootDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
-    roots: SuspensionGraph.DriveRootSet,
-    is_entry: bool,
     reason: RootDecisionReason,
 };
 
@@ -183,36 +179,37 @@ const ParamReaders = struct {
         return self.cleanup_groups.items.len - 1;
     }
 
-    /// Index of the cycle group for one container, appending a group rooted at `root_node` when this
-    /// is its first reader. The caller compares the group's recorded root with its own reader's: one
-    /// container reached from two drive entries cannot carry a single preheader load.
+    /// Index of the cycle group for one container, appending the group when this is its first
+    /// reader. Both proofs below are asked per reader against the container, so two readers that
+    /// share a container share the one preheader load it carries.
     fn cycleGroupFor(
         self: *ParamReaders,
         prologue: *BodyPrologue,
         container: Air.Inst.Index,
-        root_node: u32,
     ) std.mem.Allocator.Error!usize {
         for (self.groups.items, 0..) |group, index| {
             if (group.container == container) return index;
         }
-        try self.groups.append(prologue.gpa, .{ .container = container, .root_node = root_node });
+        try self.groups.append(prologue.gpa, .{ .container = container });
         return self.groups.items.len - 1;
     }
 
     /// Turn the cycle readers into one group per container and decide whether their preheader
-    /// loads are admissible. A reader a container cannot cover, or a drive with several possible
-    /// entries, falls back to the single prologue load that dominates every ordinary reader.
-    /// Cleanup groups are placed separately: their body entry is the only path the cancel arm
-    /// takes, and a prologue load there would be paid by every normal drive.
+    /// loads are admissible. A reader the container cannot serve falls back to the single prologue
+    /// load that dominates every ordinary reader. Cleanup groups are placed separately: their body
+    /// entry is the only path the cancel arm takes, and a prologue load there would be paid by every
+    /// normal drive.
+    ///
+    /// The two proofs are the ones `preheaderFor` asks of every other source, minus the definition
+    /// guard: a parameter's slot is filled before the first drive, so no store has to precede the
+    /// preheader. Asking them here rather than through a root count is what lets a loop behind a
+    /// `zcall` take the preheader: the call's continuation is a second drive entry, and both it and
+    /// the entry body stand before the container.
     ///
     /// Every reader gets a decision even after the parameter has fallen back, so the transcript
     /// names all of them and why each one could not keep its preheader load.
     fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
         for (self.cycle_readers.items) |user| {
-            const user_node = prologue.emission_order.pos_of.get(user) orelse
-                abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
-                    @intFromEnum(user),
-                });
             // Cleanup readers never reach this query: `rewriteStorage` places them at their own
             // body entry, not by the cycle question. A repeating reader always has an enclosing
             // loop (or is the loop switch head), so a miss here is a body-tree/graph
@@ -222,55 +219,38 @@ const ParamReaders = struct {
                 abortCompilation("a cycle container is not in the emission order: inst={d}", .{
                     @intFromEnum(container),
                 });
-            const roots: SuspensionGraph.DriveRootSet = prologue.graph.driveRootSet(entry_root, user_node);
-            const enters_at_entry = switch (roots) {
-                .single => |root| root == entry_root,
-                else => false,
-            };
             var reason: RootDecisionReason = .admissible;
-            var root_node: u32 = 0;
-            switch (roots) {
-                .single => |root| root_node = root,
-                .multiple, .none => reason = .root_not_single,
-            }
-            // A root inside the container means a drive can resume there without running the
-            // container's own instruction; a load hung on the container would not have run. The
-            // comparison is strict for the other side: a root *at* the container is admissible,
-            // because a suspend point's continuation label is laid down by that point's own emitter,
-            // ahead of the `loads_before` entry registered on the member that follows it. A drive
-            // entering at the label therefore runs the preheader load before the container's body.
-            // That order is an emitter invariant, not a property of this file: moving either side of
-            // it makes equality as unsafe as a root further inside.
-            if (reason == .admissible and container_node < root_node) {
-                reason = .root_inside_container;
+            // A root past the container means a drive can resume there without running the
+            // container's own instruction, so a load hung on the container would not have run. A
+            // root *at* the container is admissible: a suspend point's continuation label is laid
+            // down by that point's own emitter, ahead of the `loads_before` entry registered on the
+            // member that follows it, so a drive entering at the label runs the preheader load
+            // before the container's body. That order is an emitter invariant, not a property of
+            // this file; moving either side of it makes equality as unsafe as a root further in.
+            if (!prologue.graph.driveRootsAtOrBefore(entry_root, container_node)) {
+                reason = .root_not_before;
+            } else if (user != container and !prologue.graph.anchorReachesInSegment(
+                &prologue.emission_order.pos_of,
+                container,
+                user,
+            )) {
+                reason = .anchor_crosses_suspend;
             }
             if (reason == .admissible) {
-                const group_index = try self.cycleGroupFor(prologue, container, root_node);
-                // One container, one load: every reader share of it must come from the same drive
-                // entry, or the first reader's load is not guaranteed to have run on the other
-                // reader's path.
-                if (self.groups.items[group_index].root_node != root_node) {
-                    reason = .root_conflict;
-                }
-                if (reason == .admissible) {
-                    try self.groups.items[group_index].readers.append(prologue.gpa, user);
-                }
+                const group_index = try self.cycleGroupFor(prologue, container);
+                try self.groups.items[group_index].readers.append(prologue.gpa, user);
             }
             try self.root_decisions.append(prologue.gpa, .{
                 .reader = user,
                 .container = container,
-                .roots = roots,
-                .is_entry = enters_at_entry,
                 .reason = reason,
             });
             if (reason != .admissible) self.fallback_to_prologue = true;
         }
         for (self.root_decisions.items) |decision| {
-            log.debug("param-root-set: container={d} reader={d} roots={s} entry={} placement={s} reason={s}", .{
+            log.debug("param-load-placement: container={d} reader={d} placement={s} reason={s}", .{
                 @intFromEnum(decision.container),
                 @intFromEnum(decision.reader),
-                decision.roots.token(),
-                decision.is_entry,
                 if (decision.reason == .admissible and !self.fallback_to_prologue) "preheader" else "prologue",
                 decision.reason.token(),
             });

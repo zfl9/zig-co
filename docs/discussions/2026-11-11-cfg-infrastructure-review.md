@@ -1,7 +1,7 @@
 # 跨挂起 CFG 基础设施复核：判据、隐藏 use 与成熟编译器对照
 
 > 记录日期 2026-11-11；对象是 `src/z_lowering/` 的 `EmissionOrder`、`SuspensionGraph`、
-> `classifySuspendCrossing`、`driveRootSet`、`AllocStorage.Flow`，以及五个消费“跨挂起”判据的放置站点。
+> `classifySuspendCrossing`、`driveRootsAtOrBefore`、`AllocStorage.Flow`，以及五个消费“跨挂起”判据的放置站点。
 > 本文是复核记录与设计参考，**不作判据**；语义权威是 `docs/z-spec.md`，现行机制在源码注释，
 > 纪律与命名在 `docs/conventions.md`，当前待办在 `docs/open-issues.md`。
 >
@@ -220,15 +220,16 @@ shape。
 实际存在的读/读缺陷是 `isSameSegment` 复用了定义侧分类器，把挂起点上的读移到 continuation
 （§3.4）。那里的修复是独立的读/读查询，不是节点拆分。
 
-### 3.3 `driveRootSet` / `cycleContainer` 是支配关系的代理，不是支配树
+### 3.3 `driveRootsAtOrBefore` / `cycleContainer` 是支配关系的代理，不是支配树
 
-`driveRootSet`（`:7133`）用反向遍历找 drive 入口，`cycleContainer`（`:12895`）用 body-tree
-属主链找最外层循环，再配上 `container_node < root_node` 的发射序比较（`rewriteStorage` 中
-`:12630-12650`）。这套规则是**保守的支配代理**，不是一般意义上的 dominator：
+`driveRootsAtOrBefore` 用反向遍历找 drive 入口并逐个比较位置，`cycleContainer` 用 body-tree
+属主链找最外层循环。这套规则是**保守的支配代理**，不是一般意义上的 dominator：
 
-- 多根、无根、root 在 container 之后，一律 fallback 到 prologue；
-- root 在 container 之前则接受，因为路径必然经过 container；
-- 这在结构化控制流下是 sound 的，但会产生不必要的 prologue load。
+- 每个能到达容器的 drive 入口都站在容器之前则接受——路径必然经过容器，load 已经跑过；
+- 无根、或某个根的位置在容器之后，一律 fallback 到 prologue；
+- 根数不限，所以同一个 `zcall` 续点环既可从续点、也可从发起它的 entry 进入时仍然成立；
+- 这在结构化控制流下是 sound 的，但“load 在容器之前发射”本身靠 `loads_before[container]`
+  的成员钩子，根与容器相等时还依赖续点 label 的发射顺序，不属于本查询的证明范围。
 
 一个具体的保守形状：reader 在循环体头部之前，root 是循环体后段的 continuation；从 root 回到
 reader 的路径会经过循环头，因此放在 container 的 load 其实会执行；当前规则因为
@@ -408,14 +409,13 @@ which a definition dominates its uses”（`:6791`）也把“发射序”说成
 
 正确性没问题，但最坏情况是 O(n²·S/64)（长链 + 多个回边时每轮只前进一层）。注释里说
 “the graph holds hundreds of nodes and a handful of suspend points, so repeated sweeps cost less
-than the predecessor table a worklist would need”并不准确：`pred` 表已经为 `driveRootSet` 建好了
-（`:7702-7736`），worklist 不需要额外表。更合适的说法是“当前图规模下全数组扫足够便宜”，而不是
+than the predecessor table a worklist would need”并不准确：`pred` 表已经为 `driveRootsAtOrBefore` 建好了，worklist 不需要额外表。更合适的说法是“当前图规模下全数组扫足够便宜”，而不是
 “worklist 要额外表”。
 
 **已落地（`can_reach_suspend` 这一处）**：`ensureScratch` 的 `reach` 与 `cut_rows` 本来就是
 worklist；`SuspensionGraph.build` 末尾的反向固定点现在也走 worklist —— 复用 `buildReverseEdges`
 已经建好的 `pred`，从各挂起点反向传播，`queued` 去重，队列容量就是一个节点的条数。那条“worklist
-需要 predecessor 表”的注释随全数组 sweep 一起删除，因为 `pred` 就在同一个函数里、`driveRootSet`
+需要 predecessor 表”的注释随全数组 sweep 一起删除，因为 `pred` 就在同一个函数里、`driveRootsAtOrBefore`
 一直在用。闭包抽成 `closeCanReachSuspend`，夹具与 builder 共用（§5.3）。
 
 §5.2 的 `resume_reach` 复用是另一件事，仍在账。

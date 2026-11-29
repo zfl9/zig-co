@@ -302,10 +302,11 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 
 - `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `SuspensionGraph.build` 按 tag 填；新增
   caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
-- `SuspensionGraph.driveRootSet` / `driveRootsAtOrBefore`：`is_continuation` 与反向 `pred` 边由
-  builder 维护；新增挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。前者给形参
-  `classify` 报单根，后者回答“每个能到达该节点的 drive 入口都站在它之前吗”：多个根只要都符合即可，
-  `zcall` 续点也同时从发起它的 entry 可达，单根要求会把这种环全部挡掉。
+- `SuspensionGraph.driveRootsAtOrBefore`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
+  挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。它回答“每个能到达该节点的 drive
+  入口都站在它之前吗”：多个根只要都符合即可，`zcall` 续点同时从发起它的 entry 可达，按根数判定会
+  把这种环全部挡掉。形参 `classify` 与 `preheaderFor` 共用这一个查询：preheader 的充要条件是
+  “每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
@@ -317,9 +318,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   body 态用 `BodyPrologue.groupByBody`——与落槽值同一份分组（按 `readerBodyId` 分 body、按发射序取
   最早 reader、`anchorReachesInSegment` 为假才开新组），区别只在形参槽没有 def store，所以不需要
   `def_node` 守卫，也不需要 `preheaderFor`（重复 reader 已由 `classify` 取走）。一列多读因此是静态
-  −(k−1)、动态不变；同一 block 的多读是纯赚（原来每次进块执行 k 条）。preheader 只在单根且容器在该根
-  之后，多根／根在容器内／同 container 的 root 不一致退回序言；图节点、属主链、首成员缺失一律 abort。
-  `readerIsEmitted` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
+  −(k−1)、动态不变；同一 block 的多读是纯赚（原来每次进块执行 k 条）。preheader 要走与
+  `preheaderFor` 同一组证明：`driveRootsAtOrBefore(entry_root, container_node)` 为真，且
+  `anchorReachesInSegment(container, reader)` 对每个 reader 为真（loop-switch 头是它自己的容器，
+  跳过第二问）；任一为假即整参数退回序言，`param-load-placement` 的 `reason` 记下是哪一问答否
+  （`root-not-before` / `anchor-crosses-suspend`）。形参没有 def store，`def_node` 守卫不适用：
+  槽在首驱之前就已写好。图节点、属主链、首成员缺失一律 abort。
+  `isEmittedRead` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
@@ -349,15 +354,17 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   store 查询点。
 - 测试：`work/tools/gates/check-zfn-param-load.py` 的 body／prologue／preheader／
   switch-preheader／cleanup-entry 五种 pin（`one-body` 是 body 态的多 reader 侧：1 条 load 且
-  它的使用者多于一个；preheader 分首驱根与 continuation-root 两侧；
+  它的使用者多于一个；preheader 分首驱根与 continuation-root 两侧，后者要求 `reason=admissible`，
+  即续点根这一形状也走同一组证明；
   cleanup-entry 分 owner 在环外、owner 在环内、cleanup 内部循环、与多根环 reader 共参数、
   同一 body 读两个参数五种——最后一种按 field 逐参数核对“cancel target 里恰好一条”，
   并要求两条事件同 `body_id`／`first_inst`），
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
-  yield-before-loop、cleanup 五例；`SuspensionGraph` 的 yield/zcall/根集合单测。
-- 日志：`param-root-set` 逐环 reader 报 `container`/`reader`/`roots`（根集合类别）/`entry`/`placement`/`reason`；
+  yield-before-loop、cleanup 五例；`SuspensionGraph` 的 yield/zcall/drive 根单测。
+- 日志：`param-load-placement` 逐环 reader 报 `container`/`reader`/`placement`/`reason`（`admissible`、
+  `root-not-before`、`anchor-crosses-suspend`：后两者是上面两问的否）；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。
@@ -492,7 +499,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
-| 形参 load 落点漂移 | `zfn-param-load`、`param-root-set`、`param-cleanup-load`、`SuspensionGraph` 环/根集合单测 |
+| 形参 load 落点漂移 | `zfn-param-load`、`param-load-placement`、`param-cleanup-load`、`SuspensionGraph` 环/drive 根单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
 | 帧槽 load 的分组与锚点漂移 | `spill-load` 门（`check-spill-load.py`，九个 pin 的 `(uses, loads, anchor_kind)` 与 IR 静态 load 数）＋ `tests/zfn-spill-load-*`；`SuspensionGraph.anchorReachesInSegment` 单测 |
 | direct resume value 的 payload load 落点漂移 | `payload-load` 门（`check-payload-load.py`：四个 pin 的 IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-payload-load-*`；`BodyPrologue.placeDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |

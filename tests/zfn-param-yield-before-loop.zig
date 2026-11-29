@@ -2,8 +2,9 @@
 // the loop's continuation is the only drive entry that reaches the reader; the load belongs in the
 // loop preheader. The first drive stops at the yield and pays nothing, and the resumed drive pays
 // one load for the whole loop. This is the continuation-root counterpart of zfn-param-natural-loop
-// (whose loop runs in the first drive), and it is the shape `param-root-set` reports as a single
-// non-entry root.
+// (whose loop runs in the first drive): the two differ in which drive enters the loop, and both
+// satisfy the same proof, because a preheader load needs every root that reaches the container at or
+// before it rather than exactly one root.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
