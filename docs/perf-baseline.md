@@ -1276,7 +1276,8 @@ sparse-read 由第二问拒绝（reader 在 `zcall` 之后，续点进环，preh
 只有“续点回边站在头之后”这一问会拒。把同一条读挪进臂内则两问都拒（环内回边让锚点到 reader 的
 路径跨过挂起点），事件只会按先问的顺序报 root；所以钉子把 reader 放在头上，钉的是**唯一可能拒绝
 的那一问**，不是“另一个判据会放行”。单根规则当年把两件事混成一个 `root-not-single`，因此两种
-形状看起来是同一类拒绝。
+形状看起来是同一类拒绝。root 判据本身是否只是保守、能否整体退役，作为待验证条目登记在
+`docs/open-issues.md`（本节读数不变）。
 
 **落点变化**：只有 `zfn-param-cleanup-inner-loop` 的环 reader 从序言移到容器 preheader（该参数的静态
 load 2 → 3：`Entry` 的一条序言 load 拆成“首驱路径上的 body load”与“容器 preheader”两条，cleanup

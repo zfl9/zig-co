@@ -366,7 +366,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `zfn-param-loop-switch-zcall` 把参数读成 loop-switch 头的操作数、`zcall` 留在臂内，要求事件报
   `reason=root-not-before` 且 `container == reader`：reader 就是容器，`user == container` 跳过
   anchor 判据，只有“续点回边站在头之后”的 root 判据会拒——这是唯一能让 root 判据独立工作的形状
-  （同一条读放进臂内会让两问都拒，事件只按先问的顺序报 root）；
+  （同一条读放进臂内会让两问都拒，事件只按先问的顺序报 root；root 判据是否只是保守、能否整体退役
+  见 `docs/open-issues.md` 的“loop-switch 头 reader 的 root 判据可能是保守的”条目）；
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
