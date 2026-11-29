@@ -47,6 +47,68 @@ reader 之间不跨挂起点地到达 reader，则 anchor 判据没有覆盖它�
 `spill-load` 门的容器 pins、`param-load-placement` 的 census；反例形状（若有）必须新增为钉，并在同一
 提交重开本条。
 
+### 发射后边集同构断言未实现（待裁定）
+
+**现状**：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链派生控制流边，节点是
+`EmissionOrder.order` 的索引；发射后没有任何代码把这张派生图的边集与 `EmittedBody` 的 block
+successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 operand 可见性／支配（`checkVisibility`
+与 `dominatorIntervals`），只回答“这个 use 的定义是否支配它”，不回答“派生图里这条边是否真的存在”。
+`docs/discussions/2026-11-09-cfg-reachability-placement.md` §3.5 仍把这件事写成“真值校验”，同一档
+的落地清单已注明未实现，两处需要一致。
+
+**背景**：两张图的粒度不同——派生的 `SuspensionGraph` 是指令节点图，`EmittedBody` 的 block 由
+`z_label` 分隔。缺一条边是静默的：`can_reach_suspend` 与 `cut_rows` 会少走一条路径，
+`classifySuspendCrossing` 可能回答 `.none`，值留在寄存器／栈上，resume 后读到旧存储；
+`EmittedBody.check` 也救不了，因为没有生成 load 就没有东西可检查。现行机械保证是静态的
+`suspension-graph-arms` 门（每个控制流 tag 必须被分类，期望集由上游 `Liveness.analyzeInst` 派生）
+加语料钉子；门检查“tag 有没有臂”，不检查“臂连到的后继是否与 emitter 一致”。
+
+**待裁定**：二选一，做完在同一批更新 `2026-11-09` §3.5：
+
+1. 实现 Debug 期断言：在 `EmittedBody.check` 已有的 block 扫描旁，把派生 successor 映射到 block，
+   或按边上的指令对比较，不一致走 `abortCompilation`／`FailureChannel`；
+2. 判定不做，把 §3.5 改成“未实现，现行保证是静态门加语料”，并在 `closed-issues.md` 记重开判据。
+
+**验收（若实现）**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
+`suspension-graph-arms` 仍绿），Debug 构建必须在该断言处报错；全量 `run-tests` 与门集合不回归。
+**回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`。
+
+### 支配措辞与记录归属待回写
+
+**现状**：`src/z_lowering/EmissionOrder.zig` 的模块注释仍写 “the order in which the emitter lays its
+members down is the only order in which a definition dominates its uses”。实际的支配不变量来自合法
+SSA AIR，发射序只用于定位与线性检查。`docs/discussions/2026-11-09-cfg-reachability-placement.md`
+§4.3 与拓扑图落地清单里把支配自检归给 `AirChecks.checkEmitOrder` 的那一条仍这样写；它用单调
+`seen` 集合，是 use-before-def 的线性检查，真正的支配检查是发射后的 `EmittedBody.check`
+（`checkVisibility` 用 `dominatorIntervals` 建在 `z_label` block 图上）。
+
+**修法**：`EmissionOrder` 的注释改成“支配由 SSA 不变量保证；发射序用于定位与线性 use-before-def
+检查”；`2026-11-09` 的两处归属改成 `EmittedBody.check`／`dominatorIntervals`，并说明
+`checkEmitOrder` 不是支配。`AirChecks.checkEmitOrder` 自己的注释已经写着 “true dominance violations
+go to the verifier”，不需要改。
+
+**验收**：`git grep` 不再有把发射序／`checkEmitOrder` 说成支配的句子；两处记录与源码注释一致。
+**回归钉**：无代码行为变化；`run-unit` 的 `EmittedBody` dominance 单测与 `run-tests` 不回归。
+
+### 按定义重建 `cut_rows`：`resume_reach` 复用未落地
+
+**现状**：`SuspensionGraph.QueryCache` 以 `(start, cut)` 为键，`ensureScratch` 在键变化时重建
+`reach` 与 `cut_rows`。`cut_rows` 从每个有续点的挂起点播种，播种时跳过 `continuation == cut_node`，
+传播时跳过 `successor == cut_node`。当没有任何续点能到达定义时（典型形状：定义在第一个挂起点之前
+的直线段里），这两处剪枝都是空操作，`cut_rows` 与锚点无关，却仍按每个定义重建；定义能被某个续点
+到达时，剪枝不是空操作，仍须重建（例如定义在某个挂起之后）。
+
+**修法**：构建图时多算一张节点级 `resume_reachable` 位集（任一续点可达的节点，续点自身算可达）。
+`ensureScratch` 在 `resume_reachable[cut_node] == false` 时复用一张全局“无剪枝”的 `cut_rows`，只在
+定义可能被续点到达时重建；`cut_node == no_node`（读锚点）本来就不剪，可归入同一张表。`reach` 仍
+按 `start` 重建，它依赖锚点的可用点。
+
+**验收**：全量 `run-tests` 与放置 census（`alloc-storage-reach`、`frame-bytes`）逐项不变；单测给
+挂起前的直线定义、挂起后的直线定义与环上定义各一例，复用路径与重建路径的
+`classifySuspendCrossing` 答案逐项相同；若加重建计数，挂起前的直线定义应为 0；随机图差分
+（`SuspendCrossingFixture`）把两条路径的对拍加进去。**回归钉**：`loop-carried-local` 一类的回边
+形状、`isSameSegment` 现有 fixtures、`suspension-graph-arms`。
+
 新症状先登记为条目再动手，写明症状（可复现的命令或用例）、机理（哪张表／哪条边／哪段代码）、
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
 “只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。

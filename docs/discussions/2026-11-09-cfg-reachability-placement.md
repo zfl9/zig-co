@@ -350,7 +350,7 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
    `suspension-graph-arms` 门核对 `SuspensionGraph.build` 的臂
    （集合由上游 `Liveness.analyzeInst` 派生，不是门里手写的清单），边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
-   `z_label` 基本块），这件事记在 `2026-11-11-cfg-infrastructure-review.md` §4.2。
+   `z_label` 基本块），待裁定事项见 `docs/open-issues.md` 的“发射后边集同构断言未实现（待裁定）”。
 
 **落地状态：完成（第 4 条除外，见上）。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
 `body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
