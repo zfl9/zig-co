@@ -11,7 +11,7 @@ pub const ZContext = struct {
 };
 
 zfn worker(p: u32) u32 {
-    _ = @yield();
+    @yield();
     return p +% p *% 2;
 }
 

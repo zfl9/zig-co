@@ -9,7 +9,7 @@ pub const ZContext = struct {
 };
 
 zfn child() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 

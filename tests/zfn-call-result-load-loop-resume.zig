@@ -11,12 +11,12 @@ pub const ZContext = struct {
 };
 
 zfn child() u32 {
-    _ = @yield();
+    @yield();
     return 7;
 }
 
 zfn child2() void {
-    _ = @yield();
+    @yield();
 }
 
 zfn worker() u32 {

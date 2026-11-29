@@ -36,12 +36,12 @@ const log = FailureChannel.log;
 /// the rewrites that point the body's uses at it: the frame access, the parameter and return-pointer
 /// redirects, the slots for spilled values and for delivered results, and the reads that consume them.
 /// A spilled definition and a delivered result take the same path (a slot pointer laid down ahead of
-/// the body, a store where the value is defined, a load at every reader); the shapes differ only in
-/// where that slot lives -- a frame field, an entry-zone alloca for a call result, or the resume payload the
-/// driver fills -- which is why they share this walker and these tables instead of repeating the
-/// argument list per shape. Everything here mutates the AIR being built, so the struct is built once
-/// the frame is final (the frame decides which slot a value gets) and lives until the emitter reads
-/// the two maps back.
+/// the body, a store where the value is defined, and the read-back loads their readers share); the
+/// shapes differ only in where that slot lives -- a frame field, an entry-zone alloca for a call
+/// result, or the resume payload the driver fills -- which is why they share this walker and these
+/// tables instead of repeating the argument list per shape. Everything here mutates the AIR being
+/// built, so the struct is built once the frame is final (the frame decides which slot a value gets)
+/// and lives until the emitter reads the two maps back.
 const BodyPrologue = @This();
 
 pt: Zcu.PerThread,
@@ -142,7 +142,7 @@ const ParamReaders = struct {
         var user_cursor = prologue.emission_order.users.cursor(arg_inst);
         while (user_cursor.next()) |user| {
             if (user == arg_inst) continue;
-            if (!prologue.readerIsEmitted(user)) continue;
+            if (!prologue.isEmittedRead(arg_inst, user)) continue;
             try self.readers.append(prologue.gpa, user);
             const owner = prologue.cleanupOwner(prologue.readerBodyId(user));
             switch (owner) {
@@ -442,15 +442,6 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     return;
 }
 
-/// Whether an instruction the users index reports will actually be laid down as a reader.
-/// Debug records and stores a child already filled are dropped by the emitter, so a load placed
-/// before them would run without being read. Every other user is a real operand read.
-fn readerIsEmitted(self: *const BodyPrologue, user: Air.Inst.Index) bool {
-    if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) return false;
-    if (self.tables.store_filled.contains(user)) return false;
-    return true;
-}
-
 /// The body a reader is emitted in. A lowered-try stand-in is not a body member, so its owner is
 /// read from the order's stand-in table. Callers take readers from `UsersIndex` and drop the shapes
 /// the emitter skips, so every remaining reader is one of these two; a miss means the body tree,
@@ -626,7 +617,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 /// all sit in cleanup bodies or loop preheaders has no dominating prologue load to sweep a leftover
 /// into, so `ParamReaders.emit` calls this instead of leaving the audit out. Records the emitter
 /// drops and stores the callee already filled carry refs on purpose, so the same membership and
-/// `readerIsEmitted` gates as collection decide which instructions owe a redirect.
+/// `isEmittedRead` gates as collection decide which instructions owe a redirect.
 fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
     var reader: RefReader = .{ .sema = self.sema };
     for (0..inst_count) |j| {
@@ -634,7 +625,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         if (user == old) continue;
         // The users index only carries instructions the emission order recorded; an instruction
         // outside every walked body is never emitted and owes no redirect here.
-        if (!self.emission_order.pos_of.contains(user) or !self.readerIsEmitted(user)) continue;
+        if (!self.emission_order.pos_of.contains(user) or !self.isEmittedRead(old, user)) continue;
         const outcome = try Operands.walk(&reader, user, .{ .find = old });
         if (!outcome.ok) {
             return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
@@ -927,13 +918,17 @@ const LoadSummary = struct {
 ///
 /// Every grouped source hands in the same shape (`groupReaders`, or `unsharedGroups` for the
 /// loop-switch slot, whose storage a re-entry rewrites), so the emission is one loop and only the
-/// callers' report lines differ.
+/// callers' report lines differ. A caller that has to name the reader it failed on passes
+/// `on_refuse`; `emitSpills` is the only one that does, because `spill-rewrite` reports the use the
+/// operand walk could not decode and the walk is per reader. The hook returns the error it was
+/// handed, so the caller's rewrite failure keeps travelling unchanged.
 fn installGroupedLoads(
     self: *BodyPrologue,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     groups: *const ReadGroups,
+    on_refuse: ?*const fn (reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
 ) FailureChannel.Error!LoadSummary {
     var walker: RefRewriter = .{ .sema = self.sema };
     const load_ty_ref = Air.internedToRef(def_ty.toIntern());
@@ -941,7 +936,9 @@ fn installGroupedLoads(
         const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
         try self.loads_before.add(self.gpa, group.anchor, load);
         for (group.members.items) |user| {
-            try self.redirectRead(&walker, user, def, load.toRef());
+            self.redirectRead(&walker, user, def, load.toRef()) catch |err| {
+                return if (on_refuse) |hook| hook(user, err) else err;
+            };
         }
     }
     const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
@@ -1015,34 +1012,23 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         if (readers.items.len == 0) continue;
         var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
-        var spill_walker: RefRewriter = .{ .sema = self.sema };
-        const load_ty_ref = Air.internedToRef(def_ty.toIntern());
-        for (groups.groups.items) |group| {
-            const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
-            try self.loads_before.add(self.gpa, group.anchor, load);
-            for (group.members.items) |user| {
-                self.redirectRead(&spill_walker, user, def, load.toRef()) catch |err| switch (err) {
-                    error.ZLoweringFail => {
-                        log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(user)});
-                        return err;
-                    },
-                    else => return err,
-                };
-            }
-        }
-        const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
-            "a spilled definition with readers has no load group: inst={d}",
-            .{@intFromEnum(def)},
-        );
-        const first_group = groups.groups.items[first];
+        const summary = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
         log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
             @intFromEnum(def),
-            @intFromEnum(first_group.anchor),
-            first_group.kind.token(),
-            groups.totalMembers(),
-            @as(u32, @intCast(groups.groups.items.len)),
+            @intFromEnum(summary.anchor),
+            summary.kind.token(),
+            summary.uses,
+            summary.loads,
         });
     }
+}
+
+/// Report the reader a spilled definition's rewrite could not decode, then hand the failure back.
+/// `spill-rewrite` is the only event that can name the use: the operand walk fails per instruction,
+/// and `installGroupedLoads` is where that instruction is in hand.
+fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error {
+    if (err == error.ZLoweringFail) log.debug("spill-rewrite: use_inst={d}", .{@intFromEnum(reader)});
+    return err;
 }
 
 /// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
@@ -1151,6 +1137,11 @@ fn placeReads(
 /// `PlanTables.store_filled`), so its operand keeps naming the z instruction and the emitter lays
 /// no store down; a `br` whose target *is* the definition is that container's delivery, not a read
 /// of its result.
+///
+/// A parameter's collection and `auditUses` ask the same question without a definition in hand:
+/// their subject is the `.arg`, which no `br` can deliver, so they pass it and the delivery clause
+/// never fires. One predicate serves both so a new "not a reader" shape cannot be added to one
+/// placement path and forgotten in the other.
 fn isEmittedRead(self: *const BodyPrologue, def: Air.Inst.Index, user: Air.Inst.Index) bool {
     const use_tag = AirView.tagOf(self.sema, user);
     if (TagSets.emitsNothing(use_tag)) return false;
@@ -1201,6 +1192,8 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// definition that lays at least one load: `loads` equal to `uses` is the reader-per-load fallback,
 /// and the gap between them is the sharing the placement proved.
 pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
+    const entry_root = self.emission_order.bodyEntry(0) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.tables.call_result_frame_requests.items) |z_inst| {
         const site: CallSite = requirePresent(
             self.tables.call_site_of.get(z_inst),
@@ -1244,8 +1237,6 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         // the preheader guard compares the position against the container and bounds the roots.
         const def_node = self.emission_order.pos_of.get(z_inst) orelse
             abortCompilation("a grouped call result is not in the emission order: inst={d}", .{@intFromEnum(z_inst)});
-        const entry_root = self.emission_order.bodyEntry(0) orelse
-            return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
         if (self.layout.call_result_stack.contains(z_inst)) {
             // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
             // settles the alloca only then), so the storage holds this call's value anywhere behind
@@ -1262,7 +1253,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         } else {
             groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
         }
-        const summary = try self.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups);
+        const summary = try self.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
             @intFromEnum(z_inst),
             @intFromEnum(summary.anchor),
@@ -1357,7 +1348,7 @@ fn placeGroupedYieldReads(
         abortCompilation("a yield whose resume value takes a slot is not in the emission order: inst={d}", .{@intFromEnum(inst)});
     var groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
-    const summary = try self.installGroupedLoads(inst, yield_ty, slot_ptr, &groups);
+    const summary = try self.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
@@ -1404,7 +1395,7 @@ fn placeDirectYieldReads(
         abortCompilation("a direct yield read is not in the emission order: inst={d}", .{@intFromEnum(inst)});
     var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    const summary = try self.installGroupedLoads(inst, yield_ty, storage_ptr, &groups);
+    const summary = try self.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
     log.debug("payload-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),

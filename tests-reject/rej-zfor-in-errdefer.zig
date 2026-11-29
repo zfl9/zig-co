@@ -14,7 +14,7 @@ const Counter = struct {
     at: u32 = 0,
 
     zfn next(self: *Counter) ?u32 {
-        _ = @yield();
+        @yield();
         if (self.at == 3) return null;
         self.at += 1;
         return self.at;
