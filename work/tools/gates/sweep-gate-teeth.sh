@@ -17,8 +17,9 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
-#     the spill-load gate reads its own pins' run directory the same way (needs a prior
-#     `./work/gates.sh --only spill-load`, else that case skips);
+#     the spill-load and zfn-param-load gates read their own pins' run directories the same way
+#     (each needs a prior `./work/gates.sh --only spill-load` / `--only zfn-param-load`, else that
+#     case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
 #     touches this tree's fixture (two of these cases run gates that compile).
 #
