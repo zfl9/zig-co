@@ -80,12 +80,12 @@ const ParamCycleGroup = struct {
 /// Why one cycle reader kept or lost its preheader load, named after the proof that failed. The
 /// reason travels with the decision so a fallback names the reader that caused it instead of only
 /// showing the aggregate result.
-const RootDecisionReason = enum {
+const PlacementReason = enum {
     admissible,
     root_not_before,
     anchor_crosses_suspend,
 
-    fn token(self: RootDecisionReason) []const u8 {
+    fn token(self: PlacementReason) []const u8 {
         return switch (self) {
             .admissible => "admissible",
             .root_not_before => "root-not-before",
@@ -97,10 +97,10 @@ const RootDecisionReason = enum {
 /// One cycle reader's container and the reason it kept or lost its preheader load. Every cycle
 /// reader gets a decision, even after the parameter has fallen back, so the transcript names all of
 /// them.
-const ParamRootDecision = struct {
+const ParamPlacementDecision = struct {
     reader: Air.Inst.Index,
     container: Air.Inst.Index,
-    reason: RootDecisionReason,
+    reason: PlacementReason,
 };
 
 /// One parameter's rewrite state: the seven temporary lists the collection and classification
@@ -115,7 +115,7 @@ const ParamReaders = struct {
     plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
     groups: std.ArrayListUnmanaged(ParamCycleGroup) = .empty,
-    root_decisions: std.ArrayListUnmanaged(ParamRootDecision) = .empty,
+    placement_decisions: std.ArrayListUnmanaged(ParamPlacementDecision) = .empty,
     fallback_to_prologue: bool = false,
 
     fn deinit(self: *ParamReaders, gpa: std.mem.Allocator) void {
@@ -127,7 +127,7 @@ const ParamReaders = struct {
         self.prologue_readers.deinit(gpa);
         for (self.groups.items) |*group| group.readers.deinit(gpa);
         self.groups.deinit(gpa);
-        self.root_decisions.deinit(gpa);
+        self.placement_decisions.deinit(gpa);
     }
 
     /// Sort one parameter's emitted readers by where their load has to run: a cleanup entry, a
@@ -219,7 +219,7 @@ const ParamReaders = struct {
                 abortCompilation("a cycle container is not in the emission order: inst={d}", .{
                     @intFromEnum(container),
                 });
-            var reason: RootDecisionReason = .admissible;
+            var reason: PlacementReason = .admissible;
             // A root past the container means a drive can resume there without running the
             // container's own instruction, so a load hung on the container would not have run. A
             // root *at* the container is admissible: a suspend point's continuation label is laid
@@ -240,14 +240,14 @@ const ParamReaders = struct {
                 const group_index = try self.cycleGroupFor(prologue, container);
                 try self.groups.items[group_index].readers.append(prologue.gpa, user);
             }
-            try self.root_decisions.append(prologue.gpa, .{
+            try self.placement_decisions.append(prologue.gpa, .{
                 .reader = user,
                 .container = container,
                 .reason = reason,
             });
             if (reason != .admissible) self.fallback_to_prologue = true;
         }
-        for (self.root_decisions.items) |decision| {
+        for (self.placement_decisions.items) |decision| {
             log.debug("param-load-placement: container={d} reader={d} placement={s} reason={s}", .{
                 @intFromEnum(decision.container),
                 @intFromEnum(decision.reader),
