@@ -10,33 +10,6 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### direct call result 的 dispatch 槽：每 reader 一条 load（缺“无重写”证明）
-
-**症状**：`tests-probe/zcall-result-dispatch-two-reads.zig`（`zcall` 结果直接作为 `continue :sw` 的派发
-操作数，派发之前再读一次）报 `call-result-placement: total=1 direct=1 ...` 与
-`call-result-load: ... anchor_kind=def_reader uses=2 loads=2`。两条 reader 都在 callee 写结果的同一
-segment 内，派发本身是投递而不是第三条 reader。复现：`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log
-z_lowering" ./work/run-probe.sh -j2 zcall-result-dispatch-two-reads`。
-
-**机理**：`BodyPrologue.placeCallResultReads` 的 `dispatch_delivery` 分支调
-`unsharedGroups(readers.items, .def_reader)`；源码注释写明原因——“A re-entry is a back edge, not a
-suspend point, so no query here can rule that the slot still holds this result when a reader runs”。
-槽的写者是 callee 的 `ret`（投递），重写者是同一 loop-switch 的 `switch_dispatch`（`SuspensionGraph`
-的 `.switch_dispatch` 边）；共享 load 在“从投递到 reader 之间没有重写”时成立，而现有查询只切挂起点，
-不切重写。
-
-**修法**：给 `SuspensionGraph` 加一条与 `anchorReachesInSegment` 同形的查询，cut 换成该 loop-switch 的
-`switch_dispatch` 节点（环闭包照旧）；通过的 reader 按段分组（同 body 用 `groupByBody`，跨环的 reader
-不合并），`dispatch_delivery` 分支从 `unsharedGroups` 改为按该证明分组。证明走不通的形状（重入在 reader
-之前）保持每 reader 一条。
-
-**验收**：probe 的 `uses=2 loads=2` → `uses=2 loads=1`（`body_first`，load 在较早 reader）；`tests/
-switch-continue-call-result-operand.zig` 仍 `direct=1`，派发投递不变。
-
-**回归钉**：`tests/switch-continue-call-result-operand-cross-suspend.zig`（第二个 `zcall` 之后结果必须
-走 frame，`direct=0 frame=1`，门 `placement-reach`）、`tests/loop-switch-stack-placement.zig`（派发槽每
-drive 重发）；证明缺失即回到每 reader 一条。
-
 ### 同段跨 body 的 reader 不共享（labeled block 自成 body）
 
 **症状**：`tests-probe/zcall-result-labeled-block.zig`（`zcall` 结果在带标签的 block 内读一次、block
@@ -107,13 +80,13 @@ reader 之间不跨挂起点地到达 reader，则 anchor 判据没有覆盖它�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `51a2850a991923d20b798c0eff8350e3f85047731857a6a9f5f03891d8b9b19f`
+指纹 `e6a5ed7db20c8f77124389300ddc5a77066a6c5cbe96df17b4cb91141443cdc7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-29）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **744/744 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **745/745 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **122/122**（`z_lowering` 过滤 **73/73**）；
+**18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **146/146**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 

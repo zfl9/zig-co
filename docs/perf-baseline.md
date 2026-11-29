@@ -1325,3 +1325,45 @@ Kosaraju 的强连通分量表在当前调用面下没有收益：只有把查�
 
 **钉子**：`SuspensionGraph` 的 drive 根与同 drive 环单测（`hasCycleWithinDrive` 的
 yield／zcall 两侧）；调用面由 `zfn-param-*` 与 `zfn-spill-load-*` 等放置钉子覆盖。
+
+### 2.46 direct dispatch 槽的读回 load 在 body 内共享（2026-11-29，本机，Debug）
+
+**口径**：源码指纹 `e6a5ed7db20c8f77124389300ddc5a77066a6c5cbe96df17b4cb91141443cdc7`；全量 745 例，
+`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` 一次跑同时给出 verdict 与计数行。新钉的逐例
+读数用 `ZIG_CO_NO_BATCH=1` 补取。
+
+**改了什么**：`placeCallResultReads` 的 `dispatch_delivery` 分支从 `unsharedGroups`（每 reader 一条）改为
+`groupByBody(..., delivered_by = z_inst)`；新增 `SuspensionGraph.anchorReachesInSegmentDelivered`，它是
+read-to-read 查询，但把交付挂起点自己的 bit 从 `cut_rows` 交集里减掉（别的挂起点仍算）。失去消费者的
+`unsharedGroups` 删除。`BodyPrologue.groupByBody` 多一个 `delivered_by` 形参，参数与槽的调用点传 null。
+
+**为什么安全**：同一 body 的成员按发射序执行；重入从 loop-switch 的 head 重新进入 case body，先重跑
+最早的 reader 及其 load，再到后面的 reader。load 站在交付调用的续点之后，所以交付自己的挂起不是分离；
+第二个挂起点仍会分开两组。跨 body 的 reader 各留各的 load。loop-switch 槽同时是操作数槽，所以 load 仍
+不能提到环前。
+
+**读数**：配套 probe `zcall-result-dispatch-two-reads` 改前是 `def_reader uses=2 loads=2`；转正的新钉
+`tests/zfn-call-result-load-dispatch.zig`（`worker` 里 `r = zcall child(5)`，随后 `acc +%= r; acc ^= r;
+continue :sw r`）是 `body_first uses=2 loads=1`，运行值 3（probe 保留复现，读同一组数）。
+`SuspensionGraph` 新增一条单测，钉住“交付自己的挂起不算、第二个挂起仍算”。
+
+**语料（745 例，同一跑）**：
+
+| 量 | 读数 |
+|---|---|
+| `call-result-load` 行数 ／ uses ／ loads | **328** ／ **482** ／ **443**（744 例的 327／480／442 加本钉的 1／2／1） |
+| `call-result-load` 的 `anchor_kind` | `def_reader` **226** ／ `continuation` **66** ／ `body_first` **34**（+1）／ `container` **2** |
+| `spill-load` 行数 ／ uses ／ loads | 346 ／ 439 ／ 404（逐项不变） |
+| `payload-load` 行数 ／ uses ／ loads | 25 ／ 30 ／ 29（逐项不变） |
+| `call-result-placement` | `total=433`／`direct=85`／`stack=276`／`frame=72`（本钉贡献 1／1／0／0） |
+| 新钉的 `frame-bytes` | 两条行：`total=8` 与 `total=16`（align=4） |
+
+**门**：`check-call-result-load.py` 增加第 7 个 pin（`zfn-call-result-load-dispatch`，形状
+`shared_slot`）。该槽还被 switch head 自己读（操作数），门把“消费者只有 switch 指令”的那条 load 从
+call-result load 计数里排除，再断言共享的那条被两个 reader 读；六个旧 pin 的读数不变。
+
+**同批水线（Debug，`e6a5ed7d…`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **745/745**；
+`./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
+`./work/suites/run-iterator.sh` **19/19**；`./work/suites/run-iterator-reject.sh` **18/18**；
+`./work/run-shape.sh` **156/156**；`./work/gates.sh` **51/51 red=0**；
+`./work/tools/gates/sweep-gate-teeth.sh` **146/146**。发布档本指纹未复跑，不隐含通过。
