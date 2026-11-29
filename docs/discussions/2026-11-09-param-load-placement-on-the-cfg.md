@@ -34,7 +34,7 @@
   不必为每条 continuation 新造 label 钩子。
 - 单入口 placement 的收益只在“不进入该 cycle 的 drive”：序言每次 drive 一条，容器 preheader
   只在到达该容器的 drive 一条。用户裁定不做先导 census，直接实现；落地后的 `param-root-set`
-  计数见 `perf-baseline.md` §2.23。
+  （今名 `param-load-placement`）计数见 `perf-baseline.md` §2.23。
 - `BodyTree.loop_depth`/`enclosing_loop` 已随旧谓词删除，`body_kind == .loop_body` 仍保留。
 
 ## 2. 环信息：谁回答什么
@@ -150,7 +150,7 @@ cleanup 读不在普通控制流的射程内，读到的是上一次 segment 留
   body，再判 cleanup。
 - `cycleContainer` 只在非 cleanup reader 上调用；cleanup reader 在分类时已离开这条路径，若仍到达则是内部不变量破（`abortCompilation`）。
 
-放置诊断分两行：普通环形 reader 走 `param-root-set`，cleanup body 走
+放置诊断分两行：普通环形 reader 走 `param-load-placement`，cleanup body 走
 `param-cleanup-load`（`body_id`/`param_inst`/`first_inst`/`reader_count`/`placement`）。
 
 **序言 load 的 all-uses sweep 在全部放置之后才跑。** 它只为收住 users index 没报出来的引用；
@@ -336,13 +336,13 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 测量：
 
 - Debug-only census：对每个“同 drive 环”的 reader/container 记录
-  `param-root-set: container=<id> reader=<id> placement=<preheader|prologue> reason=<admissible|root-not-before|anchor-crosses-suspend>`；
+  `param-root-set: container=<id> reader=<id> roots=<single|multiple|none> entry=<bool> placement=<preheader|prologue> reason=<...>`；
   记录当日的语料（673 例）读数 **35** 个环 reader：**17** preheader（3 个首驱根、14 个续点根）＋
-  **18** 退回序言，**10** 例命中；`roots`／`entry` 两个字段随单根判据一起退役，现行读法见
-  `docs/failure-handling.md` 的日志表。
+  **18** 退回序言，**10** 例命中；该行是当时的事件名与字段，今名 `param-load-placement`，只报
+  `container`／`reader`／`placement`／`reason`，现行读法见 `docs/failure-handling.md` 的日志表。
 - `tests-probe/param-load-natural-loop.zig` 是首驱入口测量夹具；`tests/zfn-param-natural-loop.zig`
   是“首驱跑完循环、之后两次 resume”的正式钉子；`tests/zfn-param-yield-before-loop.zig` 是续点
-  入口的正式钉子（yield 之后的循环，续点就是唯一根，门断言 `param-root-set` 的
+  入口的正式钉子（yield 之后的循环，续点根站在容器之前，门断言 `param-load-placement` 的
   `placement=preheader reason=admissible`）；
 - `bench-late-param` 是“循环每轮挂起、reader 在循环之后”的形状，不是本项；
 - 读数进 `docs/perf-baseline.md`，并与 `bench-resume` 的噪声对比。
@@ -351,7 +351,8 @@ return，或条件的非 yield 臂不回到 reader），根集合可能仍是单
 
 单入口 placement 的分析和放置逻辑比谓词替换大，收益上限是“不进入 cycle 的 drive 的序言
 load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 preheader 直接实现；不命中时
-退回序言，所以没有语料证据也不会错码，census 改为落地后的 `param-root-set` Debug 计数，
+退回序言，所以没有语料证据也不会错码，census 改为落地后的 `param-root-set`（今名
+`param-load-placement`）Debug 计数，
 0 命中不阻塞落地。先做谓词替换，因为它把手工 body-kind 爬环换成图判，并且不影响四个现有
 形状。
 
@@ -359,7 +360,7 @@ load”。用户裁定 2026-11-09：不做先导 census，谓词替换与容器 
 
 1. **交叉检查**：未保留临时 shadow 日志；由四个旧形状 ＋ 十一个新钉子（dispatch-after-yield、
    自然环 preheader、yield-before-loop 的 continuation-root preheader、yield-tail、break、loop 内
-   zcall、cleanup 五例）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-root-set` 记录普通
+   zcall、cleanup 五例）承担，门 `zfn-param-load` 直接读 pre-opt IR。`param-load-placement` 记录普通
    环形 reader 的分布，`param-cleanup-load` 记录 cleanup body 的共享 load。
 2. **谓词替换**：`hasCycleWithinDrive` + `cleanupOwner` 已替换 `bodyIsInLoop`；旧 `loop_switch`
    特判已删除；`@yield` 切边、`zcall` 保边的单测已加。
