@@ -5,12 +5,14 @@ The prologue used to load every stored parameter before dispatch, so a drive tha
 parameter still paid the load. The placement rule now has four outcomes:
 
   * ordinary readers that execute at most once in a drive: one shared field pointer in the prologue
-    and one load per body, at that body's earliest reader (a body is a linear region, so the load
-    costs the executions the readers did); a reader-free drive pays nothing;
-  * an ordinary reader repeats in a drive and one enclosing cycle container can serve it -- every drive
-    root that reaches the container stands at or before it, and no suspend point stands between the
-    container and the reader: one load in the container's preheader, which a dispatch or loop back edge
-    skips;
+    and one load at the earliest anchor that reaches its readers (the same body, a dominating block,
+    or an ancestor body); a reader-free drive pays nothing;
+  * an ordinary reader repeats in a drive and one enclosing cycle container can serve it -- every
+    non-head drive root that reaches the container stands at or before it, and no suspend point stands
+    between the container and the reader: one load in the container's preheader, which a dispatch or
+    loop back edge skips. The head reader (`user == container`) is exempt from the root proof: its
+    parameter read is the initial store before the head label, and a dispatch jumps to that label
+    without re-running the store;
   * a cleanup reader runs in a body the cancel arm enters at most once per task: one load at the
     cleanup body's first member, regardless of loops around or inside the cleanup;
   * an ordinary reader repeats in a drive with no such container (a root past the container, or a
@@ -34,11 +36,14 @@ The last two pins carry the preheader proof itself, because a placement rule tha
 two ways can be right on either side and wrong as a rule. `loop-after-zcall` reads a parameter and a
 call result in one loop behind a call: both halves must name the same container, and the gate
 compares the parameter's `param-load-placement` container with the result's `call-result-load`
-anchor. `loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in an
-arm: the continuation reaches the head while standing past it, so the root proof refuses on its own
-and the transcript must say so (`reason=root-not-before`). The reader is the switch itself, so
-`user == container` skips the anchor proof; the case also requires the event's `container` and
-`reader` to be the same id, which is what keeps the refusal the root proof's alone.
+anchor. `loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in
+an arm: the continuation reaches the head while standing past it, but the head's read is the initial
+store before the head label, which the dispatch does not re-run, so the head takes the preheader
+(`placement=preheader reason=admissible`). The reader is the switch itself, so `user == container`
+skips both proofs; the case requires the event's `container` and `reader` to be the same id, which is
+what keeps the head shape distinct from a reader in the arm. The root proof still guards every
+non-head reader; its independent work is pinned by `zfn-spill-load-root-in-loop` in the `spill-load`
+gate.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
@@ -86,7 +91,7 @@ CASES = (
     ("zfn-param-cleanup-two-params", "cleanup-entry-multi", 2),
     ("zfn-param-two-reads-one-block", "one-body", 1),
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
-    ("zfn-param-loop-switch-zcall", "prologue-root-not-before", 1),
+    ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -310,36 +315,18 @@ def main(argv: list[str]) -> int:
         if shape == "late":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
-        elif shape in ("prologue-anchor", "prologue-root-not-before"):
-            # A prologue load is the fallback for both proofs, and which one refused is what a
-            # reader of the transcript acts on: the anchor proof covers a suspension between the
-            # container and the reader, the root proof covers a drive that enters past the container
-            # altogether. Pinning the token keeps the two from being reported interchangeably.
+        elif shape == "prologue-anchor":
+            # The anchor proof's refusal: a suspension between the container and the reader. The
+            # root proof's independent work is pinned by the spill-load counterexample
+            # `zfn-spill-load-root-in-loop`; no non-head parameter shape in the corpus is refused by
+            # the root proof alone.
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one prologue load in Entry, found {len(loads)} in {blocks}")
             log = pins.text(case)
-            want = "anchor-crosses-suspend" if shape == "prologue-anchor" else "root-not-before"
-            if f"reason={want}" not in log:
-                sys.exit(f"{case}: the prologue fallback does not name {want}")
+            if "reason=anchor-crosses-suspend" not in log:
+                sys.exit(f"{case}: the prologue fallback does not name anchor-crosses-suspend")
             if "placement=preheader" in log:
                 sys.exit(f"{case}: a cycle reader kept a preheader load while the fallback is the pin")
-            if shape == "prologue-root-not-before":
-                # The head reader is its own container, which is what skips the anchor proof; the
-                # equality is the case's shape, not an incidental id. A reader moved into the arm
-                # would make both proofs refuse, and the token would then record only which proof
-                # was asked first.
-                decision = re.search(
-                    r"param-load-placement: container=(\d+) reader=(\d+) placement=prologue "
-                    r"reason=root-not-before",
-                    log,
-                )
-                if decision is None:
-                    sys.exit(f"{case}: no prologue placement decision names the root proof")
-                if decision.group(1) != decision.group(2):
-                    sys.exit(
-                        f"{case}: the root-refused reader {decision.group(2)} is not its own container "
-                        f"{decision.group(1)}, so the anchor proof was not skipped"
-                    )
         elif shape == "preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
@@ -362,7 +349,7 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: a cycle reader fell back to the prologue")
             if "placement=preheader" not in log:
                 sys.exit(f"{case}: no cycle reader was placed in a preheader")
-        elif shape == "switch-preheader":
+        elif shape in ("switch-preheader", "switch-head-preheader"):
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
             switch_block = switch_block_after(body, loads[0][3])
@@ -370,6 +357,24 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
             if not block_branches_to(body, blocks[0], switch_block):
                 sys.exit(f"{case}: block {blocks[0]} does not branch to the switch head {switch_block}")
+            if shape == "switch-head-preheader":
+                # The head is its own container; the equality is the case's shape, not an incidental
+                # id. The head's parameter read is the initial store before the head label, and a
+                # dispatch jumps to that label without re-running the store, so the preheader load is
+                # admissible even though the call's continuation stands past the container.
+                log = pins.text(case)
+                decision = re.search(
+                    r"param-load-placement: container=(\d+) reader=(\d+) placement=preheader "
+                    r"reason=admissible",
+                    log,
+                )
+                if decision is None:
+                    sys.exit(f"{case}: the head preheader does not name admissible")
+                if decision.group(1) != decision.group(2):
+                    sys.exit(
+                        f"{case}: the preheader reader {decision.group(2)} is not its own container "
+                        f"{decision.group(1)}, so this is not the head shape"
+                    )
         elif shape == "reader":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")

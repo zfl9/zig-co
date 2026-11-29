@@ -4,7 +4,8 @@
 A `@yield` whose readers all run in the segment the driver wrote the `.resuming` payload for keeps
 the value in the payload: no frame slot, no save, and each reader reads the payload through a load.
 The load used to sit at every reader, so one value cost one load per reader. It is now grouped like
-a slot's: one load per body at that body's earliest reader, one per cycle container's preheader when
+a slot's: one load at the earliest anchor that reaches its readers (the same body, a dominating
+block, or an ancestor body), one per cycle container's preheader when
 the body repeats inside one drive, and one per reader when no shared anchor orders them (the two arms
 of an `if` run on separate paths, so each arm keeps its own load).
 

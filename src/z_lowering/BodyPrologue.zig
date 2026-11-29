@@ -206,6 +206,14 @@ const ParamReaders = struct {
     /// `zcall` take the preheader: the call's continuation is a second drive entry, and both it and
     /// the entry body stand before the container.
     ///
+    /// The head reader (`user == container`) is exempt from both. Its parameter read is the initial
+    /// store in front of the head label, and a dispatch jumps to that label without re-running the
+    /// store; a drive resuming at a continuation inside the case body never re-executes the head, so
+    /// the preheader load has run on every path that reads the parameter. Every non-head reader
+    /// keeps both proofs: a root past the container means the resumed drive reaches that reader
+    /// without the preheader load, and the anchor proof covers a suspension between the container
+    /// and the reader.
+    ///
     /// Every reader gets a decision even after the parameter has fallen back, so the transcript
     /// names all of them and why each one could not keep its preheader load.
     fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
@@ -227,7 +235,9 @@ const ParamReaders = struct {
             // member that follows it, so a drive entering at the label runs the preheader load
             // before the container's body. That order is an emitter invariant, not a property of
             // this file; moving either side of it makes equality as unsafe as a root further in.
-            if (!prologue.graph.driveRootsAtOrBefore(entry_root, container_node)) {
+            // The head reader is the one exemption: its read is the initial store before the head
+            // label, not a read the dispatch re-executes (see the doc above).
+            if (user != container and !prologue.graph.driveRootsAtOrBefore(entry_root, container_node)) {
                 reason = .root_not_before;
             } else if (user != container and !prologue.graph.anchorReachesInSegment(
                 &prologue.emission_order.pos_of,

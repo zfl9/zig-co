@@ -6,9 +6,11 @@ at its definition, a framed resume value at its yield's continuation) and is rea
 slot. The load used to sit at every reader, so one definition cost one load per reader. The
 placement rule now groups readers by where they run:
 
-  * readers of one body share the body's earliest reader as one load: a body's members execute in
-    emission order, so the anchor runs before every member it serves and the count per iteration is
-    unchanged;
+  * readers ordered by body-tree dominance share the earliest reader that reaches them: a body's
+    members execute in emission order, a single-entry `block`/`inline` body's reader carries into its
+    parent when no branch to the block precedes it, and an ancestor-body reader stands before every
+    child body on the reader's path. The anchor runs before every member it serves and the count per
+    iteration is unchanged;
   * a group whose readers all repeat inside one drive and share an enclosing cycle container moves
     the load to the container's preheader, which runs once per entry instead of once per iteration;
   * anything the two steps cannot prove keeps one load per reader.
@@ -19,7 +21,7 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of nine corpus cases plus the `spill-load` count lines of
+This gate reads the pre-optimization IR of ten corpus cases plus the `spill-load` count lines of
 their compile logs:
 
   * two readers of one value in one segment: one same-body load for both;
@@ -33,7 +35,10 @@ their compile logs:
     read the first one's bytes;
   * three cases for a framed resume value: the same-body group, the two-readers-across-a-yield
     shape, and the loop preheader. An unshared resume-value load names `continuation` rather than
-    `def_reader`: the slot's only write is the yield's continuation.
+    `def_reader`: the slot's only write is the yield's continuation;
+  * a value read in a loop-switch case whose other case holds a `zcall`: the call's continuation
+    reaches the switch head through the dispatch, so the root proof keeps the load at the reader even
+    though the anchor query passes. The case pins the root proof's independent work.
 
 The IR count is the number of loads through the frame field the definition owns. The field is found
 structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
@@ -81,6 +86,7 @@ CASES = (
     ("zfn-spill-load-resume-body-first", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-spill-load-resume-yield-between", ((2, 2), (1, 1)), {"continuation", "def_reader"}, "reader"),
     ("zfn-spill-load-resume-loop-body", ((2, 1),), {"container"}, "preheader"),
+    ("zfn-spill-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
 EVENT = re.compile(

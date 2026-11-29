@@ -2850,9 +2850,9 @@ PY
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_pair"
 fi
 
-# The same gate, on the refusal side: the prologue fallback has to name the proof that refused it. A
-# reader that keeps the prologue for a different reason than the pinned one is a rule that changed
-# shape while the block stayed put.
+# The same gate, on the head-preheader side: the head's admissible decision has to name its reason,
+# and a doctored reason must turn the pin red. A reader that keeps the prologue for a different
+# reason than the pinned one is the same defect on the refusal side.
 prepare zfn_param_load_reason
 if [ -z "$zfn_param_run" ]; then
     echo "SWEEP SKIP zfn_param_load_reason: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
@@ -2864,11 +2864,11 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-loop-switch-zcall.c.log"
 text = log.read_text(errors="replace")
-if "reason=root-not-before" not in text:
-    sys.exit("the loop-switch pin no longer reports the root proof")
-log.write_text(text.replace("reason=root-not-before", "reason=anchor-crosses-suspend"))
+if "reason=admissible" not in text:
+    sys.exit("the loop-switch pin no longer reports an admissible head preheader")
+log.write_text(text.replace("reason=admissible", "reason=root-not-before"))
 PY
-    expect_red zfn_param_load_reason 'the prologue fallback does not name root-not-before' \
+    expect_red zfn_param_load_reason 'the head preheader does not name admissible' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
 fi
 
