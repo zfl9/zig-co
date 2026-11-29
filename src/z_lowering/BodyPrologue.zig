@@ -874,9 +874,10 @@ fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, ent
     // preheader for every loop behind a call.
     if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;
     for (group.members.items) |member| {
-        // A loop-switch head is its own container: the load sits in front of the head instruction
-        // itself, and a dispatch that jumps back to the head runs it. The head is not a read of
-        // anything, so the read-to-read query cannot serve as the guard for itself.
+        // A loop-switch head is its own container: the load is laid in front of the head's initial
+        // store, which a dispatch does not repeat (it jumps to the head label), so the load still
+        // runs once per switch entry. The head is not a read of anything, so the read-to-read query
+        // cannot serve as the guard for itself.
         if (member == found) continue;
         if (!self.graph.anchorReachesInSegment(pos_of, found, member)) return null;
     }
