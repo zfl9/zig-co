@@ -305,8 +305,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `SuspensionGraph.driveRootsAtOrBefore`：`is_continuation` 与反向 `pred` 边由 builder 维护；新增
   挂起点时续点必须进 `resume_of`，否则根集合会漏一个 drive 入口。它回答“每个能到达该节点的 drive
   入口都站在它之前吗”：多个根只要都符合即可，`zcall` 续点同时从发起它的 entry 可达，按根数判定会
-  把这种环全部挡掉。形参 `classify` 与 `preheaderFor` 共用这一个查询：preheader 的充要条件是
-  “每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。
+  把这种环全部挡掉。`preheaderFor` 与 `classify` 的非头 reader 共用这一个查询：preheader 的
+  充要条件是“每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。`classify` 的头 reader
+  （`user == container`）豁免这个查询：它的读是 head label 之前的初始 store，dispatch 跳到 head
+  label 不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
@@ -320,13 +322,13 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   是支配的特例），区别只在形参槽没有 def store，所以不需要 `def_node` 守卫，也不需要 `preheaderFor`
   （重复 reader 已由 `classify` 取走）。多个 reader 因此是静态 −(k−1)、动态不变；同一 block 或
   “block 内先读、父 body 后读”是纯赚（原来每次进块执行 k 条）。preheader 要走与
-  `preheaderFor` 同一组证明：`driveRootsAtOrBefore(entry_root, container_node)` 为真，且
-  `anchorReachesInSegment(container, reader)` 对每个 reader 为真（loop-switch 头是它自己的容器，
-  跳过第二问）；任一为假即整参数退回序言，`param-load-placement` 的 `reason` 记下是哪一问答否
-  （`root-not-before` / `anchor-crosses-suspend`）。形参没有 def store，`def_node` 守卫不适用：
-  槽在首驱之前就已写好。图节点、属主链、首成员缺失一律 abort。头就是 reader 的形状（read 是
-  该 switch 的操作数）也走这条路：`user == container`，preheader 挂在头之前，dispatch 回边跳到
-  head label 而不经过它，所以那条 load 每个 switch 入口只执行一次。
+  `preheaderFor` 同一组证明（只对非头 reader）：`driveRootsAtOrBefore(entry_root, container_node)`
+  为真，且 `anchorReachesInSegment(container, reader)` 为真；任一为假即整参数退回序言，
+  `param-load-placement` 的 `reason` 记下是哪一问答否（`root-not-before` / `anchor-crosses-suspend`）。
+  头就是 reader 的形状（`user == container`）两问都跳过：它的读是 head label 之前的初始 store，
+  dispatch 跳到 head label 不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条
+  读参数的路径上都已执行；这条决定报 `reason=admissible`。形参没有 def store，`def_node` 守卫不适用：
+  槽在首驱之前就已写好。图节点、属主链、首成员缺失一律 abort。
   `isEmittedRead` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
   `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
   的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠序言重定向或
@@ -365,18 +367,21 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `zfn-param-loop-after-zcall` 要求形参 `param-load-placement` 的 `container` 与同一环里
   `call-result-load` 的 `anchor` 是同一个 id（两个半边给同一答案），
   `zfn-param-loop-switch-zcall` 把参数读成 loop-switch 头的操作数、`zcall` 留在臂内，要求事件报
-  `reason=root-not-before` 且 `container == reader`：reader 就是容器，`user == container` 跳过
-  anchor 判据，只有“续点回边站在头之后”的 root 判据会拒——这是唯一能让 root 判据独立工作的形状
-  （同一条读放进臂内会让两问都拒，事件只按先问的顺序报 root；root 判据是否只是保守、能否整体退役
-  见 `docs/open-issues.md` 的“loop-switch 头 reader 的 root 判据可能是保守的”条目）；
+  `placement=preheader reason=admissible` 且 `container == reader`：reader 就是容器，`user == container`
+  两问都跳过；head 的读是初始 store，dispatch 不重跑它，臂内续点也不重执行 head，所以 preheader
+  load 在每条读路径上都已执行。非头 reader 的 root 判据仍由
+  `spill-load` 门的 `zfn-spill-load-root-in-loop` 钉住：`zcall` 在另一个 case，续点经 dispatch 回到
+  switch head，reader 在第一个 case，anchor 判据通过而 root 判据必须拒绝。把这条读放进臂内会让两问
+  都拒，事件只按先问的顺序报 root；root 判据的独立工作因此仍在；
   且每个 pin 的每条形参 load 都必须被读——落在对的块里只证明它发射了，被 sweep 覆盖的死 load 也
   照样出现在对的块里；
   `tests/zfn-param-*` 的旧四形状与 dispatch-after-yield、yield-tail、break、zcall-loop、自然环、
   yield-before-loop、cleanup 五例、loop-after-zcall 与 loop-switch-zcall；`SuspensionGraph` 的
   yield/zcall/drive 根单测。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`（改日志让两个半边
-  指向不同容器）与 `zfn_param_load_reason`（把 `root-not-before` 换成另一条理由）。
+  指向不同容器）与 `zfn_param_load_reason`（把 head preheader 的 `admissible` 换成 `root-not-before`）。
 - 日志：`param-load-placement` 逐环 reader 报 `container`/`reader`/`placement`/`reason`（`admissible`、
-  `root-not-before`、`anchor-crosses-suspend`：后两者是上面两问的否）；
+  `root-not-before`、`anchor-crosses-suspend`：后两者是上面两问的否，且只对非头 reader；头 reader
+  报 `admissible`）；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
   `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。
@@ -447,11 +452,12 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `def_reader`／`continuation`／`body_first`／`container`，一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `uses > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/tools/gates/check-spill-load.py`（门 `spill-load`）读 9 个 pin 的 pre-opt IR 与
+- 测试与门：`work/tools/gates/check-spill-load.py`（门 `spill-load`）读 10 个 pin 的 pre-opt IR 与
   计数行，断言“每条 spill load 都被读”“IR 的静态 load 数 == 计数行”“组锚点在 def 之后”以及每个
   pin 的 `(uses, loads, anchor_kind)` 与落点（reader／preheader）；`tests/zfn-spill-load-*` 是
-  正反成对的语料（同段、夹 `@yield`、夹 `zcall`、两 `if` 臂、循环内、容器内 def、以及三个
-  resume value 变体）。“def 在容器内、user 在容器外”对寄存器值构造不出来（操作数只能引用更早的
+  正反成对的语料（同段、夹 `@yield`、夹 `zcall`、两 `if` 臂、循环内、容器内 def、三个
+  resume value 变体，以及 `zfn-spill-load-root-in-loop`：loop-switch 另一个 case 的 `zcall` 续点
+  经 dispatch 回到 head，root 判据独自拒绝 preheader，load 留在 reader）。“def 在容器内、user 在容器外”对寄存器值构造不出来（操作数只能引用更早的
   指令、body 指令连续、作用域不离开 body），位置判据因此没有自己的红例；同侧由“容器内 def 的
   load 留在容器内”那条 pin 钉住。
 - `work/tools/gates/check-call-result-load.py`（门 `call-result-load`）读 11 个 pin 的 pre-opt IR 与
@@ -526,6 +532,6 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
 | 形参 load 落点漂移 | `zfn-param-load`、`param-load-placement`、`param-cleanup-load`、`SuspensionGraph` 环/drive 根单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
-| 帧槽 load 的分组与锚点漂移 | `spill-load` 门（`check-spill-load.py`，九个 pin 的 `(uses, loads, anchor_kind)` 与 IR 静态 load 数）＋ `tests/zfn-spill-load-*`；`BodyPrologue.groupByBody`／`anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
+| 帧槽 load 的分组与锚点漂移 | `spill-load` 门（`check-spill-load.py`，十个 pin 的 `(uses, loads, anchor_kind)` 与 IR 静态 load 数）＋ `tests/zfn-spill-load-*`；`BodyPrologue.groupByBody`／`anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | direct resume value 的 payload load 落点漂移 | `payload-load` 门（`check-payload-load.py`：四个 pin 的 IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-payload-load-*`；`BodyPrologue.placeDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十一个 pin 的 IR load 数、读者归属与 `(uses, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝；结果指针按存储而非 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.placeCallResultReads` 的三挡位分支与 `groupReaders`／`groupByBody`／`anchorDominatesReader`／`preheaderFor` 的判据 |

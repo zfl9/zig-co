@@ -10,43 +10,6 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### loop-switch 头 reader 的 root 判据可能是保守的（待验证）
-
-**症状（已观测）**：`tests/zfn-param-loop-switch-zcall.zig` 报
-`param-load-placement: container=<id> reader=<同一 id> placement=prologue reason=root-not-before`；同一条
-读放进臂内会得到同样两问都拒的结果，而同一形状去掉臂内 `zcall`（`tests/zfn-param-loop-switch.zig`）
-就取容器 preheader（门 `switch-preheader`）。该钉的 pre IR 里，参数读是 head 之前的初始 store
-（`store i32 %8, ptr %5`，在 `ZLabel2`），head 读的是 loop-switch 槽（`%17 = load i32, ptr %5`），
-`zcall` 续点把槽写成 6 后跳回 head label（`ZLabel10: store i32 6, ptr %5; br label %ZLabel3`）——
-续点路径既不经过初始 store，也不重读参数。复现：`ZIG_CO_IR=pre
-ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh zfn-param-loop-switch-zcall`（读 `.c.log`）。
-
-**机理（待验证）**：`preheaderFor` 的 root 判据要求“每个能到达容器的 drive 入口都站在它之前”。对
-**非头** reader，一个站在容器之后的根就是环内某个挂起点的续点；该挂起点落在容器到 reader 的路径上
-（续点能到 reader），`anchorReachesInSegment` 已经会拒——root 判据的拒绝看起来被 anchor 判据覆盖。
-对**头** reader，`user == container` 跳过 anchor 判据，而参数／槽的读实际是 head 之前的初始 store
-（dispatch 只写槽、跳到 head label，不重读操作数），所以 root 判据的拒绝可能是保守的。若两点都成立，
-`SuspensionGraph.driveRootsAtOrBefore` 在 `preheaderFor`／`ParamReaders.classify` 里没有独立工作可做。
-
-**修法（待验证）**：去掉 `preheaderFor` 与 `classify` 的 `driveRootsAtOrBefore` 调用（保留
-`def_node` 守卫、`anchorReachesInSegment`、头 reader 的第二问跳过）；`driveRootsAtOrBefore` 失去
-消费者后删除；`PlacementReason.root_not_before` 与 `param-load-placement` 的 `root-not-before` 词表
-随之退役（`log-schema`、`failure-handling.md`、`maintenance.md`、`perf-baseline.md` 同步）；
-`zfn-param-loop-switch-zcall` 改成“preheader 在初始 store 之前且被它读”的正面钉，不再钉拒绝。
-
-**验证（做在改规则之前）**：全量 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` 对比
-`param-load-placement` census。预期只有头钉移动：23→24 preheader、1→0 `root-not-before`；
-`zfn-param-sparse-read`／`zfn-param-zcall-loop` 仍 `anchor-crosses-suspend` 序言；
-`spill-load`／`payload-load`／`call-result-load` 的 `anchor_kind` 与 `uses/loads` 逐项不变；
-`spill-load` 门的容器 pins 不变。若任何**非头**形状的落点变化，逐例检查那条根：若它能在容器到
-reader 之间不跨挂起点地到达 reader，则 anchor 判据没有覆盖它，本条的“root 判据冗余”结论被推翻，
-应保留 root 判据并把该形状记为反例。
-
-**验收**：头钉的 load 落在初始 store 之前、store 是它的使用者，prologue load 消失，census 的
-`root-not-before` 为 0。**回归钉**：`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 anchor 拒绝、
-`spill-load` 门的容器 pins、`param-load-placement` 的 census；反例形状（若有）必须新增为钉，并在同一
-提交重开本条。
-
 ### 发射后边集同构断言未实现（待裁定）
 
 **现状**：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链派生控制流边，节点是
@@ -109,17 +72,13 @@ go to the verifier”，不需要改。
 （`SuspendCrossingFixture`）把两条路径的对拍加进去。**回归钉**：`loop-carried-local` 一类的回边
 形状、`isSameSegment` 现有 fixtures、`suspension-graph-arms`。
 
-新症状先登记为条目再动手，写明症状（可复现的命令或用例）、机理（哪张表／哪条边／哪段代码）、
-修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
-“只准入 X”按 **NYI** 登记。结果位置与任务字段的良构条件见 `z-spec.md` §1.1、§5.2。
-
 ## 2. 当前水线（唯一基准）
 
-指纹 `6fcf7b4ecfb70b0823ce1d80af30c9970a5795affc6ed1b45436892041c8efeb`
+指纹 `67b3d17ce245857e6215ad3f317faca5a228bd85747badf4468ab1073d832ef0`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-29）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **749/749 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`

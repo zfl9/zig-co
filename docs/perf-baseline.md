@@ -1434,3 +1434,63 @@ return 都是到容器的 branch）。一个 branch 在锚点之前就把控制�
 `./work/run-shape.sh` **156/156**；`./work/gates.sh` **51/51 red=0**；
 `./work/tools/gates/sweep-gate-teeth.sh` **146/146**。probe 集合 42 例：**41 pass + 1 已登记 CRASH**
 （`void-switch-ordinary`，普通函数的零位 loop-switch 对照，与本改动无关）。发布档本指纹未复跑，不隐含通过。
+
+### 2.48 loop-switch 头 reader 的 root 判据豁免（2026-11-29，本机，Debug）
+
+**口径**：源码指纹 `67b3d17ce245857e6215ad3f317faca5a228bd85747badf4468ab1073d832ef0`；全量 750 例，
+`ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` 一次跑同时给出 verdict 与计数行。新钉的逐例
+读数用 `ZIG_CO_NO_BATCH=1` 补取。
+
+**改了什么**：`ParamReaders.classify` 只对**非头** reader 询问 `driveRootsAtOrBefore`：`user == container`
+的 loop-switch 头两问都跳过，报 `admissible`。`preheaderFor` 的 root 判据**保留**——它是
+`zfn-spill-load-root-in-loop` 唯一拒绝 preheader 的那道证明。`PlacementReason.root_not_before` 与
+`param-load-placement` 的 `root-not-before` 词表保留给非头 reader（本语料没有非头形参形状用它；反例钉
+在帧槽一侧）。
+
+**为什么头可以跳过**：头 reader 的参数读是 head label 之前的初始 store；`switch_dispatch` 跳到 head
+label，不重跑那条 store；臂内的 `zcall` 续点恢复后也不会重新执行 head。preheader load 在每个读参数的
+路径上都已执行。非头 reader 没有这条保证：续点可以到达它，而 preheader load 在 resume 路径上没有执行。
+一次“两个调用都去掉”的实验（749 例，去掉 `classify` 与 `preheaderFor` 的 root 判据）把 `spill-load` 的
+一个非头分组从 `def_reader` 移到 `container`（`def_reader` 302→301、`container` 3→4，总数不变），
+anchor 判据在容器到 reader 之间没有挂起点，所以 root 判据有独立工作；这条宽修法因此被推翻（判词
+`closed-issues.md`），只保留头 reader 的豁免。
+
+**读数**：
+
+| 量 | 749 例（改前） | 750 例（改后） | 749 例基线（改后扣除新钉） |
+|---|---|---|---|
+| `param-load-placement` 决策 | 54 | 54 | 54 |
+| 其中 `preheader` ／ `prologue` | 23 ／ 30 | **24** ／ **30** | 24 ／ 30 |
+| `reason` 分布 | `admissible` 23 ／ `anchor` 30 ／ `root-not-before` 1 | `admissible` **24** ／ `anchor` 30 ／ `root-not-before` **0** | 同左 |
+| `call-result-load` 行数 ／ uses ／ loads | 332 ／ 491 ／ 385 | 332 ／ 491 ／ 385 | 同左（新钉的 `zcall` 结果被丢弃） |
+| `spill-load` 行数 ／ uses ／ loads | 346 ／ 439 ／ 389 | 347 ／ 440 ／ 390 | 346 ／ 439 ／ 389（新钉 +1） |
+| `spill-load` 的 `anchor_kind` | `def_reader` 302 ／ `continuation` 9 ／ `body_first` 32 ／ `container` 3 | `def_reader` **303** ／ 9 ／ 32 ／ 3 | 302 ／ 9 ／ 32 ／ 3 |
+| `payload-load` | 25 ／ 30 ／ 29 | 25 ／ 30 ／ 29 | 同左 |
+| `call-result-placement` | 437 ／ direct 85 ／ stack 280 ／ frame 72 | 438 ／ 85 ／ **281** ／ 72 | 437 ／ 85 ／ 280 ／ 72（新钉的丢弃结果走 stack） |
+| `frame-bytes` 合计 | 22531 | **22563** | —（新钉的两帧 +32） |
+
+**新钉**：
+
+- `tests/zfn-param-loop-switch-zcall.zig`（改判词）：参数是 loop-switch 头的操作数，臂内 `zcall`；事件
+  `param-load-placement: container=22 reader=22 placement=preheader reason=admissible`，load 落在
+  head 之前的 preheader（`blocks=ZLabel2`），运行值 1。门 `zfn-param-load` 的
+  `switch-head-preheader` 形状要求 `container == reader` 且原因为 `admissible`；牙齿
+  `zfn_param_load_reason` 把这个 `admissible` 改成 `root-not-before`，门必须报“the head preheader does
+  not name admissible”。
+- `tests/zfn-spill-load-root-in-loop.zig`（新增）：`v` 在 loop-switch 的 case 0 读，case 1 的 `zcall`
+  续点经 dispatch 回到 head，resume 后进入 case 0 的 reader；anchor 判据（容器到 reader 的 case 0 路径）
+  通过，root 判据独自拒绝 preheader。基线 `spill-load: ... anchor_kind=def_reader uses=1 loads=1`，
+  `preheaderFor` 的调试读数为 `reason=root-after-container`（一次实验性插桩）；`spill-load` 门新增第
+  10 个 pin（`reader` 形状），运行值 14。
+
+**门/水线**：`spill-load` 门 10 个 pin；`zfn-param-load` 门 18 个 pin（原
+`prologue-root-not-before` 换成 `switch-head-preheader`）；`call-result-load` 11 个、`payload-load` 4 个。
+`./work/gates.sh` **51/51 red=0**；牙齿 **146/146**（`zfn_param_load_reason` 的 red-path 改为 head
+preheader 的 `admissible`）。
+
+**同批水线（Debug，`67b3d17c…`）**：`./work/build.sh` **BUILD OK**；`./work/run-tests.sh` **750/750**；
+`./work/run-reject.sh` **124/124**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
+`./work/suites/run-iterator.sh` **19/19**；`./work/suites/run-iterator-reject.sh` **18/18**；
+`./work/run-shape.sh` **156/156**；`./work/gates.sh` **51/51**；
+`./work/tools/gates/sweep-gate-teeth.sh` **146/146**；probe 集合 42 例：**41 pass + 1 已登记 CRASH**
+（`void-switch-ordinary`，与本改动无关）。发布档本指纹未复跑，不隐含通过。

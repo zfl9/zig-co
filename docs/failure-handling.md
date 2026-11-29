@@ -361,7 +361,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `param-load-placement: container=... reader=... placement=... reason=...` —— 每个有容器的同 drive
   环形参 reader 一行：`placement` 是 `preheader` 或 `prologue`，`reason` 给出该 reader 保留或失去
   preheader 的原因（`admissible`／`root-not-before`／`anchor-crosses-suspend`，后两者是形参
-  preheader 两问的否）。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
+  preheader 两问的否，只对非头 reader；`user == container` 的头 reader 两问都跳过，报 `admissible`）。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
   `zfn-param-load` 门钉落点。该事件原名 `param-root-set`，更名前的读数按当时的名字引用，
   数字不变（`perf-baseline.md` §2.23、§2.25）。
 - `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
