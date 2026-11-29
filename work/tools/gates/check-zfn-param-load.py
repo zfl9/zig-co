@@ -34,10 +34,11 @@ The last two pins carry the preheader proof itself, because a placement rule tha
 two ways can be right on either side and wrong as a rule. `loop-after-zcall` reads a parameter and a
 call result in one loop behind a call: both halves must name the same container, and the gate
 compares the parameter's `param-load-placement` container with the result's `call-result-load`
-anchor. `loop-switch-zcall` puts the call in a loop-switch arm before the jump back to the head: the
-continuation reaches the head while standing past it, so the root proof refuses on its own and the
-transcript must say so (`reason=root-not-before`) -- the anchor proof cannot, because the reader
-sits before the call.
+anchor. `loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in an
+arm: the continuation reaches the head while standing past it, so the root proof refuses on its own
+and the transcript must say so (`reason=root-not-before`). The reader is the switch itself, so
+`user == container` skips the anchor proof; the case also requires the event's `container` and
+`reader` to be the same id, which is what keeps the refusal the root proof's alone.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
@@ -50,7 +51,10 @@ P and a load through any other field (a value container) is not a parameter read
 case or its worker fails the symbol lookup rather than passing silently.
 
 Usage:
-    python3 work/tools/gates/check-zfn-param-load.py
+    python3 work/tools/gates/check-zfn-param-load.py [run-dir]
+
+The optional run directory is a previous `run_pins` output: the gate then reads it instead of
+compiling the pins, which is how the teeth sweep doctors one event line and re-checks the verdict.
 """
 
 import re
@@ -317,8 +321,25 @@ def main(argv: list[str]) -> int:
             want = "anchor-crosses-suspend" if shape == "prologue-anchor" else "root-not-before"
             if f"reason={want}" not in log:
                 sys.exit(f"{case}: the prologue fallback does not name {want}")
-            if f"reason={want} placement=preheader" in log or "placement=preheader" in log:
+            if "placement=preheader" in log:
                 sys.exit(f"{case}: a cycle reader kept a preheader load while the fallback is the pin")
+            if shape == "prologue-root-not-before":
+                # The head reader is its own container, which is what skips the anchor proof; the
+                # equality is the case's shape, not an incidental id. A reader moved into the arm
+                # would make both proofs refuse, and the token would then record only which proof
+                # was asked first.
+                decision = re.search(
+                    r"param-load-placement: container=(\d+) reader=(\d+) placement=prologue "
+                    r"reason=root-not-before",
+                    log,
+                )
+                if decision is None:
+                    sys.exit(f"{case}: no prologue placement decision names the root proof")
+                if decision.group(1) != decision.group(2):
+                    sys.exit(
+                        f"{case}: the root-refused reader {decision.group(2)} is not its own container "
+                        f"{decision.group(1)}, so the anchor proof was not skipped"
+                    )
         elif shape == "preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")

@@ -1247,7 +1247,7 @@ direct／`.stack` 两半当时选“每段一条”。随后两半并入了同�
 
 **口径**：`z_lowering` 的改动落在 `a365b8a5`；两条新钉加入后的全量读数在 `a6648ba7`（该指纹只在其后
 改了一处 `Sema.zig` 注释措辞，`z_lowering` 未变）。Debug 侧 `ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-（全量 742 例，一次跑同时给出 `param-load-placement`／`param-cleanup-load` census）；
+（全量 744 例，一次跑同时给出 `param-load-placement`／`param-cleanup-load` census）；
 `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh zfn-param` 用于逐例核对；
 `ZIG_CO_IR=pre` 读门 `zfn-param-load` 的优化前 IR。
 
@@ -1272,8 +1272,11 @@ loop-switch 头是它自己的容器时跳过第二问。单根查询 `Suspensio
 **读法**：在添加下面那条 loop-switch 钉子之前，语料里每一​条被拒的形参 preheader 都是“容器到
 reader 之间跨挂起点”，零条是“某个 drive 入口站在容器之后”。两个判据都不能省：`zcall` 环与
 sparse-read 由第二问拒绝（reader 在 `zcall` 之后，续点进环，preheader 没跑过），而 loop-switch
-臂内 `zcall` 的形状反过来——reader 在 `zcall` **之前**，anchor 判据走通，只有“续点回边站在头之后”
-这一问能挡住它。单根规则当年把两件事混成一个 `root-not-single`，因此两种形状看起来是同一类拒绝。
+头读参数、臂内 `zcall` 的形状反过来——reader 就是容器（`user == container`），anchor 判据被跳过，
+只有“续点回边站在头之后”这一问会拒。把同一条读挪进臂内则两问都拒（环内回边让锚点到 reader 的
+路径跨过挂起点），事件只会按先问的顺序报 root；所以钉子把 reader 放在头上，钉的是**唯一可能拒绝
+的那一问**，不是“另一个判据会放行”。单根规则当年把两件事混成一个 `root-not-single`，因此两种
+形状看起来是同一类拒绝。
 
 **落点变化**：只有 `zfn-param-cleanup-inner-loop` 的环 reader 从序言移到容器 preheader（该参数的静态
 load 2 → 3：`Entry` 的一条序言 load 拆成“首驱路径上的 body load”与“容器 preheader”两条，cleanup

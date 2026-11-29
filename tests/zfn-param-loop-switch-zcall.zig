@@ -1,8 +1,10 @@
-// A parameter read in a loop-switch case whose arm calls a `zcall` before jumping back to the head:
-// the call's continuation is a drive entry that reaches the head while standing past it, so a drive
-// that resumes there skips the head's preheader load and would read the slot without the load having
-// run. The root proof refuses the hoist on its own -- the anchor proof cannot, because the reader
-// sits before the call -- and the prologue load is the only one that runs on every drive.
+// A parameter read as a loop-switch head's operand, whose arm calls a `zcall` before jumping back to
+// the head. The switch is the parameter's reader and repeats within one drive, so a preheader load
+// would be laid in front of the head's initial store; the call's continuation is a drive entry that
+// reaches the head while standing past that point, so the root proof refuses the hoist. The reader is
+// the switch itself, so `user == container` skips the anchor proof: this is the one shape where only
+// the root proof can refuse, and the prologue load (the only one that runs on every drive) is what
+// the initial store reads.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -11,8 +13,6 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 
-const Phase = enum { first, second };
-
 zfn leaf(v: u32) u32 {
     if (v > 0) @yield();
     return v;
@@ -20,13 +20,13 @@ zfn leaf(v: u32) u32 {
 
 zfn worker(k: u32) u32 {
     var acc: u32 = 0;
-    sw: switch (@as(Phase, .first)) {
-        .first => {
-            acc +%= k;
+    sw: switch (k) {
+        5 => {
             acc +%= zcall leaf(1);
-            continue :sw .second;
+            continue :sw 6;
         },
-        .second => {},
+        6 => {},
+        else => {},
     }
     return acc;
 }
@@ -35,8 +35,8 @@ pub fn main() !void {
     var heap: Heap = .{};
     defer heap.deinit();
     const alloc = heap.allocator();
-    const t = try @spawn(alloc, worker, .{9});
+    const t = try @spawn(alloc, worker, .{5});
     defer t.free(alloc);
     while (t.state == .yielded) @resume(t, {});
-    if (t.state.done != 10) return error.ValueMismatch;
+    if (t.state.done != 1) return error.ValueMismatch;
 }
