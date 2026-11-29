@@ -77,9 +77,9 @@ const ParamCycleGroup = struct {
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// Why one cycle reader kept or lost its preheader load, named after the proof that failed. The
-/// reason travels with the decision so a fallback names the reader that caused it instead of only
-/// showing the aggregate result.
+/// Why one reader kept or lost the preheader load that would serve it, named after the proof that
+/// failed (`preheaderAdmissible`). The reason travels with a parameter's decision so a fallback
+/// names the reader that caused it instead of only showing the aggregate result.
 const PlacementReason = enum {
     admissible,
     root_not_before,
@@ -200,19 +200,11 @@ const ParamReaders = struct {
     /// entry is the only path the cancel arm takes, and a prologue load there would be paid by every
     /// normal drive.
     ///
-    /// The two proofs are the ones `preheaderFor` asks of every other source, minus the definition
-    /// guard: a parameter's slot is filled before the first drive, so no store has to precede the
-    /// preheader. Asking them here rather than through a root count is what lets a loop behind a
-    /// `zcall` take the preheader: the call's continuation is a second drive entry, and both it and
-    /// the entry body stand before the container.
-    ///
-    /// The head reader (`user == container`) is exempt from both. Its parameter read is the initial
-    /// store in front of the head label, and a dispatch jumps to that label without re-running the
-    /// store; a drive resuming at a continuation inside the case body never re-executes the head, so
-    /// the preheader load has run on every path that reads the parameter. Every non-head reader
-    /// keeps both proofs: a root past the container means the resumed drive reaches that reader
-    /// without the preheader load, and the anchor proof covers a suspension between the container
-    /// and the reader.
+    /// The question is `preheaderAdmissible`, the one `preheaderFor` asks of every other source,
+    /// minus the definition guard: a parameter's slot is filled before the first drive, so no store
+    /// has to precede the preheader. Asking it here rather than through a root count is what lets a
+    /// loop behind a `zcall` take the preheader: the call's continuation is a second drive entry,
+    /// and both it and the entry body stand before the container.
     ///
     /// Every reader gets a decision even after the parameter has fallen back, so the transcript
     /// names all of them and why each one could not keep its preheader load.
@@ -223,29 +215,7 @@ const ParamReaders = struct {
             // loop (or is the loop switch head), so a miss here is a body-tree/graph
             // disagreement rather than a reader without a container.
             const container = prologue.cycleContainer(user);
-            const container_node = prologue.emission_order.pos_of.get(container) orelse
-                abortCompilation("a cycle container is not in the emission order: inst={d}", .{
-                    @intFromEnum(container),
-                });
-            var reason: PlacementReason = .admissible;
-            // A root past the container means a drive can resume there without running the
-            // container's own instruction, so a load hung on the container would not have run. A
-            // root *at* the container is admissible: a suspend point's continuation label is laid
-            // down by that point's own emitter, ahead of the `loads_before` entry registered on the
-            // member that follows it, so a drive entering at the label runs the preheader load
-            // before the container's body. That order is an emitter invariant, not a property of
-            // this file; moving either side of it makes equality as unsafe as a root further in.
-            // The head reader is the one exemption: its read is the initial store before the head
-            // label, not a read the dispatch re-executes (see the doc above).
-            if (user != container and !prologue.graph.driveRootsAtOrBefore(entry_root, container_node)) {
-                reason = .root_not_before;
-            } else if (user != container and !prologue.graph.anchorReachesInSegment(
-                &prologue.emission_order.pos_of,
-                container,
-                user,
-            )) {
-                reason = .anchor_crosses_suspend;
-            }
+            const reason = prologue.preheaderAdmissible(container, user, entry_root);
             if (reason == .admissible) {
                 const group_index = try self.cycleGroupFor(prologue, container);
                 try self.groups.items[group_index].readers.append(prologue.gpa, user);
@@ -989,12 +959,50 @@ fn groupByBody(
     return groups;
 }
 
+/// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the
+/// two proofs refused it. Both sources place through this one answer: a parameter's cycle readers
+/// (`ParamReaders.classify`) and every group `preheaderFor` moves.
+///
+/// A root past the container means a drive can resume there without running the container's own
+/// instruction, so a load hung on the container would not have run. A root *at* the container is
+/// admissible: a suspend point's continuation label is laid down by that point's own emitter, ahead
+/// of the `loads_before` entry registered on the member that follows it, so a drive entering at the
+/// label runs the preheader load before the container's body. That order is an emitter invariant, not
+/// a property of this file; moving either side of it makes equality as unsafe as a root further in.
+///
+/// The head member (`member == container`) is exempt from both proofs. A loop-switch head can be one
+/// of its own readers: `switch (n)` reads `n` at the initial store, in front of the head label, and a
+/// dispatch jumps to that label without re-running the store; a drive resuming at a continuation
+/// inside a case body never re-executes the head, so the preheader load has run on every path that
+/// reads the value. The read-to-read proof would be a self-query with nothing to prove.
+///
+/// What a refusal costs depends on the caller, and only the parameter needs the exemption: it falls
+/// back to the prologue, a different instruction. Every other source keeps the group at its anchor,
+/// and for a head member that anchor is the head itself -- the same instruction a preheader load
+/// would be registered on, so refusing there changes the transcript's `anchor_kind`, not the code.
+fn preheaderAdmissible(
+    self: *BodyPrologue,
+    container: Air.Inst.Index,
+    member: Air.Inst.Index,
+    entry_root: u32,
+) PlacementReason {
+    if (member == container) return .admissible;
+    const pos_of = &self.emission_order.pos_of;
+    const container_node = pos_of.get(container) orelse
+        abortCompilation("a cycle container is not in the emission order: inst={d}", .{
+            @intFromEnum(container),
+        });
+    if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return .root_not_before;
+    if (!self.graph.anchorReachesInSegment(pos_of, container, member)) return .anchor_crosses_suspend;
+    return .admissible;
+}
+
 /// The cycle container whose preheader can carry one group's load, or null when the group cannot
-/// prove it. Every member has to repeat inside one drive and share one container, the container's
-/// preheader has to be behind the definition's store, and every drive root that reaches the
-/// container has to stand at or before it; no suspend point may stand between the container and any
-/// member it serves: a resumed drive enters at a continuation, and a load that did not run there
-/// would leave its readers naming it anyway.
+/// prove it. Every member has to repeat inside one drive and share one container, and the
+/// container's preheader has to be behind the definition's store. The two positional proofs the
+/// members have to pass are `preheaderAdmissible`; what this function adds is the part that belongs
+/// to the group and to the store rather than to one reader: one container for every member, one
+/// repetition inside the drive, and a definition whose store runs before the preheader.
 ///
 /// The frequency argument is positional, not measured: the anchor is the container and the members
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
@@ -1028,25 +1036,8 @@ fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, ent
     // be behind that point. A definition inside the container body is laid after the container
     // (AIR indices follow emission order for the pair), which is why the comparison rejects it.
     if (def_node >= container_node) return null;
-    // The load runs on every path from a drive entry to the container if every such entry stands at
-    // or before the container. A root strictly inside the container means a drive can resume past
-    // the container instruction; a root at the container is admissible because the continuation
-    // label is laid down by the suspend point's emitter, ahead of the load registered on the
-    // container. Several roots are fine as long as each one measures up: a `zcall` continuation is
-    // also reachable from the entry that dispatched the call, and refusing that pair would drop the
-    // preheader for every loop behind a call.
-    if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;
     for (group.members.items) |member| {
-        // A loop-switch head is its own container, and it can be one of its own readers: `switch (n)`
-        // reads `n` at the initial store, in front of the head label, which a dispatch does not
-        // repeat (it jumps to the label). The read-to-read query would then be a self-query with
-        // nothing to prove, so the head member skips it. The root proof above is still asked of it,
-        // and refusing there is harmless rather than wrong: the group keeps its anchor, which for a
-        // head member is the head itself -- the same instruction a preheader load would be
-        // registered on. A parameter's head reader is the case that needs more than that, because
-        // its fallback is the prologue, a different instruction (see `ParamReaders.classify`).
-        if (member == found) continue;
-        if (!self.graph.anchorReachesInSegment(pos_of, found, member)) return null;
+        if (self.preheaderAdmissible(found, member, entry_root) != .admissible) return null;
     }
     return found;
 }
