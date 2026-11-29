@@ -30,6 +30,9 @@ the callee before the caller resumes -- the caller's body holds no store to it -
 a load the way a resume value's do. `placeCallResultReads` groups both `.stack` and `.frame` reads the
 same way -- one load per body at its earliest reader, one per loop preheader, one per arm; `.direct`
 (a loop-switch slot) keeps one load per reader, because a re-entry writes another operand into it.
+Two probes below measure that boundary: `zcall-result-dispatch-two-reads` is the per-reader `.direct`
+shape (the missing no-rewrite proof), and `zcall-result-labeled-block` is a same-segment read split
+by a body boundary (`docs/open-issues.md` keeps both as open items).
 
 | file | shape | measured |
 |---|---|---|
@@ -41,6 +44,9 @@ same way -- one load per body at its earliest reader, one per loop preheader, on
 | `zdirect-one-reader-loop.zig` | one reader of a direct resume value inside a loop body | `payload-load container uses=1 loads=1`: the load sits in the loop's preheader, one per loop entry, where a reader anchor would run it once per iteration |
 | `zcall-result-one-reader-loop.zig` | the same shape for a stack call result | `call-result-load container uses=1 loads=1`, likewise in the preheader; the preheader guard accepts the `zcall` continuation together with the dispatch entry |
 | `zcall-result-loop-resume-refused.zig` | a loop whose body holds a `zcall`, so a drive can resume inside the loop | `call-result-load continuation uses=2 loads=2`: a loop-carried path crosses the body's suspend, so the two reads split, and both loads stay inside the loop. The preheader is refused because the inner call's continuation is a drive root inside the container; hoisting either load in front of the loop would leave the resumed drive reading a load that never ran |
+| `zcall-result-dispatch-two-reads.zig` | a `zcall` result used directly as a `continue :sw` dispatch operand and read once more before that dispatch | `call-result-placement direct=1`; `call-result-load def_reader uses=2 loads=2`: both reads stand in the segment the callee wrote, so the slot holds this result, but the `.direct` gear has no query that rules a re-entry out between the two reads -- the missing proof is the open item in `docs/open-issues.md` |
+| `zcall-result-block-and-parent.zig` | a `zcall` result read inside an anonymous `{ ... }` block and after it | `body_first uses=2 loads=1`: an anonymous block does not open a body, so `groupByBody` already shares the one load |
+| `zcall-result-labeled-block.zig` | the same shape with a labeled block whose reader stands before the only `break` | `def_reader uses=2 loads=2`: the labeled block is its own body, so the block reader and the parent reader open two groups although the block is entered unconditionally and its reader dominates the parent read; the missing dominance proof is the open item in `docs/open-issues.md` |
 
 Parameter loads (`./work/run-probe.sh -j2 zparam-`): the parameter half shares one load per body, at
 that body's earliest reader, the way the frame-slot half does. The probe keeps that rule visible: the

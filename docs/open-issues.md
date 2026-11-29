@@ -7,8 +7,62 @@
 
 ## 1. 当前 open 条目
 
-**当前没有 open 条目。** 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在
-`maintenance.md` 对应小节、源码注释与测试里。
+已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
+源码注释与测试里。
+
+### direct call result 的 dispatch 槽：每 reader 一条 load（缺“无重写”证明）
+
+**症状**：`tests-probe/zcall-result-dispatch-two-reads.zig`（`zcall` 结果直接作为 `continue :sw` 的派发
+操作数，派发之前再读一次）报 `call-result-placement: total=1 direct=1 ...` 与
+`call-result-load: ... anchor_kind=def_reader uses=2 loads=2`。两条 reader 都在 callee 写结果的同一
+segment 内，派发本身是投递而不是第三条 reader。复现：`ZIG_CO_IR=pre ZIG_CO_ZFLAGS="--debug-log
+z_lowering" ./work/run-probe.sh -j2 zcall-result-dispatch-two-reads`。
+
+**机理**：`BodyPrologue.placeCallResultReads` 的 `dispatch_delivery` 分支调
+`unsharedGroups(readers.items, .def_reader)`；源码注释写明原因——“A re-entry is a back edge, not a
+suspend point, so no query here can rule that the slot still holds this result when a reader runs”。
+槽的写者是 callee 的 `ret`（投递），重写者是同一 loop-switch 的 `switch_dispatch`（`SuspensionGraph`
+的 `.switch_dispatch` 边）；共享 load 在“从投递到 reader 之间没有重写”时成立，而现有查询只切挂起点，
+不切重写。
+
+**修法**：给 `SuspensionGraph` 加一条与 `anchorReachesInSegment` 同形的查询，cut 换成该 loop-switch 的
+`switch_dispatch` 节点（环闭包照旧）；通过的 reader 按段分组（同 body 用 `groupByBody`，跨环的 reader
+不合并），`dispatch_delivery` 分支从 `unsharedGroups` 改为按该证明分组。证明走不通的形状（重入在 reader
+之前）保持每 reader 一条。
+
+**验收**：probe 的 `uses=2 loads=2` → `uses=2 loads=1`（`body_first`，load 在较早 reader）；`tests/
+switch-continue-call-result-operand.zig` 仍 `direct=1`，派发投递不变。
+
+**回归钉**：`tests/switch-continue-call-result-operand-cross-suspend.zig`（第二个 `zcall` 之后结果必须
+走 frame，`direct=0 frame=1`，门 `placement-reach`）、`tests/loop-switch-stack-placement.zig`（派发槽每
+drive 重发）；证明缺失即回到每 reader 一条。
+
+### 同段跨 body 的 reader 不共享（labeled block 自成 body）
+
+**症状**：`tests-probe/zcall-result-labeled-block.zig`（`zcall` 结果在带标签的 block 内读一次、block
+之后读一次；block 无条件进入，reader 在唯一的 `break` 之前）报
+`call-result-load: ... anchor_kind=def_reader uses=2 loads=2`。两条 reader 都在 callee 写结果的同一
+segment 内，block reader 支配 block 之后的 reader，一条 load 就够。对照
+`tests-probe/zcall-result-block-and-parent.zig`（匿名 `{}` block 的同一形状）报
+`body_first uses=2 loads=1`：匿名 block 不单独成 body，带标签的 block 成 body。复现：`ZIG_CO_IR=pre
+ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-probe.sh -j2 zcall-result-labeled-block
+zcall-result-block-and-parent`。
+
+**机理**：`BodyPrologue.groupByBody` 只把新 reader 并进“同一 body 的最近组”（`latest_of_body` 以
+`readerBodyId` 为键），跨 body 从不问 `anchorReachesInSegment`；而 `anchorReachesInSegment` 回答的是段
+（挂起）问题，不是支配问题。block body 可以有 `break` 提前退出，锚点只有在它之前才支配后面的 reader，
+所以合并需要一条支配证明，不是段查询。
+
+**修法**：给 `groupByBody` 加一条“锚点 body 是 block/inline body、且锚点支配该 reader”的证明（发射前
+的位置规则：锚点在 block 的 reader 链上，且它到 block 结束之间没有 `break`/`return`；或发射后的支配树
+查询），通过则把 reader 并入锚点组，不通过保持两组。
+
+**验收**：`zcall-result-labeled-block` 的 `uses=2 loads=2` → `body_first 2/1`（load 在 block 的 reader，
+block 之后的 reader 读同一条）；锚点之前就有 `break` 的反向形状保持 `2/2`。
+
+**回归钉**：`tests/zfn-param-two-reads-one-block.zig`（同 body 合并）与
+`tests/zfn-call-result-load-same-segment.zig`（同段同 body `body_first 2/1`）；反向形状需要一条新钉，
+钉住“锚点不支配时不合并”。
 
 新症状先登记为条目再动手，写明症状（可复现的命令或用例）、机理（哪张表／哪条边／哪段代码）、
 修法、验收（钉子）与回归钉。准入以 `z-spec.md` §5.2 的窄拒绝清单为唯一的语义性拒绝；其余
@@ -16,15 +70,15 @@
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `62bba5f2f8399efb7fd3fda23f959d6b3237cfd4ee55ef73f765922974f001d7`
+指纹 `51a2850a991923d20b798c0eff8350e3f85047731857a6a9f5f03891d8b9b19f`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-28）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **742/742 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+本指纹上的读数（2026-11-29）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+全量 `./work/run-tests.sh` **744/744 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **122/122**（`z_lowering` 过滤 **73/73**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**144/144**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**146/146**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
