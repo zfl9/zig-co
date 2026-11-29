@@ -1,26 +1,30 @@
-# placement 家族：五类局部值放置与寄存器值 spill
+# placement 家族：局部值放置与寄存器值 spill
 
-> **判据已更新（2026-11-09）**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；
-> 跨挂起问题由 `SuspensionGraph.classifySuspendCrossing` 回答。设计记录见
-> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4，扩展步骤见
-> `docs/maintenance.md` §1。本文其余关于 placement 家族、计数与零宽边界的描述仍是现行口径。
+> **现行判据**：`loop-carried`／`useIsLoopCarried` 与段号比较已退役；跨挂起问题由
+> `SuspensionGraph.classifySuspendCrossing` 回答。按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
+> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4–§6，扩展步骤见 `docs/maintenance.md` §1。
+> **现行读回**：spill、resume value 与 call result 的 load 按执行位置分组，可证明共用时一组一条，
+> 否则按 reader 一条；见 `docs/discussions/2026-11-28-frame-slot-load-sharing.md` 与
+> `docs/maintenance.md` §1.2.9。
+> 本文描述放置家族、计数与零宽边界；判据正文见 `docs/z-spec.md` §3.1，未实现和待裁定项见
+> `docs/open-issues.md`。
 >
-> 记录日期 2026-11-04；对照当前 `src/z_lowering/`。
+> 记录日期 2026-11-04；按当前 `src/z_lowering/` 更新。
 > 本文是阅读记录，只作参考、**不作判据**；行为以 `docs/z-spec.md` 和实际编译器为准。
-> 按需进帧的判据（跨挂起与 `alloc` 地址闭包）见
-> `docs/discussions/2026-11-09-cfg-reachability-placement.md` §4–§6；本文只描述放置家族与计数。
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
-> `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`。
+> `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
+> 读回与直投侧另见 `tests/zfn-spill-load-*`、`tests/zfn-payload-load-*`、`tests/zfn-call-result-load-*`
+> 与 `tests/zcall-store-delivery-*`。
 
 ## 1. 家族全图
 
 `placement` 回答的是“一个值在生产者与消费者之间放在哪”，判据是**取能覆盖这个值 live range
 的最小存储**。lowering 用六个日志事件报告 placement，外加一条比率行：
 
-- 五类值由 `locals-placement` 聚合：`alloc`、`call-result`、`value-container`、`resume-value`、
-  `loop-switch`。
-- `register-value-placement` 是家族成员，形状与 `resume-value-placement` 一致（`direct` / `frame`，
+- 六类值由 `locals-placement` 聚合：`alloc`、`call-result`、`value-container`、`resume-value`、
+  `loop-switch`、`register-value`。
+- `register-value-placement` 与其余五类同级，形状与 `resume-value-placement` 一致（`direct` / `frame`，
   没有 `stack`）：一个寄存器值要么被读者直接读产生它的那条指令（`direct`，不额外分配存储），要么
   跨挂起时停车在帧槽（`frame`）。后者的槽**就在** `FrameLayout` 的 `locals` 组里，与提升进来的
   `alloc` 同组同秩（`FrameSlotSource.register_value`）；帧里没有独立的 `spills` 组。
@@ -30,16 +34,18 @@
 
 | 事件 | `total` 覆盖 | 计数取值 | 实际存储 |
 |---|---|---|---|
-| `alloc-placement` | 所有 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
+| `alloc-placement` | body tree 收录的全部 `.alloc` 局部（用户 `var` 与编译器局部） | `stack` / `frame` | `stack`：局部留在当前 segment 的原生栈；`frame`：`locals` 槽 |
 | `call-result-placement` | 所有有运行期位的 `zcall` 结果 | `direct` / `stack` / `frame` | `direct`：消费者的最终位置（dispatch 时是 loop-switch 的 entry-zone 槽）；`stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `value-container-placement` | 所有有运行期位的 `block` / `loop` / `inline_block` 结果容器 | `stack` / `frame` | `stack`：entry-zone alloca；`frame`：`locals` 槽 |
 | `resume-value-placement` | 所有有运行期位的 `@yield` 返回值 | `direct` / `frame` | `direct`：直接读 `.resuming` payload；`frame`：`locals` 槽 |
 | `loop-switch-placement` | 非零宽 `loop_switch_br` 操作数 | `stack` / `frame`（派生） | `stack`：entry-zone alloca（无条件发，所以 `frame` 恒 0）；`frame` 是从 `total - stack` 推导的防回退读数，不是硬编码值，也不对应任何帧槽来源 |
-| `locals-placement` | 上述五类值之和，加上被 spill 的寄存器值 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
+| `locals-placement` | 六个逐类事件覆盖值之和 | `direct` / `stack` / `frame` | 聚合计数；`frame` 就是 `locals` 组的全部字段 |
 | `register-value-placement` | 有运行期位的寄存器值定义 | `direct` / `frame` | `direct`：读者直接读产生它的指令；`frame`：`locals` 组的槽 |
 
 所有 `*_bytes` 都是**承载值的类型字节和**，不是槽的内存开销（对齐、padding、帧头都不在内）。
 帧分组自己的字节与 padding 由 `frame-bytes` / `frame-padding` 报告。
+`alloc-placement.total` 只覆盖 `PlanTables.alloc_insts`：pass 为 stack 放置追加的 entry-zone alloca
+和 Sema 的泛型调用占位 alloca 不属于放置主体。
 
 ## 2. 判据：segment、最小存储与跨挂起
 
@@ -50,7 +56,7 @@ segment 内完成这次创建/驱动，不切 segment。
 
 | 放置 | 含义 | 能跨挂起 |
 |---|---|---|
-| `direct` | 生产者直接写进消费者自己的最终位置，不额外分配槽 | 不适用：不额外分配槽 |
+| `direct` | 不额外分配 pass 存储：call-result/resume-value 读生产者已经写好的投递位置；register-value 读产生它的指令 | 不适用：不额外分配槽 |
 | `stack` | 原生栈上的存储，只在当前 segment 有效 | 否 |
 | `frame` | 任务帧里的槽，跟任务一起存活 | 是 |
 | （无） | 寄存器值没有 `stack` 档：它没有 entry-zone alloca 这个终点 | 不适用 |
@@ -65,6 +71,9 @@ segment 内完成这次创建/驱动，不切 segment。
 **回边不是另一条判据**。`SuspensionGraph.classifySuspendCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
 `@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
 投递判据都消费同一个 `classifySuspendCrossing`，不再各自维护 `loop_carried` 条款。
+读回 load 的锚点另有 `BodyPrologue.anchorDominatesReader` 与
+`SuspensionGraph.anchorReachesInSegment`／`isSameSegment` 等查询：它们回答“一条 load 能否服务某个
+reader”，不是 placement 判据。
 
 ## 3. `alloc`：用户 `var` 和编译器局部
 
@@ -94,7 +103,7 @@ zfn g() u32 {
 
 `x` 跨过了 `@yield()`。原生栈上的临时存储不能保证下一次 resume 还在，因此只能进帧。
 
-取地址也会让它进帧：
+地址的后续观察跨过挂起也会让它进帧：
 
 ```zig
 zfn h() u32 {
@@ -105,8 +114,11 @@ zfn h() u32 {
 }
 ```
 
-地址逃出了当前 segment，触发 `address_escape`。`tests/frame-addr-taken-cross-suspend.zig`
-覆盖了裸指针、全局 holder、普通调用参数和整数洗白四种发布地址的形状。
+这里 `p` 的派生与 `p.*` 分处 `@yield` 两侧，理由名是 `crosses_suspend`，不是 `address_escape`。
+`tests/frame-addr-taken-cross-suspend.zig` 覆盖裸指针、全局 holder、普通调用参数和整数洗白四种形状：
+裸指针与直接整数往返是后续段的访问／派生，理由为 `crosses_suspend`；全局 holder 与普通调用参数
+把地址交给闭包跟不出的持有者，理由为 `address_escape`。仅“取地址”不足以进帧：同段内可跟踪的
+派生访问仍可留栈（`alloc-derived-address-same-segment`）。
 
 完整判据是 `AllocStorage.decidePlacement` 的两条反向条件（`AllocStorage.PromotionReason`），以 `z-spec.md` §3.1
 为准；本节只描述放置结果，不复制规则表。判定偏保守：看不懂或漏看一个引用时一律进帧。
@@ -115,9 +127,12 @@ zfn h() u32 {
 
 结果有三种放置。direct 的条件很窄：
 
-- 交付形状只有一个，且（dispatch 之外）它是全函数唯一的 laid-down read；
+- 交付形状只有一个：dispatch 之外，它还必须是该结果全函数唯一的 laid-down read；
 - 这个交付形状是 `ret`、写进某个 value container 的 `br`、`store`，或 `switch_dispatch`；
-- 类型和目标位置完全兼容，且 store 不是 volatile。
+- 目标类型与 callee 结果类型精确相同；store 还要求指针在 generic address space 且非 volatile；
+- store 目的地必须能在续点之后重新派生（`Delivery.compileStoreDestination`）：留在原生栈的局部、
+  以 `load` 为底的 place、运行期索引等会退回 caller-side slot。place 的取值/取样规则见
+  `docs/z-spec.md` §6.9。
 
 ### direct
 
@@ -128,8 +143,8 @@ zfn direct_return(v: u32) u32 {
 ```
 
 `switch_dispatch` 是特例：子调用的写可以就是 dispatch 的 store，结果落在 loop switch 自己的
-entry-zone 槽里。即使还有普通读者，也可以 direct，因为它们读的是同一个槽；所以 direct 不等于
-“完全不占存储”。
+entry-zone 槽里，类型检查只要求操作数与 callee 结果精确相同。普通读者仍可存在，因为都读同一个槽；
+但读到下一次挂起之后时该槽不够用，结果退回 frame。所以 direct 不等于“完全不占存储”。
 
 ### stack
 
@@ -291,9 +306,10 @@ head 把初始操作数写进槽；每次 `continue :sw` 的 `switch_dispatch` �
 
 ## 8. `spills`：跨挂起的寄存器值
 
-`spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义如果与读不在同一个 segment（挂起点
-站在两者之间），或被循环回边带到挂起点之后，resume 边上的读者就找不到仍然有效的定义。lowering
-在定义处把值存进 `spills` 帧槽，在每个读者处重新 load。标量和聚合走同一条路径。
+`spills` 处理的是**纯值**，不是带地址的存储：一个寄存器值定义与某个读被
+`SuspensionGraph.classifySuspendCrossing` 判为跨段（含 `.back_edge`）时，resume 边上的读者就找不到
+仍然有效的定义。lowering 在定义处把值存进 `locals` 组的帧槽；读回 load 按执行位置分组——可证明
+同一锚点支配或同段时一组一条，无法证明时按 reader 一条。标量和聚合走同一条放置路径。
 
 ```zig
 zfn spill_example(v: u32) u32 {
@@ -319,15 +335,16 @@ register-value-placement: total=<值定义> direct=<就地读> frame=<槽位> di
 - `frame` 是跨挂起时停车在 `locals` 槽的定义数（`FrameSlotSource.register_value`）。
 - `total = direct + frame`，两个 `*_bytes` 是各自承载的类型的字节和。
 
-这行记在**落槽**的地方，不记在 `SpillAnalysis.analyze` 里：计划重建会用同样的集合重跑分析，记在那里会
-把同一个体数两次。
+这行由 `PlacementAudit.registerValue` 在 `PlacementAudit.report` 里打印，发生在最终 plan rebuild 之后；
+不记在 `SpillAnalysis.analyze` 里，因为重建会用同样的集合重跑分析，记在那里会把同一个体数两次。
 
 ### 为什么没有 `stack`
 
 寄存器值只有两个可能的终点：它自己的指令（`direct`），或帧槽（`frame`）。`entry-zone alloca`
 是投递与 loop-switch 操作数的存储，不是寄存器值的去向，所以这个事件没有 `stack` 档 —— 与
-`resume-value-placement` 的形状相同。它也没有地址，`address_escape` 那类判据不适用；规则集比
-local promotion 小，只看更晚的挂起点。
+`resume-value-placement` 的形状相同。它也没有地址，`address_escape` 那类判据不适用；spill 与
+promotion、投递共用同一个 `SuspensionGraph.classifySuspendCrossing`，不另设回边规则——
+`.back_edge` 只是该判据的一种结果。
 
 ### 与 promotion / 投递放置的分工
 
@@ -338,6 +355,10 @@ local promotion 小，只看更晚的挂起点。
 | `var` 局部跨挂起或地址被发布 | promotion | `locals` 组的槽 |
 | `zcall` 结果跨挂起 | call-result placement | `locals` 组的槽 |
 | 普通寄存器值跨挂起 | spill | `locals` 组的槽 |
+
+放置来源与读回 load 条数是两件事：上述三个来源中由 pass 注入的读回 load 现在都按可证明的执行
+位置共用（`spill-load`／`payload-load`／`call-result-load`）；直投目的地根本没有这类 load。规则见
+`docs/maintenance.md` §1.2.9。
 
 三者在帧里是**同一组**：一个槽有没有、装什么类型，与“哪个分析把它放进来”无关，而后者是放置
 的属性不是版式的属性。区分它们的唯一载体是 `FrameLayout.local_sources`（一个槽一条
@@ -382,9 +403,10 @@ locals-placement.frame  = alloc.frame + call-result.frame
 每个类别只拥有其子集：`alloc` 没有 direct，`resume-value` 与 `register-value` 没有 stack，
 `value-container` 没有 direct，`loop-switch` 只有 stack。
 
-`register-value` 让 `locals-placement.direct` 从 124 涨到 6,937：语料里绝大多数临时量从来不跨挂起，
-它们一直是 direct 放置，只是过去不在表里。这个变化不是判据变化，而是把既有答案记全 —— 一个聚合
-如果只统计部分成员，它就不是聚合。
+`register-value` 把大量本来就是 direct 的寄存器值补进了聚合：截至 2026-11-14 的读数（语料 685 例、
+构建指纹 `72395752`）是 `locals-placement.direct` 从 124 到 6,937；当前语料规模已变，这个数字只作
+历史读数，现行口径以计数等式为准。这个变化不是判据变化，而是把既有答案记全 —— 一个聚合如果只统计
+部分成员，它就不是聚合。
 
 `locals-placement` 与帧布局的关系：
 
@@ -411,23 +433,28 @@ locals-placement.frame  = alloc.frame + call-result.frame
   零宽容器不建槽；零宽 `loop-switch` 操作数不计数。
 - 零宽寄存器值定义不进 `register-value-placement.total`：它永远拿不到槽，总是 direct，算进分母
   只会让这一档虚高。
-- `alloc` 是例外：零宽 local 仍保留帧槽，因为地址本身是可观察的，`@intFromPtr(&x)` 必须跨挂起
-  保持稳定。
+- `alloc` 是例外：**被判进帧的**零宽 local 仍保留帧槽，因为地址本身是可观察的，`@intFromPtr(&x)`
+  必须跨挂起保持稳定；同段且无逃逸的零宽 local 仍可留栈。
 
 ## 11. 源码锚点
 
-- `PlanTables.collectSites` / `PlanTables.collectStorage` / `PlanTables.collectCallResults`：收集
-  call site、value container、alloc、yield resume value、loop-switch operand，并在发射序的 users
-  index 就绪后定下 call result 的交付策略。
+- `PlanTables.collectSites`（含 `collectValueContainers`）与 `PlanTables.collectStorage`：收集 call
+  site、value container、`alloc` 与 yield resume value；`PlanTables.collectCallResults` 在发射序的 users
+  index 就绪后定下 call result 的交付策略。loop-switch operand 由 `BodyPipeline` 调
+  `BodyTree.collectTaggedMembers(..., .loop_switch_br, ...)` 收集，再交给 `SlotLayout.placeLoopSwitchOperands`。
 - `SlotLayout.init`：实际决定 `stack` / `frame`；append 每个类别的槽（每个都带
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `CallResultTarget` / `targetAcceptsCalleeResult` / `storeAcceptsCalleeResult`：direct 的三种目标与类型/volatile
-  检查；dispatch 另记在 `PlanTables.dispatch_delivery`。
+- `Delivery.CallResultTarget` / `Delivery.targetAcceptsCalleeResult` / `Delivery.storeAcceptsCalleeResult`
+  （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查；store 还要经过
+  `Delivery.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch 另记在
+  `PlanTables.dispatch_delivery`，由 `Delivery.dispatchAcceptsCalleeResult` 查类型。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。
+- `BodyPrologue.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
+  锚点；事件为 `spill-load`、`payload-load` 与 `call-result-load`。
