@@ -958,9 +958,10 @@ fn dominanceHolds(enter: []const u32, exit: []const u32, dominator: u32, block: 
     return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
 }
 
-/// `no_position` names a node no position of the emitted body carries; `no_node` names a node the
-/// emission order does not have. They are different answers to different questions, so they are
-/// different values.
+/// `no_position` is the "no run" answer in the per-node position tables (`first_pos`, `last_pos`);
+/// `no_node` is the "no such node" answer for node ids. Both spell `std.math.maxInt(u32)`: one
+/// sentinel in two domains, kept under two names so a reader can tell which question an answer
+/// belongs to. Never compare one domain's sentinel against the other.
 const no_position: u32 = std.math.maxInt(u32);
 
 /// Assert that `SuspensionGraph` and the emitted body describe the same control flow, in both
