@@ -35,7 +35,7 @@
   参与放置；它的替代与退役见下一条。
 - **验收与钉子**：形状“参数在循环前读一次、循环内再读一次，两者同段”；pre-opt IR 必须只有一条该帧
   字段的 load。现有 `param-load-placement` 的 preheader/prologue 计数不能单独当判据，需补 IR 钉或帧字段
-  load 计数。
+  load 计数。语义钉子已转正：`tests/zfn-param-body-before-loop.zig`；load 数钉待实现时补。
 - **live range 代价**：统一后 load 从 body reader 起活到循环末尾，比当前“body 一条 + preheader 一条”
   的两个短区间更长；但循环前 reader 本来必执行，动态 load 次数只减不增。
 
@@ -94,7 +94,8 @@
 - **验收与钉子**：形状“两个无条件顺序循环，各读同一个值一次”；pre-opt IR 只允许第一条 preheader
   load，第二条循环复用。参数与 `call-result` `.stack` 各需要一个 pin；同时保留“第一个循环可跳过”
   的反例，证明不会被错误合并。这是对 `maintenance.md` §1.2.8／§1.2.9 现行分组规则的扩展，落地时
-  同一批更新两节的规则与 `param-load-placement`／三个 load 门的落点断言。
+  同一批更新两节的规则与 `param-load-placement`／三个 load 门的落点断言。语义钉子已转正：
+  `tests/zfn-param-two-loops.zig`、`tests/zfn-call-result-load-two-loops.zig`；load 数钉待实现时补。
 - **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
   live range 变长。
 
@@ -153,6 +154,8 @@
 - **验收与钉子**：两个形状各一个 pin：`.stack` 两循环只允许一条续点 load；`if` 臂 + join 只允许一条
   分支前 load。`register-value-load`／`call-result-load` 的 `anchor_kind` 是闭集，新增锚点要同步
   `check-log-schema.py`、`failure-handling.md` 与对应门；`SpliceTables.LoadsBefore` 的落点注释也要改。
+  语义钉子已转正：`tests/zfn-call-result-load-two-loops.zig`（续点）、
+  `tests/zfn-register-value-load-branch-merge.zig`（分支点）；load 数钉待实现时补。
   分支锚点是对 `closed-issues.md`“分支汇合处的共同支配点（帧槽 load 的规则 C）”的补充：该行已判定
   “两臂互斥”不合并，本条是“条件臂 + join 后必执行 reader”的不同形状，不按那一行直接关闭。
 - **live range 代价**：交付续点 load 从续点活到最后一个 reader，分支点 load 从分支活到 join；动态次数
@@ -225,11 +228,26 @@
   一条 load；早于 defer 的 call result 与 block result 各一条。反例：`value_container`／`alloc` 在
   cleanup body 内写点之后读，仍保持 per-reader；多 store alloc 不共享；normal-exit 克隆的 reader
   不得被 key 到 cleanup entry。门要同时读 pre-opt IR 与 load 事件，cleanup 事件的 `body_id`／
-  `first_inst` 仍要能对账。
+  `first_inst` 仍要能对账。语义钉子已转正：`tests/cancel-cleanup-spill-read.zig`、
+  `tests/cancel-cleanup-call-result-read.zig`、`tests/cancel-cleanup-value-container-read.zig`、
+  `tests/cancel-cleanup-alloc-read.zig`；load 数钉待实现时补。
 - **边界**：这是从 `closed-issues.md` 移入的条目；旧判词“需要第二张控制流图”只适用于把 cleanup
   读并入环／case 分组的情形。单写槽的 cleanup entry load 只需要普通域的写点支配查询；如果该查询
   足够，不必维护 overlay。`param-cleanup-load` 的 params 放置不变；后续把它推广成通用 cleanup
   anchor，再决定是否并入 `param-load` 事件。
+
+### cancel cleanup 去特殊化：作为常规 body 前移
+
+- **想法**：把 cancel cleanup 从 `Air.ZCall.cleanup_off`／`cleanup_len`、`.cleanup_body`、cancel arm
+  拼接这一套，前移到 Sema，作为 zcall 后的常规控制流 body（`canceling` 判断 + 普通 body／exit），
+  使它和普通 exit 路径的 defer／errdefer 同形。
+- **动机**：可以消掉 `cleanupOwner`／`firstBodyMember`、`sameCleanupDomain`、`preheaderFor` 的
+  cleanup 拒绝、`EmissionOrder`／`InstLoc`／BodyPipeline／Emitter 的 cleanup 特殊路径；cleanup load
+  共享也能直接走通用 body 分组。
+- **待分析**：`canceling` 条件能否由 Sema 生成（它现在是 ABI／lowering 概念）；cancel 边是否仍需
+  专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
+  cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
+- **状态**：只记录方向，明天详细分析；不是已决定方案。
 
 ### 通用 load 引擎：单写槽的边界
 
@@ -281,7 +299,8 @@
   load 提到尚未投递的路径。至少先做“同一 body、同一投递、无后续 store”的基本情形。
 - **验收与钉子**：新 pin：一个 value container 在同一 body 内被两个 reader 读，pre-opt IR 只允许一条
   该 alloca 的 load；`value-container-placement` 的 `stack` 计数不变。container 的读回 load 没有事件，
-  需要 IR 钉或新增 load 事件（见最后一节）。
+  需要 IR 钉或新增 load 事件（见最后一节）。语义钉子已转正：`tests/zfn-value-container-two-reads.zig`；
+  load 数钉待实现时补。
 - **live range 代价**：load 从第一个 reader 活到最后一个被服务的 reader，替代每个 reader 一条；动态
   次数下降。
 
@@ -301,7 +320,8 @@
   明确 Debug 与 pass 计数不会受益。
 - **验收与钉子**：新 pin：`.stack` alloc 上两次读、无中间 store；pre-opt IR 只允许一条 load；中间
   有 store 或未知调用的反例保留两条。`alloc-placement` 的 `stack` 计数不变；若新增事件，同步
-  `check-log-schema.py` 与 `failure-handling.md`。
+  `check-log-schema.py` 与 `failure-handling.md`。语义钉子已转正：
+  `tests/alloc-two-reads-same-segment.zig`；load 数钉待实现时补。
 - **live range 代价**：保留的那条 load 从第一次读活到第二次读；动态次数下降。
 
 ### 交付目的地重读 param 槽
