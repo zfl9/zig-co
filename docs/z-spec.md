@@ -1,8 +1,8 @@
-# z-dialect 最终形态工作总纲
+# z-dialect 语言规范（z-spec）
 
-> 地位：z-dialect 收尾**唯一工作文档** ＝ 语义总纲（§1）＋ 收尾三决策（§2–§4）＋ 定案与出厂判据（§5）。
-> 用户定案 2026-09-05；10/10 确认关账（见 §5.3）。
-> 后续 z-dialect 工作只看本文档；语义补丁直接改本文档对应节。
+> 地位：语言语义、ABI、帧版式、窄拒绝清单与出厂判据的唯一权威定义。行为由 `tests/`／`tests-reject/` 与门钉住。
+> 过程、读数和待办不在本文：分别归 git、`perf-baseline.md`／`docs/discussions/`、`open-issues.md`；
+> 已评估不做的方向与重开判据在 `closed-issues.md`，工作纪律在 `conventions.md`。
 
 ## 0. 使用说明
 
@@ -12,7 +12,7 @@
 
 ### 0.2 范围
 
-- 在内：正确性（phase-1）→ 性能专题 phase-2（IR 指令会计验收＋spill/promote 精度收紧）。
+- 在内：语言语义、ABI、帧版式与验收口径；性能读数与取舍归 `perf-baseline.md`。
 - 在外：非 LLVM 后端（只搞 LLVM，其余 unreachable/todo 保持）；panic 路径（fatal/noreturn，
   与原生一致，天然在"运行正确"之外；普查带一个 panic 行为一致探针确认即可）。
 
@@ -22,23 +22,9 @@
 - `/tmp` 禁用；有价值探针进 `tests-probe/`；每步 commit。
 - fail-fast：未知形状响亮拒绝（LLVM TODO），绝不错码——剩余风险是进度风险，不是正确性风险。
 
-### 0.4 并入记录（编辑规则）
-
-并入前的原档只在 git 历史；下面的文件名只说明并入关系，不是活指针。
-
-- 语义 spec §1–§8 全文 → 本文 §1（标题降级，节号/交叉引用不动；另含三决策前瞻补丁行（entry／promotes／§1 §6.7，均已逐行标注，实施时转正））。
-- `2026-09-05-zpass-keepbody.md`、`-task-entry.md`、`-pointer-promotion.md` 全文 → 本文 §2–§4
-  （标题降级，节号不动；技术节逐字，仅 §2 §4 末补一条二分说明（已标注）；过程尾收敛为定案顺序见 §5.1／补丁已合入 §1，避免双源）。
-- 审计档 `2026-09-05-z-dialect-review.md` 为已落实档案（问题全部解决），不并入，见 §5.5。
-- 探针基线口径：47＝37 PASS＋10 REJECT（benign）＋0 crash。
-
----
-
 ## 1. 语义总纲（规范）
 
-> 状态：用户核对通过；这是后续代码实施的**总体指导方针**
-> 分支：z-dialect（源码树即本仓根：`src/`、`lib/`）；master 冻结为旧架构参考
-> 蓝图过程稿在 git 历史（§5.1-5.19 逐条定案记录）
+本节是用户可见语义与编译器合成类型的契约；lowering 判据在 §2–§4，验收口径在 §5。
 
 ### 1. 语言层（用户可见语法）
 
@@ -159,7 +145,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
                                           // 无 init ⇒ 以该类型的默认字段值初始化（≡ `Context{}`；
                                           // 某字段无默认值 ⇒ spawn 处编译错；零尺寸/`void` ⇒ 不写）；
                                           // 有 init ⇒ 钩子就地构造（见 §5.1 第 4 步）
-    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus, // 保留（§3 决策，见 §2 补丁）
+    entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus, // 保留字段（§3）
     alloc_align: u16,  // 保留（**分配对齐** = max(@alignOf(@Task()), frame_align(f))：@spawn 写入；
                        // free 需逐位相同的对齐（见下方“分配与释放契约”），帧偏移则由它派生；
                        // A 是 2 的幂，最大可表示 32768；更大的 A 在 @spawn 点编译期拒绝）
@@ -278,7 +264,7 @@ Frame(f) = {
                // 槽的声明对齐取所有候选 `abiAlignment` 的最大；调用点内 bitcast 到各自 callee
                // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃；布局对应旧 C 原型的 child union）
 };
-// 无 result 字段！结果由发起者提供的 result 指针承接（见 §5.2 与 result 指针模型条）
+// 无 result 字段！结果由发起者提供的 result 指针承接（见 §1 §5.2 与 result 指针模型条）
 ```
 
 #### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
@@ -519,7 +505,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 
 #### 5.4 @resume(t, arg)
 1. store arg → task.state = .resuming(arg)
-2. 经 `t.entry` 间接 call root zfn 的 lowered zfn（§3 决策，2026-09-13 已实施）→ 入口 dispatch（root frame = task + `alignForward(@sizeOf(@Task()), t.alloc_align)`，
+2. 经 `t.entry` 间接 call root zfn 的 lowered zfn（§3）→ 入口 dispatch（root frame = task + `alignForward(@sizeOf(@Task()), t.alloc_align)`，
    root frame.pc）→ 从恢复点继续
    - 沿 zcall 链**递归下潜**（root→一层→二层→…→leaf，每级 lowered zfn 自己 dispatch 自己的 frame.pc）
    - 最终到上次 @yield 的 leaf 恢复点 → @yield 醒来消费 arg（tag 保持 `.resuming`）→ 继续
@@ -653,11 +639,10 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果位置不被读取/消费/defer；
    cleanup 只含 plain defer，errdefer 不跑（见 §5.5.6 与 §5.5 第 7 条）
-7. **地址稳定性**（§4 决策，前瞻）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，
-   由提升集全覆盖保证合法程序中不出现（已实施 ✓：按地址派生闭包判定；同 segment 派生访问可留栈、
-   跨挂起访问、跨 segment 派生观察和任何逃逸进帧；行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／
-   `operand-walk`），不进帧；
-   `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状）。
+7. **地址稳定性**（§4）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
+   按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
+   行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
+   `tests/frame-addr-taken-cross-suspend.zig` 钉住四种跨挂起形状。
 8. **drive 实参的存活边界**（用户裁定 2026-11-04）✓：`&local` 交给 `@spawn`/`@resume`/`@cancel` 之后，
    指针只在**那一次 drive** 内有效 —— drive 的同步执行不会穿过 caller 指令流上的挂起点（segment 边界），
    所以“当前 segment 有效”的地址在整次调用内有效、之后不再有效。目标 task 在**后续 segment** 里再访问该地址
@@ -695,270 +680,65 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    提供诊断。TLS 实例的寿命仍属于宿主线程：线程结束（join）之后，任何 drive 再经过冻结的指针访问该
    实例都是 UB，与原生跨线程使用已释放地址同类。
 
-### 7. 工程纪律（2026-09-04 定案）
+### 7. 工程纪律
 
 > 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
 
 **分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
-**最小侵入**：`Sema 526`（`446` 连续 `z_*` 块 + `~80` 钩子）为 z 指令层必须下限——`getZTaskInfo` 合成 `@Task()`、`getZDriveStatusType`/`recordZUserRetType`/`zUserRetTypeOfCallee` 维护 `UserRet→DriveStatus` 边表、`7×zirZ*` 复用 `analyzeCall` 推导，`port` 时整块 `cp` 即可；其余 `tokenizer/Parse/Ast 20+`、`Zir 82`、`InternPool 16`、`Air 73` 均为定义/门禁，`LLVM 96` 仅 `4` 守卫。
-
 **命名/注释**：`z` 标记放在被限定的名词前（如 `getZTaskInfo`、`typeOfZFn`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
 ---
 
-## 2. keep-body：split-in-place 替代 flatten（2026-09-05 定案）
+## 2. 恢复点与值级数据流
 
-> 早期 flatten 方案（entry＋chunks 打散重排）定性为**走偏的中间态**，作废。
-> spec 自始就是 keep-body 语义（§1 §4／§1 §5 只讲 indirectbr＋恢复点，从无 chunk 概念）——
-> flatten 是实现走偏，**本决策零 spec 补丁**（除 §1 内已标"前瞻/决策"处）。
+suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 `switch(pc)` 与 `z_label`／`z_br`／`z_cond_br`，不新增跳转原语，也不使用 `blockaddress`／`indirectbr`。
 
-### 1. 动因
+### 2.1 值级 spill 判据
 
-- computed-goto（dispatch-v3）设计的本意即 Duff's-device 式：body 原样保留＋labels＋入口跳入
- （`~/ztask/src/z_task.hpp` 核心语义优势）。
-- deny-list（`src/z_lowering/BodyTree.zig` 的 `max_body_nesting` 注释 "嵌套体破坏扁平 chunk 分配"）自证：门限是为 flatten 实现服务的，
-  不是设计使然。flatten 与 dispatch-v3 自相矛盾。
+记 `S` 为 suspend 点、`R` 为其恢复块（split 后 `R` 仅经 `S` 可达；这里的 `R` 只是恢复块记号，返回类型一律写 `UserRet`）。对每条静态 use 边 `D → U`：
 
-### 2. 等价性（不另造跳转原语）
+- `U` 不从 `R` 可达 ⇒ 不改写（`S` 前执行，原值仍有效）。
+- `D` 支配 `S` ⇒ `store` 紧跟 `D`，`U` 改 `load`（`x=1; while(c){use(x); @yield;}` 若不在 `D` 后存槽，首遍读的是未初始化槽）。
+- 否则在 `R` 根子图里 `D` 支配 `U` ⇒ 不改写（环回会重算新值）；否则在 `S` 处 `store`、`U` 改 `load`（`if(d){D} S; U` 的 `d=false` 路径读旧值本来就是 UB）。
 
-- AIR 无 goto 是本质（Zig 源码无 goto；`br` 只能出块；全体消费者立于"块只能从头进入"）。
-  重签契约代价大、收益零——C 的 label 本来也只能落在语句前（表达式中间打不了），
-  suspend 点只能在指令边界，AIR 里不存在比 split 更原始的形态。
-- 对应表：resume 块头 ≡ label；入口 `switch(pc)`（稠密序号 ✓）≡ goto；
-  resume 块内指令原样 ≡ label 间 fallthrough；跳进循环体继续迭代 ≡ resume 块嵌循环体内＋back-edge 照走。
-- label/goto 的 AIR 拼写 = `z_label`/`z_br`/`z_cond_br`（唯一动态入口 = 标准 `switch_br`），不再加任何跳转原语。
-
-### 3. Split 规则
-
-- suspend 点（`z_yield`/`z_call` z 指令）所在 body 一切两半：head 尾合成 `store pc＋ret`，
-  后半即 resume 块（块头 = label），id 进 indirectbr 目标表。
-- resume 块可嵌任意深度（if/循环/try 内皆可）；consumer 指令（z 指令作操作数者）随 head→resume
-  自然归属（指令搬家带走 payload 子树，AIR extra 索引结构保证）。
-- 同一 consumer 含多 suspend：迭代 split（先切出的 R 再切），求值序保持。
-
-### 4. Spill 数据流（完整规则；全目标唯一"写错不报错"处，一次写对＋组合矩阵验证）
-
-管线顺序：全 suspend 点发现 → 逐个 split（worklist，互不干扰）→ 最终 CFG 上算支配＋可达 → 放 stores/loads。
-支配信息 pass 自算（函数体小，迭代数据流足够，不依赖 Liveness）。
-记 S=suspend 点，R=其 resume 块（split 后 R 仅经 S 可达）。**此 `R` 是数据流证明里的 resume 块记号，
-与已退役的“返回类型 `R`”无关——返回类型一律写 `UserRet`**（代码与注释里也不用单字母缩写）。对每条静态 use 边 D→U：
-
-- U 不从 R 可达 → 不动（suspend 前执行，原值 alive）。
-- D 支配 S → **store 紧跟 D 之后**（S 处不再存，冗余；每路径经 S 必经 D，slot 恒最新），改写 U→load。
-  反例钉死本条不可缺：`x=1; while(c){use(x);@yield;}`——首遍 U 在 S 之前执行，
-  无 store@D 则读未初始化槽（straight-line 读 1，静默错）。
-- 否则（D 不支配 S）→ R-rooted 子图里 D 支配 U 则不动（resume 路上 D 重算，直连 fresh 值；
-  反例：`while(c){@yield;x=;use(x)}` 改 load 即错）；否则 S 处 store＋改写 U→load
-  （d-branch `if(d){D} S; U` 走此条：d=false 路径读垃圾＝straight-line UB，等价 ✅）。
-- 方向纪律：多存/多载（废操作）✅ 安全；漏存/误改写 ❌ 致命。与提升集"宁可多提"同源。
-- R 头物化（resuming payload load／result slot load）视为 R 内 def，走同一套规则。
-- 无家值专用：本节只管纯 SSA 值（算术结果/const/call 结果…）；有家变量（alloc）见 §4，
-  两者泾渭分明（`var x` 上浮 `x+=1` 跨挂起是搬家问题，不是拷值问题）。（2026-09-05 并入时补）
-
-### 5. 复用 vs 重写
-
-- 复用（占现有代码大头）：frame 版式（`pc`/`params`/`locals`/`child`）、param load、result 槽、drive 合成、
-  Task.entry、门卫、dispatch 原语、RefRewriter（use 扫描器继续用）。
-- 重写：chunk 分配＋跨 chunk 改写＋deny-list 整段删除（`if/loop/switch/try` 重获自由，错误传播语法连带恢复）。
-
-### 6. 窄拒绝（保留，合理；用户决策 2026-09-05）
-
-defer/errdefer 体内 suspend（退出路径内联，挂起劫持返回路径；用户决策 2026-09-05）、comptime 内原语（已有）、递归（已有）。
-（2026-09-20 追加，用户决策）任务头保留字段的写禁（`ctx` 除外）——详见 §5.2。
-其余一律不得拒——“合法程序零拒绝”是验收线。
-验收线补充（用户 2026-09-13 复述）：**普通 `fn` 改成 `zfn`、加 `@yield` 或 `zcall` 即可编译且运行正确
-（最小惊讶原则）**。据此，实现里任何“只准入标量／只支持某形状”的窄门都是 **NYI**，属待拆清单，不是设计边界；
-本节的窄拒绝是唯一的语义性拒绝清单。
-失败模式审计：每条拒法须 clean error（有定位），逐条探针钉死，零静默错。（并入时补）
-
-### 7. 风险
-
-- Liveness z-region 机制在嵌套 resume 块下重验（不可见 entry 边×循环，形状累积风险）。
-  定性：进度风险，非正确性风险（fail-loud：没兜住的形状变 TODO，不错码）。
-- 实施前提：本档＋entry＋promotion 三决策齐备（已齐）；边界普查先行（地图先行，零风险）。
-
-### 8. 与 spec 的关系
-
-- spec 自始就是 keep-body 语义（§1 §4／§1 §5 只讲 indirectbr＋恢复点，从无 chunk 概念）——
-  flatten 是实现走偏，**spec 零改动**。本文件是实现路线纠偏，不是语义变更。
-
-### 9. 状态
-
-已决策（7/8/9/10 用户确认 2026-09-05，关账），并已落地；后续状态见 `docs/open-issues.md` 的水线。
+方向纪律：多存／多载只是废操作，漏存或误改写是静默错。`R` 头物化（`.resuming` payload load、结果槽 load）按 `R` 内 def 走同一规则。纯 SSA 值走本节，有家变量走 §4；两者在帧里共用 `locals` 组，区别只在产出槽的判决。
 
 ---
 
-## 3. Task.entry：lowered zfn 入口指针（2026-09-05 定案）
+## 3. 任务入口
 
-> 跨函数 resume 的 zfn 身份问题：`@resume(t)` 的 t 若来自别的函数，
-> 当前函数静态不知道调哪个 root zfn 的 lowered zfn（同签名不同 f 共享同一 `@Task()` 类型）。
-> 旧状态 = 跨函数永久拒；本决策切到"Task 存 entry"，永久拒作废。
-
-### 1. 对标 ztask（语义等价）
-
-- `~/ztask/src/z_task.hpp:114`：`virtual bool do_resume() noexcept = 0`（另有 `terminate():117`）；
-  `:147` 每任务类型经宏 override。resume 经 **vtable 派发 = 函数指针间接调用**。
-- 本决策：把"虚表槽"拍平成 **Task 显式字段 entry**（Zig 无继承，拍平是唯一形态）。语义等价。
-
-### 2. 决策
-
-- **版式**：Task 头的保留字段 `entry`（现行逻辑索引 1，见 §2 的字段表；字段按名解析，
-  改版式只动 Sema 合成一处）。
-- **类型**（实现要点）：擦除签名 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`。
-  task/frame/result 逐一擦除为空指针——调用约定只依赖"三个指针位宽"，frame/result 具体类型
-  只在 lowered zfn 内部解引用，擦除后 direct call 改 indirect call，零成本 bitcast。
-  DriveStatus 共享 `z_drive_status_ty`，无需擦除。non-optional（spawn 必写，无 null 语义，不加判空分支）。
-- **写入**：仅 `@spawn` 展开（pass 合成）。spawn 点 callee 静态已知 → 取 lowered zfn 的符号地址 →
-  bitcast 擦除 → store。用户写入 → Sema clean error（store-field 门，实现时加）。
-- **读取**：仅 pass 侧 `@resume/@cancel` drive 合成（load → AIR `.call` 运行时 callee 间接调；
-  AIR call 天然支持运行时 callee，普通 fnptr 同款）。用户读取放行，用于观察（例如比较函数指针），
-  但读取不等于可以调用：经 `t.entry(...)` 调用绕过了 drive 状态机、resume 协议与取消门卫，属 UB。
-- **用户禁碰**：写禁（Sema 门）＋命名 `entry` 即保留信号；读放行。spawn 前 Task 内存不存在，
-  不存在"未初始化 entry 被读到"的窗口。
-
-### 3. 影响面（实施清单）
-
-1. Sema `getZTaskInfo`：Task 合成加 `entry` 字段（现行逻辑索引 1，见 §2 字段表）。
-2. pass spawn 展开：init 序列加 entry store（callee 符号→擦除→store）。
-3. pass drive 合成（`TaskDrive.emitSequence`）：callee 来源由"同体 spawn 链反查"改为"task.entry load"。
-   同体链可退化为断言/优化（entry 恒对得上），跨函数即通。
-4. Sema：用户 store `.entry` 拦截（clean error，有定位）。
-5. 零改动：`TaskHeadLayout.*` 常量、frame 版式、spawn_alloc（`@sizeOf` 自动计入 +1 ptr）、
-   DriveStatus/State、门卫、§1 §6 不变量。
-6. 附带收益：用户手搓 Task 字面量缺 `.entry` 即"missing field"编译错——天然防伪造，无需另加门。
-
-### 4. 与 spec 的关系
-
-- spec §1 §2 `@Task()` 增加 `entry` 字段（保留，用户不可写）；§1 §5.4 drive 调用点改为"经 entry 间接调 root zfn 的 lowered zfn"。
-- spec 补丁已合入本文 §1（`entry` 行＋§1 §5.4/§1 §5.5 驱动描述），实施时照此执行。
-
-### 5. 状态
-
-**已实施（2026-09-13）**。落地面：`Task` 的 `entry` 字段（现行逻辑索引 1） + lowering pass spawn 写入（`src/z_lowering/TaskSpawn.zig`） + drive 改为 `entry` load 后间接调用
-（驱动输入集全部从任务值类型推导：帧偏移/状态 union/结果载荷/entry）；用户形参从 zfn ABI 彻底抹除本就在
-codegen 侧实现（`llvm.zig` `iterateParamTypes` 的 `zig_index` 跳越 + `airArg` 的 undef 回退），已核对对齐。
-同体 spawn 链反查已删除（`spawnMarkerThroughJoin` 随之退役）。两个在账用例（`stress-100-tasks`、
-`task-alloc-count`）转正，另立最小钉子 `tests/resume-task-in-array.zig`。
+`@Task()` 的 `entry` 是保留字段（逻辑索引 1），类型 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`，`DriveStatus` 共享同一类型、无 optional（spawn 必写）。`@spawn` 把 lowered zfn 的擦除地址写入；pass 侧 `@resume`／`@cancel` 经 load 后间接调用来下潜。用户禁写；读取只用于观察——直接 `t.entry(...)` 绕过 drive 状态机、resume 协议与取消门卫，属 UB。spawn 前 task 不存在，没有“未初始化 entry”的窗口。
 
 ---
 
-## 4. 指针跨 suspend：自动提升进 frame（2026-09-05 定案）
+## 4. 局部地址提升
 
-> (a) 全拒否决（接受面不可接受，误伤 rodata 等安全代码）；(c) 否决（分析重，且 (b) 已覆盖其接受面）。
-> 本决策选 (b)：Zig 0.10 async 同款（var 按需进帧；相对 0.10"全进帧"，本方案按需提升，栈局部零成本不受影响）。
+有家局部的地址跨挂起即悬空，判据看**地址出处**而不是类型：任一从局部派生的存储访问或地址观察与定义不在同一 segment，或地址逃逸到分析跟不上的持有者，该局部就在首驱之前搬进帧（`locals` 组），`alloc` 本体改写为帧槽指针，所有使用路由到该槽。栈局部只在“地址不跨挂起”时可证；行走未枚举的引用由放置前的检查拒绝，不静默进帧。
 
-### 1. 问题（一句话）
-
-spill 拷的是地址，地址指向的栈内存在 suspend 点后失效——"拷地址"动作本身无意义。
-规则的输入不是"是不是指针类型"，而是"**地址出处**"（rodata/全局/frame/堆安全，栈悬空）。
-
-### 2. 决策：触发条件（变量级，须同时满足；用户确认 2026-09-05，关账）
-
-- (i) **任一 access 跨 suspend**：局部 `alloc` 的 load/store/取址/派生地址中有任一从某 R 可达
-  （前向 BFS；address-taken 只是子集——`var x` 在上、`x+=1` 在体内同样触发：var 有家（栈 slot），
-  suspend 拆家，体内 load 读死 slot，拷值救不了，必须搬家）；
-- (ii) **跨 suspend 存活**：该 access（或其派生）def→use 穿过 suspend 点
-  （可达判定复用 spill 的前向 BFS，同一套）。
-纯 SSA 无家值（算术结果/const/call 结果…）不走本条，走 §2 §4 的 D/U 规则——二分泾渭分明。
-
-### 3. 动作：出生即帧内
-
-- 该局部**本身**搬进 frame（占 `locals` 组的槽，与 params 同构；2026-11-03 更正：旧文写“尾部追加 promote 槽”，非独立的 promote 分区，进帧局部与其它局部存储同处 `locals` 组，见 §3.1）；
-  其 `alloc` 本体改写为帧槽指针，所有 uses（var_ptr/load/store/取址）路由到帧槽。
-- **出生即帧内**，不是"先栈后搬"（中途搬地址会变）。实现含义：两趟——先定提升集，再统一改写
-  （与 decode/合成两阶段纪律一致）。
-- 不触发的一律不动：纯值局部走 spill（值拷贝）；地址不出且不跨 suspend 的留栈（帧不膨胀）。
-- rodata/全局地址：无 alloc，不触发，天然放行——(a) 的误伤 case 在 (b) 下不存在。
-
-### 4. 纪律（关键）
-
-- **宁可多提**：提升判定保守过头 = 帧稍大（正确）；漏提 = 悬空**静默错码**（与 spill 的 fail-loud
-  不同，提升没有响亮失败模式）。判定边界一律向多提倾斜＋组合矩阵验证。
-- **drive 实参按本次 drive 放置**：§6.7 第 8 条把 `&local` 交给 `@spawn/@resume/@cancel` 之后
-  的可用性限制在那一次 drive（越界是 UB）。放置按地址闭包检查 drive 实参的 segment：本次 drive 与定义同
-  segment 可留栈；跨 segment 使用是 UB，编译器不延长任何被指向对象的寿命。
-- 用户责任（编译器不另加门）：提升变量地址逃逸到全局、task 结束后继续使用 = use-after-free，
-  与原生逃逸同类 UB；`intToPtr` 伪造地址同理。
-
-### 5. 与不变量/其它机制的关系
-
-- §1 §6.3（除 spawn 零分配）✅：frame 一次分配，提升只增大帧尺寸，不新增分配。
-- 代价明示：① 隐式（用户看不出谁进了帧）；② 帧常驻变大；③ AIR 手术大（动 alloc 本体，
-  不是旁边加 store/load——这是相对 (a) 的主要成本）。
-- 与 spill 的分工：提升是前置**变量级**分类；剩余跨 suspend 值走 store-at-S/load-at-R
-  （**值级**拷贝）。槽分配统一（frame tuple：params → locals → child，见 §3.1）：两者在帧里是同一个
-  `locals` 组，区分它们的只有产出该槽的判决（`FrameSlotSource`）。
-- 槽对齐：帧槽的**类型**先给出其自然对齐（含带对齐的类型，如向量）；当**绑定**声明的对齐高于其类型的
-  自然对齐（`var x: T align(N)`，该声明只存在于 AIR 的**指针类型**里）、或 child 槽需容纳的**最严子帧对齐**
-  高于“最大子帧”自身的对齐时，该槽携带**逐字段声明对齐**（`TupleTypeInit.field_aligns`，默认关：不带对齐的
-  tuple 其 extra/key/hash 逐字节不变）⇒ 帧字段偏移与帧自身对齐同时抬升（版式内部取“声明值与类型自然对齐的
-  **较大者**”⇒ “声明值 ≥ 自然对齐”不是隐含前提，而是自明的），而槽的**访问指针类型仍是自然指针**
-  （`EmittedBody.check` 只接受自然指针；地址由版式保证，用户级的对齐声明则由程序自己的 `@alignCast` 表达）。
-- 正交：defer/errdefer 窄拒绝（§2 §6）、Task.entry（各管各）、门卫、drive。
-
-### 6. 实施清单（粗，前提：keep-body 落地后）
-
-1. 提升集判定（address-taken 扫描 × 跨 suspend 可达，两趟之第一趟）。
-2. frame 追加 local 槽（`locals`；如需版式常量届时加）。
-3. alloc 本体改写（全 uses 路由帧槽；注意 `1+idx` 派生规律保持）。
-4. 与 spill/drive 对接＋组合矩阵（循环×分支×取址位置×派生形状）验证。
-
-### 7. 与 spec 的关系
-
-- spec §1 §3 Frame `{pc,params,locals,children}` → 说明进帧 alloc 占 `locals` 组（旧称 promotes 分区）；§1 §6 加"地址稳定性"不变量
-  （提升变量地址跨 suspend 稳定；栈地址跨 suspend = 非法/UB，由提升集全覆盖保证不出现合法程序）。
-- spec 补丁已合入本文 §1（`locals` 行＋§1 §6.7），实施时照此执行。
-
-### 8. 状态
-
-已决策，并已落地；后续状态见 `docs/open-issues.md` 的水线。
+- **出生即帧内**，不是先栈后搬：中途搬地址会改变它。
+- **向多提倾斜**：帧稍大是正确代价，漏提是悬空静默错码；纯 SSA 值不走本条，走 §2。
+- 槽的类型给出自然对齐；声明对齐更高、或 child 槽需容纳更严子帧对齐时，槽携带逐字段声明对齐（`TupleTypeInit.field_aligns`，取声明值与自然对齐的较大者），访问指针仍是自然指针。
+- 用户把提升变量的地址逃逸到全局、task 结束后继续使用，是原生 UB；`intToPtr` 伪造地址同理。
 
 ---
 
-## 5. 收尾定案与出厂判据
+## 5. 出厂判据
 
-> §5.1／§5.3／§5.4 以定案过程为主（§5.1 第 7 步的“零拒绝 → 出厂”仍现行）；
-> §5.2（窄拒绝清单）、§5.5（状态）、§5.6（deliveness）是**现行判据**。
+出厂条件：零拒绝（仅 §5.2 清单例外）＋ Debug／ReleaseFast／ReleaseSmall 三档行为一致。窄拒绝清单与验收口径以本节为准；当前水线见 `docs/open-issues.md`。
 
-### 5.1 定案顺序（用户确认 2026-09-05，关账）
+### 5.2 窄拒绝清单
 
-0. 边界普查（含 panic 行为一致探针）——地图先行，零风险；`tests/` 321 资产即形状库，普查 = phase-1 第 6 项的前置侦察
-1. split-in-place＋spill 数据流（支配自算；§2 §4 完整规则，一次写对＋组合矩阵）
-2. drive 泛化（Task.entry：spawn 写＋drive 读＋Sema 写门；§3 实施清单）
-3. pointer promotion（提升集＋alloc 本体改写；§4 实施清单）
-4. 窄拒绝门＋失败模式审计（§2 §6 清单，每条 clean error＋探针钉死，零静默错）
-5. 321 tests 复活（phase-1 第 6 项）＋探针转正（phase-2 第 8 项）
-6. spec 补丁核对（§1 内 entry/promotes 前瞻行转正；keep-body 零补丁）＋新版式/tag 常量审计
-7. 验收：零拒绝（窄清单除外）＋Debug/ReleaseFast/ReleaseSmall 三档行为一致 → 出厂
-8. phase-2 性能专题（IR 指令会计验收＋spill/promote 精度收紧；phase-1 保守正确优先。
-   已知冗余候选：prologue 每次 resume 重载 params；多存/多提收紧）
-
-### 5.2 窄拒绝清单（用户决策 2026-09-05；其余一律不得拒）
-
-defer/errdefer 体内 suspend、comptime 内原语、递归。
-（2026-09-20 追加，用户决策）**任务头保留字段的写**：`@Task()` 的 `entry` / `alloc_align` / `alloc_size` /
+defer/errdefer 体内 suspend（挂起会劫持退出路径）、comptime 内原语、递归。除本清单与下列保留字段写禁外，合法形状一律不得拒。
+把普通 `fn` 改成 `zfn`、加 `@yield` 或 `zcall` 后必须能编译且运行正确（最小惊讶原则）；实现里“只准入标量／只支持某形状”的窄门是待拆的未完成项，不是设计边界。
+每条拒法必须给出带定位的 clean error，并由探针钉死，零静默错。
+（用户裁定，2026-09-20）**任务头保留字段的写**：`@Task()` 的 `entry` / `alloc_align` / `alloc_size` /
 `state`（含 `state.done = x` 这类穿透）/ `canceling` 在用户代码里**禁写**，**读**全部合法；
 `ctx` 是唯一可写字段。这五个分别是 drive 层的调用目标、分配对齐（释放需逐位相同；帧偏移由它派生）、
 释放长度、驱动协议状态与取消位
 ——用户写会破坏驱动或内存安全，而后两者由 pass 在 lowering 期量得，用户不可能给出正确值。
 守卫覆盖前端能看见的直接 store 形态（含整头 `t.* = v`）——它只看 `storePtr2` 的指针链，**不要求密不透风**：地址经**函数参数**离开跟踪链（callee 在其指针参数上写）与绕过 store 路径的写（如 `@memset`）**不在覆盖范围**，文档如实声明边界、不假装字段安全（防呆为主，不追求形式化证明）；而 `const p = &t.canceling; p.* = true` 这类**常量别名仍被拦**（Sema 仍解析到同一条字段指针指令；2026-09-30 实测）。
-"合法程序零拒绝"是 phase-1 验收线（按此条，写保留字段的程序即不在"合法"一侧）。
-
-### 5.3 确认关账表（2026-09-05，10/10）
-
-keep-body／split≡label 不另造原语／Task.entry／指针(b)＋触发拓宽／defer+errdefer窄拒／
-仅LLVM／panic出目标外／phase分期／spill三档规则／普查第一刀＋清单完备／IR会计验收。
-
-### 5.4 基线与已落实项
-
-- 探针基线口径：47＝37 PASS＋10 REJECT（benign，Sema 拒绝探针）＋0 crash。
-- spec 的三处补注：§1 §5.2 责任条款／§1 §5.5 无标记／§1 §4 门卫局限。
-- Task/Frame 字段字节最优（对齐锁定，省无可省）；性能杠杆只剩按需精度（phase-2）。
-
-### 5.5 状态
-
-施工已结束；本文档保留为语义与决策的权威记录，当前状态见 `docs/open-issues.md` 的水线。
+"合法程序零拒绝"是验收线（按此条，写保留字段的程序即不在"合法"一侧）。
 
 ### 5.6 liveness 与 deliveness（2026-09-30，用户确认）
 

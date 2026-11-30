@@ -16,7 +16,7 @@
 本文不复制数字，避免第二份会过期的状态。
 
 后端：**仅 LLVM**（自研机器码后端已移除，C 后端只用于 bootstrap）。尚未打 tag；出厂判据见
-`docs/z-spec.md` §5.1，当前水线见 `docs/open-issues.md`。
+`docs/z-spec.md` §5，当前水线见 `docs/open-issues.md`。
 
 **诚实边界**：零拒绝是**语料测得**的，不是对任意合法程序的证明；语言本身有一份窄的**契约性拒绝清单**
 （`defer`/`errdefer` 内挂起、comptime 内标记、递归等），见 spec §5.2 与 `docs/z-guide.md`。
