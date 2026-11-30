@@ -1,7 +1,7 @@
 // Argument evaluation order does not decide the gear; the record that reads the value does. Both
 // arguments of this ordinary call are operands of the one `call` record, and that record runs after
 // the second yield resumes -- so the first value's only reader stands behind a suspension (frame,
-// one save, one `spill-load` at its continuation) while the second is still in its own segment
+// one save, one `resume-value-load` at its continuation) while the second is still in its own segment
 // (direct). A one-argument call reads its value in that value's continuation segment and stays
 // direct; the shape with two yields is what separates the two.
 const std = @import("std");

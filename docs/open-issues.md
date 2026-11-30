@@ -10,7 +10,7 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### 发射后边集同构断言未实现（待裁定）
+### 发射后边集同构断言未实现（已定向：Debug 断言）
 
 **现状**：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链派生控制流边，节点是
 `EmissionOrder.order` 的索引；发射后没有任何代码把这张派生图的边集与 `EmittedBody` 的 block
@@ -24,17 +24,20 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 `classifyCrossing` 的 `.crossing` 可能回答 `.none`，值留在寄存器／栈上，resume 后读到旧存储；
 `EmittedBody.check` 也救不了，因为没有生成 load 就没有东西可检查。现行机械保证是静态的
 `suspension-graph-arms` 门（每个控制流 tag 必须被分类，期望集由上游 `Liveness.analyzeInst` 派生）
-加语料钉子；门检查“tag 有没有臂”，不检查“臂连到的后继是否与 emitter 一致”。
+加语料钉子；门检查“tag 有没有臂”，不检查“臂连到的后继是否与 emitter 一致”。三条 load 共享路径
+（`register-value-load` 与 `resume-value-load` 的共享锚点、`call-result-load` 的 `.stack`/`.frame`
+分组）现在都把 `.crossing == .none` 当作共用 load 的前提，所以漏边这一面比只有 spill 一档时更大：
+漏一条边会让一条共用 load 站到 resume 之后。
 
-**待裁定**：二选一，做完在同一批更新 `2026-11-09` §3.5：
+**定向（用户裁定 2026-11-30）**：做 Debug 期断言，选项 2（判定不做）不再保留：
 
 1. 实现 Debug 期断言：在 `EmittedBody.check` 已有的 block 扫描旁，把派生 successor 映射到 block，
    或按边上的指令对比较，不一致走 `abortCompilation`／`FailureChannel`；
-2. 判定不做，把 §3.5 改成“未实现，现行保证是静态门加语料”，并在 `closed-issues.md` 记重开判据。
 
-**验收（若实现）**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
+**验收**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
 `suspension-graph-arms` 仍绿），Debug 构建必须在该断言处报错；全量 `run-tests` 与门集合不回归。
-**回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`。
+**回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`、
+三条 load 门（`spill-load`、`payload-load`、`call-result-load`）。
 
 ### 支配措辞与记录归属待回写
 
@@ -74,10 +77,10 @@ go to the verifier”，不需要改。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `67b3d17ce245857e6215ad3f317faca5a228bd85747badf4468ab1073d832ef0`
+指纹 `aec8a38f3bd68173a3451fe2ee7e370bbf394431175017d0d3159b791a635eb6`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-29）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；

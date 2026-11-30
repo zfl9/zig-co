@@ -1,7 +1,7 @@
 // The resume value is read by the `switch` operand in the segment that resumes past the yield, so it
 // takes the direct gear: no frame slot, no save, and each read becomes a load from the driver's
-// `.resuming` payload. Its reads are grouped like a slot's and reported through `payload-load`;
-// `spill-load` is absent because no frame slot is involved.
+// `.resuming` payload. Its reads are grouped like a slot's and reported through `resume-value-load`;
+// `register-value-load` is absent because no frame slot is involved.
 const std = @import("std");
 
 pub const ZContext = struct {

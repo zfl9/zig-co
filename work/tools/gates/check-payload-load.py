@@ -10,11 +10,11 @@ the body repeats inside one drive, and one per reader when no shared anchor orde
 of an `if` run on separate paths, so each arm keeps its own load).
 
 The per-reader shape is not an error: it is the shape the grouping refuses to share, and the
-`payload-load` line reports it, so a definition whose readers no anchor serves reads as `loads`
+`resume-value-load` line reports it, so a definition whose readers no anchor serves reads as `loads`
 equal to `uses` rather than as a silent zero.
 
-This gate reads the pre-optimization IR of the corpus cases plus the `payload-load` lines of their
-compile logs:
+This gate reads the pre-optimization IR of the corpus cases plus the `resume-value-load` lines of
+their compile logs:
 
   * two readers in one segment: one payload load for both, at the earlier reader;
   * two readers in the two arms of an `if`: one load per arm, each in the arm's block. A shared
@@ -29,7 +29,8 @@ The payload pointer is found structurally: a `getelementptr` into the task's `.r
 own base is a `getelementptr` into the task parameter. The count of loads through it must equal the
 `loads` the count line reports, every one of those loads must be read by another instruction (a load
 nobody reads is what a reader re-pointed by another rewrite leaves behind), and each reader must be
-laid down after the load -- the load has to run first, which is the whole claim of the entry anchor.
+laid down after the load -- the load has to run first, which is the whole claim of the shared
+anchor.
 
 Blind spots, by construction:
   * the payload pointer test keys on the union type name the task layout gives it, so a case whose
@@ -57,10 +58,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-payload-load"
-# case, the (uses, loads) pair its one `payload-load` line has to report, the anchor kind that line
-# names, and the shape whose position the gate also pins: `shared` (one load for several readers),
-# `per_arm` (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the
-# load is hoisted to the loop's preheader).
+# case, the (uses, loads) pair its one `resume-value-load` line has to report, the anchor kind that
+# line names, and the shape whose position the gate also pins: `shared` (one load for several
+# readers), `per_arm` (one load per arm block), `one_reader` (the load lives in the reader's arm),
+# `loop` (the load is hoisted to the loop's preheader).
 CASES = (
     ("zfn-payload-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-payload-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -68,7 +69,7 @@ CASES = (
     ("zfn-payload-load-loop", (1, 1), "container", "loop"),
 )
 EVENT = re.compile(
-    r"payload-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 GEP = re.compile(
@@ -191,7 +192,7 @@ def main(argv: list[str]) -> int:
         events = list(EVENT.finditer(log))
         if len(events) != 1:
             sys.exit(
-                f"{case}: {len(events)} payload-load line(s), expected 1: either the direct "
+                f"{case}: {len(events)} resume-value-load line(s), expected 1: either the direct "
                 "placement stopped being counted, or the case gained a second resume value"
             )
         event = events[0]

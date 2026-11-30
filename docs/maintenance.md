@@ -307,9 +307,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   入口都站在它之前吗”：多个根只要都符合即可，`zcall` 续点同时从发起它的 entry 可达，按根数判定会
   把这种环全部挡掉。`preheaderAdmissible` 是它唯一的调用点（`preheaderFor` 与形参的非头 reader
   都经它）：preheader 的充要条件是“每个能到达容器的 drive 入口都在它之前”，不是“只有一个根”。
-  同一函数还答第二问（`anchorReachesInSegment`），并在进查询之前豁免头 reader（`user == container`）：
-  头的读是 head label 之前的初始 store，dispatch 跳到 head label 不重跑该 store，臂内的续点也不
-  重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
+  `preheaderAdmissible` 在同一处回答第二问（`anchorReachesInSegment`），并在进查询之前豁免头
+  reader（`user == container`）：头的读是 head label 之前的初始 store，dispatch 跳到 head label
+  不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
@@ -413,7 +413,11 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `cycleContainer` 相同（最外层环）、`def_node < container_node`（store 在容器指令之前，容器体内的
   def 因此被拒）、`driveRootsAtOrBefore(entry_root, container_node)`（每个能到达容器的 drive 入口都
   站在容器之前），以及 `anchorReachesInSegment(container, member)` 对每个非容器自身组员成立。
-  `loop_switch_br` 自己是容器时该组员跳过这条查询（它不是读，且派发跳回头部会重跑它前面的 load）。
+  `loop_switch_br` 自己是容器时该组员跳过这两条查询：head 也是它自己的 reader（`switch (n)` 在
+  initial store 处读 `n`），而 head label 由 `emitSwitch` 在 `loads_before` 的 load **之后**发出，
+  dispatch 跳到 label 不重跑 initial store、也不重跑 preheader load；臂内的续点同样不重执行 head，
+  所以 preheader load 在每条读该值的路径上都已执行。非头 reader 的 root 判据仍由
+  `zfn-spill-load-root-in-loop` 钉住。
 - `BodyPrologue.installGroupedLoads`：三处共用这一份发射——每锚点一条 `appendLoad` +
   `loads_before.add` + 全组 `redirectRead`，返回 `LoadSummary` 供调用方打印自己的计数行（事件名的字面量
   必须留在 `log` 调用处，`check-log-schema.py` 只认字面格式串）。`redirectRead` 内置“必须替换到引用”的
@@ -448,9 +452,10 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   block/父体），不能被支配的仍各留一条。`ret`／`container`／`store`
   三个直投形状不进这里：它们没有我们铺的 load（`Delivery.CallResultTarget`），容器的读者归
   `placeContainerReads`。
-- 日志：`spill-load` 逐 def 一行（`def`/`anchor`/`anchor_kind`/`uses`/`loads`），只在至少一条 load
-  时打印；`payload-load` 同形，服务 `yield_direct` 半边（同一个 `@yield` 只出现在其中一行）；
-  `call-result-load` 同形，服务 `call_result` 的读回，三个挡位都报。`anchor_kind` 是闭集
+- 日志：`register-value-load` 逐寄存器值 def 一行（`def`/`anchor`/`anchor_kind`/`uses`/`loads`），
+  只在至少一条 load 时打印；`resume-value-load` 同形，逐 `@yield` 一行，frame 与 direct 两种放置
+  共用这个事件（同一个 `@yield` 只出现在其中一行）；`call-result-load` 同形，服务 `call_result`
+  的读回，三个挡位都报。`anchor_kind` 是闭集
   `def_reader`／`continuation`／`body_first`／`container`，一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `uses > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
@@ -476,7 +481,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   parent-arm／parent-loop 要求祖先 reader 的 load 服务子 body 的 reader。十一个 pin 是
   `tests/zfn-call-result-load-{same-segment,if-arms,frame,one-reader,loop,loop-resume,dispatch,labeled-block,labeled-block-break,parent-arm,parent-loop}.zig`。
 - `work/tools/gates/check-payload-load.py`（门 `payload-load`）读 4 个 pin 的 pre-opt IR 与
-  `payload-load` 计数行：payload 指针按“task 参数 → `.resuming` union 字段 0”的 GEP 链定位，断言
+  `resume-value-load` 计数行（direct 半边）：payload 指针按“task 参数 → `.resuming` union 字段 0”的 GEP 链定位，断言
   IR 里通过它的 load 数 == 计数行、每条 load 都被读、每条 reader 都铺在 load 之后、`anchor_kind`
   与该 pin 的形状对得上（同 body 两读是 `body_first`，兄弟臂是两条 `def_reader` 且分处两个 block，
   单 reader 在 `if` 臂内是 `def_reader` 且 load 在分支之后的 block 内，环内单 reader 是 `container`

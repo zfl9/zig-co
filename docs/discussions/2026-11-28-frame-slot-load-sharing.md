@@ -7,8 +7,13 @@
 >
 > 相关：`docs/maintenance.md` 的形参 load 条目（四态放置，本文复用其判据与发射骨架）、
 > `docs/discussions/2026-11-04-placement-family.md`（放置家族与计数形）、
-> `docs/failure-handling.md`（`spill-load` 事件要加进诊断行清单）、
+> `docs/failure-handling.md`（`register-value-load`／`resume-value-load` 事件要加进诊断行清单）、
 > `work/tools/gates/check-zfn-param-load.py`（新门 `check-spill-load.py` 的形状模板）。
+>
+> **事件名（2026-11-30）**：`spill-load` 拆为 `register-value-load`（寄存器值）与
+> `resume-value-load`（frame 与 direct 两个 gear 共用），`payload-load` 并入后者；门名
+> `spill-load`／`payload-load` 保留（它们描述存储家族）。本文正文的机制描述用现行名，§10 的落地
+> 步骤与引用的读数保留当时的名字。
 
 ## 1. 结论摘要
 
@@ -233,7 +238,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
   判据（§10 第 9 步）。
 - 引擎抽一份：`ReadGroup`/`ReadGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
   全组 `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`；每个调用方打印自己的
-  计数行（`spill-load`／`payload-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
+  计数行（`register-value-load`／`resume-value-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
   `check-log-schema.py` 只认字面格式串。`redirectRead` 的 `alwaysAssert` 就是“每个组员的重定向真的
   落到了引用”那条断言。`ParamReaders` 没并进来：它的 cleanup／cycle 分类回答的“reader 的执行上下文”
   与这三个 source 的证据不同，并进来只会让两套判据共用一个外壳。
@@ -251,12 +256,12 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 第一步只加读数、不动发射，才能把“优化发生了”和“漏了一个 use”分开；这一步先单独落地，后续两级
 各自带读数与钉子。
 
-**事件**：`spill-load: def=… anchor=… anchor_kind=… uses=… loads=…`，per-def 一行，只在至少一条
-load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor_kind` 是闭集：`def_reader`
-（per-reader 回退）／`continuation`（写点在续点的 per-reader 回退）／`body_first`（规则 A）／
-`container`（规则 B）；direct 存储的入口锚点已退役，它同样只报这四枚。回退形态也要报——否则“没共享”与
-“没读数”分不开。一个 def 的 load 分处多个锚点时，这一行报最早的那条（按发射位置）。另两个存储各有
-一行同形事件：`payload-load`（direct resume value）与 `call-result-load`（call result 的读回，三个
+**事件**：`register-value-load: def=… anchor=… anchor_kind=… uses=… loads=…` 与
+`resume-value-load: …`（同形），per-def 一行，只在至少一条 load 时打印（缺行即零，与现有 placement
+事件同约定）。`anchor_kind` 是闭集：`def_reader`（per-reader 回退）／`continuation`（写点在续点的
+per-reader 回退）／`body_first`（规则 A）／`container`（规则 B）；direct 存储的入口锚点已退役，它
+同样只报这四枚。回退形态也要报——否则“没共享”与“没读数”分不开。一个 def 的 load 分处多个锚点时，
+这一行报最早的那条（按发射位置）。第三个存储是同形的 `call-result-load`（call result 的读回，三个
 挡位都报），同一个定义只出现在属于它的那一行。同步面：
 `work/tools/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
 诊断行清单。
@@ -266,11 +271,11 @@ load 时打印（缺行即零，与现有 placement 事件同约定）。`anchor
 （批量 unit 会共享泛型实例），跨语料规模不可直接相减；判据是同一 case 集与 unit 组成的配对读数。
 
 **门**：`work/tools/gates/check-spill-load.py`（挂 `work/gates.sh` 的 `spill-load`），形状照
-`check-zfn-param-load.py`：读九个 pin 的 pre-opt IR ＋ `spill-load` 计数行，保留它踩出来的两条要求
-（每条 spill load 的结果必须被读；静态 load 数与计数行精确相等），再加“`anchor` 在 `def` 之后”
-（位置判据，两个字段都是指令号，所以这条就是 `anchor > def`）与每个 pin 的 `(uses, loads,
-anchor_kind)` 与落点（reader／preheader）。`sweep-gate-teeth.sh` 有两条 red-path 案例：删掉计数行，
-以及给 IR 里该槽补一条 load。
+`check-zfn-param-load.py`：读十个 pin 的 pre-opt IR ＋ `register-value-load`／`resume-value-load`
+计数行，保留它踩出来的两条要求（每条 frame-slot load 的结果必须被读；静态 load 数与计数行精确
+相等），再加“`anchor` 在 `def` 之后”（位置判据，两个字段都是指令号，所以这条就是 `anchor > def`）
+与每个 pin 的 `(uses, loads, anchor_kind)` 与落点（reader／preheader）。`sweep-gate-teeth.sh` 有两条
+red-path 案例：删掉计数行，以及给 IR 里该槽补一条 load。
 
 **钉子**（正反成对，文件名 `tests/zfn-spill-load-*`）：
 
@@ -309,7 +314,7 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 `placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
 这个 reader 过滤；`placeReads` 继续服务容器与调用结果。
 
-`yield_direct` 半边（`payload-load`，`placeDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
+`yield_direct` 半边（`resume-value-load`，`placeDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
 每次 dispatch 重写的 `.resuming` payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为
 它写的那一段里，所以锚点取该段的 reader 或环容器 preheader——覆盖 reader 的最早 anchor（`body_first`，
 同 body 或被它支配的 block/父体都算）、drive 内重复的组取容器（`container`）、没有覆盖锚点时每
@@ -386,12 +391,14 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 - **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
   两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
-## 12. cleanup body 的 spill user：判据缺失（本次不做）
+## 12. cleanup body 的帧槽 reader：不做（判词在 closed-issues）
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内（§4 第 1 条）。给它做共享需要一条只服务放置的
-overlay 图（cancel 边 ＋ 每任务至多一次的入口语义），本次不做：把 overlay 加进共享图会翻转
+overlay 图（cancel 边 ＋ 每任务至多一次的入口语义）；把 overlay 加进共享图会翻转
 `classifyCrossing` 的判据，而独立 overlay 又是一份与主图并行维护的控制流模型。cleanup 体里的
-spill user 保持 per-user load，`spill-load` 事件据实报 `anchor_kind=def_reader` 与多 load。
+帧槽 reader 保持 per-reader load，`register-value-load`／`resume-value-load` 据实报
+`anchor_kind=def_reader` 与多 load。判词与重开判据在 `closed-issues.md` 的“cleanup body 的帧槽
+reader 共享”行；这里只留机制。
 
 ## 13. 与 `open-issues.md` 的关系
 

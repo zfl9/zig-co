@@ -1,6 +1,6 @@
 // The suspension really has to stand between the resume value and its reader for the frame gear to
 // win: `x`'s only read is the store into `v`, which is laid down after the second yield, so `x` takes
-// a frame slot the save fills at its own continuation (`spill-load`, `anchor_kind=continuation`). The
+// a frame slot the save fills at its own continuation (`resume-value-load`, `anchor_kind=continuation`). The
 // second yield's value stays direct, and `v` -- an `alloc` whose first access is already behind the
 // second yield -- is promoted for its own reason.
 const std = @import("std");

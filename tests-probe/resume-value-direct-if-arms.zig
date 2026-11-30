@@ -1,5 +1,5 @@
 // The unordered case: two readers in the two arms of one `if`. The arms are separate bodies, so the
-// grouping gives each its own payload load (`payload-load ... uses=2 loads=2 anchor_kind=def_reader`).
+// grouping gives each its own payload load (`resume-value-load ... uses=2 loads=2 anchor_kind=def_reader`).
 // A single shared load would have to stand at or before the branch: one static instruction bought
 // with a longer live range, the trade `closed-issues.md` records as not taken.
 const std = @import("std");

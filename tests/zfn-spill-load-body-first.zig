@@ -1,5 +1,5 @@
 // Two reads of one spilled value sit in the same segment: the load belongs at the earlier reader
-// and serves both. `spill-load` reports one load for two readers, and both reads see the value the
+// and serves both. `register-value-load` reports one load for two readers, and both reads see the value the
 // pre-yield store parked.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

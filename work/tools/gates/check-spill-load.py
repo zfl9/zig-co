@@ -21,8 +21,10 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of ten corpus cases plus the `spill-load` count lines of
-their compile logs:
+This gate reads the pre-optimization IR of ten corpus cases plus the frame-slot load count lines of
+their compile logs. The two source kinds report under their own event names -- `register-value-load`
+for a register value, `resume-value-load` for a framed resume value -- and this gate owns the frame
+slot half of both, so it accepts either event:
 
   * two readers of one value in one segment: one same-body load for both;
   * two readers with a `@yield`, and two with a `zcall`, between them: two loads must stay, because
@@ -44,7 +46,7 @@ The IR count is the number of loads through the frame field the definition owns.
 structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
 value with a slot gives its slot; the program counter is excluded by identity, because a body with
 one suspension stores it once too -- and the multiset of those fields' load counts must equal the
-`spill-load` lines' `loads`. Every one of those loads must be read by something: standing in the
+`register-value-load` / `resume-value-load` lines' `loads`. Every one of those loads must be read by something: standing in the
 right block is not a placement, and a load nobody reads is what a reader re-pointed by another
 rewrite leaves behind.
 
@@ -72,8 +74,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-spill-load"
-# case, expected (uses, loads) per `spill-load` line, the anchor kinds those lines may name, and the
-# expected placement of the frame load. A case with more than one definition (a spilled register
+# case, expected (uses, loads) per frame-slot load line, the anchor kinds those lines may name, and
+# the expected placement of the frame load. A case with more than one definition (a spilled register
 # value beside a framed resume value) names the kinds it must stay within; the per-line pin is the
 # (uses, loads) pair, which is what grouping changes.
 CASES = (
@@ -90,7 +92,7 @@ CASES = (
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
 EVENT = re.compile(
-    r"spill-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"(?:register-value-load|resume-value-load): def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -264,12 +266,12 @@ def main(argv: list[str]) -> int:
         events = list(EVENT.finditer(log))
         if len(events) != len(expected):
             sys.exit(
-                f"{case}: {len(events)} spill-load line(s), expected {len(expected)}: "
+                f"{case}: {len(events)} frame-slot load line(s), expected {len(expected)}: "
                 "a definition stopped taking a slot, or a helper zfn started spilling"
             )
         got = sorted((int(event.group(4)), int(event.group(5))) for event in events)
         if got != sorted(expected):
-            sys.exit(f"{case}: spill-load (uses, loads) lines {got}, expected {sorted(expected)}")
+            sys.exit(f"{case}: frame-slot load (uses, loads) lines {got}, expected {sorted(expected)}")
         for event in events:
             kind = event.group(3)
             if kind not in ANCHOR_KINDS:
@@ -296,7 +298,7 @@ def main(argv: list[str]) -> int:
         if len(candidates) != len(expected):
             sys.exit(
                 f"{case}: {len(candidates)} frame field(s) are stored once and loaded, expected "
-                f"{len(expected)}: {sorted(candidates)}: every spill-load line needs exactly one slot"
+                f"{len(expected)}: {sorted(candidates)}: every frame-slot load line needs exactly one slot"
             )
         counts = sorted(len(access[1]) for access in candidates.values())
         if counts != sorted(loads for _, loads in expected):

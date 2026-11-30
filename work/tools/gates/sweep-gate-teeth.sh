@@ -17,8 +17,8 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
-#     the spill-load and zfn-param-load gates read their own pins' run directories the same way
-#     (each needs a prior `./work/gates.sh --only spill-load` / `--only zfn-param-load`, else that
+#     the spill-load, payload-load, call-result-load and zfn-param-load gates read their own pins'
+#     run directories the same way (each needs a prior `./work/gates.sh --only <gate>`, else that
 #     case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
 #     touches this tree's fixture (two of these cases run gates that compile).
@@ -2594,11 +2594,11 @@ if [ -z "$spill_run" ]; then
     skip=$((skip + 1))
 else
     cp -R "$spill_run/." "$T/spill_load/"
-    spill_log="$(grep -ls 'spill-load:' "$T"/spill_load/t_*.c.log | head -1)"
+    spill_log="$(grep -ls 'register-value-load:' "$T"/spill_load/t_*.c.log | head -1)"
     python3 - "$spill_log" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-lines = [line for line in p.read_text(errors="replace").splitlines(True) if "spill-load:" not in line]
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "register-value-load:" not in line]
 p.write_text("".join(lines))
 PY
     expect_red spill_load 'stopped taking a slot' \
@@ -2672,11 +2672,11 @@ if [ -z "$payload_run" ]; then
     skip=$((skip + 1))
 else
     cp -R "$payload_run/." "$T/payload_load/"
-    payload_log="$(grep -ls 'payload-load:' "$T"/payload_load/t_*.c.log | head -1)"
+    payload_log="$(grep -ls 'resume-value-load:' "$T"/payload_load/t_*.c.log | head -1)"
     python3 - "$payload_log" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
-lines = [line for line in p.read_text(errors="replace").splitlines(True) if "payload-load:" not in line]
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "resume-value-load:" not in line]
 p.write_text("".join(lines))
 PY
     expect_red payload_load 'stopped being counted' \

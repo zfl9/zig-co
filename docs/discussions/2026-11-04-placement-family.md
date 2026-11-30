@@ -358,7 +358,7 @@ promotion、投递共用同一个 `SuspensionGraph.classifyCrossing` 判定，�
 | 普通寄存器值跨挂起 | spill | `locals` 组的槽 |
 
 放置来源与读回 load 条数是两件事：上述三个来源中由 pass 注入的读回 load 现在都按可证明的执行
-位置共用（`spill-load`／`payload-load`／`call-result-load`）；直投目的地根本没有这类 load。规则见
+位置共用（`register-value-load`／`resume-value-load`／`call-result-load`）；直投目的地根本没有这类 load。规则见
 `docs/maintenance.md` §1.2.9。
 
 三者在帧里是**同一组**：一个槽有没有、装什么类型，与“哪个分析把它放进来”无关，而后者是放置
@@ -458,4 +458,4 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。
 - `BodyPrologue.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
-  锚点；事件为 `spill-load`、`payload-load` 与 `call-result-load`。
+  锚点；事件为 `register-value-load`、`resume-value-load` 与 `call-result-load`。

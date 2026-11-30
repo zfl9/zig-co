@@ -1,6 +1,6 @@
 // Two resume values, one reader: the `add` sits in the second yield's continuation segment and behind
 // the first yield, so the first value takes the frame gear (one save at its continuation, one load
-// anchored there, reported by `spill-load` with `anchor_kind=continuation`) and the second stays
+// anchored there, reported by `resume-value-load` with `anchor_kind=continuation`) and the second stays
 // direct. The decision is per yield, not per reader.
 const std = @import("std");
 

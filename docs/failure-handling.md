@@ -369,32 +369,33 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel
   arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup 内部循环放置；
   `zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
-- `spill-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个落槽的值定义一行
-  （跨挂起的寄存器值，以及读取跨了下一个挂起点、因而不走 payload 的 `@yield` resume value；后者的
-  `def` 就是那条 `z_yield`，槽唯一的写点是它续点上的 save），只在它至少铺下一条 load 时打印
-  （行缺席就是零，与 placement 家族同一约定）。`uses` 是被这个槽服务的 reader 数，`loads` 是实际铺下的
-  load 数，两者相等就是 per-reader 回退，差值就是共享节省的条数——`uses/loads` 是 load 共享唯一的
-  收益观测面（`register-value-placement` 数的是放置，不是 load）。
+- `register-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个跨挂起的
+  寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
+  与 placement 家族同一约定）。`uses` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
+  相等就是 per-reader 回退，差值就是共享节省的条数——`uses/loads` 是 load 共享唯一的收益观测面
+  （`register-value-placement` 数的是放置，不是 load）。
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
-  `def_reader`（load 就压在读它的 reader 上，寄存器值的 per-reader 回退）、`continuation`（同上，
-  但定义是 resume value：槽在 yield 续点之后才被填，所以未共享的 load 落在续点之后的那个 reader 上）、
-  `body_first`（覆盖全组的最早 anchor 一条 load 服务全组：同 body 的最早 reader，或它支配的
-  block/父体 reader）、`container`（环容器的 preheader 一条 load 服务整个 drive 内重复的组）。一个
-  定义的 load 分处多个锚点时，这一行报最早的那一条，`loads` 仍然数全部。`check-spill-load.py`
-  （门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
-- `payload-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 另一个半边：每个**直接**
-  放置（没有帧槽、读 `.resuming` payload）的 `@yield` resume value 一行，字段含义与 `spill-load`
-  相同，同样只在至少铺一条 load 时打印。它的存储是 driver 每次 dispatch 重写的 payload，读回 load
-  与 `spill-load` 共用同一套分组：`body_first`（覆盖全组的最早 anchor 一条服务全组，同 body 或被它支配的
-  block/父体 reader）、`container`（环容器 preheader，drive 内重复的组）、`def_reader`（单 reader，
-  或没有覆盖锚点的未共享形态）。
-  `uses/loads` 是这一半的收益观测面，`uses == loads` 就是每 reader 一条的形态。`check-payload-load.py`（门 `payload-load`）
-  拿它和 pre-opt IR 里通过 payload 指针的 load 数对账。`spill-load` 与 `payload-load` 的分工是存储：
-  前者数帧槽的读回，后者数 payload 的读回，同一个 `@yield` 只会出现在其中一行。
+  `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
+  服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`container`（环容器的 preheader
+  一条 load 服务整个 drive 内重复的组）。一个定义的 load 分处多个锚点时，这一行报最早的那一条，
+  `loads` 仍然数全部。`check-spill-load.py`（门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
+- `resume-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个 `@yield` resume
+  value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
+  **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
+  字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。未共享的帧放置报
+  `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
+  `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
+  block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
+  `uses/loads` 是这一半的收益观测面，`uses == loads` 就是每 reader 一条的形态。`check-spill-load.py`
+  （门 `spill-load`）读 frame 半边，`check-payload-load.py`（门 `payload-load`）读 direct 半边；同一个
+  `@yield` 只会出现在其中一个半边的一行。
+  更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
+  `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
+  读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
 - `call-result-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 第三个存储：每个
   `zcall` 结果一行（只覆盖进 `call_result_frame_requests`、因而由本 pass 铺读回 load 的站点；直接投递
   给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `Delivery.CallResultTarget`），字段与
-  `spill-load` 相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
+  另两个 load 事件相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
   register value 相同的分组，报 `body_first`／`container`／`def_reader`（`.frame` 的未共享锚点报

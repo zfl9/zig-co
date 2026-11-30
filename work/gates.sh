@@ -451,27 +451,32 @@ gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
-# pre-optimization IR of late_done, sparse_read, loop_switch and both_mut is the only evidence
-# (work/tools/gates/check-zfn-param-load.py).
+# pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-zfn-param-load.py).
 gate zfn-param-load python3 "$G/check-zfn-param-load.py"
-# Spill-load placement check: a value that crosses a suspension parks itself in a frame slot, and the
-# load that reads it back used to sit at every reader. Grouping the readers costs no correctness only
-# when no suspend point stands between the anchor and every reader it serves (a resumed drive enters
-# at a continuation and skips the load) and when the anchor stays behind the definition's own store.
-# Both halves are invisible to the program's result, so the pre-optimization IR and the `spill-load`
-# count line of six pins are the only evidence (work/tools/gates/check-spill-load.py).
+# Frame-slot load placement: a value that crosses a suspension parks itself in a frame slot (a register
+# value at its definition, a framed resume value at its yield's continuation) and is read back through
+# it. The load used to sit at every reader; grouping the readers costs no correctness only when no
+# suspend point stands between the anchor and every reader it serves (a resumed drive enters at a
+# continuation and skips the load) and when the anchor stays behind the definition's own store. Both
+# halves are invisible to the program's result, so the pre-optimization IR and the ten pins' count lines
+# are the only evidence: `register-value-load` for the register half, `resume-value-load` for the framed
+# resume half (work/tools/gates/check-spill-load.py).
 gate spill-load python3 "$G/check-spill-load.py"
-# Payload-load placement check: a directly placed resume value reads the `.resuming` payload, and the
-# load used to sit at every reader. One load at the segment's entry serves readers that no reader
-# anchor can order (the two arms of an `if`), and a reader the entry cannot reach falls back to its
-# own load -- the count line reports which shape ran, and only the pre-optimization IR says where the
-# load sits (work/tools/gates/check-payload-load.py).
+# Payload-load placement: a directly placed resume value reads the `.resuming` payload, and the load
+# used to sit at every reader. One load at the earliest anchor that reaches its readers (the same body,
+# a dominating block, or an ancestor body) serves them, and the two arms of an `if` with no parent
+# reader keep one load each; a cycle container's preheader serves a group that repeats inside one drive.
+# The count line is `resume-value-load`, the same event the framed half reports, and only the
+# pre-optimization IR says where the load sits (work/tools/gates/check-payload-load.py).
 gate payload-load python3 "$G/check-payload-load.py"
 # Call-result load placement: the callee writes the result through the pointer the call hands it, and
 # every reader used to read it back with its own load. The write is behind the call site's
-# continuation, so the segment's entry serves readers that do not order (the two arms of an `if`) and
-# a framed result's reads are grouped like a spilled value's; only the pre-optimization IR says where
-# the load sits (work/tools/gates/check-call-result-load.py).
+# continuation, so the earliest anchor that reaches its readers serves them (the same body, a block it
+# dominates, or an ancestor body), a cycle preheader serves a group that repeats inside one drive, and
+# the two arms of an `if` with no parent reader keep one load each; a framed result's reads are grouped
+# like a spilled value's, while the `.direct` gear keeps its loads inside the body because a re-entry
+# rewrites the dispatch slot. Only the pre-optimization IR says where the load sits
+# (work/tools/gates/check-call-result-load.py).
 gate call-result-load python3 "$G/check-call-result-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the

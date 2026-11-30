@@ -774,19 +774,20 @@ fn redirectRead(
     return;
 }
 
-/// Where a grouped load is anchored, and why. The token is the `spill-load`, `payload-load` and
-/// `call-result-load` event's `anchor_kind`, so these names are a closed vocabulary a transcript
-/// reader may switch on.
+/// Where a grouped load is anchored, and why. The token is the `register-value-load`,
+/// `resume-value-load` and `call-result-load` event's `anchor_kind`, so these names are a closed
+/// vocabulary a transcript reader may switch on.
 ///
 /// `def_reader` and `continuation` are the unshared form of the sources this walk groups: the load
 /// sits at the one reader that consumes it. A register value's slot is filled where the value is
 /// defined and read where each reader runs, so an unshared load names that reader; the storage of a
 /// resume value or a framed call result is filled at the continuation the reader follows, so its
 /// unshared load names that read. `body_first` is an anchor at the earliest reader of a body that
-/// dominates the rest of its group (the group may include readers in a child or parent body), and
-/// `container` is the preheader of a cycle container; both are what the grouping produces, for
-/// every source whose readers this pass places -- a direct source included, because its storage is
-/// written behind the resume and the same late anchor serves it.
+/// dominates the rest of its group (the group may include readers in a child or parent body); every
+/// source that gets this far produces it. `container` is the preheader of a cycle container, which
+/// only a source that can prove the slot is not rewritten by a re-entry takes: the frame-slot and
+/// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
+/// because a re-entry writes the dispatch slot again.
 const ReadAnchorKind = enum {
     def_reader,
     continuation,
@@ -828,9 +829,9 @@ const ReadGroups = struct {
         return total;
     }
 
-    /// The group whose anchor the emitter reaches first, which is what the `spill-load` event
-    /// names. Comparing anchors rather than taking the first group keeps the answer independent of
-    /// the order the groups were created in (a preheader group is created after the body group it
+    /// The group whose anchor the emitter reaches first, which is what the load event names.
+    /// Comparing anchors rather than taking the first group keeps the answer independent of the
+    /// order the groups were created in (a preheader group is created after the body group it
     /// shares the definition with).
     fn firstGroup(self: *const ReadGroups, pos_of: *const InstTable) ?usize {
         const no_node = EmissionOrder.no_node;
@@ -1100,9 +1101,9 @@ fn installGroupedLoads(
 /// cycle container whose preheader proves it runs before every reader, and one per reader for the
 /// rest.
 ///
-/// The `spill-load` event is the only measurement of how many loads one definition costs: the
-/// placement counts say which values took a frame slot, not how often the slot is read back. One
-/// line per definition that lays at least one load (an absent line is zero, like the placement
+/// The `register-value-load` event is the only measurement of how many loads one definition costs:
+/// the placement counts say which values took a frame slot, not how often the slot is read back.
+/// One line per definition that lays at least one load (an absent line is zero, like the placement
 /// family), naming the first load's anchor and the number of loads against the number of readers
 /// they serve. The two numbers are the acceptance surface for load sharing: with one load per
 /// reader they are equal, and the gap is exactly the sharing that happened.
@@ -1152,7 +1153,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
-        log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
             @intFromEnum(def),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
@@ -1421,15 +1422,15 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// down once per yield.
 ///
 /// A framed resume value's reads are grouped exactly like a spilled register value's, and the
-/// `spill-load` event reports them the same way: the definition it names is the `@yield`
+/// `resume-value-load` event reports them the same way: the definition it names is the `@yield`
 /// instruction, and the slot's only write is the save laid down at that yield's continuation, so
 /// every anchor the grouping accepts is behind the write. A directly placed value takes the same
 /// grouping, with the `@yield` as the definition whose storage the driver fills before it dispatches:
 /// every read is in the segment the driver wrote it for (`zInstResultStaysInSegment` answers `.none`
 /// only then), so one load at the body's earliest reader, or at a cycle container's preheader when
-/// the readers repeat inside one drive, reads this dispatch's value. `payload-load` reports that
-/// half, one line per definition, because no slot is involved and `spill-load` is the frame's
-/// measurement.
+/// the readers repeat inside one drive, reads this dispatch's value. The same `resume-value-load`
+/// event reports both gears: the gear decides the storage and the unshared anchor kind
+/// (`continuation` for the frame save, `def_reader` for the payload), not the event name.
 pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
     const entry_root = self.emission_order.bodyEntry(0) orelse
@@ -1498,7 +1499,7 @@ fn placeGroupedYieldReads(
     var groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try self.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
-    log.debug("spill-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
@@ -1521,9 +1522,10 @@ fn placeGroupedYieldReads(
 /// `storage_ptr` is the payload pointer, issued once per body (`payloadStatePointer`), not a frame
 /// field: every direct value in the body reads through the same pointer.
 ///
-/// The `payload-load` line reports which shape a definition took: `loads` against `uses`, one line
-/// per definition that lays at least one load (an absent line is zero, like the placement family).
-/// The two numbers are equal for the per-reader fallback and the gap is the sharing that happened.
+/// The `resume-value-load` line reports which shape a definition took: `loads` against `uses`, one
+/// line per definition that lays at least one load (an absent line is zero, like the placement
+/// family). The two numbers are equal for the per-reader fallback and the gap is the sharing that
+/// happened.
 fn placeDirectYieldReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
@@ -1545,7 +1547,7 @@ fn placeDirectYieldReads(
     var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try self.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
-    log.debug("payload-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),

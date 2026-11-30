@@ -328,7 +328,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 - **恒 3 ABI 参数**（task, frame, result）；user params 不在签名
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
-  内层 compositor 的取消臂不执行这条投递，见 §5.5.6）
+  内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）
 - 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/tools/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
@@ -474,7 +474,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    | 同上，但链上下一个 compositor 自己 `return <计算值>` | 那个 compositor 的 `ret` | **没写**，位置保留调用前的最后一次写入 |
 
    因此取消路径上的读要分三种情况：
-   - **leaf 在 canceling 下正常 return**：`ret` 仍会 store（见 §5.5.6），值不可观察
+   - **leaf 在 canceling 下正常 return**：`ret` 仍会 store（见 §5.5 的「取消路径上的结果位置语义」条），值不可观察
      （caller 的 guard 会切断尾巴，纯 return 站点则把值继续上浮；root 的终局 tag 仍是 `.canceled`）。
    - **内层 compositor 的 cancel arm**：它的 `ret` 投递不执行（`emitRet` 在整个取消臂上没有
      配对的那条 store），所以它给下一层的值**没有写**；被切断的只是它的尾巴，frame 完好。
@@ -483,12 +483,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      调用前最后一次写入的值（callee 是计算型 compositor），或 callee 已经写进去的结果
      （callee 是 leaf 或直通转发）。**该站点的 cleanup body 读到的就是这个位置**——
      cleanup 在该站点的 cancel arm 上执行，读的正是“该站点暂停时该位置的内容”（见
-     §5.5.6 的结果位置语义）。
+     §5.5 的「取消路径上的结果位置语义」条）。
    子帧无合成析构：回卷即逐级 `return .done`，每级的 **plain `defer`** 自然执行——
    **用户 `defer` 就是子帧析构机制**；
    **leaf 的 cancel 分支不得返回需析构的 result**。
    （注·与 z_task 对等性：`zcall` 宏 = [placement-new 子（标定后故首入一次）＋label＋重调＋
-   子 done 显式析构＋`is_canceled → return`（≈§5.5.4 done-case 检查）]；差异仅两项语言层：
+   子 done 显式析构＋`is_canceled → return`（≈§5.5 的「回卷」条 done-case 检查）]；差异仅两项语言层：
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
@@ -534,7 +534,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    那里也是“被切断的尾巴”这个词的定义。
    **且不再发散到被切断的尾巴** ⇒ **compositor 自己的 `ret` 投递**在取消臂上不执行（§6.4：根本没有
    frame.result 字段，结果位置由发起者提供）；callee 若已在正常 return 路径上写过那个位置，
-   那个值同样是 dead（见 §5.5.6），资源的责任在 callee（见 §5.5 第 7 条）。
+   那个值同样是 dead（见 §5.5 的「取消路径上的结果位置语义」条），资源的责任在 callee（见 §5.5 的「资源所有权陷阱」条）。
 5. 终局 → state = .canceled（与 .done 互斥）
 6. **取消路径上的结果位置语义（统一口径：root 与嵌套 callee 一致）**：
    - 先区分两种形状：**内层 compositor 的取消臂**不执行自己的 `ret` 投递；
@@ -555,7 +555,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    - **含 `E!T` 的错误变体** ✓：错误同样只是**结果槽里的一个普通 tag** ✓（`DriveStatus` 只有 `.yielded`/`.done` ⇒
      错误根本不走那条通道 ✓ ⇒ “done 路的强制检查”对成功与错误一视同仁 ✓）⇒ 取消路径下**错误同样不会传播** ✓
      （`try`/`catch` 属 **caller 自己的代码** ⇒ 与尾巴一起被切断 ✗）；但错误是**纯标量 tag** ✓ ⇒
-     放弃它**不涉及资源** ✓ —— 与 §5.5 第 7 条“拥有资源的成功值”性质不同 ✓。
+     放弃它**不涉及资源** ✓ —— 与 §5.5 的「资源所有权陷阱」条“拥有资源的成功值”性质不同 ✓。
 7. **资源所有权陷阱（用户可见，必须强调 ✓）**：若被丢弃的结果**拥有资源**（fd / 已分配内存 / 句柄 …），
    该句柄即不可达 ⇒ 由 **callee 自己负责** ✓（属协作式取消的范畴 ✓）：正确做法是在 return 前查
    `canceling`（据此决定**返回什么值** ✓），或用一个**按取消/所有权条件化**的释放（无条件 `defer`
@@ -575,11 +575,11 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 任何一条被读宽，都会得到与实现不同的语义。
 
 1. **切断点是 zcall 站点的 done 路**，只有这里。`@yield` 上**没有** guard，也就谈不上被切断：
-   cancel 遇到 yield 只是置 `canceling` 并 resume（§5.5.5 第 3 条），body 从续点继续执行，
+   cancel 遇到 yield 只是置 `canceling` 并 resume，body 从续点继续执行，
    之后的 defer 在正常退出其作用域时跑。所以“yield 被 cancel 强制打断”是不成立的说法 ——
    yield 是**交出控制权**，不是一次可被取消的等待。
 2. **被切掉的是站点之后**到本函数出口之间的 caller 代码**与**它后面那些 zcall 站点；不是
-   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 第 7 条）。
+   “帧作废”。已写入的字节不动，frame 完好，callee 的返回路不受影响（§5.5 的「资源所有权陷阱」条）。
 3. **切断时唯一执行的用户代码是该站点的 cleanup body**（plain `defer` 的 live set）。
    **“live set”的边界就是 `defer` 语句在 zcall 站点的哪一侧**：写在调用**之前**的 plain `defer`
    已经在作用域链上，进 live set，cancel 时执行；写在调用**之后**的那个“站位”还没走到，
@@ -589,7 +589,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    cleanup 的 join 是 `done_label`：跑完 cleanup 就逐级退，**不会回到站点**继续执行任何剩余成员。
    没有 cleanup body 时 guard 的 cancel 分支直接进 `done_label`。
 4. **结果位置是 last-write 值，不是 undefined、不是 UB**。这是取消路径上唯一可以安全读取的
-   状态，所以 cleanup body 能观察它（§5.5.6）：链上的 `ret` 投递已执行（leaf，或把值直通转发
+   状态，所以 cleanup body 能观察它（§5.5 的「取消路径上的结果位置语义」条）：链上的 `ret` 投递已执行（leaf，或把值直通转发
    给下一层的 compositor）⇒ 读到的是本次调用的结果；否则 ⇒ 读到调用前那次写入。两者都是
    合法可观察值，不是“实现定义的垃圾”。
 
@@ -614,7 +614,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5.6）
+4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）
    **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
    帧槽（序言派生的 field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional
    载荷投影）、形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）、
@@ -638,7 +638,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
    的 arg 写入，drive 内始终有效）；drive 结束后由**调用点**改写为 .yielded/.canceled/.done
 6. **取消协作式**：canceling 是请求标志，zfn 侧自行清理；终态 .canceled 与 .done 互斥；
    **“返回什么值”同样协作式** ✓：取消回卷下 callee 写入的结果位置不被读取/消费/defer；
-   cleanup 只含 plain defer，errdefer 不跑（见 §5.5.6 与 §5.5 第 7 条）
+   cleanup 只含 plain defer，errdefer 不跑（见 §5.5 的「取消路径上的结果位置语义」条与 §5.5 的「资源所有权陷阱」条）
 7. **地址稳定性**（§4）：提升变量地址跨 suspend 稳定；栈地址跨 suspend 非法，由提升集全覆盖保证合法程序中不出现。
    按地址派生闭包判定：同 segment 派生访问可留栈；跨挂起访问、跨 segment 派生观察和任何逃逸进帧；
    行走未枚举的引用在放置前被拒绝（`emit-verify-missed-ref`／`operand-walk`），不进帧；
