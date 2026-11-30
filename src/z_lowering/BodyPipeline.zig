@@ -16,6 +16,7 @@ const Emitter = @import("./Emitter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const Operands = @import("./Operands.zig");
+const OriginMarks = @import("./OriginMarks.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -418,6 +419,10 @@ const BodyEmission = struct {
     base_refs: BaseRefs,
     writer: AirWriter,
     emitted_body: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    /// The emitter's claim about which instruction each run of `emitted_body` implements. The edge
+    /// check reads it; nothing else does, and the body list is meaningless without it (a branch tag
+    /// has no instruction of its own in the flat body).
+    member_marks: std.ArrayListUnmanaged(OriginMarks.Mark) = .empty,
     child_ty: ?Type = null,
     slot_layout: SlotLayout = .{},
     frame_access: FrameLayout.FrameAccess,
@@ -443,6 +448,7 @@ const BodyEmission = struct {
             .base_refs = undefined,
             .writer = .{ .sema = inputs.sema },
             .emitted_body = .empty,
+            .member_marks = .empty,
             .child_ty = null,
             .slot_layout = .{},
             .frame_access = undefined,
@@ -458,6 +464,7 @@ const BodyEmission = struct {
         self.loads_before.deinit(self.gpa);
         self.slot_layout.deinit(self.gpa);
         self.emitted_body.deinit(self.gpa);
+        self.member_marks.deinit(self.gpa);
     }
 
     /// Lay the frame out and take the slot maps from the plan. This is the mutation point: the
@@ -656,6 +663,7 @@ const BodyEmission = struct {
             .tables = self.tables,
             .layout = &self.slot_layout,
             .emitted_body = &self.emitted_body,
+            .marks = &self.member_marks,
             .store_by_def = &self.store_by_def,
             .loads_before = &self.loads_before,
         };
@@ -703,6 +711,19 @@ const BodyEmission = struct {
         // hold only while no access spans two regions; the rule and its two supporting facts are on the
         // check itself.
         EmittedBody.assertHiddenRegionsStayTyped(sema, self.emitted_body.items, self.tables.task_ty, frame_ty);
+        // The graph sized the frame before the emitter ran, so every edge it derived has to be a
+        // transfer the emitted body performs and every transfer has to be one it derived. A
+        // disagreement is silent in every later check: the placement walks the graph, and a missing
+        // edge there leaves a value in a register across a suspension.
+        try EmittedBody.assertGraphEdges(
+            sema,
+            self.emitted_body.items,
+            self.member_marks.items,
+            &self.session.emission_order,
+            &self.session.body_tree,
+            &self.session.graph,
+            gpa,
+        );
         try self.writer.setMainBody(self.emitted_body.items);
         log.debug("emit: func={d} bodies={d} suspend_points={d}", .{
             @intFromEnum(self.func_index), self.session.plan.body_label_of.items.len, self.session.plan.suspend_points.items.len,

@@ -13,6 +13,7 @@ const Delivery = @import("./Delivery.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const OriginMarks = @import("./OriginMarks.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SpliceTables = @import("./SpliceTables.zig");
@@ -100,6 +101,10 @@ store_by_def: *const StoreByDef,
 /// where it stands; a load hoisted above its readers (cleanup entry, cycle preheader) is keyed by
 /// the dominating instruction instead. See `LoadsBefore` for the two hoisted placements.
 loads_before: *const LoadsBefore,
+/// The run this walk is laying down, one mark per instruction it begins. The edge check compares
+/// the flat body with the suspension graph, and the flat body alone cannot say which instruction's
+/// arm wrote a branch: the branch tags have no instruction of their own in it.
+marks: *std.ArrayListUnmanaged(OriginMarks.Mark),
 /// Loads this walk has laid down. `assertSplicesLaid` compares it with the table's total, so a
 /// registration no anchor reached fails instead of leaving the load unemitted.
 loads_laid: u32 = 0,
@@ -174,6 +179,21 @@ fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, inst);
 }
 
+/// Open a run: everything appended from here until the next mark belongs to `inst`'s lowering. The
+/// call site is the member loop, so a mark never has to be remembered across an arm: an arm that
+/// appends framing material of its own keeps the member's origin, which is what the edge check
+/// wants -- those instructions implement that member.
+fn mark(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+    try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = inst });
+}
+
+/// Open a run no AIR instruction owns. A join label is such a position: it is entered from
+/// whichever arm broke out, so attributing it to the run emitted in front of it would name one of
+/// its predecessors and hide the others from the edge check.
+fn markFraming(self: *Emitter) Zcu.SemaError!void {
+    try self.mark(OriginMarks.no_origin);
+}
+
 fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
     try self.emitted_body.append(self.gpa, try self.writer.appendZLabel(id));
 }
@@ -183,6 +203,10 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
 /// than into an edge block. Keeping both steps in one call makes that order a property of the
 /// emitter instead of a sequence the caller has to remember.
 pub fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
+    // The tail implements no member: a body that runs off its end continues into the done label,
+    // and the per-site edges below are the emitter's own framing. Marking that here keeps the last
+    // member from being credited with a branch its arm never wrote.
+    try self.markFraming();
     try self.emitted_body.appendSlice(self.gpa, &.{
         try self.writer.appendZLabel(self.done_label),
         try self.writer.appendRet(self.base_refs.done_ref),
@@ -821,18 +845,25 @@ fn emitChild(
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-" ++ origin ++ "-join"));
     const falls_to = if (body_kind == .loop_body) self.bodyLabel(child_id) else join;
     try self.emitBody(child_id, falls_to);
+    try self.markFraming();
     try self.emitLabel(join);
     return;
 }
 
 pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void {
-    if (body_id != 0) try self.emitLabel(self.bodyLabel(body_id));
+    if (body_id != 0) {
+        // A body's label opens no run of its own: its predecessors are the arm that branches here
+        // and the drive's dispatch, which is not part of this body at all.
+        try self.markFraming();
+        try self.emitLabel(self.bodyLabel(body_id));
+    }
     const members = self.bodyRef(body_id) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk"));
     // Emitting grows `air_extra`; the cursor re-derives the body base on every read, so the
     // loop never holds a borrowed slice across an append.
     var members_cursor = members.cursor();
     while (members_cursor.next()) |inst| {
+        try self.mark(inst);
         // A cross-suspend value is read back right where it is used: the load stands in the
         // same body as the use, which no arm or join can route around.
         try self.emitLoadsFor(inst);
@@ -1023,8 +1054,12 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const cont = self.next_label;
     self.next_label += 1;
     // The stand-ins are not body members, so the reads the analysis placed for them arrive with
-    // them rather than through the member hook in the member loop.
+    // them rather than through the member hook in the member loop. Each one opens its own run: the
+    // graph gives them the nodes the try would have had, and the edge from the pair to the error
+    // path is the payload's.
+    try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.flag_inst });
     try self.appendWithReads(lowered.flag_inst);
+    try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.payload_inst });
     try self.appendWithReads(lowered.payload_inst);
     if (self.store_by_def.get(lowered.payload_inst)) |store| {
         try self.emitted_body.append(self.gpa, store);
@@ -1042,6 +1077,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     );
     try self.emitted_body.append(self.gpa, branch);
     try self.emitBody(try_body_id, try_join);
+    try self.markFraming();
     try self.emitLabel(try_join);
     try self.emitLabel(cont);
     return;
@@ -1055,6 +1091,7 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const join = self.next_label;
     self.next_label += 1;
     try self.emitChildCall(inst, join);
+    try self.markFraming();
     try self.emitLabel(join);
     return;
 }

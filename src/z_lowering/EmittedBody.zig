@@ -6,7 +6,9 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
+const OriginMarks = @import("./OriginMarks.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const AllocStorage = @import("./AllocStorage.zig");
@@ -25,7 +27,7 @@ const log = FailureChannel.log;
 /// The state of the rollback-capable `check` verification: the body slice, the frame and result
 /// instructions the alignment rule reads, the two shared-exit labels, the operand-walk miss flags,
 /// and the allocator. The private checks it calls take a pointer to it rather than repeating those
-/// values as positional parameters. The two `assert*` entry points are namespace-level invariant
+/// values as positional parameters. The `assert*` entry points are namespace-level invariant
 /// checks over the same body slice: they abort on internal contradictions and carry no `FailureSink`,
 /// so they deliberately do not instantiate this type.
 const EmittedBody = @This();
@@ -124,6 +126,39 @@ fn collectBodyTargets(
         }
     }
     if (fallthrough_block) |next_block| try out.append(gpa, next_block);
+}
+
+/// The block-level control flow of the flat body in compressed form: block `b` hands control to
+/// `edges[start[b]..start[b + 1]]`. Two checks read it -- the commit gate's visibility walk and the
+/// edge check -- and both need the same answer for "which blocks does this body enter", derived
+/// from the emitted instructions rather than from any plan table.
+const BlockEdges = struct {
+    edges: std.ArrayListUnmanaged(u32) = .empty,
+    start: []u32 = &.{},
+
+    fn deinit(self: *BlockEdges, gpa: std.mem.Allocator) void {
+        self.edges.deinit(gpa);
+        gpa.free(self.start);
+        self.* = .{};
+    }
+};
+
+fn buildBlockEdges(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    blocks: *const Blocks,
+    gpa: std.mem.Allocator,
+) !BlockEdges {
+    const block_count: u32 = @intCast(blocks.starts.items.len);
+    var out: BlockEdges = .{};
+    errdefer out.deinit(gpa);
+    out.start = try gpa.alloc(u32, @as(usize, block_count) + 1);
+    for (0..block_count) |block| {
+        out.start[block] = @intCast(out.edges.items.len);
+        try collectBlockTargets(sema, body, blocks.starts.items, &blocks.label_block, @intCast(block), gpa, &out.edges);
+    }
+    out.start[block_count] = @intCast(out.edges.items.len);
+    return out;
 }
 
 /// Append the block a branch target names. Every id a laid-down body branches on is a label the
@@ -409,31 +444,52 @@ fn verify(self: *const EmittedBody) FailureChannel.Error!void {
 }
 
 fn buildBlocks(self: *const EmittedBody) FailureChannel.Error!Blocks {
+    var scan = try scanBlocks(self.sema, self.body, self.gpa);
+    if (scan.duplicate_label) |id| {
+        // The scan found the contradiction; the channel that reports it is this gate's.
+        scan.deinit(self.gpa);
+        return self.failures.refuse(FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}));
+    }
+    return scan.blocks;
+}
+
+/// The block scan's answer: the blocks, and the duplicate label the commit gate refuses. It is an
+/// out-parameter rather than a failure because the two callers report it differently: the commit
+/// gate refuses through the body boundary's ledger, and the edge check (which has no sink) aborts.
+const BlockScan = struct {
+    blocks: Blocks,
+    duplicate_label: ?u32 = null,
+
+    fn deinit(self: *BlockScan, gpa: std.mem.Allocator) void {
+        self.blocks.deinit(gpa);
+        self.* = .{ .blocks = .{} };
+    }
+};
+
+/// Split the flat body into blocks at its labels. A label opens a block, and everything up to the
+/// next label belongs to it; `label_block` keeps the id-to-block map the branch walks read.
+///
+/// Two labels sharing one id would have the second silently replace the first, and every branch
+/// naming that id would reach the wrong block, with every answer that block produces following it.
+/// Ids come from a single counter, so a repeat says the pass's counter disagrees with the body it
+/// emitted; the caller decides which channel says so.
+fn scanBlocks(sema: *const Sema, body: []const Air.Inst.Index, gpa: std.mem.Allocator) !BlockScan {
     var blocks: Blocks = .{};
-    errdefer blocks.deinit(self.gpa);
-    blocks.block_of_pos = try self.gpa.alloc(u32, self.body.len);
-    // A label opens a block; everything up to the next label belongs to it.
-    try blocks.starts.append(self.gpa, 0);
-    for (self.body, 0..) |inst, pos| {
-        const tag = AirView.tagOf(self.sema, inst);
-        if (tag == .z_label and pos != 0) try blocks.starts.append(self.gpa, @intCast(pos));
+    errdefer blocks.deinit(gpa);
+    blocks.block_of_pos = try gpa.alloc(u32, body.len);
+    try blocks.starts.append(gpa, 0);
+    for (body, 0..) |inst, pos| {
+        const tag = AirView.tagOf(sema, inst);
+        if (tag == .z_label and pos != 0) try blocks.starts.append(gpa, @intCast(pos));
         const block: u32 = @intCast(blocks.starts.items.len - 1);
         blocks.block_of_pos[pos] = block;
-        if (tag == .z_label) {
-            const id = AirView.headerOf(self.sema, Air.ZLabel, inst, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
-            // Two labels sharing one id would have the second silently replace the first, and every
-            // branch naming that id would reach the wrong block, with the dominance answers that
-            // block produces following it. Ids come from a single counter, so a repeat says the
-            // pass's counter disagrees with the body it emitted: the commit gate refuses it as an
-            // internal check, the same channel as the duplicate instruction it looks for.
-            const entry = try blocks.label_block.getOrPut(self.gpa, id);
-            if (entry.found_existing) {
-                return self.failures.refuse(FailureChannel.emittedBodyFailure(.label_id_duplicate, "label_id={d}", .{id}));
-            }
-            entry.value_ptr.* = block;
-        }
+        if (tag != .z_label) continue;
+        const id = AirView.headerOf(sema, Air.ZLabel, inst, AirView.dataOf(sema, inst).ty_pl.payload).data.id;
+        const entry = try blocks.label_block.getOrPut(gpa, id);
+        if (entry.found_existing) return .{ .blocks = blocks, .duplicate_label = id };
+        entry.value_ptr.* = block;
     }
-    return blocks;
+    return .{ .blocks = blocks };
 }
 
 fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
@@ -516,24 +572,19 @@ fn buildDefinitions(self: *const EmittedBody) FailureChannel.Error!InstTable {
 }
 
 fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *const InstTable) FailureChannel.Error!void {
-    const block_count: u32 = @intCast(blocks.starts.items.len);
     // Roads between blocks, built once. The visibility test below asks about a use's block and a
     // definition's block for every operand it walks, and rescanning a block per question is what
     // made this check quadratic in the instruction count.
-    var edges: std.ArrayListUnmanaged(u32) = .empty;
-    defer edges.deinit(self.gpa);
-    const edge_start = try self.gpa.alloc(u32, @as(usize, block_count) + 1);
-    defer self.gpa.free(edge_start);
-    for (0..block_count) |block| {
-        edge_start[block] = @intCast(edges.items.len);
-        try collectBlockTargets(self.sema, self.body, blocks.starts.items, &blocks.label_block, @intCast(block), self.gpa, &edges);
-    }
-    edge_start[block_count] = @intCast(edges.items.len);
+    var block_edges = try buildBlockEdges(self.sema, self.body, blocks, self.gpa);
+    defer block_edges.deinit(self.gpa);
+    const block_count: u32 = @intCast(blocks.starts.items.len);
+    const edges = block_edges.edges.items;
+    const edge_start = block_edges.start;
     const enter = try self.gpa.alloc(u32, block_count);
     defer self.gpa.free(enter);
     const exit = try self.gpa.alloc(u32, block_count);
     defer self.gpa.free(exit);
-    var reachable = try dominatorIntervals(self.gpa, block_count, edges.items, edge_start, enter, exit);
+    var reachable = try dominatorIntervals(self.gpa, block_count, edges, edge_start, enter, exit);
     defer reachable.deinit(self.gpa);
     // Walk every block with the definitions visible at each instruction: the ones in blocks that
     // dominate it, plus the ones already laid down in the block itself. Each block hands the walk
@@ -906,6 +957,402 @@ pub fn assertHiddenRegionsStayTyped(
 fn dominanceHolds(enter: []const u32, exit: []const u32, dominator: u32, block: u32) bool {
     return enter[dominator] <= enter[block] and exit[block] <= exit[dominator];
 }
+
+/// `no_position` names a node no position of the emitted body carries; `no_node` names a node the
+/// emission order does not have. They are different answers to different questions, so they are
+/// different values.
+const no_position: u32 = std.math.maxInt(u32);
+
+/// Assert that `SuspensionGraph` and the emitted body describe the same control flow, in both
+/// directions.
+///
+/// The graph is derived from the emission order before the frame exists, and the frame is sized from
+/// it. An edge the body performs but the graph lacks lets `can_reach_suspend` and `cut_rows` walk a
+/// graph with a hole in it: a value then crosses a suspension in a register, and the read after the
+/// resume finds the storage the suspension destroyed. An edge the graph derives but the body never
+/// performs only costs a frame slot nobody needed. Neither is a program shape -- the recording and
+/// the emitter descend by tag, so no input can make them disagree -- and neither can travel back as
+/// a refusal: a refusal reads as an unsupported shape and sends the reader looking at their own
+/// program (`assertAllocPlacements` draws the same line).
+///
+/// The truth is the flat body. `collectBlockTargets` answers which blocks it hands control to, and
+/// the emitter's origin marks answer which instruction's arm laid each transfer down. Rebuilding
+/// that answer from a plan label table would compare the emitter's input with the branch it emitted.
+///
+/// Instructions are not the unit of comparison, runs are. A container's head, a source branch and a
+/// lowered try have no instruction of their own in the flat body -- the emitter replaces them with a
+/// label, a `z_br` or a stand-in pair -- so the derived edges are compressed through them to the
+/// next instruction that does have a run, and one transfer answers for the whole chain. That is also
+/// why the check is silent about which tags the emitter elides: elision changes the compression, not
+/// the answer.
+pub fn assertGraphEdges(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    marks: []const OriginMarks.Mark,
+    emission_order: *const EmissionOrder,
+    body_tree: *const BodyTree,
+    graph: *const SuspensionGraph,
+    gpa: std.mem.Allocator,
+) Zcu.SemaError!void {
+    if (body.len == 0) return;
+    var origins = try OriginMarks.resolve(gpa, marks, body.len);
+    defer origins.deinit(gpa);
+    var scan = try scanBlocks(sema, body, gpa);
+    defer scan.deinit(gpa);
+    if (scan.duplicate_label) |id| abortCompilation(
+        "the emitted body has two labels with one id: label_id={d} pos_len={d}",
+        .{ id, body.len },
+    );
+    var block_edges = try buildBlockEdges(sema, body, &scan.blocks, gpa);
+    defer block_edges.deinit(gpa);
+
+    // A node is attributed when some run of the body belongs to it. That set is what the compression
+    // stops at: a source branch and a suspend point are attributed without having an instruction in
+    // the body (their lowering is a `z_br`, a call sequence), and their derived edges are the ones a
+    // single transfer of the flat body implements. A container is not: every position of its child
+    // body's label is framing, so control passes through the container inside one transfer too.
+    const node_count: u32 = @intCast(emission_order.order.items.len);
+    var attributed = try std.DynamicBitSetUnmanaged.initEmpty(gpa, node_count);
+    defer attributed.deinit(gpa);
+    const first_pos = try gpa.alloc(u32, node_count);
+    defer gpa.free(first_pos);
+    const last_pos = try gpa.alloc(u32, node_count);
+    defer gpa.free(last_pos);
+    @memset(first_pos, no_position);
+    @memset(last_pos, no_position);
+    for (0..body.len) |pos| {
+        const origin = origins.at(@intCast(pos));
+        const node = emission_order.pos_of.get(origin) orelse continue;
+        if (first_pos[node] == no_position) first_pos[node] = @intCast(pos);
+        last_pos[node] = @intCast(pos);
+        attributed.set(node);
+    }
+
+    var witnessed: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    defer witnessed.deinit(gpa);
+    var targets: std.ArrayListUnmanaged(u32) = .empty;
+    defer targets.deinit(gpa);
+    const stamps = try gpa.alloc(u32, node_count);
+    defer gpa.free(stamps);
+    @memset(stamps, 0);
+    const stack = try gpa.alloc(u32, node_count);
+    defer gpa.free(stack);
+    var reachable = try reachableBlocks(&scan.blocks, &block_edges, gpa);
+    defer reachable.deinit(gpa);
+
+    var edge_check: EdgeCheck = .{
+        .sema = sema,
+        .body = body,
+        .blocks = &scan.blocks,
+        .block_edges = &block_edges,
+        .pos_of = &emission_order.pos_of,
+        .emission_order = emission_order,
+        .body_tree = body_tree,
+        .graph = graph,
+        .origins = &origins,
+        .attributed = &attributed,
+        .first_pos = first_pos,
+        .last_pos = last_pos,
+        .reachable = &reachable,
+        .witnessed = &witnessed,
+        .targets = &targets,
+        .stamps = stamps,
+        .stack = stack,
+        .gpa = gpa,
+    };
+    try edge_check.run();
+}
+
+/// The blocks the entry reaches over the same successor relation the edge check reads. An edge into
+/// a block this set does not name is a path no execution takes.
+fn reachableBlocks(blocks: *const Blocks, block_edges: *const BlockEdges, gpa: std.mem.Allocator) !std.DynamicBitSetUnmanaged {
+    const block_count = blocks.starts.items.len;
+    var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, block_count);
+    errdefer reachable.deinit(gpa);
+    const stack = try gpa.alloc(u32, block_count);
+    defer gpa.free(stack);
+    var len: usize = 0;
+    stack[len] = 0;
+    len += 1;
+    reachable.set(0);
+    while (len > 0) {
+        len -= 1;
+        const block = stack[len];
+        for (block_edges.edges.items[block_edges.start[block]..block_edges.start[block + 1]]) |next| {
+            if (reachable.isSet(next)) continue;
+            reachable.set(next);
+            stack[len] = next;
+            len += 1;
+        }
+    }
+    return reachable;
+}
+
+/// The key one transfer is remembered under: the source node in the high half, the target in the
+/// low half. Node ids are indices into the emission order, so both halves fit.
+fn edgeKey(from: u32, to: u32) u64 {
+    return (@as(u64, from) << 32) | to;
+}
+
+/// One edge check's state. Every table is borrowed, so the entry point keeps ownership and this
+/// struct releases nothing.
+const EdgeCheck = struct {
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    blocks: *const Blocks,
+    block_edges: *const BlockEdges,
+    pos_of: *const InstTable,
+    emission_order: *const EmissionOrder,
+    body_tree: *const BodyTree,
+    graph: *const SuspensionGraph,
+    origins: *const OriginMarks.Table,
+    /// The nodes some run of the body belongs to. Both directions iterate these, and the compression
+    /// below stops at them: a source branch and a suspend point open a run without having an
+    /// instruction in the body, and a container opens none at all.
+    attributed: *const std.DynamicBitSetUnmanaged,
+    first_pos: []const u32,
+    /// The last position each node's run reaches. A suspend point's continuation label opens a
+    /// block inside that run, which is where the drive re-enters the body.
+    last_pos: []const u32,
+    reachable: *const std.DynamicBitSetUnmanaged,
+    /// The transfers already accounted for, keyed by `edgeKey`: one direction records them, the
+    /// other asks whether every derived edge had one.
+    witnessed: *std.AutoHashMapUnmanaged(u64, void),
+    targets: *std.ArrayListUnmanaged(u32),
+    /// Visit stamps and the stack for the compression walk.
+    stamps: []u32,
+    stack: []u32,
+    generation: u32 = 0,
+    gpa: std.mem.Allocator,
+
+    fn run(self: *EdgeCheck) Zcu.SemaError!void {
+        try self.checkTransfers();
+        try self.checkDerived();
+    }
+
+    fn blockEnd(self: *const EdgeCheck, block: u32) usize {
+        return if (block + 1 < self.blocks.starts.items.len) self.blocks.starts.items[block + 1] else self.body.len;
+    }
+
+    fn blockTargets(self: *const EdgeCheck, block: u32) []const u32 {
+        const start = self.block_edges.start[block];
+        return self.block_edges.edges.items[start..self.block_edges.start[block + 1]];
+    }
+
+    /// The run that ends inside `block`: the instruction whose arm laid its terminator down.
+    fn sourceNode(self: *const EdgeCheck, block: u32) u32 {
+        return self.pos_of.get(self.origins.at(@intCast(self.blockEnd(block) - 1))) orelse EmissionOrder.no_node;
+    }
+
+    /// The run a block starts in: the first position of it whose origin is a node.
+    ///
+    /// Body labels and join labels carry no run of their own. A body's predecessors are whichever arm
+    /// branches here and the drive's dispatch, which is not part of this body; a join's are whichever
+    /// arms broke out. Naming one of them would hide the others, so the scan passes those positions
+    /// and answers with the member whose code actually begins there. When that member is the
+    /// transfer's own source, the caller's same-origin skip says the block continues one run rather
+    /// than starting another.
+    ///
+    /// A block with no such position belongs to the pass's own framing: the shared exit tail, a call
+    /// site's yielded edge, the drive dispatch in front of the entry label. A chain of blocks that
+    /// each hand control to exactly one neighbour is followed to the first that has one; a chain
+    /// that ends without one answers `no_node`.
+    fn entryNode(self: *const EdgeCheck, block: u32) u32 {
+        var current = block;
+        var hops: usize = 0;
+        while (hops <= self.blocks.starts.items.len) : (hops += 1) {
+            var pos = self.blocks.starts.items[current];
+            const end = self.blockEnd(current);
+            while (pos < end) : (pos += 1) {
+                if (self.pos_of.get(self.origins.at(@intCast(pos)))) |node| return node;
+            }
+            const targets = self.blockTargets(current);
+            if (targets.len != 1) return EmissionOrder.no_node;
+            current = targets[0];
+        }
+        return EmissionOrder.no_node;
+    }
+
+    /// The instruction a block starts executing: the first position that carries an instruction of
+    /// the emission order. Unlike `entryNode` this is about what the backend will run, not about
+    /// which run the block belongs to; the resume rule asks it of a continuation label, where the
+    /// block's opening position is the label itself.
+    fn firstLaidNode(self: *const EdgeCheck, block: u32) u32 {
+        var current = block;
+        var hops: usize = 0;
+        while (hops <= self.blocks.starts.items.len) : (hops += 1) {
+            var pos = self.blocks.starts.items[current];
+            const end = self.blockEnd(current);
+            while (pos < end) : (pos += 1) {
+                if (self.pos_of.get(self.body[pos])) |node| return node;
+            }
+            const targets = self.blockTargets(current);
+            if (targets.len != 1) return EmissionOrder.no_node;
+            current = targets[0];
+        }
+        return EmissionOrder.no_node;
+    }
+
+    /// One direction: every transfer the body performs between two runs is an edge the graph
+    /// derived. A run that continues across a label is not a transfer -- a call site's child-frame
+    /// setup falls into the continuation its resume edge enters, and both halves are that site's own
+    /// lowering -- so the two sides are compared by origin, not by position.
+    fn checkTransfers(self: *EdgeCheck) Zcu.SemaError!void {
+        for (0..self.blocks.starts.items.len) |block_usize| {
+            const block: u32 = @intCast(block_usize);
+            const start = self.blocks.starts.items[block];
+            const end = self.blockEnd(block);
+            var previous = self.origins.at(@intCast(start));
+            var pos = start + 1;
+            while (pos < end) : (pos += 1) {
+                const origin = self.origins.at(@intCast(pos));
+                if (origin == previous) continue;
+                if (self.pos_of.get(previous)) |from| {
+                    if (self.pos_of.get(origin)) |to| try self.expect(from, to);
+                }
+                previous = origin;
+            }
+            const from = self.sourceNode(block);
+            if (from == EmissionOrder.no_node) continue;
+            const last_origin = self.origins.at(@intCast(end - 1));
+            for (self.blockTargets(block)) |next| {
+                if (self.origins.at(self.blocks.starts.items[next]) == last_origin) continue;
+                const to = self.entryNode(next);
+                if (to == EmissionOrder.no_node) continue;
+                if (self.cancelArmEnters(to)) continue;
+                try self.expect(from, to);
+            }
+        }
+    }
+
+    /// Assert that `from` derives an edge to `to`, and record the transfer so the other direction
+    /// can ask whether that edge was used.
+    fn expect(self: *EdgeCheck, from: u32, to: u32) Zcu.SemaError!void {
+        try self.collectTargets(from);
+        if (std.mem.indexOfScalar(u32, self.targets.items, to) != null) {
+            try self.witnessed.put(self.gpa, edgeKey(from, to), {});
+            return;
+        }
+        const from_inst = self.emission_order.order.items[from];
+        const to_inst = self.emission_order.order.items[to];
+        abortCompilation(
+            "the emitted body transfers where the graph derives no edge: from_inst={d} from_tag={s} to_inst={d} to_tag={s}",
+            .{
+                @intFromEnum(from_inst), @tagName(AirView.tagOf(self.sema, from_inst)),
+                @intFromEnum(to_inst),   @tagName(AirView.tagOf(self.sema, to_inst)),
+            },
+        );
+    }
+
+    /// The other direction: every edge out of a run the body has must be a transfer it performs.
+    ///
+    /// Two shapes are owed nothing here. A suspend point's continuation is entered by the drive
+    /// dispatch, which is not part of this body, so its edge is checked against the block its
+    /// continuation label opens instead. And an edge into a block the entry cannot reach is not owed
+    /// a transfer either: unreachable blocks are emitted all the same (a switch's case bodies are
+    /// laid down whether or not the operand's type leaves a comparison to make), and the graph's
+    /// path through one is an over-approximation the placement may keep.
+    fn checkDerived(self: *EdgeCheck) Zcu.SemaError!void {
+        const node_count: u32 = @intCast(self.emission_order.order.items.len);
+        var node: u32 = 0;
+        while (node < node_count) : (node += 1) {
+            if (!self.attributed.isSet(node)) continue;
+            try self.collectTargets(node);
+            for (self.targets.items) |to| {
+                if (self.witnessed.contains(edgeKey(node, to))) continue;
+                if (self.resumeNames(node, to)) continue;
+                if (!self.reachable.isSet(self.blocks.block_of_pos[self.first_pos[to]])) continue;
+                const from_inst = self.emission_order.order.items[node];
+                const to_inst = self.emission_order.order.items[to];
+                abortCompilation(
+                    "the graph derives an edge the emitted body never performs: from_inst={d} from_tag={s} to_inst={d} to_tag={s} to_block={d}",
+                    .{
+                        @intFromEnum(from_inst), @tagName(AirView.tagOf(self.sema, from_inst)),
+                        @intFromEnum(to_inst),   @tagName(AirView.tagOf(self.sema, to_inst)),
+                        self.blocks.block_of_pos[self.first_pos[to]],
+                    },
+                );
+            }
+        }
+    }
+
+    /// Whether `to` is the moment a cancel drive starts: a cleanup body is entered from the cancel
+    /// arm and from no ordinary instruction, so the graph gives its first member no incoming edge at
+    /// all -- that absence is what makes a read inside the body count as a later segment. The emitted
+    /// body still has the branch (the cancel guard), and it is not an edge the graph is missing.
+    ///
+    /// Only the entry is exempt. Transfers *inside* the cleanup body are ordinary edges of the graph
+    /// like any other, which is why the test names the body's first member rather than its kind.
+    fn cancelArmEnters(self: *const EdgeCheck, to: u32) bool {
+        const body_id = self.emission_order.body_of_node.items[to];
+        if (body_id >= self.body_tree.bodies.items.len) return false;
+        if (self.body_tree.bodies.items[body_id].body_kind != .cleanup_body) return false;
+        return self.emission_order.first_of.items[body_id] == to;
+    }
+
+    /// Whether `to` is where the drive re-enters `node`: the derived resume edge of a suspend point,
+    /// whose continuation label opens a block in the point's own run. No transfer inside the body
+    /// can witness that edge, because the dispatch that takes it belongs to the driver.
+    fn resumeNames(self: *const EdgeCheck, node: u32, to: u32) bool {
+        if (self.graph.suspend_bit[node] == EmissionOrder.no_node) return false;
+        if (self.graph.resume_of[node] != to) return false;
+        if (self.last_pos[node] == no_position) return false;
+        return self.firstLaidNode(self.blocks.block_of_pos[self.last_pos[node]]) == to;
+    }
+
+    /// The runs a derived edge chain reaches from `node`: follow the edges, pass through the nodes
+    /// the emitter gave no run of their own, and stop at the first node that has one.
+    ///
+    /// Two kinds of node are passed. A member the emitter elides (`arg`, `ret_ptr`, a container's
+    /// head) opens no run at all, and a container opens none either: the label that starts its child
+    /// body is framing, because the body is entered by whichever arm branches into it. Both are what
+    /// the flat body compresses away, so the transfer that was emitted stands for the whole chain.
+    fn collectTargets(self: *EdgeCheck, node: u32) Zcu.SemaError!void {
+        self.targets.clearRetainingCapacity();
+        self.nextGeneration();
+        var len: usize = 0;
+        for (self.successors(node)) |successor| {
+            if (self.attributed.isSet(successor)) {
+                try self.targets.append(self.gpa, successor);
+                continue;
+            }
+            if (self.stamps[successor] == self.generation) continue;
+            self.stamps[successor] = self.generation;
+            self.stack[len] = successor;
+            len += 1;
+        }
+        while (len > 0) {
+            len -= 1;
+            const current = self.stack[len];
+            for (self.successors(current)) |successor| {
+                if (self.attributed.isSet(successor)) {
+                    try self.targets.append(self.gpa, successor);
+                    continue;
+                }
+                if (self.stamps[successor] == self.generation) continue;
+                self.stamps[successor] = self.generation;
+                self.stack[len] = successor;
+                len += 1;
+            }
+        }
+    }
+
+    fn successors(self: *const EdgeCheck, node: u32) []const u32 {
+        return self.graph.succ[self.graph.offsets[node]..self.graph.offsets[node + 1]];
+    }
+
+    /// Stamps start at zero and are compared against a generation that starts at zero, so the first
+    /// walk bumps it. A wrap would make every stamp visible at once, which would hide targets for
+    /// the rest of the body; clearing them costs one pass and keeps the answer right.
+    fn nextGeneration(self: *EdgeCheck) void {
+        if (self.generation == std.math.maxInt(u32)) {
+            @memset(self.stamps, 0);
+            self.generation = 1;
+            return;
+        }
+        self.generation += 1;
+    }
+};
 
 test "the dominator intervals answer dominance over a diamond" {
     const gpa = std.testing.allocator;

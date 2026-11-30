@@ -45,6 +45,7 @@ test {
     _ = @import("z_lowering/BodyPipeline.zig");
     _ = @import("z_lowering/FailureChannel.zig");
     _ = @import("z_lowering/Operands.zig");
+    _ = @import("z_lowering/OriginMarks.zig");
     _ = @import("z_lowering/Pass.zig");
     _ = @import("z_lowering/TaskDrive.zig");
     _ = @import("z_lowering/TaskSpawn.zig");
