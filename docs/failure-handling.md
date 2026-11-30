@@ -379,7 +379,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
   服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`container`（环容器的 preheader
   一条 load 服务整个 drive 内重复的组）。一个定义的 load 分处多个锚点时，这一行报最早的那一条，
-  `loads` 仍然数全部。`check-spill-load.py`（门 `spill-load`）拿它和 pre-opt IR 里的静态 load 数对账。
+  `loads` 仍然数全部。`check-register-value-load.py`（门 `register-value-load`）拿它和 pre-opt IR 里的静态 load 数对账。
 - `resume-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个 `@yield` resume
   value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
   **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
@@ -387,9 +387,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
-  `uses/loads` 是这一半的收益观测面，`uses == loads` 就是每 reader 一条的形态。`check-spill-load.py`
-  （门 `spill-load`）读 frame 半边，`check-payload-load.py`（门 `payload-load`）读 direct 半边；同一个
-  `@yield` 只会出现在其中一个半边的一行。
+  `uses/loads` 是两种放置共同的收益观测面，`uses == loads` 就是每 reader 一条的形态。
+  `check-resume-value-load.py`（门 `resume-value-load`）同时读 frame 与 direct 两半；同一个
+  `@yield` 只会出现在其中一行。
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。

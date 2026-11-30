@@ -453,22 +453,22 @@ gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
 # pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-zfn-param-load.py).
 gate zfn-param-load python3 "$G/check-zfn-param-load.py"
-# Frame-slot load placement: a value that crosses a suspension parks itself in a frame slot (a register
-# value at its definition, a framed resume value at its yield's continuation) and is read back through
-# it. The load used to sit at every reader; grouping the readers costs no correctness only when no
-# suspend point stands between the anchor and every reader it serves (a resumed drive enters at a
-# continuation and skips the load) and when the anchor stays behind the definition's own store. Both
-# halves are invisible to the program's result, so the pre-optimization IR and the ten pins' count lines
-# are the only evidence: `register-value-load` for the register half, `resume-value-load` for the framed
-# resume half (work/tools/gates/check-spill-load.py).
-gate spill-load python3 "$G/check-spill-load.py"
-# Payload-load placement: a directly placed resume value reads the `.resuming` payload, and the load
-# used to sit at every reader. One load at the earliest anchor that reaches its readers (the same body,
-# a dominating block, or an ancestor body) serves them, and the two arms of an `if` with no parent
-# reader keep one load each; a cycle container's preheader serves a group that repeats inside one drive.
-# The count line is `resume-value-load`, the same event the framed half reports, and only the
-# pre-optimization IR says where the load sits (work/tools/gates/check-payload-load.py).
-gate payload-load python3 "$G/check-payload-load.py"
+# Register-value load placement: a register value that crosses a suspension parks itself in a frame
+# slot at its definition and is read back through it. The load used to sit at every reader; grouping
+# costs no correctness only when no suspend point stands between the anchor and every reader it serves
+# (a resumed drive enters at a continuation and skips the load) and when the anchor stays behind the
+# definition's own store. Both are invisible to the program's result, so the pre-optimization IR and
+# the seven pins' `register-value-load` count lines are the only evidence
+# (work/tools/gates/check-register-value-load.py).
+gate register-value-load python3 "$G/check-register-value-load.py"
+# Resume-value load placement: a `@yield` resume value reads either the `.resuming` payload (direct
+# gear) or the frame slot the continuation saved (frame gear), and the load used to sit at every
+# reader. One load at the earliest anchor that reaches its readers (the same body, a dominating block,
+# or an ancestor body) serves them, and the two arms of an `if` with no parent reader keep one load
+# each; a cycle container's preheader serves a group that repeats inside one drive. Both gears report
+# `resume-value-load`; only the pre-optimization IR says where the load sits
+# (work/tools/gates/check-resume-value-load.py).
+gate resume-value-load python3 "$G/check-resume-value-load.py"
 # Call-result load placement: the callee writes the result through the pointer the call hands it, and
 # every reader used to read it back with its own load. The write is behind the call site's
 # continuation, so the earliest anchor that reaches its readers serves them (the same body, a block it

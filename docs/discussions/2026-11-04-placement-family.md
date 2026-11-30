@@ -15,7 +15,7 @@
 > 相关钉例：`tests/zcall-result-placement.zig`、`tests/value-container-placement.zig`、
 > `tests/resume-value-placement.zig`、`tests/loop-switch-stack-placement.zig`、
 > `tests/loop-carried-value-read.zig`、`tests/frame-addr-taken-cross-suspend.zig`、`tests/switch-continue-case-suspend.zig`；
-> 读回与直投侧另见 `tests/zfn-spill-load-*`、`tests/zfn-payload-load-*`、`tests/zfn-call-result-load-*`
+> 读回与直投侧另见 `tests/zfn-register-value-load-*`、`tests/zfn-resume-value-load-*`、`tests/zfn-call-result-load-*`
 > 与 `tests/zcall-store-delivery-*`。
 
 ## 1. 家族全图

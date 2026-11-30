@@ -37,7 +37,7 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 **验收**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
 `suspension-graph-arms` 仍绿），Debug 构建必须在该断言处报错；全量 `run-tests` 与门集合不回归。
 **回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`、
-三条 load 门（`spill-load`、`payload-load`、`call-result-load`）。
+三条 load 门（`register-value-load`、`resume-value-load`、`call-result-load`）。
 
 ### 支配措辞与记录归属待回写
 
@@ -77,7 +77,7 @@ go to the verifier”，不需要改。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `aec8a38f3bd68173a3451fe2ee7e370bbf394431175017d0d3159b791a635eb6`
+指纹 `f36f46f8ac777307e71cfbf81eef46dcea5bb87386c5680e468a714837969194`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
@@ -85,7 +85,7 @@ go to the verifier”，不需要改。
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**146/146**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
@@ -95,8 +95,8 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`spill-load`、`payload-load` 与
-`call-result-load` 是三个存储各一道门）：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`register-value-load`、`resume-value-load` 与
+`call-result-load` 是三条 load 路径各一道门，resume 门同时管 frame 与 direct 两个 gear）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应

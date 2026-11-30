@@ -42,8 +42,8 @@ store before the head label, which the dispatch does not re-run, so the head tak
 (`placement=preheader reason=admissible`). The reader is the switch itself, so `user == container`
 skips both proofs; the case requires the event's `container` and `reader` to be the same id, which is
 what keeps the head shape distinct from a reader in the arm. The root proof still guards every
-non-head reader; its independent work is pinned by `zfn-spill-load-root-in-loop` in the `spill-load`
-gate.
+non-head reader; its independent work is pinned by `zfn-register-value-load-root-in-loop` in the
+`register-value-load` gate.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
 leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
@@ -317,9 +317,9 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
         elif shape == "prologue-anchor":
             # The anchor proof's refusal: a suspension between the container and the reader. The
-            # root proof's independent work is pinned by the spill-load counterexample
-            # `zfn-spill-load-root-in-loop`; no non-head parameter shape in the corpus is refused by
-            # the root proof alone.
+            # root proof's independent work is pinned by the register-value counterexample
+            # `zfn-register-value-load-root-in-loop`; no non-head parameter shape in the corpus is
+            # refused by the root proof alone.
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one prologue load in Entry, found {len(loads)} in {blocks}")
             log = pins.text(case)

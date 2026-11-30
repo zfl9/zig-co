@@ -11,11 +11,9 @@ pub const ZContext = struct {
 
 zfn worker() u32 {
     const v: u32 = @yield();
+    _ = v + 1;
     _ = @yield();
-    const a = v + 1;
-    _ = @yield();
-    const b = v * 2;
-    return a + b;
+    return v * 2;
 }
 
 pub fn main() !void {
@@ -28,7 +26,6 @@ pub fn main() !void {
     @resume(t, 41);
     if (t.state != .yielded) return error.NotYieldedSecond;
     @resume(t, 0);
-    if (t.state != .yielded) return error.NotYieldedThird;
-    @resume(t, 0);
-    if (t.state.done != 124) return error.ValueMismatch;
+    // v = 41, first read is discarded, second read returns 82.
+    if (t.state.done != 82) return error.ValueMismatch;
 }

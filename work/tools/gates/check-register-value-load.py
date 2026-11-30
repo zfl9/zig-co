@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Check where the lowering places a frame slot's load.
+"""Check where the lowering places a register value's frame-slot load.
 
-A value a suspension separates from one of its reads parks itself in a frame slot (a register value
-at its definition, a framed resume value at its yield's continuation) and is read back through that
-slot. The load used to sit at every reader, so one definition cost one load per reader. The
-placement rule now groups readers by where they run:
+A register value that a suspension separates from one of its reads parks itself in a frame slot at
+its definition and is read back through that slot. The load used to sit at every reader, so one
+definition cost one load per reader. The placement rule now groups readers by where they run:
 
   * readers ordered by body-tree dominance share the earliest reader that reaches them: a body's
     members execute in emission order, a single-entry `block`/`inline` body's reader carries into its
@@ -21,10 +20,8 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of ten corpus cases plus the frame-slot load count lines of
-their compile logs. The two source kinds report under their own event names -- `register-value-load`
-for a register value, `resume-value-load` for a framed resume value -- and this gate owns the frame
-slot half of both, so it accepts either event:
+This gate reads the pre-optimization IR of seven corpus cases plus the `register-value-load` count
+lines of their compile logs:
 
   * two readers of one value in one segment: one same-body load for both;
   * two readers with a `@yield`, and two with a `zcall`, between them: two loads must stay, because
@@ -35,9 +32,6 @@ slot half of both, so it accepts either event:
   * a value defined inside the loop body and read there: the load must stay behind its own store,
     i.e. at a reader inside the loop, not at the loop's preheader, where the second iteration would
     read the first one's bytes;
-  * three cases for a framed resume value: the same-body group, the two-readers-across-a-yield
-    shape, and the loop preheader. An unshared resume-value load names `continuation` rather than
-    `def_reader`: the slot's only write is the yield's continuation;
   * a value read in a loop-switch case whose other case holds a `zcall`: the call's continuation
     reaches the switch head through the dispatch, so the root proof keeps the load at the reader even
     though the anchor query passes. The case pins the root proof's independent work.
@@ -46,9 +40,9 @@ The IR count is the number of loads through the frame field the definition owns.
 structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
 value with a slot gives its slot; the program counter is excluded by identity, because a body with
 one suspension stores it once too -- and the multiset of those fields' load counts must equal the
-`register-value-load` / `resume-value-load` lines' `loads`. Every one of those loads must be read by something: standing in the
-right block is not a placement, and a load nobody reads is what a reader re-pointed by another
-rewrite leaves behind.
+`register-value-load` lines' `loads`. Every one of those loads must be read by something: standing
+in the right block is not a placement, and a load nobody reads is what a reader re-pointed by
+another rewrite leaves behind.
 
 The shape the container rule rejects on its own -- a definition inside a container body with a reader
 outside it -- is not constructible for a register value: AIR operands can only name instructions laid
@@ -57,7 +51,7 @@ That guard therefore has no corpus case of its own; the loop-body-definition cas
 of it (the definition inside the loop keeps its load inside the loop).
 
 Usage:
-    python3 work/tools/gates/check-spill-load.py [run-dir]
+    python3 work/tools/gates/check-register-value-load.py [run-dir]
 
 With no argument the pins are run through the corpus engine; `run-dir` reads an existing run (the
 teeth sweep doctors one to show the gate goes red).
@@ -73,26 +67,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
-RUN_ROOT = "work/log/gate-spill-load"
-# case, expected (uses, loads) per frame-slot load line, the anchor kinds those lines may name, and
-# the expected placement of the frame load. A case with more than one definition (a spilled register
-# value beside a framed resume value) names the kinds it must stay within; the per-line pin is the
-# (uses, loads) pair, which is what grouping changes.
+RUN_ROOT = "work/log/gate-register-value-load"
+# case, expected (uses, loads) per register-value-load line, the anchor kinds those lines may name,
+# and the expected placement of the frame load. A case with more than one definition names the kinds
+# it must stay within; the per-line pin is the (uses, loads) pair, which is what grouping changes.
 CASES = (
-    ("zfn-spill-load-body-first", ((2, 1),), {"body_first"}, "reader"),
-    ("zfn-spill-load-yield-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
-    ("zfn-spill-load-zcall-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
-    ("zfn-spill-load-if-arms", ((2, 2),), {"def_reader"}, "reader"),
-    ("zfn-spill-load-loop-body", ((2, 1),), {"container"}, "preheader"),
-    ("zfn-spill-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
-    ("zfn-spill-load-resume-body-first", ((2, 1),), {"body_first"}, "reader"),
-    ("zfn-spill-load-resume-yield-between", ((2, 2), (1, 1)), {"continuation", "def_reader"}, "reader"),
-    ("zfn-spill-load-resume-loop-body", ((2, 1),), {"container"}, "preheader"),
-    ("zfn-spill-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-body-first", ((2, 1),), {"body_first"}, "reader"),
+    ("zfn-register-value-load-yield-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-zcall-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-if-arms", ((2, 2),), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-loop-body", ((2, 1),), {"container"}, "preheader"),
+    ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
 EVENT = re.compile(
-    r"(?:register-value-load|resume-value-load): def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -240,7 +230,7 @@ def is_preheader(body: str, block: str) -> bool:
 
 def main(argv: list[str]) -> int:
     if len(argv) > 1:
-        sys.exit("usage: check-spill-load.py [run-dir]")
+        sys.exit("usage: check-register-value-load.py [run-dir]")
     if argv:
         run_dir = Path(argv[0])
         if not run_dir.is_dir():
@@ -266,7 +256,7 @@ def main(argv: list[str]) -> int:
         events = list(EVENT.finditer(log))
         if len(events) != len(expected):
             sys.exit(
-                f"{case}: {len(events)} frame-slot load line(s), expected {len(expected)}: "
+                f"{case}: {len(events)} register-value-load line(s), expected {len(expected)}: "
                 "a definition stopped taking a slot, or a helper zfn started spilling"
             )
         got = sorted((int(event.group(4)), int(event.group(5))) for event in events)

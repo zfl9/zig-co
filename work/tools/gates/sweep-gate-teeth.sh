@@ -7,7 +7,7 @@
 # evidence. This tool re-establishes that evidence on demand, for every gate whose input a caller can
 # override: it doctors one input, requires a non-zero exit *and* the specific wording, and reverts.
 # Gates that need a build, or read the real tree instead of a path they are handed, are outside its
-# reach; the three that run corpus pins fail on their own when the counts the pins print read zero.
+# reach; the corpus-pin gates fail on their own when the counts the pins print read zero.
 #
 # It is an on-demand tool rather than a default gate: every case depends on an exact line of the
 # source it guards, so a refactor that moves one leaves a case doctoring nothing, and only a run
@@ -17,9 +17,9 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
-#     the spill-load, payload-load, call-result-load and zfn-param-load gates read their own pins'
-#     run directories the same way (each needs a prior `./work/gates.sh --only <gate>`, else that
-#     case skips);
+#     the register-value-load, resume-value-load, call-result-load and zfn-param-load gates read
+#     their own pins' run directories the same way (each needs a prior
+#     `./work/gates.sh --only <gate>`, else that case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
 #     touches this tree's fixture (two of these cases run gates that compile).
 #
@@ -2578,58 +2578,58 @@ else
     pass=$((pass + 1))
 fi
 
-# Spill-load placement: the count line is the gate's only statement of how many loads one
+# Register-value load placement: the count line is the gate's only statement of how many loads one
 # definition costs, and it is printed only when at least one load was laid, so a line that
 # disappears must read as a failure rather than as zero. The run directory is the gate's own, so
-# these cases need a prior `--only spill-load` run and skip without one -- the pins themselves
+# these cases need a prior `--only register-value-load` run and skip without one -- the pins themselves
 # compile, which is more than this sweep does elsewhere.
-prepare spill_load
-spill_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-spill-load/run-tests-*; do
+prepare register_value_load
+register_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-register-value-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    spill_run="$candidate"
+    register_run="$candidate"
 done
-if [ -z "$spill_run" ]; then
-    echo "SWEEP SKIP spill_load: no work/log/gate-spill-load run (run ./work/gates.sh --only spill-load first)"
+if [ -z "$register_run" ]; then
+    echo "SWEEP SKIP register_value_load: no work/log/gate-register-value-load run (run ./work/gates.sh --only register-value-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$spill_run/." "$T/spill_load/"
-    spill_log="$(grep -ls 'register-value-load:' "$T"/spill_load/t_*.c.log | head -1)"
-    python3 - "$spill_log" <<'PY'
+    cp -R "$register_run/." "$T/register_value_load/"
+    register_log="$(grep -ls 'register-value-load:' "$T"/register_value_load/t_*.c.log | head -1)"
+    python3 - "$register_log" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 lines = [line for line in p.read_text(errors="replace").splitlines(True) if "register-value-load:" not in line]
 p.write_text("".join(lines))
 PY
-    expect_red spill_load 'stopped taking a slot' \
-        python3 "$TOOLS/check-spill-load.py" "$T/spill_load"
+    expect_red register_value_load 'stopped taking a slot' \
+        python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load"
 fi
 
-# Spill-load placement: a body that lays more loads than its count line claims. The slot is found the
+# Register-value load placement: a body that lays more loads than its count line claims. The slot is found the
 # way the gate finds it -- one frame field written once and read -- and a second copy of that load is
 # inserted, which is the shape a grouping change leaves behind when one member gets its own load
 # instead of the group's.
-prepare spill_load_ir
-spill_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-spill-load/run-tests-*; do
+prepare register_value_load_ir
+register_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-register-value-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    spill_run="$candidate"
+    register_run="$candidate"
 done
-if [ -z "$spill_run" ]; then
-    echo "SWEEP SKIP spill_load_ir: no work/log/gate-spill-load run (run ./work/gates.sh --only spill-load first)"
+if [ -z "$register_run" ]; then
+    echo "SWEEP SKIP register_value_load_ir: no work/log/gate-register-value-load run (run ./work/gates.sh --only register-value-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$spill_run/." "$T/spill_load_ir/"
-    python3 - "$T/spill_load_ir" "$TOOLS/check-spill-load.py" <<'PY'
+    cp -R "$register_run/." "$T/register_value_load_ir/"
+    python3 - "$T/register_value_load_ir" "$TOOLS/check-register-value-load.py" <<'PY'
 import importlib.util, pathlib, re, sys
 # Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
 # in its own body, which is too late for its own compilation.
 sys.dont_write_bytecode = True
 root = pathlib.Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("spill_gate", sys.argv[2])
+spec = importlib.util.spec_from_file_location("register_gate", sys.argv[2])
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
-worker = re.compile(r"^define [^\n]*@zfn-spill-load-body-first\.worker\([^\n]*\{$")
+worker = re.compile(r"^define [^\n]*@zfn-register-value-load-body-first\.worker\([^\n]*\{$")
 for ir_path in sorted(root.glob("t_*.pre.ll")):
     lines = ir_path.read_text(errors="replace").splitlines(True)
     start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
@@ -2638,7 +2638,7 @@ for ir_path in sorted(root.glob("t_*.pre.ll")):
     # The slot is read through the gate's own derivation, so the doctored field is the field the gate
     # counts. A hand-written copy of that rule picked the program counter first, which the gate drops
     # by identity, and the mutation then read as green.
-    body = gate.function_body("".join(lines), "zfn-spill-load-body-first.worker")
+    body = gate.function_body("".join(lines), "zfn-register-value-load-body-first.worker")
     access = gate.field_access(body)
     candidates = [field for field, (stores, loads) in access.items() if len(stores) == 1 and len(loads) == 1]
     if not candidates:
@@ -2653,69 +2653,69 @@ for ir_path in sorted(root.glob("t_*.pre.ll")):
 else:
     sys.exit("missing the body-first pin's module: the gate ran no pins")
 PY
-    expect_red spill_load_ir 'the count line and the body disagree' \
-        python3 "$TOOLS/check-spill-load.py" "$T/spill_load_ir"
+    expect_red register_value_load_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load_ir"
 fi
 
-# Payload-load placement: the count line is the only statement of how many payload loads one direct
+# Resume-value load placement (direct gear): the count line is the only statement of how many payload loads one direct
 # resume value costs, and a value with no line reads as zero, so a deleted line has to fail rather
 # than pass as "nothing to check". The run directory is the gate's own (a prior
-# `--only payload-load` run), like the spill cases above.
-prepare payload_load
-payload_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-payload-load/run-tests-*; do
+# `--only resume-value-load` run), like the register-value cases above.
+prepare resume_value_load
+resume_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-resume-value-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    payload_run="$candidate"
+    resume_run="$candidate"
 done
-if [ -z "$payload_run" ]; then
-    echo "SWEEP SKIP payload_load: no work/log/gate-payload-load run (run ./work/gates.sh --only payload-load first)"
+if [ -z "$resume_run" ]; then
+    echo "SWEEP SKIP resume_value_load: no work/log/gate-resume-value-load run (run ./work/gates.sh --only resume-value-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$payload_run/." "$T/payload_load/"
-    payload_log="$(grep -ls 'resume-value-load:' "$T"/payload_load/t_*.c.log | head -1)"
-    python3 - "$payload_log" <<'PY'
+    cp -R "$resume_run/." "$T/resume_value_load/"
+    resume_log="$(grep -ls 'resume-value-load:' "$T"/resume_value_load/t_*.c.log | head -1)"
+    python3 - "$resume_log" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 lines = [line for line in p.read_text(errors="replace").splitlines(True) if "resume-value-load:" not in line]
 p.write_text("".join(lines))
 PY
-    expect_red payload_load 'stopped being counted' \
-        python3 "$TOOLS/check-payload-load.py" "$T/payload_load"
+    expect_red resume_value_load 'stopped being counted' \
+        python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load"
 fi
 
-# Payload-load placement: a body that spends more payload loads than its count line claims. The
+# Resume-value load placement (direct gear): a body that spends more payload loads than its count line claims. The
 # pointer is found the way the gate finds it -- a GEP into the task's `.resuming` union -- and a
 # second copy of the load through it is inserted, which is the shape a grouping regression leaves
 # behind when the segment entry falls back to one load per reader.
-prepare payload_load_ir
-payload_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-payload-load/run-tests-*; do
+prepare resume_value_load_ir
+resume_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-resume-value-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    payload_run="$candidate"
+    resume_run="$candidate"
 done
-if [ -z "$payload_run" ]; then
-    echo "SWEEP SKIP payload_load_ir: no work/log/gate-payload-load run (run ./work/gates.sh --only payload-load first)"
+if [ -z "$resume_run" ]; then
+    echo "SWEEP SKIP resume_value_load_ir: no work/log/gate-resume-value-load run (run ./work/gates.sh --only resume-value-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$payload_run/." "$T/payload_load_ir/"
-    python3 - "$T/payload_load_ir" "$TOOLS/check-payload-load.py" <<'PY'
+    cp -R "$resume_run/." "$T/resume_value_load_ir/"
+    python3 - "$T/resume_value_load_ir" "$TOOLS/check-resume-value-load.py" <<'PY'
 import importlib.util, pathlib, re, sys
 # Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
 # in its own body, which is too late for its own compilation.
 sys.dont_write_bytecode = True
 root = pathlib.Path(sys.argv[1])
-spec = importlib.util.spec_from_file_location("payload_gate", sys.argv[2])
+spec = importlib.util.spec_from_file_location("resume_gate", sys.argv[2])
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 for ir_path in sorted(root.glob("t_*.pre.ll")):
     lines = ir_path.read_text(errors="replace").splitlines(True)
-    body = gate.function_body("".join(lines), "zfn-payload-load-same-segment.worker")
+    body = gate.function_body("".join(lines), "zfn-resume-value-load-direct-same-segment.worker")
     if body is None:
         continue
     pointers = gate.payload_pointers(body)
     if len(pointers) != 1:
         sys.exit("the fixture case no longer has one payload pointer")
-    worker = re.compile(r"^define [^\n]*@zfn-payload-load-same-segment\.worker\([^\n]*\{$")
+    worker = re.compile(r"^define [^\n]*@zfn-resume-value-load-direct-same-segment\.worker\([^\n]*\{$")
     start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
     if start is None:
         sys.exit("missing the same-segment pin's define line")
@@ -2734,8 +2734,79 @@ for ir_path in sorted(root.glob("t_*.pre.ll")):
 else:
     sys.exit("missing the same-segment pin's module: the gate ran no pins")
 PY
-    expect_red payload_load_ir 'the count line and the body disagree' \
-        python3 "$TOOLS/check-payload-load.py" "$T/payload_load_ir"
+    expect_red resume_value_load_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_ir"
+fi
+
+# Resume-value load placement, frame gear: the count line is the only statement of how many slot
+# loads one framed resume value costs, and a value with no line reads as zero, so a deleted line has
+# to fail rather than pass as "nothing to check". The framed half reports through the same event and
+# the same run directory as the direct gear, so the tooth deletes a line from a frame case.
+prepare resume_value_load_frame
+resume_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-resume-value-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    resume_run="$candidate"
+done
+if [ -z "$resume_run" ]; then
+    echo "SWEEP SKIP resume_value_load_frame: no work/log/gate-resume-value-load run (run ./work/gates.sh --only resume-value-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$resume_run/." "$T/resume_value_load_frame/"
+    frame_log="$T/resume_value_load_frame/t_zfn-resume-value-load-frame-body-first.c.log"
+    python3 - "$frame_log" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = [line for line in p.read_text(errors="replace").splitlines(True) if "resume-value-load:" not in line]
+p.write_text("".join(lines))
+PY
+    expect_red resume_value_load_frame 'stopped taking a slot' \
+        python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_frame"
+fi
+
+# Resume-value load placement, frame gear: a body that lays more slot loads than its count line
+# claims. The slot is found the way the gate finds it -- one frame field written once and read -- and
+# a second copy of that load is inserted, which is the shape a grouping change leaves behind when one
+# member gets its own load instead of the group's.
+prepare resume_value_load_frame_ir
+resume_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-resume-value-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    resume_run="$candidate"
+done
+if [ -z "$resume_run" ]; then
+    echo "SWEEP SKIP resume_value_load_frame_ir: no work/log/gate-resume-value-load run (run ./work/gates.sh --only resume-value-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$resume_run/." "$T/resume_value_load_frame_ir/"
+    python3 - "$T/resume_value_load_frame_ir" "$TOOLS/check-resume-value-load.py" <<'PY'
+import importlib.util, pathlib, re, sys
+sys.dont_write_bytecode = True
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("resume_frame_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+worker = re.compile(r"^define [^\n]*@zfn-resume-value-load-frame-body-first\.worker\([^\n]*\{$")
+for ir_path in sorted(root.glob("t_*.pre.ll")):
+    lines = ir_path.read_text(errors="replace").splitlines(True)
+    start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
+    if start is None:
+        continue
+    body = gate.function_body("".join(lines), "zfn-resume-value-load-frame-body-first.worker")
+    access = gate.field_access(body)
+    candidates = [field for field, (stores, loads) in access.items() if len(stores) == 1 and len(loads) == 1]
+    if not candidates:
+        sys.exit("the frame fixture no longer has a one-store, one-load slot")
+    _, line_index = access[candidates[0]][1][0]
+    target = start + line_index
+    lines.insert(target + 1, lines[target])
+    ir_path.write_text("".join(lines))
+    break
+else:
+    sys.exit("missing the frame body-first pin's module: the gate ran no pins")
+PY
+    expect_red resume_value_load_frame_ir 'the count line and the body disagree' \
+        python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_frame_ir"
 fi
 
 # Call-result load: the count line is the only statement of how many loads one call result's readers
