@@ -10,46 +10,6 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### 发射后边集同构断言未实现（已定向：always-on 断言）
-
-**现状**：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链派生控制流边，节点是
-`EmissionOrder.order` 的索引；发射后没有任何代码把这张派生图的边集与 `EmittedBody` 的 block
-successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 operand 可见性／支配（`checkVisibility`
-与 `dominatorIntervals`），只回答“这个 use 的定义是否支配它”，不回答“派生图里这条边是否真的存在”。
-`docs/discussions/2026-11-09-cfg-suspend-crossing.md` §3.5 仍把这件事写成“真值校验”，同一档
-的落地清单已注明未实现，两处需要一致。
-
-**背景**：两张图的粒度不同——派生的 `SuspensionGraph` 是指令节点图，`EmittedBody` 的 block 由
-`z_label` 分隔。缺一条边是静默的：`can_reach_suspend` 与 `cut_rows` 会少走一条路径，
-`classifyCrossing` 的 `.crossing` 可能回答 `.none`，值留在寄存器／栈上，resume 后读到旧存储；
-`EmittedBody.check` 也救不了，因为没有生成 load 就没有东西可检查。现行机械保证是静态的
-`suspension-graph-arms` 门（每个控制流 tag 必须被分类，期望集由上游 `Liveness.analyzeInst` 派生）
-加语料钉子；门检查“tag 有没有臂”，不检查“臂连到的后继是否与 emitter 一致”。三条 load 共享路径
-（`register-value-load` 与 `resume-value-load` 的共享锚点、`call-result-load` 的 `.stack`/`.frame`
-分组）现在都把 `.crossing == .none` 当作共用 load 的前提，所以漏边这一面比只有 spill 一档时更大：
-漏一条边会让一条共用 load 站到 resume 之后。
-
-**定向（用户裁定 2026-11-30）**：做 always-on 断言，选项 2（判定不做）不再保留。断言**不按构建模式
-分叉**：安全网不能取决于编译器自己是怎么构建的（`failure-handling.md` 的“fail-fast 原语与编译器的
-构建模式”），而 `debugAssert` 的例外条件（release 下另有 always-on 守卫兜底）在这里恰好不成立——
-这道守卫就是要补的那个缺口。
-
-1. 断言站点在 `EmittedBody.check` 已有的 block 扫描旁，判据从**发射出来的指令**读（`z_label` 的 id、
-   `br`／`switch_dispatch`／`loop_switch_br` 的目标操作数、`zcall`／`z_yield` 的续点标签），与派生
-   successor 在**同一对指令**上比较。不要用 plan 表把 node 映射到 block 再比：那是拿同一张表自证，
-   断言恒真。
-2. 不一致落内部不变量桶：`alwaysAssert`／`abortCompilation`，不做 `sink.refuse`。两侧都是 pass 自己
-   造的表，录与发射又都按 tag 下降，用户形状改不了任一侧的分支选择；拒绝会把 ICE 报文读成“你这个
-   形状不支持”，把读者引向自己的程序（同 `EmittedBody.assertAllocPlacements` 的定档）。
-
-**验收**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
-`suspension-graph-arms` 仍绿），stage3 必须在该断言处报错；该站点还不得由 `debugAssert` 或
-`builtin.mode` 分支承担——代码面没有编译期消失的路径。stage3 由 `build.sh` 钉 Debug
-（`-DZIG_STAGE3_OPTIMIZE=Debug`），所以“在 ReleaseFast stage3 上复跑”不在本条验收内：能证的是判据
-不随模式增删，不是某一档二进制里跑过一遍。全量 `run-tests` 与门集合不回归。
-**回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`、
-三条 load 门（`register-value-load`、`resume-value-load`、`call-result-load`）。
-
 ### 按定义重建 `cut_rows`：`resume_reach` 复用未落地
 
 **现状**：`SuspensionGraph.QueryCache` 以 `(start, cut)` 为键，`ensureScratch` 在键变化时重建
@@ -71,15 +31,21 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `81bafa5ccd687ce9bf5a8b9acc76edbca6f8f05032b3588dba207bfb545e0b94`
+指纹 `4cf0ffcec348476922b15a6d263d1674313e888febd1508af0382568f5a180a8`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **123/123**（`z_lowering` 过滤 **74/74**）；
+**18/18 REJECT**；`./work/run-unit.sh` **125/125**（`z_lowering` 过滤 **76/76**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+
+发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上从“未实现”变为全程在跑：上面每一个读数
+都是在它开着的编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
+（`.br` 臂改读 `fallThrough`）：`suspension-graph-arms` 仍绿（tag 集合未变），全量语料在该断言处
+报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复 750/750。该尾巴不在本水线里，只是这条判据的
+一次性取证（读数归 git）。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为

@@ -197,10 +197,15 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 | 另写一套 mirror emitter 的下降逻辑 | ✗ | 这正是 `EmissionOrder` 今天的状态（其 doc 直言 “must descend into exactly the tags the emitter descends into”），靠 `check-body-container-lockstep.py` 兜 |
 | **从发射序的成员链派生** | ✓ | `first_of` / `next_in_body` / `body_of_node` 与挂起续点已在放置前可用；无 emitter 模式、无重复下降、无回滚 |
 
-**真值校验尚未实现**：设计上扁平输出是真值；定点是在发射完成后把派生边集与 label/branch 序列做
-**always-on** 同构断言（`EmittedBody.check` 已在走 emitted body）。断言不按构建模式分叉的理由与落桶见
-`docs/open-issues.md` 的“发射后边集同构断言未实现（已定向：always-on 断言）”。现行保证只有静态的
-`suspension-graph-arms` 门与语料钉子。
+**真值校验已落地（always-on）**：扁平输出是真值，`EmittedBody.assertGraphEdges` 在提交门前把两张图
+按**run** 对拍——发射位置由 emitter 的 origin mark 归属到 AIR 指令，块后继由 `collectBlockTargets`
+从发射出来的指令读，派生边则先穿过 emitter 不发射的节点压缩。两个方向都查：体里每一次转移必须是
+派生边（漏边的方向，会让值留在寄存器里跨挂起），每条派生边必须有一次转移（多边的方向，只多费帧字节）。
+不一致走 `abortCompilation`：两侧都是 pass 自己的表，拒绝会把 ICE 读成“形状不支持”。豁免只有三类，
+都写在站点注释里：挂起点的续点边由 drive 的 dispatch 进入（按续点标签所在块核对）、取消臂进入
+cleanup body 首成员（图故意不给它入边，那正是“cleanup 里读到的是上一次 segment”的判据）、以及不可达块
+（折叠 switch 的 case body 照常发射）。静态的 `suspension-graph-arms` 仍然只回答“tag 有没有臂”，
+两者互补。
 
 ## 4. 层 1 的裁决（落地后的形态）
 
@@ -358,14 +363,14 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
-4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，
-   `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
-   `suspension-graph-arms` 门核对 `SuspensionGraph.build` 的臂
-   （集合由上游 `Liveness.analyzeInst` 派生，不是门里手写的清单），边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
-   `z_label` 基本块），断言仍待落地，见 `docs/open-issues.md` 的
-   “发射后边集同构断言未实现（已定向：always-on 断言）”。
+4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，`alwaysAssert` 级别，
+   失败走 `abortCompilation`。——**已完成**，入口是 `EmittedBody.assertGraphEdges`（`BodyEmission.verify`
+   在 `EmittedBody.check` 之后调用）。它按 run 比较：emitter 的 origin mark 把每个位置归属到一条 AIR
+   指令（`OriginMarks.zig`），块后继从发射出来的指令读，派生边先穿过 emitter 不发射的节点压缩。豁免与
+   两方向判据见 §3.5 末。静态的 `suspension-graph-arms` 仍只回答“tag 有没有臂”，两者粒度不同（指令节点
+   vs `z_label` 基本块），互补而非替代。
 
-**落地状态：完成（第 4 条除外，见上）。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
+**落地状态：完成。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
 `body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
 四条修正是实现期量出来的。
 

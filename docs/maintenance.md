@@ -30,7 +30,7 @@
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
 `FrameLayout.zig`、`SlotLayout.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
-`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
+`OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
 （`FailureChannel.zig`、`AirView.zig`、`TypeFacts.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
@@ -71,6 +71,10 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 `EmissionOrder` 与 emitter 的下降面必须一致：`EmissionOrder` 多走一个 tag 会造出 emitter 不发的节点，
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
 与 `check-air-data-lockstep.py` 分别从容器枚举、操作数走查与 AIR 载荷窗口三个方向守这条一致性。
+运行期还有第四道：`EmittedBody.assertGraphEdges` 在提交门前把派生边集与发射体实际做的转移按 run 对拍
+（每个 position 的归属来自 emitter 的 origin mark），不一致即 `abortCompilation`。静态门回答“臂与 tag 集合
+是否一致”，这道断言回答“臂连到的后继是否与 emitter 真发出的一致”——两者都缺一不可，因为前者对
+“集合不变、目标连错”完全无感。它开在所有构建模式上（`debugAssert` 不承担这里的判据）。
 
 ### 1.2 按变更面
 
@@ -127,6 +131,10 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
   `check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
+- emitter 的 origin mark：新臂只要 append 一个**转移**（`z_br`/`z_cond_br`/`switch_br`）就必须让那个位置
+  归属到写出它的 AIR 指令。成员循环与 `emitTryArm` 的 stand-in 各自开 run；body 标签与 join 标签是
+  framing（`markFraming`），因为它们的前驱是“哪条臂跳进来”加 drive 的 dispatch，不是发射在它们前面的那条
+  run。归属错了不会静默：`assertGraphEdges` 会把那条转移配到错的派生边上而 ICE。
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 
