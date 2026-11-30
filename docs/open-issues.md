@@ -31,13 +31,51 @@
   reader，`emit` 只对 `plain_readers` 调 `groupByBody`。四态之间没有“已有 body anchor 覆盖 cycle
   reader”这一步，尽管 `anchorDominatesReader` 与 `anchorReachesInSegment` 已经能回答该问题。
 - **候选修法**：参数的非 cleanup reader 统一走 `groupByBody`（参数没有 def store，`preheaderFor` 的
-  `def_node` 守卫按形参语义跳过）；不再先切 cycle/plain。保留 `param-load-placement` 的逐 reader 决策
-  用于 fallback 诊断，但放置以统一分组结果为准。
+  `def_node` 守卫按形参语义跳过）；不再先切 cycle/plain。`param-load-placement` 的逐 reader 决策不再
+  参与放置；它的替代与退役见下一条。
 - **验收与钉子**：形状“参数在循环前读一次、循环内再读一次，两者同段”；pre-opt IR 必须只有一条该帧
   字段的 load。现有 `param-load-placement` 的 preheader/prologue 计数不能单独当判据，需补 IR 钉或帧字段
   load 计数。
 - **live range 代价**：统一后 load 从 body reader 起活到循环末尾，比当前“body 一条 + preheader 一条”
   的两个短区间更长；但循环前 reader 本来必执行，动态 load 次数只减不增。
+
+### param-load-placement：退役并替换为 param-load
+
+- **现状**：这条事件逐 cycle reader 报 `container`／`reader`／`placement`／`reason`，是 prologue
+  fallback（`root-not-before`／`anchor-crosses-suspend`）的唯一诊断，也是 `perf-baseline` 的
+  `24 preheader／30 prologue` census 来源；它只覆盖 cycle reader，body group 的 load 不在里面。
+  `check-zfn-param-load.py` 用它钉 prologue fallback、continuation preheader、switch-head 的
+  `container == reader`，以及 `zfn-param-loop-after-zcall` 的参数/call-result 容器一致性；
+  `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`／`zfn_param_load_reason` 直接改这条日志。
+- **机理**：这是“先给形参做四态分类、再逐 reader 报决定”时代的产物。参数分组统一后，放置结果变成
+  每个 load group 一个 anchor，逐 reader 的 `preheader`／`prologue` 决定不再对应 load；参数与
+  call-result 的容器一致性也会变成同一 `groupReaders`／`preheaderFor` 的同义反复。继续保留会同时误导
+  census（reader 数当 load 数）和门（两半规则漂移已经由引擎消除）。
+- **不能裸删的部分**：prologue 是形参特有锚点（参数没有 def store，槽在首驱前写好），通用
+  `ReadAnchorKind` 没有 `prologue`；cleanup entry 被 `preheaderFor` 拒绝，`param-cleanup-load` 还带着
+  `body_id`／`first_inst`。如果先删事件，`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 fallback
+  reason、switch-head 的 head 形状、cleanup 的入口计数都会失去现有证明。
+- **候选修法**：先落参数分组统一，再加 `param-load` 事件，形状与另外三条 load 事件对齐：
+  `def`／`anchor`／`anchor_kind`／`uses`／`loads`。`anchor_kind` 至少覆盖
+  `body_first`／`container`／`def_reader`／`prologue`／`cleanup_entry`；`reason` 只在 prologue
+  fallback 需要诊断时保留，或另开一条 `param-preheader-refusal`，不要塞回 placement 决策。按其他 load
+  事件的口径一个形参一行、报首个锚点与总 `loads`（含 cleanup；cleanup 的 `body_id`／`first_inst` 细节
+  仍由 `param-cleanup-load` 报）。
+  若直接扩 `ReadAnchorKind`，另外三条事件也会看到 `prologue`／`cleanup_entry` 这两个 token；优先给
+  `param-load` 自己一份闭集。事件名与词表在落地时定，新增字段/事件同步 `check-log-schema.py` 与
+  `failure-handling.md`。
+- **顺序与收口**：分组统一（同批保留旧事件做对照）→ 双发/切到 `param-load` → 重写
+  `check-zfn-param-load.py` 与两条 teeth → 更新 `maintenance.md` §1.2.8、`perf-baseline.md` 的 census
+  与测试注释 → 删除 `param-load-placement` 事件与 `ParamPlacementDecision`、`placement_decisions`；
+  `PlacementReason` 只在 `param-load.reason` 仍需要时保留并改名，不再作为逐 reader 放置状态；
+  `fallback_to_prologue` 由统一分组的 fallback 结果取代，不直接按名字删。
+  `param-cleanup-load` 等 cleanup 与 prologue 复用那条决定后再考虑并入 `param-load`。
+- **验收与钉子**：一个“body group + preheader group”的形参，`param-load` 的 `uses/loads` 与 pre-opt IR
+  的该字段 load 数相等；一个 prologue fallback 形参仍能报出失败 reason；`param-load-placement` 不再出现在
+  日志与 `check-log-schema.py` 的 `EVENTS`；`zfn-param-load` 的落点断言改读 IR + `param-load`；
+  teeth 换成改 `param-load` 的 `loads` 或 `anchor_kind` 的红路径，不能删掉红路径。
+- **边界**：这是参数分组统一之后的清理项，不是独立于它的性能改动；先删事件会让当前的放置证明与
+  census 同时失去来源。
 
 ### preheader 之后的二次收口
 
