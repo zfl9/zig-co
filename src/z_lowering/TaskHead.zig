@@ -420,12 +420,12 @@ pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
 }
 
 /// The real `@Task()` type behind a zfn's erased task parameter: the hidden parameter erases to
-/// `*anyopaque`, so its layout is unusable and the registry has to supply the real one
-/// (`Zcu.zTaskTypeOf` owns the key chain). The compilation's one context type stands behind every
-/// zfn's erased parameter; a miss means the registration never happened, and a caller that needs the
+/// `*anyopaque`, so its layout is unusable and the compilation-wide head has to supply the real
+/// one (`Zcu.zTaskType` reads it under `comp.mutex`). One context type stands behind every
+/// zfn's erased parameter; a miss means the head was never published, and a caller that needs the
 /// layout has to refuse rather than guess.
-pub fn typeOfZFn(zcu: *Zcu, func_index: InternPool.Index) ?Type {
-    const task_ty = zcu.zTaskTypeOf(func_index) orelse return null;
+pub fn typeOfZFn(zcu: *Zcu) ?Type {
+    const task_ty = zcu.zTaskType() orelse return null;
     return Type.fromInterned(task_ty);
 }
 
@@ -458,7 +458,7 @@ const TerminalSequence = struct {
 /// hand its ref to the emitter. Returns null when the validated tuple declares no hook (the emitter
 /// then inserts a placeholder, keeping one shape for both cases).
 ///
-/// The signature is not re-read here, and neither is the declaration looked up: `getZTaskInfo`
+/// The signature is not re-read here, and neither is the declaration looked up: `getZContract`
 /// discovers `on_finish` by name in the context namespace (requiring an accessible declaration)
 /// and validates it (argument count, `*@This()`, `*@Task()`, void return, no
 /// comptime/generic/variadic parameters, not a `zfn`) before publishing its nav plus the

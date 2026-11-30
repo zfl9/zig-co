@@ -2,7 +2,6 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -191,7 +190,6 @@ fn collectSites(
     self: *PlanTables,
     pt: Zcu.PerThread,
     sema: *Sema,
-    func_index: InternPool.Index,
     body_tree: *const BodyTree,
     sink: *FailureChannel.FailureSink,
 ) FailureChannel.Error!void {
@@ -225,9 +223,9 @@ fn collectSites(
         }
     }
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
-    // layout: without the registry entry there is no field to read, and an unguarded call site
+    // layout: without the published head there is no field to read, and an unguarded call site
     // would run the caller's effectful tail after a cancel request.
-    self.task_ty = TaskHead.typeOfZFn(zcu, func_index);
+    self.task_ty = TaskHead.typeOfZFn(zcu);
     // The lowered bodies below read the task head directly (cancel flag, state union, frame
     // offset). A root zfn reaches no spawn site that would have proved the head against the
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:
@@ -563,7 +561,7 @@ pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
     const gpa = sema.gpa;
     var tables: PlanTables = .{};
     errdefer tables.deinit(gpa);
-    try tables.collectSites(pt, sema, session.func_index, body_tree, session.failures);
+    try tables.collectSites(pt, sema, body_tree, session.failures);
     try tables.collectStorage(pt, sema, body_tree, session.failures);
     return tables;
 }

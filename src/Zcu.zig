@@ -357,22 +357,22 @@ zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmana
 /// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
-/// consults it when it refuses a user store to a head field the pass owns. `getZTaskTypes`
-/// publishes it under `comp.mutex`, and codegen reads it through `zTaskTypeOf`.
+/// consults it when it refuses a user store to a head field the pass owns. `getZTypes`
+/// publishes it under `comp.mutex`, and codegen reads it through `zTaskType`.
 z_task_ty: InternPool.Index = .none,
 // The result and resume types `z_task_ty` was derived from are published beside it so
-// `getZTaskTypes` can answer a repeat call without re-reading the contract names at every z site.
-// The context member of that tuple is `z_ctx_ty` below, which `getZTaskInfo` publishes only after
+// `getZTypes` can answer a repeat call without re-reading the contract names at every z site.
+// The context member of that tuple is `z_ctx_ty` below, which `getZContract` publishes only after
 // validating the hooks; a call before that validation finds the slot still `.none` and re-derives.
 // `.none` in any field means "re-derive" (the first derivation, or a publication in flight). See
-// `Sema.getZTaskTypes` for the ordering and the store lock.
+// `Sema.getZTypes` for the ordering and the store lock.
 /// z-dialect: the `Result` contract type.
 z_result_ty: InternPool.Index = .none,
 /// z-dialect: the `ResumeArg` contract type.
 z_resume_arg_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
-/// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
+/// (`getZTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
 /// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and
 /// read by the pass on the same thread, so it takes no lock; analysis runs every job as
@@ -390,7 +390,7 @@ z_on_finish_nav: InternPool.Nav.Index.Optional = .none,
 /// z-dialect: the pointer type of the interned `on_finish` value validated above.
 z_on_finish_ptr_ty: InternPool.Index = .none,
 // One-shot validation outcome, so a context mistake is reported once rather than per site.
-/// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
+/// z-dialect: set once a context validation has failed and been reported. `getZContract` re-runs the
 /// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
 /// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
 /// analyzing body that asked -- the same declaration, the same message, two or more times. The
@@ -4120,12 +4120,9 @@ pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index
 }
 
 /// z-dialect: the task head type a zfn's hidden task parameter erases to. One context governs
-/// the compilation, so every zfn names the same head; `getZTaskTypes` publishes it under
-/// `comp.mutex` before any zfn can lower. The function index is accepted for
-/// `zHiddenAbiTypesOf`'s three-way shape, not because the answer varies by function. Locks
-/// `comp.mutex`.
-pub fn zTaskTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    _ = func_index;
+/// the compilation, so every zfn names the same head; `getZTypes` publishes it under
+/// `comp.mutex` before any zfn can lower. Locks `comp.mutex`.
+pub fn zTaskType(zcu: *Zcu) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
     if (zcu.z_task_ty == .none) return null;
@@ -4158,7 +4155,7 @@ pub const ZHiddenAbiTypes = struct {
 /// lookups.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
-        .task_ty = zcu.zTaskTypeOf(func_index) orelse return null,
+        .task_ty = zcu.zTaskType() orelse return null,
         .frame_ty = zcu.zFrameTypeOf(func_index) orelse return null,
         .user_ret_ty = zcu.zUserRetTypeOf(func_index) orelse return null,
     };

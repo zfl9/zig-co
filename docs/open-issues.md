@@ -77,7 +77,7 @@ go to the verifier”，不需要改。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f36f46f8ac777307e71cfbf81eef46dcea5bb87386c5680e468a714837969194`
+指纹 `81bafa5ccd687ce9bf5a8b9acc76edbca6f8f05032b3588dba207bfb545e0b94`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：

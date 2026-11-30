@@ -7521,14 +7521,17 @@ fn zirCall(
     }
 }
 
-const ZTaskInfo = struct {
+/// z-dialect: the validated task contract at a task site: the four contract types, the derived
+/// spawn ABI, and the checked `init` hook. `ZTypes` is the type-only half; `getZContract`
+/// validates the hooks and publishes the context slot.
+const ZContract = struct {
     task_ty: Type,
     task_ptr_ty: Type,
     /// The context body (root `ZContext`), i.e. the type of `@task().ctx`.
     /// `std.ztask.DefaultContext` when the compilation root declares none.
     ctx_ty: Type,
     result_ty: Type,
-    resume_ty: Type,
+    resume_arg_ty: Type,
     spawn_ret_ty: Type,
     /// `ZContext.init` as a function value, or `.none` when the type declares none. When
     /// present, the head's ctx field is built by calling it with `&task.ctx` plus
@@ -7896,26 +7899,26 @@ pub fn zUserRetTypeOfCallee(
 /// z-dialect: the `@Task()` type identity, without any hook validation. Resolving a type only
 /// ever needs the identity (a signature slot holds an interned index); validation inspects
 /// other declarations and must not ride on it.
-const ZTaskTypes = struct {
+const ZTypes = struct {
     task_ty: Type,
     ctx_ty: Type,
     result_ty: Type,
-    resume_ty: Type,
+    resume_arg_ty: Type,
 };
 
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
 /// `std.ztask.DefaultContext` when none is declared (pure type derivation: no hook
 /// validation here). The derived result, resume and head types are published before returning;
-/// the context is published by `getZTaskInfo` after it validates the hooks, so a re-entrant call
-/// during that validation re-derives instead of reading a context nobody checked. The task type's
+/// the context is published by `getZContract` after it validates the hooks, so a re-entrant
+/// call during that validation re-derives instead of reading a context nobody checked. The task type's
 /// other reader is the reserved-field store guard, and its doc says why the store needs no lock.
 /// Callers must not hold `comp.mutex` across this call: deriving the type analyzes declarations,
 /// and an analysis that records a z table takes that mutex itself.
-fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
+fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
-    // Fast path: the derived result, resume and head types have been published, and `getZTaskInfo`
-    // has validated the context's hooks and published `z_ctx_ty`. The types are all functions of
+    // Fast path: the derived result, resume and head types have been published, and
+    // `getZContract` has validated the context's hooks and published `z_ctx_ty`. The types are all functions of
     // the root declarations, and the writers publish only after their checks pass, so a hit needs
     // neither a namespace lookup nor the checks. `z_ctx_ty` is the lagging member: a call before
     // the first task site finds it `.none` and re-derives, because publishing it here would let the
@@ -7934,7 +7937,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
             .task_ty = Type.fromInterned(zcu.z_task_ty),
             .ctx_ty = Type.fromInterned(zcu.z_ctx_ty),
             .result_ty = Type.fromInterned(zcu.z_result_ty),
-            .resume_ty = Type.fromInterned(zcu.z_resume_arg_ty),
+            .resume_arg_ty = Type.fromInterned(zcu.z_resume_arg_ty),
         };
     }
     const gpa = sema.gpa;
@@ -7953,7 +7956,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }).file;
     try pt.ensureFileAnalyzed(root_file);
     const root_ns = Type.fromInterned(zcu.fileRootType(root_file)).getNamespaceIndex(zcu);
-    const ctx_ref: ?Air.Inst.Ref = try sema.lookupZContractVal(block, src, root_ns, str_task_context);
+    const ctx_ref: ?Air.Inst.Ref = try sema.lookupZDeclVal(block, src, root_ns, str_task_context);
 
     // Look up the std template before choosing the context: an absent root declaration uses
     // `DefaultContext`, whose Result and ResumeArg are both void. Keeping ResumeArg void means
@@ -7990,11 +7993,11 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     }
 
     const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-    const result_ty: Type = if (try sema.lookupZContractVal(block, src, ctx_ns, str_result)) |r|
+    const result_ty: Type = if (try sema.lookupZDeclVal(block, src, ctx_ns, str_result)) |r|
         try sema.analyzeAsType(block, src, r)
     else
         .void;
-    const resume_ty: Type = if (try sema.lookupZContractVal(block, src, ctx_ns, str_resume)) |r|
+    const resume_arg_ty: Type = if (try sema.lookupZDeclVal(block, src, ctx_ns, str_resume)) |r|
         try sema.analyzeAsType(block, src, r)
     else
         .void;
@@ -8006,8 +8009,8 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     // representation, just an empty one.
     try failIfTaskFieldComptimeOnly(sema, block, src, ctx_ns, "Result", result_ty);
     try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "Result", result_ty);
-    try failIfTaskFieldComptimeOnly(sema, block, src, ctx_ns, "ResumeArg", resume_ty);
-    try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "ResumeArg", resume_ty);
+    try failIfTaskFieldComptimeOnly(sema, block, src, ctx_ns, "ResumeArg", resume_arg_ty);
+    try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "ResumeArg", resume_arg_ty);
 
     // Instantiate std.ztask.Task (memoized by InternPool; the fast path above returns the
     // published tuple, so repeat calls are cheap). The template derives Result and ResumeArg from
@@ -8020,11 +8023,11 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
     // Publish the derived result, resume and head types. The context member is `z_ctx_ty`, which
-    // `getZTaskInfo` publishes after checking the hooks; writing it here would make the pass's
-    // validation assertion vacuous. The stores take `comp.mutex` because `zTaskTypeOf` reads them
+    // `getZContract` publishes after checking the hooks; writing it here would make the pass's
+    // validation assertion vacuous. The stores take `comp.mutex` because `zTaskType` reads them
     // from codegen, which may run while Sema analyzes another function; the derivation above stays
     // outside the lock because it analyzes declarations, and an analysis that records a z table
-    // takes the mutex itself. Callers therefore derive the types before locking; `getZTaskInfo`
+    // takes the mutex itself. Callers therefore derive the types before locking; `getZContract`
     // states that order by deriving before it validates the hooks. The payload indexes are stored
     // before the head, and the fast path checks every field, so a partial observation on the
     // analysis thread re-derives instead of reading `.none` as a type. The reserved-field guard
@@ -8034,7 +8037,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         zcu.comp.mutex.lock();
         defer zcu.comp.mutex.unlock();
         zcu.z_result_ty = result_ty.toIntern();
-        zcu.z_resume_arg_ty = resume_ty.toIntern();
+        zcu.z_resume_arg_ty = resume_arg_ty.toIntern();
         zcu.z_task_ty = task_ty.toIntern();
     }
 
@@ -8042,7 +8045,7 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
         .task_ty = task_ty,
         .ctx_ty = ctx_ty,
         .result_ty = result_ty,
-        .resume_ty = resume_ty,
+        .resume_arg_ty = resume_arg_ty,
     };
 }
 
@@ -8070,15 +8073,15 @@ fn failZHookIsZFn(
 }
 
 /// The context validation is state on the compilation, not on a body: the hooks it checks belong to
-/// one root declaration, and the sites that ask for the task types are independent (a spawn site, a
+/// one root declaration, and the sites that ask for the contract are independent (a spawn site, a
 /// `@yield`, a `@task()`). So the first failure reports and records itself; every later caller gets
 /// the plain `AnalysisFail` a body whose dependency failed is supposed to carry, instead of printing
 /// the same declaration mistake again. Without this, one typo in the context printed two identical
 /// errors as soon as a second body asked (a spawn site and the callee's `@yield` both do).
-fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+fn getZContract(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZContract {
     const zcu = sema.pt.zcu;
     if (zcu.z_ctx_validation_failed) return error.AnalysisFail;
-    return getZTaskInfoInner(sema, block, src) catch |err| {
+    return getZContractInner(sema, block, src) catch |err| {
         // `AnalysisFail` is the already-reported channel (a fresh error, or a transitive one); other
         // errors (OutOfMemory) are not this state and pass through untouched.
         if (err == error.AnalysisFail) zcu.z_ctx_validation_failed = true;
@@ -8086,7 +8089,7 @@ fn getZTaskInfo(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskI
     };
 }
 
-fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskInfo {
+fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZContract {
     const pt = sema.pt;
     const zcu = pt.zcu;
     const gpa = sema.gpa;
@@ -8099,11 +8102,11 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // re-enter through a hook signature naming `@Task()`, and that re-entry must not re-run this
     // function. The context slot stays open until the checks below pass, so the re-entry re-derives
     // the tuple rather than reading an unchecked context.
-    const task_types = try sema.getZTaskTypes(block, src);
-    const task_ty = task_types.task_ty;
-    const ctx_ty = task_types.ctx_ty;
-    const result_ty = task_types.result_ty;
-    const resume_ty = task_types.resume_ty;
+    const z_types = try sema.getZTypes(block, src);
+    const task_ty = z_types.task_ty;
+    const ctx_ty = z_types.ctx_ty;
+    const result_ty = z_types.result_ty;
+    const resume_arg_ty = z_types.resume_arg_ty;
 
     // `init`, when the context type declares one, is the constructor hook: the spawn site calls
     // it with `&task.ctx` as the receiver, which is the only way to build a value that must
@@ -8114,7 +8117,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     var init_fn: Air.Inst.Ref = .none;
     var init_param_tys: []const Type = &.{};
     const ctx_ns = ctx_ty.getNamespaceIndex(zcu);
-    if (try sema.lookupZContract(block, src, ctx_ns, str_init)) |init_nav| {
+    if (try sema.lookupZDecl(block, src, ctx_ns, str_init)) |init_nav| {
         const init_ref = try sema.analyzeNavVal(block, src, init_nav);
         const init_decl_ty = sema.typeOf(init_ref);
         if (init_decl_ty.zigTypeTag(zcu) != .@"fn") {
@@ -8183,7 +8186,7 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // `dependency loop detected` failure would otherwise report).
     var on_finish_nav: InternPool.Nav.Index.Optional = .none;
     var on_finish_ptr_ty: InternPool.Index = .none;
-    if (try sema.lookupZContract(block, src, ctx_ns, str_on_finish)) |hook_nav| {
+    if (try sema.lookupZDecl(block, src, ctx_ns, str_on_finish)) |hook_nav| {
         // Route the declaration through the standard function-reference path: besides
         // resolving its type, this queues the hook body for codegen, which the pass relies
         // on when it emits the terminal call. An ordinary fn is never runtime-known, so this
@@ -8269,28 +8272,26 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
         .task_ptr_ty = task_ptr_ty,
         .ctx_ty = ctx_ty,
         .result_ty = result_ty,
-        .resume_ty = resume_ty,
+        .resume_arg_ty = resume_arg_ty,
         .spawn_ret_ty = spawn_ret_ty,
         .init_fn = init_fn,
         .init_param_tys = init_param_tys,
     };
 }
 
-/// Field names the pass owns inside the `@Task()` head. The ctx field is deliberately absent: it
-/// exists to belong to the user, so it is the one head field a store may target. A store to any of
-/// these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or corrupts the
-/// allocation math a driver or a freer recomputes (`alloc_align`, `alloc_size` -- the frame offset
-/// is derived from the alignment and `free` takes the recorded length, so user code could not
-/// supply a valid value anyway).
-const z_task_reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };
-
-/// Reserved head field the index names, or null when the index is the ctx field. The lookup goes through
-/// the field name rather than a hard-coded index, mirroring how the pass proves the head layout by
-/// name (`TaskHead.resolve`), so a reorder in `std.ztask` cannot silently move the guard.
-fn zTaskReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
+/// Reserved head field the index names, or null when the index is the ctx field. The list is the
+/// pass-owned head fields: ctx is deliberately absent because it belongs to the user, and a store
+/// to any of these either desynchronizes the drive protocol (`entry`, `state`, `canceling`) or
+/// corrupts the allocation math a driver or a freer recomputes (`alloc_align`, `alloc_size` -- the
+/// frame offset is derived from the alignment and `free` takes the recorded length, so user code
+/// could not supply a valid value anyway). The lookup goes through the field name rather than a
+/// hard-coded index, mirroring how the pass proves the head layout by name (`TaskHead.resolve`),
+/// so a reorder in `std.ztask` cannot silently move the guard.
+fn zReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
+    const reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };
     const head = ip.loadStructType(task_ty);
     const name = head.fieldName(ip, field_index).toSlice(ip) orelse return null;
-    for (z_task_reserved_fields) |reserved| {
+    for (reserved_fields) |reserved| {
         if (std.mem.eql(u8, name, reserved)) return reserved;
     }
     return null;
@@ -8355,7 +8356,7 @@ fn checkZTaskHeadStore(sema: *Sema, block: *Block, src: LazySrcLoc, ptr: Air.Ins
             else => base_ty,
         };
         if (struct_ty.toIntern() == task_ty) {
-            if (zTaskReservedFieldName(ip, task_ty, field_index)) |name| {
+            if (zReservedFieldName(ip, task_ty, field_index)) |name| {
                 return sema.fail(block, src, "cannot assign to @Task().{s}: the head field is reserved (only ctx is user writable)", .{name});
             }
             return; // the ctx field belongs to the user
@@ -8387,11 +8388,11 @@ fn zirZYield(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.failIfComptime(block, src, "@yield is not allowed in a comptime block");
-    const info = try sema.getZTaskInfo(block, src);
+    const contract = try sema.getZContract(block, src);
     return block.addInst(.{
         .tag = .z_yield,
         .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(info.resume_ty.toIntern()),
+            .ty = Air.internedToRef(contract.resume_arg_ty.toIntern()),
             .operand = .void_value,
         } },
     });
@@ -8483,11 +8484,11 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.failIfComptime(block, src, "@task is not allowed in a comptime block");
-    const info = try sema.getZTaskInfo(block, src);
+    const contract = try sema.getZContract(block, src);
     return block.addInst(.{
         .tag = .z_task,
         .data = .{ .ty_op = .{
-            .ty = Air.internedToRef(info.task_ptr_ty.toIntern()),
+            .ty = Air.internedToRef(contract.task_ptr_ty.toIntern()),
             .operand = .void_value,
         } },
     });
@@ -8499,8 +8500,8 @@ fn zirZTask(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 fn zirZResumeArgTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.getZTaskInfo(block, src);
-    return Air.internedToRef(info.resume_ty.toIntern());
+    const contract = try sema.getZContract(block, src);
+    return Air.internedToRef(contract.resume_arg_ty.toIntern());
 }
 
 /// `@spawn`'s optional fourth argument needs a result location, and only Sema can name it. The
@@ -8517,9 +8518,9 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const gpa = sema.gpa;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const info = try sema.getZTaskInfo(block, src);
-    if (info.init_fn == .none) return Air.internedToRef(info.ctx_ty.toIntern());
-    if (info.init_param_tys.len == 0) {
+    const contract = try sema.getZContract(block, src);
+    if (contract.init_fn == .none) return Air.internedToRef(contract.ctx_ty.toIntern());
+    if (contract.init_param_tys.len == 0) {
         return Air.internedToRef(try zcu.intern_pool.getTupleType(gpa, pt.tid, .{
             .types = &.{},
             .values = &.{},
@@ -8528,9 +8529,9 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     // One default slot per field, all empty: a spawn site's tuple has to spell out every
     // argument, and leaving a field without a default is what makes an omitted one an error
     // naming the argument itself.
-    const param_indexes = try sema.arena.alloc(InternPool.Index, info.init_param_tys.len);
-    const param_defaults = try sema.arena.alloc(InternPool.Index, info.init_param_tys.len);
-    for (param_indexes, param_defaults, info.init_param_tys) |*slot, *default_slot, param_ty| {
+    const param_indexes = try sema.arena.alloc(InternPool.Index, contract.init_param_tys.len);
+    const param_defaults = try sema.arena.alloc(InternPool.Index, contract.init_param_tys.len);
+    for (param_indexes, param_defaults, contract.init_param_tys) |*slot, *default_slot, param_ty| {
         slot.* = param_ty.toIntern();
         default_slot.* = .none;
     }
@@ -8548,8 +8549,8 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     // Identity only: a signature slot never inspects the type, so hook validation must not run here.
-    const task_types = try sema.getZTaskTypes(block, src);
-    return Air.internedToRef(task_types.task_ty.toIntern());
+    const z_types = try sema.getZTypes(block, src);
+    return Air.internedToRef(z_types.task_ty.toIntern());
 }
 
 /// z-dialect: `@resume/@cancel(t, arg)` -> z_resume/z_cancel z instructions (void). t must be
@@ -8566,15 +8567,15 @@ fn zirZResumeOrCancel(
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const src = block.nodeOffset(inst_data.src_node);
     try sema.failIfComptime(block, src, msg);
-    const info = try sema.getZTaskInfo(block, src);
+    const contract = try sema.getZContract(block, src);
     const t_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const arg_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const t = try sema.resolveInst(extra.lhs);
     const arg = try sema.resolveInst(extra.rhs);
-    if (sema.typeOf(t).toIntern() != info.task_ptr_ty.toIntern()) {
+    if (sema.typeOf(t).toIntern() != contract.task_ptr_ty.toIntern()) {
         return sema.fail(block, t_src, "expected '*@Task()', found '{f}'", .{sema.typeOf(t).fmt(sema.pt)});
     }
-    const coerced_arg = try sema.coerce(block, info.resume_ty, arg, arg_src);
+    const coerced_arg = try sema.coerce(block, contract.resume_arg_ty, arg, arg_src);
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, @typeInfo(Air.Bin).@"struct".fields.len);
     const payload = sema.addExtraAssumeCapacity(Air.Bin{
         .lhs = t,
@@ -9013,7 +9014,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const alloc_call = try sema.analyzeCall(block, alloc_fn, sema.typeOf(alloc_fn), src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &alloc_args } }, null, .call);
     // Spawn expression type first (join skeleton + err-arm wrap need it before the
     // inner call; pure scope lookup, independent of later emission).
-    const info = try sema.getZTaskInfo(block, src);
+    const contract = try sema.getZContract(block, src);
     // The ctx field, two shapes decided by the context type:
     //
     //  - `init` declared: the fourth argument is that function's parameter tuple (AstGen pointed it
@@ -9025,18 +9026,18 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //    would produce, including "missing struct field" for a field that declares no default
     //    (upstream's rule: a value is complete or it is an error). An absent root declaration
     //    uses `std.ztask.DefaultContext`, which is zero sized, so the pass skips the store;
-    //    getZTaskInfo already vetted the type, so it is always a struct here.
+    //    getZContract already vetted the type, so it is always a struct here.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
     // produces dominates every use.
     var ctx_ref: Air.Inst.Ref = .none;
     var init_args: []Air.Inst.Ref = &.{};
-    if (info.init_fn != .none) {
+    if (contract.init_fn != .none) {
         // Referencing the declaration is not enough to give it a definition: on a single-shot
         // compilation an uncalled function is never analyzed, and the pass's call would land on
         // a declaration with no body to emit. Bring it up to date the way a call site does, so
         // codegen has the hook before the pass reaches for it.
-        const init_func_index = (try sema.resolveValue(info.init_fn) orelse
+        const init_func_index = (try sema.resolveValue(contract.init_fn) orelse
             return sema.fail(block, src, "ZContext.init must be a function", .{})).toIntern();
         if (zcu.intern_pool.indexToKey(init_func_index) != .func) {
             return sema.fail(block, src, "ZContext.init must be a function", .{});
@@ -9051,7 +9052,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             const init_args_ref = try sema.resolveInst(extra.ctx_init_args);
             const init_args_ty = sema.typeOf(init_args_ref);
             std.debug.assert(init_args_ty.isTuple(zcu));
-            init_args = try sema.arena.alloc(Air.Inst.Ref, info.init_param_tys.len);
+            init_args = try sema.arena.alloc(Air.Inst.Ref, contract.init_param_tys.len);
             for (init_args, 0..) |*arg, index| {
                 arg.* = try sema.tupleFieldValByIndex(block, init_args_ref, @intCast(index), init_args_ty);
             }
@@ -9065,9 +9066,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
             .{},
         );
     } else {
-        ctx_ref = try sema.structInitEmpty(block, info.ctx_ty, src, src);
+        ctx_ref = try sema.structInitEmpty(block, contract.ctx_ty, src, src);
     }
-    const spawn_eu_ref = Air.internedToRef(info.spawn_ret_ty.toIntern());
+    const spawn_eu_ref = Air.internedToRef(contract.spawn_ret_ty.toIntern());
     const alloc_call_ty = sema.typeOf(alloc_call);
     // Fork condition, emitted before the join block: the cond_br sits inside the join
     // body, so its operand must already dominate that point (AIR nested-body order).
@@ -9090,7 +9091,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     var err_sub = block.makeSubBlock();
     defer err_sub.instructions.deinit(sema.gpa);
     const alloc_err = try err_sub.addTyOp(.unwrap_errunion_err, alloc_call_ty.errorUnionSet(zcu), alloc_call);
-    const err_wrapped = try err_sub.addTyOp(.wrap_errunion_err, info.spawn_ret_ty, alloc_err);
+    const err_wrapped = try err_sub.addTyOp(.wrap_errunion_err, contract.spawn_ret_ty, alloc_err);
     _ = try err_sub.addBr(join_idx, err_wrapped);
     // Ok arm: success []u8 feeds the inner first call and the pass prologue.
     var ok_sub = block.makeSubBlock();
@@ -9114,9 +9115,9 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     }
     const user_ret_ty = try sema.zUserRetTypeOfInnerCall(&ok_sub, func_src, inner, func_ref);
     var shown_ty: Type = undefined;
-    if (try sema.checkZSpawnResult(&ok_sub, func_src, user_ret_ty, info.result_ty, &shown_ty) == null) {
+    if (try sema.checkZSpawnResult(&ok_sub, func_src, user_ret_ty, contract.result_ty, &shown_ty) == null) {
         return sema.fail(&ok_sub, func_src, "@spawn target must return Result '{f}', found '{f}'", .{
-            info.result_ty.fmt(pt), shown_ty.fmt(pt),
+            contract.result_ty.fmt(pt), shown_ty.fmt(pt),
         });
     }
     var input_is_error = false;
@@ -9135,7 +9136,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
         .first_call = inner,
         .allocation = alloc_mem,
         .ctx_value = ctx_ref,
-        .init_fn = info.init_fn,
+        .init_fn = contract.init_fn,
         .init_args_len = @intCast(init_args.len),
     });
     for (init_args) |init_arg| sema.air_extra.appendAssumeCapacity(@intFromEnum(init_arg));
@@ -11760,11 +11761,6 @@ fn funcCommon(
     // back to owner). Neither DriveStatus nor the task type depends on UserRet, so an inferred UserRet
     // only defers its own registration: concrete functions register at declaration,
     // generic templates at instantiation (each instance owns its inferred set).
-    //
-    // What a declaration records from the task side is the task type alone, so it asks for the task
-    // types rather than the whole task info: the info is derived only where a task is created or
-    // driven, and deriving it here would run the context's hook validation inside a hook's own
-    // declaration analysis -- a `zfn` hook would then resolve itself to check itself.
     //
     // The user return type is deliberately *not* registered here. Both continuations below write it
     // (the declared-set branch through the four keys, `recordZUserRetType` at body time), and a write
@@ -29848,7 +29844,7 @@ fn failPrivateNamespaceDecl(
 /// declaration would be visible to Sema when the z construct sits in the root file and invisible
 /// to the template, which would then disagree with Sema about the task head's payloads. A private
 /// declaration is a hard error here, not a fallback, so the two readers can never split.
-fn lookupZContract(
+fn lookupZDecl(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
@@ -29862,14 +29858,14 @@ fn lookupZContract(
     return null;
 }
 
-fn lookupZContractVal(
+fn lookupZDeclVal(
     sema: *Sema,
     block: *Block,
     src: LazySrcLoc,
     namespace: InternPool.NamespaceIndex,
     decl_name: InternPool.NullTerminatedString,
 ) CompileError!?Air.Inst.Ref {
-    const nav = try sema.lookupZContract(block, src, namespace, decl_name) orelse return null;
+    const nav = try sema.lookupZDecl(block, src, namespace, decl_name) orelse return null;
     return try sema.analyzeNavVal(block, src, nav);
 }
 

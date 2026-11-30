@@ -1023,7 +1023,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | 局部量沿用改名前的词 | `checkPlan` 遍历 `suspend_points` 却叫 `site` / `rank`；cleanup 检查把 suspend point 叫 `owner` | 局部量也受“一个概念一个词”约束。改名要扫声明、字段、循环变量、错误串和注释；`br.block_inst` 这类上游字段名除外。 |
 | 工具/测试名描述旧实现或旧 setup | 门名、测试名写成触发 setup 或旧 helper 的名字（如把失败门叫成旧理由门） | 工具名写**属性**（它检查什么），测试名写**断言**（它钉什么），不是写触发 setup 或旧 helper。改名与断言不符时，先改名字，不要把断言改成迎合名字。 |
 | 边界词滞后于代码 | 旧 helper 名、旧字段名仍在门名、文档、注释里流通 | 代码、日志 key、门/工具、测试名、活文档、`docs/discussions/**` 同一批改。 |
-| 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZTaskInfo` 与 `ZTaskTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
+| 同一个词借给不同层 | 运行期挂起位置叫 `site`；`ZContract` 与 `ZTypes` 被当成同义词；`Air.ZSpawn` 与 `Zir.Inst.ZSpawn` 被误读成同一 payload | 同层一个词一个概念；跨层同名只有在所有者/阶段已限定且两边注释互相指认时才允许。`call site` / `spawn site` / `suspend point` 分开。 |
 
 **改名的证明责任**：每个改名都要能回答“读者现在会误读成什么？改名后误读为什么消失？”如果答不出，保留原名，最多补 glossary/注释。
 
@@ -1052,9 +1052,9 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 
 ### 8.11 z 方言专名
 
-- **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZTaskInfo`、`recordZUserRetType`、
+- **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZContract`、`recordZUserRetType`、
   `recordZCallEdge`、`noteZYield`、`expandZCall`、`typeOfZFn`、`is_zfn`、lowering pass。
-- 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zTaskReservedFieldName`、`ZSpawn`、
+- 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记
   （`writeZSpawn`、`emitZDeferCleanup`、`airZCondBr`、`zAbiHiddenStart`），语义与 z 无关的通用 helper
