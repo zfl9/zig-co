@@ -88,11 +88,20 @@ segment”的判据。
 
 ## 4. 与形参路径的三处本质差别
 
-1. **cleanup entry 不能抄**。形参在 cleanup body 入口的 load 安全，是因为槽在 body 跑第一句之前已经
-   被调用者写好。spill 槽不是：cancel arm 进入 cleanup 时 def 很可能从未执行，入口那条 load 读到的是
-   未写的帧字节。而且共享的 `SuspensionGraph` **故意没有 cancel arm → cleanup body 的边**
-   （`classifyCrossing` 的 `.reachable=false` 一档就靠这个），给它补边会翻转 spill 判据。所以
-   cleanup 体里的 spill user 保持 per-user load，作为**判据缺失**记录（不做理由见 §12）。
+1. **cleanup entry 需要“写点支配 owning zcall”的证明，不是“params 特权”**。defer/errdefer 的
+   body 不能包含 `zcall`／`@yield`（`rej-defer-zcall`／`rej-defer-suspend`），所以 cleanup 体
+   没有当前任务的挂起点；被 live defer 捕获的寄存器值、call result、value container 和 param
+   都在 defer 声明之前完成（寄存器值的 store、call result 的交付、container 的投递、param 的槽），
+   而 defer 只对声明之后的 zcall site 生效，因此 cleanup entry load 是安全的；单个写点的来源通常
+   可用“写点支配 owning zcall”证明，container 按投递点／汇合点证明。params 只是写点在整个 body
+   之前的特例。
+   真正的阻塞是**证明与收集**：共享的 `SuspensionGraph` 故意没有 cancel arm → cleanup body 的边，
+   `anchorDominatesReader` 对 cleanup reader 按不同域拒绝，所以现有分组不能把 cleanup reader 并进
+   写点所在的组。把 cancel 边加进主图会翻转 `classifyCrossing`；但“写点支配 owning zcall”可以在
+   普通域用一次支配查询回答，不需要整张 overlay（见 `open-issues.md` 的通用 cleanup 锚点）。
+   只有在 cleanup 体内写的 value container／alloc（没有挂起点，但写点在入口之后）或 alloc 的多
+   store 才不能直接复用 cleanup entry；resume value 的 cleanup reader 因 zfn 不能混用 `zcall`
+   与 `@yield` 而不可构造。
 2. **def 侧多一条约束**。形参只需问 reader 侧的频率；spill 还要问 def 侧：锚点必须与 def 处在同一个
    环上下文里。反例：def 在循环体内、use 在循环之后 —— store 在环里，锚点若被提到 preheader 或任何
    “读之前”的位置，读到的是上一轮或未初始化的字节。所以“锚点比 store 靠后”不够，还要“锚点不在 store
@@ -394,12 +403,14 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 
 ## 12. cleanup body 的帧槽 reader：不做（判词在 closed-issues）
 
-cleanup body 由 cancel arm 进入，不在共享图的射程内（§4 第 1 条）。给它做共享需要一条只服务放置的
-overlay 图（cancel 边 ＋ 每任务至多一次的入口语义）；把 overlay 加进共享图会翻转
-`classifyCrossing` 的判据，而独立 overlay 又是一份与主图并行维护的控制流模型。cleanup 体里的
-帧槽 reader 保持 per-reader load，`register-value-load`／`resume-value-load` 据实报
-`anchor_kind=def_reader` 与多 load。判词与重开判据在 `closed-issues.md` 的“cleanup body 的帧槽
-reader 共享”行；这里只留机制。
+cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没有 cancel 边，`anchorDominatesReader`
+对 cleanup reader 按不同域拒绝，所以 cleanup 的收集与“写点支配 owning zcall”证明没有接进分组。
+旧判词“def 可能从未执行”不准确：defer/errdefer body 不能含 `zcall`／`@yield`，捕获值在 defer
+之前写好，写点通常支配 owning zcall；params 只是首驱前写槽的特例。真正需要的是普通域的
+`anchorDominatesReader(store, owning zcall)` 查询（见 `open-issues.md` 的通用 entry/cleanup 条目）；
+如果该查询足够，不必维护整张 overlay；只有还要把 cleanup 读并入环／case 分组时，才需要 overlay 的
+入口语义。当前仍保持 per-reader load（未实现），判词与重开判据在 `closed-issues.md` 的“cleanup
+body 的帧槽 reader 共享”行。
 
 ## 13. 与 `open-issues.md` 的关系
 

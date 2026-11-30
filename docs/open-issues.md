@@ -52,8 +52,9 @@
   call-result 的容器一致性也会变成同一 `groupReaders`／`preheaderFor` 的同义反复。继续保留会同时误导
   census（reader 数当 load 数）和门（两半规则漂移已经由引擎消除）。
 - **不能裸删的部分**：`entry`／`cleanup_entry` 不是形参语义专属，而是通用锚点加源侧可用性证明；
-  当前只有 params 能用，是因为只有 params 的槽在 entry／cleanup 前无条件写好。通用
-  `ReadAnchorKind` 目前没有这两个 token；`param-cleanup-load` 还带着 `body_id`／`first_inst`。
+  当前只有 params 走 `ParamReaders` 这条收集，不是其他单写槽在语义上不能用（见“通用 entry 与
+  cleanup_entry 锚点”条）。通用 `ReadAnchorKind` 目前没有这两个 token；`param-cleanup-load` 还带着
+  `body_id`／`first_inst`。
   如果先删事件，`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 fallback reason、switch-head 的
   head 形状、cleanup 的入口计数都会失去现有证明。
 - **候选修法**：先落参数分组统一，再加 `param-load` 事件，形状与另外三条 load 事件对齐：
@@ -167,8 +168,12 @@
     满足；spill／container／alloc 的写在 body 内，call result 在调用之后，resume payload 只在对应
     yield 的 drive 有效，都不能无条件使用。
   - `cleanup_entry`：存储在该 cleanup body 的 cancel 路径上已持有该值。params 无条件满足；其他单写槽
-    只有在“写点支配 owning zcall site”时才安全（spill 的 store、resume save 等）。cleanup body 是每个
-    zcall site 的 live-defer clone，这一点对 params 和其他 slot 相同；差别是值是否一定已写。
+    只有在“写点支配 owning zcall site”时才安全（spill 的 store、call result 的交付等）。cleanup body
+    是每个 zcall site 的 live-defer clone；defer/errdefer body 不能含 `zcall`／`@yield`，所以被 live
+    defer 捕获的值在 defer 之前完成；单写点来源通常可用“写点支配 owning zcall”证明，container 按
+    投递点／汇合点证明——params 只是写点在首驱前的特例。
+    真正不能直接用的是在 cleanup 体内写的 value container／alloc（写点在入口之后）和多 store 的 alloc；
+    resume value 的 cleanup reader 因 zfn 不能混用 `zcall` 与 `@yield` 而不可构造。
 - **当前阻塞**：`SuspensionGraph` 故意没有 cancel arm → cleanup body 的边，`anchorDominatesReader` 对
   cleanup reader 也按 `sameCleanupDomain` 拒绝；所以现有分组不能把 cleanup reader 并进写点所在的组，
   `preheaderFor` 又直接拒绝 cleanup。`LoadsBefore` 的 cleanup 首成员机制本身通用，缺的是收集
@@ -202,13 +207,13 @@
   | 来源 | 写点 | 单写？ | 同段直接值 | entry | cleanup_entry |
   |---|---|---|---|---|---|
   | user param | caller 首驱前 | 是 | 否（槽） | 是 | 是（无条件） |
-  | register_value | def 处的 store | 是 | 是（def） | 否 | 仅当 store 支配 owning zcall |
-  | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 仅当 save 支配 owning zcall |
-  | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不纳入 |
-  | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 仅当调用完成且槽未被重写 |
+  | register_value | def 处的 store | 是 | 是（def） | 否 | 是（捕获值；写点支配 owning zcall） |
+  | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 不适用（zfn 不能混用 zcall 与 @yield） |
+  | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
+  | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 是（早于 defer 的已完成调用；写点支配 owning zcall） |
   | call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
-  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 仅当投递支配 owning zcall（复杂） |
-  | alloc | 用户 store，任意多个 | **否** | 否 | 否 | 否（需 definite assignment／别名） |
+  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 是（捕获值；按投递点；cleanup 体内投递不可） |
+  | alloc | 用户 store，任意多个 | **否** | 否 | 否 | 否（多 store；cleanup 体内 store 也不可） |
   | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
 
 - **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；
