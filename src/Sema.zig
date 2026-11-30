@@ -7906,12 +7906,28 @@ const ZTypes = struct {
     resume_arg_ty: Type,
 };
 
+/// z-dialect: the `@Task()` head identity, without any hook validation.
+///
+/// A signature slot only ever needs the identity (an interned index), and the full tuple below
+/// cannot answer before a task site validated the context: its context member is the validated
+/// slot, and a hit there means "validated". Asking the published head directly keeps a
+/// compilation whose only z surface is `@Task()` in a signature at one derivation instead of one
+/// per occurrence. The reserved-field store guard reads the same slot for the same reason; both
+/// are on the analysis thread, which is what makes the unsynchronized read sound.
+fn getZTaskHeadType(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Type {
+    const zcu = sema.pt.zcu;
+    if (zcu.z_task_ty != .none) return Type.fromInterned(zcu.z_task_ty);
+    return (try sema.getZTypes(block, src)).task_ty;
+}
+
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
 /// `std.ztask.DefaultContext` when none is declared (pure type derivation: no hook
 /// validation here). The derived result, resume and head types are published before returning;
-/// the context is published by `getZContract` after it validates the hooks, so a re-entrant
-/// call during that validation re-derives instead of reading a context nobody checked. The task type's
-/// other reader is the reserved-field store guard, and its doc says why the store needs no lock.
+/// the context is published by `getZContract` after it validates the hooks, so this tuple cannot
+/// be answered before that: a re-entrant call during the validation, or a compilation that never
+/// validates a contract, re-derives. Identity-only callers ask `getZTaskHeadType` instead, so a
+/// hit here means the contract was validated. The head slot's other reader is the reserved-field
+/// store guard, and its doc says why the store needs no lock.
 /// Callers must not hold `comp.mutex` across this call: deriving the type analyzes declarations,
 /// and an analysis that records a z table takes that mutex itself.
 fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
@@ -7925,9 +7941,9 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     // pass's "Sema validated this context" assertion see a context whose hooks were never checked.
     // Any field still `.none` is the first derivation or a publication in flight, so the slow path
     // re-derives; the writer stores the payload indexes before `z_task_ty`, and this check asks
-    // every field, so a partial observation falls through instead of reading `.none` as a type. The
-    // cache also answers calls that only need the head identity (`@Task()` in a signature) without
-    // touching the contract at all.
+    // every field, so a partial observation falls through instead of reading `.none` as a type.
+    // `@Task()` in a signature does not come here: `getZTaskHeadType` answers identities from
+    // `z_task_ty`, so this tuple's callers are the contract path and its own re-derivations.
     if (zcu.z_task_ty != .none and
         zcu.z_ctx_ty != .none and
         zcu.z_result_ty != .none and
@@ -8549,8 +8565,7 @@ fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
     // Identity only: a signature slot never inspects the type, so hook validation must not run here.
-    const z_types = try sema.getZTypes(block, src);
-    return Air.internedToRef(z_types.task_ty.toIntern());
+    return Air.internedToRef((try sema.getZTaskHeadType(block, src)).toIntern());
 }
 
 /// z-dialect: `@resume/@cancel(t, arg)` -> z_resume/z_cancel z instructions (void). t must be

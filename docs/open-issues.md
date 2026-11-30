@@ -31,7 +31,7 @@
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `4cf0ffcec348476922b15a6d263d1674313e888febd1508af0382568f5a180a8`
+指纹 `669a07aa95184a92807dde0e58eea55849bb765fac6a6b9c1bba36f1a8779c95`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：

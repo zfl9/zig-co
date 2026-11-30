@@ -356,9 +356,10 @@ zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmana
 // publication order.
 /// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
 z_drive_status_ty: InternPool.Index = .none,
-/// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
-/// consults it when it refuses a user store to a head field the pass owns. `getZTypes`
-/// publishes it under `comp.mutex`, and codegen reads it through `zTaskType`.
+/// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). `getZTypes`
+/// publishes it under `comp.mutex`; the analysis thread reads the slot directly when it only needs
+/// the identity (the reserved-field store guard, `@Task()` in a signature), where it sees this
+/// thread's own publication or `.none`. Codegen reads it through `zTaskType`, which takes the lock.
 z_task_ty: InternPool.Index = .none,
 // The result and resume types `z_task_ty` was derived from are published beside it so
 // `getZTypes` can answer a repeat call without re-reading the contract names at every z site.
