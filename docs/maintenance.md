@@ -285,7 +285,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   存的是不是 `alloc` 本身（`logAllocStore` 只认直接 operand）。
 - `alloc-promotion:` / `alloc-promotion-also:` 的字段与 `alloc-placement` 计数同批改；
   `live-across-suspend: kind=...` 仍只记“发射序看不出的那一种”（`classifyCrossing` 的
-  `.back_edge` 且 `reachable`；锚点根本到不了的读不进这一行）。
+  `.back_edge` 且 `reachable`；锚点根本到不了的读不进这一行）。`kind=z_value` 指一条 z 指令
+  的产出（调用结果或 `@yield` resume 值）；`z_inst` 只指 `Air.Inst.Index` 的局部量
+  （`conventions.md` §8.1）。
 - 改事件名或字段前先改 gate 与解析器，再改代码；否则门会以“解析不到”而不是“行为变了”报红。
 - 新 helper 若自己的 `fmt` 写成 `log.debug("<event>: {s} " ++ fmt, ...)`，把 helper 名加进
   `check-log-schema.py` 的 `FMT_HELPERS`；第一个字面量就是字段格式时同时加进 `FMT_FIRST_HELPERS`，
@@ -489,25 +491,11 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   两读）、`zfn-payload-load-if-arms.zig`（两 `if` 臂各一条）、`zfn-payload-load-one-reader.zig`（单
   reader 在 `if` 臂内）与 `zfn-payload-load-loop.zig`（单 reader 在环内）。
 
-### 1.3 旧清单审计
+### 1.3 旧名遇到即改
 
-这张表把已退役设计稿里的维护条目逐条定性。**“已退役”不是建议：现行代码里
-没有这些名字，按旧名写规则会写出不存在的同步点。**
-
-| 旧条目 | 状态 | 现行规则 |
-|---|---|---|
-| `useIsLoopCarried` / `loop_carried` reason | 已退役 | 由 `classifyCrossing` / `crosses_suspend` 取代；回边形状仍由 `live-across-suspend: kind=alloc` 区分 |
-| `live-across-suspend: kind=z_inst` | 已更名 | 同一事件现记 `kind=z_value`（一条 z 指令的产出：调用结果或 `@yield` resume 值）；`z_inst` 现在只指 `Air.Inst.Index` 的局部量（`conventions.md` §8.1）。历史读数（如 `perf-baseline.md` 的 `z_inst 2/1`）保留当时的拼写 |
-| `suspendPointRunsAfterUse` | 已退役 | 由 `can_reach_suspend` 与 `cut_rows` 的挂起集合交集回答 |
-| `isValueRedefinedBefore` | 已退役 | 绕回定义的路径**无条件**剪掉；判据不是“def 在 loop body 里” |
-| `commonLoopBody` / `CrossSuspendValue` | 已退役 | 五个站点共用 `classifyCrossing` 这一个**分类器**，不再各养一套值级结构；前置的 reader 过滤（`emitsNothing`、`store_filled`）按各站点自己的问题决定，不在“共用”的射程内 |
-| `seg_of` / 段号表 | 已退役 | `pos_of` 兼任“走查记录过这条指令”的判据；代码里不再有“一条指令之前有几个挂起点”这个概念 |
-| “写前屏障 / 子体内的写不算屏障” | 已退役 | 屏障是 CFG 边与可达性，不是词法 body 扫描；子体内的写按节点参与图 |
-| “def 在 loop 里才剪” | 已退役 | 剪 def 路径是空操作还是真剪，只取决于图，不取决于词法环 |
-| “先 record-only / shadow 门对照” | 已退役 | 用真实钉子与精确计数；一次性对照日志可以临时加，收口前删除，不留成门 |
-| “新增 tag 只加分类、不加正反钉” | 禁止 | 分类与正反钉同批落地；未知形状保持 `escape`/`unknown` |
-| “`EmissionOrder` 必须与 emitter 同步下降” | **仍有效** | 由 `check-body-container-lockstep.py`、`check-walk-lockstep.py` 与容器/终止符门守 |
-| 六条 promotion reason | 已退役 | 两条：`crosses_suspend` / `address_escape`；均来自 `Flow` 的用户走查；漏参考与读不懂的操作数在 `buildUsersIndex` 放置前拒绝，alloc/使用不在走查里是内部不变量（abort） |
+旧设计稿里的名字已随实现退役；按旧名写同步点会指向不存在的代码。活文档、源码注释与新写内容
+只用现行实名，遇到旧名就地改成对应的现行机制，过程查 git log。现行判据见 §1.2 各节与源码注释；
+这里不再维护退役名对照表（`conventions.md` §8.7）。
 
 ### 1.4 收口清单
 

@@ -211,7 +211,7 @@ __isoc23_strtol（2.38 引入），运行时要求系统 glibc >= 2.39）。
 的信息。
 CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追加。
 
-## 3. 资源预算（一次实测，20 核 / -j8）
+## 3. 资源预算（2026-11-05 本机读数，20 核 / -j8，仅作容量参考）
 
 | 项 | 数据 |
 |---|---|
@@ -230,8 +230,8 @@ CMakeLists.txt 的 `-Dstrip` 只在 Debug/RelWithDebInfo 两种配置下不追�
 
 ## 5. 常见构建问题
 
-1. **缺 cmake**：pip 用户级安装被 PEP 668 拒绝（externally-managed）；最终系统 apt 安装。
-2. **缺 `libclang-20-dev` / `liblld-20-dev`**：运行时包已安装但头文件包缺失，cmake `find_package(clang 20)` / `find_package(lld 20)` 报 NOTFOUND（`CLANG_INCLUDE_DIRS` / `LLD_LIBRARIES`）。
+1. **cmake 用系统 apt 安装**：PEP 668 下 pip 用户级安装被拒（externally-managed）。
+2. **需要 `libclang-20-dev` / `liblld-20-dev`**：只有运行时包时 cmake `find_package(clang 20)` / `find_package(lld 20)` 报 NOTFOUND（`CLANG_INCLUDE_DIRS` / `LLD_LIBRARIES`）。
 3. **`ZIG_EXTRA_BUILD_ARGS` 传 `-j`**：`"-j;8"` 被 cmake 分号拆成两个参数、`8` 丢失，zig build 报 `unable to parse jobs count ''`；改为不带空格的 `-j8` 解决（build_runner 帮助原文 `-j<N>`）。**不要用它传 `-j`**：stage3 的并行度完全交给 zig（见 §2.1 的策略表），该变量只作透传通道。
 4. **LLVM 版本**：0.15.2 绑 major 20；实测 20.1.8 与官方 release 的 20.1.2 同系列、ABI 兼容，无需自编 LLVM。
 5. **Ubuntu 24.04 没有 llvm-20 官方包**（只有 llvm-18）——`apt install llvm-20-dev` 直接失败；必须 apt.llvm.org 的 `llvm.sh 20`（见 §1.1）。Ubuntu 隔离目录 `/usr/lib/llvm-20`（带横线）vs Arch `/usr/lib/llvm20`（无横线）——`work/build.sh` 已自动检测。
@@ -247,32 +247,7 @@ work/log/build.pid           # 后台 PID 句柄
 # 观察：tail -20 work/log/build.log；判断完成：grep BUILD_DONE work/log/build.log
 ```
 
-## 构建/测试循环优化
+## 构建与测试纪律
 
-**现行见 `docs/conventions.md` §2**。
-
-要点速览（单 LLVM 后端模式）：
-- `work/build.sh` 单入口（bootstrap 树齐备则增量，否则全量；`--full` / `--incremental` 可强制）
-- 编译器陈旧检测：按**内容指纹**（非 mtime）——`build.sh` 构建成功时把编译器全部构建输入的摘要
-  （`src/`、`lib/std/`、`lib/compiler/`、`build.zig`、`build.zig.zon`、`CMakeLists.txt`，全部文件类型）
-  写入 `build/stage3/.source-stamp`，`run.sh` 运行矩阵前比对，
-  不一致即拒绝（`ZIG_CO_ALLOW_STALE=1` 放行）。共用实现见 `work/tools/lib/source-stamp.sh`。
-- 测试循环：`zig ast-check`（0.03s）→ `-fno-emit-bin` 编译验证（~3s）→ `build-exe` 运行
-- 缓存：全部落项目内，无系统路径，且**按什么使它失效分组**——构建（zig1 → zig2 → stage3）用
-  `work/cache/build/{local,global}`，stage3 的消费者共享 `work/cache/global`，矩阵、单测、门、交叉矩阵、
-  探针、AST 桥各用自己的一份 local。两个位置变量由 `work/tools/lib/dir.sh` 的 `zig_co_use_cache` 导出
-  （`ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`，每个子命令都读，`zig build` 会转给 build runner）。
-  树的完整表、每组预算与裁剪规则见 `conventions.md` §1.1，旋钮全表见 §4.3。
-  **构建缓存与测试缓存不同组**：构建缓存的失效点在 **zig2** 变化，矩阵缓存在 **stage3** 变化，
-  而 `run.sh` 的版本戳守卫在 stage3 变化时清除自己的组，同组会把增量构建缓存一并删除。
-  **一个编译代一个 global**：三者报同一个版本串，manifest 以版本串为键，共享 global 会让一代的条目被另
-  一代当成命中。
-  禁 `~/.cache/zig`（与系统标准 zig 撞键，且那是 11G 的来源）：`cache-isolation` 门把 HOME/XDG 指到
-  草稿目录后断言一次真实编译仍落在 `work/cache`。
-
-## 临时文件规约（见 `docs/conventions.md` §1、§4.2）
-
-- **禁止 /tmp**：临时产物一律落项目内——构建日志与矩阵运行目录在 `work/log/run-<suite>-<stamp>/`
-  （transcript 与证据同目录），`TMPDIR` 由 `zig_co_tmpdir` 指到 `work/tmp/transient/`（超 2h 自动删），
-  人工/agent 实验进 `work/tmp/scratch/`，工具自己的目录由 `zig_co_scratch_dir`/`zig_co_workdir` 生成。
-  `work/tmp` 顶层只允许这五种形状，越界由 `work-tree` 门点名。
+入口、陈旧检测、缓存分组与临时目录的完整规则在 `docs/conventions.md` §1、§2、§4；
+本档只保留环境特定的构建步骤，不复制那份纪律。

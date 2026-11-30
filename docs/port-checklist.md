@@ -49,9 +49,8 @@
 
 ## 本仓触碰的上游文件：pull 时的核对顺序
 
-> 权威明细（逐文件 `+n/−m` 与 MOD 计数 ✓）= `docs/fork-divergence.md` §2（2026-10-28 按 pin 重测：
-> **40 文件 / +3,765 / −144**）✓；历史逐 hunk 记录见 port 差异审计 §2（36 文件时点，git 历史）✓。
-> 本节只回答“**先看哪个文件、每处靠什么钉子**” ✓；上方 1–7 条流程不变 ✓。
+> 权威明细（逐文件 `+n/−m` 与 MOD 计数）= `docs/fork-divergence.md` §2；逐 hunk 过程归 git。
+> 本节只回答“先看哪个文件、每处靠什么钉子”；上方流程不变。
 
 **推荐阅读顺序** ✓：`Zir.zig` ✓ → `AstGen.zig`/`BuiltinFn.zig`（语言面 ✓）→ `Sema.zig`（AIR 生成 ✓）→
 `Air.zig`/`Air/*`（AIR 表 ✓）→ lowering pass（消费面 ✓）→ `Type.zig`/`InternPool.zig`/`codegen/llvm.zig`
@@ -86,14 +85,3 @@
 `tests-probe/iterator{,-reject}/` 与 `work/suites/run-iterator{,-reject}.sh`，
 不并入 `tests/`／`tests-reject/` 的 z 语料。
 （后三者正是上表“风险最高”那一档 ✓ ⇒ 拉上游时**逐 hunk** 看 ✓）。
-
-**新增三项** ✓：`lib/compiler/build_runner.zig`（`zig build` 摘要默认值，门
-`check-build-summary-default.sh` ✓）、`lib/std/zig/parser_test.zig`（`zig fmt` 对 z 关键字的往返，
-`run-unit.sh` ✓）、`src/Compilation.zig`（`zig cc -O*` 原样转发，手工 `check-c-opt-flags.sh` ✓）。
-三项都属“fork 个性化”而非 z 语义，但同样是上游侵入，pull 时必须逐个看 ✓。
-
-**新增依赖边**：lowering pass 不再直接 `@import` 上游打印器或 `build_options`。操作数差分审计曾引入的
-`Air/print.zig`、`std.io.Writer.Allocating` 与 `build_options.enable_debug_extensions` 已随
-`ZIG_CO_AUDIT_AIR_OPERANDS` 一起移除；上游改这些点不再经由本 pass 产生编译期红。
-“在 pass 内渲染 AIR”的后续代码仍须先查个案：该打印器**不保证对 pass 改写中的 AIR 可渲染** ✗
-（容器体会 SIGSEGV ✓）。
