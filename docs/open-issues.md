@@ -191,6 +191,40 @@
   所有 slot 都能无条件落到 cleanup entry；可用性证明仍是每个来源自己的责任。`entry` 同理：只有证明
   “每个 drive 入口已初始化且不被重写”的来源才能用。
 
+### 通用 load 引擎：单写槽的边界
+
+- **目标**：对“可证明的单一写点 + 多个 reader”的槽，按组选择锚点；动态执行次数优先，同次数下
+  live range 最短；`preheader` 是允许在零迭代/条件路径上多执行的例外。
+- **引擎输入**：storage、writes、availability、同段可直接使用的 SSA 值、rewrite points。写点不是单一
+  AIR 指令，或写点不唯一的来源，先不进这个引擎。
+- **源分类**：
+
+  | 来源 | 写点 | 单写？ | 同段直接值 | entry | cleanup_entry |
+  |---|---|---|---|---|---|
+  | user param | caller 首驱前 | 是 | 否（槽） | 是 | 是（无条件） |
+  | register_value | def 处的 store | 是 | 是（def） | 否 | 仅当 store 支配 owning zcall |
+  | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 仅当 save 支配 owning zcall |
+  | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不纳入 |
+  | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 仅当调用完成且槽未被重写 |
+  | call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
+  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 仅当投递支配 owning zcall（复杂） |
+  | alloc | 用户 store，任意多个 | **否** | 否 | 否 | 否（需 definite assignment／别名） |
+  | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
+
+- **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；
+  `call_result` 的 `.direct` loop-switch 槽在环内被重写，不能提到环前；`alloc` 是用户多 store，需要
+  store-load forwarding／memory SSA；loop-switch operand 的 head load 是多写槽的当前值，不是单写槽
+  的共享 load。
+- **其他 load**：`TaskDrive`／`TaskHead` 的 state／entry／alloc_align／cancel load 是可变外部字段，
+  每 drive 或每检查一次，不进这个引擎；delivery 目的地的 param 重读属于 param 源，只有 entry/prologue
+  load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
+  resume 源，可服务同段 reader；用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
+- **合法锚点**：direct（同段 SSA）、reader、entry、cleanup_entry、preheader、continuation／delivery、
+  branch。后两类要有“每个路径至少一个 reader”或“join 必读”的证明；只有 preheader 作为主动频率
+  例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
+- **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
+  value_container 是“每路径单写”的扩展；其余来源先要有新的写点模型，不能按单一 def 硬套。
+
 ### value_container：reader 没有分组
 
 - **现状**：`BodyPrologue.placeContainerReads` 对每个 reader 调 `loadRedirect`，没有组表。一个
