@@ -51,19 +51,20 @@
   每个 load group 一个 anchor，逐 reader 的 `preheader`／`prologue` 决定不再对应 load；参数与
   call-result 的容器一致性也会变成同一 `groupReaders`／`preheaderFor` 的同义反复。继续保留会同时误导
   census（reader 数当 load 数）和门（两半规则漂移已经由引擎消除）。
-- **不能裸删的部分**：prologue 是形参特有锚点（参数没有 def store，槽在首驱前写好），通用
-  `ReadAnchorKind` 没有 `prologue`；cleanup entry 被 `preheaderFor` 拒绝，`param-cleanup-load` 还带着
-  `body_id`／`first_inst`。如果先删事件，`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 fallback
-  reason、switch-head 的 head 形状、cleanup 的入口计数都会失去现有证明。
+- **不能裸删的部分**：`entry`／`cleanup_entry` 不是形参语义专属，而是通用锚点加源侧可用性证明；
+  当前只有 params 能用，是因为只有 params 的槽在 entry／cleanup 前无条件写好。通用
+  `ReadAnchorKind` 目前没有这两个 token；`param-cleanup-load` 还带着 `body_id`／`first_inst`。
+  如果先删事件，`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 fallback reason、switch-head 的
+  head 形状、cleanup 的入口计数都会失去现有证明。
 - **候选修法**：先落参数分组统一，再加 `param-load` 事件，形状与另外三条 load 事件对齐：
   `def`／`anchor`／`anchor_kind`／`uses`／`loads`。`anchor_kind` 至少覆盖
-  `body_first`／`container`／`def_reader`／`prologue`／`cleanup_entry`；`reason` 只在 prologue
-  fallback 需要诊断时保留，或另开一条 `param-preheader-refusal`，不要塞回 placement 决策。按其他 load
-  事件的口径一个形参一行、报首个锚点与总 `loads`（含 cleanup；cleanup 的 `body_id`／`first_inst` 细节
-  仍由 `param-cleanup-load` 报）。
-  若直接扩 `ReadAnchorKind`，另外三条事件也会看到 `prologue`／`cleanup_entry` 这两个 token；优先给
-  `param-load` 自己一份闭集。事件名与词表在落地时定，新增字段/事件同步 `check-log-schema.py` 与
-  `failure-handling.md`。
+  `body_first`／`container`／`def_reader`／`entry`／`cleanup_entry`（`entry` 是通用名，不叫 `prologue`；
+  params 只是当前唯一满足 `available_at_entry` 的来源）；`reason` 只在 entry fallback 需要诊断时保留，
+  或另开一条 `param-preheader-refusal`，不要塞回 placement 决策。按其他 load 事件的口径一个形参一行、
+  报首个锚点与总 `loads`（含 cleanup；cleanup 的 `body_id`／`first_inst` 细节仍由 `param-cleanup-load`
+  报）。这两个 token 加进共享 `ReadAnchorKind` 还是留在 `param-load` 的闭集，落地时按“是否会被其他
+  来源产生”决定；若只 params 产生，先放 `param-load` 闭集，避免另外三条事件看到不可达 token。事件名与
+  词表在落地时定，新增字段/事件同步 `check-log-schema.py` 与 `failure-handling.md`。
 - **顺序与收口**：分组统一（同批保留旧事件做对照）→ 双发/切到 `param-load` → 重写
   `check-zfn-param-load.py` 与两条 teeth → 更新 `maintenance.md` §1.2.8、`perf-baseline.md` 的 census
   与测试注释 → 删除 `param-load-placement` 事件与 `ParamPlacementDecision`、`placement_decisions`；
@@ -75,7 +76,8 @@
   日志与 `check-log-schema.py` 的 `EVENTS`；`zfn-param-load` 的落点断言改读 IR + `param-load`；
   teeth 换成改 `param-load` 的 `loads` 或 `anchor_kind` 的红路径，不能删掉红路径。
 - **边界**：这是参数分组统一之后的清理项，不是独立于它的性能改动；先删事件会让当前的放置证明与
-  census 同时失去来源。
+  census 同时失去来源。`entry`／`cleanup_entry` 的通用化见“通用 entry 与 cleanup_entry 锚点”条；
+  那一条落地后，`param-load` 只是 params 的 source 事件，不是锚点语义的来源。
 
 ### preheader 之后的二次收口
 
@@ -154,6 +156,40 @@
   “两臂互斥”不合并，本条是“条件臂 + join 后必执行 reader”的不同形状，不按那一行直接关闭。
 - **live range 代价**：交付续点 load 从续点活到最后一个 reader，分支点 load 从分支活到 join；动态次数
   下降，live range 变长。是否采纳取决于“这条路径必读”的证明强度，不能只按静态条数合并。
+
+### 通用 entry 与 cleanup_entry 锚点
+
+- **现状**：params 的 prologue fallback 与 cleanup entry 是 `ParamReaders` 的两条特殊放置；
+  `SpliceTables.LoadsBefore` 已经能登记 cleanup body 首成员，但只有 params 使用；`ReadAnchorKind`
+  只有 `def_reader`／`continuation`／`body_first`／`container`，没有 entry／cleanup。
+- **机理**：这两个锚点不是“params 专属”，而是两个通用位置加源侧可用性证明：
+  - `entry`：存储在每个 drive 的 body 入口都已持有该值，且 body 不重写它。params 由调用者在首驱前写槽，
+    满足；spill／container／alloc 的写在 body 内，call result 在调用之后，resume payload 只在对应
+    yield 的 drive 有效，都不能无条件使用。
+  - `cleanup_entry`：存储在该 cleanup body 的 cancel 路径上已持有该值。params 无条件满足；其他单写槽
+    只有在“写点支配 owning zcall site”时才安全（spill 的 store、resume save 等）。cleanup body 是每个
+    zcall site 的 live-defer clone，这一点对 params 和其他 slot 相同；差别是值是否一定已写。
+- **当前阻塞**：`SuspensionGraph` 故意没有 cancel arm → cleanup body 的边，`anchorDominatesReader` 对
+  cleanup reader 也按 `sameCleanupDomain` 拒绝；所以现有分组不能把 cleanup reader 并进写点所在的组，
+  `preheaderFor` 又直接拒绝 cleanup。`LoadsBefore` 的 cleanup 首成员机制本身通用，缺的是收集
+  cleanup reader，以及一条“写点支配 owning zcall site”的独立可用性查询——不是把 cleanup 边加进
+  共享图。
+- **候选修法**：把 `entry`／`cleanup_entry` 作为通用 anchor kind：
+  - `entry` 的 load 不进 `LoadsBefore`（没有锚点指令），进 prologue material list；源提供
+    `available_at_entry` 谓词，params 恒真。`entry` load 已存在时，cleanup_entry 组可以直接复用它
+    （见“参数：cleanup load 与已有 prologue load 重复”条）。
+  - `cleanup_entry` 的 load 仍注册在 cleanup body 首成员；源提供 `available_at_cleanup` 谓词。对单写
+    槽可先用现有 body-tree 支配：`anchorDominatesReader(def/store, owning zcall)` 成立即可；失败则保持
+    per-reader。call result／container／alloc 需要额外的“调用完成／投递执行／用户 store”证明，先不纳入。
+  - 不要先造完整 overlay 图；先做“单写槽的写点支配 owning zcall”这一窄查询，能覆盖 spill 与 resume
+    save 的常见形状。若窄查询不够，再按 `closed-issues.md` 的 cleanup reader 条评估 overlay。
+- **验收与钉子**：正例：spill def（单 store）在 owning zcall 之前且支配它，cleanup reader 读该槽 →
+  cleanup entry 一条 load；params 的 cleanup 放置不变。反例：def 在未取的 if 臂内、或 def 在 zcall 之后
+  → 仍 per-reader。resume save 在 zcall 之前的同形各一条。门要同时读 IR 与 load 事件；cleanup 事件的
+  `body_id`／`first_inst` 仍要能对账。
+- **边界**：这会把 `param-cleanup-load` 的“params 专用”语义推广成通用 cleanup anchor，但**不是**说
+  所有 slot 都能无条件落到 cleanup entry；可用性证明仍是每个来源自己的责任。`entry` 同理：只有证明
+  “每个 drive 入口已初始化且不被重写”的来源才能用。
 
 ### value_container：reader 没有分组
 
