@@ -439,7 +439,9 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `work-tree` 门（`work/tools/gates/check-work-tree-hygiene.sh`，一道门管 `work/log`、`work/tmp`、
   `work/cache` 三棵树）断言上面这份允许清单、每套件的保留数、`run-<suite>` 软链指向本套件自己
   仍存在的运行目录，以及 suite/gate 名字的**闭集**（名字从脚本自身推导：一次改名留下的旧运行目录
-  会被点名，而不是当历史证据留着）。
+  会被点名，而不是当历史证据留着）。改名要连同旧名的运行根一起清：门没有指针，整目录删
+  `work/log/gate-<旧名>/` 即可；套件按上面那条连 `run-<suite>` 指针一起处理。`gates.sh` 与
+  `run.sh` 都不会剪不归自己名字的目录，留着它 `work-tree` 每轮都红。
 - **一次性的大 dump**（`--verbose-llvm-ir` 之类）只能落在会被剪的运行目录里，不许落顶层：
   顶层没人剪，一次 2G 的取证会一直躺到下一次同套件运行。
 - **要长期留证的读数写进 docs / 交接档**，不靠 `work/log`——它是缓存，不是档案。
