@@ -175,75 +175,7 @@ embed_table: std.ArrayHashMapUnmanaged(
 intern_pool: InternPool = .empty,
 
 analysis_in_progress: std.AutoArrayHashMapUnmanaged(AnalUnit, void) = .empty,
-/// z-dialect: zfn frame types (key=func instance; used by spawn expansion and inlined child
-/// frames), published before a body expands its own sites so a spawn cycle can
-/// read the frame of the body it is inside. Only the instance key exists: a frame depends on the
-/// instance's parameters, so a template-level entry could only hold the last instance that
-/// published. A caller skips the site when the entry is missing, and
-/// there are only two ways to miss: the callee's pass is still running further up this thread's
-/// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
-/// first is a ring of spawn sites -- a spawn site runs after its own frame is published, so a spawn
-/// edge cannot ask for a frame that does not exist yet -- and Sema rejects a ring at the call that
-/// closes it. Analysis is single-threaded (the work-queue loop runs every job as
-/// `PerThread.Id.main`), so no frame is ever being built on another thread. If that ever changes,
-/// this skip has to become a wait: a missing frame would then be a race, not a ring.
-/// Guarded by comp.mutex.
-zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
-/// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
-/// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
-/// `PerThread.Id.main`); the lock stays for a future parallel queue.
-zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: zfn task header types (key=func_index; key=owner_nav stores template level;
-/// isomorphic with the UserRet side table). Hidden task params already erased to *anyopaque;
-/// the pass consults this table when it needs the true layout (state field 2 / union
-/// payload). Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
-zfn_task_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
-z_drive_status_ty: InternPool.Index = .none,
-/// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
-/// consults it when it refuses a user store to a head field the pass owns. Publication story and the
-/// lock question: see `z_ctx_ty` below.
-z_task_ty: InternPool.Index = .none,
-/// z-dialect: the context, result and resume types `z_task_ty` was derived from, published as one
-/// tuple with the payloads first and `z_task_ty` last. `getZTaskTypes` returns this tuple on a hit
-/// instead of re-reading the contract names at every z site; `.none` in any field means "re-derive"
-/// (the first derivation, or a publication in flight). See `Sema.getZTaskTypes` for the ordering and
-/// why no lock is taken.
-z_task_ctx_ty: InternPool.Index = .none,
-z_task_result_ty: InternPool.Index = .none,
-z_task_resume_ty: InternPool.Index = .none,
-/// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
-/// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
-/// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
-/// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
-/// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and
-/// read by the pass on the same thread, so it takes no lock; analysis runs every job as
-/// `PerThread.Id.main` (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis
-/// queue would have to re-derive that, not just add a lock, because the three readers are semantic
-/// assertions.
-z_ctx_ty: InternPool.Index = .none,
-/// z-dialect: the `on_finish` declaration Sema validated against `z_ctx_ty`, and the
-/// pointer type of its interned function value. Both are `.none` when the context declares no hook.
-/// Sema owns discovery and signature checks; the pass reads this pair instead of looking the
-/// declaration up again, so the validated nav and the called nav cannot drift apart. Same
-/// single-threaded publication as `z_ctx_ty` above.
-z_on_finish_nav: InternPool.Nav.Index.Optional = .none,
-z_on_finish_ptr_ty: InternPool.Index = .none,
-/// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
-/// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
-/// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
-/// analyzing body that asked -- the same declaration, the same message, two or more times. The
-/// first failure records it here; later callers fail the plain `AnalysisFail` way, which is the
-/// protocol for a body whose dependency already failed (they carry the trace, they do not restate
-/// the error). Same single-threaded story as `z_ctx_ty` above.
-z_ctx_validation_failed: bool = false,
-/// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
-/// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
-/// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
-/// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
-/// can only refuse silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
-zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
+
 /// The ErrorMsg memory is owned by the `AnalUnit`, using Module's general purpose allocator.
 failed_analysis: std.AutoArrayHashMapUnmanaged(AnalUnit, *ErrorMsg) = .empty,
 /// This `AnalUnit` failed semantic analysis because it required analysis of another `AnalUnit` which itself failed.
@@ -387,6 +319,85 @@ incremental_debug_state: if (build_options.enable_debug_extensions) IncrementalD
 cur_analysis_timer: ?Compilation.Timer = null,
 
 generation: u32 = 0,
+
+// z-dialect state. The fields stay flat on `Zcu` because it is already the owner and the natural
+// lifetime boundary; a nested struct would add a namespace without adding either. They are grouped
+// here by what publishes them and by their lock contract.
+//
+// Per-function registries and the zcall graph, written while bodies are analyzed or lowered,
+// under `comp.mutex`.
+/// z-dialect: zfn frame types (key=func instance; used by spawn expansion and inlined child
+/// frames), published before a body expands its own sites so a spawn cycle can
+/// read the frame of the body it is inside. Only the instance key exists: a frame depends on the
+/// instance's parameters, so a template-level entry could only hold the last instance that
+/// published. A caller skips the site when the entry is missing, and
+/// there are only two ways to miss: the callee's pass is still running further up this thread's
+/// analysis stack, or the callee's analysis failed (the compilation is failing either way). The
+/// first is a ring of spawn sites -- a spawn site runs after its own frame is published, so a spawn
+/// edge cannot ask for a frame that does not exist yet -- and Sema rejects a ring at the call that
+/// closes it. Analysis is single-threaded (the work-queue loop runs every job as
+/// `PerThread.Id.main`), so no frame is ever being built on another thread. If that ever changes,
+/// this skip has to become a wait: a missing frame would then be a race, not a ring.
+/// Guarded by comp.mutex.
+zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
+/// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
+/// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
+/// `PerThread.Id.main`); the lock stays for a future parallel queue.
+zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
+/// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
+/// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
+/// a cycle is where the dedicated diagnostic is reported, backstopped by the pass, which
+/// can only refuse silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
+zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
+// Compilation-wide derived types, published by Sema during analysis and read after it. Most take
+// no lock; `z_task_ty` takes `comp.mutex` because codegen reads it. Each field's doc states its
+// publication order.
+/// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
+z_drive_status_ty: InternPool.Index = .none,
+/// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). The frontend
+/// consults it when it refuses a user store to a head field the pass owns. `getZTaskTypes`
+/// publishes it under `comp.mutex`, and codegen reads it through `zTaskTypeOf`.
+z_task_ty: InternPool.Index = .none,
+// The result and resume types `z_task_ty` was derived from are published beside it so
+// `getZTaskTypes` can answer a repeat call without re-reading the contract names at every z site.
+// The context member of that tuple is `z_ctx_ty` below, which `getZTaskInfo` publishes only after
+// validating the hooks; a call before that validation finds the slot still `.none` and re-derives.
+// `.none` in any field means "re-derive" (the first derivation, or a publication in flight). See
+// `Sema.getZTaskTypes` for the ordering and the store lock.
+/// z-dialect: the `Result` contract type.
+z_result_ty: InternPool.Index = .none,
+/// z-dialect: the `ResumeArg` contract type.
+z_resume_arg_ty: InternPool.Index = .none,
+/// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
+/// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
+/// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
+/// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
+/// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and
+/// read by the pass on the same thread, so it takes no lock; analysis runs every job as
+/// `PerThread.Id.main` (`Compilation.zig`), so no reader runs anywhere else. A parallel analysis
+/// queue would have to re-derive that, not just add a lock, because the three readers are semantic
+/// assertions.
+z_ctx_ty: InternPool.Index = .none,
+// Validated `on_finish` tuple, published with `z_ctx_ty` after the hook checks.
+/// z-dialect: the `on_finish` declaration Sema validated against `z_ctx_ty`, and the
+/// pointer type of its interned function value. Both are `.none` when the context declares no hook.
+/// Sema owns discovery and signature checks; the pass reads this pair instead of looking the
+/// declaration up again, so the validated nav and the called nav cannot drift apart. Same
+/// single-threaded publication as `z_ctx_ty` above.
+z_on_finish_nav: InternPool.Nav.Index.Optional = .none,
+/// z-dialect: the pointer type of the interned `on_finish` value validated above.
+z_on_finish_ptr_ty: InternPool.Index = .none,
+// One-shot validation outcome, so a context mistake is reported once rather than per site.
+/// z-dialect: set once a context validation has failed and been reported. `getZTaskInfo` re-runs the
+/// hook checks on every call (they are cheap and the sites that call it are independent: a spawn
+/// site, a `@yield`, a `@task()`), so a context mistake would otherwise be reported once per
+/// analyzing body that asked -- the same declaration, the same message, two or more times. The
+/// first failure records it here; later callers fail the plain `AnalysisFail` way, which is the
+/// protocol for a body whose dependency already failed (they carry the trace, they do not restate
+/// the error). Same single-threaded story as `z_ctx_ty` above.
+z_ctx_validation_failed: bool = false,
 
 pub const IncrementalDebugState = struct {
     /// All container types in the ZCU, even dead ones.
@@ -2846,7 +2857,6 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.analysis_in_progress.deinit(gpa);
         zcu.zfn_frame_types.deinit(gpa);
         zcu.zfn_user_ret_types.deinit(gpa);
-        zcu.zfn_task_types.deinit(gpa);
         var edge_it = zcu.zcall_edges.iterator();
         while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
         zcu.zcall_edges.deinit(gpa);
@@ -4109,17 +4119,24 @@ pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index
     return zFnTableTypeOf(zcu, &zcu.zfn_user_ret_types, func_index);
 }
 
-/// z-dialect: look up the task head type a zfn's hidden task parameter erases to (see
-/// `zfn_task_types`). Locks `comp.mutex`.
+/// z-dialect: the task head type a zfn's hidden task parameter erases to. One context governs
+/// the compilation, so every zfn names the same head; `getZTaskTypes` publishes it under
+/// `comp.mutex` before any zfn can lower. The function index is accepted for
+/// `zHiddenAbiTypesOf`'s three-way shape, not because the answer varies by function. Locks
+/// `comp.mutex`.
 pub fn zTaskTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTypeOf(zcu, &zcu.zfn_task_types, func_index);
+    _ = func_index;
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    if (zcu.z_task_ty == .none) return null;
+    return zcu.z_task_ty;
 }
 
 /// z-dialect: look up the frame type a zfn's lowered body runs in (see `zfn_frame_types`). A miss
 /// covers two cases a caller has to tell apart by other means: a body this compilation never
 /// lowered, and a call site that asked before the callee published (only call sites can, and only
 /// while the callee's body is still being analyzed). Frames are registered under the instance key
-/// only, so the template level `zFnTableTypeOf` consults for the other two tables never answers
+/// only, so the template level `zFnTableTypeOf` consults for the user-return table never answers
 /// here. Locks `comp.mutex`.
 pub fn zFrameTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     return zFnTableTypeOf(zcu, &zcu.zfn_frame_types, func_index);
@@ -4137,7 +4154,8 @@ pub const ZHiddenAbiTypes = struct {
     user_ret_ty: InternPool.Index,
 };
 
-/// z-dialect: all three hidden-parameter regions or nothing. Locks `comp.mutex` per lookup.
+/// z-dialect: all three hidden-parameter regions or nothing. Locks `comp.mutex` for all three
+/// lookups.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
         .task_ty = zcu.zTaskTypeOf(func_index) orelse return null,

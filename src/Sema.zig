@@ -7787,22 +7787,12 @@ pub fn recordZUserRetType(
     try failIfUserRetNoValue(sema, block, src, bare_return_type);
     const ip = &sema.pt.zcu.intern_pool;
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
-    // Derived before the lock: the task types may have to analyze declarations (the context type),
-    // and that analysis takes `comp.mutex` itself where it records a z table.
-    const task_types = try sema.getZTaskTypes(block, src);
     sema.pt.zcu.comp.mutex.lock();
     defer sema.pt.zcu.comp.mutex.unlock();
     // func (decl/instance) and owner_nav dual keys: body time may look up from either
     // path.
     try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
     try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
-    // Task side table registered isomorphically (hidden task params erased, the pass's
-    // only origin; mutex already held). Only the task type is recorded, so only the task
-    // types are derived: hook validation belongs to the sites that create, drive, suspend, or
-    // observe a task.
-    const task_ty_idx = task_types.task_ty.toIntern();
-    try sema.pt.zcu.zfn_task_types.put(sema.gpa, func_index, task_ty_idx);
-    try sema.pt.zcu.zfn_task_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), task_ty_idx);
 }
 
 /// z-dialect: look up a zfn UserRet from an analyzed inner call. The call's
@@ -7915,33 +7905,36 @@ const ZTaskTypes = struct {
 
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
 /// `std.ztask.DefaultContext` when none is declared (pure type derivation: no hook
-/// validation here). The derivation and the contract types it came from are published as one tuple
-/// before returning, so a re-entrant call -- resolving a hook signature that itself names
-/// `@Task()` -- hits the cache instead of re-reading the names. The task type's other reader is the
-/// reserved-field store guard, and its doc says why the store needs no lock. Callers must not hold
-/// `comp.mutex` across this call: deriving the type analyzes declarations, and an analysis that
-/// records a z table takes that mutex itself.
+/// validation here). The derived result, resume and head types are published before returning;
+/// the context is published by `getZTaskInfo` after it validates the hooks, so a re-entrant call
+/// during that validation re-derives instead of reading a context nobody checked. The task type's
+/// other reader is the reserved-field store guard, and its doc says why the store needs no lock.
+/// Callers must not hold `comp.mutex` across this call: deriving the type analyzes declarations,
+/// and an analysis that records a z table takes that mutex itself.
 fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
-    // Fast path: the contract has been read and validated once for this compilation, and every
-    // type below is a function of the root declarations. The tuple is published only after the
-    // checks further down pass, so a hit needs neither a namespace lookup nor the checks. Any
-    // field still `.none` is the first derivation or a publication in flight, so the slow path
-    // re-derives; the writer stores the payload indexes before `z_task_ty`, and this check still
-    // asks every field, so a partial observation falls through instead of reading `.none` as a
-    // type. The cache also answers calls that only need the head identity (`@Task()`, zfn user
-    // return registration) without touching the contract at all.
+    // Fast path: the derived result, resume and head types have been published, and `getZTaskInfo`
+    // has validated the context's hooks and published `z_ctx_ty`. The types are all functions of
+    // the root declarations, and the writers publish only after their checks pass, so a hit needs
+    // neither a namespace lookup nor the checks. `z_ctx_ty` is the lagging member: a call before
+    // the first task site finds it `.none` and re-derives, because publishing it here would let the
+    // pass's "Sema validated this context" assertion see a context whose hooks were never checked.
+    // Any field still `.none` is the first derivation or a publication in flight, so the slow path
+    // re-derives; the writer stores the payload indexes before `z_task_ty`, and this check asks
+    // every field, so a partial observation falls through instead of reading `.none` as a type. The
+    // cache also answers calls that only need the head identity (`@Task()` in a signature) without
+    // touching the contract at all.
     if (zcu.z_task_ty != .none and
-        zcu.z_task_ctx_ty != .none and
-        zcu.z_task_result_ty != .none and
-        zcu.z_task_resume_ty != .none)
+        zcu.z_ctx_ty != .none and
+        zcu.z_result_ty != .none and
+        zcu.z_resume_arg_ty != .none)
     {
         return .{
             .task_ty = Type.fromInterned(zcu.z_task_ty),
-            .ctx_ty = Type.fromInterned(zcu.z_task_ctx_ty),
-            .result_ty = Type.fromInterned(zcu.z_task_result_ty),
-            .resume_ty = Type.fromInterned(zcu.z_task_resume_ty),
+            .ctx_ty = Type.fromInterned(zcu.z_ctx_ty),
+            .result_ty = Type.fromInterned(zcu.z_result_ty),
+            .resume_ty = Type.fromInterned(zcu.z_resume_arg_ty),
         };
     }
     const gpa = sema.gpa;
@@ -8026,21 +8019,24 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     const task_ty = task_val.toType();
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
-    // Publish the tuple the fast path returns: the contract types first, the head type last. No
-    // lock, for two reasons that both hold today: every value is a function of the root
-    // declarations, so every writer stores the same interned indexes; and this function's own body
-    // analyzes declarations above (the context type, the `Task` instantiation), which take
-    // `comp.mutex` themselves, so a caller already holding it would deadlock. Call sites therefore
-    // derive the task types before locking, a rule `recordZUserRetType` states and every site
-    // follows. A reader that sees a non-`.none` head type has (in the same unsynchronized model the
-    // single slot already used) the types that produced it; the fast path checks every field, so a
-    // partial cross-thread observation re-derives rather than reading `.none` as a type. The
-    // reserved-field guard cannot see `.none` for a head-typed pointer, because naming `@Task()` is
-    // what creates one, and that analysis published the slot on the reading thread first.
-    zcu.z_task_ctx_ty = ctx_ty.toIntern();
-    zcu.z_task_result_ty = result_ty.toIntern();
-    zcu.z_task_resume_ty = resume_ty.toIntern();
-    zcu.z_task_ty = task_ty.toIntern();
+    // Publish the derived result, resume and head types. The context member is `z_ctx_ty`, which
+    // `getZTaskInfo` publishes after checking the hooks; writing it here would make the pass's
+    // validation assertion vacuous. The stores take `comp.mutex` because `zTaskTypeOf` reads them
+    // from codegen, which may run while Sema analyzes another function; the derivation above stays
+    // outside the lock because it analyzes declarations, and an analysis that records a z table
+    // takes the mutex itself. Callers therefore derive the types before locking; `getZTaskInfo`
+    // states that order by deriving before it validates the hooks. The payload indexes are stored
+    // before the head, and the fast path checks every field, so a partial observation on the
+    // analysis thread re-derives instead of reading `.none` as a type. The reserved-field guard
+    // cannot see `.none` for a head-typed pointer, because naming `@Task()` is what creates one,
+    // and that analysis published the slot on the reading thread first.
+    {
+        zcu.comp.mutex.lock();
+        defer zcu.comp.mutex.unlock();
+        zcu.z_result_ty = result_ty.toIntern();
+        zcu.z_resume_arg_ty = resume_ty.toIntern();
+        zcu.z_task_ty = task_ty.toIntern();
+    }
 
     return .{
         .task_ty = task_ty,
@@ -8099,8 +8095,10 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     const str_init = try ip.getOrPutString(gpa, pt.tid, "init", .no_embedded_nulls);
     const str_on_finish = try ip.getOrPutString(gpa, pt.tid, "on_finish", .no_embedded_nulls);
 
-    // Identity first (this publishes the cache); hook validation below may re-enter through a
-    // hook signature naming `@Task()`, and that re-entry must hit the cache, not this function.
+    // Identity first (this publishes the result/resume/head tuple); hook validation below may
+    // re-enter through a hook signature naming `@Task()`, and that re-entry must not re-run this
+    // function. The context slot stays open until the checks below pass, so the re-entry re-derives
+    // the tuple rather than reading an unchecked context.
     const task_types = try sema.getZTaskTypes(block, src);
     const task_ty = task_types.task_ty;
     const ctx_ty = task_types.ctx_ty;
@@ -8257,9 +8255,8 @@ fn getZTaskInfoInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     // that type together with the validated on_finish declaration and pointer type: the pass
     // asserts this tuple before emitting a terminal call or the spawn head's ctx store instead of
     // trusting the signatures it does not re-read. This runs on every call, not once, because the
-    // hook checks above re-run with it. Same publication story as `z_task_ty`: no lock, since the
-    // values are the root declarations' function (every writer stores the same indices) and the
-    // reader is codegen, which runs after this compilation's last analysis.
+    // hook checks above re-run with it. Unlike `z_task_ty`, this slot and the hook tuple take no
+    // lock: their readers are the pass, which runs on this analysis thread, not codegen.
     zcu.z_ctx_ty = ctx_ty.toIntern();
     zcu.z_on_finish_nav = on_finish_nav;
     zcu.z_on_finish_ptr_ty = on_finish_ptr_ty;
@@ -9972,18 +9969,15 @@ fn analyzeCall(
                     inst_declared_ret,
                     func_ret_ty_src,
                 );
-                const task_types = try sema.getZTaskTypes(block, call_src);
                 zcu.comp.mutex.lock();
                 defer zcu.comp.mutex.unlock();
                 try zcu.zfn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
-                try zcu.zfn_task_types.put(sema.gpa, func_instance, task_types.task_ty.toIntern());
                 // Resolution addresses the inferred set's owner (the shadow), while
-                // call sites address the runtime instance: register UserRet (and task)
-                // under both keys (same EU).
+                // call sites address the runtime instance: register UserRet under both keys
+                // (same EU).
                 if (fn_zir_info.inferred_error_set) {
                     const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
                     try zcu.zfn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
-                    try zcu.zfn_task_types.put(sema.gpa, shadow_owner, task_types.task_ty.toIntern());
                 }
             }
             if (zcu.comp.debugIncremental()) {
@@ -11814,13 +11808,10 @@ fn funcCommon(
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_zfn and !is_generic and !ret_poison and func_decl.error_union != .none) {
             const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
-            const task_types = try sema.getZTaskTypes(block, ret_ty_src);
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.zfn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
             try zcu.zfn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
-            try zcu.zfn_task_types.put(sema.gpa, func_index, task_types.task_ty.toIntern());
-            try zcu.zfn_task_types.put(sema.gpa, nav_ty, task_types.task_ty.toIntern());
         }
         return finishFunc(
             sema,
