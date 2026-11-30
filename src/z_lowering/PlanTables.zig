@@ -225,7 +225,7 @@ fn collectSites(
     // A call site's done path checks the task's cancel flag, so the flat body needs the real Task
     // layout: without the published head there is no field to read, and an unguarded call site
     // would run the caller's effectful tail after a cancel request.
-    self.task_ty = TaskHead.typeOfZFn(zcu);
+    self.task_ty = TaskHead.publishedTaskType(zcu);
     // The lowered bodies below read the task head directly (cancel flag, state union, frame
     // offset). A root zfn reaches no spawn site that would have proved the head against the
     // layout constants, so every lowered body is proved at the one entrance the flat emitter has:

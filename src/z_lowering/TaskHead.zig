@@ -424,7 +424,7 @@ pub fn publishedDriveStatusType(zcu: *Zcu) ?Type {
 /// one (`Zcu.zTaskType` reads it under `comp.mutex`). One context type stands behind every
 /// zfn's erased parameter; a miss means the head was never published, and a caller that needs the
 /// layout has to refuse rather than guess.
-pub fn typeOfZFn(zcu: *Zcu) ?Type {
+pub fn publishedTaskType(zcu: *Zcu) ?Type {
     const task_ty = zcu.zTaskType() orelse return null;
     return Type.fromInterned(task_ty);
 }

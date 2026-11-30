@@ -1053,7 +1053,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 ### 8.11 z 方言专名
 
 - **`z` 是方言限定词**，挂在被限定的名词上，动词仍在最前：`getZContract`、`recordZUserRetType`、
-  `recordZCallEdge`、`noteZYield`、`expandZCall`、`typeOfZFn`、`is_zfn`、lowering pass。
+  `recordZCallEdge`、`noteZYield`、`expandZCall`、`publishedTaskType`、`is_zfn`、lowering pass。
 - 无动词的纯名词短语可以直接以 `z<名词>` 开头：`zCallExpr`、`zReservedFieldName`、`ZSpawn`、
   `z_label_blocks`。
 - **带标记的判据是主语是不是方言概念**，不是“这段代码属不属于 fork”：主题是 z 构造的带标记

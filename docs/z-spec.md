@@ -686,7 +686,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 **分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
-**命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`typeOfZFn`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
+**命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`publishedTaskType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
 ---
 
