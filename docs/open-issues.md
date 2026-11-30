@@ -7,8 +7,191 @@
 
 ## 1. 当前 open 条目
 
-当前没有 open 事项。已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在
-`maintenance.md` 对应小节、源码注释与测试里。
+本轮 load 放置评估留下的事项，待逐条讨论判据与处理顺序。共同背景：
+
+- pass 的 load 共享引擎目前只覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result`
+  三个来源（`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`）。`.params` 仍走
+  `ParamReaders` 的四态分类，`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
+  组表。
+- 用户在本轮评估中确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
+  range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
+- 现有 `uses/loads` 读数只覆盖三个来源，`.params` 的 body load、container 的读回 load、`alloc` 的用户
+  load 都不在事件口径内；判断“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径缺口单独
+  记在最后一节。
+- 本轮特别标记的三处：container／alloc 的 per-reader（live range 最短、load 数最多）、参数
+  body reader 与 cycle reader 不共享、framed resume 在 save 后重复读槽；对应条目在下面。
+
+### 参数：body reader 与 cycle reader 不共享
+
+- **现状**：同一参数在循环前读一次（plain reader，`BodyPrologue.groupByBody` 在 reader 处发一条
+  load），在循环内再读一次（cycle reader，`ParamReaders.classify` 把它放进容器 preheader），两条 load
+  读同一个帧字段。两条读同段、循环前的 reader 必执行，于是一条压在 body reader 的 load 就能服务两者。
+  当前 body load 不经过 `param-load-placement` 事件，只有 pre-opt IR 或帧字段 load 计数能看见。
+- **机理**：`ParamReaders.collect` 先把 reader 分成 cleanup／cycle／plain；`classify` 只处理 cycle
+  reader，`emit` 只对 `plain_readers` 调 `groupByBody`。四态之间没有“已有 body anchor 覆盖 cycle
+  reader”这一步，尽管 `anchorDominatesReader` 与 `anchorReachesInSegment` 已经能回答该问题。
+- **候选修法**：参数的非 cleanup reader 统一走 `groupByBody`（参数没有 def store，`preheaderFor` 的
+  `def_node` 守卫按形参语义跳过）；不再先切 cycle/plain。保留 `param-load-placement` 的逐 reader 决策
+  用于 fallback 诊断，但放置以统一分组结果为准。
+- **验收与钉子**：形状“参数在循环前读一次、循环内再读一次，两者同段”；pre-opt IR 必须只有一条该帧
+  字段的 load。现有 `param-load-placement` 的 preheader/prologue 计数不能单独当判据，需补 IR 钉或帧字段
+  load 计数。
+- **live range 代价**：统一后 load 从 body reader 起活到循环末尾，比当前“body 一条 + preheader 一条”
+  的两个短区间更长；但循环前 reader 本来必执行，动态 load 次数只减不增。
+
+### preheader 之后的二次收口
+
+- **现状**：分组先生成组，再把每组锚点移到容器 preheader，移完不再回头看新锚点能否覆盖后面的组。
+  参数在两个顺序循环各读一次时，每个容器各一条 preheader load；`call-result` 的 `.stack` 在两个顺序
+  循环各读一次时也一样。两个循环都无条件进入时，第一条 preheader 已经支配第二个循环，一条 load 就能
+  服务两处；当前要两条。
+- **机理**：`ParamReaders.classify` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
+  没有 fixpoint。`anchorDominatesReader` 只用来给 reader 找已有组，不用来给“已移动的组”重新分组。
+- **候选修法**：`preheaderFor` 之后按最终锚点再跑一次合并：对每个组，若前面某组的最终锚点支配它的
+  全部成员，且 `anchorReachesInSegment` 成立，则并入前一组。只允许前向合并；第一个容器可能被跳过时
+  （条件循环、`break` 在容器前），支配证明不成立，保持分开。
+- **验收与钉子**：形状“两个无条件顺序循环，各读同一个值一次”；pre-opt IR 只允许第一条 preheader
+  load，第二条循环复用。参数与 `call-result` `.stack` 各需要一个 pin；同时保留“第一个循环可跳过”
+  的反例，证明不会被错误合并。这是对 `maintenance.md` §1.2.8／§1.2.9 现行分组规则的扩展，落地时
+  同一批更新两节的规则与 `param-load-placement`／三个 load 门的落点断言。
+- **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
+  live range 变长。
+
+### 参数：cleanup load 与已有 prologue load 重复
+
+- **现状**：参数因某个 cycle reader 的 preheader 证明失败而回退 prologue 时，`ParamReaders.emit` 仍然
+  为每个 cleanup body 单独发一条 cleanup entry load。prologue load 每个 drive 都执行且支配 cleanup；
+  取消路径上它已经执行过，cleanup load 是纯额外读。`zfn-param-cleanup-loop` 与
+  `zfn-param-cleanup-multi-root` 的日志/IR 都是这个形状（prologue 一条 + 每个 cleanup body 一条）。
+- **机理**：四态分类把 cleanup 当独立放置；`emit` 发 cleanup 组时没有检查 `prologue_load` 是否已存在。
+  cleanup 只在 cancel arm 进入一次，所以“没有 prologue load 时在 cleanup entry 发一条”仍然正确；问题
+  只在 prologue load 已经存在时。
+- **候选修法**：`prologue_load` 存在时，把 cleanup reader 重定向到 prologue load，不再发 cleanup 组
+  load；没有 prologue load 时保持现状。不能改用 body/preheader load：resume 驱动从 continuation 进入，
+  那些 load 可能没执行，只有 prologue load 每个 drive 都执行。
+- **验收与钉子**：同一参数同时有 prologue load 与 cleanup reader 时，pre-opt IR 只允许一条该帧字段的
+  load。`zfn-param-cleanup-multi-root` 现在故意钉住“prologue 与 cleanup 共存”，用来证明 all-uses sweep
+  的顺序；改放置必须同步改这个钉子并补一条新的 sweep-order 负例，属于需要用户确认的测试变更。
+
+### resume_value：同段 reader 重复读取 save 刚写的槽
+
+- **现状**：`BodyPrologue.placeGroupedYieldReads` 把 frame 半边 `@yield` 的所有 reader 都重定向到槽
+  load，包括与 save 同段的 reader。`Emitter.emitYieldResumeSave` 在 continuation 先 `payload load`、
+  再把这个值 store 进槽；紧随其后的同段 reader 又从槽 load 一次。pre-opt IR 是
+  “payload load → slot store → slot load” 的连续序列，`zfn-resume-value-load-frame-yield-between` 就是
+  这个形状（第一个 reader 在 save 段内，第二个 reader 在下一个 `@yield` 之后）。
+- **机理**：prologue 阶段先铺 reader 的槽 load，emitter 阶段才生成 save 的 payload load；两者没有连接。
+  同段 reader 本可以直接使用 save 的 payload load，只有跨下一个挂起点的 reader 才需要槽 load。
+- **候选修法**：收集“与 save 同段”的 reader，延迟到 `emitYieldResumeSave` 时重定向到它的 payload
+  load；跨挂起的 reader 仍按 segment／preheader 分组走槽 load。需要一条“延迟重定向”通道，或者让
+  emitter 在发 save 时回填 reader 的引用。
+- **验收与钉子**：`zfn-resume-value-load-frame-yield-between` 的 pre-opt IR 不再出现 save 后紧邻的槽
+  load；`resume-value-load` 的 `loads` 只数槽 load，当前门钉住 `uses=2 loads=2`，改成 1 会动测试期望，
+  属于需要用户确认的测试变更。第二个（跨挂起的）reader 必须保留自己的 load。
+- **live range 代价**：payload load 从 save 活到第一个 reader，替代一条独立的槽 load；动态次数减少一条，
+  live range 变长，但这条 payload load 本来就已经执行。
+
+### 非 reader 锚点：交付续点与服务分支
+
+- **现状**：`SpliceTables.LoadsBefore` 的落点目前只有 reader、cleanup body 首成员、容器 preheader
+  三种；交付续点与服务分支不在其中。交付类来源（`.stack` call result、`yield_direct` 的 payload）在
+  交付续点后若有多个组，只能每组从自己的 reader 起一条；`groupByBody` 也不会用交付续点或分支指令当
+  锚点。效果：
+  - `.stack` call result 在两个顺序循环各读一次：两个 preheader load；压在调用续点后的第一条 load
+    就能服务两者。
+  - 同一个 spilled register value 在一个 `if` 臂内读一次、在 join 之后必读一次：taken 路径两条
+    load；压在 `cond_br` 之前的一条就能服务两者，not-taken 路径次数不变。
+- **机理**：`groupByBody` 的 anchor 只来自 reader；`preheaderFor` 只把组移到容器。`cond_br` 的
+  owner、`zcall`/`@yield` 的 continuation 位置都在 body tree／emission order 里，但放置规则没有把它
+  当作可注册的锚点。分支形状与 `closed-issues.md` 的“兄弟臂”不同：兄弟臂互斥，当前 per-arm 在动态
+  次数上已经最优；这里是“条件臂 + join 后必执行 reader”，合并不会让任何路径变差。
+- **候选修法**：增加“交付续点”和“服务分支”两类非 reader 锚点。交付续点要有“至少一个 reader 被它
+  支配”的证明；分支点要有“该分支支配臂内 reader 与 join reader”的证明。两者都必须保留
+  `anchorReachesInSegment`（锚点到每个组员无挂起点），并且对“没有 reader 的路径”说明代价：交付续点
+  可能比 reader 锚点更投机，除非像本形状一样能证明 join／后续路径必读。
+- **验收与钉子**：两个形状各一个 pin：`.stack` 两循环只允许一条续点 load；`if` 臂 + join 只允许一条
+  分支前 load。`register-value-load`／`call-result-load` 的 `anchor_kind` 是闭集，新增锚点要同步
+  `check-log-schema.py`、`failure-handling.md` 与对应门；`SpliceTables.LoadsBefore` 的落点注释也要改。
+  分支锚点是对 `closed-issues.md`“分支汇合处的共同支配点（帧槽 load 的规则 C）”的补充：该行已判定
+  “两臂互斥”不合并，本条是“条件臂 + join 后必执行 reader”的不同形状，不按那一行直接关闭。
+- **live range 代价**：交付续点 load 从续点活到最后一个 reader，分支点 load 从分支活到 join；动态次数
+  下降，live range 变长。是否采纳取决于“这条路径必读”的证明强度，不能只按静态条数合并。
+
+### value_container：reader 没有分组
+
+- **现状**：`BodyPrologue.placeContainerReads` 对每个 reader 调 `loadRedirect`，没有组表。一个
+  `.stack` value container 在同一 body 内被读两次时，pre-opt IR 是该 alloca 的两条 load；两条之间没有
+  对同一存储的 store，一条压在第一个 reader 的 load 就能服务两条。`.stack` 的
+  `valueContainerStaysInSegment` 已经证明所有投递与读同段。
+- **机理**：`placeReads` 是 per-reader 的通用读回路径；`closed-issues.md` 的“`alloc`／`value_container`
+  两个帧槽来源的 load 共享”判词要求按投递点分组，但这条按投递点分组的分析没有实现。当前每个 reader
+  一条属于“live range 最短、load 数最多”的一端，与“动态次数优先”相反。
+- **候选修法**：按投递点分组：同一投递支配的 reader 共用一条 load，锚点取该投递后最早的 reader；
+  能证明所有投递共同支配时再考虑更早的锚点。不能跨过后续投递（后续 `br`／调用会重写槽），也不能把
+  load 提到尚未投递的路径。至少先做“同一 body、同一投递、无后续 store”的基本情形。
+- **验收与钉子**：新 pin：一个 value container 在同一 body 内被两个 reader 读，pre-opt IR 只允许一条
+  该 alloca 的 load；`value-container-placement` 的 `stack` 计数不变。container 的读回 load 没有事件，
+  需要 IR 钉或新增 load 事件（见最后一节）。
+- **live range 代价**：load 从第一个 reader 活到最后一个被服务的 reader，替代每个 reader 一条；动态
+  次数下降。
+
+### alloc：用户 load 没有转发或合并
+
+- **现状**：`SlotLayout.promoteLocals` 把 `alloc` 分为 `.stack` 与 `.frame`；`rewriteStorage` 对
+  `.frame` 的 alloc 把 uses 重定向到帧槽指针，但用户源码的 `load` 仍按原样保留，`.stack` 的 alloc
+  更是完全不动。于是同一段内对同一局部地址的两次 `p.*` 读、中间没有 store 时，pre-opt IR 仍是两条
+  load。`alloc-derived-address-same-segment.zig` 附近已有同段 stack placement 的语料，但没有“两次读、
+  无中间 store”的钉。
+- **机理**：pass 没有对用户 load/store 做 store-load forwarding；`AllocStorage` 只回答地址是否逃逸、
+  是否跨段，不回答“这一对 load 之间有没有写”。`closed-issues.md` 的判词要求“单 store 且 CFG 可建模”
+  才能重开；当前逐 reader 保留属于 live range 最短、load 数最多的一端。
+- **候选修法**：先做最窄的规则：`.stack`（已证明不逃逸、同段）且该 alloc 只有一个 store、两次 load
+  之间没有可能别名它的写／调用时，把后一次 load 重定向到前一次（或 store 的操作数）。派生地址、切片、
+  指针比较等形状需要单独的别名判据，不能按“同一个 alloc”直接合并。也可以继续交给 LLVM `opt`，但要
+  明确 Debug 与 pass 计数不会受益。
+- **验收与钉子**：新 pin：`.stack` alloc 上两次读、无中间 store；pre-opt IR 只允许一条 load；中间
+  有 store 或未知调用的反例保留两条。`alloc-placement` 的 `stack` 计数不变；若新增事件，同步
+  `check-log-schema.py` 与 `failure-handling.md`。
+- **live range 代价**：保留的那条 load 从第一次读活到第二次读；动态次数下降。
+
+### 交付目的地重读 param 槽
+
+- **现状**：`Emitter.emitDeliveryRoot` 的 `.param` 分支在续点重新派生参数帧字段指针并 load；即使该参数
+  已经有 prologue load（例如 cycle reader 触发 fallback），这里仍会再读一次。prologue load 每个 drive
+  都执行并支配所有 continuation，因此这个重读在“已有 prologue load”的形状里是冗余的。
+- **机理**：`DeliveryPlace` 在 `rewriteStorage` 之前编译，store 目的地的 param 根按“续点重新派生”的
+  规则重放，不查 `ParamReaders` 是否已经发过 prologue load。body／preheader load 不能用于这里：resume
+  驱动从 continuation 进入，那些 load 可能没执行；只有 prologue load 可以复用。
+- **候选修法**：`emitDeliveryRoot` 的 `.param` 分支先查该参数的 prologue load 是否存在；存在则直接
+  使用，否则保持重新派生 + load。需要把“该参数有没有 prologue load”从 `ParamReaders` 传到 emitter
+  可见的表里，且不能把它和 body／preheader 的一般 load 混用。
+- **验收与钉子**：形状“参数有 prologue load，且同参数是某个 zcall 的 store 目的地”；pre-opt IR 只允许
+  一条该帧字段 load。现有 `zcall-store-delivery-param-target` 与 `...-param-target-loop` 的 `direct=1`
+  必须保持；新增 pin 覆盖“prologue load 已存在”的那一档。
+- **边界**：这是窄形状，不影响没有 prologue load 的 delivery；没有 prologue load 时重新派生是必需的。
+
+### load 计数口径：uses/loads 只覆盖三个来源
+
+- **现状**：`perf-baseline.md` 的 `uses/loads` 来自 `register-value-load`、`resume-value-load`、
+  `call-result-load` 三个事件。`.params` 只有 `param-load-placement`（逐 cycle reader 的放置决策）与
+  `param-cleanup-load`（cleanup entry），没有 body group 的 load 事件；`value_container` 只有
+  `value-container-placement`，`alloc` 只有 `alloc-placement`，两者都不数读回 load。因此“load 是否
+  最低”不能只看这三个 `uses/loads`，必须同时读 pre-opt IR 或帧字段 load 计数（`perf-baseline.md`
+  的帧字段 load 口径是一个现成替代）。
+- **机理**：事件是按“承载放置规则的来源”加的，不是按“所有内存读”加的；`.params` body 分组与
+  `placeReads` 的 per-reader load 都没有自己的计数行。这个缺口会让“共享发生了”与“共享漏了”在读数上
+  不可区分。
+- **候选修法**：要么扩事件（例如 `param-body-load`、`value-container-load`、`alloc-load`），要么提供
+  一个读 pre-opt IR 的只读仪器／门，按帧字段与 alloca 统计 load 数与 reader 数。新增事件必须同步
+  `check-log-schema.py`、`failure-handling.md` 的诊断行清单与对应门；仪器则按 `work/tools/instruments/`
+  的口径落地。
+- **验收与钉子**：同一个语料、同一组 unit 上，事件合计与 IR 统计逐项相等；至少覆盖本文件里参数 body、
+  container、alloc 三类形状。没有这条之前，任何“load 已最优”的结论都只能引用 IR 取证，不能引用
+  `uses/loads`。
+
+已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
+reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
+在动态次数上已经最优；cleanup body 的 spill／call-result reader 按 `closed-issues.md` 保持 per-reader。
 
 ## 2. 当前水线（唯一基准）
 
