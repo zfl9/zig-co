@@ -267,7 +267,8 @@ classifyCrossing(d, u).crossing =
 ### 4.3 被否掉的三条简化
 
 - **只用交集**（当时写作 `needsFrame = canReachSuspend(d) ∩ resumesCanReach(u) ≠ ∅`；
-  `resumes_can_reach` 后来退役，现行由按定义重建的 `cut_rows` 承担同一角色）：漏 cleanup body
+  `resumes_can_reach` 后来退役，现行由 `classifyCrossing` 读的 `cut_rows` 承担同一角色——按定义
+  重建；没有续点能到达该定义时与读锚点共用一张全局无剪枝表）：漏 cleanup body
   （§4.1 第 1 条）。
 - **只用可达性**（“读不在 `segment(d)` 里就进帧”，`segment` 不跨挂起点）：loop-carried 全体漏判——读在
   环头、挂起在环体，读**确实**在 `segment(d)` 里（第一轮就到得了），只有环回才把它带到挂起之后。
@@ -359,8 +360,9 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
 
 1. 新增 `SuspensionGraph`：从 `EmissionOrder.order` + `BodyTree` + `plan.{body_label_of, join_label_of, continuation_label_of}`
    派生 §3.3 的边集。**不碰 emitter**、不新增发射模式、不改 `seg_of`。
-2. 一张全局 `can_reach_suspend` 行集，加 `classifyCrossing` 按定义重建的 `cut_rows`（从续点播种，
-   剪掉绕回定义的路径）；`resumes_can_reach` 这张无读者的表已退役。
+2. 一张全局 `can_reach_suspend` 行集，加 `classifyCrossing` 读的 `cut_rows`（从续点播种，剪掉绕回
+   定义的路径；没有续点能到达该定义时与读锚点共用一张全局无剪枝表）；`resumes_can_reach` 这张
+   无读者的表已退役。
 3. 只加一处可观测面：一条 `segment-decisions:` 日志，逐 def/use 对报 `crosses` 或 `same-segment`，
    用于跟旧判据逐句对账。**不改任何放置** —— 这一步本身就是可判定、可回退的。
 4. 同构自检（§3.4 末）：发射完成后把派生边集与实际发射的 label/branch 序列比对，`alwaysAssert` 级别，

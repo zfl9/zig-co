@@ -7,42 +7,23 @@
 
 ## 1. 当前 open 条目
 
-已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
-源码注释与测试里。
-
-### 按定义重建 `cut_rows`：`resume_reach` 复用未落地
-
-**现状**：`SuspensionGraph.QueryCache` 以 `(start, cut)` 为键，`ensureScratch` 在键变化时重建
-`reach` 与 `cut_rows`。`cut_rows` 从每个有续点的挂起点播种，播种时跳过 `continuation == cut_node`，
-传播时跳过 `successor == cut_node`。当没有任何续点能到达定义时（典型形状：定义在第一个挂起点之前
-的直线段里），这两处剪枝都是空操作，`cut_rows` 与锚点无关，却仍按每个定义重建；定义能被某个续点
-到达时，剪枝不是空操作，仍须重建（例如定义在某个挂起之后）。
-
-**修法**：构建图时多算一张节点级 `resume_reachable` 位集（任一续点可达的节点，续点自身算可达）。
-`ensureScratch` 在 `resume_reachable[cut_node] == false` 时复用一张全局“无剪枝”的 `cut_rows`，只在
-定义可能被续点到达时重建；`cut_node == no_node`（读锚点）本来就不剪，可归入同一张表。`reach` 仍
-按 `start` 重建，它依赖锚点的可用点。
-
-**验收**：全量 `run-tests` 与放置 census（`alloc-storage-reach`、`frame-bytes`）逐项不变；单测给
-挂起前的直线定义、挂起后的直线定义与环上定义各一例，复用路径与重建路径的
-`classifyCrossing` 答案逐项相同；若加重建计数，挂起前的直线定义应为 0；随机图差分
-（`SuspendCrossingFixture`）把两条路径的对拍加进去。**回归钉**：`loop-carried-local` 一类的回边
-形状、`isSameSegment` 现有 fixtures、`suspension-graph-arms`。
+当前没有 open 事项。已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在
+`maintenance.md` 对应小节、源码注释与测试里。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `669a07aa95184a92807dde0e58eea55849bb765fac6a6b9c1bba36f1a8779c95`
+指纹 `41c360cc2d0f77abb97a92667408527b29fcef3541cbc7990a409ffb44014498`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **125/125**（`z_lowering` 过滤 **76/76**）；
+**18/18 REJECT**；`./work/run-unit.sh` **128/128**（`z_lowering` 过滤 **79/79**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
-发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上从“未实现”变为全程在跑：上面每一个读数
-都是在它开着的编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
+发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
+编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
 （`.br` 臂改读 `fallThrough`）：`suspension-graph-arms` 仍绿（tag 集合未变），全量语料在该断言处
 报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复 750/750。该尾巴不在本水线里，只是这条判据的
 一次性取证（读数归 git）。

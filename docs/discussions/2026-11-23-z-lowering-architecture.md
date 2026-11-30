@@ -749,11 +749,9 @@ promotion / spill / placement"五行就是这张表。
   scratch 重建）是立方级热点」——实测不是（2026-11-26，本机 Debug，临时插桩：`SlotLayout.init`
   入口计时 + 两类 scratch 重建计数，读完即删）。一个 body 的整个 `SlotLayout.init` 是 5–53 µs，其中
   挂起查询最多 63 次、每次重建约 0.3 µs（`manyarg-64-cross` 63 次重建合计 20.6 µs），同一用例的整份
-  编译约 4 s。把 scratch 缓存按维度拆开（`reach` 只按 start、`cut_rows` 只按 cut）也试过：`reach` 与
-  `rows` 的重建次数仍等于查询次数，因为每个 anchor 的 `(start, cut)` 都不同，拆分不省任何重建，故未
-  落地。真要上界就加一张静态 `suspend_reaches` 表（每个节点的“哪些挂起点的 continuation 能到达它”，
-  与 `can_reach_suspend` 同形），先做 `can_reach_suspend[start] ∩ suspend_reaches[use]` 的空集预判，
-  命中就完全不建 rows；触发条件是 anchor 数到千级。
+  编译约 4 s。按维度拆键与无剪枝表复用已落地：前者让定义查询之后的分组读回查询少重建一次
+  `reach`，后者让没有续点能到达的定义与所有读锚点共用一张只建一次的表（`ensureScratch`/
+  `resumeRows`）；剪枝会改变行的锚点仍按定义重建。
 - 「`Emitter.emitSwitch` 里 switch 载荷手写字节太危险」——`SwitchCasePlan` 与三个单测就是为此；
   改它要跑 `dispatch-shape` 与 `body-containers`。
 
