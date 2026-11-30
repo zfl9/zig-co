@@ -18,11 +18,20 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
 
 /// The emitted body's emission order, and the tables keyed by it. Once the structured control flow
-/// is flattened, the order in which the emitter lays its members down is the only order in which a
-/// definition dominates its uses: a container's child bodies come before the member that follows it.
-/// The cross-suspend analysis needs that order before the frame exists, so the order is recorded
-/// separately from the emitter and the recording must descend into exactly the tags the emitter
-/// descends into.
+/// is flattened, the order in which the emitter lays its members down is what positions every
+/// instruction the tables below index: a container's child bodies come before the member that
+/// follows it. The cross-suspend analysis needs that order before the frame exists, so the order is
+/// recorded separately from the emitter and the recording must descend into exactly the tags the
+/// emitter descends into.
+///
+/// The order is a position, not a dominance proof. A definition dominating its uses is an invariant
+/// of legal SSA AIR, and the pass answers it on the finished body: `EmittedBody.check`'s
+/// `checkVisibility` opens a block at every `z_label` and asks `dominatorIntervals`, whose interval
+/// test is the dominator tree over those blocks. `AirChecks.checkEmitOrder` walks the same bodies
+/// with a monotone `seen` set, which answers use-before-def along one walk -- enough to keep the
+/// emitter from reading a value no path computed, not a statement about which block reaches which.
+/// A consumer that needs dominance asks the emitted body, because only the flattened body knows the
+/// block a branch actually enters.
 ///
 /// A node id is an index into `order`, so it is also the instruction's emission position. Every
 /// table here is a function of that one order: the membership chain the graph walks, the suspend

@@ -50,23 +50,6 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 **回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`、
 三条 load 门（`register-value-load`、`resume-value-load`、`call-result-load`）。
 
-### 支配措辞与记录归属待回写
-
-**现状**：`src/z_lowering/EmissionOrder.zig` 的模块注释仍写 “the order in which the emitter lays its
-members down is the only order in which a definition dominates its uses”。实际的支配不变量来自合法
-SSA AIR，发射序只用于定位与线性检查。`docs/discussions/2026-11-09-cfg-suspend-crossing.md`
-§4.3 与拓扑图落地清单里把支配自检归给 `AirChecks.checkEmitOrder` 的那一条仍这样写；它用单调
-`seen` 集合，是 use-before-def 的线性检查，真正的支配检查是发射后的 `EmittedBody.check`
-（`checkVisibility` 用 `dominatorIntervals` 建在 `z_label` block 图上）。
-
-**修法**：`EmissionOrder` 的注释改成“支配由 SSA 不变量保证；发射序用于定位与线性 use-before-def
-检查”；`2026-11-09` 的两处归属改成 `EmittedBody.check`／`dominatorIntervals`，并说明
-`checkEmitOrder` 不是支配。`AirChecks.checkEmitOrder` 自己的注释已经写着 “true dominance violations
-go to the verifier”，不需要改。
-
-**验收**：`git grep` 不再有把发射序／`checkEmitOrder` 说成支配的句子；两处记录与源码注释一致。
-**回归钉**：无代码行为变化；`run-unit` 的 `EmittedBody` dominance 单测与 `run-tests` 不回归。
-
 ### 按定义重建 `cut_rows`：`resume_reach` 复用未落地
 
 **现状**：`SuspensionGraph.QueryCache` 以 `(start, cut)` 为键，`ensureScratch` 在键变化时重建
