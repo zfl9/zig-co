@@ -580,7 +580,7 @@ promotion / spill / placement"五行就是这张表。
   或 `abortCompilation`（无 `Failure` 成员可装的那两条 assert）。
 - **牵动**：`failure-origins`（每条 verdict 有自己的族 token）、`air-data`、`live-across-suspend-reach`。
 - **第一处**：`check` 的参数表——它把"要证明什么"列成了参数（frame ptr、result ptr、两个出口 label、
-  `missed_refs`），读这张表就知道这个验证器覆盖什么、**不覆盖什么**（SSA/支配细项归 LLVM verifier）。
+  `missed_refs`），读这张表就知道这个验证器覆盖什么、**不覆盖什么**（LLVM IR 的 SSA/支配细项归 LLVM verifier）。
 - **易误判**：`assertAllocPlacements` 拆成 `assertStackUsesOf`/`assertLaidDownStackUse`/
   `assertAppendedStackUse` 三层，读起来像"又算了一遍放置"；它只重放判据（发射序的 `pos_of` 与
   `crossesSuspend`），不改 AIR，也不是缺陷。

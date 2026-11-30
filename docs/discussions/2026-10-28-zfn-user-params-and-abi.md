@@ -29,7 +29,7 @@
    callee 入口 `load` 出来，正文里所有引用改指到这个 `load`。
 4. **单值参数不占槽**：callee 的 body 直接把参数名绑定到该类型的唯一值；
    站点和 callee 用同一个判据 `paramNeedsSlot`，所以两边槽号一致。
-5. **`undef` 只出现在 codegen 的 callee 侧兜底**（`airArg`）：它是 SSA 常量，不产指令、
+5. **`undef` 只出现在 codegen 的 callee 侧兜底**（`airArg`）：它是 LLVM IR 常量，不产指令、
    不占寄存器、不占栈。正常路径上 user `.arg` 没有读者。
 6. **前端检查不变**：arity 在声明类型上按同一减 3 规则检查；类型、实参 coercion、body 分析
    在实例化类型上照常进行。`@typeInfo` / `@TypeOf` 看到的是“用户参数 + 三个无名隐藏参数”的

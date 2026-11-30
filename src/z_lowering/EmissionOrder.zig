@@ -25,7 +25,7 @@ const log = FailureChannel.log;
 /// emitter descends into.
 ///
 /// The order is a position, not a dominance proof. A definition dominating its uses is an invariant
-/// of legal SSA AIR, and the pass answers it on the finished body: `EmittedBody.check`'s
+/// of legal AIR, and the pass answers it on the finished body: `EmittedBody.check`'s
 /// `checkVisibility` opens a block at every `z_label` and asks `dominatorIntervals`, whose interval
 /// test is the dominator tree over those blocks. `AirChecks.checkEmitOrder` walks the same bodies
 /// with a monotone `seen` set, which answers use-before-def along one walk -- enough to keep the

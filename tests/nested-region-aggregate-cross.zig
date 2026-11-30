@@ -20,7 +20,7 @@ zfn leaf() u32 {
 // shape of its own rather than another scalar crossing: the store and the reload must be placed
 // inside the region's own body, and the value is an aggregate, so the slot is a two-field struct
 // rather than a word. `pair.b *= 2` keeps the local a real alloc (a never-mutated `var` is an
-// upstream error, and a `const` would test the SSA spill path instead of the promotion path).
+// upstream error, and a `const` would test the register-value spill path instead of the promotion path).
 // Expected: PASS with done == 30.
 zfn worker() u32 {
     var total: u32 = 0;

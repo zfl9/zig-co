@@ -11,7 +11,7 @@ pub const ZContext = struct {
 zfn probe(src: *const [3]u32, flag: u32, flag2: u32) u32 {
     var sum: u32 = 0;
     if (flag == 1) {
-        const x = src[0]; // runtime load: a real SSA def inside the outer arm
+        const x = src[0]; // runtime load: a real Air def inside the outer arm
         if (flag2 == 2) {
             @yield();
             sum += x;

@@ -23,7 +23,7 @@ candidates, which over-counts an ordinary function that happens to take three po
 name comes from the module, so imported modules' zfns are counted too.
 
 Every `lost` row also carries the cycle's size and how much of it is loop-invariant pure work:
-instructions whose every SSA operand is defined outside the cycle (parameters count as outside).
+instructions whose every LLVM IR SSA operand is defined outside the cycle (parameters count as outside).
 That number is what LICM could hoist, and it is a lower bound -- an operand produced in another
 block of the same cycle is not counted, although LICM hoists such a chain together.
 

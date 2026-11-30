@@ -50,7 +50,7 @@ shapes:
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
-loads must equal the count line. Storage is compared by what a pointer names, not by its SSA name: a
+loads must equal the count line. Storage is compared by what a pointer names, not by its LLVM IR SSA name: a
 frame field's pointer is re-derived per drive, so the callee is handed a fresh `getelementptr` while
 the reads use the one the prologue issued, and both name the same field. The count of those loads has
 to match `loads`, every one of them has to be read by another instruction (a load nobody reads is

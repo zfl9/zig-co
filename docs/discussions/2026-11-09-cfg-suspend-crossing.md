@@ -24,7 +24,7 @@
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| SSA 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
+| Air 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
 | spill 改写 | 同一子句 ⇒ 不改写该读 | 同一由 `crossesSuspend` 建立的 `SpillRecord` |
 | `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | `liveAcrossSuspend(.z_value)` |
 | value container | 所有读共享同一段，且挂起点不在读之后 | `liveAcrossSuspend(.container)`，锚在投递点 |
@@ -57,7 +57,7 @@
 两个方向都要，各自的失效形状见 §4.1：只有“经过挂起点”会漏掉定义根本到不了的读（cleanup body），
 只有“可达”会漏掉环回带到挂起之后的读（loop-carried）。
 
-`alloc` 局部、`zcall` 结果、value container、`@yield` resume 值、SSA spill 五条按需提升路径
+`alloc` 局部、`zcall` 结果、value container、`@yield` resume 值、寄存器值 spill 五条按需提升路径
 共用这一条判据与同一张 def-use 图（现成的 `UsersIndex`）。`loop_carried`、
 `different_segment`、`suspendPointRunsAfterUse`、`isValueRedefinedBefore` 全部由它取代。
 
@@ -69,7 +69,7 @@
 
 | | 值面（四个投递面） | 地址面（`var` 的局部） |
 |---|---|---|
-| def-use 图 | AIR 寄存器 SSA | 同一个 `UsersIndex` |
+| def-use 图 | AIR 寄存器值 | 同一个 `UsersIndex` |
 | 需要帧的条件 | 层 1 | 层 1 |
 | 额外上界 | 无 | 地址已逃逸给不可见持有者 |
 | 漏判后果 | 读陈旧值（可测、可回归） | 悬垂栈地址（UB、崩、静默错值） |
