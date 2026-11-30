@@ -52,6 +52,12 @@ succ: []u32 = &.{},
 row_words: usize = 0,
 /// Suspend points reachable from a node.
 can_reach_suspend: []u64 = &.{},
+/// Node bitset: whether some suspend point's continuation reaches the node, itself included. It is
+/// the condition `ensureScratch` checks before rebuilding the pruned resume rows: a cut node outside
+/// this set can be entered by neither prune (`continuation == cut_node` at the seed,
+/// `successor == cut_node` during propagation), so its rows would equal the unpruned ones, which one
+/// table per graph serves.
+resume_reachable: []u64 = &.{},
 /// The node a suspend point resumes at, `no_node` for every other node. It is what lets a `zcall`
 /// result and a `@yield` resume value start their live range after the resume instead of at the
 /// instruction that produced them.
@@ -64,7 +70,7 @@ resume_of: []u32 = &.{},
 /// and ends up in the frame; this one is a bit position in the reach rows, follows emission order,
 /// and never leaves this graph. Sharing the word would invite a body that passes one for the other.
 suspend_bit: []u32 = &.{},
-/// Suspend node per bit; the seed of the resume-reach sweep and of `cut_rows`.
+/// Suspend node per bit; the seed of `can_reach_suspend`, `resume_reachable` and `cut_rows`.
 suspend_nodes: []u32 = &.{},
 /// Whether a node is a `@yield`. Its out-edge goes to the continuation, which belongs to the next
 /// drive, so the same-drive cycle query does not expand it. A `zcall` out-edge stays: a child that
@@ -218,6 +224,8 @@ fn initFields(
     graph.row_words = row_words;
     graph.can_reach_suspend = try gpa.alloc(u64, row_count);
     @memset(graph.can_reach_suspend, 0);
+    graph.resume_reachable = try gpa.alloc(u64, @as(usize, node_count + 63) / 64);
+    @memset(graph.resume_reachable, 0);
     graph.resume_of = try gpa.alloc(u32, node_count);
     @memset(graph.resume_of, EmissionOrder.no_node);
     graph.suspend_bit = try gpa.alloc(u32, node_count);
@@ -236,6 +244,8 @@ fn initFields(
     @memset(graph.cache.reach, 0);
     graph.cache.cut_rows = try gpa.alloc(u64, row_count);
     @memset(graph.cache.cut_rows, 0);
+    graph.cache.cut_rows_unpruned = try gpa.alloc(u64, row_count);
+    @memset(graph.cache.cut_rows_unpruned, 0);
     graph.cache.cut_queued = try gpa.alloc(bool, node_count);
     @memset(graph.cache.cut_queued, false);
     return graph;
@@ -246,6 +256,7 @@ pub fn deinit(self: *SuspensionGraph) void {
     gpa.free(self.offsets);
     gpa.free(self.succ);
     gpa.free(self.can_reach_suspend);
+    gpa.free(self.resume_reachable);
     gpa.free(self.resume_of);
     gpa.free(self.suspend_bit);
     gpa.free(self.suspend_nodes);
@@ -257,6 +268,7 @@ pub fn deinit(self: *SuspensionGraph) void {
     gpa.free(self.query_stack);
     gpa.free(self.cache.reach);
     gpa.free(self.cache.cut_rows);
+    gpa.free(self.cache.cut_rows_unpruned);
     gpa.free(self.cache.cut_queued);
     self.* = .{ .gpa = gpa };
 }
@@ -465,7 +477,7 @@ fn classifyFromStart(
     // loop carry it around to execute again on the far side of that suspension.
     var crossing: SuspendCrossing = .none;
     const reached = rowOf(self.can_reach_suspend, self.row_words, start);
-    const arrived = rowOf(self.cache.cut_rows, self.row_words, use_node);
+    const arrived = rowOf(self.resumeRows(), self.row_words, use_node);
     for (reached, arrived, 0..) |left, right, word| {
         var both = left & right;
         // The anchor's own suspend point: a value a `zcall` or `@yield` delivers does not have
@@ -579,8 +591,8 @@ fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
 
 /// The rows one placement question needs, cached across the reads of one definition: a placement
 /// decision asks about every read of the same anchor, so the answer is rebuilt only when the anchor
-/// changes. `start` and `cut` are that anchor, not part of the answer, and they travel with the rows
-/// because a half-matched pair of keys would answer from rows built for another anchor.
+/// changes. The keys are per product rather than one pair: `start` names the live range whose reach
+/// set is `reach`, and `cut` the definition whose pruned rows are `cut_rows`.
 const QueryCache = struct {
     /// First node of the live range: the anchor itself, or its continuation when it is a suspend point.
     start: u32 = EmissionOrder.no_node,
@@ -589,50 +601,94 @@ const QueryCache = struct {
     cut: u32 = EmissionOrder.no_node,
     /// Nodes reachable from `start`, one bit per node.
     reach: []u64 = &.{},
-    /// Per-node suspend sets: bit `b` is set when the continuation of suspend point `b` reaches the
-    /// node without entering `cut`.
+    /// Per-node suspend sets with the paths that come back through `cut` cut: bit `b` is set when
+    /// the continuation of suspend point `b` reaches the node without entering `cut`. Built only for
+    /// an anchor a continuation can reach; every other anchor reads `cut_rows_unpruned`.
     cut_rows: []u64 = &.{},
+    /// The same sets with no path cut, built on first use and never rebuilt. An anchor whose cut node
+    /// no continuation reaches and a read anchor (`no_node`) prune nothing, so one table per graph
+    /// answers all of them.
+    cut_rows_unpruned: []u64 = &.{},
+    /// Whether `cut_rows_unpruned` has been built.
+    unpruned_rows_built: bool = false,
+    /// Whether the rows the query being classified reads are the pruned `cut_rows` rather than
+    /// `cut_rows_unpruned`. `ensureScratch` decides it once per query and `resumeRows` reads it, so
+    /// the selector cannot ask a different question than the build was keyed on.
+    rows_pruned: bool = false,
     /// Worklist flags of the `cut_rows` propagation.
     cut_queued: []bool = &.{},
 };
 
-/// Build the two per-query sets `classifyFromStart` asks for. `start_node` is the first node of
-/// the live range, and `cut_node` the definition whose re-execution begins a new value;
-/// `no_node` means the anchor is a read, so no path is cut.
+/// Build the per-query sets `classifyFromStart` asks for. `start_node` is the first node of the
+/// live range, and `cut_node` the definition whose re-execution begins a new value; `no_node` means
+/// the anchor is a read, so no path is cut.
+///
+/// The two sets are keyed apart because they answer to different anchors: the reach set depends on
+/// `start_node` alone, the pruned rows on `cut_node` alone. A single key would rebuild the reach set
+/// whenever two anchors share a live-range start and differ in their cut, which is the shape of a
+/// definition query followed by the anchor/reader queries that group its loads.
 fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
-    if (self.cache.start == start_node and self.cache.cut == cut_node) return;
-    self.cache.start = start_node;
+    if (self.cache.start != start_node) {
+        self.cache.start = start_node;
+        fillReach(self, self.cache.reach, start_node);
+    }
+    // A cut node no continuation reaches prunes nothing (`closeResumeReachable` states why), so its
+    // rows are the unpruned table every such anchor shares; it is built on first use and never
+    // rebuilt. A read anchor takes the same table for the same reason: re-executing a read produces
+    // no fresh value, so nothing is cut. Neither branch touches `cut_rows`, so a pruned entry cached
+    // here survives any number of unpruned queries between the two that need it.
+    if (cut_node == EmissionOrder.no_node or !isBitSet(self.resume_reachable, cut_node)) {
+        self.cache.rows_pruned = false;
+        if (!self.cache.unpruned_rows_built) {
+            fillCutRows(self, self.cache.cut_rows_unpruned, EmissionOrder.no_node);
+            self.cache.unpruned_rows_built = true;
+        }
+        return;
+    }
+    self.cache.rows_pruned = true;
+    if (self.cache.cut == cut_node) return;
     self.cache.cut = cut_node;
-    @memset(self.cache.reach, 0);
-    @memset(self.cache.cut_rows, 0);
-    @memset(self.cache.cut_queued, false);
-    // Forward reachability from the start is a plain DFS: a node's answer does not depend on the
-    // path that reached it, and marking on push visits every node once.
-    setBit(self.cache.reach, start_node);
+    fillCutRows(self, self.cache.cut_rows, cut_node);
+}
+
+/// Fill `bits` with the nodes reachable from `start`, the start included. A plain DFS: a node's answer
+/// does not depend on the path that reached it, and marking on push visits every node once.
+fn fillReach(self: *SuspensionGraph, bits: []u64, start: u32) void {
+    @memset(bits, 0);
+    setBit(bits, start);
     var stack_len: usize = 0;
-    self.query_stack[stack_len] = start_node;
+    self.query_stack[stack_len] = start;
     stack_len += 1;
     while (stack_len > 0) {
         stack_len -= 1;
         const node = self.query_stack[stack_len];
         for (self.successors(node)) |successor| {
-            if (isBitSet(self.cache.reach, successor)) continue;
-            setBit(self.cache.reach, successor);
+            if (isBitSet(bits, successor)) continue;
+            setBit(bits, successor);
             self.query_stack[stack_len] = successor;
             stack_len += 1;
         }
     }
-    // The resume rows the read is asked against, with the paths that come back around through the
-    // anchor definition cut: a definition inside a loop executes again on the next iteration and
-    // produces a fresh value, so a read the loop reaches by executing the definition again reads
-    // that new one. Without the cut, `load; add_safe` with a suspend later in the same loop body
-    // reports a crossing no execution can take. A read anchor has no such fresh value: `cut_node`
-    // is `no_node`, so the loop's suspension stays on the path and the next execution of the read
-    // is a later segment. The rows are a set-union dataflow, so a worklist hands a grown row to
-    // its successors instead of paying a full node scan per round; `cut_queued` keeps a growing
-    // row from being pushed once per predecessor. Every seed is laid down before the drain, because
-    // a bit seeded after its node was popped would never propagate.
-    stack_len = 0;
+}
+
+/// Fill `rows` with the resume sets the read is asked against: bit `b` is set on every node the
+/// continuation of suspend point `b` reaches. `cut_node` is the definition whose re-execution begins
+/// a new value; `no_node` cuts nothing.
+///
+/// The cut exists because a definition inside a loop executes again on the next iteration and produces
+/// a fresh value, so a read the loop reaches by executing the definition again reads that new one.
+/// Without it, `load; add_safe` with a suspend later in the same loop body reports a crossing no
+/// execution can take. A read anchor has no such fresh value: `cut_node` is `no_node`, so the loop's
+/// suspension stays on the path and the next execution of the read is a later segment.
+///
+/// The rows are a set-union dataflow, so a worklist hands a grown row to its successors instead of
+/// paying a full node scan per round; `cut_queued` keeps a growing row from being pushed once per
+/// predecessor. Every seed is laid down before the drain, because a bit seeded after its node was
+/// popped would never propagate.
+fn fillCutRows(self: *SuspensionGraph, rows: []u64, cut_node: u32) void {
+    @memset(rows, 0);
+    @memset(self.cache.cut_queued, false);
+    var stack_len: usize = 0;
     for (self.suspend_nodes) |node| {
         if (node == EmissionOrder.no_node) continue;
         const suspend_bit = self.suspend_bit[node];
@@ -646,7 +702,7 @@ fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
         // that resume, so it does not cross it; seeding there would hand its bit to every
         // successor.
         if (continuation == cut_node) continue;
-        setSuspendBit(rowOf(self.cache.cut_rows, self.row_words, continuation), suspend_bit);
+        setSuspendBit(rowOf(rows, self.row_words, continuation), suspend_bit);
         if (self.cache.cut_queued[continuation]) continue;
         self.cache.cut_queued[continuation] = true;
         self.query_stack[stack_len] = continuation;
@@ -656,16 +712,22 @@ fn ensureScratch(self: *SuspensionGraph, start_node: u32, cut_node: u32) void {
         stack_len -= 1;
         const node = self.query_stack[stack_len];
         self.cache.cut_queued[node] = false;
-        const row = rowOf(self.cache.cut_rows, self.row_words, node);
+        const row = rowOf(rows, self.row_words, node);
         for (self.successors(node)) |successor| {
             if (successor == cut_node) continue;
-            if (!unionRow(rowOf(self.cache.cut_rows, self.row_words, successor), row)) continue;
+            if (!unionRow(rowOf(rows, self.row_words, successor), row)) continue;
             if (self.cache.cut_queued[successor]) continue;
             self.cache.cut_queued[successor] = true;
             self.query_stack[stack_len] = successor;
             stack_len += 1;
         }
     }
+}
+
+/// The resume rows the query being classified reads, as `ensureScratch` decided: the unpruned table
+/// when the anchor's cut prunes nothing, the per-cut table otherwise.
+fn resumeRows(self: *const SuspensionGraph) []u64 {
+    return if (self.cache.rows_pruned) self.cache.cut_rows else self.cache.cut_rows_unpruned;
 }
 
 /// One suspend-set row of `node`.
@@ -856,13 +918,48 @@ fn closeCanReachSuspend(graph: *SuspensionGraph) void {
     }
 }
 
+/// Close `resume_reachable` under the edges: a node is in the set when some suspend point's
+/// continuation reaches it, the continuation itself included. The seeds are the continuations, and
+/// the walk is the plain multi-seed DFS of `fillReach`: reachability needs no dataflow, because a
+/// node's answer does not depend on the path that reached it. It borrows the graph's worklist stack
+/// for the same reason `closeCanReachSuspend` does: no query runs while the graph is still being
+/// built.
+///
+/// The set answers one question for the placement cache: whether cutting the anchor definition out of
+/// the resume rows can change them at all. Neither prune in `fillCutRows` can fire on a cut node
+/// outside this set, so the rows such an anchor asks for are the unpruned table.
+fn closeResumeReachable(graph: *SuspensionGraph) void {
+    @memset(graph.resume_reachable, 0);
+    var stack_len: usize = 0;
+    for (graph.suspend_nodes) |node| {
+        if (node == EmissionOrder.no_node) continue;
+        const continuation = graph.resume_of[node];
+        if (continuation == EmissionOrder.no_node) continue;
+        if (isBitSet(graph.resume_reachable, continuation)) continue;
+        setBit(graph.resume_reachable, continuation);
+        graph.query_stack[stack_len] = continuation;
+        stack_len += 1;
+    }
+    while (stack_len > 0) {
+        stack_len -= 1;
+        const node = graph.query_stack[stack_len];
+        for (graph.successors(node)) |successor| {
+            if (isBitSet(graph.resume_reachable, successor)) continue;
+            setBit(graph.resume_reachable, successor);
+            graph.query_stack[stack_len] = successor;
+            stack_len += 1;
+        }
+    }
+}
+
 /// Build the control-flow graph over the order the walk fixed, then close the suspension rows under
 /// its edges. The `cut_rows` half of the criterion is built per query (`ensureScratch`), because it
-/// depends on the anchor definition. A body-tree or emission-order read that does not hold returns a
-/// classified failure: the graph is derived from the pass's own tables, so the body boundary can
-/// report and roll back a miss instead of taking the process down. The graph's own freshly built
-/// tables stay on the panic side (`buildReverseEdges`'s target bound); they check the builder, not
-/// the input.
+/// depends on the anchor definition; `resume_reachable` tells it which anchors can change the rows,
+/// so the ones that cannot share a table built once. A body-tree or emission-order read that does not
+/// hold returns a classified failure: the graph is derived from the pass's own tables, so the body
+/// boundary can report and roll back a miss instead of taking the process down. The graph's own
+/// freshly built tables stay on the panic side (`buildReverseEdges`'s target bound); they check the
+/// builder, not the input.
 pub fn build(
     gpa: std.mem.Allocator,
     sema: *const Sema,
@@ -1057,6 +1154,9 @@ pub fn build(
     // A back edge can carry a suspend point into a node the forward pass has already left behind, so
     // the seeds are closed under the edges.
     closeCanReachSuspend(&graph);
+    // The resume-reachable set is what lets the placement cache skip a row build, so it is closed here
+    // rather than on first query: the queries only read it.
+    closeResumeReachable(&graph);
     return graph;
 }
 
@@ -1105,6 +1205,7 @@ const SuspendCrossingFixture = struct {
         // The builder closes the same relation with the same function, so the fixture cannot hand
         // `classifySuspendCrossing` a reach relation production would not produce.
         closeCanReachSuspend(&graph);
+        closeResumeReachable(&graph);
 
         var pos_of: InstTable = .{};
         errdefer pos_of.deinit(gpa);
@@ -1124,6 +1225,16 @@ const SuspendCrossingFixture = struct {
     fn reachesSuspend(graph: *const SuspensionGraph, node: u32, suspend_bit: u32) bool {
         const row = rowOf(graph.can_reach_suspend, graph.row_words, node);
         return row[suspend_bit / 64] & (@as(u64, 1) << @intCast(suspend_bit % 64)) != 0;
+    }
+
+    /// Fill the per-cut rows for `cut_node` and hand them back: the operation the cache skips when a
+    /// cut node is outside `resume_reachable`, used by a test to show the skip reproduces them. The
+    /// cache key is left naming the rows it now holds, because the fill overwrote them and a later
+    /// query must not reuse a table built for another anchor.
+    fn rebuildPrunedRows(fixture: *SuspendCrossingFixture, cut_node: u32) []const u64 {
+        fixture.graph.fillCutRows(fixture.graph.cache.cut_rows, cut_node);
+        fixture.graph.cache.cut = cut_node;
+        return fixture.graph.cache.cut_rows;
     }
 };
 
@@ -1329,6 +1440,93 @@ test "the resume sweep cuts the path that re-executes the definition" {
         SuspendCrossing.back_edge,
         fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(4), @enumFromInt(1)),
     );
+}
+
+test "a definition no continuation reaches reads the shared resume rows" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 resume -> 3 read. The definition stands in the straight-line stretch
+    // before the first suspension, so no continuation reaches it and the cut can skip nothing: the
+    // query reads the rows every such anchor shares instead of rebuilding its own.
+    const edges = [_]u32{ 1, 2, 3 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 3 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(!isBitSet(fixture.graph.resume_reachable, 0));
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
+    );
+    try std.testing.expect(fixture.graph.cache.unpruned_rows_built);
+    // The per-cut table is still the empty one the fields started with: that is what proves the query
+    // answered from the shared rows instead of rebuilding them.
+    for (fixture.graph.cache.cut_rows) |word| try std.testing.expectEqual(@as(u64, 0), word);
+    // Rebuilding this anchor's own rows is the operation the reuse replaces, and it has to reproduce
+    // the shared table word for word -- that equality is the whole argument for skipping the build.
+    try std.testing.expectEqualSlices(
+        u64,
+        fixture.graph.cache.cut_rows_unpruned,
+        fixture.rebuildPrunedRows(0),
+    );
+    // The next read of the same definition reuses both tables and answers the same way.
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(2)),
+    );
+}
+
+test "a definition behind a resume rebuilds the resume rows its cut changes" {
+    const gpa = std.testing.allocator;
+    // 0 -> 1 suspend -> 2 def after the resume -> 3 read -> 1. The read's back edge reaches the
+    // suspension again, but it passes through the definition, which produces a fresh value first:
+    // the cut at 2 is what keeps the suspension out of the rows the read is asked against.
+    const edges = [_]u32{ 1, 2, 3, 1 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(isBitSet(fixture.graph.resume_reachable, 2));
+    // The suspension really is on the path from 2 to 3, so the answer below is the cut's doing and
+    // not an unreachable read's position fallback.
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 2, 0));
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(2), @enumFromInt(3)),
+    );
+    // This anchor is one a continuation reaches, so the query built the per-cut rows and never needed
+    // the shared table.
+    try std.testing.expectEqual(@as(u32, 2), fixture.graph.cache.cut);
+    try std.testing.expect(!fixture.graph.cache.unpruned_rows_built);
+}
+
+test "a loop definition reads the rows its own cut changes" {
+    const gpa = std.testing.allocator;
+    // 4 outside -> 0 def -> 1 read -> 2 suspend -> 3 repeat -> 0. The back edge re-executes the
+    // definition before the read, so the read never finds the storage the suspension destroyed.
+    const edges = [_]u32{ 1, 2, 3, 0, 0 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4, 5 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 2, .continuation = 3 },
+    });
+    defer fixture.deinit(gpa);
+    // The read-to-read form cuts nothing, so it builds the shared rows and the suspension keeps the
+    // two reads apart.
+    try std.testing.expectEqual(
+        SuspendCrossing.back_edge,
+        fixture.graph.classifyReadToRead(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)).crossing,
+    );
+    try std.testing.expect(isBitSet(fixture.graph.resume_reachable, 0));
+    // With the definition as the anchor the same read lies in its segment, because the loop
+    // re-executes the definition first. The shared rows answer `back_edge`, so `none` proves the
+    // pruned table was selected; the two rows show the bit the cut removed.
+    try std.testing.expectEqual(
+        SuspendCrossing.none,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(1)),
+    );
+    try std.testing.expect(isBitSet(rowOf(fixture.graph.cache.cut_rows_unpruned, fixture.graph.row_words, 1), 0));
+    try std.testing.expect(!isBitSet(rowOf(fixture.graph.cache.cut_rows, fixture.graph.row_words, 1), 0));
 }
 
 test "a read at a suspend point stays in the segment before it" {
@@ -1695,6 +1893,19 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
                     fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
                 );
             }
+        }
+        // A cut node no continuation reaches prunes nothing, so rebuilding its rows must reproduce
+        // the shared table word for word. That equality is what lets the cache answer such an anchor
+        // from the shared rows instead of building a table that cannot differ.
+        try std.testing.expect(fixture.graph.cache.unpruned_rows_built);
+        for (0..node_count) |cut_index| {
+            const cut_node: u32 = @intCast(cut_index);
+            if (isBitSet(fixture.graph.resume_reachable, cut_node)) continue;
+            try std.testing.expectEqualSlices(
+                u64,
+                fixture.graph.cache.cut_rows_unpruned,
+                fixture.rebuildPrunedRows(cut_node),
+            );
         }
     }
 }
