@@ -187,7 +187,7 @@
     槽可先用现有 body-tree 支配：`anchorDominatesReader(def/store, owning zcall)` 成立即可；失败则保持
     per-reader。call result／container／alloc 需要额外的“调用完成／投递执行／用户 store”证明，先不纳入。
   - 不要先造完整 overlay 图；先做“单写槽的写点支配 owning zcall”这一窄查询，能覆盖 spill 与 resume
-    save 的常见形状。若窄查询不够，再按 `closed-issues.md` 的 cleanup reader 条评估 overlay。
+    save 的常见形状。若窄查询不够，再按“cleanup body 的帧槽 reader 共享”条的 overlay 方案评估。
 - **验收与钉子**：正例：spill def（单 store）在 owning zcall 之前且支配它，cleanup reader 读该槽 →
   cleanup entry 一条 load；params 的 cleanup 放置不变。反例：def 在未取的 if 臂内、或 def 在 zcall 之后
   → 仍 per-reader。resume save 在 zcall 之前的同形各一条。门要同时读 IR 与 load 事件；cleanup 事件的
@@ -196,12 +196,49 @@
   所有 slot 都能无条件落到 cleanup entry；可用性证明仍是每个来源自己的责任。`entry` 同理：只有证明
   “每个 drive 入口已初始化且不被重写”的来源才能用。
 
+### cleanup body 的帧槽 reader 共享
+
+- **现状**：cleanup body 里的 `register_value`／`call_result` reader 仍按 per-reader 铺 load
+  （`register-value-load`／`call-result-load` 报 `def_reader`／`continuation` 与多 load）；
+  `value_container` 的读回本来就没有 load 事件，仍是 `placeReads` 的 per-reader。params 则已经按
+  cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的“首成员锚点”机制本身对任何 slot 都
+  可用；差别不在 cleanup body，而在**写点是否一定在 cleanup entry 之前发生**。
+- **机理**：cleanup body 由 cancel arm 进入，不在共享图里；`SuspensionGraph` 故意没有 cancel 边，
+  `anchorDominatesReader` 对 cleanup reader 按 `sameCleanupDomain` 拒绝，`preheaderFor` 也直接拒绝
+  cleanup。于是现有分组不能把 cleanup reader 并进写点所在的组，只能 per-reader。这个限制是**证明与
+  收集**的限制，不是“值可能未写”：defer/errdefer body 不能含 `zcall`／`@yield`
+  （`rej-defer-zcall`／`rej-defer-suspend`），被 live defer 捕获的寄存器值、call result、value
+  container 和 param 都在 defer 声明之前完成；params 只是写点在首驱前的特例。真正不能直接用
+  cleanup entry 的是在 cleanup 体内写的 value container／alloc（写点在入口之后）与 alloc 的多
+  store；它们本来也不属于单写槽。resume value 的 cleanup reader 因 zfn 不能混用 `zcall` 与
+  `@yield` 而不可构造。
+- **候选修法**：沿用 `ParamReaders` 的 `cleanupOwner`／`firstBodyMember` 收集，把 cleanup body 的
+  reader 按 body 分组，每条 load 注册在首成员；可用性由源提供：
+  - `register_value`：单 store，要求 `anchorDominatesReader(def/store, owning zcall)`；
+  - `call_result`：要求结果在 owning zcall 之前已交付（早于 defer 的已完成调用），且槽未被重写；
+  - `value_container`：按投递点／汇合点证明，不能跨过 cleanup 体内的投递；
+  - `alloc`：多 store，先不纳入；需要 store-load forwarding／reaching-definition 分析。
+  不需要先造整张 overlay；先用普通域的 `anchorDominatesReader` 回答“写点支配 owning zcall”。注意
+  cleanup 的 cancel 克隆与 normal-exit 克隆是两个不同的读组：cleanup entry load 只服务前者，后者
+  按普通 body 分组，不能混在一起。
+- **验收与钉子**：正例：`const v = k *% 3; defer g +%= v; _ = zcall leaf();` 取消时 cleanup reader
+  一条 load；早于 defer 的 call result 与 block result 各一条。反例：`value_container`／`alloc` 在
+  cleanup body 内写点之后读，仍保持 per-reader；多 store alloc 不共享；normal-exit 克隆的 reader
+  不得被 key 到 cleanup entry。门要同时读 pre-opt IR 与 load 事件，cleanup 事件的 `body_id`／
+  `first_inst` 仍要能对账。
+- **边界**：这是从 `closed-issues.md` 移入的条目；旧判词“需要第二张控制流图”只适用于把 cleanup
+  读并入环／case 分组的情形。单写槽的 cleanup entry load 只需要普通域的写点支配查询；如果该查询
+  足够，不必维护 overlay。`param-cleanup-load` 的 params 放置不变；后续把它推广成通用 cleanup
+  anchor，再决定是否并入 `param-load` 事件。
+
 ### 通用 load 引擎：单写槽的边界
 
 - **目标**：对“可证明的单一写点 + 多个 reader”的槽，按组选择锚点；动态执行次数优先，同次数下
   live range 最短；`preheader` 是允许在零迭代/条件路径上多执行的例外。
-- **引擎输入**：storage、writes、availability、同段可直接使用的 SSA 值、rewrite points。写点不是单一
-  AIR 指令，或写点不唯一的来源，先不进这个引擎。
+- **引擎输入**：storage、writes、availability、同段可直接引用的 Air 值（`Air.Inst.Ref`）、rewrite points。
+  这里的“同段直接值”是 `Air.Inst.Ref`——要么指向 InternPool 的编译期常量，要么指向 Air 指令结果；
+  它只是 Air 的操作数引用，没有 phi／重命名概念。写点不是单一 AIR 指令，或写点不唯一的来源，先不进
+  这个引擎。
 - **源分类**：
 
   | 来源 | 写点 | 单写？ | 同段直接值 | entry | cleanup_entry |
@@ -218,13 +255,13 @@
 
 - **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；
   `call_result` 的 `.direct` loop-switch 槽在环内被重写，不能提到环前；`alloc` 是用户多 store，需要
-  store-load forwarding／memory SSA；loop-switch operand 的 head load 是多写槽的当前值，不是单写槽
+  store-load forwarding／reaching-definition 分析；loop-switch operand 的 head load 是多写槽的当前值，不是单写槽
   的共享 load。
 - **其他 load**：`TaskDrive`／`TaskHead` 的 state／entry／alloc_align／cancel load 是可变外部字段，
   每 drive 或每检查一次，不进这个引擎；delivery 目的地的 param 重读属于 param 源，只有 entry/prologue
   load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
   resume 源，可服务同段 reader；用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
-- **合法锚点**：direct（同段 SSA）、reader、entry、cleanup_entry、preheader、continuation／delivery、
+- **合法锚点**：direct（同段直接引用 `Air.Inst.Ref`）、reader、entry、cleanup_entry、preheader、continuation／delivery、
   branch。后两类要有“每个路径至少一个 reader”或“join 必读”的证明；只有 preheader 作为主动频率
   例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
@@ -304,7 +341,7 @@
 
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
-在动态次数上已经最优；cleanup body 的 spill／call-result reader 按 `closed-issues.md` 保持 per-reader。
+在动态次数上已经最优。cleanup body 的帧槽 reader 共享已从 `closed-issues.md` 移入本节，见对应条目。
 
 ## 2. 当前水线（唯一基准）
 

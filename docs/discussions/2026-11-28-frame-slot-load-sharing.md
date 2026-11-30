@@ -401,7 +401,7 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 - **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
   两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
-## 12. cleanup body 的帧槽 reader：不做（判词在 closed-issues）
+## 12. cleanup body 的帧槽 reader：open（判词在 open-issues）
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没有 cancel 边，`anchorDominatesReader`
 对 cleanup reader 按不同域拒绝，所以 cleanup 的收集与“写点支配 owning zcall”证明没有接进分组。
@@ -409,8 +409,8 @@ cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没�
 之前写好，写点通常支配 owning zcall；params 只是首驱前写槽的特例。真正需要的是普通域的
 `anchorDominatesReader(store, owning zcall)` 查询（见 `open-issues.md` 的通用 entry/cleanup 条目）；
 如果该查询足够，不必维护整张 overlay；只有还要把 cleanup 读并入环／case 分组时，才需要 overlay 的
-入口语义。当前仍保持 per-reader load（未实现），判词与重开判据在 `closed-issues.md` 的“cleanup
-body 的帧槽 reader 共享”行。
+入口语义。当前仍保持 per-reader load（未实现），判词与验收在 `open-issues.md` 的“cleanup body 的
+帧槽 reader 共享”条。
 
 ## 13. 与 `open-issues.md` 的关系
 
