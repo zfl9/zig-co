@@ -241,7 +241,11 @@ classifyCrossing(d, u).crossing =
 1. **可达性单独不够，交集单独也不够**。`∃s: d → s → u` 答的是“值活着的时候挂起过”；读如果**根本
    不在 d 的 segment 内**（cleanup body 由 cancel arm 直接进入，没有普通指令可达它），这个交集是空的，
    而那个读恰恰是最需要帧的一种——它读的是上一次 segment 留下的存储。两条都要：读先得在 d 能到达的
-   节点集里，再看有没有挂起把两者隔开。
+   节点集里，再看有没有挂起把两者隔开。单元钉在 `SuspensionGraph.zig`：
+   “an unreachable read is placed by emission order on either side of the start” 钉位置回退本身，
+   “a cleanup read is a crossing even though no resume reaches it” 钉 `resume_reachable` 只是缓存
+   的剪枝条件——它说“没有续点到达这个读”，和当年那条交集规则读的是同一个事实，但判定仍先过可达性
+   那一关，读照样进帧。
 2. **绕回定义的路径要剪掉**。定义自己在环上重新执行时送的是新值：`load; add_safe` 相邻、挂起点
    在同一环体稍后处，是语料打红的第一个误报。剪法是“以每个续点为种子”的同一张行集，**只是不穿过
    定义节点传播**；定义不在环上时剪枝是空操作。判据不是“def 在 loop body 里”——`switch_dispatch`

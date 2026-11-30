@@ -1376,6 +1376,42 @@ test "an unreachable read is placed by emission order on either side of the star
     );
 }
 
+test "a cleanup read is a crossing even though no resume reaches it" {
+    const gpa = std.testing.allocator;
+    // 0 def -> 1 suspend -> 2 resume, and 3 is a cleanup-body read: it is entered from the cancel arm
+    // and from no ordinary instruction, so the definition's reach set does not hold it. This is the
+    // counterexample the design record keeps: the definition really does reach the suspension, but no
+    // continuation reaches the read, and the read's row in either table is zero, so the old
+    // intersection-only rule answered `none` while cleanup is exactly where the frame slot is needed.
+    const edges = [_]u32{ 1, 2 };
+    const offsets = [_]u32{ 0, 1, 2, 2, 2 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 1, .continuation = 2 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(SuspendCrossingFixture.reachesSuspend(&fixture.graph, 0, 0));
+    // `resume_reachable` says the same thing the intersection rule read: no resume reaches the read.
+    // It is only the cache's pruning condition, not a reachability answer, so the placement question
+    // still comes from the reach clause and the read keeps its frame slot.
+    try std.testing.expect(!isBitSet(fixture.graph.resume_reachable, 3));
+    try std.testing.expect(fixture.graph.crossesSuspend(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)));
+    try std.testing.expectEqual(
+        SuspendCrossing.forward,
+        fixture.graph.classifySuspendCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)),
+    );
+    try std.testing.expect(!fixture.graph.classifyCrossing(&fixture.pos_of, @enumFromInt(0), @enumFromInt(3)).reachable);
+    // The anchor's cut node is outside `resume_reachable` too, so the query answered from the shared
+    // rows: the per-cut table is still empty, and the read's own row in the table it did read is
+    // empty as well -- the answer cannot have come from the rows.
+    try std.testing.expect(!isBitSet(fixture.graph.resume_reachable, 0));
+    try std.testing.expect(fixture.graph.cache.unpruned_rows_built);
+    try std.testing.expect(!fixture.graph.cache.rows_pruned);
+    for (fixture.graph.cache.cut_rows) |word| try std.testing.expectEqual(@as(u64, 0), word);
+    for (rowOf(fixture.graph.cache.cut_rows_unpruned, fixture.graph.row_words, 3)) |word| {
+        try std.testing.expectEqual(@as(u64, 0), word);
+    }
+}
+
 test "a witness suspension at or after the read is a back edge" {
     const gpa = std.testing.allocator;
     // 0 def -> 1 read -> 2 suspend -> 3 resume -> 1. The read is written down once, and the back edge
