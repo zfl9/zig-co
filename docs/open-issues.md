@@ -303,13 +303,13 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `41c360cc2d0f77abb97a92667408527b29fcef3541cbc7990a409ffb44014498`
+指纹 `807bbb14f7a9f74db3a9d7bcca830505500ed955273188f3c61c37c223d35752`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **128/128**（`z_lowering` 过滤 **79/79**）；
+**18/18 REJECT**；`./work/run-unit.sh` **129/129**（`z_lowering` 过滤 **80/80**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
