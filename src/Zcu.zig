@@ -205,6 +205,14 @@ z_drive_status_ty: InternPool.Index = .none,
 /// consults it when it refuses a user store to a head field the pass owns. Publication story and the
 /// lock question: see `z_ctx_ty` below.
 z_task_ty: InternPool.Index = .none,
+/// z-dialect: the context, result and resume types `z_task_ty` was derived from, published as one
+/// tuple with the payloads first and `z_task_ty` last. `getZTaskTypes` returns this tuple on a hit
+/// instead of re-reading the contract names at every z site; `.none` in any field means "re-derive"
+/// (the first derivation, or a publication in flight). See `Sema.getZTaskTypes` for the ordering and
+/// why no lock is taken.
+z_task_ctx_ty: InternPool.Index = .none,
+z_task_result_ty: InternPool.Index = .none,
+z_task_resume_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
 /// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
 /// (`getZTaskTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass

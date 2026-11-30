@@ -7915,15 +7915,35 @@ const ZTaskTypes = struct {
 
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
 /// `std.ztask.DefaultContext` when none is declared (pure type derivation: no hook
-/// validation here). The result is published to `zcu.z_task_ty` before returning, so a
-/// re-entrant call -- resolving a hook signature that itself names `@Task()` -- hits the cache
-/// instead of re-deriving. The slot's only other reader is the reserved-field store guard, and its
-/// doc says why the store needs no lock. Callers must not hold `comp.mutex` across this call:
-/// deriving the type analyzes declarations, and an analysis that records a z table takes that mutex
-/// itself.
+/// validation here). The derivation and the contract types it came from are published as one tuple
+/// before returning, so a re-entrant call -- resolving a hook signature that itself names
+/// `@Task()` -- hits the cache instead of re-reading the names. The task type's other reader is the
+/// reserved-field store guard, and its doc says why the store needs no lock. Callers must not hold
+/// `comp.mutex` across this call: deriving the type analyzes declarations, and an analysis that
+/// records a z table takes that mutex itself.
 fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTaskTypes {
     const pt = sema.pt;
     const zcu = pt.zcu;
+    // Fast path: the contract has been read and validated once for this compilation, and every
+    // type below is a function of the root declarations. The tuple is published only after the
+    // checks further down pass, so a hit needs neither a namespace lookup nor the checks. Any
+    // field still `.none` is the first derivation or a publication in flight, so the slow path
+    // re-derives; the writer stores the payload indexes before `z_task_ty`, and this check still
+    // asks every field, so a partial observation falls through instead of reading `.none` as a
+    // type. The cache also answers calls that only need the head identity (`@Task()`, zfn user
+    // return registration) without touching the contract at all.
+    if (zcu.z_task_ty != .none and
+        zcu.z_task_ctx_ty != .none and
+        zcu.z_task_result_ty != .none and
+        zcu.z_task_resume_ty != .none)
+    {
+        return .{
+            .task_ty = Type.fromInterned(zcu.z_task_ty),
+            .ctx_ty = Type.fromInterned(zcu.z_task_ctx_ty),
+            .result_ty = Type.fromInterned(zcu.z_task_result_ty),
+            .resume_ty = Type.fromInterned(zcu.z_task_resume_ty),
+        };
+    }
     const gpa = sema.gpa;
     const ip = &zcu.intern_pool;
     const file_scope = block.getFileScope(zcu);
@@ -7996,18 +8016,9 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     try failIfTaskFieldComptimeOnly(sema, block, src, ctx_ns, "ResumeArg", resume_ty);
     try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "ResumeArg", resume_ty);
 
-    // Fast path: identity only, no analysis and no validation. The lookups above are idempotent
-    // on resolved declarations; only the instantiation below runs once per compilation.
-    if (zcu.z_task_ty != .none) return .{
-        .task_ty = Type.fromInterned(zcu.z_task_ty),
-        .ctx_ty = ctx_ty,
-        .result_ty = result_ty,
-        .resume_ty = resume_ty,
-    };
-
     // Instantiate std.ztask.Task (memoized by InternPool; the fast path above returns the
-    // zcu.z_task_ty memo, so repeat calls are cheap). The template derives Result and
-    // ResumeArg from Context, so only the context is passed.
+    // published tuple, so repeat calls are cheap). The template derives Result and ResumeArg from
+    // Context, so only the context is passed.
     const task_args_buf = [1]Air.Inst.Ref{Air.internedToRef(ctx_ty.toIntern())};
     const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
     const task_val = try sema.resolveValue(task_ref) orelse
@@ -8015,16 +8026,21 @@ fn getZTaskTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTask
     const task_ty = task_val.toType();
     try sema.declareDependency(.{ .interned = task_ty.toIntern() });
 
-    // Publish the head type for the reserved-field store guard, which wants to recognize a task head
-    // without re-deriving it. No lock, for two reasons that both hold today: the value is a function
-    // of the root declarations, so every writer stores the same interned index; and this function's
-    // own body analyzes declarations below (the context type, the `Task` instantiation), which take
+    // Publish the tuple the fast path returns: the contract types first, the head type last. No
+    // lock, for two reasons that both hold today: every value is a function of the root
+    // declarations, so every writer stores the same interned indexes; and this function's own body
+    // analyzes declarations above (the context type, the `Task` instantiation), which take
     // `comp.mutex` themselves, so a caller already holding it would deadlock. Call sites therefore
-    // derive the task types before locking, a rule `recordZUserRetType` states and every site follows.
-    // A reader sees either `.none` (and re-derives) or the type; the reserved-field guard cannot see
-    // `.none` for a head-typed pointer, because naming `@Task()` is what creates one, and that
-    // analysis published the slot on the reading thread first.
-    if (zcu.z_task_ty == .none) zcu.z_task_ty = task_ty.toIntern();
+    // derive the task types before locking, a rule `recordZUserRetType` states and every site
+    // follows. A reader that sees a non-`.none` head type has (in the same unsynchronized model the
+    // single slot already used) the types that produced it; the fast path checks every field, so a
+    // partial cross-thread observation re-derives rather than reading `.none` as a type. The
+    // reserved-field guard cannot see `.none` for a head-typed pointer, because naming `@Task()` is
+    // what creates one, and that analysis published the slot on the reading thread first.
+    zcu.z_task_ctx_ty = ctx_ty.toIntern();
+    zcu.z_task_result_ty = result_ty.toIntern();
+    zcu.z_task_resume_ty = resume_ty.toIntern();
+    zcu.z_task_ty = task_ty.toIntern();
 
     return .{
         .task_ty = task_ty,
