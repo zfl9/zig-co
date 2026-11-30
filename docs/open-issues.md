@@ -10,7 +10,7 @@
 已评估、决定不做的方向连同重开判据在 `closed-issues.md`；已落地的规则在 `maintenance.md` 对应小节、
 源码注释与测试里。
 
-### 发射后边集同构断言未实现（已定向：Debug 断言）
+### 发射后边集同构断言未实现（已定向：always-on 断言）
 
 **现状**：`SuspensionGraph.build` 从 `EmissionOrder` 记录的成员链派生控制流边，节点是
 `EmissionOrder.order` 的索引；发射后没有任何代码把这张派生图的边集与 `EmittedBody` 的 block
@@ -29,13 +29,24 @@ successor 集比较。`EmittedBody.check` 走发射后的 body，做的是 opera
 分组）现在都把 `.crossing == .none` 当作共用 load 的前提，所以漏边这一面比只有 spill 一档时更大：
 漏一条边会让一条共用 load 站到 resume 之后。
 
-**定向（用户裁定 2026-11-30）**：做 Debug 期断言，选项 2（判定不做）不再保留：
+**定向（用户裁定 2026-11-30）**：做 always-on 断言，选项 2（判定不做）不再保留。断言**不按构建模式
+分叉**：安全网不能取决于编译器自己是怎么构建的（`failure-handling.md` 的“fail-fast 原语与编译器的
+构建模式”），而 `debugAssert` 的例外条件（release 下另有 always-on 守卫兜底）在这里恰好不成立——
+这道守卫就是要补的那个缺口。
 
-1. 实现 Debug 期断言：在 `EmittedBody.check` 已有的 block 扫描旁，把派生 successor 映射到 block，
-   或按边上的指令对比较，不一致走 `abortCompilation`／`FailureChannel`；
+1. 断言站点在 `EmittedBody.check` 已有的 block 扫描旁，判据从**发射出来的指令**读（`z_label` 的 id、
+   `br`／`switch_dispatch`／`loop_switch_br` 的目标操作数、`zcall`／`z_yield` 的续点标签），与派生
+   successor 在**同一对指令**上比较。不要用 plan 表把 node 映射到 block 再比：那是拿同一张表自证，
+   断言恒真。
+2. 不一致落内部不变量桶：`alwaysAssert`／`abortCompilation`，不做 `sink.refuse`。两侧都是 pass 自己
+   造的表，录与发射又都按 tag 下降，用户形状改不了任一侧的分支选择；拒绝会把 ICE 报文读成“你这个
+   形状不支持”，把读者引向自己的程序（同 `EmittedBody.assertAllocPlacements` 的定档）。
 
 **验收**：给 `SuspensionGraph.build` 某个现有 tag 的臂故意连错一个后继（不改 tag 集合，
-`suspension-graph-arms` 仍绿），Debug 构建必须在该断言处报错；全量 `run-tests` 与门集合不回归。
+`suspension-graph-arms` 仍绿），stage3 必须在该断言处报错；该站点还不得由 `debugAssert` 或
+`builtin.mode` 分支承担——代码面没有编译期消失的路径。stage3 由 `build.sh` 钉 Debug
+（`-DZIG_STAGE3_OPTIMIZE=Debug`），所以“在 ReleaseFast stage3 上复跑”不在本条验收内：能证的是判据
+不随模式增删，不是某一档二进制里跑过一遍。全量 `run-tests` 与门集合不回归。
 **回归钉**：`suspension-graph-arms`、`emit-verify-dominance`、`tests/zcall-store-delivery-*`、
 三条 load 门（`register-value-load`、`resume-value-load`、`call-result-load`）。
 

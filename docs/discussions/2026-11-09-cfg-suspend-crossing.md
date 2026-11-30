@@ -197,10 +197,10 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 | 另写一套 mirror emitter 的下降逻辑 | ✗ | 这正是 `EmissionOrder` 今天的状态（其 doc 直言 “must descend into exactly the tags the emitter descends into”），靠 `check-body-container-lockstep.py` 兜 |
 | **从发射序的成员链派生** | ✓ | `first_of` / `next_in_body` / `body_of_node` 与挂起续点已在放置前可用；无 emitter 模式、无重复下降、无回滚 |
 
-**真值校验尚未实现**：设计上扁平输出是真值；曾计划在发射完成后把派生边集与 label/branch 序列做
-Debug 期同构断言（`EmittedBody.check` 已在走 emitted body）。现行保证只有静态的
-`suspension-graph-arms` 门与语料钉子；实现该断言还是裁定不做，见 `docs/open-issues.md` 的
-“发射后边集同构断言未实现（待裁定）”。
+**真值校验尚未实现**：设计上扁平输出是真值；定点是在发射完成后把派生边集与 label/branch 序列做
+**always-on** 同构断言（`EmittedBody.check` 已在走 emitted body）。断言不按构建模式分叉的理由与落桶见
+`docs/open-issues.md` 的“发射后边集同构断言未实现（已定向：always-on 断言）”。现行保证只有静态的
+`suspension-graph-arms` 门与语料钉子。
 
 ## 4. 层 1 的裁决（落地后的形态）
 
@@ -362,7 +362,8 @@ block 内确实没有挂起点，但读 `&x` 的那条指令不在任何 body tr
    `alwaysAssert` 级别，失败走 `abortCompilation`。——**未实现**。现行机械保证是静态的：
    `suspension-graph-arms` 门核对 `SuspensionGraph.build` 的臂
    （集合由上游 `Liveness.analyzeInst` 派生，不是门里手写的清单），边是否真的发射了由语料钉子覆盖。两者粒度不同（指令节点 vs
-   `z_label` 基本块），待裁定事项见 `docs/open-issues.md` 的“发射后边集同构断言未实现（待裁定）”。
+   `z_label` 基本块），断言仍待落地，见 `docs/open-issues.md` 的
+   “发射后边集同构断言未实现（已定向：always-on 断言）”。
 
 **落地状态：完成（第 4 条除外，见上）。** 拓扑直接从 `EmissionOrder` 记录的成员链派生（`first_of` / `next_in_body` /
 `body_of_node`），**不读 `FlatPlan` 的任何标签**——比设计稿更省，图与帧版式完全解耦。上表 §3.4 的
