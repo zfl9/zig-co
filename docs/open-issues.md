@@ -11,9 +11,10 @@
 运行时调试信息一条在 load 条目之后单列。
 
 **当前处理顺序（用户裁定 2026-12-01）**：`alloc` 同段 load 转发（`.stack` 与 `.frame` 共用一个判据）
-→ preheader 后二次收口 → cleanup 的窄可用性查询（通用 `entry`／`cleanup_entry` 与 cleanup reader
-共享）→ 非 reader 锚点 → zfn 调试信息。计数口径的只读仪器与 `value_container` 的 `.stack` 同 body
-共同锚点分组已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+→ `value_container` 的 `.frame` 同 body 尾项 → preheader 后二次收口 → cleanup 的窄可用性查询（通用
+`entry`／`cleanup_entry` 与 cleanup reader 共享）→ 非 reader 锚点 → zfn 调试信息。计数口径的只读
+仪器与 `value_container` 的 `.stack` 同 body 共同锚点分组已落地；`cancel cleanup 去特殊化` 暂不实施，
+只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
@@ -225,6 +226,25 @@
 - **裁定（用户裁定 2026-12-01）**：`.frame` 与 `.stack` 共用同一判据；先限定同段、单 store、两次
   load 之间无 store／未知 call／写内存指令，派生地址不合并。`.frame` 可能因地址逃逸进帧，别名
   证明比 `.stack` 更强；证据不足时退回 per-load，不按放置档位另写一套规则。
+
+### value_container 的 `.frame` 档：同 body 共同锚点尾项
+
+- **现状**：`.stack` 档已由 `SlotLoads.placeSlotReads` 按同 body 共同锚点共享；`.frame` 档仍走
+  `placeReads`，每个 reader 一条 load。`SlotLayout` 选 `.frame` 只说明至少有一对投递／读跨挂起，
+  不说明这些 reader 不能共享：frame 槽跨挂起仍然持有该值。
+- **同 body 形状**：所有 reader 在同一个普通 body、所有投递在最早 reader 之前时，`.stack` 的位置
+  条件同样成立；`groupByBody` 还会拒绝锚点到 reader 之间的挂起。这里不需要新的“最近投递”分析，
+  缺的是一个 frame 形状的 pin 与 IR 门，确认 `SlotLayout` 真的选了 `.frame`、且该帧字段只铺一条
+  load。建议在 `alloc` 之后先做这一半，范围与 `.stack` 尾项同量级。
+- **跨 body／segment 形状**：每个 reader 只能由它之前最近一次投递的值服务；同一个 frame 槽在不同
+  segment 可能是不同投递，不能简单把 load 提到共同 reader。这需要 segment-aware 的“每个 reader
+  之前最近一次投递”证明，单列，等出现常态形状与配对读数再评估。
+- **验收与钉子**：建议 pin `tests/zfn-value-container-frame-two-reads.zig`：block 投递 → `@yield`
+  → 两个 reader；`value-container-placement` 必须是 `frame=1`，pre-opt IR 里该帧字段只允许一条
+  load，load 的结果服务两个 reader；门 `zfn-container-load` 扩成两个形状。反例：reader 分处不同
+  body／segment，或投递在锚点之后，保留 per-reader。
+- **依赖与状态（用户确认 2026-12-01）**：不依赖 #8 的 alloc 转发，也不阻塞任何事项；`.frame` 现在
+  仍 per-reader 是未共享，不是正确性缺口。先记录同 body 尾项；跨 body 只作为后续重开方向。
 
 ### load 计数口径：uses/loads 只覆盖三个来源
 
