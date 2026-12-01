@@ -32,7 +32,7 @@
 
 引用任何数字都要带**仪器 + 语料 + 水线**：上表各行测于不同提交，不能拼成一条增长曲线。
 
-### 2.1–2.50 读数锚点
+### 2.1–2.51 读数锚点
 
 这些节号只作**引用锚点**：每行保留该次测量的关键读数与现行状态，过程、逐例表与差分推理在 git 提交里。
 标“历史快照”的行是当时水线，不是当前值；标“已退役”的机制只留下“为什么现在不用”的结论。
@@ -97,6 +97,7 @@
 | §2.48 | loop-switch 头 reader 的根判据豁免（2026-11-29） | `param-load-placement` 24 preheader／30 prologue，`root-not-before` 归零；`zfn-param-load` 18 个 pin；后续 `98ec48a4` 把豁免移进 `preheaderAdmissible`，`spill-load` 的 anchor 分布变 302／4 而计数不变 |
 | §2.49 | 发射后边集断言的编译期成本（2026-11-30，`669a07aa`） | 宽体探针 `perf-wide-{arms,sequence}-400`，`-fno-emit-bin`、冷 local cache、断言开／关（关闭版＝调用点 comptime-false 重建）各 6 次交替：arms-400 均值 +0.036 s（中位 +0.033，总编译 2.43 s），sequence-400 均值 +0.006 s（中位 +0.001）；ordinary 对照自身漂移均值 ∓0.015 s、单对最大 0.10 s ⇒ 点估计 ≤ 1.5%，不超出噪声 ⇒ 保留 always-on 断言，不为省这次全扫去复用 `EmittedBody.check` 的块表 |
 | §2.50 | value_container `.stack` 同 body reader 共享（2026-12-01） | `tests/zfn-value-container-two-reads`：容器 alloca 的 load 2→1，一条 load 服务 2 个 reader；`value-container-placement total=1 stack=1 frame=0` 不变。全量水线见 `open-issues.md` §2（tests 761／reject 124／iterator 19／iterator-reject 18／unit 130／gates 52／teeth 149／shape 156，Debug） | 只覆盖 `.stack`、同 body、所有投递在最早 reader 之前的形状；`.frame`、跨 body 与 cleanup reader 仍 per-reader。门 `zfn-container-load` 读 pre-opt IR，运行结果不能替代它 |
+| §2.51 | alloc 单 store 同段 load 转发（2026-12-02） | `tests/alloc-two-reads-same-segment`：local alloca 的 load 2→1，一条 load 服务 2 个 reader；`alloc-placement total=1 stack=1 frame=0` 不变。反例 `alloc-two-reads-store-between` 与 `alloc-two-reads-call-between` 保留 2 条 load。全量水线见 `open-issues.md` §2（tests 763／reject 124／iterator 19／iterator-reject 18／unit 130／gates 53／teeth 150／shape 156，Debug） | 只覆盖单 store、同段、同 body、直接 load/store 的形状；第二条 store、派生地址、call／未建模写、cleanup body 与 spill load 一律退回 per-load。`.frame` 与 `.stack` 共用判据，但 frame 正例要求某个 access 跨挂起，同段条件会拒绝，故没有 `.frame` 正 pin。门 `alloc-load` 读 pre-opt IR，运行结果不能替代它 |
 
 ## 3. 帧版式与投递里程碑
 
@@ -131,4 +132,4 @@
 * 直投／栈槽／帧槽的确定收益是帧字节与静态指令，不是寄存器或分配消除——优化后 IR 已证伪后者。
 * 跨语料、跨仪器、跨提交的均帧不可比；引用数字必须写清仪器、语料与提交。
 * 156 形状矩阵的形状生成器不使用有值 `@yield`，该放置对矩阵恒 0 影响，只能用语料行度量。
-* §2.1–§2.50 是带水线的历史锚点，不是当前值；当前值读 §2.0，现行规则读 `z-spec.md` 与 `maintenance.md`。
+* §2.1–§2.51 是带水线的历史锚点，不是当前值；当前值读 §2.0，现行规则读 `z-spec.md` 与 `maintenance.md`。

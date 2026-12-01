@@ -1,6 +1,6 @@
 // A same-segment local that stays on the native stack, read twice through its address. Both reads
-// must observe the stored value; the case pins the runtime result only, not the current per-read
-// load count.
+// must observe the stored value; one store lets them share the first load, and the pre-optimization
+// IR pins that count in `check-alloc-load.py`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

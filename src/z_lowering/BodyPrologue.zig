@@ -170,6 +170,9 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     for (self.params.user_param_insts.items, 0..) |arg_inst, slot_pos| {
         try self.rewriteParamReaders(arg_inst, slot_pos, entry_root, inst_count);
     }
+    // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
+    // alloc's uses. The pass's own slot loads are placed below and never take this path.
+    try self.forwardAllocLoads(inst_count);
     for (self.tables.alloc_insts.items) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at, and the body lays the `alloc` down itself.
@@ -209,10 +212,171 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     return;
 }
 
+/// z-dialect: forward later user loads of one `alloc` to the first load of the same address.
+///
+/// The slot-load engine groups a definition's readers; a user local is not a definition. Its loads
+/// stand in the body and every one of them can execute, so the only proof that removes a load is
+/// store-load forwarding: one store fills the local, and a later load reads the same bytes back
+/// with no possibly-aliasing write or call between them. The narrow rule accepts only direct
+/// loads/stores of the alloc (a derived pointer, slice, or pointer compare is left alone), one
+/// store, all accesses in one ordinary body, and a store and surviving load that one segment holds
+/// (`anchorDominatesReader` plus `anchorReachesInSegment`). A store through another alloc or frame
+/// field between the loads is allowed: the address never escaped, so it cannot name this storage.
+/// Calls, inline assembly, and the memory-writing tags whose destination the pass does not model
+/// keep the per-load shape.
+///
+/// The surviving load is the first load after the store. Every later load is redirected to it and
+/// recorded in `PlanTables.alloc_forwarded_loads`, which is what makes the emitter drop the old
+/// instruction instead of leaving a dead load in the pre-optimization IR.
+fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!void {
+    const gpa = self.gpa;
+    var loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer loads.deinit(gpa);
+    var stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer stores.deinit(gpa);
+    for (self.tables.alloc_insts.items) |alloc_inst| {
+        loads.clearRetainingCapacity();
+        stores.clearRetainingCapacity();
+        if (!try self.collectDirectAllocUses(alloc_inst, &loads, &stores)) continue;
+        if (stores.items.len != 1 or loads.items.len < 2) continue;
+        // A spilled load gets a `store_by_def` store that names its result. Dropping the load would
+        // leave that store pointing at an instruction the emitter never lays, so the forwarding
+        // rule leaves the whole local alone while any of its loads is spilled.
+        var spilled_load = false;
+        for (loads.items) |load| {
+            if (self.spill.ty_of.contains(load)) {
+                spilled_load = true;
+                break;
+            }
+        }
+        if (spilled_load) continue;
+        // The users index is in instruction order, not emission order. The body proof and the
+        // interval below both read emission positions.
+        std.mem.sort(Air.Inst.Index, loads.items, self.emission_order, struct {
+            fn lessThan(order: *const EmissionOrder, a: Air.Inst.Index, b: Air.Inst.Index) bool {
+                const a_node = order.pos_of.get(a) orelse
+                    abortCompilation("an alloc load has no emission node: inst={d}", .{@intFromEnum(a)});
+                const b_node = order.pos_of.get(b) orelse
+                    abortCompilation("an alloc load has no emission node: inst={d}", .{@intFromEnum(b)});
+                return a_node < b_node;
+            }
+        }.lessThan);
+        const store = stores.items[0];
+        if (!self.allocForwardShape(alloc_inst, store, loads.items)) continue;
+        const source = loads.items[0];
+        for (loads.items[1..]) |load| {
+            try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
+            try self.tables.alloc_forwarded_loads.put(gpa, load, source);
+        }
+    }
+}
+
+/// Collect the alloc's uses only when every one of them is a direct load or store of the alloc
+/// itself. A derived address would make the alias question below a different one; a debug record
+/// emits no instruction and is ignored. Any other use means the local is not the simple cell this
+/// rule can forward.
+fn collectDirectAllocUses(
+    self: *BodyPrologue,
+    alloc_inst: Air.Inst.Index,
+    loads: *std.ArrayListUnmanaged(Air.Inst.Index),
+    stores: *std.ArrayListUnmanaged(Air.Inst.Index),
+) std.mem.Allocator.Error!bool {
+    var cursor = self.emission_order.users.cursor(alloc_inst);
+    while (cursor.next()) |user| {
+        if (user == alloc_inst) continue;
+        switch (AirView.tagOf(self.sema, user)) {
+            .load => {
+                const operand = AirView.dataOf(self.sema, user).ty_op.operand.toIndexAllowNone() orelse return false;
+                if (operand != alloc_inst) return false;
+                try loads.append(self.gpa, user);
+            },
+            .store, .store_safe => {
+                const dest = AirView.dataOf(self.sema, user).bin_op.lhs.toIndexAllowNone() orelse return false;
+                if (dest != alloc_inst) return false;
+                try stores.append(self.gpa, user);
+            },
+            // Debug records emit no instruction. `dbg_var_ptr` names the local's address and
+            // `dbg_var_val` names a value read from it; neither is an access that can change the
+            // storage, and the load rewrite updates the value record with the same all-uses sweep.
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
+/// Whether one store, one ordinary body, and one segment can carry every load of an alloc.
+///
+/// The store has to dominate the first load, and the first load every later one; otherwise a path
+/// reaches a reader without executing the load it would be redirected to. The interval between the
+/// store and the last load is then searched for writes that can change the local: a store whose
+/// destination is another instruction is safe because the alloc never escaped, while a call or an
+/// unmodelled memory write keeps the conservative per-load shape.
+fn allocForwardShape(
+    self: *BodyPrologue,
+    alloc_inst: Air.Inst.Index,
+    store: Air.Inst.Index,
+    loads: []const Air.Inst.Index,
+) bool {
+    const pos_of = &self.emission_order.pos_of;
+    const store_node = pos_of.get(store) orelse return false;
+    const store_body = self.emission_order.bodyOfInst(store);
+    switch (self.emission_order.cleanupOwner(store_body)) {
+        .not_cleanup => {},
+        .body => return false,
+    }
+    const source = loads[0];
+    const source_node = pos_of.get(source) orelse return false;
+    if (source_node <= store_node) return false;
+    if (!self.emission_order.anchorDominatesReader(store, source)) return false;
+    if (!self.graph.anchorReachesInSegment(pos_of, store, source)) return false;
+    var last_node = source_node;
+    for (loads) |load| {
+        if (self.emission_order.bodyOfInst(load) != store_body) return false;
+        const node = pos_of.get(load) orelse return false;
+        if (node <= store_node) return false;
+        if (load != source) {
+            if (!self.emission_order.anchorDominatesReader(source, load)) return false;
+            if (!self.graph.anchorReachesInSegment(pos_of, source, load)) return false;
+        }
+        if (node > last_node) last_node = node;
+    }
+    var node = store_node + 1;
+    while (node < last_node) : (node += 1) {
+        const inst = self.emission_order.order.items[node];
+        switch (AirView.tagOf(self.sema, inst)) {
+            .store, .store_safe => {
+                const dest = AirView.dataOf(self.sema, inst).bin_op.lhs.toIndexAllowNone() orelse continue;
+                if (dest == alloc_inst) return false;
+            },
+            else => if (blocksAllocLoadForward(AirView.tagOf(self.sema, inst))) return false,
+        }
+    }
+    return true;
+}
+
+/// Instructions between the store and the last load that keep the conservative per-load shape.
+/// A `store`/`store_safe` is decided by `allocForwardShape` from its destination; the call family,
+/// inline assembly, the z drive primitives, and the memory writes whose destination is not a
+/// direct alloc cannot be proven disjoint here.
+fn blocksAllocLoadForward(tag: Air.Inst.Tag) bool {
+    return switch (tag) {
+        .call, .call_always_tail, .call_never_tail, .call_never_inline, .assembly => true,
+        .z_call, .z_yield, .z_spawn, .z_resume, .z_cancel => true,
+        .memset, .memset_safe, .memcpy, .memmove => true,
+        .cmpxchg_weak, .cmpxchg_strong => true,
+        .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release, .atomic_store_seq_cst => true,
+        .atomic_rmw, .vector_store_elem, .set_union_tag => true,
+        .optional_payload_ptr_set, .errunion_payload_ptr_set => true,
+        else => false,
+    };
+}
+
 /// Which redirect the prologue is performing. The value names the rewrite in the debug log and
-/// keeps the four call sites from spelling their own label.
+/// keeps the redirect call sites from spelling their own label.
 const RewriteContext = enum {
     param_rewrite,
+    alloc_load_forward,
     alloc_rewrite,
     ret_ptr_rewrite,
     ret_ptr_scratch,
@@ -220,6 +384,7 @@ const RewriteContext = enum {
     fn token(self: RewriteContext) []const u8 {
         return switch (self) {
             .param_rewrite => "param-rewrite",
+            .alloc_load_forward => "alloc-load-forward",
             .alloc_rewrite => "alloc-rewrite",
             .ret_ptr_rewrite => "ret-ptr-rewrite",
             .ret_ptr_scratch => "ret-ptr-scratch",

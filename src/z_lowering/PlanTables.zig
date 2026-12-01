@@ -104,6 +104,11 @@ alloc_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Frame slot a promoted `.alloc` was given. An instruction absent from both this map and
 /// `alloc_stack` was never a promotion subject; see `alloc_insts` for the boundary.
 alloc_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// User loads the prologue forwarded to an earlier load of the same `alloc`. The key is the load the
+/// emitter skips; the value is the load whose result every former reader now names. The prologue
+/// adds an entry only after the all-uses rewrite has replaced every reference, so a dropped load can
+/// never remain an operand.
+alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
 /// resume value save, and a call whose result has none needs no delivery location. So both take
@@ -143,6 +148,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.param_entry_load.deinit(gpa);
     self.alloc_insts.deinit(gpa);
     self.alloc_frame.deinit(gpa);
+    self.alloc_forwarded_loads.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);
     self.zero_width_yields.deinit(gpa);
     self.zero_width_calls.deinit(gpa);

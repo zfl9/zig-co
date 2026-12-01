@@ -418,7 +418,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
 preheader，证明不出来的组退回每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
 `resume_value`（`BodyPrologue.placeGroupedYieldReads` 与 `placeDirectYieldReads`）与 `call_result`
 （`BodyPrologue.placeCallResultReads`）；`value_container` 的 `.stack` 档另走一条窄的共同锚点规则
-（见下），`.frame` 档与 `alloc` 仍不共享。改这条规则时同步：
+（见下），`.frame` 档仍不共享；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。改这条规则时同步：
 
 - `SuspensionGraph.anchorReachesInSegment`：单向判据（`classifyReadToRead(pos_of, anchor, reader)
   .crossing == .none`），回答“锚点到组员之间有没有挂起点”。**不要**用对称的 `isSameSegment` 替代：
@@ -491,6 +491,26 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `work/tools/gates/check-zfn-container-load.py` 把它们与 `value-container-placement` 的 `stack=1`
   一起钉住。重开范围只有 `.stack`、同 body、所有投递在最早 reader 之前这一条；`.frame`、跨段、
   派生地址与 cleanup reader 仍按旧判词不共享。
+- `alloc` 的用户 load（`BodyPrologue.forwardAllocLoads`，在 `rewriteStorage` 把 alloc 的 uses
+  改到帧槽之前运行）：用户的 load 不是 pass 铺的读回，组表不适用，窄规则只做同段内的 store-load
+  转发。准入同时要求：
+  - alloc 的每个 use 都是直接的 `load` 或 `store`／`store_safe`（`dbg_var_ptr`／`dbg_var_val`／
+    `dbg_arg_inline` 不发射，忽略；派生指针、切片、指针比较等任一 use 让整个 alloc 退回）；
+  - 恰好一条 store、至少两条 load，store 与全部 load 在同一普通 body；store 支配首 load，首 load
+    支配每条后 load，且 store→首、首→后都过 `SuspensionGraph.anchorReachesInSegment`（`.stack` 与
+    `.frame` 共用这一判据）；
+  - store 与最后一条 load 之间只允许目标不是该 alloc 的 store（地址从未逃逸，别的 alloc／帧字段
+    不能命名它）；call、inline asm、z 驱动原语、`memset`／`memcpy`／原子写等未建模写一律拒绝。
+  通过后把后 load 的每个 use 改到首 load，并把 key（被丢的 load）→首 load 记进
+  `PlanTables.alloc_forwarded_loads`；`Emitter.emitBody` 的 `.load` 臂跳过被丢的 load，但仍为
+  未被丢的 spill def 铺 `store_by_def`。被 spill 的 load 不转发：它的 `store_by_def` store 会命名
+  一个不再发射的指令。`.frame` 档的正例通常要求某个 access 跨挂起，而同段条件会拒绝，因此现行
+  pin 是 `.stack`；证据不足一律退回 per-load。
+- `alloc` 的测试与门：`tests/alloc-two-reads-same-segment.zig` 的 local alloca 由两条 load 降为
+  一条，load 结果服务两个 reader；`tests/alloc-two-reads-store-between.zig`（第二条 store 夹在
+  两读之间）与 `tests/alloc-two-reads-call-between.zig`（普通 call 夹在两读之间）必须保留两条。
+  `work/tools/gates/check-alloc-load.py`（门 `alloc-load`）读三例的 pre-opt IR，并断言每例
+  `alloc-placement` 仍是 `total=1 stack=1 frame=0`。
 - 日志：`register-value-load` 逐寄存器值 def 一行（`def`/`anchor`/`anchor_kind`/`uses`/`loads`），
   只在至少一条 load 时打印；`resume-value-load` 同形，逐 `@yield` 一行，frame 与 direct 两种放置
   共用这个事件（同一个 `@yield` 只出现在其中一行）；`call-result-load` 同形，服务 `call_result`

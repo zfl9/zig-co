@@ -923,6 +923,26 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
             .alloc => {
                 if (self.layout.alloc_stack.contains(inst)) try self.emitted_body.append(self.gpa, inst);
             },
+            // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
+            // own. Its former readers already name the surviving load; laying it down would leave a
+            // dead load in the pre-optimization IR. The fallback arm parks a spilled definition in
+            // its slot right after the definition, so this arm owns that store for every load that
+            // is still laid down.
+            .load => {
+                if (self.tables.alloc_forwarded_loads.contains(inst)) {
+                    // A spilled load is excluded from forwarding: its `store_by_def` store names the
+                    // load result and the emitter would have no definition to park.
+                    alwaysAssert(self.store_by_def.get(inst) == null, "a forwarded load carries a spill store: inst={d}", .{
+                        @intFromEnum(inst),
+                    });
+                } else {
+                    try self.emitted_body.append(self.gpa, inst);
+                    if (self.store_by_def.get(inst)) |store| {
+                        try self.emitted_body.append(self.gpa, store);
+                        self.stores_laid += 1;
+                    }
+                }
+            },
             .ret_ptr => {},
             .block => {
                 try self.emitChild(inst, .block_body);

@@ -426,6 +426,11 @@ gate placement-reach python3 "$G/check-placement-reach.py"
 # value assertions in the pins cannot see placement, so the counts are the observable
 # (work/tools/gates/check-alloc-storage-reach.py).
 gate alloc-storage-reach python3 "$G/check-alloc-storage-reach.py"
+# User-load forwarding: one store and two direct loads of a same-segment local can share the first
+# load, while a second store, an ordinary call between them, or a derived address keeps both. The
+# program's result is the same either way, so only the pin's pre-optimization IR shows the shape;
+# the placement event keeps the local on the stack (work/tools/gates/check-alloc-load.py).
+gate alloc-load python3 "$G/check-alloc-load.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:

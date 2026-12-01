@@ -53,6 +53,9 @@ EXCEPTIONS = {
     # back to the head. The pass creates it, so no table above knows the tag; `store_filled` decides
     # per instruction whether a call site already wrote that slot, in which case the arm is the jump.
     "switch_dispatch": "loop-switch re-dispatch the pass lays down itself",
+    # A user load the prologue forwarded to an earlier load has no code of its own; the arm asks
+    # `alloc_forwarded_loads` per instruction instead of treating the tag uniformly.
+    "load": "per-instruction `alloc_forwarded_loads` check",
 }
 
 
