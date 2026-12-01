@@ -959,9 +959,9 @@ fn dominanceHolds(enter: []const u32, exit: []const u32, dominator: u32, block: 
 }
 
 /// `no_position` is the "no run" answer in the per-node position tables (`first_pos`, `last_pos`);
-/// `no_node` is the "no such node" answer for node ids. Both spell `std.math.maxInt(u32)`: one
-/// sentinel in two domains, kept under two names so a reader can tell which question an answer
-/// belongs to. Never compare one domain's sentinel against the other.
+/// `no_node` is the "no such node" answer for node ids; `SuspensionGraph.no_suspend_bit` is the
+/// "no bit" answer for the suspend-bit table. All three spell `std.math.maxInt(u32)`: one value,
+/// one name per domain, so a comparison stays inside the question its table answers.
 const no_position: u32 = std.math.maxInt(u32);
 
 /// Assert that `SuspensionGraph` and the emitted body describe the same control flow, in both
@@ -1295,7 +1295,7 @@ const EdgeCheck = struct {
     /// whose continuation label opens a block in the point's own run. No transfer inside the body
     /// can witness that edge, because the dispatch that takes it belongs to the driver.
     fn resumeNames(self: *const EdgeCheck, node: u32, to: u32) bool {
-        if (self.graph.suspend_bit[node] == EmissionOrder.no_node) return false;
+        if (self.graph.suspend_bit[node] == SuspensionGraph.no_suspend_bit) return false;
         if (self.graph.resume_of[node] != to) return false;
         if (self.last_pos[node] == no_position) return false;
         return self.firstLaidNode(self.blocks.block_of_pos[self.last_pos[node]]) == to;

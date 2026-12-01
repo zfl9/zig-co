@@ -63,8 +63,8 @@ resume_reachable: []u64 = &.{},
 /// instruction that produced them.
 resume_of: []u32 = &.{},
 /// The suspend point a node is, as the bit it owns in every `can_reach_suspend` and `cut_rows`
-/// row, `no_node` for every other node. A value a suspend point delivers must not be reported as
-/// crossing that same point: it comes into existence on the far side of it.
+/// row, `no_suspend_bit` for every other node. A value a suspend point delivers must not be
+/// reported as crossing that same point: it comes into existence on the far side of it.
 ///
 /// Not `FlatPlan.suspend_ordinal_of`: that one numbers the resume `pc` cases in body-scan order
 /// and ends up in the frame; this one is a bit position in the reach rows, follows emission order,
@@ -91,6 +91,11 @@ query_stack: []u32 = &.{},
 query_generation: u32 = 0,
 /// The rows one placement question needs, cached across the reads of one definition.
 cache: QueryCache = .{},
+
+/// The "no suspend bit" answer for `suspend_bit`: the node is not a suspend point, so no row owns
+/// a bit for it. It spells the same value as `EmissionOrder.no_node` -- both mark an absent entry,
+/// not a node -- but carries the bit domain's name so a comparison asks its own table's question.
+pub const no_suspend_bit: u32 = std.math.maxInt(u32);
 
 /// The placement paths that report a `live-across-suspend` record, one member each. The kind is a
 /// closed set because the event's shape is a contract the `live-across-suspend-reach` gate reads: a
@@ -229,7 +234,7 @@ fn initFields(
     graph.resume_of = try gpa.alloc(u32, node_count);
     @memset(graph.resume_of, EmissionOrder.no_node);
     graph.suspend_bit = try gpa.alloc(u32, node_count);
-    @memset(graph.suspend_bit, EmissionOrder.no_node);
+    @memset(graph.suspend_bit, no_suspend_bit);
     graph.suspend_nodes = try gpa.alloc(u32, suspend_count);
     @memset(graph.suspend_nodes, EmissionOrder.no_node);
     graph.is_yield = try gpa.alloc(bool, node_count);
@@ -423,7 +428,7 @@ fn classifyReadToRead(
 ) CrossingAnswer {
     const a_node = pos_of.get(a) orelse return .{ .crossing = .unknown, .reachable = false };
     const b_node = pos_of.get(b) orelse return .{ .crossing = .unknown, .reachable = false };
-    return self.classifyFromStart(a_node, EmissionOrder.no_node, EmissionOrder.no_node, b_node);
+    return self.classifyFromStart(a_node, EmissionOrder.no_node, no_suspend_bit, b_node);
 }
 
 /// The read-to-read form for an anchor that is a load of a delivered value: the delivery's own
@@ -450,7 +455,7 @@ fn classifyReadToReadDelivered(
 
 /// The shared classifier. `start` is the first node of the anchor's live range, `cut_node` the
 /// definition whose re-execution begins a new value (`no_node` for a read anchor), and
-/// `own_suspend_bit` the suspension that delivers the anchor (`no_node` for a read, whose own
+/// `own_suspend_bit` the suspension that delivers the anchor (`no_suspend_bit` for a read, whose own
 /// suspension still separates a later execution from the read).
 fn classifyFromStart(
     self: *SuspensionGraph,
@@ -482,9 +487,9 @@ fn classifyFromStart(
         var both = left & right;
         // The anchor's own suspend point: a value a `zcall` or `@yield` delivers does not have
         // to survive the suspension that delivered it, so that bit never counts, however many
-        // paths lead back to the point. A read anchor passes `no_node` here: its own suspension
+        // paths lead back to the point. A read anchor passes `no_suspend_bit` here: its own suspension
         // is exactly what separates a later execution of the read.
-        if (own_suspend_bit != EmissionOrder.no_node and own_suspend_bit / 64 == word) {
+        if (own_suspend_bit != no_suspend_bit and own_suspend_bit / 64 == word) {
             both &= ~(@as(u64, 1) << @intCast(own_suspend_bit % 64));
         }
         while (both != 0) {
@@ -584,7 +589,7 @@ pub fn anchorReachesInSegmentDelivered(
 /// A read at the same suspend point is not shifted: it executes before the suspension, and the
 /// read-to-read query starts where the read stands.
 fn availabilityPoint(self: *const SuspensionGraph, node: u32) ?u32 {
-    if (self.suspend_bit[node] == EmissionOrder.no_node) return node;
+    if (self.suspend_bit[node] == no_suspend_bit) return node;
     const continuation = self.resume_of[node];
     return if (continuation == EmissionOrder.no_node) null else continuation;
 }
@@ -695,7 +700,7 @@ fn fillCutRows(self: *SuspensionGraph, rows: []u64, cut_node: u32) void {
         // `suspend_nodes` and `suspend_bit` are filled by the same recording, so this is an internal
         // invariant, not a fourth answer: skipping the seed would leave every query about this
         // point answering for a suspension the graph does not cut at.
-        alwaysAssert(suspend_bit != EmissionOrder.no_node, "suspend node without a suspend bit: node={d}", .{node});
+        alwaysAssert(suspend_bit != no_suspend_bit, "suspend node without a suspend bit: node={d}", .{node});
         const continuation = self.resume_of[node];
         if (continuation == EmissionOrder.no_node) continue;
         // A definition that is itself the first instruction of the resumed segment is produced by
@@ -1143,7 +1148,7 @@ pub fn build(
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-suspend", "inst={d}", .{@intFromEnum(suspend_point)}));
         // One node, one bit. A second claim would overwrite the first, and the first bit's own-suspension
         // subtraction would then silently stop matching the node it was recorded for.
-        alwaysAssert(graph.suspend_bit[node] == EmissionOrder.no_node, "suspend point recorded twice: inst={d} node={d}", .{
+        alwaysAssert(graph.suspend_bit[node] == no_suspend_bit, "suspend point recorded twice: inst={d} node={d}", .{
             @intFromEnum(suspend_point), node,
         });
         graph.suspend_bit[node] = @intCast(suspend_bit);
@@ -1299,7 +1304,7 @@ fn referenceCrossing(
     var crossing: SuspendCrossing = .none;
     for (graph.suspend_nodes) |suspend_node| {
         if (suspend_node == EmissionOrder.no_node) continue;
-        if (own_bit != EmissionOrder.no_node and graph.suspend_bit[suspend_node] == own_bit) continue;
+        if (own_bit != no_suspend_bit and graph.suspend_bit[suspend_node] == own_bit) continue;
         const continuation = graph.resume_of[suspend_node];
         if (continuation == EmissionOrder.no_node or continuation == def_node) continue;
         if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
