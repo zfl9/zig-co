@@ -118,7 +118,7 @@ CANCEL_LOAD = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")"
 CANCEL_BRANCH = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([A-Za-z_][-A-Za-z0-9_.$]*), label %")
 CLEANUP_EVENT = re.compile(
     r"param-cleanup-load: func=(\d+) body_id=(\d+) param_inst=(\d+) first_inst=(\d+) "
-    r"reader_count=(\d+) placement=cleanup-entry"
+    r"uses=(\d+) anchor_kind=cleanup_entry"
 )
 PARAM_EVENT = re.compile(
     r"param-load: func=(\d+) def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "

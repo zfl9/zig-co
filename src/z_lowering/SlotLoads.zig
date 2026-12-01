@@ -1,0 +1,888 @@
+//! Slot loads in the lowering pass.
+//!
+//! The loads that read one frame slot: which uses are readers, where each load is inserted, and
+//! how many readers one load serves. The engine is source-agnostic -- a caller supplies the slot's
+//! write point and availability, and the engine owns grouping, preheader promotion, entry fallback
+//! and cleanup insertion. It reads the emission order, the suspension graph and the plan tables;
+//! it never asks which frame-slot source the value came from.
+
+const std = @import("std");
+const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
+const Sema = @import("../Sema.zig");
+const Type = @import("../Type.zig");
+const AirView = @import("./AirView.zig");
+const AirWriter = @import("./AirWriter.zig");
+const EmissionOrder = @import("./EmissionOrder.zig");
+const FailureChannel = @import("./FailureChannel.zig");
+const InstTable = @import("./InstTable.zig");
+const Operands = @import("./Operands.zig");
+const PlanTables = @import("./PlanTables.zig");
+const SpliceTables = @import("./SpliceTables.zig");
+const SuspensionGraph = @import("./SuspensionGraph.zig");
+const TagSets = @import("./TagSets.zig");
+const TypeFacts = @import("./TypeFacts.zig");
+const LoadsBefore = SpliceTables.LoadsBefore;
+const RefRewriter = Operands.RefRewriter;
+const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
+const log = FailureChannel.log;
+
+/// The slot-load engine: the pass state it reads, the two tables it fills, and the insertion
+/// rules that turn one slot's readers into loads. The source stages build it from the prologue
+/// walker; the engine never imports that walker.
+const SlotLoads = @This();
+
+sema: *Sema,
+gpa: std.mem.Allocator,
+failures: *FailureChannel.FailureSink,
+writer: *AirWriter,
+emitted_body: *std.ArrayListUnmanaged(Air.Inst.Index),
+tables: *PlanTables,
+emission_order: *const EmissionOrder,
+graph: *SuspensionGraph,
+loads_before: *LoadsBefore,
+func_index: InternPool.Index,
+
+/// How one source's slot holds the value a drive reads. The insertion decision reads this and the
+/// readers only; it never asks which source the slot came from. A source that cannot name one
+/// write point (`alloc` with arbitrary user stores) has no value for `write` and stays out of this
+/// engine.
+const SlotWrite = union(enum) {
+    /// The caller wrote the slot before the first drive and the body never stores it.
+    before_body,
+    /// The slot is written where `inst` is emitted: an only store, or the per-drive save or
+    /// delivery point. A preheader is legal only when this point stands before the container.
+    at: Air.Inst.Index,
+};
+
+/// What a source proves about a cleanup body's entry. `none` keeps the readers in their own body
+/// groups, which is the conservative answer rather than a missing one.
+const CleanupProof = enum {
+    none,
+    /// The slot holds this drive's value in every cleanup body: the caller wrote it before the
+    /// first drive and nothing in the body rewrites it (a frame parameter).
+    unconditional,
+};
+
+const SlotAvailability = struct {
+    /// Every drive entry already holds this drive's value, so an entry load may serve readers on
+    /// every drive.
+    at_entry: bool = false,
+    /// What a cleanup body may read at its entry.
+    at_cleanup: CleanupProof = .none,
+};
+
+/// One source's storage and availability answers. `ptr` is laid down by the caller; the engine adds
+/// only loads and redirects readers.
+const SlotReadSpec = struct {
+    def: Air.Inst.Index,
+    ty: Type,
+    ptr: Air.Inst.Index,
+    write: SlotWrite,
+    availability: SlotAvailability,
+    /// Anchor kind for a reader no earlier anchor covers.
+    unshared: LoadAnchorKind,
+};
+
+/// Where a load may ride. `entry` has no instruction: its load is appended to the prologue material
+/// after the caller's slot pointer, which is before the entry dispatch, so it runs on every drive.
+/// `cleanup_entry` is the first member of a cleanup body; `inst` is any instruction in the emission
+/// order.
+const LoadAnchor = union(enum) {
+    entry,
+    cleanup_entry: struct {
+        body_id: u32,
+        first_inst: Air.Inst.Index,
+    },
+    inst: Air.Inst.Index,
+
+    /// The instruction a body-group anchor names. `groupByBody` creates only `.inst` anchors; the
+    /// entry and cleanup anchors come from the promotion and cleanup steps.
+    fn instOf(self: LoadAnchor) Air.Inst.Index {
+        return switch (self) {
+            .inst => |inst| inst,
+            .entry, .cleanup_entry => abortCompilation("a body group is anchored at a non-instruction", .{}),
+        };
+    }
+};
+
+/// One cleanup body's readers. The cancel arm enters the body at most once per task; the first
+/// member is where a load laid down for the body rides.
+const CleanupReaders = struct {
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+};
+
+/// What one preheader query answered. `admissible` names the chosen container; the other two
+/// name a proof `preheaderAdmissible` refused. The token is reported only when the group falls
+/// back to an entry load.
+const PreheaderVerdict = enum {
+    admissible,
+    root_not_before,
+    anchor_crosses_suspend,
+
+    pub fn token(self: PreheaderVerdict) []const u8 {
+        return switch (self) {
+            .admissible => "admissible",
+            .root_not_before => "root-not-before",
+            .anchor_crosses_suspend => "anchor-crosses-suspend",
+        };
+    }
+};
+
+/// What one group's preheader query answered. `refused` names a failed admissibility proof, which
+/// is the reason an entry fallback carries; `ineligible` covers the group-level answers the event
+/// does not report (no shared container, a member that does not repeat, or a write point at or
+/// after the container).
+const PreheaderOutcome = union(enum) {
+    chosen: Air.Inst.Index,
+    refused: PreheaderVerdict,
+    ineligible,
+};
+
+/// What one slot's read insertion came to: the first load's identity and totals, plus the reason an
+/// entry fallback recorded.
+const SlotReadSummary = struct {
+    load: LoadSummary,
+    reason: ?PreheaderVerdict,
+};
+
+/// Where a grouped load is anchored, and why. The token is the `register-value-load`,
+/// `resume-value-load` and `call-result-load` event's `anchor_kind`, so these names are a closed
+/// vocabulary a transcript reader may switch on.
+///
+/// `def_reader` and `continuation` are the unshared form of the sources this walk groups: the load
+/// sits at the one reader that consumes it. A register value's slot is filled where the value is
+/// defined and read where each reader runs, so an unshared load names that reader; the storage of a
+/// resume value or a framed call result is filled at the continuation the reader follows, so its
+/// unshared load names that read. `body_first` is an anchor at the earliest reader of a body that
+/// dominates the rest of its group (the group may include readers in a child or parent body); every
+/// source that gets this far produces it. `container` is the preheader of a cycle container, which
+/// only a source that can prove the slot is not rewritten by a re-entry takes: the frame-slot and
+/// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
+/// because a re-entry writes the dispatch slot again.
+///
+/// `entry` and `cleanup_entry` belong to the entry-available source (a frame parameter): `entry` is
+/// the prologue material before the entry dispatch, where one load runs on every drive and may
+/// serve readers in several segments; it is the fallback of a repeating group whose preheader
+/// proof fails. `cleanup_entry` is a cleanup body's first member, where one load serves every
+/// reader the cancel arm reaches. The other three events do not produce these two tokens.
+const LoadAnchorKind = enum {
+    def_reader,
+    continuation,
+    body_first,
+    container,
+    entry,
+    cleanup_entry,
+
+    pub fn token(self: LoadAnchorKind) []const u8 {
+        return switch (self) {
+            .def_reader => "def_reader",
+            .continuation => "continuation",
+            .body_first => "body_first",
+            .container => "container",
+            .entry => "entry",
+            .cleanup_entry => "cleanup_entry",
+        };
+    }
+};
+
+/// One load and the readers it serves. `anchor` is where the load rides -- the group's earliest
+/// reader, the cycle container whose preheader carries it, the prologue material, or a cleanup
+/// body's first member -- and every member is redirected to that load. `absorbed` marks a group
+/// whose members moved to the entry group: it lays nothing down and every total skips it.
+const ReadGroup = struct {
+    anchor: LoadAnchor,
+    kind: LoadAnchorKind,
+    members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    absorbed: bool = false,
+};
+
+/// One definition's readers split into the groups their loads serve. The groups are built from the
+/// readers' emission positions, so a later group's anchor is a later point in the emission order.
+pub const ReadGroups = struct {
+    groups: std.ArrayListUnmanaged(ReadGroup) = .empty,
+
+    pub fn deinit(self: *ReadGroups, gpa: std.mem.Allocator) void {
+        for (self.groups.items) |*group| group.members.deinit(gpa);
+        self.groups.deinit(gpa);
+    }
+
+    fn totalMembers(self: *const ReadGroups) u32 {
+        var total: u32 = 0;
+        for (self.groups.items) |group| {
+            if (group.absorbed) continue;
+            total += @intCast(group.members.items.len);
+        }
+        return total;
+    }
+
+    /// The number of loads these groups lay down: one per non-absorbed group.
+    fn loadCount(self: *const ReadGroups) u32 {
+        var total: u32 = 0;
+        for (self.groups.items) |group| {
+            if (!group.absorbed) total += 1;
+        }
+        return total;
+    }
+
+    /// The group whose anchor the emitter reaches first, which is what the load event names.
+    /// Comparing anchors rather than taking the first group keeps the answer independent of the
+    /// order the groups were created in (a preheader group is created after the body group it
+    /// shares the definition with). The entry anchor sorts before every instruction: its load is
+    /// laid down in the prologue material, ahead of the entry dispatch.
+    fn firstGroup(self: *const ReadGroups, pos_of: *const InstTable) ?usize {
+        var best: ?usize = null;
+        var best_rank: u8 = 0;
+        var best_node: u32 = 0;
+        for (self.groups.items, 0..) |group, index| {
+            if (group.absorbed) continue;
+            const order: struct { rank: u8, node: u32 } = switch (group.anchor) {
+                .entry => .{ .rank = 0, .node = 0 },
+                .cleanup_entry => |entry| .{ .rank = 1, .node = pos_of.get(entry.first_inst) orelse
+                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
+                        @intFromEnum(entry.first_inst),
+                    }) },
+                .inst => |inst| .{ .rank = 1, .node = pos_of.get(inst) orelse
+                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
+                        @intFromEnum(inst),
+                    }) },
+            };
+            if (best != null) {
+                if (best_rank < order.rank) continue;
+                if (best_rank == order.rank and best_node <= order.node) continue;
+            }
+            best = index;
+            best_rank = order.rank;
+            best_node = order.node;
+        }
+        return best;
+    }
+};
+
+/// What one definition's load grouping came to: the group the emitter reaches first, and the totals
+/// its counter line reports. The caller prints the line, because its format literal is where the
+/// event's name lives -- the log-schema gate reads that literal off the `log` call, and a helper that
+/// formatted it would leave the event invisible to the gate.
+const LoadSummary = struct {
+    anchor: Air.Inst.Index,
+    kind: LoadAnchorKind,
+    uses: u32,
+    loads: u32,
+    /// The entry load this insertion laid down, when one exists. The parameter source sweeps the
+    /// body's remaining uses into it; every other source has no entry anchor and leaves it null.
+    entry_load: ?Air.Inst.Index = null,
+};
+
+/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
+/// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
+/// value with storage cannot take the single-value path, and a value with no storage cannot take a
+/// load.
+///
+/// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
+/// name a branch they can never reach: a call result and a resume value are handed a non-optional
+/// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
+/// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
+/// is the same defect as a placement for values that have no storage.
+const ReadSource = union(enum) {
+    /// Storage the prologue can point a reader at: an entry-zone alloca, a frame field, the loop
+    /// switch's slot, or the task's resume payload. The value has runtime bits, so every reader
+    /// loads through it and the single-value path does not apply.
+    slot: Air.Inst.Index,
+    /// No storage at all: the value is the type's one possible value, which every reader names
+    /// directly. Only a value with no runtime bits is delivered this way, and only the paths that
+    /// can hand `placeReads` no storage name an origin, because the origin is the failure's subject
+    /// when the type turns out to have neither storage nor a single value.
+    single: ZeroWidthOrigin,
+};
+
+/// Which path delivered a zero-width value to its readers.
+///
+///   * a container -- its deliveries and reads name the type's one value, so it owns no slot;
+///   * the zero-width walk over `zcall` results and `@yield` resume values -- the instruction still
+///     drives its child or parks the task, only its value stops being storage.
+///
+/// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
+/// `needs_slot` gate, and a zero-width definition has no readers at all (see `SpillAnalysis.analyze`), so it
+/// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
+/// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
+/// slot, so they never ask this question.
+const ZeroWidthOrigin = enum {
+    container,
+    z_inst,
+};
+
+/// Index of the cleanup group for one body, appending the group when this is its first reader.
+fn cleanupGroupFor(
+    self: SlotLoads,
+    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+) std.mem.Allocator.Error!usize {
+    for (cleanup.items, 0..) |body, index| {
+        if (body.body_id == body_id) return index;
+    }
+    try cleanup.append(self.gpa, .{
+        .body_id = body_id,
+        .first_inst = first_inst,
+    });
+    return cleanup.items.len - 1;
+}
+
+/// Split one slot's readers by cleanup domain. A cleanup body's first member is where its load
+/// rides; the body table and the walk agree on it, so a missing entry is a failed body read, not a
+/// grouping answer.
+fn partitionReaders(
+    self: SlotLoads,
+    readers: []Air.Inst.Index,
+    ordinary: *std.ArrayListUnmanaged(Air.Inst.Index),
+    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
+) FailureChannel.Error!void {
+    for (readers) |reader| {
+        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(reader))) {
+            .not_cleanup => try ordinary.append(self.gpa, reader),
+            .body => |body_id| {
+                const first_inst = self.emission_order.firstMember(body_id) orelse
+                    return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{body_id}));
+                const index = try self.cleanupGroupFor(cleanup, body_id, first_inst);
+                try cleanup.items[index].readers.append(self.gpa, reader);
+            },
+        }
+    }
+}
+
+/// The entry group, when the insertion laid one down. Only a load in the prologue material, ahead
+/// of the entry dispatch, is safe to reuse from a cleanup body: every other load stands after some
+/// drive root, and a drive that resumes at a continuation past that root reaches the cleanup body
+/// without running it. This is also why a cleanup body never reuses a body or preheader load.
+fn entryGroup(groups: *const ReadGroups) ?usize {
+    for (groups.groups.items, 0..) |group, index| {
+        if (group.absorbed) continue;
+        switch (group.anchor) {
+            .entry => return index,
+            .cleanup_entry, .inst => {},
+        }
+    }
+    return null;
+}
+
+/// Insert one slot's loads. The source supplies storage, write model and availability; this
+/// function owns every decision that is not source-specific:
+///
+///   1. split the readers by cleanup domain;
+///   2. group the ordinary readers by the anchor that dominates them without a suspension;
+///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or to
+///      the entry load when that proof fails and the source is available at entry;
+///   4. let each cleanup body reuse the entry load when one exists, or place one load at the
+///      cleanup entry when the source proves the value is there;
+///   5. install one load per group and redirect every member.
+///
+/// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
+/// loop already runs at most once per drive and covers its repeating members, which is exactly the
+/// shape a pre-loop reader shares with a cycle reader. Only a group that starts inside the cycle
+/// has a frequency to trade.
+///
+/// Step 4 reuses only the entry load. A body or preheader load stands after some drive root, and a
+/// drive that resumes at a continuation past that root reaches the cleanup body without running it;
+/// the entry load is the one insertion laid down before the entry dispatch and therefore runs on
+/// every drive.
+pub fn insertSlotLoads(
+    self: SlotLoads,
+    slot: SlotReadSpec,
+    readers: []Air.Inst.Index,
+    entry_root: u32,
+) FailureChannel.Error!SlotReadSummary {
+    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer ordinary.deinit(self.gpa);
+    var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
+    defer {
+        for (cleanup.items) |*body| body.readers.deinit(self.gpa);
+        cleanup.deinit(self.gpa);
+    }
+    try self.partitionReaders(readers, &ordinary, &cleanup);
+
+    var groups = try self.groupByBody(ordinary.items, slot.unshared, null);
+    defer groups.deinit(self.gpa);
+
+    var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer entry_members.deinit(self.gpa);
+    var entry_reason: ?PreheaderVerdict = null;
+    for (groups.groups.items) |*group| {
+        const anchor = switch (group.anchor) {
+            .inst => |inst| inst,
+            .entry, .cleanup_entry => continue,
+        };
+        if (!self.readerRepeatsWithinDrive(anchor)) continue;
+        switch (try self.preheaderFor(group, slot.write, entry_root)) {
+            .chosen => |container| {
+                group.anchor = .{ .inst = container };
+                group.kind = .container;
+            },
+            .refused => |reason| {
+                if (!slot.availability.at_entry) continue;
+                if (entry_members.items.len == 0) entry_reason = reason;
+                try entry_members.appendSlice(self.gpa, group.members.items);
+                group.absorbed = true;
+            },
+            .ineligible => {},
+        }
+    }
+    if (entry_members.items.len != 0) {
+        // One entry load serves every absorbed group: the load is one instruction in the prologue
+        // material, before the entry dispatch. Ownership of the member list moves into the group.
+        try groups.groups.append(self.gpa, .{
+            .anchor = .entry,
+            .kind = .entry,
+            .members = entry_members,
+        });
+        entry_members = .empty;
+    }
+
+    for (cleanup.items) |*body| {
+        if (entryGroup(&groups)) |index| {
+            try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
+            continue;
+        }
+        switch (slot.availability.at_cleanup) {
+            .unconditional => {
+                const members = body.readers;
+                body.readers = .empty;
+                log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} uses={d} anchor_kind=cleanup_entry", .{
+                    @intFromEnum(self.func_index),
+                    body.body_id,
+                    @intFromEnum(slot.def),
+                    @intFromEnum(body.first_inst),
+                    members.items.len,
+                });
+                try groups.groups.append(self.gpa, .{
+                    .anchor = .{ .cleanup_entry = .{ .body_id = body.body_id, .first_inst = body.first_inst } },
+                    .kind = .cleanup_entry,
+                    .members = members,
+                });
+            },
+            .none => {
+                // No proof that the value is in the slot at the cleanup entry: keep the ordinary
+                // body grouping inside the cleanup domain. One load per anchor the graph proves is
+                // the conservative answer, and it is never a missing insertion.
+                var body_groups = try self.groupByBody(body.readers.items, slot.unshared, null);
+                defer body_groups.deinit(self.gpa);
+                for (body_groups.groups.items) |*group| {
+                    try groups.groups.append(self.gpa, group.*);
+                    group.members = .empty;
+                }
+            },
+        }
+    }
+
+    const load = try self.installGroupedLoads(slot.def, slot.ty, slot.ptr, &groups, null);
+    // A container first load is admissible by construction; an entry first load carries the
+    // refusal that moved it there. A body-first load has no single refusal to report.
+    const reason: ?PreheaderVerdict = switch (load.kind) {
+        .entry => entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
+        .container => .admissible,
+        else => null,
+    };
+    return .{ .load = load, .reason = reason };
+}
+
+/// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
+/// reaches this question: its body is entered at most once per task, and `rewriteStorage`
+/// places its load at the cleanup entry. The graph answers the loop question on emission edges:
+/// a `@yield` cuts the back edge, a `zcall` does not. The reader came from `UsersIndex`, so its
+/// node exists; a miss is an internal invariant break.
+fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
+    const node = self.emission_order.pos_of.get(user) orelse
+        abortCompilation("a reader is not in the emission order: inst={d}", .{
+            @intFromEnum(user),
+        });
+    return self.graph.hasCycleWithinDrive(node);
+}
+
+/// Split one definition's crossing readers into the groups their loads serve: one group per anchor
+/// that dominates its readers without a suspension between them, plus one group per reader no
+/// earlier anchor covers.
+///
+/// Readers are sorted by emission position. A body's members execute in order, so its earliest
+/// reader runs before every later one; a single-entry `block`/`inline` body's reader also carries
+/// into the parent unless a branch to the block stands before it; and an anchor in an ancestor
+/// body stands before the branch into every child body on the reader's path. A reader the emission
+/// flow can reach from that anchor only through a suspension starts a new group: a drive that
+/// resumes at a continuation enters after the earlier anchor, so the group's load would not have
+/// run on that reader's path. The details are `anchorDominatesReader` and `groupByBody`.
+///
+/// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
+/// container they share, which is the only step that changes how often the load runs.
+///
+/// `write` names the point whose storage write has to precede a preheader -- a spilled value's
+/// store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the callee
+/// fills behind it. A parameter has no body write (`before_body`), so the guard does not apply to
+/// it.
+///
+/// Every frame-slot source takes this wrapper. The parameter source drives `groupByBody` and
+/// `preheaderFor` itself, because a repeating group that loses the preheader falls back to the
+/// entry load instead of staying at its body anchor (`insertSlotLoads`).
+pub fn groupReaders(
+    self: SlotLoads,
+    write: SlotWrite,
+    readers: []Air.Inst.Index,
+    unshared: LoadAnchorKind,
+    entry_root: u32,
+) FailureChannel.Error!ReadGroups {
+    var groups = try self.groupByBody(readers, unshared, null);
+    errdefer groups.deinit(self.gpa);
+    for (groups.groups.items) |*group| {
+        switch (try self.preheaderFor(group, write, entry_root)) {
+            .chosen => |container| {
+                group.anchor = .{ .inst = container };
+                group.kind = .container;
+            },
+            .refused, .ineligible => {},
+        }
+    }
+    return groups;
+}
+
+/// The body-grouping half of `groupReaders`: one group per anchor that covers its readers without
+/// a suspension between the anchor and the reader, plus a new group for a reader no earlier anchor
+/// covers. A group of several members reports `body_first`; the caller decides whether a later step
+/// moves it.
+///
+/// Readers are sorted by emission position. A reader joins an earlier group when the group's anchor
+/// dominates it (`anchorDominatesReader`) and the graph reports no suspension between the two: a
+/// body's members run in order, a `block` body's anchor carries past every `break` that follows it
+/// into the parent, and an anchor in an ancestor body already stands before every child container
+/// on the reader's path. The latest covering group is chosen, so the load stays as close to the
+/// reader as the proof allows; an earlier group keeps the members it already has, so choosing a
+/// later one never drops a load that some reader still needs.
+///
+/// `delivered_by` names the suspend point whose value these readers read back, for a load that
+/// lives at the anchor rather than at the definition: the delivery's own suspension does not
+/// separate the anchor from a later reader, because the anchor runs after that continuation (a
+/// loop that re-executes the delivery re-executes the anchor too). Null for readers that are not
+/// deliveries, such as a parameter's.
+pub fn groupByBody(
+    self: SlotLoads,
+    readers: []Air.Inst.Index,
+    unshared: LoadAnchorKind,
+    delivered_by: ?Air.Inst.Index,
+) FailureChannel.Error!ReadGroups {
+    const pos_of = &self.emission_order.pos_of;
+    // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
+    // index reports readers in instruction order, which is not emission order once a container's
+    // bodies are laid between its members.
+    std.mem.sort(Air.Inst.Index, readers, pos_of, struct {
+        fn lessThan(table: *const InstTable, a: Air.Inst.Index, b: Air.Inst.Index) bool {
+            const a_node = table.get(a) orelse
+                abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(a)});
+            const b_node = table.get(b) orelse
+                abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(b)});
+            return a_node < b_node;
+        }
+    }.lessThan);
+    var groups: ReadGroups = .{};
+    errdefer groups.deinit(self.gpa);
+    for (readers) |reader| {
+        // The groups are in anchor order, so the last covering group is the one whose load sits
+        // closest to this reader. Earlier groups stay as they are: a reader joining a later one
+        // does not remove the load their own members read.
+        var holder: ?usize = null;
+        for (groups.groups.items, 0..) |group, index| {
+            const anchor = group.anchor.instOf();
+            if (!self.emission_order.anchorDominatesReader(anchor, reader)) continue;
+            const reaches = if (delivered_by) |delivery|
+                self.graph.anchorReachesInSegmentDelivered(pos_of, anchor, reader, delivery)
+            else
+                self.graph.anchorReachesInSegment(pos_of, anchor, reader);
+            if (reaches) holder = index;
+        }
+        if (holder) |index| {
+            try groups.groups.items[index].members.append(self.gpa, reader);
+            continue;
+        }
+        try groups.groups.append(self.gpa, .{ .anchor = .{ .inst = reader }, .kind = unshared });
+        try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
+    }
+    for (groups.groups.items) |*group| {
+        if (group.members.items.len > 1) group.kind = .body_first;
+    }
+    return groups;
+}
+
+/// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the
+/// two proofs refused it. Both paths place through this one answer: a parameter's repeated group
+/// (`insertSlotLoads`) and every group `preheaderFor` moves.
+///
+/// A root past the container means a drive can resume there without running the container's own
+/// instruction, so a load hung on the container would not have run. A root *at* the container is
+/// admissible: a suspend point's continuation label is laid down by that point's own emitter, ahead
+/// of the `loads_before` entry registered on the member that follows it, so a drive entering at the
+/// label runs the preheader load before the container's body. That order is an emitter invariant, not
+/// a property of this file; moving either side of it makes equality as unsafe as a root further in.
+///
+/// The head member (`member == container`) is exempt from both proofs. A loop-switch head can be one
+/// of its own readers: `switch (n)` reads `n` at the initial store, in front of the head label, and a
+/// dispatch jumps to that label without re-running the store; a drive resuming at a continuation
+/// inside a case body never re-executes the head, so the preheader load has run on every path that
+/// reads the value. The read-to-read proof would be a self-query with nothing to prove.
+///
+/// What a refusal costs depends on the caller, and only the entry-available source needs the
+/// exemption: it falls back to the entry load, a different instruction. Every other source keeps the
+/// group at its anchor, and for a head member that anchor is the head itself -- the same instruction
+/// a preheader load would be registered on, so refusing there changes the transcript's
+/// `anchor_kind`, not the code.
+fn preheaderAdmissible(
+    self: SlotLoads,
+    container: Air.Inst.Index,
+    member: Air.Inst.Index,
+    entry_root: u32,
+) PreheaderVerdict {
+    if (member == container) return .admissible;
+    const pos_of = &self.emission_order.pos_of;
+    const container_node = pos_of.get(container) orelse
+        abortCompilation("a cycle container is not in the emission order: inst={d}", .{
+            @intFromEnum(container),
+        });
+    if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return .root_not_before;
+    if (!self.graph.anchorReachesInSegment(pos_of, container, member)) return .anchor_crosses_suspend;
+    return .admissible;
+}
+
+/// The cycle container whose preheader can carry one group's load, or `ineligible` when the group
+/// cannot prove it. Every member has to repeat inside one drive and share one container, and the
+/// container's preheader has to be behind the write point. The two positional proofs the members
+/// have to pass are `preheaderAdmissible`; what this function adds is the part that belongs to the
+/// group and to the write rather than to one reader: one container for every member, one
+/// repetition inside the drive, and a write point that runs before the preheader.
+///
+/// `refused` names an admissibility proof that failed; it is the reason an entry fallback reports.
+/// `ineligible` covers the answers no fallback depends on: a cleanup member, a member that does not
+/// repeat, two containers, or a write point at or after the container.
+///
+/// The frequency argument is positional, not measured: the anchor is the container and the members
+/// are inside its body, so the load runs at most once per entry instead of once per reader per
+/// iteration, and the write that fills the slot runs at least as often.
+fn preheaderFor(self: SlotLoads, group: *const ReadGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
+    const pos_of = &self.emission_order.pos_of;
+    var container: ?Air.Inst.Index = null;
+    for (group.members.items) |member| {
+        // A cleanup body is entered by the cancel arm, which is not a drive; the shared graph
+        // deliberately has no edge into it, and `cycleContainer` refuses the query. Readers there
+        // keep their own loads, which is the conservative side of a question the graph cannot
+        // answer.
+        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(member))) {
+            .not_cleanup => {},
+            .body => return .ineligible,
+        }
+        const node = pos_of.get(member) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
+        if (!self.graph.hasCycleWithinDrive(node)) return .ineligible;
+        const found = self.emission_order.cycleContainer(member);
+        if (container) |known| {
+            if (known != found) return .ineligible;
+        } else {
+            container = found;
+        }
+    }
+    const found = container orelse return .ineligible;
+    const container_node = pos_of.get(found) orelse
+        abortCompilation("a cycle container is not in the emission order: inst={d}", .{@intFromEnum(found)});
+    // The load runs in front of the container instruction, so the write that fills the slot has to
+    // be behind that point. A definition inside the container body is laid after the container
+    // (AIR indices follow emission order for the pair), which is why the comparison rejects it.
+    const write_after_container = switch (write) {
+        .before_body => false,
+        .at => |inst| (pos_of.get(inst) orelse
+            abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= container_node,
+    };
+    if (write_after_container) return .ineligible;
+    for (group.members.items) |member| {
+        switch (self.preheaderAdmissible(found, member, entry_root)) {
+            .admissible => {},
+            .root_not_before => return .{ .refused = .root_not_before },
+            .anchor_crosses_suspend => return .{ .refused = .anchor_crosses_suspend },
+        }
+    }
+    return .{ .chosen = found };
+}
+
+/// Lay down one load per group and point every member at it.
+///
+/// Every grouped source hands in the same shape (`groupReaders`, or `groupByBody` for the
+/// loop-switch slot, whose storage a re-entry rewrites), so the emission is one loop and only the
+/// callers' report lines differ. A caller that has to name the reader it failed on passes
+/// `on_refuse`; `emitSpills` is the only one that does, because `spill-rewrite` reports the use the
+/// operand walk could not decode and the walk is per reader. The hook returns the error it was
+/// handed, so the caller's rewrite failure keeps travelling unchanged.
+pub fn installGroupedLoads(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    groups: *const ReadGroups,
+    on_refuse: ?*const fn (reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
+) FailureChannel.Error!LoadSummary {
+    var walker: RefRewriter = .{ .sema = self.sema };
+    const load_ty_ref = Air.internedToRef(def_ty.toIntern());
+    var entry_load: ?Air.Inst.Index = null;
+    for (groups.groups.items) |group| {
+        if (group.absorbed) continue;
+        const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
+        switch (group.anchor) {
+            .entry => {
+                alwaysAssert(entry_load == null, "a slot placed two entry loads: inst={d}", .{@intFromEnum(def)});
+                try self.emitted_body.append(self.gpa, load);
+                entry_load = load;
+            },
+            .cleanup_entry => |entry| try self.loads_before.add(self.gpa, entry.first_inst, load),
+            .inst => |anchor| try self.loads_before.add(self.gpa, anchor, load),
+        }
+        for (group.members.items) |user| {
+            self.redirectRead(&walker, user, def, load.toRef()) catch |err| {
+                return if (on_refuse) |hook| hook(user, err) else err;
+            };
+        }
+    }
+    const first = groups.firstGroup(&self.emission_order.pos_of) orelse abortCompilation(
+        "a grouped load has no anchor: inst={d}",
+        .{@intFromEnum(def)},
+    );
+    const first_group = groups.groups.items[first];
+    return .{
+        .anchor = switch (first_group.anchor) {
+            .entry => def,
+            .cleanup_entry => |entry| entry.first_inst,
+            .inst => |inst| inst,
+        },
+        .kind = first_group.kind,
+        .uses = groups.totalMembers(),
+        .loads = groups.loadCount(),
+        .entry_load = entry_load,
+    };
+}
+
+/// Append a load of `slot_ptr` for `user`, register it against that reader, and point the read at
+/// it. The caller owns the guards (which readers need a load at all); this is the part every
+/// read shape does the same way.
+fn loadRedirect(
+    self: SlotLoads,
+    walker: *RefRewriter,
+    user: Air.Inst.Index,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+) FailureChannel.Error!void {
+    const load = try self.writer.appendLoad(
+        Air.internedToRef(def_ty.toIntern()),
+        slot_ptr.toRef(),
+    );
+    try self.loads_before.add(self.gpa, user, load);
+    return self.redirectRead(walker, user, def, load.toRef());
+}
+
+/// Point one reader at `replacement`, and require that the rewrite landed. The
+/// replacement is a slot load for a value that crosses a suspend, or the type's one value for a
+/// value that has no bits. The call-site argument tables are a copy of the body's operands, so
+/// they are relinked here rather than at each read shape.
+///
+/// A reader with no reference left is the shape a second rewrite of the same instruction leaves
+/// behind: the first replacement stands, the second load is dead, and the insertion it reports
+/// never happened. Every caller takes its readers from `UsersIndex`, which reports only
+/// instructions that hold the definition, so the miss can only come from this pass rewriting one
+/// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
+fn redirectRead(
+    self: SlotLoads,
+    walker: *RefRewriter,
+    user: Air.Inst.Index,
+    def: Air.Inst.Index,
+    replacement: Air.Inst.Ref,
+) FailureChannel.Error!void {
+    const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
+    if (!outcome.ok) return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
+    alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
+    if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
+    return;
+}
+
+/// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the
+/// value has no runtime bits, at the type's one possible value named by `source.single`. A load
+/// takes the read's own place, so it shares the arm with its consumer and no join can route around
+/// it; only an instruction the walk lays down can dangle, and a `br` into a container is that
+/// container's delivery, not a read of its result. The unmodeled tag goes into the recorded failure
+/// so the user-visible wording can name the construct instead of the stage.
+///
+/// `source` decides which of the two paths this is, so neither call site can ask for a load
+/// without storage or a single value without saying where the question came from.
+///
+/// A one-valued type is named by its one possible value even when that value has no
+/// representation of its own (an empty enum's `u0` tag). The consumers this pass rewrites
+/// either fold it (`switch_br`), drop the store (Sema drops a store of a type with one possible
+/// value), skip the call argument (the callee's parameter iteration reports `.no_bits`), or
+/// gate the slot on "has runtime bits" (the result slot and the resume payload). Inline
+/// assembly is the one consumer that would materialize it, and Sema rejects a zero-bit operand
+/// in `zirAsm`, so an accepted body never hands one to codegen.
+pub fn placeReads(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    source: ReadSource,
+) FailureChannel.Error!void {
+    const single: ?Air.Inst.Ref = switch (source) {
+        .slot => null,
+        .single => |origin| (try TypeFacts.singleValueRef(self.sema, def_ty)) orelse {
+            // No runtime bits and no single value: a comptime-only type (`type`,
+            // `comptime_int`), which Sema keeps out of runtime values (see `singleValueRef`).
+            // Refusing here keeps the pass from parking a value its readers could not name.
+            // Pick the literal here: the enum value is runtime, but both tokens are static and the
+            // origin helper takes a comptime token so its log record and Failure cannot drift.
+            return switch (origin) {
+                .container => self.failures.refuse(FailureChannel.decodeAirFailure("container-reads")),
+                .z_inst => self.failures.refuse(FailureChannel.decodeAirFailure("zero-width-reads")),
+            };
+        },
+    };
+    var walker: RefRewriter = .{ .sema = self.sema };
+    var user_cursor = self.emission_order.users.cursor(def);
+    while (user_cursor.next()) |user| {
+        if (user == def) continue;
+        if (!self.isEmittedRead(def, user)) continue;
+        if (single) |value| {
+            try self.redirectRead(&walker, user, def, value);
+        } else {
+            try self.loadRedirect(
+                &walker,
+                user,
+                def,
+                def_ty,
+                switch (source) {
+                    .slot => |slot_ptr| slot_ptr,
+                    // `single` is only null on the `.slot` arm, so this arm cannot be reached;
+                    // naming it keeps the switch total rather than silently falling through.
+                    .single => abortCompilation("a single-value read reached the load path", .{}),
+                },
+            );
+        }
+    }
+}
+
+/// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a
+/// load is never hung on an instruction that reads nothing. A record the emitter lays no
+/// instruction down for is not a reader (the flattening drops it, and a load in front of it would
+/// have nothing to consume it); a store the callee's write already filled reads nothing (see
+/// `PlanTables.store_filled`), so its operand keeps naming the z instruction and the emitter lays
+/// no store down; a `br` whose target *is* the definition is that container's delivery, not a read
+/// of its result.
+///
+/// A parameter's collection and `auditUses` ask the same question without a definition in hand:
+/// their subject is the `.arg`, which no `br` can deliver, so they pass it and the delivery clause
+/// never fires. One predicate serves both so a new "not a reader" shape cannot be added to one
+/// placement path and forgotten in the other.
+pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index) bool {
+    const use_tag = AirView.tagOf(self.sema, user);
+    if (TagSets.emitsNothing(use_tag)) return false;
+    if (self.tables.store_filled.contains(user)) return false;
+    if (use_tag == .br and AirView.dataOf(self.sema, user).br.block_inst == def) return false;
+    return true;
+}
+

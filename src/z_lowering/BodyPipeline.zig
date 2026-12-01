@@ -836,7 +836,7 @@ fn lowerTries(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!v
             });
             // A `z_call` keeps its arguments on the inner call, and the site copied them when it
             // was decoded. The walk above reaches that inner table, so the copy is relinked with it:
-            // the same pairing `BodyPrologue.redirectRead` performs for the prologue's rewrites, and
+            // the same pairing `SlotLoads.redirectRead` performs for the prologue's rewrites, and
             // the one place where a call argument could otherwise be left naming the try.
             if (tables.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
         }

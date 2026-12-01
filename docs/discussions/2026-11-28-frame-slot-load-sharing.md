@@ -1,6 +1,6 @@
 # 帧槽 load 共享：把 per-reader load 收成 per-group load
 
-> 记录日期 2026-11-28。对象是 `src/z_lowering/` 的 `BodyPrologue.emitSpills`／`insertSlotLoads`、
+> 记录日期 2026-11-28。对象是 `src/z_lowering/` 的 `BodyPrologue.emitSpills`／`SlotLoads.insertSlotLoads`、
 > `SuspensionGraph.isSameSegment`／`hasCycleWithinDrive`／`driveRootsAtOrBefore`、`SpliceTables.LoadsBefore`、
 > `Emitter.emitLoadsFor`。**设计记录，不作判据**：落地后机制进源码注释，规则进 `docs/maintenance.md`，
 > 读数进 `docs/perf-baseline.md`；现行规则以 `z-spec.md` 与源码注释为准。
@@ -111,7 +111,7 @@ segment”的判据。
 
 ## 5. 分组规则
 
-> 当前实现（`maintenance.md` §1.2.9）：`BodyPrologue.groupByBody` 的锚点判据已从“同 body”扩为
+> 当前实现（`maintenance.md` §1.2.9）：`SlotLoads.groupByBody` 的锚点判据已从“同 body”扩为
 > `anchorDominatesReader`——同 body 是最早 reader 的特例；`block`/`inline` body 的 reader 在块内没有
 > 先于它的 branch 回到该容器时覆盖父 body；祖先 body 的 reader 覆盖子 body；没有覆盖锚点才 per-reader。
 > 下文的“同 body”论证是该判据的基础情形。
@@ -353,11 +353,11 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `register-value-load`（`work/tools/gates/check-register-value-load.py`；当时名 `spill-load`）＋ 六个
    register value 钉子。零语义改动，语料读数进
    `perf-baseline.md` §2.36。
-2. **规则 A**（`register_value`）：`BodyPrologue.groupReaders` 按 body 分组，锚点取组内最早 reader；
+2. **规则 A**（`register_value`）：`SlotLoads.groupReaders` 按 body 分组，锚点取组内最早 reader；
    新增单向查询 `SuspensionGraph.anchorReachesInSegment`（带单测）。频率中性，`frame-bytes` Δ0。
 3. **规则 A**（`resume_value`）：`BodyPrologue.placeGroupedYieldReads` 复用同一引擎，`yield_frame`
    半边分组、`yield_direct` 半边保持 per-reader（§9）；未共享锚点报 `continuation`。三个钉子。
-4. **规则 B**：`BodyPrologue.preheaderFor`（三条证明 ＋ 位置守卫 ＋ 入口守卫），把重复组的锚点换成
+4. **规则 B**：`SlotLoads.preheaderFor`（三条证明 ＋ 位置守卫 ＋ 入口守卫），把重复组的锚点换成
    最外层环容器。
 5. **direct 半边**（后补，条目关闭时落地）：`placeDirectYieldReads` ＋ `payload-load` ＋ 门
    `payload-load` 与两个钉子。锚点是续点段的段入口（`SuspensionGraph.resumedSegmentEntry`），读数
@@ -377,7 +377,7 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `def_reader` 且 load 落在分支之后的 block 内。
 9. **两个 direct 半边并入分组引擎**（本条关闭时落地）：`placeDirectYieldReads` 与
    `placeCallResultReads` 的 `.stack` 分支改调 `groupReaders`，`directAnchor`／`segmentEntryServing`／
-   `ReadAnchorKind.segment_entry` 与 `SuspensionGraph.resumedSegmentEntry` 退役；`preheaderFor` 的单根
+   `LoadAnchorKind.segment_entry` 与 `SuspensionGraph.resumedSegmentEntry` 退役；`preheaderFor` 的单根
    判据换成 `SuspensionGraph.driveRootsAtOrBefore`（每个根都在容器之前即可），否则 `zcall` 续点与发起
    它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。形参 `classify` 此后也不再单独
    持有单根查询：`DriveRootSet`／`driveRootSet` 的最后一个消费者就是它，两处统一后该查询一并删除，

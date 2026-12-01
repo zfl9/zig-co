@@ -364,14 +364,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   cleanup body 的首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／`entry`／
   `cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数。`reason` 只在首条 load 为
   `entry`（`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`
-  （`admissible`）时出现。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
+  （`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；
   `zfn-param-load` 门钉落点。该事件的前身 `param-load-placement` 按 reader 逐个报，读数按当时的
   名字引用（`perf-baseline.md` §2.23、§2.25）。
-- `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
+- `param-cleanup-load: func=... body_id=... param_inst=... first_inst=... uses=... anchor_kind=cleanup_entry`
   —— 每个在 cleanup entry 铺下自己 load 的形参 cleanup 组一行：`body_id` 是 cleanup body，
-  `first_inst` 是它前面发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。
+  `first_inst` 是它前面发射这条 load 的首成员，`uses` 是该 body 内被重定向的 reader 数。
   cleanup 只由 cancel arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup
-  内部循环放置；参数已经有 prologue load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
+  内部循环插入；参数已经有 entry load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
   与 `zfn-param-cleanup-multi-root` 钉复用形状）。`zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
 - `register-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，

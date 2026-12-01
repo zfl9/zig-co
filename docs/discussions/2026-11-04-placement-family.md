@@ -72,7 +72,7 @@ segment 内完成这次创建/驱动，不切 segment。
 **回边不是另一条判据**。`SuspensionGraph.classifyCrossing` 已经用发射边回答“读是否与定义在同一个 segment”：
 `@yield` 与 `zcall` 都是挂起点，回边把读带到挂起点之后时判 `back_edge`。local promotion、spills 和
 投递判据都消费同一份分类答案，不再各自维护 `loop_carried` 条款。
-读回 load 的锚点另有 `BodyPrologue.anchorDominatesReader` 与
+读回 load 的锚点另有 `EmissionOrder.anchorDominatesReader` 与
 `SuspensionGraph.anchorReachesInSegment`／`isSameSegment` 等查询：它们回答“一条 load 能否服务某个
 reader”，不是 placement 判据。
 
@@ -457,5 +457,5 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `SpillAnalysis.analyze` / `SpillRecord`：spill 集合与 `total_count` 分母。
 - `PlacementAudit.report` / `PlacementAudit.reportFrameBytes`：六个逐类计数、`locals-placement` 聚合与帧字节分解的
   打印处。
-- `BodyPrologue.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
+- `SlotLoads.groupByBody` / `groupReaders` / `preheaderFor` / `installGroupedLoads`：读回 load 的分组与
   锚点；事件为 `register-value-load`、`resume-value-load` 与 `call-result-load`。

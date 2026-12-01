@@ -33,6 +33,11 @@ const log = FailureChannel.log;
 /// A consumer that needs dominance asks the emitted body, because only the flattened body knows the
 /// block a branch actually enters.
 ///
+/// The body-tree queries below (`anchorDominatesReader`) answer a different, conservative question
+/// for load insertion: every path through the body tree reaches the reader through the anchor, with
+/// only single-entry block/inline bodies crossing. They are not the emitted body's block dominator
+/// tree; value visibility remains `checkVisibility`'s question.
+///
 /// A node id is an index into `order`, so it is also the instruction's emission position. Every
 /// table here is a function of that one order: the membership chain the graph walks, the suspend
 /// points it numbers, the position test that answers "laid down", and the two reverse indexes
@@ -184,6 +189,238 @@ pub fn bodyEntry(self: *const EmissionOrder, body_id: u32) ?u32 {
     if (body_id >= self.first_of.items.len or body_id >= self.entered_bodies.items.len) return null;
     if (!self.entered_bodies.items[body_id]) return null;
     return self.first_of.items[body_id];
+}
+
+/// The body an instruction is emitted in. A lowered-try stand-in is not a body member, so its owner is
+/// read from the order's stand-in table. Callers take instructions from `UsersIndex` and drop the shapes
+/// the emitter skips, so every remaining reader is one of these two; a miss means the body tree,
+/// the emission order and the index disagree.
+pub fn bodyOfInst(self: *const EmissionOrder, user: Air.Inst.Index) u32 {
+    if (self.body_tree.body_of.get(user)) |body_id| return body_id;
+    return self.stand_in_body_of.get(user) orelse
+        abortCompilation("a reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
+            @intFromEnum(user),
+        });
+}
+
+/// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
+/// enters it at most once per task, so a reader there is inserted at the cleanup entry rather than by
+/// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
+/// cleanup body id. A broken chain is an internal invariant break, not a body-table answer.
+const CleanupOwner = union(enum) { not_cleanup, body: u32 };
+
+/// The cleanup body that owns `body_id`, if any. A cleanup body is its own owner; a nested body
+/// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
+/// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
+/// the body table means the body tree and the walk disagree, which is not a body-table answer.
+pub fn cleanupOwner(self: *const EmissionOrder, body_id: u32) CleanupOwner {
+    const body_tree = self.body_tree;
+    var current = body_id;
+    var steps: usize = 0;
+    while (true) {
+        if (@as(usize, current) >= body_tree.bodies.items.len) {
+            abortCompilation("body owner chain left the body table: body={d}", .{current});
+        }
+        if (steps > body_tree.bodies.items.len) {
+            abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
+        }
+        const info = body_tree.bodies.items[current];
+        if (info.body_kind == .cleanup_body) return .{ .body = current };
+        const owner = info.owner orelse return .not_cleanup;
+        current = body_tree.body_of.get(owner) orelse
+            abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+                current, @intFromEnum(owner),
+            });
+        steps += 1;
+    }
+}
+
+/// The body that contains `body_id`'s owner instruction, or null for the function body. The owner
+/// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
+/// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
+/// enters the cleanup. `anchorDominatesReader` guards that difference with the cleanup domain.
+fn parentBody(self: *const EmissionOrder, body_id: u32) ?u32 {
+    const body_tree = self.body_tree;
+    if (@as(usize, body_id) >= body_tree.bodies.items.len) {
+        abortCompilation("body owner chain left the body table: body={d}", .{body_id});
+    }
+    const info = body_tree.bodies.items[body_id];
+    const owner = info.owner orelse return null;
+    return body_tree.body_of.get(owner) orelse
+        abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+            body_id, @intFromEnum(owner),
+        });
+}
+
+/// Number of owner edges between `body_id` and the function body. The body tree is parent-first
+/// and bounded by `BodyTree.max_body_nesting`, but the walk still counts its steps: a cycle is a
+/// body-tree/emission-order disagreement, not an answer this predicate may spin on.
+fn bodyDepth(self: *const EmissionOrder, body_id: u32) u32 {
+    const limit = self.body_tree.bodies.items.len;
+    var depth: u32 = 0;
+    var current = body_id;
+    while (self.parentBody(current)) |parent| {
+        depth += 1;
+        if (depth > limit) {
+            abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
+        }
+        current = parent;
+    }
+    return depth;
+}
+
+/// Whether both bodies stand in the same cleanup domain. A cleanup body is entered by the cancel
+/// arm, not by the call's fall-through, so an anchor outside it does not dominate a reader inside
+/// it (or the reverse), even though the body tree makes the cleanup a child of the calling body.
+fn sameCleanupDomain(self: *const EmissionOrder, a: u32, b: u32) bool {
+    return switch (self.cleanupOwner(a)) {
+        .not_cleanup => switch (self.cleanupOwner(b)) {
+            .not_cleanup => true,
+            .body => false,
+        },
+        .body => |cleanup| switch (self.cleanupOwner(b)) {
+            .not_cleanup => false,
+            .body => |other| other == cleanup,
+        },
+    };
+}
+
+/// Whether every path from the function entry to `reader` runs through `anchor`. The pair is
+/// ordered by emission position already, so only the body tree can make the answer false.
+///
+/// The two bodies meet at their lowest common ancestor:
+///   * the anchor is in the ancestor itself: it is a member laid before the child container that
+///     leads to the reader (a later member would stand after the child body in the emission order),
+///     so every path into that child passed it. The child may be conditional or repeat; a path that
+///     skips the child skips the reader too.
+///   * the anchor is in a descendant body: it must reach that body's continuation, and every body
+///     between it and the ancestor must be a single-entry `block` or `inline` body. A branch to
+///     such a body's container leaves at the parent's next member, so one before the anchor bypasses
+///     it and one after does not; a return, a branch to an outer container, or a loop edge either
+///     leaves the function or skips the reader, so it cannot reach the reader without the anchor.
+///     A `loop` or conditional body is not single-entry: its continuation is reachable without
+///     entering it.
+///   * the two bodies are in different child subtrees: the anchor's chain up to its child of the
+///     ancestor must be single-entry and reach that child's continuation; the reader's child
+///     follows it in the ancestor's member order (an earlier one would put the reader before the
+///     anchor), so every path to the reader passed the anchor.
+pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index, reader: Air.Inst.Index) bool {
+    const anchor_body = self.bodyOfInst(anchor);
+    const reader_body = self.bodyOfInst(reader);
+    const anchor_node = self.pos_of.get(anchor) orelse
+        abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(anchor)});
+    const reader_node = self.pos_of.get(reader) orelse
+        abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(reader)});
+    alwaysAssert(anchor_node < reader_node, "a later anchor cannot dominate an earlier reader: anchor={d} reader={d}", .{
+        @intFromEnum(anchor), @intFromEnum(reader),
+    });
+    if (!self.sameCleanupDomain(anchor_body, reader_body)) return false;
+    var a = anchor_body;
+    var r = reader_body;
+    var a_depth = self.bodyDepth(a);
+    var r_depth = self.bodyDepth(r);
+    // The first body below the common ancestor on the anchor's path; null when the anchor is the
+    // ancestor itself.
+    var child_a: ?u32 = null;
+    while (a_depth > r_depth) {
+        child_a = a;
+        a = self.parentBody(a) orelse
+            abortCompilation("body owner chain ended before the reader's: body={d}", .{anchor_body});
+        a_depth -= 1;
+    }
+    while (r_depth > a_depth) {
+        r = self.parentBody(r) orelse
+            abortCompilation("body owner chain ended before the anchor's: body={d}", .{reader_body});
+        r_depth -= 1;
+    }
+    var steps: usize = 0;
+    while (a != r) {
+        child_a = a;
+        a = self.parentBody(a) orelse
+            abortCompilation("body owner chain ended before a common ancestor: body={d}", .{anchor_body});
+        r = self.parentBody(r) orelse
+            abortCompilation("body owner chain ended before a common ancestor: body={d}", .{reader_body});
+        steps += 1;
+        if (steps > self.body_tree.bodies.items.len) {
+            abortCompilation("body owner chains do not meet: anchor={d} reader={d}", .{
+                anchor_body, reader_body,
+            });
+        }
+    }
+    if (child_a == null) return true;
+    var current = anchor_body;
+    while (current != a) {
+        const info = self.body_tree.bodies.items[current];
+        if (info.body_kind != .block_body and info.body_kind != .inline_body) return false;
+        const owner = info.owner orelse
+            abortCompilation("a single-entry body has no owner: body={d}", .{current});
+        if (self.branches_of.get(owner)) |branches| {
+            for (branches.items) |branch| {
+                const node = self.pos_of.get(branch) orelse
+                    abortCompilation("a branch to a single-entry container has no node: inst={d}", .{@intFromEnum(branch)});
+                if (node < anchor_node) return false;
+            }
+        }
+        current = self.parentBody(current) orelse
+            abortCompilation("body owner chain ended before the common ancestor: body={d}", .{current});
+    }
+    return true;
+}
+
+/// The first member of a tabled body. A load placed at a cleanup entry rides in front of this
+/// member, so `emitBody` lays it down before anything the cleanup itself emits, a container's own
+/// labels included. Callers ask only about a cleanup body that already has a reader, so an empty
+/// body or an entry the recording never saw is a failed body read, reported by the caller.
+pub fn firstMember(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
+    const node = self.bodyEntry(body_id) orelse return null;
+    if (node == no_node or node >= self.order.items.len) return null;
+    return self.order.items[node];
+}
+
+/// The outermost cycle container that encloses the reader and can carry its preheader load.
+/// A loop-switch head with no outer cycle is its own container: the member hook emits the load
+/// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
+/// ask only about a reader the graph reports as repeating within one drive, so the answer is
+/// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
+/// an internal invariant break.
+pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst.Index {
+    const body_tree = self.body_tree;
+    var current = self.bodyOfInst(user);
+    var container: ?Air.Inst.Index = null;
+    var steps: usize = 0;
+    while (true) {
+        if (@as(usize, current) >= body_tree.bodies.items.len) {
+            abortCompilation("body owner chain left the body table: body={d}", .{current});
+        }
+        if (steps > body_tree.bodies.items.len) {
+            abortCompilation("body owner chain does not terminate: inst={d}", .{@intFromEnum(user)});
+        }
+        const info = body_tree.bodies.items[current];
+        // A cleanup body is an entry domain of its own: the cancel arm enters it, and a
+        // preheader in an ordinary body does not dominate that entry. Cleanup readers are
+        // classified before this query, so reaching one here means the two classifications
+        // disagree.
+        if (info.body_kind == .cleanup_body) {
+            abortCompilation("a cleanup reader reached the cycle-container query: inst={d}", .{
+                @intFromEnum(user),
+            });
+        }
+        const owner = info.owner orelse break;
+        switch (AirView.tagOf(self.sema, owner)) {
+            .loop, .loop_switch_br => container = owner,
+            else => {},
+        }
+        current = body_tree.body_of.get(owner) orelse
+            abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
+                current, @intFromEnum(owner),
+            });
+        steps += 1;
+    }
+    if (container) |found| return found;
+    if (AirView.tagOf(self.sema, user) == .loop_switch_br) return user;
+    abortCompilation("a reader that repeats within a drive has no enclosing loop container: inst={d}", .{
+        @intFromEnum(user),
+    });
 }
 
 /// Why one body could not be recorded. The failure travels from the body that found it, so a

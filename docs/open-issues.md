@@ -11,8 +11,8 @@
 运行时调试信息一条在 load 条目之后单列。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
-  （`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
-  `BodyPrologue.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
+  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
+  `SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
   cleanup_entry 四个锚点）。`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
   组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
@@ -91,7 +91,7 @@
 ### 通用 entry 与 cleanup_entry 锚点
 
 - **现状**：params 的 entry fallback 与 cleanup entry 是 `insertSlotLoads` 的两个锚点；
-  `SpliceTables.LoadsBefore` 已经能登记 cleanup body 首成员，但只有 params 使用；`ReadAnchorKind`
+  `SpliceTables.LoadsBefore` 已经能登记 cleanup body 首成员，但只有 params 使用；`LoadAnchorKind`
   已有 `entry`／`cleanup_entry`（目前由 params 产出），其余来源还没有自己的可用性证明。
 - **机理**：这两个锚点不是“params 专属”，而是两个通用位置加源侧可用性证明：
   - `entry`：存储在每个 drive 的 body 入口都已持有该值，且 body 不重写它。params 由调用者在首驱前写槽，
@@ -215,7 +215,7 @@
 
 ### value_container：reader 没有分组
 
-- **现状**：`BodyPrologue.placeContainerReads` 对每个 reader 调 `loadRedirect`，没有组表。一个
+- **现状**：`BodyPrologue.placeContainerReads` 让 `SlotLoads.placeReads` 对每个 reader 发一条 load，没有组表。一个
   `.stack` value container 在同一 body 内被读两次时，pre-opt IR 是该 alloca 的两条 load；两条之间没有
   对同一存储的 store，一条压在第一个 reader 的 load 就能服务两条。`.stack` 的
   `valueContainerStaysInSegment` 已经证明所有投递与读同段。

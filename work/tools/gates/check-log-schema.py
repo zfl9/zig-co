@@ -172,10 +172,6 @@ FIELD_KEYS = {
     "existing",
     "incoming",
     "kind",
-    # parameter-load placement: one cycle reader's container and reason, one cleanup entry's shared
-    # load, and the chosen placement
-    "reader_count",
-    "placement",
     "param_inst",
     "first_inst",
     # verification positions
