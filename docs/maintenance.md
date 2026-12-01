@@ -340,8 +340,11 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
      同一 body 是最早 reader 的特例，祖先 body 的 anchor 覆盖子 body）；
   3. 对每个 anchor 在环内的组调 `preheaderFor(group, write)`：`chosen` 把锚点换成容器；
      `refused` 且 `availability.at_entry` 时把组员并入一条 **entry** load（原组标记 `absorbed`，
-     不再铺自己的 load）；`ineligible` 或来源没有 entry 可用时保留 body anchor。回退的理由由
-     `refused` 带回，`param-load.reason` 打印它（`root-not-before` / `anchor-crosses-suspend`）；
+     不再铺自己的 load），并把其余所有普通组（包括已经取到容器 preheader 的）一并并入：entry
+     load 在 entry dispatch 之前、每个 drive 都执行，`at_entry` 的证明就是“读到它的 reader 都
+     已经在槽里看到本 drive 的值”，再铺一条只会读同一个值两次；`ineligible` 或来源没有 entry
+     可用时保留 body anchor。回退的理由由 `refused` 带回，`param-load.reason` 打印它
+     （`root-not-before` / `anchor-crosses-suspend`）；
   4. 每个 cleanup body：有 entry 组则并入；否则 `at_cleanup = .unconditional` 时在首成员发
      cleanup entry load；`.none` 时在 cleanup 域内 `groupByBody`，按可证明的 anchor 各一条；
   5. `installGroupedLoads` 每非 absorbed 组一条 load：entry 组 append 到 `emitted_body`（在 field
@@ -384,7 +387,8 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
   load）、switch head（`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
   load）与 cleanup（`cleanup-entry`／`cleanup-entry-reuse`／`cleanup-entry-multi`：复用形状要求
-  cancel target 内没有第二条 load、也没有 `param-cleanup-load`）。每个 pin 的每条 load 都必须被读；
+  整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
+  `param-cleanup-load`）。每个 pin 的每条 load 都必须被读；
   参数槽必须只读。判据本身由 `zfn-param-loop-after-zcall`（形参 `param-load.anchor` 与同一环
   `call-result-load.anchor` 是同一个 id）与 `zfn-param-loop-switch-zcall`（head 形状报
   `anchor_kind=container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
@@ -395,7 +399,8 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
 - 日志：`param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]`
   每个有 reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，
   `cleanup_entry` 时是首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／
-  `entry`／`cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数；`reason` 只在
+  `entry`／`cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数（有 entry
+  load 时普通组全部并入，所以通常是 1）；`reason` 只在
   首条 load 是 `entry`（两问之一的否）或 `container`（`admissible`）时出现。
   `param-cleanup-load: func=... body_id=... param_inst=... first_inst=... uses=...
   anchor_kind=cleanup_entry` 只在 cleanup body 真的铺下自己的 load 时打印；复用 entry load 的组没有

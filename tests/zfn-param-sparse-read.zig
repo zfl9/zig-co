@@ -1,4 +1,4 @@
-// A parameter read in a loop that suspends: the loop reader keeps the single prologue load.
+// A parameter read in a loop that suspends: the loop reader keeps the single entry load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

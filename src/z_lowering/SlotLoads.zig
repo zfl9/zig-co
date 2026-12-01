@@ -67,7 +67,9 @@ const CleanupProof = enum {
 
 const SlotAvailability = struct {
     /// Every drive entry already holds this drive's value, so an entry load may serve readers on
-    /// every drive.
+    /// every drive. That is also the license for one entry load to absorb every ordinary group
+    /// once a refused preheader creates it: a reader standing after a body or container anchor
+    /// still finds this drive's value in the entry load.
     at_entry: bool = false,
     /// What a cleanup body may read at its entry.
     at_cleanup: CleanupProof = .none,
@@ -166,8 +168,8 @@ const SlotReadSummary = struct {
 ///
 /// `entry` and `cleanup_entry` belong to the entry-available source (a frame parameter): `entry` is
 /// the prologue material before the entry dispatch, where one load runs on every drive and may
-/// serve readers in several segments; it is the fallback of a repeating group whose preheader
-/// proof fails. `cleanup_entry` is a cleanup body's first member, where one load serves every
+/// serve readers in several segments; a refused preheader creates it, and it then absorbs every
+/// ordinary group. `cleanup_entry` is a cleanup body's first member, where one load serves every
 /// reader the cancel arm reaches. The other three events do not produce these two tokens.
 const LoadAnchorKind = enum {
     def_reader,
@@ -373,8 +375,9 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 ///
 ///   1. split the readers by cleanup domain;
 ///   2. group the ordinary readers by the anchor that dominates them without a suspension;
-///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or to
-///      the entry load when that proof fails and the source is available at entry;
+///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or,
+///      when that proof fails and the source is available at entry, lay one entry load and move
+///      every ordinary group into it;
 ///   4. let each cleanup body reuse the entry load when one exists, or place one load at the
 ///      cleanup entry when the source proves the value is there;
 ///   5. install one load per group and redirect every member.
@@ -383,6 +386,14 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 /// loop already runs at most once per drive and covers its repeating members, which is exactly the
 /// shape a pre-loop reader shares with a cycle reader. Only a group that starts inside the cycle
 /// has a frequency to trade.
+///
+/// Once a refusal creates the entry load, that load serves every ordinary group: it runs before the
+/// entry dispatch on every drive, and `SlotAvailability.at_entry` is the source's proof that the
+/// slot already holds this drive's value wherever a reader stands. A body or container load beside
+/// it would read the same value a second time, so every remaining group's members move into the
+/// entry group and their own loads are never laid. The refusal that created the entry load stays
+/// the reported `reason`; it answers why no preheader could carry the group that forced the
+/// fallback, not why the other groups moved.
 ///
 /// Step 4 reuses only the entry load. A body or preheader load stands after some drive root, and a
 /// drive that resumes at a continuation past that root reaches the cleanup body without running it;
@@ -430,8 +441,16 @@ pub fn insertSlotLoads(
         }
     }
     if (entry_members.items.len != 0) {
-        // One entry load serves every absorbed group: the load is one instruction in the prologue
-        // material, before the entry dispatch. Ownership of the member list moves into the group.
+        // One entry load serves every ordinary group, including the ones whose preheader proof
+        // succeeded: the load is one instruction in the prologue material, before the entry
+        // dispatch, and the source proved the slot already holds this drive's value. A group that
+        // keeps its own load beside it pays a second read of the same value. Ownership of each
+        // member list moves into the entry group, and an absorbed group lays nothing down.
+        for (groups.groups.items) |*group| {
+            if (group.absorbed) continue;
+            try entry_members.appendSlice(self.gpa, group.members.items);
+            group.absorbed = true;
+        }
         try groups.groups.append(self.gpa, .{
             .anchor = .entry,
             .kind = .entry,
@@ -885,4 +904,3 @@ pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index)
     if (use_tag == .br and AirView.dataOf(self.sema, user).br.block_inst == def) return false;
     return true;
 }
-

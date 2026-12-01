@@ -574,14 +574,14 @@ fn placeGroupedYieldReads(
     // points it there when it lays the save down; a reader already emitted before that point cannot
     // be redirected, so only a reader laid down after the yield is eligible.
     const yield_node = self.emission_order.pos_of.get(inst) orelse
-        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-yield-node", "inst={d}", .{@intFromEnum(inst)}));
     var save_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer save_readers.deinit(self.gpa);
     var slot_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer slot_readers.deinit(self.gpa);
     for (readers.items) |reader| {
         const reader_node = self.emission_order.pos_of.get(reader) orelse
-            return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+            return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-reader-node", "inst={d}", .{@intFromEnum(reader)}));
         if (reader_node > yield_node and self.graph.resumeSaveReachesReader(&self.emission_order.pos_of, inst, reader)) {
             try save_readers.append(self.gpa, reader);
         } else {
@@ -594,8 +594,13 @@ fn placeGroupedYieldReads(
         try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
     }
     // Every reader of a framed yield crosses a further suspension, so a save with no slot reader
-    // would mean the layout chose the frame gear for a value that could stay in the payload.
-    if (slot_readers.items.len == 0) return;
+    // would mean the layout chose the frame gear for a value that could stay in the payload. That
+    // is a disagreement between the layout and this classification, not a shape a program can
+    // produce: a silent return here would drop the definition's `resume-value-load` line and
+    // under-report the frame gear.
+    alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} uses={d}", .{
+        @intFromEnum(inst), readers.items.len,
+    });
     var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);

@@ -14,7 +14,10 @@ parameter still paid the load. The placement rule now has three outcomes, one pe
     without re-running the store;
   * a repeating group whose preheader proof fails falls back to one entry load, laid down before the
     entry dispatch: it runs once per drive instead of once per iteration. The refused group records
-    the failed proof as the event's `reason` (`root-not-before` or `anchor-crosses-suspend`);
+    the failed proof as the event's `reason` (`root-not-before` or `anchor-crosses-suspend`). Once
+    that entry load exists it absorbs every ordinary group -- the load runs on every drive and the
+    source proved the slot already holds this drive's value -- so a parameter with a refused
+    preheader carries one load however many ordinary groups it had;
   * a cleanup reader runs in a body the cancel arm enters at most once per task: it reuses the entry
     load when one exists, and otherwise gets one load at the cleanup body's first member, regardless
     of loops around or inside the cleanup. A body or preheader load is never reused there: a drive
@@ -33,7 +36,9 @@ outside a loop, a loop inside the cleanup body itself, an owner inside a loop wh
 back to the entry load, and a cleanup reader sharing the parameter with a multi-root cycle reader),
 and one cleanup body reading two parameters, which carries one load per parameter in front of the
 same first member. Of the four cleanup cases, the latter two have an entry load and must reuse it
-instead of laying a second load on the cancel arm. The `two-reads-one-block` pin covers the body
+instead of laying a second load on the cancel arm; that entry load also absorbs the ordinary
+readers of the same parameter, so those two cases carry one parameter load in all. The
+`two-reads-one-block` pin covers the body
 grouping: two readers of one parameter in one block share one load at the earlier of them, and the
 gate requires that load to have more than one use. The `body-before-loop` pin covers the anchor-keyed
 rule: a pre-loop reader and a loop reader share the pre-loop load, so the loop adds no second load. A
@@ -550,10 +555,10 @@ def main(argv: list[str]) -> int:
                 if int(event.group(5)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
         elif shape == "cleanup-entry-reuse":
-            # The entry load runs before the dispatch, so it already dominates every cleanup body.
-            # The cleanup readers name it; a second load in the cancel target is the duplicate this
-            # pin exists to see gone, and a `param-cleanup-load` line would report a load that is
-            # not there.
+            # The entry load runs before the dispatch, so it already dominates every cleanup body
+            # and every ordinary group. The cleanup readers and the ordinary readers name it, and a
+            # second parameter load is the duplicate this pin exists to see gone; a
+            # `param-cleanup-load` line would report a load that is not there.
             if cleanup:
                 sys.exit(
                     f"{case}: param-cleanup-load reports a load for a cleanup reader that should "
@@ -562,15 +567,18 @@ def main(argv: list[str]) -> int:
             targets = cancel_guard_targets(body)
             if not targets:
                 sys.exit(f"{case}: no cancel guard target in the IR")
-            if "Entry" not in blocks:
-                sys.exit(f"{case}: no entry load for the cleanup readers to reuse: {blocks}")
+            if len(loads) != 1 or blocks[0] != "Entry":
+                sys.exit(
+                    f"{case}: expected one entry load for every ordinary and cleanup reader, "
+                    f"found {len(loads)} in {blocks}"
+                )
             duplicates = [block for block in blocks if block in targets]
             if duplicates:
                 sys.exit(
                     f"{case}: a cleanup load was laid down although the entry load dominates the "
                     f"cancel targets {sorted(targets)}: {duplicates}"
                 )
-            event = expect_event(0, kind="entry", loads=len(loads))
+            event = expect_event(0, kind="entry", loads=1)
             if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the reusable entry load does not name a refused preheader proof")
         elif shape == "cleanup-entry-multi":

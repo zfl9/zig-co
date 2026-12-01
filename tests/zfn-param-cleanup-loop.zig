@@ -1,7 +1,7 @@
 // A parameter read only in a cancel cleanup whose owning zcall site sits inside a loop. The normal
 // defer body reads the parameter in the same loop and its preheader proof fails across the call, so
-// the prologue load is laid down; the cleanup reader reuses that load instead of paying a second one
-// on the cancel arm, and the cancel path still observes the caller's value.
+// the entry load is laid down; the cleanup reader reuses it instead of paying a second load, and the
+// cancel path still observes the caller's value.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -27,7 +27,7 @@
 | 每任务请求字节（头＋帧＋size-class） | **39.56／55.08（二次幂）／54.85（glibc）** | 2026-11-06，`56295c7a`，647 例；头 `alloc_align` 已落地为 u16 |
 | 宽体 `zfn` 编译时间（仅这两个形状） | arms-400 **2.79／3.16 s**；seq-400 **2.82／2.88 s** | 2026-10-18，`1fc4a77b`；全新 cache、`-fno-emit-bin`，同形 ordinary 对照约 2.53 s |
 | 直接 `zcall` 的 caller 形状 | **AIR 57 条／513 B，优化前 IR 24 条** | 2026-11-08，`93edc616`，`tests/zcall-param-frame-transfer.zig`；修前快照见 §2.12／§2.20 |
-| 放置与读回 census | `call-result-placement` **438／85／281／72**（total／direct／stack／frame）；`call-result-load` **332／491／385**（行／uses／loads）；`spill-load`（现 `register-value-load`）**347／440／390**；`payload-load`（现 `resume-value-load` 的 direct 半边）**25／30／29**；`param-load-placement` **24 preheader／30 prologue** | 2026-11-29，`67b3d17c`，750 例，Debug；事件名取当时拼写，现行名见上方注记；门 `call-result-load`／`register-value-load`／`resume-value-load`／`zfn-param-load` 逐例钉住（当时门名 `spill-load`／`payload-load`）；判词见 `maintenance.md` 与 `closed-issues.md` |
+| 放置与读回 census | `call-result-placement` **438／85／281／72**（total／direct／stack／frame）；`call-result-load` **332／491／385**（行／uses／loads）；`spill-load`（现 `register-value-load`）**347／440／390**；`payload-load`（现 `resume-value-load` 的 direct 半边）**25／30／29**；`param-load-placement` **24 preheader／30 prologue**（逐 reader 的旧口径，见上方事件名注记） | 2026-11-29，`67b3d17c`，750 例，Debug；事件名取当时拼写，现行名见上方注记；门 `call-result-load`／`register-value-load`／`resume-value-load`／`zfn-param-load` 逐例钉住（当时门名 `spill-load`／`payload-load`）；判词见 `maintenance.md` 与 `closed-issues.md` |
 | `hasCycleWithinDrive` 查询成本 | **1976 次查询／1362 个函数体／35,178 个节点访问**，744 例 | 2026-11-29，`56685816`，Debug；每体 median 1、max 64，不是编译热点，强连通分量表无收益 |
 
 引用任何数字都要带**仪器 + 语料 + 水线**：上表各行测于不同提交，不能拼成一条增长曲线。
@@ -37,11 +37,13 @@
 这些节号只作**引用锚点**：每行保留该次测量的关键读数与现行状态，过程、逐例表与差分推理在 git 提交里。
 标“历史快照”的行是当时水线，不是当前值；标“已退役”的机制只留下“为什么现在不用”的结论。
 
-> **事件名（2026-11-30）**：§2.0 与 §2.36–§2.48 里的 `spill-load` 是当时的事件名，它同时覆盖寄存器值与
+> **事件名（2026-12-01）**：§2.0 与 §2.36–§2.48 里的 `spill-load` 是当时的事件名，它同时覆盖寄存器值与
 > frame 放置的 resume value；`payload-load` 覆盖 direct 放置的 resume value。现行事件名是
 > `register-value-load`（寄存器值）与 `resume-value-load`（frame／direct 两种放置共用），
-> `call-result-load` 不变。门名也从 `spill-load`／`payload-load` 改为 `register-value-load`／
-> `resume-value-load`；下面的历史读数保留当时的事件名、门名与数字。
+> `call-result-load` 不变。`param-load-placement` 按 reader 逐个报放置决定，现行 `param-load` 每个形参
+> 一行报 `uses`／`loads`；两套口径不可直接相减，现行事件的行尚未重测。门名也从
+> `spill-load`／`payload-load` 改为 `register-value-load`／`resume-value-load`；下面的历史读数保留
+> 当时的事件名、门名与数字。
 
 | 节 | 主题（水线） | 关键读数与现状 |
 |---|---|---|

@@ -124,8 +124,9 @@
   cleanup entry 的是在 cleanup 体内写的 value container／alloc（写点在入口之后）与 alloc 的多
   store；它们本来也不属于单写槽。resume value 的 cleanup reader 因 zfn 不能混用 `zcall` 与
   `@yield` 而不可构造。
-- **候选修法**：沿用 `insertSlotLoads` 的 `partitionReaders`／`cleanupOwner`／`firstBodyMember`
-  收集，把 cleanup body 的 reader 按 body 分组，每条 load 注册在首成员；可用性由源提供：
+- **候选修法**：沿用 `insertSlotLoads` 的 `partitionReaders`／`EmissionOrder.cleanupOwner`／
+  `EmissionOrder.firstMember` 收集，把 cleanup body 的 reader 按 body 分组，每条 load 注册在首成员；
+  可用性由源提供：
   - `register_value`：单 store，要求 `anchorDominatesReader(def/store, owning zcall)`；
   - `call_result`：要求结果在 owning zcall 之前已交付（早于 defer 的已完成调用），且槽未被重写；
   - `value_container`：按投递点／汇合点证明，不能跨过 cleanup 体内的投递；
@@ -150,9 +151,9 @@
 - **想法**：把 cancel cleanup 从 `Air.ZCall.cleanup_off`／`cleanup_len`、`.cleanup_body`、cancel arm
   拼接这一套，前移到 Sema，作为 zcall 后的常规控制流 body（`canceling` 判断 + 普通 body／exit），
   使它和普通 exit 路径的 defer／errdefer 同形。
-- **动机**：可以消掉 `cleanupOwner`／`firstBodyMember`、`sameCleanupDomain`、`preheaderFor` 的
-  cleanup 拒绝、`EmissionOrder`／`InstLoc`／BodyPipeline／Emitter 的 cleanup 特殊路径；cleanup load
-  共享也能直接走通用 body 分组。
+- **动机**：可以消掉 `EmissionOrder.cleanupOwner`／`EmissionOrder.firstMember`、
+  `sameCleanupDomain`、`preheaderFor` 的 cleanup 拒绝、`EmissionOrder`／`InstLoc`／BodyPipeline／
+  Emitter 的 cleanup 特殊路径；cleanup load 共享也能直接走通用 body 分组。
 - **待分析**：`canceling` 条件能否由 Sema 生成（它现在是 ABI／lowering 概念）；cancel 边是否仍需
   专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
   cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
@@ -335,7 +336,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `6df5f1bfe5cd9866e479e16e15cadec8cd4da5a75c05b1ef12aa7c7dacc4e4ab`
+指纹 `0b0e07dd3ff5b7aeea57eae32fee01e41badd1e96520f8bfe6c1903583504fd5`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：

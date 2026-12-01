@@ -362,7 +362,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]` —— 每个有
   reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是
   cleanup body 的首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／`entry`／
-  `cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数。`reason` 只在首条 load 为
+  `cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry`
+  时其余普通组全部并入，所以通常为 1）。`reason` 只在首条 load 为
   `entry`（`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`
   （`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；
   `zfn-param-load` 门钉落点。该事件的前身 `param-load-placement` 按 reader 逐个报，读数按当时的

@@ -105,7 +105,7 @@ segment”的判据。
    环上下文里。反例：def 在循环体内、use 在循环之后 —— store 在环里，锚点若被提到 preheader 或任何
    “读之前”的位置，读到的是上一轮或未初始化的字节。所以“锚点比 store 靠后”不够，还要“锚点不在 store
    的外层”。
-3. **可以整段借用的**：`hasCycleWithinDrive`、`cycleContainer`、`firstBodyMember`，以及
+3. **可以整段借用的**：`hasCycleWithinDrive`、`cycleContainer`、`EmissionOrder.firstMember`，以及
    `Emitter.emitLoadsFor` 的落点顺序（挂起点自己的发射器先写 continuation label，下一个成员的
    `loads_before` 在其后发出——preheader load 与 cleanup entry load 的正确性都建立在这条顺序上）。
 
@@ -320,7 +320,10 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 `resume_value` 的 slot 指针由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
 「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`yield_frame` 走
 `placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
-这个 reader 过滤；`placeReads` 继续服务容器与调用结果。
+这个 reader 过滤；`placeReads` 继续服务容器与调用结果。同段 reader 不再付槽 load：save 自己已经
+`payload load → slot store`，与 save 同段、且在 yield 之后发射的 reader 直接拿那条 payload load
+（`PlanTables.yield_save_readers`，由 `Emitter.emitYieldResumeSave` 在发出 save 时重定向）；只有
+跨下一个挂起点的 reader 才进槽分组。事件 `uses` 数全部 reader，`loads` 只数槽 load。
 
 `yield_direct` 半边（`resume-value-load`，`placeDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
 每次 dispatch 重写的 `.resuming` payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为
@@ -385,6 +388,14 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    兄弟臂 `(2,2)`、环内单 reader `container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
    739 例，兄弟臂每条各付一条），`payload-load` 24 → 28，`spill-load` 逐项不变，`frame-bytes` 只随两
    个新钉增加（`perf-baseline.md` §2.43）。
+10. **save 段的 payload load 复用**：`BodyPrologue.placeGroupedYieldReads` 把与 save 同段、且在
+   yield 之后发射的 reader 记进 `PlanTables.yield_save_readers`，`Emitter.emitYieldResumeSave` 发出
+   payload load 后把它们指过去；跨下一个挂起点的 reader 仍走槽分组。事件 `uses` 数全部 reader，
+   `loads` 只数槽 load；`frame-yield-between` 的钉从 `(2,2)` 变为 `(2,1)`。
+11. **entry 回退吸收全部普通组**：`SlotLoads.insertSlotLoads` 在任一组拒绝 preheader、落下 entry
+   load 后，把其余所有普通组（已取到容器 preheader 的也包括）并入该 load：`at_entry` 的可用性证明
+   覆盖它们，再铺一条只会把同一个值读两次。一个形参因此只剩一条 load，normal defer／环前 reader
+   不再各铺一条；`zfn-param-cleanup-multi-root` 的 `uses=5 loads=2` 变为 `(5,1)`。
 
 ## 11. 早期信号的实测结论
 
@@ -400,7 +411,7 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 - **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
   两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
-## 12. cleanup body 的帧槽 reader：open（判词在 open-issues）
+## 12. cleanup body 的帧槽 reader：params 之外的来源仍 open（判词在 open-issues）
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没有 cancel 边，`anchorDominatesReader`
 对 cleanup reader 按不同域拒绝，所以 cleanup 的收集与“写点支配 owning zcall”证明没有接进分组。
@@ -408,8 +419,9 @@ cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没�
 之前写好，写点通常支配 owning zcall；params 只是首驱前写槽的特例。真正需要的是普通域的
 `anchorDominatesReader(store, owning zcall)` 查询（见 `open-issues.md` 的通用 entry/cleanup 条目）；
 如果该查询足够，不必维护整张 overlay；只有还要把 cleanup 读并入环／case 分组时，才需要 overlay 的
-入口语义。当前仍保持 per-reader load（未实现），判词与验收在 `open-issues.md` 的“cleanup body 的
-帧槽 reader 共享”条。
+入口语义。params 已在 `insertSlotLoads` 里按 cleanup 域复用 entry load（没有 entry load 时在 cleanup
+首成员各发一条）；其余来源仍保持 per-reader load（未实现），判词与验收在 `open-issues.md` 的
+“cleanup body 的帧槽 reader 共享”条。
 
 ## 13. 与 `open-issues.md` 的关系
 
