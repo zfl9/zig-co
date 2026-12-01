@@ -2,6 +2,7 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
+const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
@@ -45,6 +46,7 @@ const log = FailureChannel.log;
 const BodyPrologue = @This();
 
 pt: Zcu.PerThread,
+func_index: InternPool.Index,
 sema: *Sema,
 gpa: std.mem.Allocator,
 /// The body boundary's ledger; every step here runs inside the boundary's transaction.
@@ -62,24 +64,79 @@ result_ptr: ?ResultPointer,
 loads_before: *LoadsBefore,
 store_by_def: *StoreByDef,
 
-/// One cleanup body's readers of a parameter. The body runs at most once per task, so one load at
-/// its first member serves every reader, including readers inside loops the cleanup contains.
-const ParamCleanupGroup = struct {
+/// How one source's slot holds the value a drive reads. The placement decision reads this and the
+/// readers only; it never asks which source the slot came from. A source that cannot name one
+/// write point (`alloc` with arbitrary user stores) has no value for `write` and stays out of this
+/// engine.
+const SlotWrite = union(enum) {
+    /// The caller wrote the slot before the first drive and the body never stores it.
+    before_body,
+    /// The slot is written where `inst` is emitted: an only store, or the per-drive save or
+    /// delivery point. A preheader is legal only when this point stands before the container.
+    at: Air.Inst.Index,
+};
+
+/// What a source proves about a cleanup body's entry. `none` keeps the readers in their own body
+/// groups, which is the conservative answer rather than a missing one.
+const CleanupProof = enum {
+    none,
+    /// The slot holds this drive's value in every cleanup body: the caller wrote it before the
+    /// first drive and nothing in the body rewrites it (a frame parameter).
+    unconditional,
+};
+
+const SlotAvailability = struct {
+    /// Every drive entry already holds this drive's value, so an entry load may serve readers on
+    /// every drive.
+    at_entry: bool = false,
+    /// What a cleanup body may read at its entry.
+    at_cleanup: CleanupProof = .none,
+};
+
+/// One source's storage and availability answers. `ptr` is laid down by the caller; the engine adds
+/// only loads and redirects readers.
+const SlotPlacement = struct {
+    def: Air.Inst.Index,
+    ty: Type,
+    ptr: Air.Inst.Index,
+    write: SlotWrite,
+    availability: SlotAvailability,
+    /// Anchor kind for a reader no earlier anchor covers.
+    unshared: ReadAnchorKind,
+};
+
+/// Where a load may ride. `entry` has no instruction: its load is appended to the prologue material
+/// after the caller's slot pointer, which is before the entry dispatch, so it runs on every drive.
+/// `cleanup_entry` is the first member of a cleanup body; `inst` is any instruction in the emission
+/// order.
+const LoadAnchor = union(enum) {
+    entry,
+    cleanup_entry: struct {
+        body_id: u32,
+        first_inst: Air.Inst.Index,
+    },
+    inst: Air.Inst.Index,
+
+    /// The instruction a body-group anchor names. `groupByBody` creates only `.inst` anchors; the
+    /// entry and cleanup anchors come from the promotion and cleanup steps.
+    fn instOf(self: LoadAnchor) Air.Inst.Index {
+        return switch (self) {
+            .inst => |inst| inst,
+            .entry, .cleanup_entry => abortCompilation("a body group is anchored at a non-instruction", .{}),
+        };
+    }
+};
+
+/// One cleanup body's readers. The cancel arm enters the body at most once per task; the first
+/// member is where a load laid down for the body rides.
+const CleanupReaders = struct {
     body_id: u32,
     first_inst: Air.Inst.Index,
     readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
-/// One parameter's cycle readers that share a container. A group is one preheader load: every
-/// reader in it is redirected to that load.
-const ParamCycleGroup = struct {
-    container: Air.Inst.Index,
-    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-};
-
-/// Why one reader kept or lost the preheader load that would serve it, named after the proof that
-/// failed (`preheaderAdmissible`). The reason travels with a parameter's decision so a fallback
-/// names the reader that caused it instead of only showing the aggregate result.
+/// Why one repeating group lost the preheader load. The token is reported only when the group
+/// falls back to an entry load; the two answers are the two proofs `preheaderAdmissible` asks.
 const PlacementReason = enum {
     admissible,
     root_not_before,
@@ -94,254 +151,205 @@ const PlacementReason = enum {
     }
 };
 
-/// One cycle reader's container and the reason it kept or lost its preheader load. Every cycle
-/// reader gets a decision, even after the parameter has fallen back, so the transcript names all of
-/// them.
-const ParamPlacementDecision = struct {
-    reader: Air.Inst.Index,
-    container: Air.Inst.Index,
-    reason: PlacementReason,
+/// What one group's preheader query answered. `refused` names a failed admissibility proof, which
+/// is the reason an entry fallback carries; `ineligible` covers the group-level answers the event
+/// does not report (no shared container, a member that does not repeat, or a write point at or
+/// after the container).
+const PreheaderOutcome = union(enum) {
+    chosen: Air.Inst.Index,
+    refused: PlacementReason,
+    ineligible,
 };
 
-/// One parameter's rewrite state: the seven temporary lists the collection and classification
-/// fill, plus the fallback flag that decides whether the cycle groups can carry a preheader
-/// load. The lists live together because every one of them is per-parameter scratch and the
-/// three stages below hand the same set forward; keeping them in one owner is what lets
-/// `deinit` release the two group tables' nested readers in the same place that creates them.
-const ParamReaders = struct {
-    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    cleanup_groups: std.ArrayListUnmanaged(ParamCleanupGroup) = .empty,
-    cycle_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    plain_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    prologue_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
-    groups: std.ArrayListUnmanaged(ParamCycleGroup) = .empty,
-    placement_decisions: std.ArrayListUnmanaged(ParamPlacementDecision) = .empty,
-    fallback_to_prologue: bool = false,
+/// What one slot's placement came to: the first load's identity and totals, plus the reason an
+/// entry fallback recorded.
+const PlacementSummary = struct {
+    load: LoadSummary,
+    reason: ?PlacementReason,
+};
 
-    fn deinit(self: *ParamReaders, gpa: std.mem.Allocator) void {
-        self.readers.deinit(gpa);
-        for (self.cleanup_groups.items) |*group| group.readers.deinit(gpa);
-        self.cleanup_groups.deinit(gpa);
-        self.cycle_readers.deinit(gpa);
-        self.plain_readers.deinit(gpa);
-        self.prologue_readers.deinit(gpa);
-        for (self.groups.items) |*group| group.readers.deinit(gpa);
-        self.groups.deinit(gpa);
-        self.placement_decisions.deinit(gpa);
+/// Index of the cleanup group for one body, appending the group when this is its first reader.
+fn cleanupGroupFor(
+    self: *BodyPrologue,
+    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+) std.mem.Allocator.Error!usize {
+    for (cleanup.items, 0..) |body, index| {
+        if (body.body_id == body_id) return index;
     }
+    try cleanup.append(self.gpa, .{
+        .body_id = body_id,
+        .first_inst = first_inst,
+    });
+    return cleanup.items.len - 1;
+}
 
-    /// Sort one parameter's emitted readers by where their load has to run: a cleanup entry, a
-    /// cycle container's preheader, or the function prologue. The cycle/plain split is the only
-    /// decision made here; `classify` still has to check that every cycle reader of one container
-    /// shares a drive entry.
-    fn collect(self: *ParamReaders, prologue: *BodyPrologue, arg_inst: Air.Inst.Index) FailureChannel.Error!void {
-        var user_cursor = prologue.emission_order.users.cursor(arg_inst);
-        while (user_cursor.next()) |user| {
-            if (user == arg_inst) continue;
-            if (!prologue.isEmittedRead(arg_inst, user)) continue;
-            try self.readers.append(prologue.gpa, user);
-            const owner = prologue.cleanupOwner(prologue.readerBodyId(user));
-            switch (owner) {
-                .body => |cleanup_body_id| {
-                    const first_inst = prologue.firstBodyMember(cleanup_body_id) orelse
-                        return prologue.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{cleanup_body_id}));
-                    const group_index = try self.cleanupGroupFor(prologue, cleanup_body_id, first_inst);
-                    try self.cleanup_groups.items[group_index].readers.append(prologue.gpa, user);
-                },
-                .not_cleanup => {
-                    if (prologue.readerRepeatsWithinDrive(user)) {
-                        try self.cycle_readers.append(prologue.gpa, user);
-                    } else {
-                        try self.plain_readers.append(prologue.gpa, user);
-                    }
-                },
-            }
+/// Split one slot's readers by cleanup domain. A cleanup body's first member is where its load
+/// rides; the body table and the walk agree on it, so a missing entry is a failed body read, not a
+/// placement answer.
+fn partitionReaders(
+    self: *BodyPrologue,
+    readers: []Air.Inst.Index,
+    ordinary: *std.ArrayListUnmanaged(Air.Inst.Index),
+    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
+) FailureChannel.Error!void {
+    for (readers) |reader| {
+        switch (self.cleanupOwner(self.readerBodyId(reader))) {
+            .not_cleanup => try ordinary.append(self.gpa, reader),
+            .body => |body_id| {
+                const first_inst = self.firstBodyMember(body_id) orelse
+                    return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{body_id}));
+                const index = try self.cleanupGroupFor(cleanup, body_id, first_inst);
+                try cleanup.items[index].readers.append(self.gpa, reader);
+            },
         }
-        return;
     }
+}
 
-    /// Index of the cleanup group for one cleanup body, appending the group when this is its first
-    /// reader. `first_inst` is where the group's load is laid down, so it is only read while the
-    /// group is created.
-    fn cleanupGroupFor(
-        self: *ParamReaders,
-        prologue: *BodyPrologue,
-        cleanup_body_id: u32,
-        first_inst: Air.Inst.Index,
-    ) std.mem.Allocator.Error!usize {
-        for (self.cleanup_groups.items, 0..) |group, index| {
-            if (group.body_id == cleanup_body_id) return index;
+/// The entry group, when the placement laid one down. Only a load in the prologue material, ahead
+/// of the entry dispatch, is safe to reuse from a cleanup body: every other load stands after some
+/// drive root, and a drive that resumes at a continuation past that root reaches the cleanup body
+/// without running it. This is also why a cleanup body never reuses a body or preheader load.
+fn entryGroup(groups: *const ReadGroups) ?usize {
+    for (groups.groups.items, 0..) |group, index| {
+        if (group.absorbed) continue;
+        switch (group.anchor) {
+            .entry => return index,
+            .cleanup_entry, .inst => {},
         }
-        try self.cleanup_groups.append(prologue.gpa, .{
-            .body_id = cleanup_body_id,
-            .first_inst = first_inst,
+    }
+    return null;
+}
+
+/// Place one slot's readers. The source supplies storage, write model and availability; this
+/// function owns every decision that is not source-specific:
+///
+///   1. split the readers by cleanup domain;
+///   2. group the ordinary readers by the anchor that dominates them without a suspension;
+///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or to
+///      the entry load when that proof fails and the source is available at entry;
+///   4. let each cleanup body reuse the entry load when one exists, or place one load at the
+///      cleanup entry when the source proves the value is there;
+///   5. install one load per group and redirect every member.
+///
+/// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
+/// loop already runs at most once per drive and covers its repeating members, which is exactly the
+/// shape a pre-loop reader shares with a cycle reader. Only a group that starts inside the cycle
+/// has a frequency to trade.
+///
+/// Step 4 reuses only the entry load. A body or preheader load stands after some drive root, and a
+/// drive that resumes at a continuation past that root reaches the cleanup body without running it;
+/// the entry load is the one placement laid down before the entry dispatch and therefore runs on
+/// every drive.
+fn placeSlotReads(
+    self: *BodyPrologue,
+    slot: SlotPlacement,
+    readers: []Air.Inst.Index,
+    entry_root: u32,
+) FailureChannel.Error!PlacementSummary {
+    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer ordinary.deinit(self.gpa);
+    var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
+    defer {
+        for (cleanup.items) |*body| body.readers.deinit(self.gpa);
+        cleanup.deinit(self.gpa);
+    }
+    try self.partitionReaders(readers, &ordinary, &cleanup);
+
+    var groups = try self.groupByBody(ordinary.items, slot.unshared, null);
+    defer groups.deinit(self.gpa);
+
+    var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer entry_members.deinit(self.gpa);
+    var entry_reason: ?PlacementReason = null;
+    for (groups.groups.items) |*group| {
+        const anchor = switch (group.anchor) {
+            .inst => |inst| inst,
+            .entry, .cleanup_entry => continue,
+        };
+        if (!self.readerRepeatsWithinDrive(anchor)) continue;
+        switch (try self.preheaderFor(group, slot.write, entry_root)) {
+            .chosen => |container| {
+                group.anchor = .{ .inst = container };
+                group.kind = .container;
+            },
+            .refused => |reason| {
+                if (!slot.availability.at_entry) continue;
+                if (entry_members.items.len == 0) entry_reason = reason;
+                try entry_members.appendSlice(self.gpa, group.members.items);
+                group.absorbed = true;
+            },
+            .ineligible => {},
+        }
+    }
+    if (entry_members.items.len != 0) {
+        // One entry load serves every absorbed group: the load is one instruction in the prologue
+        // material, before the entry dispatch. Ownership of the member list moves into the group.
+        try groups.groups.append(self.gpa, .{
+            .anchor = .entry,
+            .kind = .entry,
+            .members = entry_members,
         });
-        return self.cleanup_groups.items.len - 1;
+        entry_members = .empty;
     }
 
-    /// Index of the cycle group for one container, appending the group when this is its first
-    /// reader. Both proofs below are asked per reader against the container, so two readers that
-    /// share a container share the one preheader load it carries.
-    fn cycleGroupFor(
-        self: *ParamReaders,
-        prologue: *BodyPrologue,
-        container: Air.Inst.Index,
-    ) std.mem.Allocator.Error!usize {
-        for (self.groups.items, 0..) |group, index| {
-            if (group.container == container) return index;
+    for (cleanup.items) |*body| {
+        if (entryGroup(&groups)) |index| {
+            try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
+            continue;
         }
-        try self.groups.append(prologue.gpa, .{ .container = container });
-        return self.groups.items.len - 1;
-    }
-
-    /// Turn the cycle readers into one group per container and decide whether their preheader
-    /// loads are admissible. A reader the container cannot serve falls back to the single prologue
-    /// load that dominates every ordinary reader. Cleanup groups are placed separately: their body
-    /// entry is the only path the cancel arm takes, and a prologue load there would be paid by every
-    /// normal drive.
-    ///
-    /// The question is `preheaderAdmissible`, the one `preheaderFor` asks of every other source,
-    /// minus the definition guard: a parameter's slot is filled before the first drive, so no store
-    /// has to precede the preheader. Asking it here rather than through a root count is what lets a
-    /// loop behind a `zcall` take the preheader: the call's continuation is a second drive entry,
-    /// and both it and the entry body stand before the container.
-    ///
-    /// Every reader gets a decision even after the parameter has fallen back, so the transcript
-    /// names all of them and why each one could not keep its preheader load.
-    fn classify(self: *ParamReaders, prologue: *BodyPrologue, entry_root: u32) FailureChannel.Error!void {
-        for (self.cycle_readers.items) |user| {
-            // Cleanup readers never reach this query: `rewriteStorage` places them at their own
-            // body entry, not by the cycle question. A repeating reader always has an enclosing
-            // loop (or is the loop switch head), so a miss here is a body-tree/graph
-            // disagreement rather than a reader without a container.
-            const container = prologue.cycleContainer(user);
-            const reason = prologue.preheaderAdmissible(container, user, entry_root);
-            if (reason == .admissible) {
-                const group_index = try self.cycleGroupFor(prologue, container);
-                try self.groups.items[group_index].readers.append(prologue.gpa, user);
-            }
-            try self.placement_decisions.append(prologue.gpa, .{
-                .reader = user,
-                .container = container,
-                .reason = reason,
-            });
-            if (reason != .admissible) self.fallback_to_prologue = true;
-        }
-        for (self.placement_decisions.items) |decision| {
-            log.debug("param-load-placement: container={d} reader={d} placement={s} reason={s}", .{
-                @intFromEnum(decision.container),
-                @intFromEnum(decision.reader),
-                if (decision.reason == .admissible and !self.fallback_to_prologue) "preheader" else "prologue",
-                decision.reason.token(),
-            });
-        }
-        if (self.fallback_to_prologue) {
-            try self.prologue_readers.appendSlice(prologue.gpa, self.cycle_readers.items);
-            try self.prologue_readers.appendSlice(prologue.gpa, self.plain_readers.items);
-        }
-        return;
-    }
-
-    /// Lay down the one field pointer the parameter's loads share, then one load per placement
-    /// its readers were sorted into: one per covering anchor for the ordinary readers, the single
-    /// prologue load that replaces all of them when the cycle proof falls back, and one per
-    /// cleanup body that no existing load already serves. The all-uses sweep closes the parameter:
-    /// it is the audit for a reference the users index did not report, and it has to run after
-    /// every placement.
-    /// Between them it would re-point the readers whose own redirect has not been written yet --
-    /// cleanup groups and container preheaders both sit after the prologue -- and their
-    /// `redirectRead` would then find nothing, silently leaving its load dead and reporting a
-    /// placement that did not happen. When the prologue load exists, a remaining reference reaches
-    /// that dominating load; otherwise `auditUses` performs the same sweep as a check only.
-    fn emit(
-        self: *ParamReaders,
-        prologue: *BodyPrologue,
-        arg_inst: Air.Inst.Index,
-        slot_pos: usize,
-        inst_count: u32,
-    ) FailureChannel.Error!void {
-        const field = FrameLayout.paramSlotFieldAt(slot_pos);
-        // All placements share the one field pointer; the loads differ only in where they run.
-        const field_ptr = try FrameLayout.emitParamFieldPtr(prologue.pt, prologue.writer, prologue.frame_ptr_inst, arg_inst, field);
-        try prologue.emitted_body.append(prologue.gpa, field_ptr);
-        var walker: RefRewriter = .{ .sema = prologue.sema };
-
-        // The prologue load is laid down first because it has to dominate every reader it
-        // serves; its readers are redirected with the others below, and the all-uses sweep that
-        // ends this parameter runs after them (see the note there). Without it the sweep still
-        // runs, as a check only, so no parameter skips the audit.
-        const prologue_load: ?Air.Inst.Index = if (self.prologue_readers.items.len != 0) blk: {
-            const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-            try prologue.emitted_body.append(prologue.gpa, load);
-            break :blk load;
-        } else null;
-        if (prologue_load) |load| {
-            for (self.prologue_readers.items) |user| {
-                try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
-            }
-        }
-
-        for (self.cleanup_groups.items) |group| {
-            // The prologue load runs before the entry dispatch, so every cleanup body entered from
-            // a call site behind it observes that load. Redirecting the cleanup readers to it
-            // saves the load the cancel path would otherwise pay for a value this drive already
-            // holds; a cleanup entry keeps its own load only when the parameter has no prologue
-            // load, which is the shape where every ordinary reader was placed later.
-            if (prologue_load) |load| {
-                for (group.readers.items) |user| {
-                    try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
+        switch (slot.availability.at_cleanup) {
+            .unconditional => {
+                const members = body.readers;
+                body.readers = .empty;
+                log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
+                    @intFromEnum(self.func_index),
+                    body.body_id,
+                    @intFromEnum(slot.def),
+                    @intFromEnum(body.first_inst),
+                    members.items.len,
+                });
+                try groups.groups.append(self.gpa, .{
+                    .anchor = .{ .cleanup_entry = .{ .body_id = body.body_id, .first_inst = body.first_inst } },
+                    .kind = .cleanup_entry,
+                    .members = members,
+                });
+            },
+            .none => {
+                // No proof that the value is in the slot at the cleanup entry: keep the ordinary
+                // body grouping inside the cleanup domain. One load per anchor the graph proves is
+                // the conservative answer, and it is never a missing placement.
+                var body_groups = try self.groupByBody(body.readers.items, slot.unshared, null);
+                defer body_groups.deinit(self.gpa);
+                for (body_groups.groups.items) |*group| {
+                    try groups.groups.append(self.gpa, group.*);
+                    group.members = .empty;
                 }
-                continue;
-            }
-            const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-            try prologue.loads_before.add(prologue.gpa, group.first_inst, load);
-            log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{
-                group.body_id,
-                @intFromEnum(arg_inst),
-                @intFromEnum(group.first_inst),
-                group.readers.items.len,
-            });
-            for (group.readers.items) |user| {
-                try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
-            }
+            },
         }
-
-        if (!self.fallback_to_prologue) {
-            for (self.groups.items) |group| {
-                const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-                try prologue.loads_before.add(prologue.gpa, group.container, load);
-                for (group.readers.items) |user| {
-                    try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
-                }
-            }
-            // Ordinary readers take the same grouping as a spilled value's: a parameter's slot
-            // supports the same argument (filled before the first drive and never stored in the
-            // body), so an earlier anchor that dominates a later reader covers it, and the only
-            // separation left is a drive that resumes between them. `classify` already took the
-            // readers that repeat inside a drive, so no group here can reach a preheader.
-            var body_groups = try prologue.groupByBody(self.plain_readers.items, .def_reader, null);
-            defer body_groups.deinit(prologue.gpa);
-            for (body_groups.groups.items) |group| {
-                const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
-                try prologue.loads_before.add(prologue.gpa, group.anchor, load);
-                for (group.members.items) |user| {
-                    try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
-                }
-            }
-        }
-
-        if (prologue_load) |load| {
-            try prologue.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
-        } else {
-            try prologue.auditUses(inst_count, arg_inst);
-        }
-        return;
     }
-};
 
-/// Rewrite one parameter's readers and lay down the loads they share. The collection,
-/// classification and emission pass one `ParamReaders` between them, so the seven temporary
-/// lists have a single owner and are released at the end of the parameter.
+    const load = try self.installGroupedLoads(slot.def, slot.ty, slot.ptr, &groups, null);
+    // A container first load is admissible by construction; an entry first load carries the
+    // refusal that moved it there. A body-first load has no single refusal to report.
+    const reason: ?PlacementReason = switch (load.kind) {
+        .entry => entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
+        .container => .admissible,
+        else => null,
+    };
+    return .{ .load = load, .reason = reason };
+}
+
+/// Rewrite one parameter's readers and lay down the loads they share. The parameter is the
+/// entry-available single-write slot: the caller wrote it before the first drive and the body never
+/// stores it, so an entry load is legal and a cleanup body can always read it. The all-uses sweep
+/// closes the parameter: it is the audit for a reference the users index did not report, and it has
+/// to run after every placement. Between them it would re-point the readers whose own redirect has
+/// not been written yet -- cleanup groups and container preheaders both sit after the entry load --
+/// and their `redirectRead` would then find nothing, silently leaving its load dead and reporting a
+/// placement that did not happen. When an entry load exists, a remaining reference reaches that
+/// dominating load; otherwise `auditUses` performs the same sweep as a check only.
 fn rewriteParamReaders(
     self: *BodyPrologue,
     arg_inst: Air.Inst.Index,
@@ -349,14 +357,57 @@ fn rewriteParamReaders(
     entry_root: u32,
     inst_count: u32,
 ) FailureChannel.Error!void {
-    var readers: ParamReaders = .{};
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
-    try readers.collect(self, arg_inst);
+    var user_cursor = self.emission_order.users.cursor(arg_inst);
+    while (user_cursor.next()) |user| {
+        if (user == arg_inst) continue;
+        if (!self.isEmittedRead(arg_inst, user)) continue;
+        try readers.append(self.gpa, user);
+    }
     // A parameter with no emitted reader keeps its frame slot but costs no material: the caller
     // still writes it, and no instruction in this body will load it.
-    if (readers.readers.items.len == 0) return;
-    try readers.classify(self, entry_root);
-    return readers.emit(self, arg_inst, slot_pos, inst_count);
+    if (readers.items.len == 0) return;
+    const field = FrameLayout.paramSlotFieldAt(slot_pos);
+    // All placements share the one field pointer; the loads differ only in where they run.
+    const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
+    try self.emitted_body.append(self.gpa, field_ptr);
+    const arg_ty = AirView.dataOf(self.sema, arg_inst).arg.ty.toType();
+    const placement = try self.placeSlotReads(.{
+        .def = arg_inst,
+        .ty = arg_ty,
+        .ptr = field_ptr,
+        .write = .before_body,
+        .availability = .{ .at_entry = true, .at_cleanup = .unconditional },
+        .unshared = .def_reader,
+    }, readers.items, entry_root);
+    const summary = placement.load;
+    if (placement.reason) |reason| {
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d} reason={s}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(arg_inst),
+            @intFromEnum(summary.anchor),
+            summary.kind.token(),
+            summary.uses,
+            summary.loads,
+            reason.token(),
+        });
+    } else {
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(arg_inst),
+            @intFromEnum(summary.anchor),
+            summary.kind.token(),
+            summary.uses,
+            summary.loads,
+        });
+    }
+    if (summary.entry_load) |load| {
+        try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
+    } else {
+        try self.auditUses(inst_count, arg_inst);
+    }
+    return;
 }
 
 /// Point the body's uses at the material that replaces a function-level value: a frame load for a
@@ -421,7 +472,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 fn readerBodyId(self: *const BodyPrologue, user: Air.Inst.Index) u32 {
     if (self.emission_order.body_tree.body_of.get(user)) |body_id| return body_id;
     return self.emission_order.stand_in_body_of.get(user) orelse
-        abortCompilation("a parameter reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
+        abortCompilation("a reader is neither a body member nor a lowered-try stand-in: inst={d}", .{
             @intFromEnum(user),
         });
 }
@@ -607,7 +658,7 @@ fn firstBodyMember(self: *const BodyPrologue, body_id: u32) ?Air.Inst.Index {
 /// node exists; a miss is an internal invariant break.
 fn readerRepeatsWithinDrive(self: *BodyPrologue, user: Air.Inst.Index) bool {
     const node = self.emission_order.pos_of.get(user) orelse
-        abortCompilation("a parameter reader is not in the emission order: inst={d}", .{
+        abortCompilation("a reader is not in the emission order: inst={d}", .{
             @intFromEnum(user),
         });
     return self.graph.hasCycleWithinDrive(node);
@@ -718,8 +769,8 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 
 /// Check the body's first `inst_count` instructions for a reference `old` that every placement
 /// should have redirected. This is the check-only half of `redirectUses`: a parameter whose readers
-/// all sit in cleanup bodies or loop preheaders has no dominating prologue load to sweep a leftover
-/// into, so `ParamReaders.emit` calls this instead of leaving the audit out. Records the emitter
+/// all sit in cleanup bodies or loop preheaders has no dominating entry load to sweep a leftover
+/// into, so `rewriteParamReaders` calls this instead of leaving the audit out. Records the emitter
 /// drops and stores the callee already filled carry refs on purpose, so the same membership and
 /// `isEmittedRead` gates as collection decide which instructions owe a redirect.
 fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
@@ -800,11 +851,19 @@ fn redirectRead(
 /// only a source that can prove the slot is not rewritten by a re-entry takes: the frame-slot and
 /// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
 /// because a re-entry writes the dispatch slot again.
+///
+/// `entry` and `cleanup_entry` belong to the entry-available source (a frame parameter): `entry` is
+/// the prologue material before the entry dispatch, where one load runs on every drive and may
+/// serve readers in several segments; it is the fallback of a repeating group whose preheader
+/// proof fails. `cleanup_entry` is a cleanup body's first member, where one load serves every
+/// reader the cancel arm reaches. The other three events do not produce these two tokens.
 const ReadAnchorKind = enum {
     def_reader,
     continuation,
     body_first,
     container,
+    entry,
+    cleanup_entry,
 
     fn token(self: ReadAnchorKind) []const u8 {
         return switch (self) {
@@ -812,17 +871,21 @@ const ReadAnchorKind = enum {
             .continuation => "continuation",
             .body_first => "body_first",
             .container => "container",
+            .entry => "entry",
+            .cleanup_entry => "cleanup_entry",
         };
     }
 };
 
-/// One load and the readers it serves. `anchor` is the instruction the load is registered on --
-/// the group's earliest reader, the cycle container whose preheader carries it, or the one reader
-/// of an unshared load -- and every member is redirected to that load.
+/// One load and the readers it serves. `anchor` is where the load rides -- the group's earliest
+/// reader, the cycle container whose preheader carries it, the prologue material, or a cleanup
+/// body's first member -- and every member is redirected to that load. `absorbed` marks a group
+/// whose members moved to the entry group: it lays nothing down and every total skips it.
 const ReadGroup = struct {
-    anchor: Air.Inst.Index,
+    anchor: LoadAnchor,
     kind: ReadAnchorKind,
     members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+    absorbed: bool = false,
 };
 
 /// One definition's readers split into the groups their loads serve. The groups are built from the
@@ -837,26 +900,51 @@ const ReadGroups = struct {
 
     fn totalMembers(self: *const ReadGroups) u32 {
         var total: u32 = 0;
-        for (self.groups.items) |group| total += @intCast(group.members.items.len);
+        for (self.groups.items) |group| {
+            if (group.absorbed) continue;
+            total += @intCast(group.members.items.len);
+        }
+        return total;
+    }
+
+    /// The number of loads these groups lay down: one per non-absorbed group.
+    fn loadCount(self: *const ReadGroups) u32 {
+        var total: u32 = 0;
+        for (self.groups.items) |group| {
+            if (!group.absorbed) total += 1;
+        }
         return total;
     }
 
     /// The group whose anchor the emitter reaches first, which is what the load event names.
     /// Comparing anchors rather than taking the first group keeps the answer independent of the
     /// order the groups were created in (a preheader group is created after the body group it
-    /// shares the definition with).
+    /// shares the definition with). The entry anchor sorts before every instruction: its load is
+    /// laid down in the prologue material, ahead of the entry dispatch.
     fn firstGroup(self: *const ReadGroups, pos_of: *const InstTable) ?usize {
-        const no_node = EmissionOrder.no_node;
         var best: ?usize = null;
-        var best_node: u32 = no_node;
+        var best_rank: u8 = 0;
+        var best_node: u32 = 0;
         for (self.groups.items, 0..) |group, index| {
-            const node = pos_of.get(group.anchor) orelse
-                abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
-                    @intFromEnum(group.anchor),
-                });
-            if (best_node != no_node and best_node <= node) continue;
+            if (group.absorbed) continue;
+            const order: struct { rank: u8, node: u32 } = switch (group.anchor) {
+                .entry => .{ .rank = 0, .node = 0 },
+                .cleanup_entry => |entry| .{ .rank = 1, .node = pos_of.get(entry.first_inst) orelse
+                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
+                        @intFromEnum(entry.first_inst),
+                    }) },
+                .inst => |inst| .{ .rank = 1, .node = pos_of.get(inst) orelse
+                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
+                        @intFromEnum(inst),
+                    }) },
+            };
+            if (best != null) {
+                if (best_rank < order.rank) continue;
+                if (best_rank == order.rank and best_node <= order.node) continue;
+            }
             best = index;
-            best_node = node;
+            best_rank = order.rank;
+            best_node = order.node;
         }
         return best;
     }
@@ -877,21 +965,17 @@ const ReadGroups = struct {
 /// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
 /// container they share, which is the only step that changes how often the load runs.
 ///
-/// `def_node` is the definition's emission position, which is where its slot store runs; the
-/// preheader guard compares it with the container's position.
+/// `write` names the point whose storage write has to precede a preheader -- a spilled value's
+/// store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the callee
+/// fills behind it. A parameter has no body write (`before_body`), so the guard does not apply to
+/// it.
 ///
-/// The body grouping is the part a frame parameter's readers share (`ParamReaders.emit`): its slot
-/// is written before the first drive and never in the body, so only the drive-resume question above
-/// applies to it, and the preheader step is already covered by `ParamReaders.classify`.
-///
-/// Every source whose load this pass places takes this engine: the spilled register value, the
-/// framed and direct resume value, both call-result gears, and the parameter's body half. The
-/// `def_node` they pass is the point whose storage write has to precede a preheader -- a spilled
-/// value's store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the
-/// callee fills behind it.
+/// Every frame-slot source takes this wrapper. The parameter source drives `groupByBody` and
+/// `preheaderFor` itself, because a repeating group that loses the preheader falls back to the
+/// entry load instead of staying at its body anchor (`placeSlotReads`).
 fn groupReaders(
     self: *BodyPrologue,
-    def_node: u32,
+    write: SlotWrite,
     readers: []Air.Inst.Index,
     unshared: ReadAnchorKind,
     entry_root: u32,
@@ -899,9 +983,12 @@ fn groupReaders(
     var groups = try self.groupByBody(readers, unshared, null);
     errdefer groups.deinit(self.gpa);
     for (groups.groups.items) |*group| {
-        if (try self.preheaderFor(group, def_node, entry_root)) |container| {
-            group.anchor = container;
-            group.kind = .container;
+        switch (try self.preheaderFor(group, write, entry_root)) {
+            .chosen => |container| {
+                group.anchor = .{ .inst = container };
+                group.kind = .container;
+            },
+            .refused, .ineligible => {},
         }
     }
     return groups;
@@ -952,18 +1039,19 @@ fn groupByBody(
         // does not remove the load their own members read.
         var holder: ?usize = null;
         for (groups.groups.items, 0..) |group, index| {
-            if (!self.anchorDominatesReader(group.anchor, reader)) continue;
+            const anchor = group.anchor.instOf();
+            if (!self.anchorDominatesReader(anchor, reader)) continue;
             const reaches = if (delivered_by) |delivery|
-                self.graph.anchorReachesInSegmentDelivered(pos_of, group.anchor, reader, delivery)
+                self.graph.anchorReachesInSegmentDelivered(pos_of, anchor, reader, delivery)
             else
-                self.graph.anchorReachesInSegment(pos_of, group.anchor, reader);
+                self.graph.anchorReachesInSegment(pos_of, anchor, reader);
             if (reaches) holder = index;
         }
         if (holder) |index| {
             try groups.groups.items[index].members.append(self.gpa, reader);
             continue;
         }
-        try groups.groups.append(self.gpa, .{ .anchor = reader, .kind = unshared });
+        try groups.groups.append(self.gpa, .{ .anchor = .{ .inst = reader }, .kind = unshared });
         try groups.groups.items[groups.groups.items.len - 1].members.append(self.gpa, reader);
     }
     for (groups.groups.items) |*group| {
@@ -973,8 +1061,8 @@ fn groupByBody(
 }
 
 /// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the
-/// two proofs refused it. Both sources place through this one answer: a parameter's cycle readers
-/// (`ParamReaders.classify`) and every group `preheaderFor` moves.
+/// two proofs refused it. Both paths place through this one answer: a parameter's repeated group
+/// (`placeSlotReads`) and every group `preheaderFor` moves.
 ///
 /// A root past the container means a drive can resume there without running the container's own
 /// instruction, so a load hung on the container would not have run. A root *at* the container is
@@ -989,10 +1077,11 @@ fn groupByBody(
 /// inside a case body never re-executes the head, so the preheader load has run on every path that
 /// reads the value. The read-to-read proof would be a self-query with nothing to prove.
 ///
-/// What a refusal costs depends on the caller, and only the parameter needs the exemption: it falls
-/// back to the prologue, a different instruction. Every other source keeps the group at its anchor,
-/// and for a head member that anchor is the head itself -- the same instruction a preheader load
-/// would be registered on, so refusing there changes the transcript's `anchor_kind`, not the code.
+/// What a refusal costs depends on the caller, and only the entry-available source needs the
+/// exemption: it falls back to the entry load, a different instruction. Every other source keeps the
+/// group at its anchor, and for a head member that anchor is the head itself -- the same instruction
+/// a preheader load would be registered on, so refusing there changes the transcript's
+/// `anchor_kind`, not the code.
 fn preheaderAdmissible(
     self: *BodyPrologue,
     container: Air.Inst.Index,
@@ -1010,17 +1099,21 @@ fn preheaderAdmissible(
     return .admissible;
 }
 
-/// The cycle container whose preheader can carry one group's load, or null when the group cannot
-/// prove it. Every member has to repeat inside one drive and share one container, and the
-/// container's preheader has to be behind the definition's store. The two positional proofs the
-/// members have to pass are `preheaderAdmissible`; what this function adds is the part that belongs
-/// to the group and to the store rather than to one reader: one container for every member, one
-/// repetition inside the drive, and a definition whose store runs before the preheader.
+/// The cycle container whose preheader can carry one group's load, or `ineligible` when the group
+/// cannot prove it. Every member has to repeat inside one drive and share one container, and the
+/// container's preheader has to be behind the write point. The two positional proofs the members
+/// have to pass are `preheaderAdmissible`; what this function adds is the part that belongs to the
+/// group and to the write rather than to one reader: one container for every member, one
+/// repetition inside the drive, and a write point that runs before the preheader.
+///
+/// `refused` names an admissibility proof that failed; it is the reason an entry fallback reports.
+/// `ineligible` covers the answers no fallback depends on: a cleanup member, a member that does not
+/// repeat, two containers, or a write point at or after the container.
 ///
 /// The frequency argument is positional, not measured: the anchor is the container and the members
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
-/// iteration, and the store that fills the slot runs at least as often.
-fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, entry_root: u32) FailureChannel.Error!?Air.Inst.Index {
+/// iteration, and the write that fills the slot runs at least as often.
+fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
     const pos_of = &self.emission_order.pos_of;
     var container: ?Air.Inst.Index = null;
     for (group.members.items) |member| {
@@ -1030,29 +1123,38 @@ fn preheaderFor(self: *BodyPrologue, group: *const ReadGroup, def_node: u32, ent
         // answer.
         switch (self.cleanupOwner(self.readerBodyId(member))) {
             .not_cleanup => {},
-            .body => return null,
+            .body => return .ineligible,
         }
         const node = pos_of.get(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
-        if (!self.graph.hasCycleWithinDrive(node)) return null;
+        if (!self.graph.hasCycleWithinDrive(node)) return .ineligible;
         const found = self.cycleContainer(member);
         if (container) |known| {
-            if (known != found) return null;
+            if (known != found) return .ineligible;
         } else {
             container = found;
         }
     }
-    const found = container orelse return null;
+    const found = container orelse return .ineligible;
     const container_node = pos_of.get(found) orelse
         abortCompilation("a cycle container is not in the emission order: inst={d}", .{@intFromEnum(found)});
-    // The load runs in front of the container instruction, so the store that fills the slot has to
+    // The load runs in front of the container instruction, so the write that fills the slot has to
     // be behind that point. A definition inside the container body is laid after the container
     // (AIR indices follow emission order for the pair), which is why the comparison rejects it.
-    if (def_node >= container_node) return null;
+    const write_after_container = switch (write) {
+        .before_body => false,
+        .at => |inst| (pos_of.get(inst) orelse
+            abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= container_node,
+    };
+    if (write_after_container) return .ineligible;
     for (group.members.items) |member| {
-        if (self.preheaderAdmissible(found, member, entry_root) != .admissible) return null;
+        switch (self.preheaderAdmissible(found, member, entry_root)) {
+            .admissible => {},
+            .root_not_before => return .{ .refused = .root_not_before },
+            .anchor_crosses_suspend => return .{ .refused = .anchor_crosses_suspend },
+        }
     }
-    return found;
+    return .{ .chosen = found };
 }
 
 /// What one definition's load grouping came to: the group the emitter reaches first, and the totals
@@ -1064,6 +1166,9 @@ const LoadSummary = struct {
     kind: ReadAnchorKind,
     uses: u32,
     loads: u32,
+    /// The entry load this placement laid down, when one exists. The parameter source sweeps the
+    /// body's remaining uses into it; every other source has no entry anchor and leaves it null.
+    entry_load: ?Air.Inst.Index = null,
 };
 
 /// Lay down one load per group and point every member at it.
@@ -1084,9 +1189,19 @@ fn installGroupedLoads(
 ) FailureChannel.Error!LoadSummary {
     var walker: RefRewriter = .{ .sema = self.sema };
     const load_ty_ref = Air.internedToRef(def_ty.toIntern());
+    var entry_load: ?Air.Inst.Index = null;
     for (groups.groups.items) |group| {
+        if (group.absorbed) continue;
         const load = try self.writer.appendLoad(load_ty_ref, slot_ptr.toRef());
-        try self.loads_before.add(self.gpa, group.anchor, load);
+        switch (group.anchor) {
+            .entry => {
+                alwaysAssert(entry_load == null, "a slot placed two entry loads: inst={d}", .{@intFromEnum(def)});
+                try self.emitted_body.append(self.gpa, load);
+                entry_load = load;
+            },
+            .cleanup_entry => |entry| try self.loads_before.add(self.gpa, entry.first_inst, load),
+            .inst => |anchor| try self.loads_before.add(self.gpa, anchor, load),
+        }
         for (group.members.items) |user| {
             self.redirectRead(&walker, user, def, load.toRef()) catch |err| {
                 return if (on_refuse) |hook| hook(user, err) else err;
@@ -1099,10 +1214,15 @@ fn installGroupedLoads(
     );
     const first_group = groups.groups.items[first];
     return .{
-        .anchor = first_group.anchor,
+        .anchor = switch (first_group.anchor) {
+            .entry => def,
+            .cleanup_entry => |entry| entry.first_inst,
+            .inst => |inst| inst,
+        },
         .kind = first_group.kind,
         .uses = groups.totalMembers(),
-        .loads = @intCast(groups.groups.items.len),
+        .loads = groups.loadCount(),
+        .entry_load = entry_load,
     };
 }
 
@@ -1133,8 +1253,6 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         // is those two steps disagreeing, so it names the definition rather than loading through null.
         const def_ty: Type = requirePresent(self.spill.ty_of.get(def), "a spilled definition without a type: inst={d}", .{@intFromEnum(def)});
         const slot: u32 = requirePresent(self.spill.slot_of.get(def), "a spilled definition without a slot: inst={d}", .{@intFromEnum(def)});
-        const def_node = self.emission_order.pos_of.get(def) orelse
-            abortCompilation("a spilled definition is not in the emission order: inst={d}", .{@intFromEnum(def)});
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, def_ty)).toIntern()),
             self.frame_ptr_inst.toRef(),
@@ -1162,7 +1280,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             try readers.append(self.gpa, user);
         }
         if (readers.items.len == 0) continue;
-        var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
+        var groups = try self.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
         log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
@@ -1388,10 +1506,6 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         if (readers.items.len == 0) continue;
         var groups: ReadGroups = .{};
         defer groups.deinit(self.gpa);
-        // The two grouping gears need the call site's position and the entry the drive resumes from:
-        // the preheader guard compares the position against the container and bounds the roots.
-        const def_node = self.emission_order.pos_of.get(z_inst) orelse
-            abortCompilation("a grouped call result is not in the emission order: inst={d}", .{@intFromEnum(z_inst)});
         if (self.layout.call_result_stack.contains(z_inst)) {
             // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`
             // settles the alloca only then), so the storage holds this call's value anywhere behind
@@ -1400,7 +1514,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // parent, or an ancestor-body reader), or at a cycle container's preheader when the body
             // repeats inside one drive. Readers no shared anchor dominates (the two arms of an `if`
             // with no parent reader) keep one load each.
-            groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
+            groups = try self.groupReaders(.{ .at = z_inst }, readers.items, .def_reader, entry_root);
         } else if (self.tables.dispatch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
             // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
@@ -1413,7 +1527,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // cannot cover keep their own loads.
             groups = try self.groupByBody(readers.items, .def_reader, z_inst);
         } else {
-            groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
+            groups = try self.groupReaders(.{ .at = z_inst }, readers.items, .continuation, entry_root);
         }
         const summary = try self.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
@@ -1506,9 +1620,7 @@ fn placeGroupedYieldReads(
         try readers.append(self.gpa, user);
     }
     if (readers.items.len == 0) return;
-    const def_node = self.emission_order.pos_of.get(inst) orelse
-        abortCompilation("a yield whose resume value takes a slot is not in the emission order: inst={d}", .{@intFromEnum(inst)});
-    var groups = try self.groupReaders(def_node, readers.items, .continuation, entry_root);
+    var groups = try self.groupReaders(.{ .at = inst }, readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try self.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
@@ -1527,7 +1639,7 @@ fn placeGroupedYieldReads(
 /// drive, and at each reader when neither is provable.
 ///
 /// A `@yield` that ends a loop body is the shape the preheader guard refuses: its container stands
-/// before the yield, so `def_node` rejects it, and the loads stay per reader. That is not a missed
+/// before the yield, so the write point rejects it, and the loads stay per reader. That is not a missed
 /// share: the payload is rewritten on every dispatch, so a load in front of the container would read
 /// the previous dispatch's value.
 ///
@@ -1554,9 +1666,7 @@ fn placeDirectYieldReads(
         try readers.append(self.gpa, user);
     }
     if (readers.items.len == 0) return;
-    const def_node = self.emission_order.pos_of.get(inst) orelse
-        abortCompilation("a direct yield read is not in the emission order: inst={d}", .{@intFromEnum(inst)});
-    var groups = try self.groupReaders(def_node, readers.items, .def_reader, entry_root);
+    var groups = try self.groupReaders(.{ .at = inst }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try self.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{

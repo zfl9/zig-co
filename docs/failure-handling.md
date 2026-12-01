@@ -359,12 +359,14 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
-- `param-load-placement: container=... reader=... placement=... reason=...` —— 每个有容器的同 drive
-  环形参 reader 一行：`placement` 是 `preheader` 或 `prologue`，`reason` 给出该 reader 保留或失去
-  preheader 的原因（`admissible`／`root-not-before`／`anchor-crosses-suspend`，后两者是形参
-  preheader 两问的否，只对非头 reader；`user == container` 的头 reader 两问都跳过，报 `admissible`）。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
-  `zfn-param-load` 门钉落点。该事件原名 `param-root-set`，更名前的读数按当时的名字引用，
-  数字不变（`perf-baseline.md` §2.23、§2.25）。
+- `param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]` —— 每个有
+  reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是
+  cleanup body 的首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／`entry`／
+  `cleanup_entry`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数。`reason` 只在首条 load 为
+  `entry`（`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`
+  （`admissible`）时出现。它同时是放置判定的诊断和 `perf-baseline.md` 的 census 读数；
+  `zfn-param-load` 门钉落点。该事件的前身 `param-load-placement` 按 reader 逐个报，读数按当时的
+  名字引用（`perf-baseline.md` §2.23、§2.25）。
 - `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
   —— 每个在 cleanup entry 铺下自己 load 的形参 cleanup 组一行：`body_id` 是 cleanup body，
   `first_inst` 是它前面发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。

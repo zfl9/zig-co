@@ -585,6 +585,7 @@ const BodyEmission = struct {
         self.result_ptr = result_ptr;
         var body_prologue: BodyPrologue = .{
             .pt = pt,
+            .func_index = self.func_index,
             .sema = sema,
             .gpa = gpa,
             .writer = &self.writer,

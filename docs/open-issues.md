@@ -10,76 +10,18 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-- pass 的 load 共享引擎目前只覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result`
-  三个来源（`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`）。`.params` 仍走
-  `ParamReaders` 的四态分类，`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
+- pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
+  （`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
+  `BodyPrologue.placeSlotReads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
+  cleanup_entry 四个锚点）。`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
   组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
-- 现有 `uses/loads` 读数只覆盖三个来源，`.params` 的 body load、container 的读回 load、`alloc` 的用户
-  load 都不在事件口径内；判断“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径缺口单独
-  记在最后一节。
-- 特别标记的三处：container／alloc 的 per-reader（live range 最短、load 数最多）、参数
-  body reader 与 cycle reader 不共享、framed resume 在 save 后重复读槽；对应条目在下面。
-
-### 参数：body reader 与 cycle reader 不共享
-
-- **现状**：同一参数在循环前读一次（plain reader，`BodyPrologue.groupByBody` 在 reader 处发一条
-  load），在循环内再读一次（cycle reader，`ParamReaders.classify` 把它放进容器 preheader），两条 load
-  读同一个帧字段。两条读同段、循环前的 reader 必执行，于是一条压在 body reader 的 load 就能服务两者。
-  当前 body load 不经过 `param-load-placement` 事件，只有 pre-opt IR 或帧字段 load 计数能看见。
-- **机理**：`ParamReaders.collect` 先把 reader 分成 cleanup／cycle／plain；`classify` 只处理 cycle
-  reader，`emit` 只对 `plain_readers` 调 `groupByBody`。四态之间没有“已有 body anchor 覆盖 cycle
-  reader”这一步，尽管 `anchorDominatesReader` 与 `anchorReachesInSegment` 已经能回答该问题。
-- **候选修法**：参数的非 cleanup reader 统一走 `groupByBody`（参数没有 def store，`preheaderFor` 的
-  `def_node` 守卫按形参语义跳过）；不再先切 cycle/plain。`param-load-placement` 的逐 reader 决策不再
-  参与放置；它的替代与退役见下一条。
-- **验收与钉子**：形状“参数在循环前读一次、循环内再读一次，两者同段”；pre-opt IR 必须只有一条该帧
-  字段的 load。现有 `param-load-placement` 的 preheader/prologue 计数不能单独当判据，需补 IR 钉或帧字段
-  load 计数。语义钉子已转正：`tests/zfn-param-body-before-loop.zig`；load 数钉待实现时补。
-- **live range 代价**：统一后 load 从 body reader 起活到循环末尾，比当前“body 一条 + preheader 一条”
-  的两个短区间更长；但循环前 reader 本来必执行，动态 load 次数只减不增。
-
-### param-load-placement：退役并替换为 param-load
-
-- **现状**：这条事件逐 cycle reader 报 `container`／`reader`／`placement`／`reason`，是 prologue
-  fallback（`root-not-before`／`anchor-crosses-suspend`）的唯一诊断，也是 `perf-baseline` 的
-  `24 preheader／30 prologue` census 来源；它只覆盖 cycle reader，body group 的 load 不在里面。
-  `check-zfn-param-load.py` 用它钉 prologue fallback、continuation preheader、switch-head 的
-  `container == reader`，以及 `zfn-param-loop-after-zcall` 的参数/call-result 容器一致性；
-  `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`／`zfn_param_load_reason` 直接改这条日志。
-- **机理**：这是“先给形参做四态分类、再逐 reader 报决定”时代的产物。参数分组统一后，放置结果变成
-  每个 load group 一个 anchor，逐 reader 的 `preheader`／`prologue` 决定不再对应 load；参数与
-  call-result 的容器一致性也会变成同一 `groupReaders`／`preheaderFor` 的同义反复。继续保留会同时误导
-  census（reader 数当 load 数）和门（两半规则漂移已经由引擎消除）。
-- **不能裸删的部分**：`entry`／`cleanup_entry` 不是形参语义专属，而是通用锚点加源侧可用性证明；
-  当前只有 params 走 `ParamReaders` 这条收集，不是其他单写槽在语义上不能用（见“通用 entry 与
-  cleanup_entry 锚点”条）。通用 `ReadAnchorKind` 目前没有这两个 token；`param-cleanup-load` 还带着
-  `body_id`／`first_inst`。
-  如果先删事件，`zfn-param-sparse-read`／`zfn-param-zcall-loop` 的 fallback reason、switch-head 的
-  head 形状、cleanup 的入口计数都会失去现有证明。
-- **候选修法**：先落参数分组统一，再加 `param-load` 事件，形状与另外三条 load 事件对齐：
-  `def`／`anchor`／`anchor_kind`／`uses`／`loads`。`anchor_kind` 至少覆盖
-  `body_first`／`container`／`def_reader`／`entry`／`cleanup_entry`（`entry` 是通用名，不叫 `prologue`；
-  params 只是当前唯一满足 `available_at_entry` 的来源）；`reason` 只在 entry fallback 需要诊断时保留，
-  或另开一条 `param-preheader-refusal`，不要塞回 placement 决策。按其他 load 事件的口径一个形参一行、
-  报首个锚点与总 `loads`（含 cleanup；cleanup 的 `body_id`／`first_inst` 细节仍由 `param-cleanup-load`
-  报）。这两个 token 加进共享 `ReadAnchorKind` 还是留在 `param-load` 的闭集，落地时按“是否会被其他
-  来源产生”决定；若只 params 产生，先放 `param-load` 闭集，避免另外三条事件看到不可达 token。事件名与
-  词表在落地时定，新增字段/事件同步 `check-log-schema.py` 与 `failure-handling.md`。
-- **顺序与收口**：分组统一（同批保留旧事件做对照）→ 双发/切到 `param-load` → 重写
-  `check-zfn-param-load.py` 与两条 teeth → 更新 `maintenance.md` §1.2.8、`perf-baseline.md` 的 census
-  与测试注释 → 删除 `param-load-placement` 事件与 `ParamPlacementDecision`、`placement_decisions`；
-  `PlacementReason` 只在 `param-load.reason` 仍需要时保留并改名，不再作为逐 reader 放置状态；
-  `fallback_to_prologue` 由统一分组的 fallback 结果取代，不直接按名字删。
-  `param-cleanup-load` 等 cleanup 与 prologue 复用那条决定后再考虑并入 `param-load`。
-- **验收与钉子**：一个“body group + preheader group”的形参，`param-load` 的 `uses/loads` 与 pre-opt IR
-  的该字段 load 数相等；一个 prologue fallback 形参仍能报出失败 reason；`param-load-placement` 不再出现在
-  日志与 `check-log-schema.py` 的 `EVENTS`；`zfn-param-load` 的落点断言改读 IR + `param-load`；
-  teeth 换成改 `param-load` 的 `loads` 或 `anchor_kind` 的红路径，不能删掉红路径。
-- **边界**：这是参数分组统一之后的清理项，不是独立于它的性能改动；先删事件会让当前的放置证明与
-  census 同时失去来源。`entry`／`cleanup_entry` 的通用化见“通用 entry 与 cleanup_entry 锚点”条；
-  那一条落地后，`param-load` 只是 params 的 source 事件，不是锚点语义的来源。
+- `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
+  load 仍不在事件口径内；判断后两者“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径
+  缺口单独记在最后一节。
+- 特别标记的两处：container／alloc 的 per-reader（live range 最短、load 数最多）、framed resume 在
+  save 后重复读槽；对应条目在下面。
 
 ### preheader 之后的二次收口
 
@@ -87,7 +29,7 @@
   参数在两个顺序循环各读一次时，每个容器各一条 preheader load；`call-result` 的 `.stack` 在两个顺序
   循环各读一次时也一样。两个循环都无条件进入时，第一条 preheader 已经支配第二个循环，一条 load 就能
   服务两处；当前要两条。
-- **机理**：`ParamReaders.classify` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
+- **机理**：`placeSlotReads` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
   没有 fixpoint。`anchorDominatesReader` 只用来给 reader 找已有组，不用来给“已移动的组”重新分组。
 - **候选修法**：`preheaderFor` 之后按最终锚点再跑一次合并：对每个组，若前面某组的最终锚点支配它的
   全部成员，且 `anchorReachesInSegment` 成立，则并入前一组。只允许前向合并；第一个容器可能被跳过时
@@ -95,7 +37,7 @@
 - **验收与钉子**：形状“两个无条件顺序循环，各读同一个值一次”；pre-opt IR 只允许第一条 preheader
   load，第二条循环复用。参数与 `call-result` `.stack` 各需要一个 pin；同时保留“第一个循环可跳过”
   的反例，证明不会被错误合并。这是对 `maintenance.md` §1.2.8／§1.2.9 现行分组规则的扩展，落地时
-  同一批更新两节的规则与 `param-load-placement`／三个 load 门的落点断言。语义钉子已转正：
+  同一批更新两节的规则与 `param-load`／三个 load 门的落点断言。语义钉子已转正：
   `tests/zfn-param-two-loops.zig`、`tests/zfn-call-result-load-two-loops.zig`；load 数钉待实现时补。
 - **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
   live range 变长。
@@ -148,9 +90,9 @@
 
 ### 通用 entry 与 cleanup_entry 锚点
 
-- **现状**：params 的 prologue fallback 与 cleanup entry 是 `ParamReaders` 的两条特殊放置；
+- **现状**：params 的 entry fallback 与 cleanup entry 是 `placeSlotReads` 的两个锚点；
   `SpliceTables.LoadsBefore` 已经能登记 cleanup body 首成员，但只有 params 使用；`ReadAnchorKind`
-  只有 `def_reader`／`continuation`／`body_first`／`container`，没有 entry／cleanup。
+  已有 `entry`／`cleanup_entry`（目前由 params 产出），其余来源还没有自己的可用性证明。
 - **机理**：这两个锚点不是“params 专属”，而是两个通用位置加源侧可用性证明：
   - `entry`：存储在每个 drive 的 body 入口都已持有该值，且 body 不重写它。params 由调用者在首驱前写槽，
     满足；spill／container／alloc 的写在 body 内，call result 在调用之后，resume payload 只在对应
@@ -170,7 +112,7 @@
 - **候选修法**：把 `entry`／`cleanup_entry` 作为通用 anchor kind：
   - `entry` 的 load 不进 `LoadsBefore`（没有锚点指令），进 prologue material list；源提供
     `available_at_entry` 谓词，params 恒真。`entry` load 已存在时，cleanup_entry 组可以直接复用它
-    （见“参数：cleanup load 与已有 prologue load 重复”条）。
+    （见 `maintenance.md` §1.2.8 的 cleanup 复用规则）。
   - `cleanup_entry` 的 load 仍注册在 cleanup body 首成员；源提供 `available_at_cleanup` 谓词。对单写
     槽可先用现有 body-tree 支配：`anchorDominatesReader(def/store, owning zcall)` 成立即可；失败则保持
     per-reader。call result／container／alloc 需要额外的“调用完成／投递执行／用户 store”证明，先不纳入。
@@ -188,8 +130,9 @@
 
 - **现状**：cleanup body 里的 `register_value`／`call_result` reader 仍按 per-reader 铺 load
   （`register-value-load`／`call-result-load` 报 `def_reader`／`continuation` 与多 load）；
-  `value_container` 的读回本来就没有 load 事件，仍是 `placeReads` 的 per-reader。params 则已经按
-  cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的“首成员锚点”机制本身对任何 slot 都
+  `value_container` 的读回本来就没有 load 事件，仍是 `placeReads` 的 per-reader。params 已经由
+  `placeSlotReads` 复用 entry load 或按 cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的
+  “首成员锚点”机制本身对任何 slot 都
   可用；差别不在 cleanup body，而在**写点是否一定在 cleanup entry 之前发生**。
 - **机理**：cleanup body 由 cancel arm 进入，不在共享图里；`SuspensionGraph` 故意没有 cancel 边，
   `anchorDominatesReader` 对 cleanup reader 按 `sameCleanupDomain` 拒绝，`preheaderFor` 也直接拒绝
@@ -200,8 +143,8 @@
   cleanup entry 的是在 cleanup 体内写的 value container／alloc（写点在入口之后）与 alloc 的多
   store；它们本来也不属于单写槽。resume value 的 cleanup reader 因 zfn 不能混用 `zcall` 与
   `@yield` 而不可构造。
-- **候选修法**：沿用 `ParamReaders` 的 `cleanupOwner`／`firstBodyMember` 收集，把 cleanup body 的
-  reader 按 body 分组，每条 load 注册在首成员；可用性由源提供：
+- **候选修法**：沿用 `placeSlotReads` 的 `partitionReaders`／`cleanupOwner`／`firstBodyMember`
+  收集，把 cleanup body 的 reader 按 body 分组，每条 load 注册在首成员；可用性由源提供：
   - `register_value`：单 store，要求 `anchorDominatesReader(def/store, owning zcall)`；
   - `call_result`：要求结果在 owning zcall 之前已交付（早于 defer 的已完成调用），且槽未被重写；
   - `value_container`：按投递点／汇合点证明，不能跨过 cleanup 体内的投递；
@@ -312,26 +255,25 @@
 ### 交付目的地重读 param 槽
 
 - **现状**：`Emitter.emitDeliveryRoot` 的 `.param` 分支在续点重新派生参数帧字段指针并 load；即使该参数
-  已经有 prologue load（例如 cycle reader 触发 fallback），这里仍会再读一次。prologue load 每个 drive
-  都执行并支配所有 continuation，因此这个重读在“已有 prologue load”的形状里是冗余的。
+  已经有 entry load（例如重复 reader 触发 fallback），这里仍会再读一次。entry load 每个 drive
+  都执行并支配所有 continuation，因此这个重读在“已有 entry load”的形状里是冗余的。
 - **机理**：`DeliveryPlace` 在 `rewriteStorage` 之前编译，store 目的地的 param 根按“续点重新派生”的
-  规则重放，不查 `ParamReaders` 是否已经发过 prologue load。body／preheader load 不能用于这里：resume
-  驱动从 continuation 进入，那些 load 可能没执行；只有 prologue load 可以复用。
-- **候选修法**：`emitDeliveryRoot` 的 `.param` 分支先查该参数的 prologue load 是否存在；存在则直接
-  使用，否则保持重新派生 + load。需要把“该参数有没有 prologue load”从 `ParamReaders` 传到 emitter
+  规则重放，不查 `placeSlotReads` 是否已经发过 entry load。body／preheader load 不能用于这里：resume
+  驱动从 continuation 进入，那些 load 可能没执行；只有 entry load 可以复用。
+- **候选修法**：`emitDeliveryRoot` 的 `.param` 分支先查该参数的 entry load 是否存在；存在则直接
+  使用，否则保持重新派生 + load。需要把“该参数有没有 entry load”从 `placeSlotReads` 传到 emitter
   可见的表里，且不能把它和 body／preheader 的一般 load 混用。
-- **验收与钉子**：形状“参数有 prologue load，且同参数是某个 zcall 的 store 目的地”；pre-opt IR 只允许
+- **验收与钉子**：形状“参数有 entry load，且同参数是某个 zcall 的 store 目的地”；pre-opt IR 只允许
   一条该帧字段 load。现有 `zcall-store-delivery-param-target` 与 `...-param-target-loop` 的 `direct=1`
-  必须保持；新增 pin 覆盖“prologue load 已存在”的那一档。
-- **边界**：这是窄形状，不影响没有 prologue load 的 delivery；没有 prologue load 时重新派生是必需的。
+  必须保持；新增 pin 覆盖“entry load 已存在”的那一档。
+- **边界**：这是窄形状，不影响没有 entry load 的 delivery；没有 entry load 时重新派生是必需的。
 
 ### load 计数口径：uses/loads 只覆盖三个来源
 
 - **现状**：`perf-baseline.md` 的 `uses/loads` 来自 `register-value-load`、`resume-value-load`、
-  `call-result-load` 三个事件。`.params` 只有 `param-load-placement`（逐 cycle reader 的放置决策）与
-  `param-cleanup-load`（cleanup entry），没有 body group 的 load 事件；`value_container` 只有
-  `value-container-placement`，`alloc` 只有 `alloc-placement`，两者都不数读回 load。因此“load 是否
-  最低”不能只看这三个 `uses/loads`，必须同时读 pre-opt IR 或帧字段 load 计数（`perf-baseline.md`
+  `call-result-load` 与 `param-load` 四个事件。`value_container` 只有
+  `value-container-placement`，`alloc` 只有 `alloc-placement`，两者都不数读回 load。因此后两者的
+  “load 是否最低”不能只看这些 `uses/loads`，必须同时读 pre-opt IR 或帧字段 load 计数（`perf-baseline.md`
   的帧字段 load 口径是一个现成替代）。
 - **机理**：事件是按“承载放置规则的来源”加的，不是按“所有内存读”加的；`.params` body 分组与
   `placeReads` 的 per-reader load 都没有自己的计数行。这个缺口会让“共享发生了”与“共享漏了”在读数上
@@ -412,7 +354,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f0c26c96365d09671bbe419216987e87263f9183511fdb9c6c42ec5ef8fe751f`
+指纹 `0b72155e684078b07ce2d1e3ecbbce3219ce90be02f49eef47b18adcf9dc1e9e`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
@@ -436,8 +378,9 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`register-value-load`、`resume-value-load` 与
-`call-result-load` 是三条 load 路径各一道门，resume 门同时管 frame 与 direct 两个 gear）：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`register-value-load`、`resume-value-load`、
+`call-result-load` 与 `zfn-param-load` 是四条 load 路径各一道门，resume 门同时管 frame 与 direct
+两个 gear，param 门管 entry／body／container／cleanup 四个锚点）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应

@@ -2911,18 +2911,18 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-loop-after-zcall.c.log"
 text = log.read_text(errors="replace")
-containers = {int(m.group(1)) for m in re.finditer(r"param-load-placement: container=(\d+)", text)}
+containers = {int(m.group(1)) for m in re.finditer(r"param-load: .*? anchor=(\d+) anchor_kind=container", text)}
 if not containers:
     sys.exit("the pair pin no longer logs a container")
 moved = max(containers) + 100
-log.write_text(re.sub(r"(param-load-placement: container=)\d+", lambda m: f"{m.group(1)}{moved}", text))
+log.write_text(re.sub(r"(param-load: .*? anchor=)\d+( anchor_kind=container)", lambda m: f"{m.group(1)}{moved}{m.group(2)}", text))
 PY
     expect_red zfn_param_load_pair 'preheader names container 1[0-9]{2} while the call result reads back from' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_pair"
 fi
 
 # The same gate, on the head-preheader side: the head's admissible decision has to name its reason,
-# and a doctored reason must turn the pin red. A reader that keeps the prologue for a different
+# and a doctored reason must turn the pin red. A reader that keeps the entry load for a different
 # reason than the pinned one is the same defect on the refusal side.
 prepare zfn_param_load_reason
 if [ -z "$zfn_param_run" ]; then
@@ -2939,7 +2939,7 @@ if "reason=admissible" not in text:
     sys.exit("the loop-switch pin no longer reports an admissible head preheader")
 log.write_text(text.replace("reason=admissible", "reason=root-not-before"))
 PY
-    expect_red zfn_param_load_reason 'the head preheader does not name admissible' \
+    expect_red zfn_param_load_reason 'reason=root-not-before, expected admissible' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
 fi
 

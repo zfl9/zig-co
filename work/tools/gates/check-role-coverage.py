@@ -65,10 +65,9 @@ from zig_source_ast_client import (  # noqa: E402
 DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "role-coverage-allowlist.txt"
 
 # The walker whose tags define the reference set, and the two tables that classify them. The
-# container is part of the identity, not decoration: the file also declares
-# `BodyPrologue.ParamReaders.classify`, so matching the bare name would read that helper as the
-# site-dependent table. `None` means the declaration sits outside every container, which is how
-# the generic walker's methods are indexed.
+# container is part of the identity, not decoration: a later bare `classify` helper would
+# otherwise be read as the site-dependent table. `None` means the declaration sits outside every
+# container, which is how the generic walker's methods are indexed.
 REFERENCE = ("visit", None)
 TABLES = (("useRole", None), ("classify", "Flow"))
 CONDITION = "tag"
