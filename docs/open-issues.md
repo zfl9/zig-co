@@ -7,7 +7,8 @@
 
 ## 1. 当前 open 条目
 
-load 放置评估留下的事项，待逐条讨论判据与处理顺序。共同背景：
+本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
+运行时调试信息一条在 load 条目之后单列。
 
 - pass 的 load 共享引擎目前只覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result`
   三个来源（`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`）。`.params` 仍走
@@ -362,6 +363,51 @@ load 放置评估留下的事项，待逐条讨论判据与处理顺序。共同
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
 在动态次数上已经最优。cleanup body 的帧槽 reader 共享已从 `closed-issues.md` 移入本节，见对应条目。
+
+### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
+
+- **现状（控制流）**：lowered zfn 的 DWARF 有 `DW_TAG_subprogram` 与完整行表，`b <zfn>`、
+  `b file:line`、跨 `@yield` 的续点断点都能命中；一次 drive 内的 `bt` 是正常正向链
+  （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
+  `@resume`/`@cancel` 只在 root 处经 `t.entry` 做一次间接调用；`zcall` 是直接调用。
+  gdb 实测在 leaf 的局部行断下得到 `#0 leaf`、`#1 mid`、`#2 main`，
+  resume 后在 leaf 续点再断仍是同一条链。
+- **现状（数据面）**：`info args` 报 `No arguments`，`info locals` 报 `No locals`，
+  `p <param>`／`p <local>` 报 `No symbol`。三处原因：
+  1. `Emitter.emitBody` 对 `.dbg_var_val`／`.dbg_var_ptr`／`.dbg_arg_inline` 全部不发射，只保留
+     `.dbg_stmt`／`.dbg_empty_stmt`；lowered body 因此只有行表，没有 `DILocalVariable`
+     （`src/z_lowering/Emitter.zig`）。
+  2. zfn 用户参数不在机器签名里，`airArg` 对 user arg 在 `debugParameter` 之前返回 `undef`；
+     hidden `(task, frame, result)` 也无名并被 backend 跳过（`src/codegen/llvm.zig` 的 `airArg`）。
+  3. `frame` 是堆上匿名 tuple，参数/局部在 `frame.params`／`frame.locals`，`frame` 参数本身是
+     擦除的 `*anyopaque`；没有字段名与 `DW_AT_location`。`FrameLayout` 的
+     `pc`/`params`/`locals`/`child` 只存在于 pass 内部。
+- **现状（挂起）**：挂起后没有原生栈，`bt` 看不到 parked task；在普通调用者里 `p *task` 可读 head
+  （`state`、`alloc_align`、`alloc_size`、`entry`、`canceling`），但在 zfn 内 `p task` 失败
+  （hidden 参数无名）。帧内数据确实在 `task + alignForward(@sizeOf(@Task()), alloc_align)` 之后；
+  手工按偏移能读出 `pc`、参数与 locals，但没有符号名与类型。
+- **机理**：`zcall` 直接调用与挂起逐级 `return` 是 `bt` 正常的原因；drop `dbg_var_*` 是为了避免
+  扁平化后记录悬挂在已删/已搬的指令上，但当前把所有变量记录都丢掉，超出 hidden triple 的范围。
+  `check-zfn-hidden-debug.py` 现在把 lowered zfn body 钉成“完全没有 debug intrinsic/record”，
+  它的标题只写 hidden triple，断言范围比标题大；修复前先确认这条门防的是哪一件事。
+- **候选修法**：
+  1. 保留仍存活的 `dbg_var_*`；对 promoted 到 frame 的本地，把记录的操作数改指帧槽指针，或用
+     基于 hidden `frame` 指针的 DWARF location expression 表达槽地址；对 stack local 保留原 alloca。
+  2. 为用户参数合成 `DILocalVariable`，位置指向 `frame.params[i]`；参数首入后不可变，也可以在
+     Debug 下保留一份 entry 的 alloca 拷贝，但要保证每次 drive 重入时刷新。
+  3. 把 `task`／`frame` 作为人工命名变量暴露（或提供 `ztask frame` 调试助手），并给帧一个具名
+     调试类型，至少能 `p frame->pc`／`p frame->params`；挂起任务靠 task 指针与帧偏移检查，
+     不承诺恢复成栈帧。
+  4. 重新划门：hidden triple 的“无 debug home”与“用户变量无 debug info”分开；保留 control
+     函数（普通 fn 的命名参数）作为不回归的对照。
+- **验收与钉子**：一个带参数、`var`、`const`、跨 `@yield` 的 zfn，在 gdb/lldb 下断在 yield 前后，
+  `info args`/`info locals`/`p` 都要给出源码名和值；`bt` 链保持 `leaf <- compositor <- root <- driver`；
+  同一文件的普通 fn 仍能 `p` 参数（对照）。若用 IR 门，pre-opt IR 中这些变量要有对应的 debug
+  record，而不是只断“没有 record”。挂起态至少提供一种可重复的读取方式（task 指针 + 帧版式），
+  但测试不能要求 `bt` 显示 parked task。
+- **边界**：这是 debug-info 生成问题，不是 zfn ABI 或运行时语义问题；优化构建的
+  inline/optimized-out 变量按普通 fn 的规则处理，不作为门的对象。改 `check-zfn-hidden-debug.py`
+  和任何“无 record”断言属于测试口径变更，落地前需要用户确认。
 
 ## 2. 当前水线（唯一基准）
 
