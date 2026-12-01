@@ -354,10 +354,10 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `a623690dc74e0b2b65c2e9084eda492def3b57034a5912132f61cf6b486bd571`
+指纹 `787f960482ed0adc8125434bffd8c59628bbe29bc0302ba22b54b3f2dde312a4`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。§2 的全量读数在代码相同的
-`30df366e7d6898ad0f6beba23effa095e2b205bebcf14f0912eaff3c6e63320b` 上取得；本指纹只改注释与文档，
-行为不变。
+`30df366e7d6898ad0f6beba23effa095e2b205bebcf14f0912eaff3c6e63320b` 上取得；`a623690d` 只改注释与文档，
+本指纹再把 `ReadGroup` 改名为 `ReaderGroup`，均不改变行为。
 
 本水线的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **760/760 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
