@@ -428,7 +428,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `229f820e6461a1036cf669e03303595084653ab9341a734bc87d6d05b26a12cd`
+指纹 `f0c26c96365d09671bbe419216987e87263f9183511fdb9c6c42ec5ef8fe751f`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本指纹上的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
