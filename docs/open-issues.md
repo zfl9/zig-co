@@ -10,6 +10,11 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
+**当前处理顺序（用户裁定 2026-12-01）**：计数口径（只读仪器）→ `value_container` 按投递点分组 →
+`alloc` 同段 load 转发（`.stack` 与 `.frame` 共用一个判据）→ preheader 后二次收口 → cleanup 的窄
+可用性查询（通用 `entry`／`cleanup_entry` 与 cleanup reader 共享）→ 非 reader 锚点 → zfn 调试信息。
+`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
   `SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
@@ -158,6 +163,8 @@
   专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
   cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
 - **状态**：只记录方向，待逐条分析；不是已决定方案。
+- **裁定（用户裁定 2026-12-01）**：暂不实施；先按窄查询推进通用 `entry`／`cleanup_entry` 与 cleanup
+  reader 共享。重开时按上面的待分析项逐条举证。
 
 ### 通用 load 引擎：单写槽的边界
 
@@ -233,6 +240,9 @@
   `check-log-schema.py` 与 `failure-handling.md`。语义钉子已转正：
   `tests/alloc-two-reads-same-segment.zig`；load 数钉待实现时补。
 - **live range 代价**：保留的那条 load 从第一次读活到第二次读；动态次数下降。
+- **裁定（用户裁定 2026-12-01）**：`.frame` 与 `.stack` 共用同一判据；先限定同段、单 store、两次
+  load 之间无 store／未知 call／写内存指令，派生地址不合并。`.frame` 可能因地址逃逸进帧，别名
+  证明比 `.stack` 更强；证据不足时退回 per-load，不按放置档位另写一套规则。
 
 ### load 计数口径：uses/loads 只覆盖三个来源
 
@@ -251,6 +261,14 @@
 - **验收与钉子**：同一个语料、同一组 unit 上，事件合计与 IR 统计逐项相等；至少覆盖本文件里参数 body、
   container、alloc 三类形状。没有这条之前，任何“load 已最优”的结论都只能引用 IR 取证，不能引用
   `uses/loads`。
+- **裁定（用户裁定 2026-12-01）**：先做只读仪器（A），不先扩事件；仪器放
+  `work/tools/instruments/` 并长期保留。`value_container`／`alloc` 的稳定口径在各自落地后，再评估
+  是否升级为 `value-container-load`／`alloc-load` 事件。
+- **落地（2026-12-01）**：`work/tools/instruments/slot-load-census.py` 已加入：按 `frame[N]`／
+  `alloca` 统计 load、非 debug use、store 与 dead load，cast/GEP 跟随，无法归因的指针进 `other`。
+  首轮三例 per-case pre run 验证了 container／alloc 的 alloca 各 2 条 load、参数 worker 的
+  `frame[2]` 1 条 entry load。剩余：在 `value_container`／`alloc` 落地时用该仪器把 pin 读数与 IR
+  对账；事件化待稳定后再评估。
 
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
@@ -258,6 +276,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
+- **顺序（用户裁定 2026-12-01）**：最后做；先完成 load 主线。
 - **现状（控制流）**：lowered zfn 的 DWARF 有 `DW_TAG_subprogram` 与完整行表，`b <zfn>`、
   `b file:line`、跨 `@yield` 的续点断点都能命中；一次 drive 内的 `bt` 是正常正向链
   （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
