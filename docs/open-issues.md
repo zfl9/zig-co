@@ -371,7 +371,14 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
   `@resume`/`@cancel` 只在 root 处经 `t.entry` 做一次间接调用；`zcall` 是直接调用。
   gdb 实测在 leaf 的局部行断下得到 `#0 leaf`、`#1 mid`、`#2 main`，
-  resume 后在 leaf 续点再断仍是同一条链。
+  resume 后在 leaf 续点再断仍是同一条链。注意 `b <zfn>` 落在函数入口：每次 drive 重新进入该
+  zfn 都会命中，不是每次逻辑调用一次；实测断在 leaf 入口时，初始 spawn 与下一次 `@resume`
+  各命中一次。
+- **现状（单步与行表）**：`finish` 在 `@yield` 上返回的是 `DriveStatus.yielded`，不是函数完成；
+  `next`/`step` 跨挂起点时可能先停在 yielded-return 路径或驱动侧，源行看起来会跳回/跳前。
+  `disassemble /m` 的块按发射序排列，行号不保证源码顺序（实测 `return` 块排在 `var` 块之前）；
+  dispatch、zcall setup、cancel guard 没有自己的源码行，会继承最近的 `dbg_stmt`。控制流正确，
+  但停点不能按普通 fn 的单步直觉解释。
 - **现状（数据面）**：`info args` 报 `No arguments`，`info locals` 报 `No locals`，
   `p <param>`／`p <local>` 报 `No symbol`。三处原因：
   1. `Emitter.emitBody` 对 `.dbg_var_val`／`.dbg_var_ptr`／`.dbg_arg_inline` 全部不发射，只保留
@@ -381,11 +388,17 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
      hidden `(task, frame, result)` 也无名并被 backend 跳过（`src/codegen/llvm.zig` 的 `airArg`）。
   3. `frame` 是堆上匿名 tuple，参数/局部在 `frame.params`／`frame.locals`，`frame` 参数本身是
      擦除的 `*anyopaque`；没有字段名与 `DW_AT_location`。`FrameLayout` 的
-     `pc`/`params`/`locals`/`child` 只存在于 pass 内部。
+     `pc`/`params`/`locals`/`child` 只存在于 pass 内部。同一原因也覆盖 zfn 内被 inline 的普通
+     函数：`dbg_inline_block` 仍发射，但 `dbg_arg_inline` 被丢，内联参数同样没有名字。
 - **现状（挂起）**：挂起后没有原生栈，`bt` 看不到 parked task；在普通调用者里 `p *task` 可读 head
   （`state`、`alloc_align`、`alloc_size`、`entry`、`canceling`），但在 zfn 内 `p task` 失败
   （hidden 参数无名）。帧内数据确实在 `task + alignForward(@sizeOf(@Task()), alloc_align)` 之后；
   手工按偏移能读出 `pc`、参数与 locals，但没有符号名与类型。
+- **现状（多任务与路径）**：编译器和运行期没有 task 注册表；`info threads` 只有 OS 线程，
+  parked task 不在任何原生栈里，`bt` 只显示当前 drive。同一线程可有多个 task，同一 task 的不同
+  drive 可以在不同线程执行，所以线程也不是 task 身份；嵌套 `@spawn` 的首次 drive 会把子 task 链
+  叠在父 task 链上面，没有 task 边界帧。defer/errdefer cleanup 与 cancel arm 被扁平进同一个
+  lowered 函数，断在 cleanup 里 `bt` 也不能区分正常 return、cancel 回卷还是错误路径。
 - **机理**：`zcall` 直接调用与挂起逐级 `return` 是 `bt` 正常的原因；drop `dbg_var_*` 是为了避免
   扁平化后记录悬挂在已删/已搬的指令上，但当前把所有变量记录都丢掉，超出 hidden triple 的范围。
   `check-zfn-hidden-debug.py` 现在把 lowered zfn body 钉成“完全没有 debug intrinsic/record”，
@@ -400,14 +413,18 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
      不承诺恢复成栈帧。
   4. 重新划门：hidden triple 的“无 debug home”与“用户变量无 debug info”分开；保留 control
      函数（普通 fn 的命名参数）作为不回归的对照。
+  5. 给合成块一个稳定的源码归属或显式的人工标记，并把入口断点、续点断点、`finish` 的
+     `yielded` 语义写进调试说明；至少让用户能区分“首次进入”和“resume 重入”。
 - **验收与钉子**：一个带参数、`var`、`const`、跨 `@yield` 的 zfn，在 gdb/lldb 下断在 yield 前后，
   `info args`/`info locals`/`p` 都要给出源码名和值；`bt` 链保持 `leaf <- compositor <- root <- driver`；
   同一文件的普通 fn 仍能 `p` 参数（对照）。若用 IR 门，pre-opt IR 中这些变量要有对应的 debug
   record，而不是只断“没有 record”。挂起态至少提供一种可重复的读取方式（task 指针 + 帧版式），
   但测试不能要求 `bt` 显示 parked task。
 - **边界**：这是 debug-info 生成问题，不是 zfn ABI 或运行时语义问题；优化构建的
-  inline/optimized-out 变量按普通 fn 的规则处理，不作为门的对象。改 `check-zfn-hidden-debug.py`
-  和任何“无 record”断言属于测试口径变更，落地前需要用户确认。
+  inline/optimized-out 变量按普通 fn 的规则处理，不作为门的对象。没有源码变量名时，`watch`/
+  `set var` 对 zfn 局部不可用；经调试器直接调用 lowered zfn 或 `t.entry` 会绕过 drive/状态机，
+  属于 UB。改 `check-zfn-hidden-debug.py` 和任何“无 record”断言属于测试口径变更，落地前需要
+  用户确认。
 
 ## 2. 当前水线（唯一基准）
 
