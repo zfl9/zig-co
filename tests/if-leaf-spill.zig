@@ -1,4 +1,4 @@
-// Boundary 2b: a suspend in an if branch inside a leaf plus a pure Air value across the suspend
+// Boundary 2b: a suspend in an if branch inside a leaf plus a pure AIR value across the suspend
 // (the store@D shape: D dominates S before the if).
 // Status (Slice B landed): PASS, RUN=0 (v=5: x=6, g=6 -> yield -> 12; v=0: no suspend, passthrough
 // 2, empty-else arm).

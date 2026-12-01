@@ -1,5 +1,5 @@
 // accepted minimal ring: a single straight-line suspend plus zero spill (a global variable, no
-// cross-suspend Air value).
+// cross-suspend AIR value).
 // Expect: PASS, RUN=0 (g: 1 -> 11; done after one yield).
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;

@@ -1,4 +1,4 @@
-// Boundary survey bnd-nested-def-use: an ordinary Air value defined before the yield in a loop body,
+// Boundary survey bnd-nested-def-use: an ordinary AIR value defined before the yield in a loop body,
 // consumed after the yield by a deeply nested use point inside a container (a switch arm).
 // Pairs with bnd-event-loop (where the yield value is consumed by a deep use point): this one is
 // the same positioning for a general def.

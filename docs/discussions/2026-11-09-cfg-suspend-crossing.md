@@ -24,7 +24,7 @@
 
 | 站点（现行函数名） | 旧子句 | 今天 |
 |---|---|---|
-| Air 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
+| AIR 值 spill 集合 | `use_seg <= def_seg and !loop_carried_clause` ⇒ 无需槽 | `crossesSuspend` |
 | spill 改写 | 同一子句 ⇒ 不改写该读 | 同一由 `crossesSuspend` 建立的 `SpillRecord` |
 | `zcall` 结果 / `@yield` resume 值 | `use_seg != def_seg + 1` ⇒ frame | `liveAcrossSuspend(.z_value)` |
 | value container | 所有读共享同一段，且挂起点不在读之后 | `liveAcrossSuspend(.container)`，锚在投递点 |

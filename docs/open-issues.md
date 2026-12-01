@@ -7,18 +7,18 @@
 
 ## 1. 当前 open 条目
 
-本轮 load 放置评估留下的事项，待逐条讨论判据与处理顺序。共同背景：
+load 放置评估留下的事项，待逐条讨论判据与处理顺序。共同背景：
 
 - pass 的 load 共享引擎目前只覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result`
   三个来源（`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`）。`.params` 仍走
   `ParamReaders` 的四态分类，`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
   组表。
-- 用户在本轮评估中确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
+- 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
 - 现有 `uses/loads` 读数只覆盖三个来源，`.params` 的 body load、container 的读回 load、`alloc` 的用户
   load 都不在事件口径内；判断“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径缺口单独
   记在最后一节。
-- 本轮特别标记的三处：container／alloc 的 per-reader（live range 最短、load 数最多）、参数
+- 特别标记的三处：container／alloc 的 per-reader（live range 最短、load 数最多）、参数
   body reader 与 cycle reader 不共享、framed resume 在 save 后重复读槽；对应条目在下面。
 
 ### 参数：body reader 与 cycle reader 不共享
@@ -247,15 +247,15 @@
 - **待分析**：`canceling` 条件能否由 Sema 生成（它现在是 ABI／lowering 概念）；cancel 边是否仍需
   专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
   cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
-- **状态**：只记录方向，明天详细分析；不是已决定方案。
+- **状态**：只记录方向，待逐条分析；不是已决定方案。
 
 ### 通用 load 引擎：单写槽的边界
 
 - **目标**：对“可证明的单一写点 + 多个 reader”的槽，按组选择锚点；动态执行次数优先，同次数下
   live range 最短；`preheader` 是允许在零迭代/条件路径上多执行的例外。
-- **引擎输入**：storage、writes、availability、同段可直接引用的 Air 值（`Air.Inst.Ref`）、rewrite points。
-  这里的“同段直接值”是 `Air.Inst.Ref`——要么指向 InternPool 的编译期常量，要么指向 Air 指令结果；
-  它只是 Air 的操作数引用，没有 phi／重命名概念。写点不是单一 AIR 指令，或写点不唯一的来源，先不进
+- **引擎输入**：storage、writes、availability、同段可直接引用的 AIR 值（`Air.Inst.Ref`）、rewrite points。
+  这里的“同段直接值”是 `Air.Inst.Ref`——要么指向 InternPool 的编译期常量，要么指向 AIR 指令结果；
+  它只是 AIR 操作数的引用，没有 phi／重命名概念。写点不是单一 AIR 指令，或写点不唯一的来源，先不进
   这个引擎。
 - **源分类**：
 
@@ -365,11 +365,11 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `807bbb14f7a9f74db3a9d7bcca830505500ed955273188f3c61c37c223d35752`
+指纹 `229f820e6461a1036cf669e03303595084653ab9341a734bc87d6d05b26a12cd`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本指纹上的读数（2026-11-30）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **750/750 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+本指纹上的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+全量 `./work/run-tests.sh` **760/760 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **129/129**（`z_lowering` 过滤 **80/80**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
@@ -378,8 +378,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
 （`.br` 臂改读 `fallThrough`）：`suspension-graph-arms` 仍绿（tag 集合未变），全量语料在该断言处
-报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复 750/750。该尾巴不在本水线里，只是这条判据的
-一次性取证（读数归 git）。
+报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复全绿（取证时语料 750 例）。该尾巴不在本水线里，
+只是这条判据的一次性取证（读数归 git）。
 
 发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
 指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
