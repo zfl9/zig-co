@@ -193,7 +193,7 @@ const LoadAnchorKind = enum {
 /// reader, the cycle container whose preheader carries it, the prologue material, or a cleanup
 /// body's first member -- and every member is redirected to that load. `absorbed` marks a group
 /// whose members moved to the entry group: it lays nothing down and every total skips it.
-const ReadGroup = struct {
+const ReaderGroup = struct {
     anchor: LoadAnchor,
     kind: LoadAnchorKind,
     members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -202,15 +202,15 @@ const ReadGroup = struct {
 
 /// One definition's readers split into the groups their loads serve. The groups are built from the
 /// readers' emission positions, so a later group's anchor is a later point in the emission order.
-pub const ReadGroups = struct {
-    groups: std.ArrayListUnmanaged(ReadGroup) = .empty,
+pub const ReaderGroups = struct {
+    groups: std.ArrayListUnmanaged(ReaderGroup) = .empty,
 
-    pub fn deinit(self: *ReadGroups, gpa: std.mem.Allocator) void {
+    pub fn deinit(self: *ReaderGroups, gpa: std.mem.Allocator) void {
         for (self.groups.items) |*group| group.members.deinit(gpa);
         self.groups.deinit(gpa);
     }
 
-    fn totalMembers(self: *const ReadGroups) u32 {
+    fn totalMembers(self: *const ReaderGroups) u32 {
         var total: u32 = 0;
         for (self.groups.items) |group| {
             if (group.absorbed) continue;
@@ -220,7 +220,7 @@ pub const ReadGroups = struct {
     }
 
     /// The number of loads these groups lay down: one per non-absorbed group.
-    fn loadCount(self: *const ReadGroups) u32 {
+    fn loadCount(self: *const ReaderGroups) u32 {
         var total: u32 = 0;
         for (self.groups.items) |group| {
             if (!group.absorbed) total += 1;
@@ -233,7 +233,7 @@ pub const ReadGroups = struct {
     /// order the groups were created in (a preheader group is created after the body group it
     /// shares the definition with). The entry anchor sorts before every instruction: its load is
     /// laid down in the prologue material, ahead of the entry dispatch.
-    fn firstGroup(self: *const ReadGroups, pos_of: *const InstTable) ?usize {
+    fn firstGroup(self: *const ReaderGroups, pos_of: *const InstTable) ?usize {
         var best: ?usize = null;
         var best_rank: u8 = 0;
         var best_node: u32 = 0;
@@ -357,7 +357,7 @@ fn partitionReaders(
 /// of the entry dispatch, is safe to reuse from a cleanup body: every other load stands after some
 /// drive root, and a drive that resumes at a continuation past that root reaches the cleanup body
 /// without running it. This is also why a cleanup body never reuses a body or preheader load.
-fn entryGroup(groups: *const ReadGroups) ?usize {
+fn entryGroup(groups: *const ReaderGroups) ?usize {
     for (groups.groups.items, 0..) |group, index| {
         if (group.absorbed) continue;
         switch (group.anchor) {
@@ -529,7 +529,7 @@ pub fn groupReaders(
     readers: []Air.Inst.Index,
     unshared: LoadAnchorKind,
     entry_root: u32,
-) FailureChannel.Error!ReadGroups {
+) FailureChannel.Error!ReaderGroups {
     var groups = try self.groupByBody(readers, unshared, null);
     errdefer groups.deinit(self.gpa);
     for (groups.groups.items) |*group| {
@@ -567,7 +567,7 @@ pub fn groupByBody(
     readers: []Air.Inst.Index,
     unshared: LoadAnchorKind,
     delivered_by: ?Air.Inst.Index,
-) FailureChannel.Error!ReadGroups {
+) FailureChannel.Error!ReaderGroups {
     const pos_of = &self.emission_order.pos_of;
     // Sorting by emission position is what makes "the earlier reader is the anchor" true; the users
     // index reports readers in instruction order, which is not emission order once a container's
@@ -581,7 +581,7 @@ pub fn groupByBody(
             return a_node < b_node;
         }
     }.lessThan);
-    var groups: ReadGroups = .{};
+    var groups: ReaderGroups = .{};
     errdefer groups.deinit(self.gpa);
     for (readers) |reader| {
         // The groups are in anchor order, so the last covering group is the one whose load sits
@@ -663,7 +663,7 @@ fn preheaderAdmissible(
 /// The frequency argument is positional, not measured: the anchor is the container and the members
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
 /// iteration, and the write that fills the slot runs at least as often.
-fn preheaderFor(self: SlotLoads, group: *const ReadGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
+fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
     const pos_of = &self.emission_order.pos_of;
     var container: ?Air.Inst.Index = null;
     for (group.members.items) |member| {
@@ -720,7 +720,7 @@ pub fn installGroupedLoads(
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
-    groups: *const ReadGroups,
+    groups: *const ReaderGroups,
     on_refuse: ?*const fn (reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
 ) FailureChannel.Error!LoadSummary {
     var walker: RefRewriter = .{ .sema = self.sema };

@@ -452,7 +452,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             try readers.append(self.gpa, user);
         }
         if (readers.items.len == 0) continue;
-        var groups: SlotLoads.ReadGroups = .{};
+        var groups: SlotLoads.ReaderGroups = .{};
         defer groups.deinit(self.gpa);
         if (self.layout.call_result_stack.contains(z_inst)) {
             // Every read is in the segment the callee wrote the result in (`SlotLayout.callResult`

@@ -244,7 +244,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
   自己的 collect，共用 `groupReaders`／`preheaderFor`（位置判据差异见 §9，守卫本身见 §6），**没有**
   合并成一个内部 `switch (source)` 的大函数。段入口锚点退役后，“多 reader 用哪个锚点”只剩这一组
   判据（§10 第 9 步）。
-- 引擎抽一份：`ReadGroup`/`ReadGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
+- 引擎抽一份：`ReaderGroup`/`ReaderGroups`（组表 ＋ `totalMembers`/`firstGroup`）、每锚点一条 load ＋
   全组 `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`；每个调用方打印自己的
   计数行（`register-value-load`／`resume-value-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
   `check-log-schema.py` 只认字面格式串。`redirectRead` 的 `alwaysAssert` 就是“每个组员的重定向真的
