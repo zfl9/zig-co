@@ -1,6 +1,6 @@
 # 帧槽 load 共享：把 per-reader load 收成 per-group load
 
-> 记录日期 2026-11-28。对象是 `src/z_lowering/` 的 `BodyPrologue.emitSpills`／`placeSlotReads`、
+> 记录日期 2026-11-28。对象是 `src/z_lowering/` 的 `BodyPrologue.emitSpills`／`insertSlotLoads`、
 > `SuspensionGraph.isSameSegment`／`hasCycleWithinDrive`／`driveRootsAtOrBefore`、`SpliceTables.LoadsBefore`、
 > `Emitter.emitLoadsFor`。**设计记录，不作判据**：落地后机制进源码注释，规则进 `docs/maintenance.md`，
 > 读数进 `docs/perf-baseline.md`；现行规则以 `z-spec.md` 与源码注释为准。
@@ -24,7 +24,7 @@
   **刻意不声明 `noalias`**（理由在 `EmittedBody.assertHiddenRegionsStayTyped` 的 doc），且相邻 use 之间
   常隔 `zcall`、cancel 门、`zspawn` 这类调用与 store。多读一次帧槽 LLVM 既不能证明同址也不能跨调用
   保活，所以共享必须由 pass 自己做，不能指望 GVN。
-- **形参是特例**：`placeSlotReads` 的放置（body——覆盖 anchor 的最早 reader／cleanup entry／容器
+- **形参是特例**：`insertSlotLoads` 的放置（body——覆盖 anchor 的最早 reader／cleanup entry／容器
   preheader／entry 回退）已经证明这套“按执行位置分组、每组一条 load、组内全部重定向”是可行的。spill 路径
   与它的差别不在发射能力（两者共用 `LoadsBefore`／`redirectRead`／`assertSplicesLaid`，body 分组
   现在也共用 `groupByBody`），而在**分组判据**：形参槽在 body 跑第一句之前就由调用者写好，spill 槽
@@ -58,7 +58,7 @@
   load；不共享的形态仍是一 reader 一条，`uses/loads` 的差就是共享规模。
 - users index 对一条指令内重复出现的同一个 def 只算一个 user，所以 `x + x` 是 1 个 reader、2 次使用，
   不是 2 条 load。**收益只来自跨不同 user 的共享**，验收时不要拿 `x + x` 当正例。
-- 形参走 `placeSlotReads`：它按 cleanup 域分组、`groupByBody` 选 anchor、重复 anchor 提升到容器
+- 形参走 `insertSlotLoads`：它按 cleanup 域分组、`groupByBody` 选 anchor、重复 anchor 提升到容器
   preheader 或 entry，每组一条 load，`redirectRead` 全组 reader，并由 `redirectUses`／`auditUses`
   证明没有漏掉的 use。它与 spill 的差别在可用性模型（`SlotWrite`／`SlotAvailability`），不在发射
   引擎：两者共用 `loads_before`／`redirectRead`／`assertSplicesLaid`。
@@ -227,7 +227,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 
 值得记下的是“频率”在这里为什么**不是**正确性判据。看上去危险的形状是“def 在环内每轮重写槽、use 在环
 后读到上一轮的值”，但它要求同一个值既在环内定义、又在环外被读，而这在语言层面构造不出来：能跨环
-内外被读的只有 `var`（`alloc`，走 promotion）与形参（走 `placeSlotReads`），一个寄存器值的作用域不会
+内外被读的只有 `var`（`alloc`，走 promotion）与形参（走 `insertSlotLoads`），一个寄存器值的作用域不会
 越过它所在的 body。所以规则 A／B 下锚点与组员处在同一迭代层次，`hasCycleWithinDrive(def)` 的真假不
 改变共享的正确性——它只可能影响代价，而迭代次数相同使代价也相同。
 
@@ -248,7 +248,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
   全组 `redirectRead`，由 `installGroupedLoads` 统一发射并返回 `LoadSummary`；每个调用方打印自己的
   计数行（`register-value-load`／`resume-value-load`／`call-result-load`），因为事件名必须是 `log` 调用处的字面量，
   `check-log-schema.py` 只认字面格式串。`redirectRead` 的 `alwaysAssert` 就是“每个组员的重定向真的
-  落到了引用”那条断言。帧槽来源的 collect 仍各自做，形参从 `placeSlotReads` 进入；两边共用
+  落到了引用”那条断言。帧槽来源的 collect 仍各自做，形参从 `insertSlotLoads` 进入；两边共用
   `groupByBody`／`preheaderFor`／`installGroupedLoads`，差异只在可用性模型。
 - 复用 `loads_before`／`redirectRead`／`assertSplicesLaid` 一行都没新加机制。锚点必须是
   `emission_order.order` 里的指令（规则 A 的锚点是 reader，规则 B 的是容器，两者都在）；若将来引入

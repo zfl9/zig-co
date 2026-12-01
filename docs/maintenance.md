@@ -308,7 +308,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 #### 1.2.8 改形参 load 放置
 
 有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行位置放置。
-形参是 `BodyPrologue.placeSlotReads` 的第一个来源：引擎只读 `SlotPlacement`（`def`／`ty`／`ptr`／
+形参是 `BodyPrologue.insertSlotLoads` 的第一个来源：引擎只读 `SlotReadSpec`（`def`／`ty`／`ptr`／
 `write`／`availability`／`unshared`）与 reader 集，不按来源分支。`write = .before_body` 表示槽在首驱
 之前已由调用者写好；`availability = .{ .at_entry = true, .at_cleanup = .unconditional }` 表示每个
 drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源走 `groupReaders`，形参走同一份
@@ -325,7 +325,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   reader（`user == container`）：头的读是 head label 之前的初始 store，dispatch 跳到 head label
   不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
-  `placeSlotReads` 按 body id 分组 reader。cleanup 只由 cancel arm 进入一次，不查 owning zcall site
+  `insertSlotLoads` 按 body id 分组 reader。cleanup 只由 cancel arm 进入一次，不查 owning zcall site
   的环频率，也不因 cleanup 内部循环退回序言。**只有 entry load 可以复用**：它在 entry dispatch
   之前，每个 drive 都执行；body／preheader load 都站在某个 drive root 之后，从 continuation 进入的
   drive 可能没执行它，所以 cleanup 组不能复用它。没有 entry load 时，
@@ -334,7 +334,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   在环外的组已经每 drive 至多执行一次，它覆盖的环内 reader 不需要 preheader；只有 anchor 自己在环内
   的组才有频率可换。`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、
   属主链断/环都是内部不变量（`abortCompilation`），不是可回退的答案。
-- 放置规则（`BodyPrologue.placeSlotReads`）：
+- 放置规则（`BodyPrologue.insertSlotLoads`）：
   1. `partitionReaders` 按 `cleanupOwner` 把 reader 分成普通组与每个 cleanup body；
   2. 普通 reader 按发射序排序后走 `groupByBody`（`anchorDominatesReader` + `anchorReachesInSegment`；
      同一 body 是最早 reader 的特例，祖先 body 的 anchor 覆盖子 body）；

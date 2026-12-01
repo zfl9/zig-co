@@ -95,7 +95,7 @@ const SlotAvailability = struct {
 
 /// One source's storage and availability answers. `ptr` is laid down by the caller; the engine adds
 /// only loads and redirects readers.
-const SlotPlacement = struct {
+const SlotReadSpec = struct {
     def: Air.Inst.Index,
     ty: Type,
     ptr: Air.Inst.Index,
@@ -137,12 +137,12 @@ const CleanupReaders = struct {
 
 /// Why one repeating group lost the preheader load. The token is reported only when the group
 /// falls back to an entry load; the two answers are the two proofs `preheaderAdmissible` asks.
-const PlacementReason = enum {
+const PreheaderVerdict = enum {
     admissible,
     root_not_before,
     anchor_crosses_suspend,
 
-    fn token(self: PlacementReason) []const u8 {
+    fn token(self: PreheaderVerdict) []const u8 {
         return switch (self) {
             .admissible => "admissible",
             .root_not_before => "root-not-before",
@@ -157,15 +157,15 @@ const PlacementReason = enum {
 /// after the container).
 const PreheaderOutcome = union(enum) {
     chosen: Air.Inst.Index,
-    refused: PlacementReason,
+    refused: PreheaderVerdict,
     ineligible,
 };
 
 /// What one slot's placement came to: the first load's identity and totals, plus the reason an
 /// entry fallback recorded.
-const PlacementSummary = struct {
+const SlotReadSummary = struct {
     load: LoadSummary,
-    reason: ?PlacementReason,
+    reason: ?PreheaderVerdict,
 };
 
 /// Index of the cleanup group for one body, appending the group when this is its first reader.
@@ -242,12 +242,12 @@ fn entryGroup(groups: *const ReadGroups) ?usize {
 /// drive that resumes at a continuation past that root reaches the cleanup body without running it;
 /// the entry load is the one placement laid down before the entry dispatch and therefore runs on
 /// every drive.
-fn placeSlotReads(
+fn insertSlotLoads(
     self: *BodyPrologue,
-    slot: SlotPlacement,
+    slot: SlotReadSpec,
     readers: []Air.Inst.Index,
     entry_root: u32,
-) FailureChannel.Error!PlacementSummary {
+) FailureChannel.Error!SlotReadSummary {
     var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer ordinary.deinit(self.gpa);
     var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
@@ -262,7 +262,7 @@ fn placeSlotReads(
 
     var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer entry_members.deinit(self.gpa);
-    var entry_reason: ?PlacementReason = null;
+    var entry_reason: ?PreheaderVerdict = null;
     for (groups.groups.items) |*group| {
         const anchor = switch (group.anchor) {
             .inst => |inst| inst,
@@ -333,7 +333,7 @@ fn placeSlotReads(
     const load = try self.installGroupedLoads(slot.def, slot.ty, slot.ptr, &groups, null);
     // A container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
-    const reason: ?PlacementReason = switch (load.kind) {
+    const reason: ?PreheaderVerdict = switch (load.kind) {
         .entry => entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
         .container => .admissible,
         else => null,
@@ -373,7 +373,7 @@ fn rewriteParamReaders(
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
     const arg_ty = AirView.dataOf(self.sema, arg_inst).arg.ty.toType();
-    const placement = try self.placeSlotReads(.{
+    const placement = try self.insertSlotLoads(.{
         .def = arg_inst,
         .ty = arg_ty,
         .ptr = field_ptr,
@@ -972,7 +972,7 @@ const ReadGroups = struct {
 ///
 /// Every frame-slot source takes this wrapper. The parameter source drives `groupByBody` and
 /// `preheaderFor` itself, because a repeating group that loses the preheader falls back to the
-/// entry load instead of staying at its body anchor (`placeSlotReads`).
+/// entry load instead of staying at its body anchor (`insertSlotLoads`).
 fn groupReaders(
     self: *BodyPrologue,
     write: SlotWrite,
@@ -1062,7 +1062,7 @@ fn groupByBody(
 
 /// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the
 /// two proofs refused it. Both paths place through this one answer: a parameter's repeated group
-/// (`placeSlotReads`) and every group `preheaderFor` moves.
+/// (`insertSlotLoads`) and every group `preheaderFor` moves.
 ///
 /// A root past the container means a drive can resume there without running the container's own
 /// instruction, so a load hung on the container would not have run. A root *at* the container is
@@ -1087,7 +1087,7 @@ fn preheaderAdmissible(
     container: Air.Inst.Index,
     member: Air.Inst.Index,
     entry_root: u32,
-) PlacementReason {
+) PreheaderVerdict {
     if (member == container) return .admissible;
     const pos_of = &self.emission_order.pos_of;
     const container_node = pos_of.get(container) orelse

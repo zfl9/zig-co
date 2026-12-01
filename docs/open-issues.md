@@ -12,7 +12,7 @@
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`BodyPrologue.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
-  `BodyPrologue.placeSlotReads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
+  `BodyPrologue.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
   cleanup_entry 四个锚点）。`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
   组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
@@ -29,7 +29,7 @@
   参数在两个顺序循环各读一次时，每个容器各一条 preheader load；`call-result` 的 `.stack` 在两个顺序
   循环各读一次时也一样。两个循环都无条件进入时，第一条 preheader 已经支配第二个循环，一条 load 就能
   服务两处；当前要两条。
-- **机理**：`placeSlotReads` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
+- **机理**：`insertSlotLoads` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
   没有 fixpoint。`anchorDominatesReader` 只用来给 reader 找已有组，不用来给“已移动的组”重新分组。
 - **候选修法**：`preheaderFor` 之后按最终锚点再跑一次合并：对每个组，若前面某组的最终锚点支配它的
   全部成员，且 `anchorReachesInSegment` 成立，则并入前一组。只允许前向合并；第一个容器可能被跳过时
@@ -90,7 +90,7 @@
 
 ### 通用 entry 与 cleanup_entry 锚点
 
-- **现状**：params 的 entry fallback 与 cleanup entry 是 `placeSlotReads` 的两个锚点；
+- **现状**：params 的 entry fallback 与 cleanup entry 是 `insertSlotLoads` 的两个锚点；
   `SpliceTables.LoadsBefore` 已经能登记 cleanup body 首成员，但只有 params 使用；`ReadAnchorKind`
   已有 `entry`／`cleanup_entry`（目前由 params 产出），其余来源还没有自己的可用性证明。
 - **机理**：这两个锚点不是“params 专属”，而是两个通用位置加源侧可用性证明：
@@ -131,7 +131,7 @@
 - **现状**：cleanup body 里的 `register_value`／`call_result` reader 仍按 per-reader 铺 load
   （`register-value-load`／`call-result-load` 报 `def_reader`／`continuation` 与多 load）；
   `value_container` 的读回本来就没有 load 事件，仍是 `placeReads` 的 per-reader。params 已经由
-  `placeSlotReads` 复用 entry load 或按 cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的
+  `insertSlotLoads` 复用 entry load 或按 cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的
   “首成员锚点”机制本身对任何 slot 都
   可用；差别不在 cleanup body，而在**写点是否一定在 cleanup entry 之前发生**。
 - **机理**：cleanup body 由 cancel arm 进入，不在共享图里；`SuspensionGraph` 故意没有 cancel 边，
@@ -143,7 +143,7 @@
   cleanup entry 的是在 cleanup 体内写的 value container／alloc（写点在入口之后）与 alloc 的多
   store；它们本来也不属于单写槽。resume value 的 cleanup reader 因 zfn 不能混用 `zcall` 与
   `@yield` 而不可构造。
-- **候选修法**：沿用 `placeSlotReads` 的 `partitionReaders`／`cleanupOwner`／`firstBodyMember`
+- **候选修法**：沿用 `insertSlotLoads` 的 `partitionReaders`／`cleanupOwner`／`firstBodyMember`
   收集，把 cleanup body 的 reader 按 body 分组，每条 load 注册在首成员；可用性由源提供：
   - `register_value`：单 store，要求 `anchorDominatesReader(def/store, owning zcall)`；
   - `call_result`：要求结果在 owning zcall 之前已交付（早于 defer 的已完成调用），且槽未被重写；
@@ -258,10 +258,10 @@
   已经有 entry load（例如重复 reader 触发 fallback），这里仍会再读一次。entry load 每个 drive
   都执行并支配所有 continuation，因此这个重读在“已有 entry load”的形状里是冗余的。
 - **机理**：`DeliveryPlace` 在 `rewriteStorage` 之前编译，store 目的地的 param 根按“续点重新派生”的
-  规则重放，不查 `placeSlotReads` 是否已经发过 entry load。body／preheader load 不能用于这里：resume
+  规则重放，不查 `insertSlotLoads` 是否已经发过 entry load。body／preheader load 不能用于这里：resume
   驱动从 continuation 进入，那些 load 可能没执行；只有 entry load 可以复用。
 - **候选修法**：`emitDeliveryRoot` 的 `.param` 分支先查该参数的 entry load 是否存在；存在则直接
-  使用，否则保持重新派生 + load。需要把“该参数有没有 entry load”从 `placeSlotReads` 传到 emitter
+  使用，否则保持重新派生 + load。需要把“该参数有没有 entry load”从 `insertSlotLoads` 传到 emitter
   可见的表里，且不能把它和 body／preheader 的一般 load 混用。
 - **验收与钉子**：形状“参数有 entry load，且同参数是某个 zcall 的 store 目的地”；pre-opt IR 只允许
   一条该帧字段 load。现有 `zcall-store-delivery-param-target` 与 `...-param-target-loop` 的 `direct=1`
