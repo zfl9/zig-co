@@ -354,10 +354,12 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `0b72155e684078b07ce2d1e3ecbbce3219ce90be02f49eef47b18adcf9dc1e9e`
-（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+指纹 `a623690dc74e0b2b65c2e9084eda492def3b57034a5912132f61cf6b486bd571`
+（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。§2 的全量读数在代码相同的
+`30df366e7d6898ad0f6beba23effa095e2b205bebcf14f0912eaff3c6e63320b` 上取得；本指纹只改注释与文档，
+行为不变。
 
-本指纹上的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+本水线的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **760/760 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **129/129**（`z_lowering` 过滤 **80/80**）；
