@@ -31,7 +31,9 @@ their compile logs. The four direct cases:
 The three framed cases repeat the shared shapes on a slot: the same-body group, the
 two-readers-across-a-yield shape, and the loop preheader. The anchor must stay behind the
 definition's store; the log's `anchor` and `def` are instruction indices, and the position guard is
-exactly `anchor` behind `def`.
+exactly `anchor` behind `def`. In the across-a-yield case the first read shares the save's payload
+load (it runs in the save's segment), while the second read is past the next suspension and keeps
+the slot load; its line is `uses=2 loads=1`.
 
 Direct gear: the payload pointer is found structurally -- a `getelementptr` into the task's
 `.resuming` union, whose own base is a `getelementptr` into the task parameter. The count of loads
@@ -81,7 +83,7 @@ CASES = (
     ("zfn-resume-value-load-direct-one-reader", "direct", ((1, 1),), {"def_reader"}, "one_reader"),
     ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"container"}, "loop"),
     ("zfn-resume-value-load-frame-body-first", "frame", ((2, 1),), {"body_first"}, "reader"),
-    ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 2),), {"continuation"}, "reader"),
+    ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
     ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"container"}, "preheader"),
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}

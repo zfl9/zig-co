@@ -109,6 +109,11 @@ yield_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// needs one: the next resume overwrites the payload the driver wrote, so the resume value save
 /// is what outlives it.
 yield_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
+/// Readers of a framed resume value that the save's own payload load serves directly. The save
+/// runs at the yield's continuation, so a reader laid down after it without another suspension
+/// finds this drive's value still in `.resuming`; the emitter points these readers at the save's
+/// payload load when it lays the save. Every other reader stays in the slot-load groups.
+yield_save_readers: std.AutoHashMapUnmanaged(Air.Inst.Index, std.ArrayListUnmanaged(Air.Inst.Index)) = .empty,
 /// Call sites whose done path is a pure return and whose site has no live plain defer. The
 /// cancel guard's two jobs are running that cleanup and cutting an observable tail; with neither
 /// present, its taken and skipped arms both reach the shared done exit and the drive tail still
@@ -136,6 +141,9 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.zero_width_calls.deinit(gpa);
     self.yield_frame_requests.deinit(gpa);
     self.yield_frame.deinit(gpa);
+    var save_readers_it = self.yield_save_readers.valueIterator();
+    while (save_readers_it.next()) |readers| readers.deinit(gpa);
+    self.yield_save_readers.deinit(gpa);
     self.cancel_guard_elided.deinit(gpa);
 }
 

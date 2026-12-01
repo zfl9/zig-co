@@ -569,9 +569,39 @@ fn placeGroupedYieldReads(
         try readers.append(self.gpa, user);
     }
     if (readers.items.len == 0) return;
-    var groups = try engine.groupReaders(.{ .at = inst }, readers.items, .continuation, entry_root);
+    // A reader the save reaches without another suspension still finds this drive's value in the
+    // `.resuming` payload, so it takes the save's payload load instead of a slot load. The emitter
+    // points it there when it lays the save down; a reader already emitted before that point cannot
+    // be redirected, so only a reader laid down after the yield is eligible.
+    const yield_node = self.emission_order.pos_of.get(inst) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+    var save_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer save_readers.deinit(self.gpa);
+    var slot_readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer slot_readers.deinit(self.gpa);
+    for (readers.items) |reader| {
+        const reader_node = self.emission_order.pos_of.get(reader) orelse
+            return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+        if (reader_node > yield_node and self.graph.resumeSaveReachesReader(&self.emission_order.pos_of, inst, reader)) {
+            try save_readers.append(self.gpa, reader);
+        } else {
+            try slot_readers.append(self.gpa, reader);
+        }
+    }
+    if (save_readers.items.len != 0) {
+        const entry = try self.tables.yield_save_readers.getOrPut(self.gpa, inst);
+        if (!entry.found_existing) entry.value_ptr.* = .empty;
+        try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
+    }
+    // Every reader of a framed yield crosses a further suspension, so a save with no slot reader
+    // would mean the layout chose the frame gear for a value that could stay in the payload.
+    if (slot_readers.items.len == 0) return;
+    var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
-    const summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
+    var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
+    // `uses` names every reader of the yield; the readers served by the save's payload load cost
+    // no slot load and are therefore absent from `loads`.
+    summary.uses = @intCast(readers.items.len);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),

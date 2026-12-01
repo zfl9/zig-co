@@ -566,6 +566,25 @@ pub fn anchorReachesInSegment(
     return self.classifyReadToRead(pos_of, anchor, reader).crossing == .none;
 }
 
+/// Whether a framed resume value's save reaches `reader` in one segment. The save runs at the
+/// yield's continuation, so the live range starts there and the yield's own suspension is already
+/// behind it; another suspension between the save and the reader still separates them and keeps
+/// the reader on a slot load. The caller also requires the reader to be laid down after the save:
+/// the emitter redirects these readers when it lays the save, and a reader already emitted cannot
+/// be pointed at a later load.
+pub fn resumeSaveReachesReader(
+    self: *SuspensionGraph,
+    pos_of: *const InstTable,
+    yield_inst: Air.Inst.Index,
+    reader: Air.Inst.Index,
+) bool {
+    const yield_node = pos_of.get(yield_inst) orelse return false;
+    const reader_node = pos_of.get(reader) orelse return false;
+    const start = self.resume_of[yield_node];
+    if (start == EmissionOrder.no_node) return false;
+    return self.classifyFromStart(start, EmissionOrder.no_node, no_suspend_bit, reader_node).crossing == .none;
+}
+
 /// The one-way form for a load that reads a delivered value back: like `anchorReachesInSegment`,
 /// but the delivery's own suspension does not count, because the load sits behind its
 /// continuation. A second suspension between the anchor and the reader still keeps them apart.
@@ -1669,6 +1688,29 @@ test "an anchor reaches a reader only past no suspend point" {
         &fixture.pos_of,
         @enumFromInt(3),
         @enumFromInt(2),
+    ));
+}
+
+test "a resume save reaches only readers before the next suspension" {
+    const gpa = std.testing.allocator;
+    // 0 yield -> 1 save/continuation -> 2 reader -> 3 yield -> 4 continuation -> 5 reader. The first
+    // reader runs in the save's segment; the second is past the next yield and needs the slot.
+    const edges = [_]u32{ 1, 2, 3, 4, 5 };
+    const offsets = [_]u32{ 0, 1, 2, 3, 4, 5, 5 };
+    var fixture = try SuspendCrossingFixture.init(gpa, &edges, &offsets, &.{
+        .{ .node = 0, .continuation = 1 },
+        .{ .node = 3, .continuation = 4 },
+    });
+    defer fixture.deinit(gpa);
+    try std.testing.expect(fixture.graph.resumeSaveReachesReader(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(2),
+    ));
+    try std.testing.expect(!fixture.graph.resumeSaveReachesReader(
+        &fixture.pos_of,
+        @enumFromInt(0),
+        @enumFromInt(5),
     ));
 }
 

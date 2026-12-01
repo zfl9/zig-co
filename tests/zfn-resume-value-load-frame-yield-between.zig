@@ -1,6 +1,6 @@
-// Two reads of one framed resume value with a further `@yield` between them: the resumed drive
-// enters at the continuation, so the first read's load never runs on the second read's path. Each
-// read keeps its own load.
+// Two reads of one framed resume value with a further `@yield` between them. The first read runs in
+// the save's segment and uses the save's payload load; the second read is past the next suspension,
+// so it keeps the slot load the save filled.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -442,7 +442,10 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 - reader 过滤只有一份：`SlotLoads.isEmittedRead`（`emitsNothing`、`store_filled`、容器投递的
   `br`）。两条插入路径都走它；新增一种“不是 reader”的形状时改这里，不要在两处各写一遍。
 - `resume_value` 的 `yield_frame` 半边与 register value 共用引擎，未共享的锚点报 `continuation`
-  （槽的唯一写点是 yield 续点）。
+  （槽的唯一写点是 yield 续点）。与 save 同段、且在 yield 之后发射的 reader 不铺槽 load：
+  `BodyPrologue.placeGroupedYieldReads` 把它们记进 `PlanTables.yield_save_readers`，
+  `Emitter.emitYieldResumeSave` 发出 payload load 后把它们指过去；只有跨下一个挂起点的 reader 才进
+  槽分组。事件 `uses` 数全部 reader，`loads` 只数槽 load。
 - `resume_value` 的 `yield_direct` 半边与 `yield_frame` 共用同一套分组
   （`BodyPrologue.placeDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
   payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
@@ -489,10 +492,11 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   与 `resume-value-load` 计数行，两种放置共用这个事件：4 个 direct pin（同 body 两读
   `body_first`、兄弟臂各一条 `def_reader` 且分处两个 block、单 reader 在 `if` 臂内
   `def_reader`、环内单 reader `container` 且 load 的 block 是 preheader）与 3 个 frame pin（同
-  body、夹 `@yield`、环 preheader；未共享锚点报 `continuation`）。direct 半边按“task 参数 →
-  `.resuming` union 字段 0”的 GEP 链定位 payload 指针；frame 半边按“存一次、读至少一次”的帧字段
-  定位槽（程序计数器按身份排除）。两半都断言 IR 的 load 数 == 计数行、每条 load 都被读、
-  `anchor > def`、`anchor_kind` 与落点形状。七个 pin 是
+  body、夹 `@yield`、环 preheader；未共享锚点报 `continuation`）。夹 `@yield` 的 frame pin 是
+  `uses=2 loads=1`：第一个 reader 在 save 段内，直接用 save 的 payload load；第二个 reader 跨下一个
+  yield，保留槽 load。direct 半边按“task 参数 → `.resuming` union 字段 0”的 GEP 链定位 payload
+  指针；frame 半边按“存一次、读至少一次”的帧字段定位槽（程序计数器按身份排除）。两半都断言 IR 的
+  load 数 == 计数行、每条 load 都被读、`anchor > def`、`anchor_kind` 与落点形状。七个 pin 是
   `tests/zfn-resume-value-load-{direct-same-segment,direct-if-arms,direct-one-reader,direct-loop,frame-body-first,frame-yield-between,frame-loop-body}.zig`。
 - `work/tools/gates/check-call-result-load.py`（门 `call-result-load`）读 11 个 pin 的 pre-opt IR 与
   `call-result-load` 计数行：结果指针按“child 调用的实参里，被 caller load 的那一个”定位，**按指针命

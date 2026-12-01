@@ -390,7 +390,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
-  `uses/loads` 是两种放置共同的收益观测面，`uses == loads` 就是每 reader 一条的形态。
+  `uses/loads` 是两种放置共同的收益观测面：`uses` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
+  load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `uses > loads`，而
+  `uses == loads` 仍是每 reader 一条槽 load 的形态。
   `check-resume-value-load.py`（门 `resume-value-load`）同时读 frame 与 direct 两半；同一个
   `@yield` 只会出现在其中一行。
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧

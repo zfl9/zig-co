@@ -13,6 +13,7 @@ const Delivery = @import("./Delivery.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
 const PlanTables = @import("./PlanTables.zig");
 const SlotLayout = @import("./SlotLayout.zig");
@@ -87,9 +88,9 @@ loop_switch_head: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// are reserved while a site emits, so a forward branch can target them.
 pending_yield_edges: std.ArrayListUnmanaged(PendingYieldEdge) = .empty,
 /// The tables built before the frame: the call-site map, the values that deliver through a slot,
-/// and the function-level storage the prologue rewired. Read-only from here on; the owner is
-/// `PlanTables`, and the emitter only asks it questions.
-tables: *const PlanTables,
+/// and the function-level storage the prologue rewired. The emitter reads them; the one write is
+/// relinking a call-site argument copy when a save reader is redirected.
+tables: *PlanTables,
 /// The finished frame layout: which slots exist, and the two placements that keep a delivered
 /// value out of a frame slot (its consumer's own location, an entry-zone alloca).
 layout: *const SlotLayout,
@@ -487,12 +488,16 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, contin
 /// suspension needs the save: the next resume overwrites the payload, and reading it there would
 /// silently hand the reader the next argument instead. A value read before that point is not saved
 /// at all, because the payload is where it already stands.
+///
+/// Readers the save reaches without another suspension use the payload load directly. The prologue
+/// records them by yield; pointing them here rather than at the slot is what removes the redundant
+/// slot load between the save and the first reader.
 fn emitYieldResumeSave(
     self: *Emitter,
     task_ty: Type,
     inst: Air.Inst.Index,
     slot: u32,
-) Zcu.SemaError!void {
+) FailureChannel.Error!void {
     const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
     const access = try TaskHead.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
     const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
@@ -507,6 +512,33 @@ fn emitYieldResumeSave(
     try self.emitted_body.appendSlice(self.gpa, &.{
         access.task_ptr_inst, access.state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
     });
+    try self.redirectSaveReaders(inst, payload_load);
+    return;
+}
+
+/// Point the readers the prologue assigned to the save's payload load at it. They run after the
+/// save in emission order, so the operand rewrite still lands before the reader is emitted; the
+/// call-site argument copies hold this yield as a value too and are relinked in the same walk.
+fn redirectSaveReaders(
+    self: *Emitter,
+    inst: Air.Inst.Index,
+    payload_load: Air.Inst.Index,
+) FailureChannel.Error!void {
+    const readers = self.tables.yield_save_readers.get(inst) orelse return;
+    var walker: Operands.RefRewriter = .{ .sema = self.sema };
+    for (readers.items) |reader| {
+        const outcome = try Operands.walk(&walker, reader, .{
+            .replace = .{ .old = inst, .new = payload_load.toRef() },
+        });
+        if (!outcome.ok) return self.failures.refuse(FailureChannel.instructionFailure(
+            "operand-walk",
+            AirView.tagOf(self.sema, reader),
+        ));
+        alwaysAssert(outcome.found, "a resume save reader holds no reference to the yield: reader={d}", .{
+            @intFromEnum(reader),
+        });
+        if (self.tables.call_site_of.getPtr(reader)) |site| site.relinkArg(inst, payload_load.toRef());
+    }
     return;
 }
 
