@@ -492,6 +492,85 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 4. 改日志 key/诊断文本（若最终决定改 `uses`）另开一批，先改 gate/工具/`failure-handling.md`，再改
    代码。
 
+### 文件结构与 API／逻辑归属：五个边界与两项可选拆分
+
+- **背景（2026-12-01 只读审查）**：对 `src/z_lowering.zig` 与 `src/z_lowering/` 的 36 个内部文件逐个读
+  模块 doc、公开声明与调用点，依赖图来自 source-ast 的 `@import` 事实。完整逐文件表、fan-in 读数与
+  证据在 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`；本节只留当前 open 的提案、
+  判据、落地顺序与验收。命名一致性另有 `2026-12-01-naming-review-def-use-read-place.md` 的
+  “命名一致性”节；两批改动会碰到同一批文件，落地时排在一起。
+- **为何先记录不改**：审阅期间另有 session 在改 `BodyPrologue.zig`／`Emitter.zig`／`PlanTables.zig`
+  （容器读回共享），命名审查的改名批也覆盖 `BodyPrologue`／`SlotLoads`；这些提案各自跨源码、门与
+  文档，等那两批落定后再逐项做，避免同一文件两个改动交错。
+- **总判据**：每项只回答“名字／API／逻辑归属是否让读者选错文件或选错来源”，不以文件长度或函数
+  长度为拆分理由（长函数裁定见 `closed-issues.md`）；运行期语义不变：纯改名按 §8.10 的收口跑
+  build + keyword 抽样，不跑全量矩阵；文件搬迁按各自的形状门（见落地顺序）。
+
+**主要发现（按误读风险排序）**
+
+1. **spawn 的 root frame 被写成 child frame**（`TaskSpawn`）：`resolveChildFrameType`、
+   `"child-frame-not-registered"`、`child_pc_*`、`(task, child frame, result)`，以及
+   `CallSite.appendUserParamStores` 的 doc；glossary 明确 spawn 的目标帧是 root frame，child frame
+   只指 zcall callee 的帧。改为 `resolveRootFrameType`／`root-frame-not-registered`／`root_pc_*`／
+   `(task, frame, result)`，doc 分清 spawn 的 root frame 与 emitter 的 child frame。无测试／日志
+   schema 钉该 token；纯改名。
+2. **AirView 与 AirWriter 的写入口分裂**：`setMainBody` 在 `AirWriter`，而 `setBlockBody`／
+   `appendBodyWords`／`setTag`／`setPayload`／`dataPtrOf` 在 `AirView`；`AirView` 的 doc 说
+   “view／read”，实际读写混合。把这五个声明移到 `AirWriter`，`AirView` 只留读与 body 句柄；
+   调用方（`InstLoc`／`BodyPipeline`／`TaskDrive`／`TaskHead`）已全部 import `AirWriter`，不新增依赖边。
+3. **`dispatch` 一名两义**：glossary 的 dispatch 是 entry 的 pc 派发；`PlanTables.dispatch_delivery`、
+   `Delivery.dispatchAcceptsCalleeResult`、`ResultConsumer.dispatch` 指的是 `switch_dispatch`
+   （loop switch）的槽。统一到 `loop_switch`：`loop_switch_delivery`、`loopSwitchAcceptsCalleeResult`、
+   `ResultReader.loop_switch`（与命名审查的 `ResultConsumer → ResultReader` 同批）。无日志 key。
+4. **`FrameSignature` 的归属**：它是 spawn 展开后的重建证明（相位 8），定义在 `SlotLayout`，
+   调用在 `BodyPipeline`，并让 `SlotLayout` import `TaskSpawn`——pass 内唯一一条布局层 import
+   装配模块的边。把 `FrameSignature`（`capture`／`deinit`／`assertMatches`／`MatchInputs`／`UseCheck`）
+   搬到 `FrameSignature.zig`（或 `TaskSpawn`）；新文件 import `SlotLayout`（只为四个 off-frame 集合）
+   与 `TaskSpawn`（`isExpansionInst`），不产生环；`SlotLayout` 删掉该类型与 `TaskSpawn` import
+   （约 640 行）。`src/z_lowering.zig` 的 test 注册块加新文件；文档同批。
+5. **`Delivery` 与 `PlanTables` 的环**：pass 内唯一文件环。`StoreDeliveryAdmission` 的 doc 说
+   “private to the module that owns the step table”，而 `delivery_steps` 属于 `PlanTables`；准入
+   读／写七个 `PlanTables` 字段。建议把 `CallResultTarget`／`StoreDelivery`／`StoreDestinationOrigin`／
+   `StoreDeliveryAdmission`／`settleStoreDeliveries`／`compileStoreDestination`／`paramSlotField`／
+   `storeAcceptsCalleeResult`／`targetAcceptsCalleeResult`／`dispatchAcceptsCalleeResult` 移到
+   `PlanTables`，`Delivery` 只留 place 代数（`compileDeliveryPlace` 改收 `steps` 与 `alloc_frame`
+   两个窄参数）。环消失，`SlotLayout` 改调 `PlanTables.settleStoreDeliveries`。若维持“同一张记录的
+   两半”的裁定，最低限度统一 `StoreDeliveryAdmission` 的 doc 矛盾。
+
+**可选拆分（需先判是否值得）**
+
+- `BodyPipeline.lowerTries`＋`FlatPlan.LoweredTry`＋`PlanSession.resetPlanPreservingTries`：替身的
+  类型／表／生产者／保留者／消费者分散在四个文件；新 `LoweredTry.zig` 收类型、表与生产者
+  （`PlanSession` 的重置仍归 session，它重置整个 plan）；至少先让 `FlatPlan.lowered_try_of` 与
+  `lowerTries` 的 doc 互指。
+- `AirChecks` 的 `AirSnapshot`（约 118 行，回滚机制）与模块 doc “Self-verification asserts”
+  不符：零风险先改 doc；“按 §7 单 owner”可将 snapshot 移进 `BodyPipeline` 或独立成文件，但
+  `BodyPipeline` 已有 852 行，移与不移都成立，列为可选。
+
+**不合并、不加子目录**
+
+- 不合并的文件清单与逐条理由见 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md` §4
+  （`SpillAnalysis`／`SpillRecord`、`Diagnostics`／`Pass`、`AirChecks`／`EmittedBody`、三个稠密表、
+  `SpliceTables`、`TypeFacts`／`AirView` 等）。
+- 不给 `src/z_lowering/` 加子目录：`work/tools/lib/lowering_sources.py` 的 `pass_paths` 是平铺
+  `*.zig` glob，加子目录会让新文件静默掉出所有源码门；要分层先改 `pass_paths` 并加文件数对账。
+
+**验收与落地顺序**
+
+1. 术语批（root frame、`dispatch` 一族）：纯改名，按 §8.10 跑 build + keyword 抽样；`dispatch` 与
+   `ResultConsumer` 同批，避免两次扫同一批注释。
+2. 写入口批（AirView／AirWriter）：搬 5 个声明，无新依赖；跑 `source-layout`／`unused-decls`／
+   `pub-visibility`／`import-boundaries` 四个形状门，`air-data`／`body-containers` 不读这些符号的位置。
+3. FrameSignature 批：新文件 + 门面 test 注册 + 文档；跑 `test-registration`／`test-scope`／
+   `import-boundaries`；`SlotLayout` 不再 import `TaskSpawn` 是这条落地的判据。
+4. Delivery／PlanTables 批：搬准入与目标类型，`SlotLayout` 调用点改到 `PlanTables`；跑
+   `placement-reach` 一次（它读测试与日志，不读符号位置）。
+5. 可选拆分与 `AirChecks` doc 按裁定的优先级排；不与前三批混。
+
+**决定点**：五项边界的取舍与顺序；`Delivery`／`PlanTables` 是消除环还是只修 doc 矛盾；
+`lowerTries` 是否拆；`AirSnapshot` 是否搬。五项都与运行期语义无关，但都会动 `maintenance.md` §1.0、
+architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.2）。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `136ce0586443c31a55bbf92cc2700905c4e981699af22bace83606d233cbe693`
