@@ -27,7 +27,7 @@ The grouping is keyed on the group's anchor, not on its members: a pre-loop read
 inside the loop share the pre-loop load, because that load already runs once per drive. Only a
 group that starts inside the cycle has a frequency to trade.
 
-This gate reads the pre-optimization IR of nineteen corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of twenty corpus cases. The four original shapes pin one
 reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
 the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
 pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root
@@ -104,6 +104,7 @@ CASES = (
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
     ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
     ("zfn-param-body-before-loop", "body-before-loop", 2),
+    ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -491,6 +492,19 @@ def main(argv: list[str]) -> int:
             if uses < 2:
                 sys.exit(f"{case}: the load has {uses} use(s): it serves one reader, not the body")
             expect_event(0, kind="body_first", uses=2, loads=1)
+        elif shape == "entry-load-delivery":
+            # `p`'s loop reader forces the entry load; its store destination must reuse it. The
+            # store is not a reader, so a second load at the continuation is visible only in the
+            # IR and in the field's load count, not in the `param-load` uses/loads pair.
+            field_loads = by_field.get(PARAM_FIELD_BASE, [])
+            if len(field_loads) != 1 or field_loads[0][0] != "Entry":
+                sys.exit(
+                    f"{case}: parameter field {PARAM_FIELD_BASE} has loads in "
+                    f"{[(block, line) for block, line, _ in field_loads]}, expected one in Entry"
+                )
+            event = expect_event(0, kind="entry", uses=2, loads=1)
+            if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
+                sys.exit(f"{case}: the entry load does not name a refused preheader proof")
         elif shape == "body-before-loop":
             # `n` is read only in the loop condition, so it takes the container preheader; `k` is
             # read before the loop and again inside it, and the pre-loop reader covers the loop

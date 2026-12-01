@@ -398,8 +398,13 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
             break :blk slot_ptr.toRef();
         },
         // A user parameter's value: the call setup wrote this slot before the first drive and
-        // nothing rewrites it, so the load names the caller's value on every drive.
+        // nothing rewrites it, so the load names the caller's value on every drive. When the
+        // parameter's read placement already laid down an entry load, that load is this drive's
+        // value at every continuation and the delivery names it instead of reading the field a
+        // second time. A body or preheader load does not qualify: it stands after some drive root,
+        // and a drive resuming at a continuation past that root never ran it.
         .param => |param| blk: {
+            if (self.tables.param_entry_load.get(param.arg_inst)) |entry_load| break :blk entry_load.toRef();
             const param_ptr = try FrameLayout.emitParamFieldPtr(
                 self.pt,
                 &self.writer,

@@ -358,13 +358,16 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
   指针**不靠**本节的插入。
 - **投放点的重发不是第五种插入**：`Emitter.replayDeliveryPlace` 在 continuation 上重发
-  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`slice_elem_ptr`），形参根
-  自己发 `field_ptr` + `load`
-  （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。这些指令都不登记
+  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`slice_elem_ptr`）。形参根先查
+  `PlanTables.param_entry_load`：该参数已有 entry load 时直接使用它，否则自己发 `field_ptr` + `load`
+  （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。只有 entry load 可以复用：
+  它在 entry dispatch 之前、每个 drive 都执行；body／preheader load 站在某个 drive root 之后，
+  从 continuation 进入的 drive 可能没执行。这些指令都不登记
   进 `loads_before`、不进入插入决策、也不被 all-uses sweep 看见。它们的存在由
   `StoreDestinationOrigin.rederived` 决定：改插入规则时不要顺手指望它们会跟随，改
   `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
   `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
+  `tests/zfn-param-entry-load-delivery.zig`（同一参数已有 entry load，交付复用，IR 只允许一条参数 load），
   `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
   `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`constant_or_abi_arg` 根，
   前端把 `&g.field` 折成 interned 常量，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，

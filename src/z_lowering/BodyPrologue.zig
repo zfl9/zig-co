@@ -143,6 +143,10 @@ fn rewriteParamReaders(
         });
     }
     if (summary.entry_load) |load| {
+        // The emitter re-derives a store destination's parameter root at the continuation. The
+        // entry load already names this drive's value there, so record it rather than making the
+        // delivery read the same frame field a second time.
+        try self.tables.param_entry_load.put(self.gpa, arg_inst, load);
         try self.redirectUses(inst_count, arg_inst, load.toRef(), .param_rewrite);
     } else {
         try self.auditUses(inst_count, arg_inst);

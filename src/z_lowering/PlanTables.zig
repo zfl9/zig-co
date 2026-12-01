@@ -63,6 +63,12 @@ dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .e
 /// callee writes it and every consumer reads it.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
+/// The entry load a parameter's read placement laid down, keyed by its `.arg` instruction. Only
+/// this load is legal for a delivery destination: it runs before the entry dispatch on every
+/// drive, while a body or preheader load stands after some drive root and a drive resuming at a
+/// continuation past that root never runs it. The delivery re-reads the frame field only when
+/// this table has no entry for the parameter (see `Emitter.emitDeliveryRoot`).
+param_entry_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
 /// `.alloc` are never here, both because they belong to no body.
@@ -134,6 +140,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.dispatch_delivery.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.call_result_frame_requests.deinit(gpa);
+    self.param_entry_load.deinit(gpa);
     self.alloc_insts.deinit(gpa);
     self.alloc_frame.deinit(gpa);
     self.ret_ptr_insts.deinit(gpa);

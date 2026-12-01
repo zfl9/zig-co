@@ -234,22 +234,6 @@
   `tests/alloc-two-reads-same-segment.zig`；load 数钉待实现时补。
 - **live range 代价**：保留的那条 load 从第一次读活到第二次读；动态次数下降。
 
-### 交付目的地重读 param 槽
-
-- **现状**：`Emitter.emitDeliveryRoot` 的 `.param` 分支在续点重新派生参数帧字段指针并 load；即使该参数
-  已经有 entry load（例如重复 reader 触发 fallback），这里仍会再读一次。entry load 每个 drive
-  都执行并支配所有 continuation，因此这个重读在“已有 entry load”的形状里是冗余的。
-- **机理**：`DeliveryPlace` 在 `rewriteStorage` 之前编译，store 目的地的 param 根按“续点重新派生”的
-  规则重放，不查 `insertSlotLoads` 是否已经发过 entry load。body／preheader load 不能用于这里：resume
-  驱动从 continuation 进入，那些 load 可能没执行；只有 entry load 可以复用。
-- **候选修法**：`emitDeliveryRoot` 的 `.param` 分支先查该参数的 entry load 是否存在；存在则直接
-  使用，否则保持重新派生 + load。需要把“该参数有没有 entry load”从 `insertSlotLoads` 传到 emitter
-  可见的表里，且不能把它和 body／preheader 的一般 load 混用。
-- **验收与钉子**：形状“参数有 entry load，且同参数是某个 zcall 的 store 目的地”；pre-opt IR 只允许
-  一条该帧字段 load。现有 `zcall-store-delivery-param-target` 与 `...-param-target-loop` 的 `direct=1`
-  必须保持；新增 pin 覆盖“entry load 已存在”的那一档。
-- **边界**：这是窄形状，不影响没有 entry load 的 delivery；没有 entry load 时重新派生是必需的。
-
 ### load 计数口径：uses/loads 只覆盖三个来源
 
 - **现状**：`perf-baseline.md` 的 `uses/loads` 来自 `register-value-load`、`resume-value-load`、
