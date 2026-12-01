@@ -10,22 +10,22 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-**当前处理顺序（用户裁定 2026-12-01）**：计数口径（只读仪器）→ `value_container` 按投递点分组 →
-`alloc` 同段 load 转发（`.stack` 与 `.frame` 共用一个判据）→ preheader 后二次收口 → cleanup 的窄
-可用性查询（通用 `entry`／`cleanup_entry` 与 cleanup reader 共享）→ 非 reader 锚点 → zfn 调试信息。
-`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+**当前处理顺序（用户裁定 2026-12-01）**：`alloc` 同段 load 转发（`.stack` 与 `.frame` 共用一个判据）
+→ preheader 后二次收口 → cleanup 的窄可用性查询（通用 `entry`／`cleanup_entry` 与 cleanup reader
+共享）→ 非 reader 锚点 → zfn 调试信息。计数口径的只读仪器与 `value_container` 的 `.stack` 同 body
+共同锚点分组已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
   `SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
-  cleanup_entry 四个锚点）。`value_container` 与 `alloc` 走 `placeReads`／`rewriteStorage`，都不经过
-  组表。
+  cleanup_entry 四个锚点）。`value_container` 的 `.stack` 同 body 共同锚点走 `placeSlotReads`；其
+  `.frame` 档与 `alloc` 仍走 `placeReads`／`rewriteStorage`，不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
   load 仍不在事件口径内；判断后两者“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径
   缺口单独记在最后一节。
-- 特别标记的一处：container／alloc 的 per-reader（live range 最短、load 数最多）；对应条目在下面。
+- 特别标记的一处：`.frame` container／`alloc` 的 per-reader（live range 最短、load 数最多）；对应条目在下面。
 
 ### preheader 之后的二次收口
 
@@ -116,7 +116,8 @@
 
 - **现状**：cleanup body 里的 `register_value`／`call_result` reader 仍按 per-reader 铺 load
   （`register-value-load`／`call-result-load` 报 `def_reader`／`continuation` 与多 load）；
-  `value_container` 的读回本来就没有 load 事件，仍是 `placeReads` 的 per-reader。params 已经由
+  `value_container` 的读回本来就没有 load 事件，`.stack` 同 body 的普通 reader 已按共同锚点共享，
+  但 cleanup body 里的 reader 仍走 per-reader（`placeSlotReads` 拒绝 cleanup）。params 已经由
   `insertSlotLoads` 复用 entry load 或按 cleanup body 首成员共享一条。`SpliceTables.LoadsBefore` 的
   “首成员锚点”机制本身对任何 slot 都
   可用；差别不在 cleanup body，而在**写点是否一定在 cleanup entry 之前发生**。
@@ -202,25 +203,6 @@
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
   value_container 是“每路径单写”的扩展；其余来源先要有新的写点模型，不能按单一 def 硬套。
 
-### value_container：reader 没有分组
-
-- **现状**：`BodyPrologue.placeContainerReads` 让 `SlotLoads.placeReads` 对每个 reader 发一条 load，没有组表。一个
-  `.stack` value container 在同一 body 内被读两次时，pre-opt IR 是该 alloca 的两条 load；两条之间没有
-  对同一存储的 store，一条压在第一个 reader 的 load 就能服务两条。`.stack` 的
-  `valueContainerStaysInSegment` 已经证明所有投递与读同段。
-- **机理**：`placeReads` 是 per-reader 的通用读回路径；`closed-issues.md` 的“`alloc`／`value_container`
-  两个帧槽来源的 load 共享”判词要求按投递点分组，但这条按投递点分组的分析没有实现。当前每个 reader
-  一条属于“live range 最短、load 数最多”的一端，与“动态次数优先”相反。
-- **候选修法**：按投递点分组：同一投递支配的 reader 共用一条 load，锚点取该投递后最早的 reader；
-  能证明所有投递共同支配时再考虑更早的锚点。不能跨过后续投递（后续 `br`／调用会重写槽），也不能把
-  load 提到尚未投递的路径。至少先做“同一 body、同一投递、无后续 store”的基本情形。
-- **验收与钉子**：新 pin：一个 value container 在同一 body 内被两个 reader 读，pre-opt IR 只允许一条
-  该 alloca 的 load；`value-container-placement` 的 `stack` 计数不变。container 的读回 load 没有事件，
-  需要 IR 钉或新增 load 事件（见最后一节）。语义钉子已转正：`tests/zfn-value-container-two-reads.zig`；
-  load 数钉待实现时补。
-- **live range 代价**：load 从第一个 reader 活到最后一个被服务的 reader，替代每个 reader 一条；动态
-  次数下降。
-
 ### alloc：用户 load 没有转发或合并
 
 - **现状**：`SlotLayout.promoteLocals` 把 `alloc` 分为 `.stack` 与 `.frame`；`rewriteStorage` 对
@@ -266,9 +248,9 @@
   是否升级为 `value-container-load`／`alloc-load` 事件。
 - **落地（2026-12-01）**：`work/tools/instruments/slot-load-census.py` 已加入：按 `frame[N]`／
   `alloca` 统计 load、非 debug use、store 与 dead load，cast/GEP 跟随，无法归因的指针进 `other`。
-  首轮三例 per-case pre run 验证了 container／alloc 的 alloca 各 2 条 load、参数 worker 的
-  `frame[2]` 1 条 entry load。剩余：在 `value_container`／`alloc` 落地时用该仪器把 pin 读数与 IR
-  对账；事件化待稳定后再评估。
+  首轮三例 per-case pre run 验证了 alloc 的 alloca 2 条 load、参数 worker 的 `frame[2]` 1 条 entry
+  load；`value_container` 的 alloca 在 `.stack` 共同锚点分组后由 2 条降为 1 条，`zfn-container-load`
+  门把这个读数钉住。剩余：`alloc` 落地时用该仪器把 pin 读数与 IR 对账；事件化待稳定后再评估。
 
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
@@ -492,15 +474,15 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `0b0e07dd3ff5b7aeea57eae32fee01e41badd1e96520f8bfe6c1903583504fd5`
+指纹 `136ce0586443c31a55bbf92cc2700905c4e981699af22bace83606d233cbe693`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **760/760 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **761/761 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
-`./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+`./work/gates.sh` **pass=52 red=0 skip=0 (total=52)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+**149/149**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
@@ -516,9 +498,10 @@ ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
 发布档不隐含本指纹或拒绝组通过。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 51（`register-value-load`、`resume-value-load`、
-`call-result-load` 与 `zfn-param-load` 是四条 load 路径各一道门，resume 门同时管 frame 与 direct
-两个 gear，param 门管 entry／body／container／cleanup 四个锚点）：`teeth` 与两条 IR 钉
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 52（`register-value-load`、`resume-value-load`、
+`call-result-load`、`zfn-param-load` 与 `zfn-container-load` 是五条 load 路径各一道门，resume 门同时管
+frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点，container 门管 `.stack`
+同 body 的共同锚点）：`teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
 transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应

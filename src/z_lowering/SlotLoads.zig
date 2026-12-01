@@ -885,6 +885,76 @@ pub fn placeReads(
     }
 }
 
+/// Lay down a slot's reads when the slot has more than one static write point. A container's
+/// result is written by every `br` that targets it (and by a call site whose result the callee
+/// delivers into it), so the container's readers cannot use the single-write preheader engine. This
+/// function answers the narrow common-anchor shape: when every reader is in one ordinary body and
+/// every write stands before the earliest reader, one load at that reader runs after a delivery on
+/// every path that reaches any member and serves them all. A write at or after the anchor, a reader
+/// in a child or cleanup body, or more than one body group falls back to one load per reader.
+///
+/// The all-writes-before-anchor test is what keeps a later delivery from being served by an earlier
+/// load: the write list is an over-approximation (a `br` whose operand a call or yield delivers
+/// writes no container store), so a shape this function rejects may have been safe, while a shape
+/// it accepts never reads a stale value. The same check is why the anchor is the earliest reader,
+/// not the delivery: a delivery is inside a child body and its position is not a place the
+/// emitter can hang a load on.
+pub fn placeSlotReads(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    writes: []const Air.Inst.Index,
+) FailureChannel.Error!void {
+    if (writes.len == 0) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
+    var user_cursor = self.emission_order.users.cursor(def);
+    while (user_cursor.next()) |user| {
+        if (user == def) continue;
+        if (!self.isEmittedRead(def, user)) continue;
+        try readers.append(self.gpa, user);
+    }
+    if (readers.items.len < 2) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+
+    const pos_of = &self.emission_order.pos_of;
+    const body = self.emission_order.bodyOfInst(readers.items[0]);
+    switch (self.emission_order.cleanupOwner(body)) {
+        .not_cleanup => {},
+        .body => return self.placeReads(def, def_ty, .{ .slot = slot_ptr }),
+    }
+    var anchor_node = pos_of.get(readers.items[0]) orelse abortCompilation(
+        "a reader is not in the emission order: inst={d}",
+        .{@intFromEnum(readers.items[0])},
+    );
+    for (readers.items) |reader| {
+        if (self.emission_order.bodyOfInst(reader) != body) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+        const node = pos_of.get(reader) orelse abortCompilation(
+            "a reader is not in the emission order: inst={d}",
+            .{@intFromEnum(reader)},
+        );
+        if (node < anchor_node) anchor_node = node;
+    }
+    for (writes) |write| {
+        const node = pos_of.get(write) orelse abortCompilation(
+            "a slot write is not in the emission order: inst={d}",
+            .{@intFromEnum(write)},
+        );
+        if (node >= anchor_node) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    }
+
+    // Every reader is in the anchor's body and every write is behind the anchor, so the body
+    // grouping has exactly one covering group; a second group would mean a reader the anchor does
+    // not dominate, which the same-body test above should already have excluded.
+    var groups = try self.groupByBody(readers.items, .body_first, null);
+    defer groups.deinit(self.gpa);
+    if (groups.groups.items.len != 1) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    const group = &groups.groups.items[0];
+    if (group.members.items.len != readers.items.len) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    _ = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
+}
+
 /// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a
 /// load is never hung on an instruction that reads nothing. A record the emitter lays no
 /// instruction down for is not a reader (the flattening drops it, and a load in front of it would

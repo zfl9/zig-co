@@ -17,7 +17,7 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
-#     the register-value-load, resume-value-load, call-result-load and zfn-param-load gates read
+#     the register-value-load, resume-value-load, call-result-load, zfn-param-load and zfn-container-load gates read
 #     their own pins' run directories the same way (each needs a prior
 #     `./work/gates.sh --only <gate>`, else that case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
@@ -2941,6 +2941,48 @@ log.write_text(text.replace("reason=admissible", "reason=root-not-before"))
 PY
     expect_red zfn_param_load_reason 'reason=root-not-before, expected admissible' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
+fi
+
+# Value-container load placement: the gate's whole subject is the number of loads through the
+# container's alloca, so a second load is the regression it must catch. The run directory is the
+# gate's own (a prior `./work/gates.sh --only zfn-container-load` run).
+prepare zfn_container_load_ir
+zfn_container_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-zfn-container-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    zfn_container_run="$candidate"
+done
+if [ -z "$zfn_container_run" ]; then
+    echo "SWEEP SKIP zfn_container_load_ir: no work/log/gate-zfn-container-load run (run ./work/gates.sh --only zfn-container-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_container_run/." "$T/zfn_container_load_ir/"
+    python3 - "$T/zfn_container_load_ir" <<'PY'
+import pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+ir_path = root / "t_zfn-value-container-two-reads.pre.ll"
+lines = ir_path.read_text(errors="replace").splitlines(True)
+worker = re.compile(r"^define [^\n]*@zfn-value-container-two-reads\.worker\([^\n]*\{$")
+start = next((index for index, line in enumerate(lines) if worker.match(line)), None)
+if start is None:
+    sys.exit("missing the value-container pin's worker define line")
+body_start = start + 1
+end = next((index for index in range(body_start, len(lines)) if lines[index] == "}\n"), None)
+if end is None:
+    sys.exit("the value-container pin's worker body never closes")
+for index in range(body_start, end):
+    if "= load " not in lines[index] or "ptr %4" not in lines[index]:
+        continue
+    result = lines[index].split("=", 1)[0].strip()
+    duplicate = lines[index].replace(result, "%999", 1)
+    lines.insert(index + 1, duplicate)
+    ir_path.write_text("".join(lines))
+    break
+else:
+    sys.exit("the value-container pin no longer loads through the container alloca")
+PY
+    expect_red zfn_container_load_ir 'carries 2 loads' \
+        python3 "$TOOLS/check-zfn-container-load.py" "$T/zfn_container_load_ir"
 fi
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"

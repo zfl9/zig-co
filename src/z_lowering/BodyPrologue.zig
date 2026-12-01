@@ -383,7 +383,14 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             try engine.placeReads(block_inst, container_ty, .{ .single = .container });
             continue;
         }
-        const slot_ptr = if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| alloc_inst else blk: {
+        if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| {
+            var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+            defer writes.deinit(self.gpa);
+            try self.collectContainerWrites(block_inst, &writes);
+            try engine.placeSlotReads(block_inst, container_ty, alloc_inst, writes.items);
+            continue;
+        }
+        const slot_ptr = blk: {
             const field_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
                 self.frame_ptr_inst.toRef(),
@@ -396,9 +403,38 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             try self.emitted_body.append(self.gpa, field_ptr);
             break :blk field_ptr;
         };
+        // A framed container can cross a suspension. Its delivery points need the same
+        // common-anchor proof as a stack container, including the segment checks the frame gear
+        // exists for; that proof is not part of this narrow stack shape yet.
         try engine.placeReads(block_inst, container_ty, .{ .slot = slot_ptr });
     }
     return;
+}
+
+/// Every instruction that can write a value container's slot: a `br` that targets the container
+/// (the branch that carries the block result), and a call site whose single consumer is a delivery
+/// into the container (the callee writes the slot at its return). The list is an over-approximation
+/// on purpose: a `br` whose operand is a call or a yield leaves the store to the callee or driver,
+/// and the call site is the write that matters there, but keeping the branch in the list can only
+/// make the shared-load proof stricter. A container whose slot has no writer at all is not a shape
+/// the placement can group, and `placeSlotReads` falls back per reader.
+fn collectContainerWrites(
+    self: *BodyPrologue,
+    block_inst: Air.Inst.Index,
+    writes: *std.ArrayListUnmanaged(Air.Inst.Index),
+) FailureChannel.Error!void {
+    if (self.emission_order.branches_of.get(block_inst)) |branches| {
+        try writes.appendSlice(self.gpa, branches.items);
+    }
+    var target_it = self.tables.call_result_target.iterator();
+    while (target_it.next()) |entry| {
+        switch (entry.value_ptr.*) {
+            .container => |container| {
+                if (container == block_inst) try writes.append(self.gpa, entry.key_ptr.*);
+            },
+            else => {},
+        }
+    }
 }
 
 /// A call result lands in the caller-side slot the frame reserved for it, in the alloca that

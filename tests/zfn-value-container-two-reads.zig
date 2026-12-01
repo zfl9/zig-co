@@ -1,6 +1,6 @@
 // Two readers of one value container in the same segment. Both readers must see the block result
-// delivered on the taken arm; the case pins the runtime result only, not the current per-reader
-// load count.
+// delivered on the taken arm. The runtime result pins the semantics; the pre-optimization IR pin
+// lives in `check-zfn-container-load.py`, which requires the container's alloca to carry one load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
