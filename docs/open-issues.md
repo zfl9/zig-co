@@ -20,8 +20,7 @@
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
   load 仍不在事件口径内；判断后两者“是否最低”必须同时看 pre-opt IR 或帧字段 load 计数。这条口径
   缺口单独记在最后一节。
-- 特别标记的两处：container／alloc 的 per-reader（live range 最短、load 数最多）、framed resume 在
-  save 后重复读槽；对应条目在下面。
+- 特别标记的一处：container／alloc 的 per-reader（live range 最短、load 数最多）；对应条目在下面。
 
 ### preheader 之后的二次收口
 
@@ -41,24 +40,6 @@
   `tests/zfn-param-two-loops.zig`、`tests/zfn-call-result-load-two-loops.zig`；load 数钉待实现时补。
 - **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
   live range 变长。
-
-### resume_value：同段 reader 重复读取 save 刚写的槽
-
-- **现状**：`BodyPrologue.placeGroupedYieldReads` 把 frame 半边 `@yield` 的所有 reader 都重定向到槽
-  load，包括与 save 同段的 reader。`Emitter.emitYieldResumeSave` 在 continuation 先 `payload load`、
-  再把这个值 store 进槽；紧随其后的同段 reader 又从槽 load 一次。pre-opt IR 是
-  “payload load → slot store → slot load” 的连续序列，`zfn-resume-value-load-frame-yield-between` 就是
-  这个形状（第一个 reader 在 save 段内，第二个 reader 在下一个 `@yield` 之后）。
-- **机理**：prologue 阶段先铺 reader 的槽 load，emitter 阶段才生成 save 的 payload load；两者没有连接。
-  同段 reader 本可以直接使用 save 的 payload load，只有跨下一个挂起点的 reader 才需要槽 load。
-- **候选修法**：收集“与 save 同段”的 reader，延迟到 `emitYieldResumeSave` 时重定向到它的 payload
-  load；跨挂起的 reader 仍按 segment／preheader 分组走槽 load。需要一条“延迟重定向”通道，或者让
-  emitter 在发 save 时回填 reader 的引用。
-- **验收与钉子**：`zfn-resume-value-load-frame-yield-between` 的 pre-opt IR 不再出现 save 后紧邻的槽
-  load；`resume-value-load` 的 `loads` 只数槽 load，当前门钉住 `uses=2 loads=2`，改成 1 会动测试期望，
-  属于需要用户确认的测试变更。第二个（跨挂起的）reader 必须保留自己的 load。
-- **live range 代价**：payload load 从 save 活到第一个 reader，替代一条独立的槽 load；动态次数减少一条，
-  live range 变长，但这条 payload load 本来就已经执行。
 
 ### 非 reader 锚点：交付续点与服务分支
 
@@ -354,15 +335,13 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `787f960482ed0adc8125434bffd8c59628bbe29bc0302ba22b54b3f2dde312a4`
-（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。§2 的全量读数在代码相同的
-`30df366e7d6898ad0f6beba23effa095e2b205bebcf14f0912eaff3c6e63320b` 上取得；`a623690d` 只改注释与文档，
-本指纹再把 `ReadGroup` 改名为 `ReaderGroup`，均不改变行为。
+指纹 `6df5f1bfe5cd9866e479e16e15cadec8cd4da5a75c05b1ef12aa7c7dacc4e4ab`
+（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-01）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **760/760 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **129/129**（`z_lowering` 过滤 **80/80**）；
+**18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=51 red=0 skip=0 (total=51)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **148/148**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
