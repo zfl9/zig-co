@@ -802,7 +802,7 @@ fn fallOffBody(
     emission_order: *const EmissionOrder,
     body_id: u32,
 ) ?u32 {
-    if (body_id == EmissionOrder.no_node) return EmissionOrder.no_node;
+    if (body_id == EmissionOrder.no_body) return EmissionOrder.no_node;
     if (body_id >= body_tree.bodies.items.len) return null;
     const info = body_tree.bodies.items[body_id];
     switch (info.body_kind) {
@@ -1966,7 +1966,7 @@ test "a body whose entry the tables never recorded is a read failure" {
     // A container body with no owner and no recorded entry cannot be continued from: `null` names the
     // step that asked, while `no_node` would read as "runs off the end" and shorten the path.
     try std.testing.expectEqual(@as(?u32, null), fallOffBody(undefined, &body_tree, &order, 0));
-    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_node));
+    try std.testing.expectEqual(@as(?u32, EmissionOrder.no_node), fallOffBody(undefined, &body_tree, &order, EmissionOrder.no_body));
 }
 
 test "a repeat whose loop body has no entry is not a legal back edge" {
@@ -1986,7 +1986,7 @@ test "a repeat whose loop body has no entry is not a legal back edge" {
     order.first_of.items[0] = 3;
     try std.testing.expectEqual(@as(?u32, 3), repeatBackEdgeEntry(&order, 0));
     // A body id that names no body or one the recording never entered is the same refusal.
-    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, EmissionOrder.no_node));
+    try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, EmissionOrder.no_body));
     order.entered_bodies.items[0] = false;
     try std.testing.expectEqual(@as(?u32, null), repeatBackEdgeEntry(&order, 0));
 }

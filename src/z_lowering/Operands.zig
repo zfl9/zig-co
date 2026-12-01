@@ -1178,9 +1178,9 @@ test "definition visibility answers dominance, block order and the label excepti
     try pos_of.reset(gpa, position_count);
     for (0..position_count) |position| pos_of.set(@enumFromInt(position), @intCast(position), "test-visibility-pos");
     const block_of_pos = [_]u32{ 0, 0, 1, 1, 2, 2, 3, 3 };
-    const sentinel = std.math.maxInt(u32);
-    const enter = [_]u32{ 0, 1, 2, sentinel };
-    const exit = [_]u32{ 2, 2, 2, sentinel };
+    const no_interval = std.math.maxInt(u32);
+    const enter = [_]u32{ 0, 1, 2, no_interval };
+    const exit = [_]u32{ 2, 2, 2, no_interval };
     var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, 4);
     defer reachable.deinit(gpa);
     reachable.set(0);

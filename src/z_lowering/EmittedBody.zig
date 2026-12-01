@@ -175,11 +175,16 @@ fn appendBranchTarget(
     try out.append(gpa, target);
 }
 
-/// Block index that names no block: an immediate dominator the analysis has not assigned yet, or
-/// an interval endpoint no reachable block owns. `std.math.maxInt(u32)` cannot collide with a real
-/// block index, and the `no_` prefix says what it is rather than what was done to the slot
-/// (`EmissionOrder.no_node` is the same shape for node ids).
+/// Block index that names no block: an immediate dominator the analysis has not assigned yet.
+/// `std.math.maxInt(u32)` cannot collide with a real block index, and the `no_` prefix says what
+/// it is rather than what was done to the slot (`EmissionOrder.no_node` is the same shape for node
+/// ids). The dominator intervals are preorder timers, not block ids, so they have `no_interval`.
 const no_block: u32 = std.math.maxInt(u32);
+
+/// Endpoint of a dominator interval that no reachable block owns: the walk never assigned a timer
+/// to it. A preorder timer is neither a block id nor an emission position, so it carries its own
+/// name; an interval test compares it only against timers.
+const no_interval: u32 = std.math.maxInt(u32);
 
 /// The reverse postorder of the blocks the entry reaches: `post[0..len]` is the postorder the DFS
 /// produced, and reading it backwards is the order the dominator walk wants.
@@ -224,8 +229,8 @@ fn dominatorIntervals(
     exit: []u32,
 ) !std.DynamicBitSetUnmanaged {
     const count: usize = block_count;
-    @memset(enter, no_block);
-    @memset(exit, no_block);
+    @memset(enter, no_interval);
+    @memset(exit, no_interval);
     var reachable = try std.DynamicBitSetUnmanaged.initEmpty(gpa, count);
     errdefer reachable.deinit(gpa);
     var order = try dfsPostorder(gpa, count, edges, edge_start, &reachable);
@@ -674,7 +679,7 @@ fn explainInvisibleOperand(
         }
         const def = pos_of.get(candidate);
         const def_pos: u32 = def orelse @intCast(self.body.len);
-        const def_block: u32 = if (def) |at| blocks.block_of_pos[at] else std.math.maxInt(u32);
+        const def_block: u32 = if (def) |at| blocks.block_of_pos[at] else no_block;
         evidence = .{ .inst = candidate, .def_pos = def_pos, .def_block = def_block };
         log.debug("verify-dominance: def_pos={d} use_pos={d} def_block={d} use_block={d}", .{
             def_pos, pos, def_block, block,
@@ -1429,8 +1434,8 @@ test "an unreachable block keeps the sentinel so no interval test matches it" {
     try std.testing.expect(reachable.isSet(0));
     try std.testing.expect(reachable.isSet(1));
     try std.testing.expect(!reachable.isSet(2));
-    try std.testing.expectEqual(std.math.maxInt(u32), enter[2]);
-    try std.testing.expectEqual(std.math.maxInt(u32), exit[2]);
+    try std.testing.expectEqual(no_interval, enter[2]);
+    try std.testing.expectEqual(no_interval, exit[2]);
     // `DefinitionVisibility` consults `reachable` before the intervals, so the sentinel never decides a
     // question on its own; this pins that it cannot answer `true` by accident either way.
     try std.testing.expect(!(enter[2] <= enter[1] and exit[1] <= exit[2]));

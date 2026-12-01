@@ -100,8 +100,13 @@ entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
 /// body has no member to enter. Carried as a value rather than an optional so the control-flow graph
-/// can store one id per node without a second representation of "absent".
+/// can store one id per node without a second representation of "absent". `no_body` spells the
+/// same value for a body id that names no body; the two names keep each guard on its own table.
 pub const no_node = std.math.maxInt(u32);
+
+/// Body id that names no body. `bodyEntry` answers `no_node` for it, because a path through no body
+/// ends where an empty body does; `null` stays reserved for a body the recording could not read.
+pub const no_body = std.math.maxInt(u32);
 
 /// The `.call` Sema emitted as the first drive of each recorded `z_spawn`. The set is what tells
 /// alloc storage that a use of an address derived from a tracked `.alloc` in one of these calls is
@@ -175,7 +180,7 @@ pub fn deinit(self: *EmissionOrder) void {
 /// `first_of` slot at `no_node`, which would read as an empty body. That disagreement is a
 /// body-tree/recording drift, not a legal shape, and it is answered here rather than at each reader.
 pub fn bodyEntry(self: *const EmissionOrder, body_id: u32) ?u32 {
-    if (body_id == no_node) return no_node;
+    if (body_id == no_body) return no_node;
     if (body_id >= self.first_of.items.len or body_id >= self.entered_bodies.items.len) return null;
     if (!self.entered_bodies.items[body_id]) return null;
     return self.first_of.items[body_id];
@@ -523,5 +528,5 @@ test "a body entry answers only what the recording filled" {
     // sized by the same preparation, so this is a recording drift the caller names in a refusal.
     try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(2));
     try std.testing.expectEqual(@as(?u32, null), order.bodyEntry(3));
-    try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(no_node));
+    try std.testing.expectEqual(@as(?u32, no_node), order.bodyEntry(no_body));
 }
