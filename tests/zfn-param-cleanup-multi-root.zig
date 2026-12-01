@@ -1,9 +1,10 @@
 // A parameter read both by a same-drive cycle reader whose drive has several entry roots (a
 // second `zcall` in the same loop keeps the cycle, so the prologue load is the only placement that
-// dominates it) and by a cancel-cleanup reader. The cleanup load and the prologue load coexist, and
-// the cleanup reader has to keep reading the cleanup entry load: an all-uses sweep that ran between
-// the two placements would re-point it at the prologue load and leave the cleanup load dead, which
-// is the shape `param-cleanup-load` reports as a placement that did not happen.
+// dominates it) and by two cancel-cleanup readers. The prologue load runs before the entry dispatch
+// and therefore dominates both cleanup bodies, so the cleanup readers reuse it and the frame field
+// is loaded once per drive. The all-uses sweep still has to run after those redirects: a sweep that
+// ran first would re-point the cleanup readers itself and leave each cleanup redirect with nothing
+// to replace.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -243,10 +243,11 @@ const ParamReaders = struct {
     }
 
     /// Lay down the one field pointer the parameter's loads share, then one load per placement
-    /// its readers were sorted into -- one per covering anchor for the ordinary readers, one per
-    /// cleanup body, one per cycle container, and the single prologue load that replaces all of them when the
-    /// cycle proof falls back. The all-uses sweep closes the parameter: it is the audit for
-    /// a reference the users index did not report, and it has to run after every placement.
+    /// its readers were sorted into: one per covering anchor for the ordinary readers, the single
+    /// prologue load that replaces all of them when the cycle proof falls back, and one per
+    /// cleanup body that no existing load already serves. The all-uses sweep closes the parameter:
+    /// it is the audit for a reference the users index did not report, and it has to run after
+    /// every placement.
     /// Between them it would re-point the readers whose own redirect has not been written yet --
     /// cleanup groups and container preheaders both sit after the prologue -- and their
     /// `redirectRead` would then find nothing, silently leaving its load dead and reporting a
@@ -281,6 +282,17 @@ const ParamReaders = struct {
         }
 
         for (self.cleanup_groups.items) |group| {
+            // The prologue load runs before the entry dispatch, so every cleanup body entered from
+            // a call site behind it observes that load. Redirecting the cleanup readers to it
+            // saves the load the cancel path would otherwise pay for a value this drive already
+            // holds; a cleanup entry keeps its own load only when the parameter has no prologue
+            // load, which is the shape where every ordinary reader was placed later.
+            if (prologue_load) |load| {
+                for (group.readers.items) |user| {
+                    try prologue.redirectRead(&walker, user, arg_inst, load.toRef());
+                }
+                continue;
+            }
             const load = try FrameLayout.appendParamLoad(prologue.writer, field_ptr, arg_inst);
             try prologue.loads_before.add(prologue.gpa, group.first_inst, load);
             log.debug("param-cleanup-load: body_id={d} param_inst={d} first_inst={d} reader_count={d} placement=cleanup-entry", .{

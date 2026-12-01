@@ -323,7 +323,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `BodyPrologue.cleanupOwner`：沿 body-tree 属主链找到 `.cleanup_body`，返回 cleanup body id；
   `rewriteStorage` 按 body id 分组 reader，在该 body 的**首成员**挂一条共享 load
   （`loads_before[first_inst]`）。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的
-  环频率，也不因 cleanup 内部循环退回序言。cleanup body 与首成员是分类不变量，缺失即 abort。
+  环频率，也不因 cleanup 内部循环退回序言。参数已经有 prologue load 时，cleanup 组复用它而不是
+  再发一条：prologue load 在 entry dispatch 之前、支配每个 cleanup entry，取消路径读到的是同一
+  drive 已经持有的值。cleanup body 与首成员是分类不变量，缺失即 abort。
 - `BodyPrologue.readerRepeatsWithinDrive`：只服务非 cleanup reader，`hasCycleWithinDrive` 答同
   drive 环；`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、属主链断/环
   都是内部不变量（`abortCompilation`），不是可回退的答案。
@@ -395,7 +397,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `root-not-before`、`anchor-crosses-suspend`：后两者是上面两问的否，且只对非头 reader；头 reader
   报 `admissible`）；
   `param-cleanup-load` 逐 cleanup body 报 `body_id`/`param_inst`/`first_inst`/`reader_count`/
-  `placement`。改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
+  `placement`，只在该 body 真的铺下一条自己的 load 时打印；复用 prologue load 的组没有这一行。
+  改字段先改 `log-schema` 与读它的工具。`BodyTree.loop_depth`/`enclosing_loop` 已退役，
   不要按旧词法环写规则。
 
 #### 1.2.9 改帧槽 load 放置

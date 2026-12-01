@@ -14,7 +14,9 @@ parameter still paid the load. The placement rule now has four outcomes:
     parameter read is the initial store before the head label, and a dispatch jumps to that label
     without re-running the store;
   * a cleanup reader runs in a body the cancel arm enters at most once per task: one load at the
-    cleanup body's first member, regardless of loops around or inside the cleanup;
+    cleanup body's first member, regardless of loops around or inside the cleanup. When the
+    parameter already has a prologue load, that load dominates the cleanup entry and the cleanup
+    readers reuse it instead, so the frame field is loaded once per drive.
   * an ordinary reader repeats in a drive with no such container (a root past the container, or a
     suspension between the container and the reader), or its body/entry cannot be resolved: one
     prologue load, because only the prologue dominates every entry.
@@ -24,10 +26,12 @@ reader load (`late_done`), the prologue load that a resume inside the loop can f
 (`sparse_read`), the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The
 eleven boundary shapes pin a dispatch after a yield, a natural loop before the yields, a
 yield-before-loop continuation-root preheader, a yield-tail loop, a loop that breaks, a loop with a
-zcall, four cleanup-entry cases (owner outside a loop, owner inside a loop, a loop inside the
-cleanup body itself, and a cleanup reader sharing the parameter with a multi-root cycle reader), and
-one cleanup body reading two parameters, which carries one load per parameter in front of the same
-first member. The sixteenth pin covers the body grouping: two readers of one parameter in one block
+zcall, four cleanup cases (owner outside a loop, a loop inside the cleanup body itself, an owner
+inside a loop whose reader falls back to the prologue, and a cleanup reader sharing the parameter
+with a multi-root cycle reader), and one cleanup body reading two parameters, which carries one load
+per parameter in front of the same first member. Of the four cleanup cases, the latter two already
+have a prologue load and must reuse it instead of laying a second load on the cancel arm. The
+sixteenth pin covers the body grouping: two readers of one parameter in one block
 share one load at the earlier of them, and the gate requires that load to have more than one use --
 the one shape here where the number of uses is the point, because the load used to be one per
 reader.
@@ -85,9 +89,9 @@ CASES = (
     ("zfn-param-break-loop", "reader", 1),
     ("zfn-param-zcall-loop", "prologue-anchor", 1),
     ("zfn-param-cleanup-outside", "cleanup-entry", 1),
-    ("zfn-param-cleanup-loop", "cleanup-entry", 1),
+    ("zfn-param-cleanup-loop", "cleanup-entry-reuse", 1),
     ("zfn-param-cleanup-inner-loop", "cleanup-entry", 1),
-    ("zfn-param-cleanup-multi-root", "cleanup-entry", 1),
+    ("zfn-param-cleanup-multi-root", "cleanup-entry-reuse", 1),
     ("zfn-param-cleanup-two-params", "cleanup-entry-multi", 2),
     ("zfn-param-two-reads-one-block", "one-body", 1),
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
@@ -418,6 +422,28 @@ def main(argv: list[str]) -> int:
             uses = load_use_count(body, loads[0][2])
             if uses < 2:
                 sys.exit(f"{case}: the load has {uses} use(s): it serves one reader, not the body")
+        elif shape == "cleanup-entry-reuse":
+            # The parameter's fallback prologue load runs before the entry dispatch, so it already
+            # dominates every cleanup body the cancel arm enters. The cleanup readers name that
+            # load; a second load in the cancel target is the duplicate this pin exists to see gone,
+            # and a `param-cleanup-load` line would report a load that is not there.
+            if len(loads) != 1 or blocks[0] != "Entry":
+                sys.exit(f"{case}: expected one prologue load in Entry, found {len(loads)} in {blocks}")
+            targets = cancel_guard_targets(body)
+            if not targets:
+                sys.exit(f"{case}: no cancel guard target in the IR")
+            duplicates = [block for block in blocks if block in targets]
+            if duplicates:
+                sys.exit(
+                    f"{case}: a cleanup load was laid down although the prologue load dominates "
+                    f"the cancel targets {sorted(targets)}: {duplicates}"
+                )
+            events = list(CLEANUP_EVENT.finditer(pins.text(case)))
+            if events:
+                sys.exit(
+                    f"{case}: param-cleanup-load reports a load for a cleanup reader that should "
+                    f"reuse the prologue load: {events[0].group(0)}"
+                )
         elif shape == "cleanup-entry":
             events = list(CLEANUP_EVENT.finditer(pins.text(case)))
             if not events:

@@ -366,10 +366,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `zfn-param-load` 门钉落点。该事件原名 `param-root-set`，更名前的读数按当时的名字引用，
   数字不变（`perf-baseline.md` §2.23、§2.25）。
 - `param-cleanup-load: body_id=... param_inst=... first_inst=... reader_count=... placement=cleanup-entry`
-  —— 每个 cleanup body 一条共享形参 load：`body_id` 是 cleanup body，`first_inst` 是它前面
-  发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。cleanup 只由 cancel
-  arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup 内部循环放置；
-  `zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
+  —— 每个在 cleanup entry 铺下自己 load 的形参 cleanup 组一行：`body_id` 是 cleanup body，
+  `first_inst` 是它前面发射这条 load 的首成员，`reader_count` 是该 body 内被重定向的 reader 数。
+  cleanup 只由 cancel arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup
+  内部循环放置；参数已经有 prologue load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
+  与 `zfn-param-cleanup-multi-root` 钉复用形状）。`zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
 - `register-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`uses` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者

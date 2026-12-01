@@ -100,22 +100,6 @@
 - **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
   live range 变长。
 
-### 参数：cleanup load 与已有 prologue load 重复
-
-- **现状**：参数因某个 cycle reader 的 preheader 证明失败而回退 prologue 时，`ParamReaders.emit` 仍然
-  为每个 cleanup body 单独发一条 cleanup entry load。prologue load 每个 drive 都执行且支配 cleanup；
-  取消路径上它已经执行过，cleanup load 是纯额外读。`zfn-param-cleanup-loop` 与
-  `zfn-param-cleanup-multi-root` 的日志/IR 都是这个形状（prologue 一条 + 每个 cleanup body 一条）。
-- **机理**：四态分类把 cleanup 当独立放置；`emit` 发 cleanup 组时没有检查 `prologue_load` 是否已存在。
-  cleanup 只在 cancel arm 进入一次，所以“没有 prologue load 时在 cleanup entry 发一条”仍然正确；问题
-  只在 prologue load 已经存在时。
-- **候选修法**：`prologue_load` 存在时，把 cleanup reader 重定向到 prologue load，不再发 cleanup 组
-  load；没有 prologue load 时保持现状。不能改用 body/preheader load：resume 驱动从 continuation 进入，
-  那些 load 可能没执行，只有 prologue load 每个 drive 都执行。
-- **验收与钉子**：同一参数同时有 prologue load 与 cleanup reader 时，pre-opt IR 只允许一条该帧字段的
-  load。`zfn-param-cleanup-multi-root` 现在故意钉住“prologue 与 cleanup 共存”，用来证明 all-uses sweep
-  的顺序；改放置必须同步改这个钉子并补一条新的 sweep-order 负例，属于需要用户确认的测试变更。
-
 ### resume_value：同段 reader 重复读取 save 刚写的槽
 
 - **现状**：`BodyPrologue.placeGroupedYieldReads` 把 frame 半边 `@yield` 的所有 reader 都重定向到槽
