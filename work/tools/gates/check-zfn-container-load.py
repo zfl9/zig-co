@@ -57,6 +57,10 @@ PLACEMENT = re.compile(
     r"value-container-placement: total=(\d+) stack=(\d+) frame=(\d+) "
     r"stack_bytes=(\d+) frame_bytes=(\d+)"
 )
+EVENT = re.compile(
+    r"value-container-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
+    r"readers=(\d+) loads=(\d+)"
+)
 
 
 def slot_access(body: str, gear: str) -> dict[str, tuple[int, list[tuple[str, int]]]]:
@@ -126,12 +130,19 @@ def check_case(run: Pins, case: str, gear: str, placement: tuple[int, int, int])
     if uses != 2:
         sys.exit(f"{case}: the shared load {result} serves {uses} readers; the pin has two")
 
-    found = PLACEMENT.search(log_path.read_text(errors="replace"))
+    log_text = log_path.read_text(errors="replace")
+    found = PLACEMENT.search(log_text)
     if found is None:
         sys.exit(f"{case}: missing value-container-placement line: the placement count is the other half of the pin")
     got = tuple(int(found.group(index)) for index in (1, 2, 3))
     if got != placement:
         sys.exit(f"{case}: value-container placement changed: total={got[0]} stack={got[1]} frame={got[2]}")
+    events = EVENT.findall(log_text)
+    if len(events) != 1:
+        sys.exit(f"{case}: expected one value-container-load event, found {len(events)}")
+    readers, laid = (int(events[0][index]) for index in (3, 4))
+    if (readers, laid) != (2, 1):
+        sys.exit(f"{case}: value-container-load reported readers={readers} loads={laid}, expected 2/1")
 
 
 def main(run_dir: str | None) -> int:

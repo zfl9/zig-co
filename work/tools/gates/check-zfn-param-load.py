@@ -137,12 +137,8 @@ PARAM_FIELD_BASE = 2
 PARAM_GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
 )
-CLEANUP_EVENT = re.compile(
-    r"param-cleanup-load: func=(\d+) body_id=(\d+) param_inst=(\d+) first_inst=(\d+) "
-    r"readers=(\d+) anchor_kind=cleanup_entry"
-)
 PARAM_EVENT = re.compile(
-    r"param-load: func=(\d+) def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
+    r"param-load: func=(\d+) def=(\d+) body_id=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
     r"readers=(\d+) loads=(\d+)(?: reason=([a-z-]+))?"
 )
 PLAN = re.compile(r"plan: func=(\d+) air_len=(\d+)")
@@ -286,10 +282,6 @@ def param_events(log: str, func: int) -> list[re.Match]:
     return [match for match in PARAM_EVENT.finditer(log) if int(match.group(1)) == func]
 
 
-def cleanup_events(log: str, func: int) -> list[re.Match]:
-    return [match for match in CLEANUP_EVENT.finditer(log) if int(match.group(1)) == func]
-
-
 def switch_head_consumes(body: str, load_line: int, load_text: str) -> bool:
     """Whether the switch head dispatches on a slot the load's value was stored into.
 
@@ -361,25 +353,26 @@ def main(argv: list[str]) -> int:
         log = pins.text(case)
         func = worker_func(log)
         events = param_events(log, func)
-        events_by_def = {int(event.group(2)): event for event in events}
-        if len(events_by_def) != len(events):
-            sys.exit(f"{case}: two param-load lines name the same def in func {func}")
-        cleanup = cleanup_events(log, func)
+        cleanup = [event for event in events if event.group(5) == "cleanup_entry"]
+        ordinary = [event for event in events if event.group(5) != "cleanup_entry"]
+        events_by_def = {int(event.group(2)): event for event in ordinary}
+        if len(events_by_def) != len(ordinary):
+            sys.exit(f"{case}: two ordinary param-load lines name the same def in func {func}")
 
         def expect_event(def_idx: int, *, kind: str, readers: int | None = None,
                          loads: int | None = None, reason: str | None = None):
             event = events_by_def.get(def_idx)
             if event is None:
                 sys.exit(f"{case}: no param-load line for def={def_idx} in func {func}")
-            got_kind = event.group(4)
+            got_kind = event.group(5)
             if got_kind != kind:
                 sys.exit(f"{case}: def={def_idx} anchor_kind={got_kind}, expected {kind}: {event.group(0)}")
-            if readers is not None and int(event.group(5)) != readers:
-                sys.exit(f"{case}: def={def_idx} readers={event.group(5)}, expected {readers}: {event.group(0)}")
-            if loads is not None and int(event.group(6)) != loads:
-                sys.exit(f"{case}: def={def_idx} loads={event.group(6)}, expected {loads}: {event.group(0)}")
-            if reason is not None and event.group(7) != reason:
-                sys.exit(f"{case}: def={def_idx} reason={event.group(7)}, expected {reason}: {event.group(0)}")
+            if readers is not None and int(event.group(6)) != readers:
+                sys.exit(f"{case}: def={def_idx} readers={event.group(6)}, expected {readers}: {event.group(0)}")
+            if loads is not None and int(event.group(7)) != loads:
+                sys.exit(f"{case}: def={def_idx} loads={event.group(7)}, expected {loads}: {event.group(0)}")
+            if reason is not None and event.group(8) != reason:
+                sys.exit(f"{case}: def={def_idx} reason={event.group(8)}, expected {reason}: {event.group(0)}")
             return event
 
         param_fields = set(range(PARAM_FIELD_BASE, PARAM_FIELD_BASE + params))
@@ -410,7 +403,7 @@ def main(argv: list[str]) -> int:
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one entry load in Entry, found {len(loads)} in {blocks}")
             event = expect_event(0, kind="entry", readers=1, loads=1)
-            if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
+            if event.group(8) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the entry fallback does not name a refused preheader proof")
         elif shape in ("preheader", "preheader-continuation"):
             # Every read of every parameter in the loop shares the one container preheader.
@@ -419,7 +412,7 @@ def main(argv: list[str]) -> int:
             for block in blocks:
                 if not is_preheader(body, block):
                     sys.exit(f"{case}: block {block} does not branch to a back-edge target")
-            anchors = {int(event.group(3)) for event in events_by_def.values()}
+            anchors = {int(event.group(4)) for event in events_by_def.values()}
             if len(anchors) != 1:
                 sys.exit(f"{case}: the parameter preheaders name {sorted(anchors)}, not one container")
             for def_idx in range(params):
@@ -490,7 +483,7 @@ def main(argv: list[str]) -> int:
                     break
             if not terminator.startswith("br i1"):
                 sys.exit(f"{case}: the load stands in front of `{terminator[:60]}`, not a conditional branch")
-            if int(event.group(3)) <= int(event.group(2)):
+            if int(event.group(4)) <= int(event.group(2)):
                 sys.exit(f"{case}: the branch anchor is not behind the parameter definition")
             result = loads[0][2].split("=", 1)[0].strip()
             read_blocks = {
@@ -512,7 +505,7 @@ def main(argv: list[str]) -> int:
                     f"{[(block, line) for block, line, _ in field_loads]}, expected one in Entry"
                 )
             event = expect_event(0, kind="entry", readers=2, loads=1)
-            if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
+            if event.group(8) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the entry load does not name a refused preheader proof")
         elif shape == "body-before-loop":
             # `n` is read only in the loop condition, so it takes the container preheader; `k` is
@@ -551,9 +544,9 @@ def main(argv: list[str]) -> int:
                     r"call-result-load: def=\d+ anchor=(\d+) anchor_kind=container", log
                 )
             }
-            if int(event.group(3)) not in anchors:
+            if int(event.group(4)) not in anchors:
                 sys.exit(
-                    f"{case}: the parameter's preheader names container {event.group(3)} while the "
+                    f"{case}: the parameter's preheader names container {event.group(4)} while the "
                     f"call result reads back from {sorted(anchors) or 'no container'}"
                 )
         elif shape == "two-loops":
@@ -608,10 +601,10 @@ def main(argv: list[str]) -> int:
                 )
             event = expect_event(0, kind="branch", readers=2, loads=1)
             flag_event = expect_event(1, kind="def_reader", readers=1, loads=1)
-            if event.group(3) != flag_event.group(3):
+            if event.group(4) != flag_event.group(4):
                 sys.exit(
-                    f"{case}: the loop parameter is anchored at {event.group(3)} and the condition "
-                    f"read at {flag_event.group(3)}, not one branch"
+                    f"{case}: the loop parameter is anchored at {event.group(4)} and the condition "
+                    f"read at {flag_event.group(4)}, not one branch"
                 )
             k_loads = by_field.get(PARAM_FIELD_BASE, [])
             if len(k_loads) != 1:
@@ -635,7 +628,7 @@ def main(argv: list[str]) -> int:
             # The cleanup body owns its load because no entry load exists. The event count and the
             # IR's cancel-target loads are the two views of the same placement.
             if not cleanup:
-                sys.exit(f"{case}: no param-cleanup-load event in the compile log")
+                sys.exit(f"{case}: no cleanup-entry param-load event in the compile log")
             targets = cancel_guard_targets(body)
             if not targets:
                 sys.exit(f"{case}: no cancel guard target in the IR")
@@ -650,16 +643,16 @@ def main(argv: list[str]) -> int:
             if "Entry" in cleanup_blocks:
                 sys.exit(f"{case}: a cleanup load stayed in Entry: {cleanup_blocks}")
             for event in cleanup:
-                if int(event.group(5)) < 1:
+                if int(event.group(6)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
         elif shape == "cleanup-entry-reuse":
             # The entry load runs before the dispatch, so it already dominates every cleanup body
             # and every ordinary group. The cleanup readers and the ordinary readers name it, and a
             # second parameter load is the duplicate this pin exists to see gone; a
-            # `param-cleanup-load` line would report a load that is not there.
+            # A cleanup-entry param-load row would report a load that is not there.
             if cleanup:
                 sys.exit(
-                    f"{case}: param-cleanup-load reports a load for a cleanup reader that should "
+                    f"{case}: cleanup-entry param-load reports a load for a cleanup reader that should "
                     f"reuse the entry load: {cleanup[0].group(0)}"
                 )
             targets = cancel_guard_targets(body)
@@ -677,16 +670,16 @@ def main(argv: list[str]) -> int:
                     f"cancel targets {sorted(targets)}: {duplicates}"
                 )
             event = expect_event(0, kind="entry", loads=1)
-            if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
+            if event.group(8) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the reusable entry load does not name a refused preheader proof")
         elif shape == "cleanup-entry-multi":
             # One cleanup body reading several parameters carries one load per parameter, all
             # spliced in front of the same first member: one entry point, N loads.
             if len(cleanup) != params:
                 sys.exit(f"{case}: {len(cleanup)} cleanup load event(s) for {params} parameter(s)")
-            if len({event.group(3) for event in cleanup}) != params:
+            if len({event.group(2) for event in cleanup}) != params:
                 sys.exit(f"{case}: the cleanup events do not name {params} distinct parameters")
-            entries = {(event.group(2), event.group(4)) for event in cleanup}
+            entries = {(event.group(3), event.group(4)) for event in cleanup}
             if len(entries) != 1:
                 sys.exit(
                     f"{case}: the cleanup events do not share one body entry "
@@ -705,7 +698,7 @@ def main(argv: list[str]) -> int:
                         f"({in_targets}) in cancel targets {sorted(targets)}: blocks={blocks}"
                     )
             for event in cleanup:
-                if int(event.group(5)) < 1:
+                if int(event.group(6)) < 1:
                     sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
         else:
             sys.exit(f"{case}: unknown shape {shape}")

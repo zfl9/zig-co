@@ -364,25 +364,22 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `body_first`／`container`／`entry`／`cleanup_entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
   可产生的子集，不是枚举全集。`anchor` 是该定义第一条 load 所在组的落点：指令锚点报那条 AIR 指令，
   `cleanup_entry` 报 cleanup body 首成员，`entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报
-  最早那条，`loads` 数全部。因此 cleanup 组若不是最早，per-def 事件不会显示它，要看
-  `param-cleanup-load`（仅形参）或 pre-opt IR。
-- `param-load: func=... def=... anchor=... anchor_kind=... readers=... loads=... [reason=...]` —— 每个有
-  reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是
-  cleanup body 的首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／
-  `body_first`／`container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry`
-  时其余普通组全部并入，所以通常为 1）。`reason` 只在首条 load 为
-  `entry`（`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`
-  （`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；
-  `zfn-param-load` 门钉落点。该事件的前身 `param-load-placement` 按 reader 逐个报，读数按当时的
-  名字引用（`perf-baseline.md` §2.23、§2.25）。
-- `param-cleanup-load: func=... body_id=... param_inst=... first_inst=... readers=... anchor_kind=cleanup_entry`
-  —— 每个在 cleanup entry 铺下自己 load 的形参 cleanup 组一行：`body_id` 是 cleanup body，
-  `first_inst` 是它前面发射这条 load 的首成员，`readers` 是该 body 内被重定向的 reader 数。
-  cleanup 只由 cancel arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup
-  内部循环插入；参数已经有 entry load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
-  与 `zfn-param-cleanup-multi-root` 钉复用形状）。`zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
-  这个事件只属于形参：其他来源的 cleanup entry load 与它在同一条规则上（`SlotLoads.appendCleanupGroup`），
-  但没有 per-body 事件，落点由各自的 per-def load 事件与 `cancel_guard_targets` 兑出的块位置钉住。
+  最早那条，`loads` 数全部。形参的 cleanup 组若不是最早，由同一 `param-load` 事件补一条
+  `anchor_kind=cleanup_entry`、`body_id` 指向该 cleanup body 的行；其他来源的 cleanup 落点由
+  IR 门按 cancel target 块钉住。
+- `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
+  —— 每个有 reader 的形参按 `(def, body)` 一行：`body_id` 是普通 body 或 cleanup body，`anchor`
+  是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是 cleanup body 的
+  首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／`body_first`／
+  `container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条
+  `anchor_kind=cleanup_entry` 行，每条报自己的 `body_id` 与 `loads=1`；参数已经有 entry load 时
+  cleanup 组复用它，没有额外行（`zfn-param-cleanup-loop` 与 `zfn-param-cleanup-multi-root` 钉复用形状）。
+  `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余普通组
+  全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
+  `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`（`admissible`）时出现。
+  它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`zfn-param-load` 门钉落点。
+  该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
+  行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
 - `register-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`readers` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
@@ -430,6 +427,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   load。`readers/loads` 是这一半的
   收益观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
+- `value-container-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
+  按 `(def, body)` 一行，与 `call-result-load` 同形：`.stack` 与 `.frame` 两挡共用 `groupReaders`
+  的共同锚点规则，挡位仍由 `value-container-placement` 记。`readers` 是容器值的 reader 数，
+  `loads` 是实际铺下的条数；无运行期位的容器没有 load，也没有这一行。
+  `check-zfn-container-load.py`（门 `zfn-container-load`）拿它和 pre-opt IR 的共享 load 对账。
+- `alloc-load: func=... def=... anchor=... readers=... loads=...` —— 单 store `alloc` 的前向替换：
+  `anchor` 是保留下来的第一条直接 load，`readers` 是最终由它服务的 reader 数，`loads=1` 是
+  保留下来的 load 条数；这个窄规则不插入新 load，也不扩展 `anchor_kind` 闭集。不满足单 store、
+  同段、无遮蔽写与无 spilled load 时没有这一行。`check-alloc-load.py`（门 `alloc-load`）
+  拿它和 pre-opt IR 对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，
   `resume-value` 与 `register-value` 没有 `stack`），各放置计数之和等于 `total`。

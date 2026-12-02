@@ -76,7 +76,6 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
         .emission_order = self.emission_order,
         .graph = self.graph,
         .loads_before = self.loads_before,
-        .func_index = self.func_index,
     };
 }
 
@@ -122,10 +121,12 @@ fn rewriteParamReaders(
         .unshared = .def_reader,
     }, readers.items, entry_root);
     const summary = outcome.load;
+    const body_id = self.emission_order.bodyOfInst(arg_inst);
     if (outcome.reason) |reason| {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d} reason={s}", .{
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d} reason={s}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
+            body_id,
             @intFromEnum(summary.anchor),
             summary.kind.token(),
             summary.use_count,
@@ -133,15 +134,27 @@ fn rewriteParamReaders(
             reason.token(),
         });
     } else {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
+            body_id,
             @intFromEnum(summary.anchor),
             summary.kind.token(),
             summary.use_count,
             summary.load_count,
         });
     }
+    for (outcome.cleanups) |cleanup| {
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind=cleanup_entry readers={d} loads={d}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(arg_inst),
+            cleanup.body_id,
+            @intFromEnum(cleanup.first_inst),
+            cleanup.readers,
+            @as(u32, 1),
+        });
+    }
+    if (outcome.cleanups.len != 0) self.gpa.free(outcome.cleanups);
     if (summary.entry_load) |load| {
         // The emitter re-derives a store destination's parameter root at the continuation. The
         // entry load already names this drive's value there, so record it rather than making the
@@ -230,6 +243,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 /// instruction instead of leaving a dead load in the pre-optimization IR.
 fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!void {
     const gpa = self.gpa;
+    const engine = self.slotLoads();
     var loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loads.deinit(gpa);
     var stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -263,7 +277,23 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!
         }.lessThan);
         const store = stores.items[0];
         if (!self.allocForwardShape(alloc_inst, store, loads.items)) continue;
+        var reader_count: u32 = 0;
+        for (loads.items) |load| {
+            var reader_cursor = self.emission_order.users.cursor(load);
+            while (reader_cursor.next()) |user| {
+                if (user == load) continue;
+                if (!engine.isEmittedRead(load, user)) continue;
+                reader_count += 1;
+            }
+        }
         const source = loads.items[0];
+        log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
+            @intFromEnum(self.func_index),
+            @intFromEnum(alloc_inst),
+            @intFromEnum(source),
+            reader_count,
+            @as(u32, 1),
+        });
         for (loads.items[1..]) |load| {
             try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
             try self.tables.alloc_forwarded_loads.put(gpa, load, {});
@@ -557,7 +587,16 @@ pub fn serveContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
         defer writes.deinit(self.gpa);
         try self.collectContainerWrites(block_inst, &writes);
         const slot_ptr = try self.containerSlotPtr(block_inst, container_ty);
-        try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items);
+        if (try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items)) |outcome| {
+            const summary = outcome.load;
+            log.debug("value-container-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
+                @intFromEnum(block_inst),
+                @intFromEnum(summary.anchor),
+                summary.kind.token(),
+                summary.use_count,
+                summary.load_count,
+            });
+        }
     }
     return;
 }

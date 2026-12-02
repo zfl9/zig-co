@@ -8,7 +8,6 @@
 
 const std = @import("std");
 const Air = @import("../Air.zig");
-const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const AirView = @import("./AirView.zig");
@@ -26,7 +25,6 @@ const LoadsBefore = SpliceTables.LoadsBefore;
 const WritableWalker = Operands.WritableWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
-const log = FailureChannel.log;
 
 /// The slot-load engine: the pass state it reads, the two tables it fills, and the insertion
 /// rules that turn one slot's readers into loads. The source stages build it from the prologue
@@ -42,7 +40,6 @@ tables: *PlanTables,
 emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
 loads_before: *LoadsBefore,
-func_index: InternPool.Index,
 
 /// How one source's slot holds the value a drive reads. The insertion decision reads this and the
 /// readers only; it never asks which source the slot came from. A source that cannot name one
@@ -157,11 +154,20 @@ const PreheaderOutcome = union(enum) {
     ineligible,
 };
 
-/// What one slot's load insertion came to: the first load's identity and totals, plus the reason an
-/// entry fallback recorded.
+/// One cleanup body that got its own load at the body entry. A caller reports these on its
+/// per-definition event with `body_id`, so a slot served by an entry load has no row here.
+const CleanupLoadSummary = struct {
+    body_id: u32,
+    first_inst: Air.Inst.Index,
+    readers: u32,
+};
+
+/// What one slot's load insertion came to: the first load's identity and totals, the reason an
+/// entry fallback recorded, and the cleanup bodies that laid their own entry load.
 const SlotReadSummary = struct {
     load: LoadSummary,
-    reason: ?PreheaderVerdict,
+    reason: ?PreheaderVerdict = null,
+    cleanups: []CleanupLoadSummary = &.{},
 };
 
 /// Where a grouped load is anchored, and why. The token is the `register-value-load`,
@@ -450,6 +456,9 @@ pub fn insertSlotLoads(
     }
     try self.partitionReaders(readers, &ordinary, &cleanup);
 
+    var cleanup_summaries: std.ArrayListUnmanaged(CleanupLoadSummary) = .empty;
+    defer cleanup_summaries.deinit(self.gpa);
+
     var groups = try self.groupByBody(ordinary.items, spec.unshared, null);
     defer groups.deinit(self.gpa);
 
@@ -513,15 +522,11 @@ pub fn insertSlotLoads(
         }
         const reader_count: u32 = @intCast(body.readers.items.len);
         const entry = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
-        if (entry) {
-            log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} readers={d} anchor_kind=cleanup_entry", .{
-                @intFromEnum(self.func_index),
-                body.body_id,
-                @intFromEnum(spec.def),
-                @intFromEnum(body.first_inst),
-                reader_count,
-            });
-        }
+        if (entry) try cleanup_summaries.append(self.gpa, .{
+            .body_id = body.body_id,
+            .first_inst = body.first_inst,
+            .readers = reader_count,
+        });
     }
 
     const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &groups, null);
@@ -532,7 +537,7 @@ pub fn insertSlotLoads(
         .container => .admissible,
         else => null,
     };
-    return .{ .load = load, .reason = reason };
+    return .{ .load = load, .reason = reason, .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa) };
 }
 
 /// Append the group one cleanup body's readers need, and report whether it rides at the cleanup
@@ -1371,15 +1376,46 @@ pub fn serveReads(
 /// segment and a frame slot holds the delivered value across suspends, so the same positional
 /// answer serves both: the load stands at the earliest reader, after every delivery in the emission
 /// order, and `groupByBody` rejects any reader separated from that anchor by a suspension.
+fn fallbackSlotReads(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    def_ty: Type,
+    slot_ptr: Air.Inst.Index,
+    readers: []const Air.Inst.Index,
+) FailureChannel.Error!?SlotReadSummary {
+    if (readers.len == 0) return null;
+    try self.serveReads(def, def_ty, .{ .slot = slot_ptr });
+    const pos_of = &self.emission_order.pos_of;
+    var anchor = readers[0];
+    var anchor_node = pos_of.get(anchor) orelse abortCompilation(
+        "a reader is not in the emission order: inst={d}",
+        .{@intFromEnum(anchor)},
+    );
+    for (readers[1..]) |reader| {
+        const node = pos_of.get(reader) orelse abortCompilation(
+            "a reader is not in the emission order: inst={d}",
+            .{@intFromEnum(reader)},
+        );
+        if (node < anchor_node) {
+            anchor = reader;
+            anchor_node = node;
+        }
+    }
+    return .{ .load = .{
+        .anchor = anchor,
+        .kind = .def_reader,
+        .use_count = @intCast(readers.len),
+        .load_count = @intCast(readers.len),
+    } };
+}
+
 pub fn serveSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     writes: []const Air.Inst.Index,
-) FailureChannel.Error!void {
-    if (writes.len == 0) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
-
+) FailureChannel.Error!?SlotReadSummary {
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
     var user_cursor = self.emission_order.users.cursor(def);
@@ -1388,20 +1424,21 @@ pub fn serveSlotReads(
         if (!self.isEmittedRead(def, user)) continue;
         try readers.append(self.gpa, user);
     }
-    if (readers.items.len < 2) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
+    if (readers.items.len == 0 or writes.len == 0) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
+    if (readers.items.len < 2) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
 
     const pos_of = &self.emission_order.pos_of;
     const body = self.emission_order.bodyOfInst(readers.items[0]);
     switch (self.emission_order.cleanupOwner(body)) {
         .not_cleanup => {},
-        .body => return self.serveReads(def, def_ty, .{ .slot = slot_ptr }),
+        .body => return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items),
     }
     var anchor_node = pos_of.get(readers.items[0]) orelse abortCompilation(
         "a reader is not in the emission order: inst={d}",
         .{@intFromEnum(readers.items[0])},
     );
     for (readers.items) |reader| {
-        if (self.emission_order.bodyOfInst(reader) != body) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
+        if (self.emission_order.bodyOfInst(reader) != body) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
         const node = pos_of.get(reader) orelse abortCompilation(
             "a reader is not in the emission order: inst={d}",
             .{@intFromEnum(reader)},
@@ -1413,7 +1450,7 @@ pub fn serveSlotReads(
             "a slot write is not in the emission order: inst={d}",
             .{@intFromEnum(write)},
         );
-        if (node >= anchor_node) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
+        if (node >= anchor_node) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
     }
 
     // Every reader is in the anchor's body and every write is behind the anchor, so the body
@@ -1421,10 +1458,11 @@ pub fn serveSlotReads(
     // not dominate, which the same-body test above should already have excluded.
     var groups = try self.groupByBody(readers.items, .body_first, null);
     defer groups.deinit(self.gpa);
-    if (groups.groups.items.len != 1) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
+    if (groups.groups.items.len != 1) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
     const group = &groups.groups.items[0];
-    if (group.members.items.len != readers.items.len) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
-    _ = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
+    if (group.members.items.len != readers.items.len) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
+    const load = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
+    return .{ .load = load };
 }
 
 /// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a

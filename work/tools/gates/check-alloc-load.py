@@ -39,6 +39,9 @@ CASES = (
     ("alloc-two-reads-call-between", 2, 1, "call"),
 )
 PLACEMENT = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
+EVENT = re.compile(
+    r"alloc-load: func=(\d+) def=(\d+) anchor=(\d+) readers=(\d+) loads=(\d+)"
+)
 
 
 def scan_accesses(body: str) -> tuple[dict[str, int], dict[str, list[tuple[str, int]]], dict[str, list[int]]]:
@@ -109,7 +112,17 @@ def main(run_dir: str | None) -> int:
         log_path = run.run_dir / f"t_{case}.c.log"
         if not log_path.is_file():
             sys.exit(f"missing compile log {log_path}")
-        placement = PLACEMENT.search(log_path.read_text(errors="replace"))
+        log_text = log_path.read_text(errors="replace")
+        events = EVENT.findall(log_text)
+        if want_loads == 1:
+            if len(events) != 1:
+                sys.exit(f"{case}: expected one alloc-load event, found {len(events)}")
+            readers, laid = (int(events[0][index]) for index in (3, 4))
+            if (readers, laid) != (2, 1):
+                sys.exit(f"{case}: alloc-load reported readers={readers} loads={laid}, expected 2/1")
+        elif events:
+            sys.exit(f"{case}: alloc-load reported a forwarding that the IR kept: {events[0]}")
+        placement = PLACEMENT.search(log_text)
         if placement is None:
             sys.exit(f"{case}: missing alloc-placement line: the stack count is the other half of the pin")
         total, stack, frame = (int(placement.group(index)) for index in (1, 2, 3))

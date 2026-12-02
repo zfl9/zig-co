@@ -52,7 +52,7 @@
   load；反例：cleanup 体内投递（写点在入口之后）仍 per-reader。门要同时读 pre-opt IR 与 load 事件；
   `zfn-container-load` 现有形状只覆盖普通 body，新增 cleanup 形状时要按 cancel target 块定位。
   语义钉子已转正：`tests/cancel-cleanup-value-container-read.zig`（运行时值），load 数钉待实现时补。
-- **边界**：`param-cleanup-load` 语义不变；`resume_value` 的 cleanup reader 不可构造。
+- **边界**：形 cleanup 行已并入 `param-load` 的 `anchor_kind=cleanup_entry`；`resume_value` 的 cleanup reader 不可构造。
 
 ### cancel cleanup 去特殊化：作为常规 body 前移
 
@@ -110,31 +110,6 @@
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
   value_container 是“每路径单写”的扩展；`alloc` 的单 store 形状另走一条不共享、只前向替换的窄规则；
   其余来源先要有新的写点模型，不能按单一 def 硬套。
-
-### load 计数口径：uses/loads 只覆盖三个来源
-
-- **现状**：`perf-baseline.md` 的 `uses/loads` 来自 `register-value-load`、`resume-value-load`、
-  `call-result-load` 与 `param-load` 四个事件。`value_container` 只有
-  `value-container-placement`，`alloc` 只有 `alloc-placement`，两者都不数读回 load。后两者的 load 数
-  现在由 pre-opt IR 门 `zfn-container-load`／`alloc-load` 固定；`uses/loads` 仍不能替代它们。
-- **机理**：事件是按“承载放置规则的来源”加的，不是按“所有内存读”加的；`.params` body 分组与
-  `serveReads` 的 per-reader load 都没有自己的计数行。这个缺口会让“共享发生了”与“共享漏了”在读数上
-  不可区分。
-- **候选修法**：要么扩事件（例如 `param-body-load`、`value-container-load`、`alloc-load`），要么提供
-  一个读 pre-opt IR 的只读仪器／门，按帧字段与 alloca 统计 load 数与 reader 数。新增事件必须同步
-  `check-log-schema.py`、`failure-handling.md` 的诊断行清单与对应门；仪器则按 `work/tools/instruments/`
-  的口径落地。
-- **验收与钉子**：同一个语料、同一组 unit 上，事件合计与 IR 统计逐项相等；至少覆盖本文件里参数 body、
-  container、alloc 三类形状。没有这条之前，任何“load 已最优”的结论都只能引用 IR 取证，不能引用
-  `uses/loads`。
-- **裁定（用户裁定 2026-12-01）**：先做只读仪器（A），不先扩事件；仪器放
-  `work/tools/instruments/` 并长期保留。`value_container`／`alloc` 的稳定口径在各自落地后，再评估
-  是否升级为 `value-container-load`／`alloc-load` 事件。
-- **落地（2026-12-01）**：`work/tools/instruments/slot-load-census.py` 已加入：按 `frame[N]`／
-  `alloca` 统计 load、非 debug use、store 与 dead load，cast/GEP 跟随，无法归因的指针进 `other`。
-  首轮三例 per-case pre run 验证了 alloc 的 alloca 2 条 load、参数 worker 的 `frame[2]` 1 条 entry
-  load；`value_container` 的 alloca 在 `.stack` 共同锚点分组后由 2 条降为 1 条，`alloc` 的单 store
-  pin 由 2 条降为 1 条，分别由 `zfn-container-load`／`alloc-load` 门钉住。事件化待稳定后再评估。
 
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm

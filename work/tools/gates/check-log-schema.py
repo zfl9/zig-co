@@ -46,6 +46,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 # `failure:` line carries the origin as a field, and `spawn-refusal:` is its own family.
 EVENTS = {
     "abi-size-fail",
+    "alloc-load",
     "alloc-placement",
     "call-result-placement",
     "live-across-suspend",
@@ -59,7 +60,6 @@ EVENTS = {
     "alloc-state-join",
     "locals-placement",
     "operand-walk-miss",
-    "param-cleanup-load",
     "param-load",
     "plan",
     "plan-audit-fail",
@@ -76,6 +76,7 @@ EVENTS = {
     "spawn-refusal",
     "store-of-alloc",
     "body-tree",
+    "value-container-load",
     "value-container-placement",
     "verify-operand",
     "verify-dominance",
@@ -172,8 +173,6 @@ FIELD_KEYS = {
     "existing",
     "incoming",
     "kind",
-    "param_inst",
-    "first_inst",
     # verification positions
     "def_pos",
     "use_pos",
