@@ -7,6 +7,21 @@
 > 方法：对 `def|use|user|load|read|readers|place|placement` 做全量 grep，逐处读上下文；每个候选都按
 > `conventions.md` §8.10 回答两个问题：读者现在会误读成什么？改名后误读为什么消失？
 
+## 当前归口（实现后的树）
+
+下文的结论、候选与行号是 2026-12-01 的审阅快照；当前树已按这些判据落地：
+`user_param_insts`、`ResultReader`／`resultReaderOf`、`appendWithLoads`、`task_insts`、
+`use_count`／`load_count`、`delivery_reader_count`／`all_reader_count`、`user_param_count` 与
+`def_idx` 已在源码与活文档中统一；四态查询的参数是 `user`，日志 key `use_*`／`uses`／`loads`
+保持 measurement contract；`serve<reader>Reads` 承担读服务，`place*` 只决定放置；`walker` 是
+走查器局部量，`ReadOnlyWalker`／`WritableWalker` 是两个走查器类型；`SlotReadSummary` 的注释
+按 load insertion 写。
+
+用户裁定比原文的保守建议多走了一步：`RefReader`／`RefRewriter` 直接改成
+`ReadOnlyWalker`／`WritableWalker`，因为 `RefReader` 与 glossary 的 reader 角色仍会撞名。
+`installGroupedLoads` 保留：它是分组后逐组铺 load 的内部入口，与 `insertSlotLoads`（共享插入）
+和 `serve*Reads`（把 reader 接到值上）各答一个问题，不随 `place*Reads` 一起改。
+
 ## 结论
 
 按“读者会误读成什么”排序，不是按改动大小：
@@ -289,9 +304,14 @@ reader 数”，但 glossary 的两行没有互相指认。`user_count` 则容�
 5. 若 `ResultConsumer` 改名，`docs/discussions/2026-11-23-z-lowering-architecture.md` 的
    `ResultConsumer`/`resultConsumerOf` 行同批更新（§8.11 维护纪律）。
 
-## 没有做的事
+以上缺口已按当前树补齐：`reader` 行注明 `ReadOnlyWalker` 不是 reader 角色，`load insertion` 行
+区分共享插入与 `serve<reader>Reads`，`def / use / user` 行写明日志 `uses` 数 reader（`x+x` 为 1），
+§8.4 的 `place<值>`／`serve<reader>Reads` 两行动词已落地，architecture 卡片已同步。
 
-- 没有改任何源码、日志 key、gate 或工具；本文只是审阅记录。
-- 没有覆盖上游 Sema／AIR 已有的 `read`/`uses` 拼法（那是上游 API，不是本 pass 的命名选择）。
-- 没有动审查期间其他 session 正在改的 `BodyPrologue.zig`／`SlotLoads.zig` 新增代码；新代码里的
-  `placeSlotReads`／`writes` 与本文的 `place*` 观察一致，等那批改动落定后再决定是否执行改名。
+## 审阅边界与当前状态
+
+- 本文当时没有改源码、日志 key、门或工具；后续落地见“当前归口”。
+- 不覆盖上游 Sema／AIR 已有的 `read`/`uses` 拼法（那是上游 API，不是本 pass 的命名选择）。
+- 审查期间其他 session 正在改的 `BodyPrologue.zig`／`SlotLoads.zig` 新增代码没有算进当时的读数；
+  这批代码里的 `place*Reads` 族已随读服务一并改为 `serve*Reads`。
+- 行号与行数保留 2026-12-01 的水线，按 §8.9 不追后续改动；术语、符号与代码引用按当前树维护。

@@ -584,7 +584,7 @@ const Placement = union(enum) {
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(gpa);
         // The operand index is the read side: every laid-down instruction whose operand walk names the
-        // container. A lowered-try stand-in readers like a member; a superseded Sema index has no edge.
+        // container. A lowered-try stand-in is counted like a member; a superseded Sema index has no edge.
         var users = emission_order.users.cursor(container_inst);
         while (users.next()) |user| {
             if (user == container_inst) continue;

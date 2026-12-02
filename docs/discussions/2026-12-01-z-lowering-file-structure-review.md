@@ -27,6 +27,12 @@
 持有 try 替身的类型、表与生产者，`PlanSession` 仍负责跨重建保留；`AirSnapshot` 随事务留在
 `BodyPipeline`，`AirChecks` 只做提交前自检。本文件环已消失。
 
+§5 的文档缺口也已补齐：architecture 卡片集含 `SlotLoads`／`OriginMarks`／`LoweredTry`／
+`FrameSignature`，maintenance §1.0 的依赖段记录了单向的 `PlanTables → Delivery` 与装配层的
+`FrameSignature`，glossary 有 `origin mark`／`loop-switch delivery` 词条，dispatch 行说明
+`switch_dispatch` 是 loop switch 的 tag。§3 与 §7 中的“建议／优先级”是当时的判断，当前状态以
+本节与“落地状态”节为准。
+
 ## 结论
 
 1. **文件集合基本正确，没有需要合并的文件。** 36 个文件基本各自一个概念（例外是 `Delivery` 的“准入 + place
@@ -417,25 +423,23 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 
 ## 5. 文档缺口
 
-1. **architecture 文档的逐文件卡片缺两个文件。** `docs/discussions/2026-11-23-z-lowering-architecture.md`
-   的 §7 卡片集没有 `SlotLoads.zig` 与 `OriginMarks.zig`；两者都是当前树里读一遍才能知道边界的文件
-   （前者 976 行、8 个 `pub`、单消费者 `BodyPrologue`；后者 93 行、emitter 写、`EmittedBody` 读）。
-   按 §8.7 的“讨论档跟随当前树”，卡片集要补；读数是 2026-11-23 的水线（34 文件／17,729 行），
-   按 §8.9 不把旧读数改写成今天的数字，只补文件清单与卡片，另起一行写本文的读数即可。
+1. **architecture 文档的逐文件卡片缺两个文件（已补）。** `docs/discussions/2026-11-23-z-lowering-architecture.md`
+   的 §9.1 卡片集已补 `SlotLoads.zig` 与 `OriginMarks.zig`，连同拆分后新增的 `LoweredTry.zig`／
+   `FrameSignature.zig`。两者的边界仍按当时的判断记录：前者是分组与发射引擎，后者是 emitter 写、
+   `EmittedBody` 读的归属表。读数是 2026-11-23 的水线（34 文件／17,729 行），按 §8.9 不把旧读数
+   改写成今天的数字。
 2. **`maintenance.md` §1.0 的依赖段缺 `SlotLayout → TaskSpawn`。** 这是唯一一条向上边；要么按 3.2 搬走
    `FrameSignature` 后它自然消失，要么在依赖段明确记下“布局层为重建证明 import 装配层”的理由。
-3. **glossary 缺两个词条。**
-   - `origin mark`（`OriginMarks.Mark`／`Table`／`no_origin`；`Emitter` 每个 lowering 起点写一个 mark，
-     `EmittedBody.assertGraphEdges` 读它把发射体位置归到 AIR 指令）；
-   - `loop-switch delivery`（若采纳 3.5 的 `loop_switch_delivery`；今天是 `loop_switch_delivery`）。
-   另外 glossary 的 `dispatch（派发）` 行应补一句：“`switch_dispatch` 是 loop switch 的 AIR tag，不叫
-   dispatch；`emitSwitchDispatch` 发射的是它，不是 entry 的 pc 派发。”
+3. **glossary 缺两个词条（已补）。** `origin mark` 行以 `OriginMarks.Table.at`／
+   `EmittedBody.assertGraphEdges`／`OriginMarks.no_origin` 为锚点；`loop-switch delivery` 行以
+   `PlanTables.loop_switch_delivery`／`ResultReader.loop_switch`／`loopSwitchAcceptsCalleeResult`
+   为锚点。glossary 的 `dispatch（派发）` 行也已写明：`switch_dispatch` 是 loop switch 的 AIR tag，
+   不叫 dispatch；`emitSwitchDispatch` 发射的是它，不是 entry 的 pc 派发。
 4. **`maintenance.md` §1.0 的 `AirView` 行与 3.1 的迁移同批改**；若只做 doc 修正，则把行文改成
    “AIR 读入口 + 原地写原语”。
-5. **`2026-12-01-naming-review-def-use-read-place.md` 与本文的交叉项**：`ResultReader → ResultReader`
-   （命名审查）与 `loop_switch_delivery → loop_switch_delivery`（本文）改同一批字段与注释，避免一个改完
-   另一个还留旧名；命名审查的 `place*` 动词决策与本文 `BodyPrologue`／`SlotLoads` 行的判定同批落在源码与
-   `maintenance.md`，但两者不冲突。
+5. **命名审查与本文的交叉项（已同批落地）**：`ResultConsumer → ResultReader` 与 `dispatch →
+   loop_switch` 改的是同一批字段与注释；命名审查的 `place*Reads → serve*Reads` 决策与本文
+   `BodyPrologue`／`SlotLoads` 行的判定同批落在源码、§8.4 与 `maintenance.md`，两者不冲突。
 
 ## 6. 不要给 `src/z_lowering/` 加子目录
 
@@ -451,30 +455,30 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 并给每道门加“文件数 = 目录实际文件数”的对账，第二步才是搬文件；在那之前，新增文件放在 `src/z_lowering/`
 顶层，并加进门面的 test 注册块。按当前规模（36 文件／21k 行）没有搬的必要。
 
-## 7. 优先级
+## 7. 落地状态
 
-按“读者会误读什么”与“改动代价”排，不按行数：
+下表的顺序是当时的优先级（按“读者会误读什么”与“改动代价”排，不按行数）；当前各项均已落地：
 
-1. **spawn 的 root frame 术语**（3.4）：语义错误，改动约 8 处名字 + 1 段 doc；无门依赖。
-2. **`AirView`／`AirWriter` 写入口**（3.1）：名字与契约冲突，迁移 5 个声明，调用方已全部 import
-   `AirWriter`，无新边。
-3. **`dispatch` 一名两义**（3.5）：字段与函数改名（`loopSwitchAcceptsCalleeResult` 今日只有 `PlanTables` 一个消费者），与命名审查的 `ResultReader → ResultReader` 同批。
-4. **`FrameSignature` 搬出 `SlotLayout`**（3.2）：消掉唯一向上边，约 215 行搬家 + 一个文件 + 文档。
-5. **`Delivery`／`PlanTables` 环**（3.3）：约 300 行归属重排；若维持裁定，至少统一 doc 的自相矛盾句。
-6. **`AirChecks` 模块 doc**（3.7）：零风险；搬迁可选。
-7. **替身拆分**（3.6）：已完成；`LoweredTry` 持有类型、表与生产者，`PlanSession` 保留跨重建的表。
-8. **文档缺口**（5）：随上面各项同批做，不单独起一批。
+| 当时的边界 | 当前状态 |
+|---|---|
+| spawn 的 root frame 术语（3.4） | `resolveRootFrameType`／`root-frame-not-registered`／`root_pc_*` 与 `(task, frame, result)` 已就位 |
+| `AirView`／`AirWriter` 写入口（3.1） | 五个写入口归 `AirWriter`，`AirView` 只读；无新依赖边 |
+| `dispatch` 一名两义（3.5） | `loop_switch_delivery`／`ResultReader.loop_switch`／`loopSwitchAcceptsCalleeResult` 已就位；glossary 只剩 entry pc 派发一个 dispatch 义 |
+| `FrameSignature` 搬出 `SlotLayout`（3.2） | 独立 `FrameSignature.zig`；`SlotLayout` 不再向上 import 装配层 |
+| `Delivery`／`PlanTables` 环（3.3） | 准入与目标归 `PlanTables`，`Delivery` 只编译 place；`PlanTables → Delivery` 单向 |
+| `AirChecks` 的 `AirSnapshot`（3.7） | 随事务留在 `BodyPipeline`，`AirChecks` 只做提交前自检 |
+| 替身拆分（3.6） | `LoweredTry` 持有类型、表与生产者，`PlanSession` 保留跨重建的表 |
+| 文档缺口（5） | architecture 卡片、maintenance 依赖段、glossary 三个词条与交叉引用已补齐 |
 
-前五项都是纯归属/术语，不改运行期语义；按 `conventions.md` §2.2.1，逻辑重的部分仍应走工具与门。
-第 5 项若执行，`placement-reach` 门跑一次即可（它读测试与日志，不读符号位置）；第 2、4 项不触发布局
-语义，`source-layout`／`unused-decls`／`pub-visibility` 三个形状门足够。
+这些改动都是归属/术语，不改运行期语义；按 `conventions.md` §2.2.1，落地时跑形状门与
+`placement-reach`，逻辑重的部分仍应走工具与门。
 
-## 8. 没有做的事
+## 8. 审阅边界与当前状态
 
-- 没有改任何源码、日志 key、门、工具或已存在的活文档；本文只新增这一份审阅记录。
-- 没有把并行 session 在 `BodyPrologue.zig`／`Emitter.zig`／`PlanTables.zig` 的未提交改动算进读数；
+- 本文当时没有改源码、日志 key、门或工具；后续落地见“当前归口”与“落地状态”。
+- 并行 session 在 `BodyPrologue.zig`／`Emitter.zig`／`PlanTables.zig` 的未提交改动没有算进读数；
   行数是审阅开始时的水线，符号名是主语。
-- 没有覆盖命名审查已经记录的 `def`／`use`／`reader`／`place`／`appendWithLoads` 等条目；两份记录互为补充，
+- 本文不覆盖命名审查已记录的 `def`／`use`／`reader`／`place`／`appendWithLoads` 等条目；两份记录互为补充，
   不互相替代。
-- 没有把“文件还能更小”当作拆分理由；`closed-issues.md` 的长函数裁定仍然有效，本文只在“所有权分散”
+- “文件还能更小”不是拆分理由；`closed-issues.md` 的长函数裁定仍然有效，本文只在“所有权分散”
   或“名字与内容不符”时提出拆分。

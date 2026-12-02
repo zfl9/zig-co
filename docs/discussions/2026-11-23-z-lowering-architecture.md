@@ -715,6 +715,8 @@ promotion / spill / placement"五行就是这张表。
 | `FlatPlan.zig` | 模块 doc（四组记录：标签 / ordinal+pc / provenance / audit） | 以为 `missed_refs` 是外部临时量，或扫描顺序需要等于发射顺序 |
 | `LoweredTry.zig` | `StandIn`／`Table`／`lower` | 以为替身是体成员 |
 | `FrameSignature.zig` | `capture` 与 `assertMatches` 的四个 off-frame 集合 | 以为证明属于帧布局 |
+| `SlotLoads.zig` | `groupReaders` 的分组规则 ＋ `insertSlotLoads`／`installGroupedLoads` 的锚点与发射 | 以为 `serve*Reads` 自己铺 load |
+| `OriginMarks.zig` | `resolve` 把 emitter 写的 mark 变成按发射位置的归属表 | 以为 `assertGraphEdges` 能凭发射序猜出 AIR 指令 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
 | `Operands.zig` | `visit` 按 arm 读 ＋ `PayloadWindow` | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
