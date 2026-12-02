@@ -34,8 +34,11 @@
 - **判据比条目里写的多一条**：`@yield`／`zcall` 的续点是 drive 的**重新进入点**，挂在锚点上的 load 在
   resume 驱动里不执行，所以“组员必须能从锚点一次到达而不穿挂起点”是硬条件，不是优化。条目里“两个
   reader 之间夹 `@yield`／`zcall` 保持 2 条”这句话因此是**正确性**要求，不仅是保守选择（见 §6.1）。
-- 本次落 **两级规则**（同体分组、容器 preheader），两级都只在“能证明”的分组上共享，证明不出来一律
-  回退到 per-reader load。回退是恒等变换，不是次优解。
+- 本次落 **两段规则**（同体分组、容器 preheader），两段都只在“能证明”的分组上共享，证明不出来一律
+  回退到 per-reader load。回退是恒等变换，不是次优解。preheader 把锚点移到容器之后还有一步收口：
+  按**最终**锚点再问一次“这组 reader 能不能由前面那组的 load 服务”，能就并入（`mergeForwardGroups`，
+  只允许并入更早的锚点）；两个无条件顺序循环共用一条 load、第一个环在条件里则各一条，就是这步的
+  两侧钉子（`tests/zfn-param-two-loops` 与 `...-skippable`）。
 - 覆盖面：把 `register_value`、`resume_value` 与 `call_result` 三个来源纳入（前两个由用户裁定
   2026-11-28；`call_result` 由交付契约的论证补上，见 §9）。`alloc` 的多 store 形状不做（判词与重开判据在
   `docs/closed-issues.md`：同一段里会被多次改写，合并一条 load 会读到其中某一版，那是语义理由而非

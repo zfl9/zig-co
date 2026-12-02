@@ -102,9 +102,16 @@ const LoadAnchor = union(enum) {
     /// The instruction a body-group anchor names. `groupByBody` creates only `.inst` anchors; the
     /// entry and cleanup anchors come from the promotion and cleanup steps.
     fn instOf(self: LoadAnchor) Air.Inst.Index {
+        return self.instOrNull() orelse abortCompilation("a body group is anchored at a non-instruction", .{});
+    }
+
+    /// The instruction anchor, or null for the two anchors the promotion and cleanup steps create.
+    /// Queries that walk every group answer null rather than abort: they have nothing to say about
+    /// an anchor whose load the group itself already owns.
+    fn instOrNull(self: LoadAnchor) ?Air.Inst.Index {
         return switch (self) {
             .inst => |inst| inst,
-            .entry, .cleanup_entry => abortCompilation("a body group is anchored at a non-instruction", .{}),
+            .entry, .cleanup_entry => null,
         };
     }
 };
@@ -194,7 +201,8 @@ const LoadAnchorKind = enum {
 /// One load and the readers it serves. `anchor` is where the load rides -- the group's earliest
 /// reader, the cycle container whose preheader carries it, the prologue material, or a cleanup
 /// body's first member -- and every member is redirected to that load. `absorbed` marks a group
-/// whose members moved to the entry group: it lays nothing down and every total skips it.
+/// whose members moved into another group's load, either the entry load or an earlier anchor that
+/// covers them: it lays nothing down and every total skips it.
 const ReaderGroup = struct {
     anchor: LoadAnchor,
     kind: LoadAnchorKind,
@@ -378,14 +386,18 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 ///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or,
 ///      when that proof fails and the source is available at entry, lay one entry load and move
 ///      every ordinary group into it;
-///   4. let each cleanup body reuse the entry load when one exists, or place one load at the
+///   4. merge every group whose final anchor covers it into that anchor's group, which is how a
+///      preheader the promotion chose serves a group behind it;
+///   5. let each cleanup body reuse the entry load when one exists, or place one load at the
 ///      cleanup entry when the source proves the value is there;
-///   5. install one load per group and redirect every member.
+///   6. install one load per group and redirect every member.
 ///
 /// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
 /// loop already runs at most once per drive and covers its repeating members, which is exactly the
 /// shape a pre-loop reader shares with a cycle reader. Only a group that starts inside the cycle
-/// has a frequency to trade.
+/// has a frequency to trade. Step 4 belongs to the same question the other way around: a preheader
+/// the promotion chose can stand before a group whose own anchor did not cover it, and then one
+/// load serves both.
 ///
 /// Once a refusal creates the entry load, that load serves every ordinary group: it runs before the
 /// entry dispatch on every drive, and `SlotAvailability.at_entry` is the source's proof that the
@@ -440,6 +452,11 @@ pub fn insertSlotLoads(
             .ineligible => {},
         }
     }
+    // The preheader step may have moved a group's anchor behind another group, which is a shape
+    // `groupByBody` could not see: it compares anchors that are readers. Merging before the entry
+    // fallback keeps the walk over instruction anchors only; an entry load absorbs every ordinary
+    // group in one step, so running the merge after it would find nothing left to do.
+    try self.mergeForwardGroups(&groups);
     if (entry_members.items.len != 0) {
         // One entry load serves every ordinary group, including the ones whose preheader proof
         // succeeded: the load is one instruction in the prologue material, before the entry
@@ -532,7 +549,9 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// run on that reader's path. The details are `anchorDominatesReader` and `groupByBody`.
 ///
 /// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
-/// container they share, which is the only step that changes how often the load runs.
+/// container they share, which is the only step that changes how often the load runs. The moved
+/// anchor can cover another group the reader anchors could not -- two sequential loops are the
+/// shape -- so the last step merges what the final anchors cover (`mergeForwardGroups`).
 ///
 /// `write` names the point whose storage write has to precede a preheader -- a spilled value's
 /// store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the callee
@@ -560,6 +579,7 @@ pub fn groupReaders(
             .refused, .ineligible => {},
         }
     }
+    try self.mergeForwardGroups(&groups);
     return groups;
 }
 
@@ -627,6 +647,82 @@ pub fn groupByBody(
         if (group.members.items.len > 1) group.kind = .body_first;
     }
     return groups;
+}
+
+/// Merge every group whose final anchor covers it into that anchor's group.
+///
+/// `groupByBody` compares the anchors it starts with, which are readers, and `preheaderFor` then
+/// moves a repeating group's anchor to its container. Two sequential loops that each read the value
+/// once are two groups until that move -- the first loop's body reader does not dominate the second
+/// loop's -- and one container preheader serving both loops afterwards. Nothing in the first step can
+/// see that: the covering anchor is not a reader, it is the container the second step chose.
+///
+/// A merge is legal only into a group whose anchor stands earlier in the emission order. Moving a
+/// load forward would let a container that repeats serve a group that does not, which trades one
+/// load per drive for one per iteration, and the rule the preheader exists for is the other
+/// direction. Requiring the target's anchor to be strictly earlier also makes the relation acyclic
+/// by construction: every merge moves a group's members to an anchor before the one that would have
+/// served them, so two groups can never absorb each other.
+///
+/// The target is the nearest such anchor (largest node among the covering groups), so the load stays
+/// as close to its readers as the proofs allow, and the pass repeats until no group moves: a group
+/// that collects the members of the groups behind it can still be covered by an earlier anchor, and
+/// merging the chain one link at a time would leave a load the chain's first anchor could carry.
+///
+/// Only a group anchored at an instruction takes part. An entry load is laid down before the entry
+/// dispatch and its group absorbs every ordinary group on its own (`insertSlotLoads`), and a
+/// cleanup body's group reuses that load or keeps its own -- a body or preheader load can stand after
+/// a drive root that a drive resuming at the cleanup's site did not run.
+fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.Error!void {
+    const pos_of = &self.emission_order.pos_of;
+    var merged = true;
+    while (merged) {
+        merged = false;
+        for (groups.groups.items, 0..) |*group, index| {
+            if (group.absorbed) continue;
+            const anchor = group.anchor.instOrNull() orelse continue;
+            const anchor_node = pos_of.get(anchor) orelse
+                abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+            var target: ?usize = null;
+            var target_node: u32 = 0;
+            for (groups.groups.items[0..index], 0..) |*earlier, earlier_index| {
+                if (earlier.absorbed) continue;
+                const earlier_anchor = earlier.anchor.instOrNull() orelse continue;
+                const earlier_node = pos_of.get(earlier_anchor) orelse
+                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(earlier_anchor)});
+                if (earlier_node >= anchor_node) continue;
+                if (target != null and earlier_node < target_node) continue;
+                if (!self.anchorCoversGroup(earlier_anchor, group)) continue;
+                target = earlier_index;
+                target_node = earlier_node;
+            }
+            const found = target orelse continue;
+            try groups.groups.items[found].members.appendSlice(self.gpa, group.members.items);
+            group.members.clearRetainingCapacity();
+            group.absorbed = true;
+            merged = true;
+        }
+    }
+}
+
+/// Whether one anchor covers every reader of a group: the pair of proofs `groupByBody` asks a reader
+/// before it joins a group, asked on behalf of a group whose load is going away.
+///
+/// The position test comes first because `anchorDominatesReader` asserts that order rather than
+/// answering it: an anchor later in the emission order cannot dominate, and a group that stands
+/// before its candidate keeps its load instead of failing the run.
+fn anchorCoversGroup(self: SlotLoads, anchor: Air.Inst.Index, group: *const ReaderGroup) bool {
+    const pos_of = &self.emission_order.pos_of;
+    const anchor_node = pos_of.get(anchor) orelse
+        abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+    for (group.members.items) |member| {
+        const member_node = pos_of.get(member) orelse
+            abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
+        if (anchor_node >= member_node) return false;
+        if (!self.emission_order.anchorDominatesReader(anchor, member)) return false;
+        if (!self.graph.anchorReachesInSegment(pos_of, anchor, member)) return false;
+    }
+    return true;
 }
 
 /// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the

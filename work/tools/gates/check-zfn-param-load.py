@@ -113,6 +113,8 @@ CASES = (
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
     ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
     ("zfn-param-body-before-loop", "body-before-loop", 2),
+    ("zfn-param-two-loops", "two-loops", 2),
+    ("zfn-param-two-loops-skippable", "two-loops-skippable", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
 )
 # The frame prints its parameter slots after the pc and its padding field, so the slots of a case
@@ -522,6 +524,55 @@ def main(argv: list[str]) -> int:
                     f"{case}: the parameter's preheader names container {event.group(3)} while the "
                     f"call result reads back from {sorted(anchors) or 'no container'}"
                 )
+        elif shape == "two-loops":
+            # Two sequential, unconditional loops read each parameter once. The first loop's
+            # preheader dominates the second loop, so one load per parameter serves both; two loads
+            # means the grouping never re-read the anchors the preheader step produced. Requiring
+            # every load in one block and read more than once separates this from a rule that moved
+            # the merge but kept the load in each loop.
+            if len(loads) != params:
+                sys.exit(
+                    f"{case}: expected one preheader load per parameter ({params}), found "
+                    f"{len(loads)} in {blocks}"
+                )
+            if len(set(blocks)) != 1:
+                sys.exit(f"{case}: the parameters' loads stand in {sorted(set(blocks))}, not one preheader")
+            if not is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
+            for field, block, line, _ in loads:
+                if load_use_count(body, line) < 2:
+                    sys.exit(
+                        f"{case}: the field {field} load in {block} serves one reader, not both "
+                        "loops"
+                    )
+            for def_index in range(params):
+                expect_event(def_index, kind="container", uses=2, loads=1, reason="admissible")
+        elif shape == "two-loops-skippable":
+            # The first loop stands behind a branch, so its preheader does not dominate the second
+            # loop's reader: the merge has to refuse and each loop keeps its own load. The third
+            # load belongs to the `first` parameter, read once at the branch itself.
+            if len(loads) != params + 1:
+                sys.exit(
+                    f"{case}: expected one load per loop preheader plus the branch reader "
+                    f"({params + 1}), found {len(loads)} in {blocks}"
+                )
+            k_loads = by_field.get(PARAM_FIELD_BASE, [])
+            if len(k_loads) != 2 or len({block for block, _, _ in k_loads}) != 2:
+                sys.exit(
+                    f"{case}: the loop parameter has loads in "
+                    f"{[(block, line) for block, line, _ in k_loads]}, expected one per loop"
+                )
+            for block, _, _ in k_loads:
+                if not is_preheader(body, block):
+                    sys.exit(f"{case}: the loop parameter's load in {block} is not a preheader")
+            expect_event(0, kind="container", uses=2, loads=2, reason="admissible")
+            flag_loads = by_field.get(PARAM_FIELD_BASE + 1, [])
+            if len(flag_loads) != 1 or flag_loads[0][0] == "Entry":
+                sys.exit(
+                    f"{case}: the flag parameter reads back from "
+                    f"{[(block, line) for block, line, _ in flag_loads]}, expected one non-entry load"
+                )
+            expect_event(1, kind="def_reader", uses=1, loads=1)
         elif shape == "cleanup-entry":
             # The cleanup body owns its load because no entry load exists. The event count and the
             # IR's cancel-target loads are the two views of the same placement.

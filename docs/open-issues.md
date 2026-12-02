@@ -10,41 +10,22 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-**当前处理顺序（用户裁定 2026-12-01）**：preheader 后二次收口 → cleanup 的窄可用性查询（通用
+**当前处理顺序（用户裁定 2026-12-01）**：cleanup 的窄可用性查询（通用
 `entry`／`cleanup_entry` 与 cleanup reader 共享）→ 非 reader 锚点 → zfn 调试信息。计数口径的只读
-仪器、`value_container` 的 `.stack`／`.frame` 共同锚点分组与 `alloc` 的同段单 store load 转发已落地；
-`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组与 `alloc` 的
+同段单 store load 转发已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
-  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
-  `SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
-  cleanup_entry 四个锚点）。`value_container` 的同 body 共同锚点走 `placeSlotReads`，两个挡位共用：
-  `.stack` 读 alloca，`.frame` 读帧字段。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads` 的
-  窄 store-load 转发，不经过组表。
+  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`），以及
+  `frame.params`（`SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／
+  entry／cleanup_entry 四个锚点）。`value_container` 的同 body 共同锚点走 `placeSlotReads`，两个挡位
+  共用：`.stack` 读 alloca，`.frame` 读帧字段。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads`
+  的窄 store-load 转发，不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
   load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
-
-### preheader 之后的二次收口
-
-- **现状**：分组先生成组，再把每组锚点移到容器 preheader，移完不再回头看新锚点能否覆盖后面的组。
-  参数在两个顺序循环各读一次时，每个容器各一条 preheader load；`call-result` 的 `.stack` 在两个顺序
-  循环各读一次时也一样。两个循环都无条件进入时，第一条 preheader 已经支配第二个循环，一条 load 就能
-  服务两处；当前要两条。
-- **机理**：`insertSlotLoads` 与 `groupReaders` 都是“先按 reader 建组、再 `preheaderFor`”，
-  没有 fixpoint。`anchorDominatesReader` 只用来给 reader 找已有组，不用来给“已移动的组”重新分组。
-- **候选修法**：`preheaderFor` 之后按最终锚点再跑一次合并：对每个组，若前面某组的最终锚点支配它的
-  全部成员，且 `anchorReachesInSegment` 成立，则并入前一组。只允许前向合并；第一个容器可能被跳过时
-  （条件循环、`break` 在容器前），支配证明不成立，保持分开。
-- **验收与钉子**：形状“两个无条件顺序循环，各读同一个值一次”；pre-opt IR 只允许第一条 preheader
-  load，第二条循环复用。参数与 `call-result` `.stack` 各需要一个 pin；同时保留“第一个循环可跳过”
-  的反例，证明不会被错误合并。这是对 `maintenance.md` §1.2.8／§1.2.9 现行分组规则的扩展，落地时
-  同一批更新两节的规则与 `param-load`／三个 load 门的落点断言。语义钉子已转正：
-  `tests/zfn-param-two-loops.zig`、`tests/zfn-call-result-load-two-loops.zig`；load 数钉待实现时补。
-- **live range 代价**：load 从第一个容器活到第二个循环末尾；这是 preheader 例外的延伸，动态次数下降，
-  live range 变长。
 
 ### 非 reader 锚点：交付续点与服务分支
 

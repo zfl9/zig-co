@@ -2943,6 +2943,28 @@ PY
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
 fi
 
+# The two-loop pin is the only one whose load count depends on the post-preheader merge: putting the
+# second load back into the event has to fail the pin, or the gate would pass on the very shape the
+# merge exists to remove.
+prepare zfn_param_load_two_loops
+if [ -z "$zfn_param_run" ]; then
+    echo "SWEEP SKIP zfn_param_load_two_loops: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_param_run/." "$T/zfn_param_load_two_loops/"
+    python3 - "$T/zfn_param_load_two_loops" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-param-two-loops.c.log"
+text = log.read_text(errors="replace")
+if "uses=2 loads=1" not in text:
+    sys.exit("the two-loop pin no longer reports one load serving two readers")
+log.write_text(text.replace("uses=2 loads=1", "uses=2 loads=2", 1))
+PY
+    expect_red zfn_param_load_two_loops 'loads=2, expected 1' \
+        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops"
+fi
+
 # Value-container load placement: the gate's whole subject is the number of loads through the
 # container's alloca, so a second load is the regression it must catch. The run directory is the
 # gate's own (a prior `./work/gates.sh --only zfn-container-load` run).

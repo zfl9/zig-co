@@ -363,9 +363,14 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
      已经在槽里看到本 drive 的值”，再铺一条只会读同一个值两次；`ineligible` 或来源没有 entry
      可用时保留 body anchor。回退的理由由 `refused` 带回，`param-load.reason` 打印它
      （`root-not-before` / `anchor-crosses-suspend`）；
-  4. 每个 cleanup body：有 entry 组则并入；否则 `at_cleanup = .unconditional` 时在首成员发
+  4. `mergeForwardGroups` 按**最终**锚点再收口一次：每个非 absorbed 组，若某个更早锚点的组
+     （锚点在发射序中更前）能覆盖它的全部组员（`anchorDominatesReader` + `anchorReachesInSegment`），
+     就把它并入最近的这类锚点。只允许前向合并（目标锚点必须更早），所以一条 load 不会从“每 drive
+     一次”变成“每轮一次”；重复直到没有组移动，这样链上的中间锚点收进来的组员能跟着它的锚点继续
+     前移。只在指令锚点之间做：entry 组自己吸收普通组，cleanup 组只能复用 entry load；
+  5. 每个 cleanup body：有 entry 组则并入；否则 `at_cleanup = .unconditional` 时在首成员发
      cleanup entry load；`.none` 时在 cleanup 域内 `groupByBody`，按可证明的 anchor 各一条；
-  5. `installGroupedLoads` 每非 absorbed 组一条 load：entry 组 append 到 `emitted_body`（在 field
+  6. `installGroupedLoads` 每非 absorbed 组一条 load：entry 组 append 到 `emitted_body`（在 field
      pointer 之后、dispatch 之前），`cleanup_entry` 与指令 anchor 走 `loads_before.add`；
      `firstGroup` 把 entry 排在所有指令之前，事件报它。
   形参没有 def store，`preheaderFor` 的 `write` 守卫（`before_body`）直接通过。图节点、属主链、
@@ -406,7 +411,9 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   `one-body`）、entry 回退（`entry-anchor`，`reason` 必须是两问之一的否）、容器 preheader
   （`preheader`／`preheader-continuation`，每个参数一条且同一容器）、anchor-keyed 分组
   （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
-  load）、switch head（`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
+  load）、二次收口（`two-loops`：两个无条件顺序循环各读一次，每个参数只剩一条 preheader load 且
+  被两条读共同使用；`two-loops-skippable`：第一个环在条件分支里、不支配第二个环，合并必须拒绝，
+  每环各一条）、switch head（`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
   load）与 cleanup（`cleanup-entry`／`cleanup-entry-reuse`／`cleanup-entry-multi`：复用形状要求
   整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
   `param-cleanup-load`）。每个 pin 的每条 load 都必须被读；
@@ -415,8 +422,9 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   `anchor_kind=container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
   reader 的 root 判据仍由 `register-value-load` 门的
   `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`
-  （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）与 `zfn_param_load_reason`
-  （把 head 的 `reason=admissible` 换成 `root-not-before`）。
+  （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`zfn_param_load_reason`
+  （把 head 的 `reason=admissible` 换成 `root-not-before`）与 `zfn_param_load_two_loops`
+  （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）。
 - 日志：`param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]`
   每个有 reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，
   `cleanup_entry` 时是首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／
@@ -449,6 +457,15 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   两个 sibling 子 body 的锚点须在无分支的 block 链上），再要求
   `anchorReachesInSegment(anchor, reader)`（`.direct` 用 `...Delivered` 减掉交付自己的挂起）。
   覆盖不到才开新组。跨 body 的支配证明由 `anchorDominatesReader` 给出，细节在它的注释。
+- `SlotLoads.mergeForwardGroups`：`preheaderFor` 把锚点换成容器之后，按**最终**锚点再收口一次。
+  两个无条件顺序循环、同一值各读一次，在 `groupByBody` 看来是两个组（第一个环的体 reader 不支配
+  第二个环的 reader），移到容器 preheader 之后第一个容器就支配了第二个组的 reader：不回头合并就
+  是每个环一条 load。合并判据是把 `groupByBody` 的询价原样用到整组上（`anchorCoversGroup`：先比
+  发射序，再 `anchorDominatesReader` + `anchorReachesInSegment`），并只允许并入**更早锚点**的组：
+  往后移会让一条每 drive 一次的 load 变成每轮一次，而 preheader 的全部理由就是反方向。目标取最近的
+  此类锚点，并重复到不动（链上中间锚点收进来的组员能跟着继续前移）。只处理指令锚点：entry 组自己
+  吸收普通组，cleanup 组只能复用 entry load。第一个环在条件里（不支配第二个环）时 `anchorDominatesReader`
+  拒绕，两组各留一条——这是 `zfn-param-two-loops-skippable` 钉住的判据。
 - `SlotLoads.preheaderFor`：这几条证明同时在手才允许把组锚点换成容器——每个组员
   `hasCycleWithinDrive`（清理体先按 `cleanupOwner` 排除，`cycleContainer` 会拒绝该链）、所有组员
   `cycleContainer` 相同（最外层环）、写点在容器指令之前（`SlotWrite.at` 的 node <

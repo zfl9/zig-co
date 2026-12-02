@@ -100,6 +100,7 @@ CASES = (
     ("zfn-call-result-load-labeled-block-break", (2, 2), "def_reader", "split_body"),
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
+    ("zfn-call-result-load-two-loops", (2, 1), "container", "two_loops"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -415,6 +416,32 @@ def main(argv: list[str]) -> int:
                     sys.exit(
                         f"{case}: {result}: a reader stands before the loop head, so the preheader "
                         "load has not run on that path"
+                    )
+            elif shape == "two_loops":
+                # Two sequential, unconditional loops read the result once each. The first loop's
+                # preheader dominates the second, so the merge after the preheader step has to fold
+                # the second group into the first; asserting the two readers sit in two different
+                # loops keeps the pin from passing on a single iteration body.
+                if start <= 0:
+                    sys.exit(
+                        f"{case}: {result}: the load stands in the entry block, so it is not on a "
+                        "loop preheader"
+                    )
+                if preheader_head(lines, index) is None:
+                    sys.exit(
+                        f"{case}: {result}: the load's block is not a loop preheader, so the two "
+                        "loops did not merge into it"
+                    )
+                if len(consumers) < 2:
+                    sys.exit(
+                        f"{case}: {result}: the call-result load has {len(consumers)} reader(s), "
+                        "so one loop kept its own load"
+                    )
+                loops = {enclosing_loop(lines, [line]) for line in consumers}
+                if None in loops or len(loops) != 2:
+                    sys.exit(
+                        f"{case}: {result}: the readers are in {len(loops)} loop(s), expected two "
+                        "sequential loops sharing the load"
                     )
         if shape == "per_arm":
             blocks = {block_span(lines, index)[0] for _, index in loads}
