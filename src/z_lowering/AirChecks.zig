@@ -9,7 +9,7 @@ const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
 const Failure = FailureChannel.Failure;
-const RefReader = Operands.RefReader;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
@@ -209,7 +209,7 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
     // only.
     var seen: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
     defer seen.deinit(gpa);
-    var walker: RefReader = .{ .sema = sema };
+    var walker: ReadOnlyWalker = .{ .sema = sema };
     const missed_ref_flags = try Operands.scanMissedRefs(sema, gpa);
     defer gpa.free(missed_ref_flags);
     return checkEmitOrder(sema, main_body, &body_members, &seen, &walker, missed_ref_flags, 0);
@@ -241,7 +241,7 @@ fn checkEmitOrder(
     body: []const Air.Inst.Index,
     body_members: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     seen: *std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    walker: *RefReader,
+    walker: *ReadOnlyWalker,
     missed_ref_flags: []const bool,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {

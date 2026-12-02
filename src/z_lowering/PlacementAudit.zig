@@ -233,7 +233,7 @@ fn callResult(
         tally.count += 1;
         tally.bytes += result_bytes;
     }
-    var dispatch_it = tables.dispatch_delivery.iterator();
+    var dispatch_it = tables.loop_switch_delivery.iterator();
     while (dispatch_it.next()) |entry| {
         const site: CallSite = requirePresent(tables.call_site_of.get(entry.key_ptr.*), "dispatch delivery without a call-site record: inst={d}", .{@intFromEnum(entry.key_ptr.*)});
         const result_bytes = try site.callee_result_ty.abiSizeSema(pt);
@@ -252,7 +252,7 @@ fn callResult(
         tally.bytes += result_bytes;
     }
     // A dispatch-fed result has no `call_result_target` entry: the direct half counts it through
-    // `dispatch_delivery`, and the request list holds it too.
+    // `loop_switch_delivery`, and the request list holds it too.
     const call_total = tables.call_result_target.count() + tables.call_result_frame_requests.items.len;
     alwaysAssert(
         call_total == call.total().count,

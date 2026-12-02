@@ -160,7 +160,7 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
 }
 
 /// Lay down the reads that belong where an instruction is used. A stand-in the lowering created
-/// is not a body member, so `appendWithReads` has to call this for it too.
+/// is not a body member, so `appendWithLoads` has to call this for it too.
 ///
 /// The reads go in front of the instruction and behind any label already emitted for this position,
 /// because a suspend point's continuation label is laid down by that point's own emitter -- the
@@ -175,7 +175,7 @@ fn emitLoadsFor(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
 }
 
 /// Append an instruction together with the reads the cross-suspend analysis placed for it.
-fn appendWithReads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
+fn appendWithLoads(self: *Emitter, inst: Air.Inst.Index) Zcu.SemaError!void {
     try self.emitLoadsFor(inst);
     try self.emitted_body.append(self.gpa, inst);
 }
@@ -263,8 +263,8 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
 /// The entry-zone alloca a loop switch keeps its operand in, named through the `switch_dispatch`
 /// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
 /// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
-fn loopSwitchSlot(self: *Emitter, dispatch_inst: Air.Inst.Index) Air.Inst.Index {
-    const switch_inst = AirView.dataOf(self.sema, dispatch_inst).br.block_inst;
+fn loopSwitchSlot(self: *Emitter, loop_switch_inst: Air.Inst.Index) Air.Inst.Index {
+    const switch_inst = AirView.dataOf(self.sema, loop_switch_inst).br.block_inst;
     return self.layout.loop_switch_stack.get(switch_inst) orelse
         abortCompilation("dispatch delivery without a loop-switch slot", .{});
 }
@@ -289,7 +289,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
     // re-dispatch would have made, so the head reads exactly what the callee wrote. The alloca
     // stands in the entry zone, so the pointer is this drive's even when the callee finishes in
     // a later one.
-    if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| return self.loopSwitchSlot(dispatch_inst).toRef();
+    if (self.tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| return self.loopSwitchSlot(loop_switch_inst).toRef();
     // Every collected site has exactly one placement: `collectCallResults` puts it in
     // `call_result_target` or in `call_result_frame_requests`, and the layout settles every request
     // above. A site in neither table is the two halves disagreeing, not a destination, so the miss
@@ -530,7 +530,7 @@ fn redirectSaveReaders(
     payload_load: Air.Inst.Index,
 ) FailureChannel.Error!void {
     const readers = self.tables.yield_save_readers.get(inst) orelse return;
-    var walker: Operands.RefRewriter = .{ .sema = self.sema };
+    var walker: Operands.WritableWalker = .{ .sema = self.sema };
     for (readers.items) |reader| {
         const outcome = try Operands.walk(&walker, reader, .{
             .replace = .{ .old = inst, .new = payload_load.toRef() },
@@ -1109,9 +1109,9 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // graph gives them the nodes the try would have had, and the edge from the pair to the error
     // path is the payload's.
     try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.flag_inst });
-    try self.appendWithReads(lowered.flag_inst);
+    try self.appendWithLoads(lowered.flag_inst);
     try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.payload_inst });
-    try self.appendWithReads(lowered.payload_inst);
+    try self.appendWithLoads(lowered.payload_inst);
     if (self.store_by_def.get(lowered.payload_inst)) |store| {
         try self.emitted_body.append(self.gpa, store);
         self.stores_laid += 1;

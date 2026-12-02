@@ -4,7 +4,7 @@
 The lowering's placement events count the loads it inserts for parameters, spilled register
 values, resume values and call results. They do not count two other storage families:
 
-  * a value container's read-back loads, which the pass places through `placeReads`;
+  * a value container's read-back loads, which the pass places through `serveReads`;
   * an alloc's user loads, which the pass leaves in the body and (for a promoted local) only
     re-points at the frame field.
 

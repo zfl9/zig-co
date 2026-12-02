@@ -39,8 +39,8 @@ value_container_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// it, so a miss only forbids a call-site body.
 task_ty: ?Type = null,
 /// Call sites whose single delivery shape carries the callee's write itself (`direct`): the
-/// function result location, a container's own slot, or a store's destination. A dispatch-fed
-/// result is recorded in `dispatch_delivery` instead; it is a placement, not a target entry.
+/// function result location, a container's own slot, or a store's destination. A loop-switch-fed
+/// result is recorded in `loop_switch_delivery` instead; it is a placement, not a target entry.
 call_result_target: std.AutoHashMapUnmanaged(Air.Inst.Index, CallResultTarget) = .empty,
 /// Instructions whose store the callee's write already fills: a `store` of the call result (the
 /// child wrote that destination) and a `switch_dispatch` whose next operand is the result (the
@@ -58,9 +58,9 @@ delivery_steps: std.ArrayListUnmanaged(DeliveryStep) = .empty,
 /// `SlotLayout` keeps the entry only when every read of the result stays in the segment that
 /// resumes past the call (the slot is an entry-zone alloca, reissued every drive), and otherwise
 /// drops it for a frame slot, which gives the dispatch its store back.
-dispatch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+loop_switch_delivery: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
 /// Frame slot a call result lands in when no single delivery shape can carry it; the
-/// callee writes it and every consumer reads it.
+/// callee writes it and every reader reads it.
 call_result_frame: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// The entry load a parameter's read placement laid down, keyed by its `.arg` instruction. Only
@@ -112,7 +112,7 @@ alloc_forwarded_loads: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 ret_ptr_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend points whose value has no runtime bits: a yield whose resume type has none needs no
 /// resume value save, and a call whose result has none needs no delivery location. So both take
-/// the value path instead -- every reader names the type's one value (see `placeZeroWidthReads`).
+/// the value path instead -- every reader names the type's one value (see `serveZeroWidthReads`).
 zero_width_yields: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 zero_width_calls: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 yield_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -142,7 +142,7 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.call_result_target.deinit(gpa);
     self.store_filled.deinit(gpa);
     self.delivery_steps.deinit(gpa);
-    self.dispatch_delivery.deinit(gpa);
+    self.loop_switch_delivery.deinit(gpa);
     self.call_result_frame.deinit(gpa);
     self.call_result_frame_requests.deinit(gpa);
     self.param_entry_load.deinit(gpa);
@@ -265,47 +265,47 @@ fn collectSites(
     try self.collectValueContainers(sema, body_tree);
 }
 
-/// The consumer shape that reads a call result. A `br` into a value container names the block, a
+/// The reader shape that reads a call result. A `br` into a value container names the block, a
 /// `ret` names the function result location, a store names its destination, and a `switch_dispatch`
 /// names the loop switch's own slot. Every other tag reads no call result through a delivery, and
 /// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-const ResultConsumer = enum { container, ret, store, dispatch };
+const ResultReader = enum { container, ret, store, loop_switch };
 
-/// Which consumer shape a tag forms, if any: the single answer the collection asks -- which operand
+/// Which reader shape a tag forms, if any: the single answer the collection asks -- which operand
 /// names the result, and what the delivery target is.
-fn resultConsumerOf(tag: Air.Inst.Tag) ?ResultConsumer {
+fn resultReaderOf(tag: Air.Inst.Tag) ?ResultReader {
     return switch (tag) {
         .br => .container,
         .ret, .ret_safe => .ret,
         .store, .store_safe => .store,
-        .switch_dispatch => .dispatch,
+        .switch_dispatch => .loop_switch,
         else => null,
     };
 }
 
-/// The consumer shape a call result's single read forms, when that shape is one the callee can
+/// The reader shape a call result's single read forms, when that shape is one the callee can
 /// write instead of the caller. The two arms differ in *who settles them*, not in what they are:
 /// a `.target` is a `CallResultTarget` the emitter resolves from its own entry, while a
-/// `.dispatch` is a placement recorded in `dispatch_delivery` and settled with the other
+/// `.loop_switch` is a placement recorded in `loop_switch_delivery` and settled with the other
 /// placements (its loop-switch slot is shared with ordinary reads of the same result). Keeping
 /// them in one union is what makes "exactly one shape stands" a type fact rather than an
 /// invariant two optionals have to agree on.
 const DirectShape = union(enum) {
     target: CallResultTarget,
-    dispatch: Air.Inst.Index,
+    loop_switch: Air.Inst.Index,
 };
 
 /// Settle each call result's delivery: when exactly one delivery shape reads the result, the
-/// callee writes that consumer's own location; every other site asks for a caller-side slot -- an
+/// callee writes that reader's own location; every other site asks for a caller-side slot -- an
 /// entry-zone alloca when every read stays in the segment that produces it, a frame slot when a
 /// read crosses a suspension. The question is about laid-down reads, so it runs after
 /// `buildEmissionAnalysis` and reads its users index; the delivery tables are empty until this
 /// point.
 ///
-/// A `switch_dispatch` consumer is a delivery shape that comes with a slot: the loop switch's own
-/// slot holds the result and the dispatch loses the store it would have made. The stack/frame
+/// A `switch_dispatch` reader is a delivery shape that comes with a slot: the loop switch's own
+/// slot holds the result and the loop switch loses the store it would have made. The stack/frame
 /// placement of that slot is decided with the reads (see `SlotLayout`), because only the emission
 /// order's member chain can prove they share the segment.
 pub fn collectCallResults(
@@ -323,67 +323,67 @@ pub fn collectCallResults(
         // A result with no runtime bits took the value path in `collectSites`; it has no
         // location to deliver and no slot to ask for.
         if (!site.callee_result_ty.hasRuntimeBits(zcu)) continue;
-        // `last_delivery_shape` is the consumer shape of the site's last matching read. Only the
-        // `delivery_uses == 1` branch reads it, so overwriting it cannot lose a competing shape.
-        // `delivery_uses` counts consumers that can carry the result; `all_reads` counts every
+        // `last_delivery_shape` is the reader shape of the site's last matching read. Only the
+        // `delivery_reader_count == 1` branch reads it, so overwriting it cannot lose a competing shape.
+        // `delivery_reader_count` counts readers that can carry the result; `all_reader_count` counts every
         // laid-down reader, including operands no delivery target can name.
         //
         // The two arms are one slot rather than two optionals because the phase split below is
         // what differs, not the shape: a `CallResultTarget` is resolved by the emitter from its
-        // entry, while a dispatch is a placement settled with the other placements. Two optionals
+        // entry, while a loop switch is a placement settled with the other placements. Two optionals
         // would have spelled "exactly one of these is set" as a fact the reader has to infer.
         var last_delivery_shape: ?DirectShape = null;
-        var delivery_uses: u32 = 0;
-        var all_reads: u32 = 0;
+        var delivery_reader_count: u32 = 0;
+        var all_reader_count: u32 = 0;
         var user_cursor = emission_order.users.cursor(z_inst.*);
         while (user_cursor.next()) |user| {
             // A record the emitter drops is not a laid-down read (`readsNothing`); every other
             // user the index reports counts once, whatever its operand list repeats.
             if (TagSets.readsNothing(AirView.tagOf(sema, user))) continue;
-            all_reads += 1;
-            const consumer: ResultConsumer = resultConsumerOf(AirView.tagOf(sema, user)) orelse continue;
-            const operand_ref: Air.Inst.Ref = switch (consumer) {
+            all_reader_count += 1;
+            const reader_kind: ResultReader = resultReaderOf(AirView.tagOf(sema, user)) orelse continue;
+            const operand_ref: Air.Inst.Ref = switch (reader_kind) {
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.
                 .store => AirView.dataOf(sema, user).bin_op.rhs,
-                .container, .dispatch => AirView.dataOf(sema, user).br.operand,
+                .container, .loop_switch => AirView.dataOf(sema, user).br.operand,
                 .ret => AirView.dataOf(sema, user).un_op,
             };
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
-            delivery_uses += 1;
-            last_delivery_shape = switch (consumer) {
+            delivery_reader_count += 1;
+            last_delivery_shape = switch (reader_kind) {
                 .container => .{ .target = .{ .container = AirView.dataOf(sema, user).br.block_inst } },
                 .ret => .{ .target = .result },
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
                 .store => .{ .target = .{ .store = .{ .store_inst = user, .destination_origin = .undecided } } },
-                // A dispatch is a placement, not a `CallResultTarget`: its slot is settled with
+                // A loop switch is a placement, not a `CallResultTarget`: its slot is settled with
                 // the other placements, and ordinary readers of the result read that same slot.
-                .dispatch => .{ .dispatch = user },
+                .loop_switch => .{ .loop_switch = user },
             };
         }
-        // The direct writes below serve exactly one consumer, so they stand only when the
-        // recorded shape is the *only* laid-down read. A `.target` needs `all_reads == 1` because
+        // The direct writes below serve exactly one reader, so they stand only when the
+        // recorded shape is the *only* laid-down read. A `.target` needs `all_reader_count == 1` because
         // any other reader would keep reading the z instruction, which nothing lays down; a
-        // dispatch does not, because `placeReads` redirects every reader to the same loop-switch slot.
-        if (delivery_uses == 1) {
-            // A dispatch-fed result lands in the switch's slot even when ordinary reads of
-            // it exist -- the safety check on a dispatch operand is one -- because those
+        // a loop switch does not, because `serveReads` redirects every reader to the same loop-switch slot.
+        if (delivery_reader_count == 1) {
+            // A loop-switch-fed result lands in the switch's slot even when ordinary reads of
+            // it exist -- the safety check on a loop-switch operand is one -- because those
             // reads read that same slot. The type check keeps a result the slot cannot
             // carry on the caller-side path below.
-            // `delivery_uses == 1` was counted while a shape was assigned, so the slot is filled.
-            switch (requirePresent(last_delivery_shape, "a delivery use without a consumer shape: inst={d}", .{@intFromEnum(z_inst.*)})) {
-                .dispatch => |dispatch_inst| {
-                    if (Delivery.dispatchAcceptsCalleeResult(pt, sema, dispatch_inst, site.callee_result_ty)) {
-                        try self.dispatch_delivery.put(gpa, z_inst.*, dispatch_inst);
+            // `delivery_reader_count == 1` was counted while a shape was assigned, so the slot is filled.
+            switch (requirePresent(last_delivery_shape, "a delivery use without a reader shape: inst={d}", .{@intFromEnum(z_inst.*)})) {
+                .loop_switch => |loop_switch_inst| {
+                    if (Delivery.loopSwitchAcceptsCalleeResult(pt, sema, loop_switch_inst, site.callee_result_ty)) {
+                        try self.loop_switch_delivery.put(gpa, z_inst.*, loop_switch_inst);
                         try self.call_result_frame_requests.append(gpa, z_inst.*);
                         continue;
                     }
                 },
                 .target => |resolved| {
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reads == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                    if (all_reader_count == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
@@ -401,7 +401,7 @@ const CallTailShape = union(enum) {
     /// A `ret`/`ret_safe` names the call site directly for a result with no runtime bits: `emitRet`
     /// stores nothing, so the trailing `ret_load` is the emitter's nothing-to-do arm.
     zero_width_direct_return,
-    /// The call result's only consumer is this store, which the callee fills itself, followed by a
+    /// The call result's only reader is this store, which the callee fills itself, followed by a
     /// `ret_load`. The store carries no code (`store_filled`) and the load is the emitter's
     /// nothing-to-do arm, so the tail is the same exit jump as a direct return.
     store_then_ret_load: Air.Inst.Index,
@@ -410,7 +410,7 @@ const CallTailShape = union(enum) {
 /// The way a call site's result reaches the function exit without the caller running any code,
 /// or null when the site is not one of the admitted pure-return shapes. The zero-width case has no
 /// `call_result_target` (there is no location to deliver), so it is named by its own table. A
-/// dispatch-fed result is a placement rather than a stored target, so it never has a pure tail.
+/// loop-switch-fed result is a placement rather than a stored target, so it never has a pure tail.
 fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape {
     if (tables.zero_width_calls.contains(site)) return .zero_width_direct_return;
     const target = tables.call_result_target.get(site) orelse return null;
@@ -496,7 +496,7 @@ fn callContinuationIsPureReturn(
 /// layout instead of beside the table collection.
 ///
 /// Two tables are still candidates when this runs and neither changes an answer here. A
-/// `dispatch_delivery` entry the delivery placement later drops is not a `call_result_target`
+/// `loop_switch_delivery` entry the delivery placement later drops is not a `call_result_target`
 /// entry at all, so `callTailShape` answers null whether the entry survives or not; the site keeps
 /// its guard, and `call_result_frame_requests` gains the entry in the same step. A store target is
 /// the other way around: it is settled before this runs, so the admitted and rejected cases are
@@ -620,17 +620,17 @@ test "call tail shape reads only settled delivery state" {
     try std.testing.expectEqual(CallTailShape.zero_width_direct_return, std.meta.activeTag(zero_width));
 }
 
-test "result consumer mapping stays closed under AIR tags" {
+test "result reader mapping stays closed under AIR tags" {
     // The predicate reads operand payloads by tag, so a tag added upstream that is not a delivery
-    // consumer must keep answering null rather than aliasing one of the four shapes.
+    // reader must keep answering null rather than aliasing one of the four shapes.
     inline for (std.meta.tags(Air.Inst.Tag)) |tag| {
-        const expected: ?ResultConsumer = switch (tag) {
+        const expected: ?ResultReader = switch (tag) {
             .br => .container,
             .ret, .ret_safe => .ret,
             .store, .store_safe => .store,
-            .switch_dispatch => .dispatch,
+            .switch_dispatch => .loop_switch,
             else => null,
         };
-        try std.testing.expectEqual(expected, resultConsumerOf(tag));
+        try std.testing.expectEqual(expected, resultReaderOf(tag));
     }
 }

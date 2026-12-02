@@ -169,9 +169,10 @@ pub fn decode(
     return site;
 }
 
-/// Write the child frame's parameter section: one store per declared runtime parameter that needs a
-/// slot, in declaration order, and return how many slots were written. Both paths that build a child
-/// frame -- the spawn expansion and the emitter's pre-call setup -- come through here, because the
+/// Write a frame's parameter section: spawn writes the root frame and the emitter writes a child
+/// frame. One store per declared runtime parameter that needs a
+/// slot, in declaration order, and return how many slots were written. Spawn's root frame and the
+/// emitter's child frame come through here, because the
 /// count has to be the `.arg` sequence the callee's prologue reads back;
 /// `assertPrologueSlotsWritten` checks the stores and `paramNeedsSlot` states why a middle
 /// parameter can be missing.

@@ -53,15 +53,15 @@ pub fn add(
     def: Air.Inst.Index,
     user: Air.Inst.Index,
 ) Zcu.SemaError!void {
-    const index = @intFromEnum(def);
-    alwaysAssert(index < self.lists.items.len, "users index definition out of range: def={d} user={d} len={d}", .{
-        index, @intFromEnum(user), self.lists.items.len,
+    const def_idx = @intFromEnum(def);
+    alwaysAssert(def_idx < self.lists.items.len, "users def_idx definition out of range: def={d} user={d} len={d}", .{
+        def_idx, @intFromEnum(user), self.lists.items.len,
     });
-    const list = &self.lists.items[index];
+    const list = &self.lists.items[def_idx];
     alwaysAssert(
         list.items.len == 0 or @intFromEnum(list.items[list.items.len - 1]) < @intFromEnum(user),
-        "users index edge added out of order or twice: def={d} user={d} previous={d}",
-        .{ index, @intFromEnum(user), if (list.items.len == 0) 0 else @intFromEnum(list.items[list.items.len - 1]) },
+        "users def_idx edge added out of order or twice: def={d} user={d} previous={d}",
+        .{ def_idx, @intFromEnum(user), if (list.items.len == 0) 0 else @intFromEnum(list.items[list.items.len - 1]) },
     );
     try list.append(gpa, user);
 }
@@ -84,9 +84,9 @@ pub const Cursor = struct {
     pos: usize,
 
     pub fn next(self: *Cursor) ?Air.Inst.Index {
-        const def_index = @intFromEnum(self.def);
-        if (def_index >= self.table.lists.items.len) return null;
-        const items = self.table.lists.items[def_index].items;
+        const def_idx = @intFromEnum(self.def);
+        if (def_idx >= self.table.lists.items.len) return null;
+        const items = self.table.lists.items[def_idx].items;
         if (self.pos >= items.len) return null;
         const user = items[self.pos];
         self.pos += 1;

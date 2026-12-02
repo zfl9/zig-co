@@ -455,8 +455,8 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
 （同一 body 的最早 reader 是基本情形；`block`/`inline` body 的 reader 在块内没有先于它的、回到
 该容器的 branch 时也覆盖父 body；祖先 body 的 reader 覆盖其子 body 的 reader），drive 内重复且共享环容器的组改用容器
 preheader，证明不出来的组退回每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
-`resume_value`（`BodyPrologue.placeGroupedYieldReads` 与 `placeDirectYieldReads`）与 `call_result`
-（`BodyPrologue.placeCallResultReads`）；`value_container` 另走一条窄的共同锚点规则（见下），
+`resume_value`（`BodyPrologue.serveGroupedYieldReads` 与 `serveDirectYieldReads`）与 `call_result`
+（`BodyPrologue.serveCallResultReads`）；`value_container` 另走一条窄的共同锚点规则（见下），
 `.stack` 与 `.frame` 两个挡位共用它；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
 改这条规则时同步：
 
@@ -542,11 +542,11 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `br`）。两条插入路径都走它；新增一种“不是 reader”的形状时改这里，不要在两处各写一遍。
 - `resume_value` 的 `yield_frame` 半边与 register value 共用引擎，未共享的锚点报 `continuation`
   （槽的唯一写点是 yield 续点）。与 save 同段、且在 yield 之后发射的 reader 不铺槽 load：
-  `BodyPrologue.placeGroupedYieldReads` 把它们记进 `PlanTables.yield_save_readers`，
+  `BodyPrologue.serveGroupedYieldReads` 把它们记进 `PlanTables.yield_save_readers`，
   `Emitter.emitYieldResumeSave` 发出 payload load 后把它们指过去；只有跨下一个挂起点的 reader 才进
   槽分组。事件 `uses` 数全部 reader，`loads` 只数槽 load。
 - `resume_value` 的 `yield_direct` 半边与 `yield_frame` 共用同一套分组
-  （`BodyPrologue.placeDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
+  （`BodyPrologue.serveDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
   payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的
   block/父体 reader 都算）、drive 内重复的组取环容器 preheader（`container`）、没有覆盖锚点时每
@@ -556,13 +556,13 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   锚点（原 `segmentEntryServing`）已退役：同 body 的最早 reader 是更晚的共同支配点（静态相同、动态
   只减不增、live range 更短）；没有已有支配 reader 的兄弟 body 之间没有可省的**合成**共同支配点
   （`closed-issues.md` 的兄弟臂判词），有则沿用它的 load。
-- `call_result`（`BodyPrologue.placeCallResultReads`）是第三个存储，三挡位共用一套读回分组。前提是
+- `call_result`（`BodyPrologue.serveCallResultReads`）是第三个存储，三挡位共用一套读回分组。前提是
   交付契约：callee 在 `ret` 处通过调用时传入的结果指针（`Emitter.callResultLocation`）落值，而这次
   写发生在 caller 恢复续点**之前**，caller 体里对该存储没有 store。于是——`.stack`
   （`layout.call_result_stack`，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走
   `groupReaders(.{ .at = z_inst })`，与落槽的 register value 同一套分组与 preheader 证明
   （覆盖 reader 的最早 anchor、环容器 preheader、没有覆盖锚点时每 reader 一条；`.frame` 的未共享锚点报
-  `continuation`，`.stack` 报 `def_reader`）；`.direct`（`dispatch_delivery`，loop-switch 槽）：
+  `continuation`，`.stack` 报 `def_reader`）；`.direct`（`loop_switch_delivery`，loop-switch 槽）：
   **在 body 内共享**——该槽同时是环的操作数槽，`switch_dispatch` 在重入时把下一个操作数写进去，所以
   load 不能提到环前；但同一 body 的成员按发射序执行，重入从 head 重新进入 case body 时先重跑最早的
   reader 及其 load，再到后面的 reader。分组因此是 `groupByBody(..., delivered_by = z_inst)`：交付
@@ -570,14 +570,14 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   交集里减掉），别的挂起点仍会分开两组；跨 body 的 reader 只在支配证明成立时共享（同一个 case 内的
   block/父体），不能被支配的仍各留一条。`ret`／`container`／`store`
   三个直投形状不进这里：它们没有我们铺的 load（`Delivery.CallResultTarget`），容器的读者归
-  `placeContainerReads`。
-- `value_container`（`BodyPrologue.placeContainerReads` → `SlotLoads.placeSlotReads`）：
+  `serveContainerReads`。
+- `value_container`（`BodyPrologue.serveContainerReads` → `SlotLoads.serveSlotReads`）：
   容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以不能套
   `groupReaders` 的 preheader 规则。窄规则只接受“所有 reader 在同一个普通 body、所有投递都在最早
   reader 之前”的形状：这样 load 挂在最早 reader 前，每条到达该 body 的路径都已经过某个投递，且
   load 与任何 reader 之间没有后一次投递；共同锚点因此是 reader，不是投递本身（投递在子 body 里，
   不是可挂 load 的指令）。只要有一个投递在锚点之后、reader 跨 body 或进 cleanup body，就退回
-  `placeReads` 的每 reader 一条。挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone
+  `serveReads` 的每 reader 一条。挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone
   alloca（`.stack`），跨挂起的槽是帧字段（`.frame`）。帧槽跨挂起仍持有投递写入的值，所以共享不需要
   新的“投递到锚点”证明；段证明就是 `groupByBody` 对锚点与每个 reader 之间的那道查询。容器读回 load
   没有自己的事件：判据是 pre-optimization IR 里该槽的 load 数，`work/tools/gates/check-zfn-container-load.py`
@@ -693,5 +693,5 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | 形参 load 落点漂移 | `zfn-param-load`、`param-load`、`param-cleanup-load`、`SuspensionGraph` 环/drive 根单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(uses, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
-| resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.placeGroupedYieldReads`／`placeDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
-| call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 pin 的 IR load 数、读者归属与 `(uses, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝／恢复点（`delivery`）的共享；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.placeCallResultReads` 的三挡位分支与 `SlotLoads.groupReaders`／`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
+| resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
+| call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 pin 的 IR load 数、读者归属与 `(uses, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝／恢复点（`delivery`）的共享；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.serveCallResultReads` 的三挡位分支与 `SlotLoads.groupReaders`／`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |

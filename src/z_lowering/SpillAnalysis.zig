@@ -136,7 +136,7 @@ pub fn analyze(
             alwaysAssert(emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for is not a read the slot exists for:
             // the flattening erases it, so nothing would consume the load such a slot places.
-            // `placeReads` skips the same set when it places loads, and skipping here keeps the slot
+            // `serveReads` skips the same set when it places loads, and skipping here keeps the slot
             // set derived from the reads the emitted body actually performs.
             if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);

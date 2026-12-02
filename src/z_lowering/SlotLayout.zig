@@ -23,7 +23,7 @@ const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const CallResultTarget = Delivery.CallResultTarget;
 const FrameSlotSource = FrameLayout.FrameSlotSource;
-const RefReader = Operands.RefReader;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
@@ -127,7 +127,7 @@ const SlotLayoutInputs = struct {
     session: *PlanSession,
     tables: *PlanTables,
     /// The declared runtime parameters, in the order the frame's parameter section stores them.
-    user_params: []const Air.Inst.Index,
+    user_param_insts: []const Air.Inst.Index,
     /// The loop switches whose operands take an entry-zone alloca (see `init`), in plan order.
     loop_switch_insts: []const Air.Inst.Index,
     child: ChildSlot,
@@ -149,12 +149,12 @@ const LayoutBuild = struct {
     layout: *SlotLayout,
 
     /// Establish the frame's fixed prefix: pc, then the declared parameters in ABI order.
-    fn appendPreambleSlots(self: *LayoutBuild, user_params: []const Air.Inst.Index) Zcu.SemaError!void {
+    fn appendPreambleSlots(self: *LayoutBuild, user_param_insts: []const Air.Inst.Index) Zcu.SemaError!void {
         const gpa = self.sema.gpa;
         // `FlatPlan.pc_ty` is a `Type`; the layout's append family takes interned types, because a
         // layout slot is storage and never a query.
         try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
-        for (user_params) |arg_inst| {
+        for (user_param_insts) |arg_inst| {
             try self.layout.frame.appendParamSlot(gpa, AirView.dataOf(self.sema, arg_inst).arg.ty.toType().toIntern());
         }
     }
@@ -199,7 +199,7 @@ const LayoutBuild = struct {
         for (self.tables.value_containers.items) |inst| {
             const container_ty = AirView.dataOf(self.sema, inst).ty_pl.ty.toType();
             // A container whose value has no runtime bits stores and delivers nothing: its
-            // readers name the type's one value (see `placeContainerReads`), so it owns no slot
+            // readers name the type's one value (see `serveContainerReads`), so it owns no slot
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
             // handing it zero-width storage.
             if (!container_ty.hasRuntimeBits(zcu)) continue;
@@ -231,7 +231,7 @@ const LayoutBuild = struct {
         // this loop writes: no local's decision depends on an earlier local's slot.
         var spawn_first_calls = try self.session.emission_order.collectSpawnFirstCalls();
         defer spawn_first_calls.deinit(gpa);
-        var walker: RefReader = .{ .sema = self.sema };
+        var walker: ReadOnlyWalker = .{ .sema = self.sema };
         for (self.tables.alloc_insts.items) |inst| {
             switch (try AllocStorage.decidePlacement(.{
                 .sema = self.sema,
@@ -262,8 +262,8 @@ const LayoutBuild = struct {
 
     /// Settle store deliveries before asking for cancel tails. `Delivery` owns the phase check that
     /// makes the first call safe; the second reads the `store_filled` marks that call just wrote.
-    fn settleDeliveryPolicy(self: *LayoutBuild, user_params: []const Air.Inst.Index) Zcu.SemaError!void {
-        try Delivery.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, user_params);
+    fn settleDeliveryPolicy(self: *LayoutBuild, user_param_insts: []const Air.Inst.Index) Zcu.SemaError!void {
+        try Delivery.settleStoreDeliveries(self.sema, self.tables, &self.layout.alloc_stack, user_param_insts);
         try self.tables.collectCallTails(self.sema, &self.session.body_tree);
     }
 
@@ -288,12 +288,12 @@ const LayoutBuild = struct {
         // gives the dispatch its store back (it reads the frame, then writes the switch's slot).
         for (self.tables.call_result_frame_requests.items) |z_inst| {
             switch (Placement.callResult(self.session, self.tables, z_inst)) {
-                .direct => |dispatch_inst| {
-                    // The child's write is the store the dispatch would have made. This is the second
+                .direct => |loop_switch_inst| {
+                    // The child's write is the store the switch_inst would have made. This is the second
                     // `store_filled` writer, after the delivery policy has already served `collectCallTails`.
-                    const dispatch = dispatch_inst orelse
-                        abortCompilation("a call result reported direct without a dispatch", .{});
-                    try self.tables.store_filled.put(gpa, dispatch, {});
+                    const switch_inst = loop_switch_inst orelse
+                        abortCompilation("a call result reported direct without a switch_inst", .{});
+                    try self.tables.store_filled.put(gpa, switch_inst, {});
                 },
                 .stack => {
                     const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
@@ -307,7 +307,7 @@ const LayoutBuild = struct {
                     // dispatch keeps its store (it reads the frame, then writes the switch slot).
                     // A dispatch that was recorded for this site loses its entry for the same
                     // reason -- nothing writes the switch's slot on the callee's behalf any more.
-                    _ = self.tables.dispatch_delivery.remove(z_inst);
+                    _ = self.tables.loop_switch_delivery.remove(z_inst);
                     const site: CallSite = requirePresent(self.tables.call_site_of.get(z_inst), "call-result request without a call-site record: inst={d}", .{@intFromEnum(z_inst)});
                     const slot = try frame.appendLocalSlot(gpa, site.callee_result_ty.toIntern(), source);
                     try self.tables.call_result_frame.put(gpa, z_inst, slot);
@@ -389,11 +389,11 @@ pub fn init(
         .emitted_body = inputs.emitted_body,
         .layout = &layout,
     };
-    try build.appendPreambleSlots(inputs.user_params);
+    try build.appendPreambleSlots(inputs.user_param_insts);
     try build.placeLoopSwitchOperands(inputs.loop_switch_insts);
     try build.placeValueContainers();
     try build.promoteLocals();
-    try build.settleDeliveryPolicy(inputs.user_params);
+    try build.settleDeliveryPolicy(inputs.user_param_insts);
     try build.placeCallResults();
     try build.placeResumeValues();
     try build.placeSpilledValues();
@@ -456,7 +456,7 @@ pub const FrameSignature = struct {
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
         layout: *const SlotLayout,
-        walker: RefReader,
+        walker: ReadOnlyWalker,
         operands: std.ArrayListUnmanaged(Air.Inst.Index),
 
         /// Every use the expansion changed must stay in the segment that owns the storage it reads:
@@ -637,9 +637,9 @@ const Placement = union(enum) {
         tables: *const PlanTables,
         z_inst: Air.Inst.Index,
     ) Placement {
-        if (tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
+        if (tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| {
             if (zInstResultStaysInSegment(&session.emission_order, &session.graph, z_inst)) {
-                return .{ .direct = dispatch_inst };
+                return .{ .direct = loop_switch_inst };
             }
             // The switch slot is reissued by the entry zone on every drive, so a read crossing a
             // further suspension cannot use it: the value takes a frame slot instead.
@@ -713,7 +713,7 @@ const Placement = union(enum) {
             // A record the emitter lays no instruction down for performs no runtime read, even when
             // the operand walk still visits it (`dbg_arg_inline`), so it cannot move the value out of
             // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
-            // `placeReads` ask keeps the five placement sites agreeing on what a laid-down reader is:
+            // `serveReads` ask keeps the five placement sites agreeing on what a laid-down reader is:
             // a value held in the frame for a dropped record would take a slot no emitted instruction reads.
             if (TagSets.emitsNothing(AirView.tagOf(emission_order.sema, user))) continue;
             // The result is delivered by the segment that resumes past the z instruction, and the reads
@@ -759,17 +759,17 @@ const Placement = union(enum) {
         const gpa = sema.gpa;
         var deliveries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer deliveries.deinit(gpa);
-        var reads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-        defer reads.deinit(gpa);
+        var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer readers.deinit(gpa);
         // The operand index is the read side: every laid-down instruction whose operand walk names the
-        // container. A lowered-try stand-in reads like a member; a superseded Sema index has no edge.
+        // container. A lowered-try stand-in readers like a member; a superseded Sema index has no edge.
         var users = emission_order.users.cursor(container_inst);
         while (users.next()) |user| {
             if (user == container_inst) continue;
             // Same filter, same reason as `zInstResultStaysInSegment`: a dropped record is no
             // laid-down reader the slot exists for.
             if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
-            try reads.append(gpa, user);
+            try readers.append(gpa, user);
         }
         // The target index is the delivery side: writing the container's slot by branching to it is not
         // an operand read, so the users index cannot report it.
@@ -798,15 +798,15 @@ const Placement = union(enum) {
             try deliveries.append(gpa, entry.key_ptr.*);
         }
         for (deliveries.items) |delivery| {
-            for (reads.items) |read| {
-                if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, read)) return false;
+            for (readers.items) |reader| {
+                if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, reader)) return false;
             }
         }
-        // A container no delivery writes has no segment this pass can anchor on, so its reads are compared
+        // A container no delivery writes has no segment this pass can anchor on, so its readers are compared
         // with each other: the segment a read executes in has to be the segment the value exists in,
         // whoever wrote it. Only that shape takes this arm. A container that does have deliveries has had
         // every delivery/read pair answered above, which is the whole question -- running this comparison
-        // as well would re-anchor on `reads.items[0]`, an arbitrary read with no claim to represent the
+        // as well would re-anchor on `readers.items[0]`, an arbitrary read with no claim to represent the
         // segment the value lives in, and its answer would then overrule the one the deliveries gave.
         //
         // The arm is a guard rather than an observation: every container collected into
@@ -814,9 +814,9 @@ const Placement = union(enum) {
         // such a value is produced only by the `br` that breaks out of the container, which is a delivery
         // (or by a call site that hands the callee the container's pointer, which is one too). A
         // collection rule that grew past those three tags would be the first shape to reach it.
-        if (deliveries.items.len == 0 and reads.items.len > 1) {
-            for (reads.items[1..]) |read| {
-                if (!graph.isSameSegment(&emission_order.pos_of, reads.items[0], read)) return false;
+        if (deliveries.items.len == 0 and readers.items.len > 1) {
+            for (readers.items[1..]) |reader| {
+                if (!graph.isSameSegment(&emission_order.pos_of, readers.items[0], reader)) return false;
             }
         }
         return true;

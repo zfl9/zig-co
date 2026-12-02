@@ -366,20 +366,20 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: two param-load lines name the same def in func {func}")
         cleanup = cleanup_events(log, func)
 
-        def expect_event(def_index: int, *, kind: str, uses: int | None = None,
+        def expect_event(def_idx: int, *, kind: str, uses: int | None = None,
                          loads: int | None = None, reason: str | None = None):
-            event = events_by_def.get(def_index)
+            event = events_by_def.get(def_idx)
             if event is None:
-                sys.exit(f"{case}: no param-load line for def={def_index} in func {func}")
+                sys.exit(f"{case}: no param-load line for def={def_idx} in func {func}")
             got_kind = event.group(4)
             if got_kind != kind:
-                sys.exit(f"{case}: def={def_index} anchor_kind={got_kind}, expected {kind}: {event.group(0)}")
+                sys.exit(f"{case}: def={def_idx} anchor_kind={got_kind}, expected {kind}: {event.group(0)}")
             if uses is not None and int(event.group(5)) != uses:
-                sys.exit(f"{case}: def={def_index} uses={event.group(5)}, expected {uses}: {event.group(0)}")
+                sys.exit(f"{case}: def={def_idx} uses={event.group(5)}, expected {uses}: {event.group(0)}")
             if loads is not None and int(event.group(6)) != loads:
-                sys.exit(f"{case}: def={def_index} loads={event.group(6)}, expected {loads}: {event.group(0)}")
+                sys.exit(f"{case}: def={def_idx} loads={event.group(6)}, expected {loads}: {event.group(0)}")
             if reason is not None and event.group(7) != reason:
-                sys.exit(f"{case}: def={def_index} reason={event.group(7)}, expected {reason}: {event.group(0)}")
+                sys.exit(f"{case}: def={def_idx} reason={event.group(7)}, expected {reason}: {event.group(0)}")
             return event
 
         param_fields = set(range(PARAM_FIELD_BASE, PARAM_FIELD_BASE + params))
@@ -422,8 +422,8 @@ def main(argv: list[str]) -> int:
             anchors = {int(event.group(3)) for event in events_by_def.values()}
             if len(anchors) != 1:
                 sys.exit(f"{case}: the parameter preheaders name {sorted(anchors)}, not one container")
-            for def_index in range(params):
-                expect_event(def_index, kind="container", uses=1, loads=1, reason="admissible")
+            for def_idx in range(params):
+                expect_event(def_idx, kind="container", uses=1, loads=1, reason="admissible")
         elif shape == "switch-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
@@ -577,8 +577,8 @@ def main(argv: list[str]) -> int:
                         f"{case}: the field {field} load in {block} serves one reader, not both "
                         "loops"
                     )
-            for def_index in range(params):
-                expect_event(def_index, kind="container", uses=2, loads=1, reason="admissible")
+            for def_idx in range(params):
+                expect_event(def_idx, kind="container", uses=2, loads=1, reason="admissible")
         elif shape == "branch-two-loops":
             # The first loop stands behind a braced `if` arm, so its preheader cannot serve the
             # second loop's reader and the forward merge refuses; the branch above the arm dominates

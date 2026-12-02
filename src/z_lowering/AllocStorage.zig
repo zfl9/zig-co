@@ -17,7 +17,7 @@ const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const Operands = @import("./Operands.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
-const RefReader = Operands.RefReader;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
 
@@ -327,7 +327,7 @@ const Flow = struct {
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-    walker: *RefReader,
+    walker: *ReadOnlyWalker,
     alloc_inst: Air.Inst.Index,
     states: std.AutoHashMapUnmanaged(Air.Inst.Index, State) = .empty,
     worklist: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
@@ -339,7 +339,7 @@ const Flow = struct {
         emission_order: *const EmissionOrder,
         graph: *SuspensionGraph,
         spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-        walker: *RefReader,
+        walker: *ReadOnlyWalker,
         alloc_inst: Air.Inst.Index,
     ) Zcu.SemaError!Flow {
         var flow: Flow = .{
@@ -369,21 +369,21 @@ const Flow = struct {
         self.fired_reasons.insert(reason);
     }
 
-    /// Note the `crosses_suspend` verdict for one storage access, when the graph separates the use
+    /// Note the `crosses_suspend` verdict for one storage access, when the graph separates the user
     /// from the allocation. The local's storage is established where the allocation runs, and an
     /// allocation that runs again -- a loop body re-executing it -- gives its own fresh storage,
     /// which is why the graph query starts there and cuts every path that comes back through it.
-    fn noteCrossesSuspend(self: *Flow, use_inst: Air.Inst.Index) void {
+    fn noteCrossesSuspend(self: *Flow, user: Air.Inst.Index) void {
         // Every caller hands in an instruction the recording laid down: the order list itself, or a
         // reader the users index reported (that index only holds laid-down users). A miss means the
         // body collection and the recording disagree, which is an internal invariant break, not a shape
         // whose storage should be promoted.
-        if (!self.emission_order.pos_of.contains(use_inst)) {
+        if (!self.emission_order.pos_of.contains(user)) {
             abortCompilation("alloc storage flow saw a use outside the emission order: inst={d}", .{
-                @intFromEnum(use_inst),
+                @intFromEnum(user),
             });
         }
-        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.alloc_inst, use_inst))
+        if (SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .alloc, self.alloc_inst, user))
             self.note(.crosses_suspend);
     }
 
@@ -704,7 +704,7 @@ const DecisionInput = struct {
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     spawn_first_calls: *const EmissionOrder.SpawnFirstCalls,
-    walker: *RefReader,
+    walker: *ReadOnlyWalker,
     alloc_inst: Air.Inst.Index,
 };
 

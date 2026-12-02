@@ -23,8 +23,8 @@ const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
-const RefReader = Operands.RefReader;
-const RefRewriter = Operands.RefRewriter;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
+const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const ZFnParams = TaskHead.ZFnParams;
@@ -113,7 +113,7 @@ fn rewriteParamReaders(
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
     const arg_ty = AirView.dataOf(self.sema, arg_inst).arg.ty.toType();
-    const insertion = try engine.insertSlotLoads(.{
+    const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
         .ty = arg_ty,
         .ptr = field_ptr,
@@ -121,25 +121,25 @@ fn rewriteParamReaders(
         .availability = .{ .at_entry = true, .at_cleanup = .unconditional },
         .unshared = .def_reader,
     }, readers.items, entry_root);
-    const summary = insertion.load;
-    if (insertion.reason) |reason| {
+    const summary = outcome.load;
+    if (outcome.reason) |reason| {
         log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d} reason={s}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.uses,
-            summary.loads,
+            summary.use_count,
+            summary.load_count,
             reason.token(),
         });
     } else {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} use_count={d} load_count={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.uses,
-            summary.loads,
+            summary.use_count,
+            summary.load_count,
         });
     }
     if (summary.entry_load) |load| {
@@ -414,7 +414,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             }
         }
     }
-    var walker: RefRewriter = .{ .sema = self.sema };
+    var walker: WritableWalker = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
@@ -443,14 +443,14 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 /// `isEmittedRead` gates as collection decide which instructions owe a redirect.
 fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureChannel.Error!void {
     const engine = self.slotLoads();
-    var reader: RefReader = .{ .sema = self.sema };
+    var walker: ReadOnlyWalker = .{ .sema = self.sema };
     for (0..inst_count) |j| {
         const user: Air.Inst.Index = @enumFromInt(j);
         if (user == old) continue;
         // The users index only carries instructions the emission order recorded; an instruction
         // outside every walked body is never emitted and owes no redirect here.
         if (!self.emission_order.pos_of.contains(user) or !engine.isEmittedRead(old, user)) continue;
-        const outcome = try Operands.walk(&reader, user, .{ .find = old });
+        const outcome = try Operands.walk(&walker, user, .{ .find = old });
         if (!outcome.ok) {
             return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
@@ -512,7 +512,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             // node table disagreeing, not a read to skip.
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
-            // derived the set without it; `placeReads` skips the same set.
+            // derived the set without it; `serveReads` skips the same set.
             if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
             try readers.append(self.gpa, user);
@@ -525,8 +525,8 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             @intFromEnum(def),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.uses,
-            summary.loads,
+            summary.use_count,
+            summary.load_count,
         });
     }
 }
@@ -542,22 +542,22 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 /// A value-carrying container delivers its result into its own frame slot, or into the alloca
 /// that stands in for one when the read stays in the same segment. The gear decides where the slot
 /// lives, not how its readers are served: a framed slot is issued and appended here, an alloca came
-/// from the planner, and both take the same common-anchor rule (`placeSlotReads`). A container whose
+/// from the planner, and both take the same common-anchor rule (`serveSlotReads`). A container whose
 /// value has no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue`
 /// refuses it): its readers name the type's one value instead.
-pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
+pub fn serveContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     for (self.tables.value_containers.items) |block_inst| {
         const container_ty = AirView.dataOf(self.sema, block_inst).ty_pl.ty.toType();
         if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
-            try engine.placeReads(block_inst, container_ty, .{ .single = .container });
+            try engine.serveReads(block_inst, container_ty, .{ .single = .container });
             continue;
         }
         var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer writes.deinit(self.gpa);
         try self.collectContainerWrites(block_inst, &writes);
         const slot_ptr = try self.containerSlotPtr(block_inst, container_ty);
-        try engine.placeSlotReads(block_inst, container_ty, slot_ptr, writes.items);
+        try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items);
     }
     return;
 }
@@ -591,7 +591,7 @@ fn containerSlotPtr(
 /// on purpose: a `br` whose operand is a call or a yield leaves the store to the callee or driver,
 /// and the call site is the write that matters there, but keeping the branch in the list can only
 /// make the shared-load proof stricter. A container whose slot has no writer at all is not a shape
-/// the placement can group, and `placeSlotReads` falls back per reader.
+/// the placement can group, and `serveSlotReads` falls back per reader.
 fn collectContainerWrites(
     self: *BodyPrologue,
     block_inst: Air.Inst.Index,
@@ -622,7 +622,7 @@ fn collectContainerWrites(
 /// loop switch's slot. The `call-result-load` line reports the shape a definition took, one line per
 /// definition that lays at least one load: `loads` equal to `uses` is the reader-per-load fallback,
 /// and the gap between them is the sharing the placement proved.
-pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
+pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
     // refused for a missing one; the lookup still happens once per body, not once per definition.
     if (self.tables.call_result_frame_requests.items.len == 0) return;
@@ -640,8 +640,8 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             if (self.layout.call_result_stack.get(z_inst)) |alloc_inst| break :blk alloc_inst;
             // The switch's slot is issued with the entry zone, before the frame access, so the
             // read needs no pointer of its own: the alloca already says where the value is.
-            if (self.tables.dispatch_delivery.get(z_inst)) |dispatch_inst| {
-                const switch_inst = AirView.dataOf(self.sema, dispatch_inst).br.block_inst;
+            if (self.tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| {
+                const switch_inst = AirView.dataOf(self.sema, loop_switch_inst).br.block_inst;
                 break :blk self.layout.loop_switch_stack.get(switch_inst) orelse
                     abortCompilation("dispatch delivery without a loop-switch slot", .{});
             }
@@ -679,7 +679,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // its entry: the call site is what the cleanup is cloned for, so this same `.at = z_inst`
             // write point is the one the cleanup proof dominates (`CleanupProof.write_dominates_site`).
             groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .def_reader, entry_root);
-        } else if (self.tables.dispatch_delivery.contains(z_inst)) {
+        } else if (self.tables.loop_switch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
             // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
             // a suspend point, so it cannot be hoisted across: a load at the body's first reader is
@@ -698,8 +698,8 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             @intFromEnum(z_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.uses,
-            summary.loads,
+            summary.use_count,
+            summary.load_count,
         });
     }
     return;
@@ -721,7 +721,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// the readers repeat inside one drive, reads this dispatch's value. The same `resume-value-load`
 /// event reports both gears: the gear decides the storage and the unshared anchor kind
 /// (`continuation` for the frame save, `def_reader` for the payload), not the event name.
-pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
+pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureChannel.Error!void {
     const direct_state_ptr = try self.payloadStatePointer(task_arg);
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
@@ -757,10 +757,10 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
             break :frame_slot field_ptr;
         };
         if (self.layout.yield_direct.contains(inst)) {
-            try self.placeDirectYieldReads(inst, yield_ty, storage_ptr, entry_root);
+            try self.serveDirectYieldReads(inst, yield_ty, storage_ptr, entry_root);
             continue;
         }
-        try self.placeGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root);
+        try self.serveGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root);
     }
     return;
 }
@@ -768,7 +768,7 @@ pub fn placeYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
 /// Lay down one framed resume value's loads: one per group of readers, exactly like a spilled
 /// register value. An unshared load names the read after the yield's continuation, which is why
 /// its anchor kind is `continuation` rather than `def_reader`.
-fn placeGroupedYieldReads(
+fn serveGroupedYieldReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
     yield_ty: Type,
@@ -832,13 +832,13 @@ fn placeGroupedYieldReads(
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `uses` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
-    summary.uses = @intCast(readers.items.len);
+    summary.use_count = @intCast(readers.items.len);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
-        summary.uses,
-        summary.loads,
+        summary.use_count,
+        summary.load_count,
     });
 }
 
@@ -860,7 +860,7 @@ fn placeGroupedYieldReads(
 /// line per definition that lays at least one load (an absent line is zero, like the placement
 /// family). The two numbers are equal for the per-reader fallback and the gap is the sharing that
 /// happened.
-fn placeDirectYieldReads(
+fn serveDirectYieldReads(
     self: *BodyPrologue,
     inst: Air.Inst.Index,
     yield_ty: Type,
@@ -884,8 +884,8 @@ fn placeDirectYieldReads(
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
-        summary.uses,
-        summary.loads,
+        summary.use_count,
+        summary.load_count,
     });
 }
 
@@ -898,9 +898,9 @@ fn placeDirectYieldReads(
 /// A type with no runtime bits is named by its one possible value. `noreturn`'s is the
 /// unreachable marker, which the emitter lowers as `unreachable`; an empty enum's is its `u0`
 /// tag, which the accepted consumers above do not materialize (inline assembly rejects it in
-/// Sema; see `placeReads`). A value with no reader at all needs neither: the call still drives,
+/// Sema; see `serveReads`). A value with no reader at all needs neither: the call still drives,
 /// the yield still parks.
-pub fn placeZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
+pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     const sets = [_]*const std.AutoHashMapUnmanaged(Air.Inst.Index, void){
         &self.tables.zero_width_calls,
@@ -910,7 +910,7 @@ pub fn placeZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
         var site_it = set.keyIterator();
         while (site_it.next()) |inst| {
             const ty = AirView.of(self.sema).typeOfIndex(inst.*, &self.pt.zcu.intern_pool);
-            try engine.placeReads(inst.*, ty, .{ .single = .z_inst });
+            try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
         }
     }
     return;

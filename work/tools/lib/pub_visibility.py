@@ -1034,7 +1034,7 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
     The source index publishes each container's parent, each field's type text, and each function's
     header span, so the closure follows declared types rather than guessing from bare names. A
     generic function that returns a type produces an anonymous container with no name in the index;
-    a root `pub const RefRewriter = OperandWalker(*Sema)` exposes that function's whole body, so the
+    a root `pub const WritableWalker = OperandWalker(*Sema)` exposes that function's whole body, so the
     second result carries the spans of type builders named by root public declarations. Both sides
     are over-approximated on purpose: a collision keeps a member public instead of hiding one an
     importer can reach.

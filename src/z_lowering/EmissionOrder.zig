@@ -776,7 +776,7 @@ fn buildUsersIndex(
     const air_inst_count: u32 = @intCast(sema.air_instructions.len);
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
-    var walker: Operands.RefReader = .{ .sema = sema };
+    var walker: Operands.ReadOnlyWalker = .{ .sema = sema };
     for (0..air_inst_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         // An instruction outside the walked bodies is never emitted, so its edges cannot dangle.

@@ -1,6 +1,6 @@
 // Two readers of one zcall result in the same segment. The result's storage is written by the callee
 // before the caller resumes, so the readers cost one load per reader today
-// (`placeCallResultReads` -> `placeReads`); this probe measures that shape -- the pre-opt IR shows
+// (`serveCallResultReads` -> `serveReads`); this probe measures that shape -- the pre-opt IR shows
 // one load per reader through the same slot.
 const std = @import("std");
 

@@ -16,7 +16,7 @@ const alwaysAssert = FailureChannel.alwaysAssert;
 /// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
 /// that block's own frame slot, or a store names its destination directly. Every other consumer
 /// shape (and every multi-consumer call site) takes the caller-side slot instead. A
-/// `switch_dispatch` is not a target here: its slot is recorded in `PlanTables.dispatch_delivery`
+/// `switch_dispatch` is not a target here: its slot is recorded in `PlanTables.loop_switch_delivery`
 /// and settled with the other placements (see `PlanTables.collectCallResults`).
 pub const CallResultTarget = union(enum) {
     result,
@@ -131,8 +131,8 @@ const ParamSlot = struct { arg_inst: Air.Inst.Index, field: u32 };
 /// wrote. The argument list is the frame's parameter order: `SlotLayout.init` appends one slot per
 /// entry of this list, and the list is the callee's `.arg` sequence, which already omits every
 /// parameter that needs no slot (`paramNeedsSlot`).
-fn paramSlotField(user_params: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
-    for (user_params, 0..) |candidate, slot_pos| {
+fn paramSlotField(user_param_insts: []const Air.Inst.Index, arg_inst: Air.Inst.Index) ?u32 {
+    for (user_param_insts, 0..) |candidate, slot_pos| {
         if (candidate != arg_inst) continue;
         return FrameLayout.paramSlotFieldAt(slot_pos);
     }
@@ -251,7 +251,7 @@ const StoreDeliveryAdmission = struct {
     /// from an empty table instead of trusting the caller's order.
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
     /// Declared runtime parameters in frame order; a destination leaf names one of their slots.
-    user_params: []const Air.Inst.Index,
+    user_param_insts: []const Air.Inst.Index,
 
     /// Admit or drop every store-shaped target. An admitted site keeps its entry, records the
     /// destination's origin -- compiling the place into steps when the delivery derives it again --
@@ -270,7 +270,7 @@ const StoreDeliveryAdmission = struct {
                 .store => |delivery| delivery.store_inst,
                 else => continue,
             };
-            const origin = try compileStoreDestination(self.sema, tables, self.user_params, store_inst);
+            const origin = try compileStoreDestination(self.sema, tables, self.user_param_insts, store_inst);
             const destination_origin = origin orelse {
                 try demoted.append(gpa, entry.key_ptr.*);
                 continue;
@@ -307,13 +307,13 @@ pub fn settleStoreDeliveries(
     sema: *const Sema,
     tables: *PlanTables,
     alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
-    user_params: []const Air.Inst.Index,
+    user_param_insts: []const Air.Inst.Index,
 ) Zcu.SemaError!void {
     const admission: StoreDeliveryAdmission = .{
         .tables = tables,
         .sema = sema,
         .alloc_stack = alloc_stack,
-        .user_params = user_params,
+        .user_param_insts = user_param_insts,
     };
     admission.assertAllocPlaced();
     try admission.settle();
@@ -325,7 +325,7 @@ pub fn settleStoreDeliveries(
 fn compileStoreDestination(
     sema: *const Sema,
     tables: *PlanTables,
-    user_params: []const Air.Inst.Index,
+    user_param_insts: []const Air.Inst.Index,
     store_inst: Air.Inst.Index,
 ) Zcu.SemaError!?StoreDestinationOrigin {
     const dest_ref = AirView.dataOf(sema, store_inst).bin_op.lhs;
@@ -340,7 +340,7 @@ fn compileStoreDestination(
             // A hidden `.arg` names the drive's raw frame, task or result pointer, which no source
             // shape stores through (see the doc). The step compiler accepts an `.arg` leaf for the
             // projections, so the refusal belongs to the destination itself.
-            .arg => if (paramSlotField(user_params, dest_inst) == null) return null,
+            .arg => if (paramSlotField(user_param_insts, dest_inst) == null) return null,
             else => {},
         }
     }
@@ -349,7 +349,7 @@ fn compileStoreDestination(
     // appends only after its operand compiled, and this assertion is what keeps a future step that
     // appends first from leaving a dead range behind.
     const step_pos: u32 = @intCast(tables.delivery_steps.items.len);
-    const compiled = try compileDeliveryPlace(sema, tables, user_params, dest_ref);
+    const compiled = try compileDeliveryPlace(sema, tables, user_param_insts, dest_ref);
     const root = compiled orelse {
         alwaysAssert(
             tables.delivery_steps.items.len == step_pos,
@@ -377,7 +377,7 @@ fn compileStoreDestination(
 fn compileDeliveryPlace(
     sema: *const Sema,
     tables: *PlanTables,
-    user_params: []const Air.Inst.Index,
+    user_param_insts: []const Air.Inst.Index,
     ref: Air.Inst.Ref,
 ) Zcu.SemaError!?DeliveryRoot {
     const dest_inst = ref.toIndexAllowNone() orelse {
@@ -388,7 +388,7 @@ fn compileDeliveryPlace(
         return DeliveryRoot{ .constant_or_abi_arg = ref };
     };
     if (AirView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
-        const base = try compileDeliveryPlace(sema, tables, user_params, field_ptr.base) orelse return null;
+        const base = try compileDeliveryPlace(sema, tables, user_param_insts, field_ptr.base) orelse return null;
         try tables.delivery_steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,
             .field = field_ptr.field_idx,
@@ -401,7 +401,7 @@ fn compileDeliveryPlace(
         .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
         .bitcast => blk: {
             const bitcast = AirView.dataOf(sema, dest_inst).ty_op;
-            const base = try compileDeliveryPlace(sema, tables, user_params, bitcast.operand) orelse
+            const base = try compileDeliveryPlace(sema, tables, user_param_insts, bitcast.operand) orelse
                 return null;
             try tables.delivery_steps.append(sema.gpa, .{ .bitcast = bitcast.ty });
             break :blk base;
@@ -416,7 +416,7 @@ fn compileDeliveryPlace(
             const elem = AirView.dataOf(sema, dest_inst).ty_pl;
             const bin = AirView.headerOf(sema, Air.Bin, dest_inst, elem.payload).data;
             if (bin.rhs.toInternedAllowNone() == null) return null;
-            const base = try compileDeliveryPlace(sema, tables, user_params, bin.lhs) orelse return null;
+            const base = try compileDeliveryPlace(sema, tables, user_param_insts, bin.lhs) orelse return null;
             try tables.delivery_steps.append(sema.gpa, .{ .slice_elem_ptr = .{
                 .ptr_ty = elem.ty,
                 .index = bin.rhs,
@@ -430,7 +430,7 @@ fn compileDeliveryPlace(
         // A parameter is a leaf either way: a user parameter's value is frame storage the call setup
         // wrote, and the hidden triple are real drive arguments. Which of the two it is decides how
         // the step is replayed, not whether the place has a leaf.
-        .arg => if (paramSlotField(user_params, dest_inst)) |field|
+        .arg => if (paramSlotField(user_param_insts, dest_inst)) |field|
             DeliveryRoot{ .param = .{ .arg_inst = dest_inst, .field = field } }
         else
             DeliveryRoot{ .constant_or_abi_arg = ref },
@@ -497,7 +497,7 @@ fn isThreadlocalNav(ip: *const InternPool, nav_index: InternPool.Nav.Index) bool
 /// carry exactly the callee's result type. AIR types every operand, which already proves the match
 /// for the `ret` and `br` shapes, and the store check proves its own case. Naming the destination
 /// here keeps any mismatch on the slot path rather than writing a wrong type into a location the
-/// caller owns. A `switch_dispatch` is not a stored target; `dispatchAcceptsCalleeResult` answers
+/// caller owns. A `switch_dispatch` is not a stored target; `loopSwitchAcceptsCalleeResult` answers
 /// its type question.
 pub fn targetAcceptsCalleeResult(
     pt: Zcu.PerThread,
@@ -517,14 +517,14 @@ pub fn targetAcceptsCalleeResult(
 /// Whether a `switch_dispatch` consumer's loop-switch slot can carry the callee's result. The slot
 /// names the type the switch dispatches on, and that is the value the callee writes. Keeping this
 /// separate from `targetAcceptsCalleeResult` is what lets `CallResultTarget` name only locations the
-/// emitter resolves from its entries; a dispatch site is recorded in `PlanTables.dispatch_delivery`.
-pub fn dispatchAcceptsCalleeResult(
+/// emitter resolves from its entries; a dispatch site is recorded in `PlanTables.loop_switch_delivery`.
+pub fn loopSwitchAcceptsCalleeResult(
     pt: Zcu.PerThread,
     sema: *const Sema,
-    dispatch_inst: Air.Inst.Index,
+    loop_switch_inst: Air.Inst.Index,
     callee_result_ty: Type,
 ) bool {
-    const switch_inst = AirView.dataOf(sema, dispatch_inst).br.block_inst;
+    const switch_inst = AirView.dataOf(sema, loop_switch_inst).br.block_inst;
     const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
     const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
     return operand_ty.toIntern() == callee_result_ty.toIntern();

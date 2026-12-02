@@ -1,7 +1,7 @@
 // A const-bound @shuffle result crossing a suspend, with no explicit frame slot.
 // `vector-shuffle-splat.zig` forces its vectors into slots (`_ = &w;`), and its header used to claim
 // that the const-bound shape is a graceful reject because the scanner cannot infer the type. That
-// claim predates the shuffle_one/shuffle_two arms in `RefRewriter`, and `Air.typeOfIndex` answers for
+// claim predates the shuffle_one/shuffle_two arms in `WritableWalker`, and `Air.typeOfIndex` answers for
 // both tags, so the scanner does infer it: the shuffle result takes a frame slot like any other
 // value and the post-suspend read sees the right lane. Expect: 40 (mask {3,2,1,0} selects v[3]).
 const std = @import("std");

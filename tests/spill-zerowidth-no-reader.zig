@@ -18,7 +18,7 @@
 //     `SpillRecord.total_count`, which counts only definitions with runtime bits;
 //   * `locals-placement.frame` does not grow, because no slot was appended for it.
 //
-// The one thing that does happen is the value path: `placeZeroWidthReads` points every reader at the
+// The one thing that does happen is the value path: `serveZeroWidthReads` points every reader at the
 // type's one value. Here there are no readers, so the call simply drives its callee and the pass
 // records nothing. A slot reserved for this definition would be a frame field no instruction reads.
 //

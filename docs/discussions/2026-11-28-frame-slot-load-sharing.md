@@ -81,7 +81,7 @@
 整个改动的全部正确性内容只有一句：
 
 > **每条共享 load 的锚点，从 def 的 `store` 出发到被服务的每一个 use 都必须经过，且经过的次数不多于
-> 把这一组拆成 per-user load 时的次数。**
+> 把这一组拆成 per-reader load 时的次数。**
 
 “经过”由发射序给出（`EmissionOrder.order`／`body_of`／`next_in_body`：同一 body 的成员按发射序执行，
 容器子体夹在中间但不会让某个成员被跳过）；“次数”由 `hasCycleWithinDrive` 与 def 所在的环上下文给出。
@@ -150,7 +150,7 @@ user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 - **锚点到组员无挂起点**（同规则 A 的第一条守卫，容器到组员）。
 
 则锚点取最外层 cycle 容器（`loads_before[container]`）。多根／根在容器内／同容器 root 不一致／def
-在容器内 → 回退规则 A（若组内还有非环 user）或 per-user load。
+在容器内 → 回退规则 A（若组内还有非环 user）或 per-reader load。
 
 规则 B 是唯一会改变执行频率的一级，也是收益的主要来源（省掉“不进入该 cycle 的 drive”的序言 load，
 与形参同源）。
@@ -269,7 +269,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 三级规则里，“证明与谁共用”是策略，“怎么铺”是引擎。落地后的分工：
 
 - 策略按 source 分，写在 `BodyPrologue` 内：`register_value`（`emitSpills`）、`resume_value`
-  （`placeGroupedYieldReads`／`placeDirectYieldReads`）与 `call_result`（`placeCallResultReads`）各有
+  （`serveGroupedYieldReads`／`serveDirectYieldReads`）与 `call_result`（`serveCallResultReads`）各有
   自己的 collect，共用 `groupReaders`／`preheaderFor`（位置判据差异见 §9，守卫本身见 §6），**没有**
   合并成一个内部 `switch (source)` 的大函数。段入口锚点退役后，“多 reader 用哪个锚点”只剩这一组
   判据（§10 第 9 步）。
@@ -347,15 +347,15 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 | 与形参的关系 | 写点在 body 内，形参在 body 前 | 落槽半边写点在 drive 入口，**与形参同形** | 写点在 callee 里、续点之前，**与形参同形** |
 | 是否可共用引擎 | 是 | 是 | 是：`.stack`／`.frame` 走 `groupReaders`（`installGroupedLoads`），`.direct` 走 `groupByBody`，交付挂起用 `anchorReachesInSegmentDelivered` |
 
-`resume_value` 的 slot 指针由 `placeYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
+`resume_value` 的 slot 指针由 `serveYieldReads` 每 yield 发一次（`yield_frame` 分支），分组只是把
 「每个 reader 一条 load」换成「每个组一条 load」，指针仍复用。落地的形状是：`yield_frame` 走
-`placeGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
-这个 reader 过滤；`placeReads` 继续服务容器与调用结果。同段 reader 不再付槽 load：save 自己已经
+`serveGroupedYieldReads`，与 `emitSpills` 共用 `groupReaders`／`preheaderFor` 与 `isEmittedRead`
+这个 reader 过滤；`serveReads` 继续服务容器与调用结果。同段 reader 不再付槽 load：save 自己已经
 `payload load → slot store`，与 save 同段、且在 yield 之后发射的 reader 直接拿那条 payload load
 （`PlanTables.yield_save_readers`，由 `Emitter.emitYieldResumeSave` 在发出 save 时重定向）；只有
 跨下一个挂起点的 reader 才进槽分组。事件 `uses` 数全部 reader，`loads` 只数槽 load。
 
-`yield_direct` 半边（`resume-value-load`，`placeDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
+`yield_direct` 半边（`resume-value-load`，`serveDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
 每次 dispatch 重写的 `.resuming` payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为
 它写的那一段里，所以锚点取该段的 reader 或环容器 preheader——覆盖 reader 的最早 anchor（`body_first`，
 同 body 或被它支配的 block/父体都算）、drive 内重复的组取容器（`container`）、没有覆盖锚点时每
@@ -366,7 +366,7 @@ reader 一条（`def_reader`）。`def_node` 是 `@yield` 的
 reader 的兄弟 body 之间没有可省的**合成**共同支配点（`closed-issues.md` 的兄弟臂判词），有则沿用它的
 load。读数见 `perf-baseline.md` §2.43。
 
-`call_result` 的三挡位（`placeCallResultReads`，事件 `call-result-load`）共用一套读回分组：`.stack`
+`call_result` 的三挡位（`serveCallResultReads`，事件 `call-result-load`）共用一套读回分组：`.stack`
 的存储是 caller 的 entry-zone alloca，读全在交付的那一段内，`.frame` 的存储是 `call_result` 帧槽、读
 跨挂起，两者都走 `groupReaders` ＋ `preheaderFor`（覆盖 reader 的最早 anchor／环容器 preheader／
 没有覆盖锚点时每 reader 一条）。`.direct` 的存储是
@@ -374,7 +374,7 @@ load。读数见 `perf-baseline.md` §2.43。
 在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位的
 load 不能提到环前；但同一个 case body 的成员按发射序执行，重入会先重跑最早 reader 及其 load，因此
 同 body（及被它支配的 block/父体）复用一条，别的挂起点仍分开。直投给 `ret`／容器／store 目的地的三个形状没有这个 pass 的
-load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者归 `placeContainerReads`。
+load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者归 `serveContainerReads`。
 
 ## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 
@@ -388,11 +388,11 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `perf-baseline.md` §2.36。
 2. **规则 A**（`register_value`）：`SlotLoads.groupReaders` 按 body 分组，锚点取组内最早 reader；
    新增单向查询 `SuspensionGraph.anchorReachesInSegment`（带单测）。频率中性，`frame-bytes` Δ0。
-3. **规则 A**（`resume_value`）：`BodyPrologue.placeGroupedYieldReads` 复用同一引擎，`yield_frame`
+3. **规则 A**（`resume_value`）：`BodyPrologue.serveGroupedYieldReads` 复用同一引擎，`yield_frame`
    半边分组、`yield_direct` 半边保持 per-reader（§9）；未共享锚点报 `continuation`。三个钉子。
 4. **规则 B**：`SlotLoads.preheaderFor`（三条证明 ＋ 位置守卫 ＋ 入口守卫），把重复组的锚点换成
    最外层环容器。
-5. **direct 半边**（后补，条目关闭时落地）：`placeDirectYieldReads` ＋ `payload-load` ＋ 门
+5. **direct 半边**（后补，条目关闭时落地）：`serveDirectYieldReads` ＋ `payload-load` ＋ 门
    `payload-load` 与两个钉子。锚点是续点段的段入口（`SuspensionGraph.resumedSegmentEntry`），读数
    28 uses → 23 loads。
 6. **收口**：`maintenance.md` §1.2.9（规则与同步点）、`glossary.md` 的 `spill`／yield 恢复值放置行、
@@ -408,8 +408,8 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    `loads` 一条不变，157 个 call-result def 与 18 个 payload def 的 `anchor_kind` 从 `segment_entry`
    移到 `def_reader`（`perf-baseline.md` §2.40）；两个门各加一个“单 reader 在条件臂内”的 pin，断言
    `def_reader` 且 load 落在分支之后的 block 内。
-9. **两个 direct 半边并入分组引擎**（本条关闭时落地）：`placeDirectYieldReads` 与
-   `placeCallResultReads` 的 `.stack` 分支改调 `groupReaders`，`directAnchor`／`segmentEntryServing`／
+9. **两个 direct 半边并入分组引擎**（本条关闭时落地）：`serveDirectYieldReads` 与
+   `serveCallResultReads` 的 `.stack` 分支改调 `groupReaders`，`directAnchor`／`segmentEntryServing`／
    `LoadAnchorKind.segment_entry` 与 `SuspensionGraph.resumedSegmentEntry` 退役；`preheaderFor` 的单根
    判据换成 `SuspensionGraph.driveRootsAtOrBefore`（每个根都在容器之前即可），否则 `zcall` 续点与发起
    它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。形参 `classify` 此后也不再单独
@@ -418,7 +418,7 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    兄弟臂 `(2,2)`、环内单 reader `container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
    739 例，兄弟臂每条各付一条），`payload-load` 24 → 28，`spill-load` 逐项不变，`frame-bytes` 只随两
    个新钉增加（`perf-baseline.md` §2.43）。
-10. **save 段的 payload load 复用**：`BodyPrologue.placeGroupedYieldReads` 把与 save 同段、且在
+10. **save 段的 payload load 复用**：`BodyPrologue.serveGroupedYieldReads` 把与 save 同段、且在
    yield 之后发射的 reader 记进 `PlanTables.yield_save_readers`，`Emitter.emitYieldResumeSave` 发出
    payload load 后把它们指过去；跨下一个挂起点的 reader 仍走槽分组。事件 `uses` 数全部 reader，
    `loads` 只数槽 load；`frame-yield-between` 的钉从 `(2,2)` 变为 `(2,1)`。

@@ -468,9 +468,9 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    **站点之后的尾巴**（`CallTailShape` 那一族：调用点 done 路到函数出口之间的 caller 代码）；
    它不切断任何一个 frame，也不动已写入的字节。所以“结果位置有没有被写”取决于**谁执行那条写**：
 
-   | 结果位置的形状（`CallResultTarget` 与 `PlanTables.dispatch_delivery`） | 谁写它 | 内层 compositor 被切断时 |
+   | 结果位置的形状（`CallResultTarget` 与 `PlanTables.loop_switch_delivery`） | 谁写它 | 内层 compositor 被切断时 |
    |---|---|---|
-   | `.result`（`return zcall f()`）、`.store`（`x = zcall f()`）、`.container`（`br` 携值）；switch 重派发的 loop-switch 槽记在 `PlanTables.dispatch_delivery` | 这条 zcall 链上**第一个执行自己的 `ret` 投递的 lowered zfn**，通常是 leaf | **写过了**——取消不改变 leaf 的返回路径，它的 `ret` 投递照常执行 |
+   | `.result`（`return zcall f()`）、`.store`（`x = zcall f()`）、`.container`（`br` 携值）；switch 重派发的 loop-switch 槽记在 `PlanTables.loop_switch_delivery` | 这条 zcall 链上**第一个执行自己的 `ret` 投递的 lowered zfn**，通常是 leaf | **写过了**——取消不改变 leaf 的返回路径，它的 `ret` 投递照常执行 |
    | 同上，但链上下一个 compositor 自己 `return <计算值>` | 那个 compositor 的 `ret` | **没写**，位置保留调用前的最后一次写入 |
 
    因此取消路径上的读要分三种情况：
@@ -542,7 +542,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      两者对发起者都是 dead：前者不写新值，后者有值但无人读取。
    - **正常 return 的 callee**：它的 `return` **确实会写入**发起者提供的结果位置——root/spawn 情形 = `&task.state.done` payload，
      `zcall` 情形 = 该站点的 `CallResultTarget`（`.result` 结果指针 / `.store` 那条 store 的目的地 /
-     `.container` 的值容器槽）或 `PlanTables.dispatch_delivery`（loop-switch 槽），地址由 `callResultLocation` 解析（帧槽由序言
+     `.container` 的值容器槽）或 `PlanTables.loop_switch_delivery`（loop-switch 槽），地址由 `callResultLocation` 解析（帧槽由序言
      派生，形参槽在续点上重读，需要重新派生的 place 在续点上重发其投影与 `runtime_nav_ptr`）；
    - 但回卷**不读取、不消费、也不对它跑任何 defer** ✗ —— caller 在调用点 done 路上即被切断 ⇒ 该位置成为
      “写了没人看”的值；root 情形再由终局 tag `.canceled` 使其不可达 ✓（`.canceled` 与 `.done` 互斥 ⇒
@@ -614,7 +614,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 1. **yield/resume 严格配对**：多少次 @yield 就多少次 @resume；多 resume = UB（unreachable）
 2. **参数不可变**：params 槽首入 store 后永不重写（不占槽的单值参数没有 store，其引用是该类型的唯一值）；重入只 dispatch 不重 store。求值点因此只有一个，线程取样随它固定（见第 9 条）
 3. **帧内联**：zcall 子帧嵌 caller 帧（children union），全程零动态分配（除 @spawn 顶层一次）
-4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽，或 `PlanTables.dispatch_delivery`：loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）
+4. **结果传递**：无 frame.result 字段——结果位置由发起者提供（spawn/resume 传 &task.state.done payload / zcall 传该站点的 `CallResultTarget`：结果指针、store 目的地、值容器槽，或 `PlanTables.loop_switch_delivery`：loop-switch 槽），callee 最终 return 时写入该位置；无 result 传 null。取消臂上的内层 compositor 不执行这条投递（位置保留最后一次写入）；leaf 在 canceling 下正常 return 写的值也不可观察（§5.5 的「取消路径上的结果位置语义」条）
    **结果位置必须是每次 drive 都当场取得、且在该 drive 的执行上下文里指对对象的地址**：取得方式有四种——
    帧槽（序言派生的 field pointer）、链接期常量（全局、匿名声明，以及它们的 `field`／错误联合载荷／optional
    载荷投影）、形参（投放点在续点之后从 frame 的 param 槽重读；该槽由 call setup 在首驱写入，之后永不重写）、

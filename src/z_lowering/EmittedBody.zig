@@ -19,7 +19,7 @@ const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const DefinitionVisibility = Operands.DefinitionVisibility;
 const Failure = FailureChannel.Failure;
-const RefReader = Operands.RefReader;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const log = FailureChannel.log;
@@ -597,7 +597,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
     // materialized set of definitions.
     // Use the same operand definition as `assertAllocPlacements`: `visit` alone would skip the
     // argument table of a surviving `z_call`, making the two post-emission checks disagree.
-    var walker: RefReader = .{ .sema = self.sema };
+    var walker: ReadOnlyWalker = .{ .sema = self.sema };
     for (0..block_count) |block| {
         const lo: usize = blocks.starts.items[block];
         const hi: usize = if (block + 1 < block_count) blocks.starts.items[block + 1] else self.body.len;
@@ -639,7 +639,7 @@ fn checkVisibility(self: *const EmittedBody, blocks: *const Blocks, pos_of: *con
 /// feature instead of a misordered body.
 fn explainInvisibleOperand(
     self: *const EmittedBody,
-    walker: *RefReader,
+    walker: *ReadOnlyWalker,
     visibility: *const DefinitionVisibility,
     pos_of: *const InstTable,
     blocks: *const Blocks,
@@ -761,7 +761,7 @@ pub fn assertAllocPlacements(
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
     if (layout.alloc_stack.count() == 0) return;
-    var walker: RefReader = .{ .sema = sema };
+    var walker: ReadOnlyWalker = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
     for (body) |inst| {
@@ -777,7 +777,7 @@ fn assertStackUsesOf(
     layout: *const SlotLayout,
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
-    walker: *RefReader,
+    walker: *ReadOnlyWalker,
     collected: *std.ArrayListUnmanaged(Air.Inst.Index),
     inst: Air.Inst.Index,
 ) Zcu.SemaError!void {
@@ -806,51 +806,51 @@ fn assertLaidDownStackUse(
     emission_order: *const EmissionOrder,
     graph: *SuspensionGraph,
     operand: Air.Inst.Index,
-    use: Air.Inst.Index,
+    user: Air.Inst.Index,
 ) void {
-    // An escaping use has no same-segment exception: the holder can read the address
-    // after this drive, whatever segment the use itself runs in. The question is asked
+    // An escaping user has no same-segment exception: the holder can read the address
+    // after this drive, whatever segment the user itself runs in. The question is asked
     // of the tag alone, which is what makes the guard independent of the site: an ordinary
     // call is `escape` in the table, and the one call that is not an escape -- a spawn's
     // first drive -- has already been replaced by `expand` with the erased entry
     // call, whose operands are the task, the frame and the result location. So a call
     // left in this body is an ordinary one, and the table's answer covers it.
-    const tag = AirView.tagOf(sema, use);
+    const tag = AirView.tagOf(sema, user);
     if (AllocStorage.escapesByTagAlone(tag)) abortCompilation(
         "a stack local is used by an escaping tag: alloc_inst={d} use={d} tag={s}",
-        .{ @intFromEnum(operand), @intFromEnum(use), @tagName(tag) },
+        .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );
-    if (graph.crossesSuspend(&emission_order.pos_of, operand, use)) abortCompilation(
+    if (graph.crossesSuspend(&emission_order.pos_of, operand, user)) abortCompilation(
         "a stack local is used in a later segment: alloc_inst={d} use={d} tag={s}",
-        .{ @intFromEnum(operand), @intFromEnum(use), @tagName(tag) },
+        .{ @intFromEnum(operand), @intFromEnum(user), @tagName(tag) },
     );
 }
 
 /// A stack local named by an instruction the emitter appended has no graph node to ask about, so
 /// only the one shape the pass writes is allowed: a store that writes the address value into a
 /// slot. Anything else is the access this assertion exists to catch.
-fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, use: Air.Inst.Index) void {
-    switch (AirView.tagOf(sema, use)) {
+fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.Inst.Index) void {
+    switch (AirView.tagOf(sema, user)) {
         .store, .store_safe => {
-            const bin = AirView.dataOf(sema, use).bin_op;
+            const bin = AirView.dataOf(sema, user).bin_op;
             // The appended stores the pass builds write the address *value* into a slot; a
             // store whose destination is the stack local itself would be an access this
             // check cannot classify (it has no graph node), so it is refused here too.
             if (bin.lhs.toIndexAllowNone()) |lhs| {
                 if (lhs == operand) abortCompilation(
                     "a stack local's storage is a pass-appended store target: alloc_inst={d} store={d}",
-                    .{ @intFromEnum(operand), @intFromEnum(use) },
+                    .{ @intFromEnum(operand), @intFromEnum(user) },
                 );
             }
             if (bin.rhs.toIndexAllowNone() == operand) return;
             abortCompilation(
                 "a stack local is a pass-appended store operand but not its value: alloc_inst={d} store={d}",
-                .{ @intFromEnum(operand), @intFromEnum(use) },
+                .{ @intFromEnum(operand), @intFromEnum(user) },
             );
         },
         else => abortCompilation(
             "a stack local is used by a pass-appended tag: alloc_inst={d} use={d} tag={s}",
-            .{ @intFromEnum(operand), @intFromEnum(use), @tagName(AirView.tagOf(sema, use)) },
+            .{ @intFromEnum(operand), @intFromEnum(user), @tagName(AirView.tagOf(sema, user)) },
         ),
     }
 }

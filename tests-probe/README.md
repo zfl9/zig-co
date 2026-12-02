@@ -27,7 +27,7 @@ Shape probes (each header states its expected result or rejection):
 
 Zcall result reads (`./work/run-probe.sh -j2 zcall-result`): a call result's storage is written by
 the callee before the caller resumes -- the caller's body holds no store to it -- so its reads share
-a load the way a resume value's do. `placeCallResultReads` groups both `.stack` and `.frame` reads the
+a load the way a resume value's do. `serveCallResultReads` groups both `.stack` and `.frame` reads the
 same way -- at an anchor that dominates its readers: the earliest reader of a body, a `block`/`inline`
 body's reader whose only exits follow it, or a reader in an ancestor body; one per loop preheader, one
 per reader when no earlier anchor covers it. `.direct` (a loop-switch slot) groups within the case body

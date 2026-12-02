@@ -1,6 +1,6 @@
 //! Slot loads in the lowering pass.
 //!
-//! The loads that read one frame slot: which uses are readers, where each load is inserted, and
+//! The loads that read one frame slot: which users are readers, where each load is inserted, and
 //! how many readers one load serves. The engine is source-agnostic -- a caller supplies the slot's
 //! write point and availability, and the engine owns grouping, preheader promotion, entry fallback
 //! and cleanup insertion. It reads the emission order, the suspension graph and the plan tables;
@@ -23,7 +23,7 @@ const SuspensionGraph = @import("./SuspensionGraph.zig");
 const TagSets = @import("./TagSets.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
-const RefRewriter = Operands.RefRewriter;
+const WritableWalker = Operands.WritableWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -157,7 +157,7 @@ const PreheaderOutcome = union(enum) {
     ineligible,
 };
 
-/// What one slot's read insertion came to: the first load's identity and totals, plus the reason an
+/// What one slot's load insertion came to: the first load's identity and totals, plus the reason an
 /// entry fallback recorded.
 const SlotReadSummary = struct {
     load: LoadSummary,
@@ -300,21 +300,21 @@ pub const ReaderGroups = struct {
 const LoadSummary = struct {
     anchor: Air.Inst.Index,
     kind: LoadAnchorKind,
-    uses: u32,
-    loads: u32,
+    use_count: u32,
+    load_count: u32,
     /// The entry load this insertion laid down, when one exists. The parameter source sweeps the
-    /// body's remaining uses into it; every other source has no entry anchor and leaves it null.
+    /// body's remaining use_count into it; every other source has no entry anchor and leaves it null.
     entry_load: ?Air.Inst.Index = null,
 };
 
-/// How a definition reaches the readers `placeReads` rewrites. The two arms are the two sources
+/// How a definition reaches the readers `serveReads` rewrites. The two arms are the two sources
 /// there are, and putting them in one union is what makes an impossible pair unrepresentable: a
 /// value with storage cannot take the single-value path, and a value with no storage cannot take a
 /// load.
 ///
 /// The pair used to be `?Air.Inst.Index` plus a five-member `ReadShape`, and that let two members
 /// name a branch they can never reach: a call result and a resume value are handed a non-optional
-/// slot by their own placement (see `placeCallResultReads` / `placeYieldReads`), so their `slot_ptr`
+/// slot by their own placement (see `serveCallResultReads` / `serveYieldReads`), so their `slot_ptr`
 /// is never null and the zero-width failure below is not theirs to report. A shape that cannot occur
 /// is the same defect as a placement for values that have no storage.
 const ReadSource = union(enum) {
@@ -324,7 +324,7 @@ const ReadSource = union(enum) {
     slot: Air.Inst.Index,
     /// No storage at all: the value is the type's one possible value, which every reader names
     /// directly. Only a value with no runtime bits is delivered this way, and only the paths that
-    /// can hand `placeReads` no storage name an origin, because the origin is the failure's subject
+    /// can hand `serveReads` no storage name an origin, because the origin is the failure's subject
     /// when the type turns out to have neither storage nor a single value.
     single: ZeroWidthOrigin,
 };
@@ -338,7 +338,7 @@ const ReadSource = union(enum) {
 /// A spilled definition is not a third path. A definition reaches `SpillRecord.defs` only through the
 /// `needs_slot` gate, and a zero-width definition has no readers at all (see `SpillAnalysis.analyze`), so it
 /// never gets a slot and never reaches `emitSpills`. A call result with runtime bits and a resume
-/// value with runtime bits are absent for a different reason: their placement hands `placeReads` a
+/// value with runtime bits are absent for a different reason: their placement hands `serveReads` a
 /// slot, so they never ask this question.
 const ZeroWidthOrigin = enum {
     container,
@@ -437,7 +437,7 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 /// every drive.
 pub fn insertSlotLoads(
     self: SlotLoads,
-    slot: SlotReadSpec,
+    spec: SlotReadSpec,
     readers: []Air.Inst.Index,
     entry_root: u32,
 ) FailureChannel.Error!SlotReadSummary {
@@ -450,7 +450,7 @@ pub fn insertSlotLoads(
     }
     try self.partitionReaders(readers, &ordinary, &cleanup);
 
-    var groups = try self.groupByBody(ordinary.items, slot.unshared, null);
+    var groups = try self.groupByBody(ordinary.items, spec.unshared, null);
     defer groups.deinit(self.gpa);
 
     var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -462,13 +462,13 @@ pub fn insertSlotLoads(
             .entry, .cleanup_entry => continue,
         };
         if (!self.readerRepeatsWithinDrive(anchor)) continue;
-        switch (try self.preheaderFor(group, slot.write, entry_root)) {
+        switch (try self.preheaderFor(group, spec.write, entry_root)) {
             .chosen => |container| {
                 group.anchor = .{ .inst = container };
                 group.kind = .container;
             },
             .refused => |reason| {
-                if (!slot.availability.at_entry) continue;
+                if (!spec.availability.at_entry) continue;
                 if (entry_members.items.len == 0) entry_reason = reason;
                 try entry_members.appendSlice(self.gpa, group.members.items);
                 group.absorbed = true;
@@ -485,12 +485,12 @@ pub fn insertSlotLoads(
     // earlier than a group's anchor without being a group's anchor, which is the one thing
     // `mergeForwardGroups` cannot see; the branch is asked first because it stands later and a load
     // kept there has the shorter live range.
-    try self.mergeBranchGroups(&groups, slot.write);
-    try self.mergeDeliveryGroups(&groups, slot.write);
+    try self.mergeBranchGroups(&groups, spec.write);
+    try self.mergeDeliveryGroups(&groups, spec.write);
     if (entry_members.items.len != 0) {
         // One entry load serves every ordinary group, including the ones whose preheader proof
         // succeeded: the load is one instruction in the prologue material, before the entry
-        // dispatch, and the source proved the slot already holds this drive's value. A group that
+        // dispatch, and the source proved the spec already holds this drive's value. A group that
         // keeps its own load beside it pays a second read of the same value. Ownership of each
         // member list moves into the entry group, and an absorbed group lays nothing down.
         for (groups.groups.items) |*group| {
@@ -512,19 +512,19 @@ pub fn insertSlotLoads(
             continue;
         }
         const uses: u32 = @intCast(body.readers.items.len);
-        const entry = try self.appendCleanupGroup(slot.write, slot.availability.at_cleanup, body, &groups, slot.unshared);
+        const entry = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
         if (entry) {
             log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} uses={d} anchor_kind=cleanup_entry", .{
                 @intFromEnum(self.func_index),
                 body.body_id,
-                @intFromEnum(slot.def),
+                @intFromEnum(spec.def),
                 @intFromEnum(body.first_inst),
                 uses,
             });
         }
     }
 
-    const load = try self.installGroupedLoads(slot.def, slot.ty, slot.ptr, &groups, null);
+    const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &groups, null);
     // A container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
     const reason: ?PreheaderVerdict = switch (load.kind) {
@@ -1209,7 +1209,7 @@ pub fn installGroupedLoads(
     groups: *const ReaderGroups,
     on_refuse: ?*const fn (reader: Air.Inst.Index, err: FailureChannel.Error) FailureChannel.Error,
 ) FailureChannel.Error!LoadSummary {
-    var walker: RefRewriter = .{ .sema = self.sema };
+    var walker: WritableWalker = .{ .sema = self.sema };
     const load_ty_ref = Air.internedToRef(def_ty.toIntern());
     var entry_load: ?Air.Inst.Index = null;
     for (groups.groups.items) |group| {
@@ -1242,8 +1242,8 @@ pub fn installGroupedLoads(
             .inst => |inst| inst,
         },
         .kind = first_group.kind,
-        .uses = groups.totalMembers(),
-        .loads = groups.loadCount(),
+        .use_count = groups.totalMembers(),
+        .load_count = groups.loadCount(),
         .entry_load = entry_load,
     };
 }
@@ -1253,7 +1253,7 @@ pub fn installGroupedLoads(
 /// read shape does the same way.
 fn loadRedirect(
     self: SlotLoads,
-    walker: *RefRewriter,
+    walker: *WritableWalker,
     user: Air.Inst.Index,
     def: Air.Inst.Index,
     def_ty: Type,
@@ -1279,7 +1279,7 @@ fn loadRedirect(
 /// reader twice -- an invariant no program shape can produce, hence `alwaysAssert`.
 fn redirectRead(
     self: SlotLoads,
-    walker: *RefRewriter,
+    walker: *WritableWalker,
     user: Air.Inst.Index,
     def: Air.Inst.Index,
     replacement: Air.Inst.Ref,
@@ -1308,7 +1308,7 @@ fn redirectRead(
 /// gate the slot on "has runtime bits" (the result slot and the resume payload). Inline
 /// assembly is the one consumer that would materialize it, and Sema rejects a zero-bit operand
 /// in `zirAsm`, so an accepted body never hands one to codegen.
-pub fn placeReads(
+pub fn serveReads(
     self: SlotLoads,
     def: Air.Inst.Index,
     def_ty: Type,
@@ -1328,7 +1328,7 @@ pub fn placeReads(
             };
         },
     };
-    var walker: RefRewriter = .{ .sema = self.sema };
+    var walker: WritableWalker = .{ .sema = self.sema };
     var user_cursor = self.emission_order.users.cursor(def);
     while (user_cursor.next()) |user| {
         if (user == def) continue;
@@ -1371,14 +1371,14 @@ pub fn placeReads(
 /// segment and a frame slot holds the delivered value across suspends, so the same positional
 /// answer serves both: the load stands at the earliest reader, after every delivery in the emission
 /// order, and `groupByBody` rejects any reader separated from that anchor by a suspension.
-pub fn placeSlotReads(
+pub fn serveSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
     def_ty: Type,
     slot_ptr: Air.Inst.Index,
     writes: []const Air.Inst.Index,
 ) FailureChannel.Error!void {
-    if (writes.len == 0) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    if (writes.len == 0) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
 
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
@@ -1388,20 +1388,20 @@ pub fn placeSlotReads(
         if (!self.isEmittedRead(def, user)) continue;
         try readers.append(self.gpa, user);
     }
-    if (readers.items.len < 2) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    if (readers.items.len < 2) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
 
     const pos_of = &self.emission_order.pos_of;
     const body = self.emission_order.bodyOfInst(readers.items[0]);
     switch (self.emission_order.cleanupOwner(body)) {
         .not_cleanup => {},
-        .body => return self.placeReads(def, def_ty, .{ .slot = slot_ptr }),
+        .body => return self.serveReads(def, def_ty, .{ .slot = slot_ptr }),
     }
     var anchor_node = pos_of.get(readers.items[0]) orelse abortCompilation(
         "a reader is not in the emission order: inst={d}",
         .{@intFromEnum(readers.items[0])},
     );
     for (readers.items) |reader| {
-        if (self.emission_order.bodyOfInst(reader) != body) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+        if (self.emission_order.bodyOfInst(reader) != body) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
         const node = pos_of.get(reader) orelse abortCompilation(
             "a reader is not in the emission order: inst={d}",
             .{@intFromEnum(reader)},
@@ -1413,7 +1413,7 @@ pub fn placeSlotReads(
             "a slot write is not in the emission order: inst={d}",
             .{@intFromEnum(write)},
         );
-        if (node >= anchor_node) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+        if (node >= anchor_node) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
     }
 
     // Every reader is in the anchor's body and every write is behind the anchor, so the body
@@ -1421,9 +1421,9 @@ pub fn placeSlotReads(
     // not dominate, which the same-body test above should already have excluded.
     var groups = try self.groupByBody(readers.items, .body_first, null);
     defer groups.deinit(self.gpa);
-    if (groups.groups.items.len != 1) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    if (groups.groups.items.len != 1) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
     const group = &groups.groups.items[0];
-    if (group.members.items.len != readers.items.len) return self.placeReads(def, def_ty, .{ .slot = slot_ptr });
+    if (group.members.items.len != readers.items.len) return self.serveReads(def, def_ty, .{ .slot = slot_ptr });
     _ = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
 }
 

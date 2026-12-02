@@ -22,7 +22,7 @@
   两条路径共用 `partitionReaders`、`appendCleanupGroup` 与两个合成锚点的判据：
   cleanup body 的 reader 不与域外 reader 共组，可用性由来源的 `CleanupProof` 给出（形参
   `unconditional`、单写点来源 `write_dominates_site`、resume value `none`）。`value_container` 的同
-  body 共同锚点走 `placeSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；它的 cleanup
+  body 共同锚点走 `serveSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；它的 cleanup
   reader 仍 per-reader。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads` 的窄 store-load 转发，
   不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
@@ -36,12 +36,12 @@
 - **现状**：单写槽的 cleanup 读已落地：`register_value` 与 `call_result` 的 `.stack`／`.frame` 挡位
   在“写点支配 owning zcall”成立时，整个 cleanup body 的 reader（含 `if` 两臂与 body 内循环）共读
   首成员的一条 `cleanup_entry` load；形参仍走 `unconditional` 与 entry load 复用。**仍 open 的是**
-  `value_container`：它的 cleanup reader 继续 per-reader（`placeSlotReads` 只接受“全部 reader 在同一个
+  `value_container`：它的 cleanup reader 继续 per-reader（`serveSlotReads` 只接受“全部 reader 在同一个
   普通 body、全部投递在最早 reader 之前”），`alloc` 的多 store 形状也不在这个枚举里（单 store alloc
   走 `forwardAllocLoads` 的同段转发，cleanup 体内不在其判据内）。
 - **机理**：`value_container` 的槽是“每路径单写、多个静态投递点”，cleanup 的可用性因此不是一条写点
   支配查询，而是“每个能到达投递点的路径都在 owning zcall 之前投递过，且 cleanup 体内没有第二次
-  投递”。cancel arm 不在共享图里（`SuspensionGraph` 故意没有 cancel 边），现有 `placeSlotReads` 的
+  投递”。cancel arm 不在共享图里（`SuspensionGraph` 故意没有 cancel 边），现有 `serveSlotReads` 的
   段证明无法覆盖跨域的组合；`alloc` 多 store 需要 reaching-definition 分析，判断 cleanup entry 时
   哪一次 store 的值仍在槽里。
 - **候选修法**：沿用已落地的 `partitionReaders` + `appendCleanupGroup`，只把 `CleanupProof` 扩成
@@ -118,7 +118,7 @@
   `value-container-placement`，`alloc` 只有 `alloc-placement`，两者都不数读回 load。后两者的 load 数
   现在由 pre-opt IR 门 `zfn-container-load`／`alloc-load` 固定；`uses/loads` 仍不能替代它们。
 - **机理**：事件是按“承载放置规则的来源”加的，不是按“所有内存读”加的；`.params` body 分组与
-  `placeReads` 的 per-reader load 都没有自己的计数行。这个缺口会让“共享发生了”与“共享漏了”在读数上
+  `serveReads` 的 per-reader load 都没有自己的计数行。这个缺口会让“共享发生了”与“共享漏了”在读数上
   不可区分。
 - **候选修法**：要么扩事件（例如 `param-body-load`、`value-container-load`、`alloc-load`），要么提供
   一个读 pre-opt IR 的只读仪器／门，按帧字段与 alloca 统计 load 数与 reader 数。新增事件必须同步
@@ -226,8 +226,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    误读：读者会以为 `user_params` 是类型表/逻辑参数表，`user_param_insts` 才是 `.arg` 指令表；
    `paramSlotField(user_params, arg_inst)` 尤其像“按参数类型列表查槽”。`conventions.md` §8.1 已写明
    callee 侧的 `.arg` 序列叫 `user_param_insts`。无日志 key、无文档引用，纯改名。
-2. `ResultConsumer`／`resultConsumerOf` → `ResultReader`／`resultReaderOf`。`PlanTables.zig` 用
-   `ResultConsumer` 分类读调用结果的指令（`container`／`ret`／`store`／`dispatch`）；`Delivery`、
+2. `ResultReader`／`resultReaderOf` → `ResultReader`／`resultReaderOf`。`PlanTables.zig` 用
+   `ResultReader` 分类读调用结果的指令（`container`／`ret`／`store`／`dispatch`）；`Delivery`、
    `SlotLayout`、`PlacementAudit`、`Emitter` 的注释把同一角色叫 consumer，而同一段文字的另一半叫
    reader：`PlacementAudit` 的 “direct is the consumer's own location ... so the reader loads ...”、
    `Emitter` 的 “The flag's only reader ... A store for it would have no consumer”、`PlanTables` 的
@@ -236,8 +236,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    读形状时容易只改一张表；`glossary.md` 的 reader 行明确把“代码里把 reader 另叫 `consumer` 一套”
    列为禁止拼法。只改 AIR 读角色；`FrameLayout`、`FlatPlan` 等处的 “consumer” 指表/API 消费者，保留。
    测试名 “result consumer mapping stays closed under AIR tags” 同批改 reader。讨论档
-   `2026-11-23-z-lowering-architecture.md` 的 `ResultConsumer`/`resultConsumerOf` 行同步。
-3. `Emitter.appendWithReads` → `appendWithLoads`。它调 `emitLoadsFor(inst)`，把
+   `2026-11-23-z-lowering-architecture.md` 的 `ResultReader`/`resultReaderOf` 行同步。
+3. `Emitter.appendWithLoads` → `appendWithLoads`。它调 `emitLoadsFor(inst)`，把
    `SpliceTables.LoadsBefore` 里登记给 `inst` 的 load 追加到 `emitted_body`，再追加 `inst`；
    同一函数对的另一半叫 `emitLoadsFor`，表叫 `loads_before`，函数名却说 reads。
    误读：读者会以为它追加 reader 指令或读事件，实际追加 load；`conventions.md` §8.1 的 load 行明确
@@ -259,7 +259,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    reader 指令（`emission_order.users.cursor` 过滤后），文件其余地方、`SlotLoads`、`BodyPrologue`
    都叫 `readers`；循环变量还叫 `read`，强化第二拼法。误读：`reads` 像读事件/读结果的列表，实际
    元素是指令索引。一个函数内 6 行，纯改名。
-6. `RefReader`／`RefRewriter` 的类型名与局部量：见下面的专段（需要决定）。
+6. `ReadOnlyWalker`／`WritableWalker` 的类型名与局部量：见下面的专段（需要决定）。
 7. `SlotLoads.insertSlotLoads` 的 `slot` 参数 → `spec`；`SlotReadSummary` 的 “read insertion” →
    “load insertion”；局部量 `insertion` → `outcome`。`SlotReadSpec` 的字段是
    `def`／`ty`／`ptr`／`write`／`availability`／`unshared`，是“一个来源的存储与可用性描述”，不是
@@ -268,7 +268,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    load；`const insertion = try engine.insertSlotLoads(...)` 把 summary 叫成“插入动作”。
    `SlotReadSpec`／`SlotReadSummary` 类型名可暂留；若一并改，建议 `SlotSource`／
    `SlotLoadOutcome`，但 `SlotSource` 与 `FrameSlotSource` 有新碰撞风险，需再评估。
-8. `BodyPipeline.lowerZTaskInst` 的 `task_defs` → `task_insts`。它用
+8. `BodyPipeline.lowerZTaskInst` 的 `task_insts` → `task_insts`。它用
    `collectTaggedMembers(..., .z_task, ...)` 收集的是 `.z_task` 指令，循环变量也是 `inst`；同类列表
    叫 `alloc_insts`、`ret_ptr_insts`。误读：在 z 方言里 “task 定义” 很容易读成 `@spawn` 的 root zfn
    或 task 声明，而不是 `@task()` 对应的 `.z_task` 指令。`spill_defs` 保持（那里确实是值定义）。
@@ -289,47 +289,47 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
     `per-user load` → `per-reader load`，`docs/closed-issues.md` 的 `per-user` 同；`SlotLoads` 模块
     doc “which uses are readers” → “which users are readers”。
 
-**`RefReader`／`RefRewriter` 的类型名与局部量（需要决定）**
+**`ReadOnlyWalker`／`WritableWalker` 的类型名与局部量（需要决定）**
 
 - **现状**：`Operands.zig` 的 `OperandWalker(access)` 用 `access` 的 `read_only`／`writable`
-  参数化：`RefRewriter = OperandWalker(.writable)` 供 `.replace`；`RefReader =
+  参数化：`WritableWalker = OperandWalker(.writable)` 供 `.replace`；`ReadOnlyWalker =
   OperandWalker(.read_only)` 供 `.find`／`.check`／`.collect`。
-- **为何冲突**：glossary 的 `reader` 是“读位置上的 user”，是 AIR 指令角色；`RefReader` 是操作数
+- **为何冲突**：glossary 的 `reader` 是“读位置上的 user”，是 AIR 指令角色；`ReadOnlyWalker` 是操作数
   走查器，是编译期工具。局部量 `reader` 在 `BodyPipeline.zig`／`BodyPrologue.zig` 指走查器，在
   `BodyPrologue` 同一文件又指 AIR reader（`refuseSpillRewrite(reader: Air.Inst.Index, ...)`、
   `for (readers.items) |reader|`）；其余 6 个文件反而把同类型局部量叫 `walker`。
-- **建议映射**：`Operands.RefReader` → `Operands.ReadOnlyWalker`，`Operands.RefRewriter` →
+- **建议映射**：`Operands.ReadOnlyWalker` → `Operands.ReadOnlyWalker`，`Operands.WritableWalker` →
   `Operands.WritableWalker`；局部量：read-only 用 `walker`，同一函数两个都有时 `walker`／
   `rewriter`，不保留 `reader`。理由：`ReadOnlyWalker`／`WritableWalker` 直接对应 `access` 的
-  `read_only`／`writable`，且在 `Operands.` 限定下不会只像“读 ref 的东西”；`RefReader` 的 `Ref`
+  `read_only`／`writable`，且在 `Operands.` 限定下不会只像“读 ref 的东西”；`ReadOnlyWalker` 的 `Ref`
   限定不足以盖过 glossary 的 reader。
-- **备选与反例**：只改局部量、类型名保留（成本最低，但 `grep RefReader`、import alias 与讨论档仍与
-  reader 角色混）；或 `RefWalker`／`RefRewriter`（保留 Ref，但 `RefWalker` 不说明只读）；不推荐
+- **备选与反例**：只改局部量、类型名保留（成本最低，但 `grep ReadOnlyWalker`、import alias 与讨论档仍与
+  reader 角色混）；或 `RefWalker`／`WritableWalker`（保留 Ref，但 `RefWalker` 不说明只读）；不推荐
   `RefFinder`（read-only 还做 check/collect，finder 太窄）。
 - **影响面**：`Operands.zig` 两个 alias；`AirChecks`／`AllocStorage`／`BodyPipeline`／
   `BodyPrologue`／`EmissionOrder`／`EmittedBody`／`SlotLayout` 的 `const ... = Operands....` alias
-  与约 30 处局部量；讨论档 `2026-11-23-z-lowering-architecture.md` 的 `RefReader`／`RefRewriter` 行；
-  `glossary.md` 的 reader 行补一句“`RefReader` 是只读操作数走查器，不是本行的 reader；走查器局部量叫
+  与约 30 处局部量；讨论档 `2026-11-23-z-lowering-architecture.md` 的 `ReadOnlyWalker`／`WritableWalker` 行；
+  `glossary.md` 的 reader 行补一句“`ReadOnlyWalker` 是只读操作数走查器，不是本行的 reader；走查器局部量叫
   `walker`”。用 `rename-identifiers.py` 逐文件改，`--verify-sweep` 证明旧名消失；纯改名按 §8.10 收口。
 
 **`place*` 家族（需要决定拆法）**
 
 - **现状（两阶段）**：放置决定在 `SlotLayout.init`：`placeLoopSwitchOperands`／
   `placeValueContainers`／`placeCallResults`／`placeResumeValues`／`placeSpilledValues`，选
-  direct/stack/frame 并填表。读服务在 `BodyPrologue`／`SlotLoads`：`placeContainerReads`／
-  `placeCallResultReads`／`placeYieldReads`／`placeDirectYieldReads`／`placeGroupedYieldReads`／
-  `placeZeroWidthReads`／`placeReads`（per-reader 回退；审查期间另有 `placeSlotReads` 分组路径）。
+  direct/stack/frame 并填表。读服务在 `BodyPrologue`／`SlotLoads`：`serveContainerReads`／
+  `serveCallResultReads`／`serveYieldReads`／`serveDirectYieldReads`／`serveGroupedYieldReads`／
+  `serveZeroWidthReads`／`serveReads`（per-reader 回退；审查期间另有 `serveSlotReads` 分组路径）。
   它们把每个 reader 接到它该读的值：铺 load，或（zero-width）重定向到类型唯一值。
-- **误读**：`placeCallResults` 与 `placeCallResultReads` 是最小对照：前者决定结果放哪，后者铺读回
+- **误读**：`placeCallResults` 与 `serveCallResultReads` 是最小对照：前者决定结果放哪，后者铺读回
   load；读者可能把后者当成“给结果选放置”，或把前者当成“插入结果投递”。`placeValueContainers` 与
-  `placeContainerReads` 同理。glossary 已把 `placement`（放哪）与 `insertion`（load 插哪）分开，
+  `serveContainerReads` 同理。glossary 已把 `placement`（放哪）与 `insertion`（load 插哪）分开，
   `place` 的名词义是地址表达式；`place*` 的动词义没有写进 §8.4 的动词表。
 - **建议（干净拆法）**：阶段 A 保留 `place<值>`：`placeCallResults`／`placeResumeValues`／
   `placeSpilledValues`／`placeValueContainers`／`placeLoopSwitchOperands`。阶段 B 统一
-  `serve<reader>Reads`：`placeReads`→`serveReads`，`placeSlotReads`→`serveSlotReads`，
-  `placeContainerReads`→`serveContainerReads`，`placeCallResultReads`→`serveCallResultReads`，
-  `placeYieldReads`→`serveYieldReads`，`placeDirectYieldReads`→`serveDirectYieldReads`，
-  `placeGroupedYieldReads`→`serveGroupedYieldReads`，`placeZeroWidthReads`→`serveZeroWidthReads`。
+  `serve<reader>Reads`：`serveReads`→`serveReads`，`serveSlotReads`→`serveSlotReads`，
+  `serveContainerReads`→`serveContainerReads`，`serveCallResultReads`→`serveCallResultReads`，
+  `serveYieldReads`→`serveYieldReads`，`serveDirectYieldReads`→`serveDirectYieldReads`，
+  `serveGroupedYieldReads`→`serveGroupedYieldReads`，`serveZeroWidthReads`→`serveZeroWidthReads`。
   选 `serve` 的理由：glossary/failure-handling 已用“一条 load 服务多个 reader”；函数的产出是“每个
   reader 名字对上值”，不一定是插入一条 load（zero-width 没有 load），所以 `insert*Loads` 不能做
   统一替换；`serve*Reads` 与阶段 A 的 `place*Values` 不再是最小对照。
@@ -337,7 +337,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   的第三个动词，落地时一并评估 `insertGroupedLoads` 或保留，不与阶段 B 混名。
 - **规范与影响面**：`conventions.md` §8.4 增加一行/一句：`place<值>` = 决定并记录放置；
   `serve<reader>Reads` = 把读接到值上（load 或零宽单值）。`glossary.md` 的 load insertion 行把
-  `placeReads` 改为 `serveReads`；`maintenance.md`、`closed-issues.md`、`open-issues.md`、讨论档同批
+  `serveReads` 改为 `serveReads`；`maintenance.md`、`closed-issues.md`、`open-issues.md`、讨论档同批
   扫旧名。源码 `SlotLayout.zig`／`BodyPrologue.zig`／`SlotLoads.zig`；事件名/字段不变，
   `check-*load*.py` 与 log schema 不动。用 rename 工具 + `--verify-sweep`；纯改名按 §8.10 收口。
 - **决策点**：阶段 A 是否也改成 `decide*Placement`（更显式但更长）；阶段 B 用 `serve*` 还是保留
@@ -345,13 +345,13 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 **落地顺序与验收**
 
-1. 纯标识符批（不改日志/诊断）：`user_params`、`ResultConsumer`、`appendWithReads`、`reads`、
-   `RefReader` 家族、`SlotReadSpec` 参数、`task_defs`、`use`→`user`、计数命名、`def_index`。每批用
+1. 纯标识符批（不改日志/诊断）：`user_params`、`ResultReader`、`appendWithLoads`、`reads`、
+   `ReadOnlyWalker` 家族、`SlotReadSpec` 参数、`task_insts`、`use`→`user`、计数命名、`def_index`。每批用
    `rename-identifiers.py`，完成后 `--verify-sweep`；按 §8.10 只跑 `work/build.sh` + keyword 抽样
    测试；`git diff` 逐 hunk 自审。
 2. 文档/glossary：与第 1 步同批（§7.2 外围是派生）；`--verify-sweep` 对 review 档用精确 `--except`
    （它故意保留 old→new 映射），不整目录豁免。
-3. `place*` 与 `ResultConsumer` 的讨论档/glossary/§8.4 行同批改；`place*` 改名跨 `BodyPrologue`／
+3. `place*` 与 `ResultReader` 的讨论档/glossary/§8.4 行同批改；`place*` 改名跨 `BodyPrologue`／
    `SlotLoads`／`SlotLayout`，放在容器读回那批落定之后。
 4. 改日志 key/诊断文本（若最终决定改 `uses`）另开一批，先改 gate/工具/`failure-handling.md`，再改
    代码。
@@ -382,10 +382,10 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    `appendBodyWords`／`setTag`／`setPayload`／`dataPtrOf` 在 `AirView`；`AirView` 的 doc 说
    “view／read”，实际读写混合。把这五个声明移到 `AirWriter`，`AirView` 只留读与 body 句柄；
    调用方（`InstLoc`／`BodyPipeline`／`TaskDrive`／`TaskHead`）已全部 import `AirWriter`，不新增依赖边。
-3. **`dispatch` 一名两义**：glossary 的 dispatch 是 entry 的 pc 派发；`PlanTables.dispatch_delivery`、
-   `Delivery.dispatchAcceptsCalleeResult`、`ResultConsumer.dispatch` 指的是 `switch_dispatch`
+3. **`dispatch` 一名两义**：glossary 的 dispatch 是 entry 的 pc 派发；`PlanTables.loop_switch_delivery`、
+   `Delivery.loopSwitchAcceptsCalleeResult`、`ResultReader.dispatch` 指的是 `switch_dispatch`
    （loop switch）的槽。统一到 `loop_switch`：`loop_switch_delivery`、`loopSwitchAcceptsCalleeResult`、
-   `ResultReader.loop_switch`（与命名审查的 `ResultConsumer → ResultReader` 同批）。无日志 key。
+   `ResultReader.loop_switch`（与命名审查的 `ResultReader → ResultReader` 同批）。无日志 key。
 4. **`FrameSignature` 的归属**：它是 spawn 展开后的重建证明（相位 8），定义在 `SlotLayout`，
    调用在 `BodyPipeline`，并让 `SlotLayout` import `TaskSpawn`——pass 内唯一一条布局层 import
    装配模块的边。把 `FrameSignature`（`capture`／`deinit`／`assertMatches`／`MatchInputs`／`UseCheck`）
@@ -396,7 +396,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
    “private to the module that owns the step table”，而 `delivery_steps` 属于 `PlanTables`；准入
    读／写七个 `PlanTables` 字段。建议把 `CallResultTarget`／`StoreDelivery`／`StoreDestinationOrigin`／
    `StoreDeliveryAdmission`／`settleStoreDeliveries`／`compileStoreDestination`／`paramSlotField`／
-   `storeAcceptsCalleeResult`／`targetAcceptsCalleeResult`／`dispatchAcceptsCalleeResult` 移到
+   `storeAcceptsCalleeResult`／`targetAcceptsCalleeResult`／`loopSwitchAcceptsCalleeResult` 移到
    `PlanTables`，`Delivery` 只留 place 代数（`compileDeliveryPlace` 改收 `steps` 与 `alloc_frame`
    两个窄参数）。环消失，`SlotLayout` 改调 `PlanTables.settleStoreDeliveries`。若维持“同一张记录的
    两半”的裁定，最低限度统一 `StoreDeliveryAdmission` 的 doc 矛盾。
@@ -422,7 +422,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 **验收与落地顺序**
 
 1. 术语批（root frame、`dispatch` 一族）：纯改名，按 §8.10 跑 build + keyword 抽样；`dispatch` 与
-   `ResultConsumer` 同批，避免两次扫同一批注释。
+   `ResultReader` 同批，避免两次扫同一批注释。
 2. 写入口批（AirView／AirWriter）：搬 5 个声明，无新依赖；跑 `source-layout`／`unused-decls`／
    `pub-visibility`／`import-boundaries` 四个形状门，`air-data`／`body-containers` 不读这些符号的位置。
 3. FrameSignature 批：新文件 + 门面 test 注册 + 文档；跑 `test-registration`／`test-scope`／

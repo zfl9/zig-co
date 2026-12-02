@@ -31,8 +31,8 @@ const BaseRefs = TaskHead.BaseRefs;
 const ZFnParams = TaskHead.ZFnParams;
 const FrameSignature = SlotLayout.FrameSignature;
 const LoadsBefore = SpliceTables.LoadsBefore;
-const RefReader = Operands.RefReader;
-const RefRewriter = Operands.RefRewriter;
+const ReadOnlyWalker = Operands.ReadOnlyWalker;
+const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const abortCompilation = FailureChannel.abortCompilation;
@@ -71,7 +71,7 @@ fn splitBodyParams(
     if (arg_count < TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailureFmt("arg-count", "arg_count={d}", .{arg_count}));
     }
-    const user_count = arg_count - TaskHead.z_hidden_param_count;
+    const user_param_count = arg_count - TaskHead.z_hidden_param_count;
     // The walk below assigns the three hidden indices; `deinit` releases only the user list, so
     // registering the release before they are set cannot read the undefined fields.
     var params: ZFnParams = .{ .task = undefined, .frame = undefined, .result = undefined };
@@ -80,13 +80,13 @@ fn splitBodyParams(
     for (main) |inst| {
         if (AirView.tagOf(sema, inst) != .arg) continue;
         seen += 1;
-        if (seen <= user_count) {
+        if (seen <= user_param_count) {
             try params.user_param_insts.append(gpa, inst);
-        } else if (seen == user_count + 1) {
+        } else if (seen == user_param_count + 1) {
             params.task = inst;
-        } else if (seen == user_count + 2) {
+        } else if (seen == user_param_count + 2) {
             params.frame = inst;
-        } else if (seen == user_count + 3) {
+        } else if (seen == user_param_count + 3) {
             params.result = inst;
         }
     }
@@ -154,10 +154,10 @@ fn lowerZTaskInst(
     task_arg: Air.Inst.Index,
     gpa: std.mem.Allocator,
 ) Zcu.SemaError!void {
-    var task_defs: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer task_defs.deinit(gpa);
-    try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_defs, gpa);
-    for (task_defs.items) |inst| {
+    var task_insts: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer task_insts.deinit(gpa);
+    try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
+    for (task_insts.items) |inst| {
         const ty = AirView.dataOf(sema, inst).ty_op.ty;
         AirView.setTag(sema, inst, .bitcast);
         AirView.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
@@ -477,7 +477,7 @@ const BodyEmission = struct {
         self.slot_layout = try SlotLayout.init(self.pt, self.sema, .{
             .session = self.session,
             .tables = self.tables,
-            .user_params = self.params.user_param_insts.items,
+            .user_param_insts = self.params.user_param_insts.items,
             .loop_switch_insts = loop_switch_insts,
             .child = child,
             .writer = &self.writer,
@@ -604,10 +604,10 @@ const BodyEmission = struct {
         };
         try body_prologue.rewriteStorage();
         try body_prologue.emitSpills();
-        try body_prologue.placeContainerReads();
-        try body_prologue.placeCallResultReads();
-        try body_prologue.placeYieldReads(self.params.task);
-        try body_prologue.placeZeroWidthReads();
+        try body_prologue.serveContainerReads();
+        try body_prologue.serveCallResultReads();
+        try body_prologue.serveYieldReads(self.params.task);
+        try body_prologue.serveZeroWidthReads();
     }
 
     /// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The
@@ -807,15 +807,15 @@ fn lowerTries(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!v
     // try. One read-only pass collects each instruction's operands; the writable walk then runs only
     // for the pairs that actually name one, because a rewrite per try would walk the whole AIR once
     // per try. A user outside every body is never emitted, and its operand is left alone.
-    var reader: RefReader = .{ .sema = sema };
-    var rewriter: RefRewriter = .{ .sema = sema };
+    var walker: ReadOnlyWalker = .{ .sema = sema };
+    var rewriter: WritableWalker = .{ .sema = sema };
     var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer collected.deinit(gpa);
     const live_count: u32 = @intCast(sema.air_instructions.len);
     for (0..live_count) |user_idx| {
         const user: Air.Inst.Index = @enumFromInt(user_idx);
         collected.clearRetainingCapacity();
-        const collected_outcome = try Operands.walk(&reader, user, .{ .collect = &collected });
+        const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!collected_outcome.ok) {
             return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
         }

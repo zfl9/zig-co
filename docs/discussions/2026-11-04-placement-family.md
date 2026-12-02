@@ -450,7 +450,7 @@ locals-placement.frame  = alloc.frame + call-result.frame
 - `Delivery.CallResultTarget` / `Delivery.targetAcceptsCalleeResult` / `Delivery.storeAcceptsCalleeResult`
   （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查；store 还要经过
   `Delivery.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch 另记在
-  `PlanTables.dispatch_delivery`，由 `Delivery.dispatchAcceptsCalleeResult` 查类型。
+  `PlanTables.loop_switch_delivery`，由 `Delivery.loopSwitchAcceptsCalleeResult` 查类型。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

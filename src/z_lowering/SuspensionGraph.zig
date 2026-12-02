@@ -127,7 +127,7 @@ const LiveAcrossSuspendKind = enum {
 /// graph, so they all come through here: a miss in one of them would be a value that silently stopped
 /// being counted, and a second copy of the `back_edge` test is where that divergence would start.
 ///
-/// `use_inst` is the read and `anchor` is the instruction whose storage has to reach it -- the
+/// `user` is the instruction whose storage access has to reach the anchor -- the
 /// definition for a local and a spilled value, the delivering instruction for a call result and a
 /// container. The answer is `true` for every crossing, `unknown` included: the caller decides what a
 /// crossing costs, but none of them may disagree about what counts as one.
@@ -147,9 +147,9 @@ pub fn liveAcrossSuspend(
     pos_of: *const InstTable,
     kind: LiveAcrossSuspendKind,
     anchor: Air.Inst.Index,
-    use_inst: Air.Inst.Index,
+    user: Air.Inst.Index,
 ) bool {
-    const answer = graph.classifyCrossing(pos_of, anchor, use_inst);
+    const answer = graph.classifyCrossing(pos_of, anchor, user);
     // A back-edge crossing is the shape a position comparison cannot see: the read sits before the
     // suspension in emission order and the loop brings it around to run again after it. That is the
     // only crossing this event names -- `forward` is visible to a position comparison, so counting it
@@ -158,7 +158,7 @@ pub fn liveAcrossSuspend(
     // is the cancel drive's, so it is a crossing for the caller and no event here.
     if (answer.reachable and answer.crossing == .back_edge) {
         log.debug("live-across-suspend: kind={s} use_inst={d} anchor={d}", .{
-            kind.token(), @intFromEnum(use_inst), @intFromEnum(anchor),
+            kind.token(), @intFromEnum(user), @intFromEnum(anchor),
         });
     }
     return answer.crossing != .none;
@@ -396,9 +396,9 @@ fn classifySuspendCrossing(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     def: Air.Inst.Index,
-    use: Air.Inst.Index,
+    user: Air.Inst.Index,
 ) SuspendCrossing {
-    return self.classifyCrossing(pos_of, def, use).crossing;
+    return self.classifyCrossing(pos_of, def, user).crossing;
 }
 
 /// The definition-side query in full, including whether the read lies in the anchor's segment at
@@ -408,12 +408,12 @@ fn classifyCrossing(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     def: Air.Inst.Index,
-    use: Air.Inst.Index,
+    user: Air.Inst.Index,
 ) CrossingAnswer {
     const def_node = pos_of.get(def) orelse return .{ .crossing = .unknown, .reachable = false };
-    const use_node = pos_of.get(use) orelse return .{ .crossing = .unknown, .reachable = false };
+    const user_node = pos_of.get(user) orelse return .{ .crossing = .unknown, .reachable = false };
     const start = self.availabilityPoint(def_node) orelse return .{ .crossing = .unknown, .reachable = false };
-    return self.classifyFromStart(start, def_node, self.suspend_bit[def_node], use_node);
+    return self.classifyFromStart(start, def_node, self.suspend_bit[def_node], user_node);
 }
 
 /// The read-to-read form: both sides are reads, so the live range starts where the anchor
@@ -520,9 +520,9 @@ pub fn crossesSuspend(
     self: *SuspensionGraph,
     pos_of: *const InstTable,
     def: Air.Inst.Index,
-    use: Air.Inst.Index,
+    user: Air.Inst.Index,
 ) bool {
-    return self.classifySuspendCrossing(pos_of, def, use) != .none;
+    return self.classifySuspendCrossing(pos_of, def, user) != .none;
 }
 
 /// Whether one segment can hold both reads: whether at least one of the two directions has no
@@ -1336,16 +1336,16 @@ fn referenceReaches(
 fn referenceCrossing(
     fixture: *const SuspendCrossingFixture,
     def: Air.Inst.Index,
-    use: Air.Inst.Index,
+    user: Air.Inst.Index,
     seen: []bool,
     stack: []u32,
 ) CrossingAnswer {
     const graph = &fixture.graph;
     const def_node = fixture.pos_of.get(def) orelse return unknownAnswer();
-    const use_node = fixture.pos_of.get(use) orelse return unknownAnswer();
+    const user_node = fixture.pos_of.get(user) orelse return unknownAnswer();
     const start = graph.availabilityPoint(def_node) orelse return unknownAnswer();
-    if (!referenceReaches(graph, start, use_node, null, seen, stack)) {
-        return .{ .crossing = if (use_node < start) .back_edge else .forward, .reachable = false };
+    if (!referenceReaches(graph, start, user_node, null, seen, stack)) {
+        return .{ .crossing = if (user_node < start) .back_edge else .forward, .reachable = false };
     }
     const own_bit = graph.suspend_bit[def_node];
     var crossing: SuspendCrossing = .none;
@@ -1355,8 +1355,8 @@ fn referenceCrossing(
         const continuation = graph.resume_of[suspend_node];
         if (continuation == EmissionOrder.no_node or continuation == def_node) continue;
         if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
-        if (!referenceReaches(graph, continuation, use_node, def_node, seen, stack)) continue;
-        if (suspend_node >= use_node) return .{ .crossing = .back_edge, .reachable = true };
+        if (!referenceReaches(graph, continuation, user_node, def_node, seen, stack)) continue;
+        if (suspend_node >= user_node) return .{ .crossing = .back_edge, .reachable = true };
         crossing = .forward;
     }
     return .{ .crossing = crossing, .reachable = true };
@@ -1985,23 +1985,23 @@ test "the shared closure agrees with a per-suspend-point reference on random gra
         var fixture = try SuspendCrossingFixture.init(gpa, edges.items, offsets.items, suspends.items);
         defer fixture.deinit(gpa);
         // One index past the last node exercises the "not laid down" answer.
-        for (0..node_count + 1) |def_index| {
-            for (0..node_count + 1) |use_index| {
-                const def: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(def_index)));
-                const use: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(use_index)));
+        for (0..node_count + 1) |def_idx| {
+            for (0..node_count + 1) |user_index| {
+                const def: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(def_idx)));
+                const user: Air.Inst.Index = @enumFromInt(@as(u32, @intCast(user_index)));
                 try std.testing.expectEqual(
-                    referenceCrossing(&fixture, def, use, &seen, &stack),
-                    fixture.graph.classifyCrossing(&fixture.pos_of, def, use),
+                    referenceCrossing(&fixture, def, user, &seen, &stack),
+                    fixture.graph.classifyCrossing(&fixture.pos_of, def, user),
                 );
                 try std.testing.expectEqual(
-                    referenceReadCrossing(&fixture, def, use, &seen, &stack),
-                    fixture.graph.classifyReadToRead(&fixture.pos_of, def, use),
+                    referenceReadCrossing(&fixture, def, user, &seen, &stack),
+                    fixture.graph.classifyReadToRead(&fixture.pos_of, def, user),
                 );
                 // The two narrower forms must answer what the full answer says: the placement rules
                 // read the state, and only the reporter reads `reachable`.
                 try std.testing.expectEqual(
-                    fixture.graph.classifyCrossing(&fixture.pos_of, def, use).crossing,
-                    fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, use),
+                    fixture.graph.classifyCrossing(&fixture.pos_of, def, user).crossing,
+                    fixture.graph.classifySuspendCrossing(&fixture.pos_of, def, user),
                 );
             }
         }

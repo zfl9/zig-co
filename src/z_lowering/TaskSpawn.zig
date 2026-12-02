@@ -199,7 +199,7 @@ const SpawnSite = struct {
     ) FailureChannel.Error!SpawnSite {
         const zcu = pt.zcu;
         const ip = &zcu.intern_pool;
-        // No slice or view of the AIR survives a call below: `resolveChildFrameType` re-enters Sema
+        // No slice or view of the AIR survives a call below: `resolveRootFrameType` re-enters Sema
         // through `ensureFuncBodyUpToDate`, and the validity of a borrowed operand table must not
         // depend on the callee owning its own tables. Sizes are values; the tables are re-taken at
         // the point they are read.
@@ -250,7 +250,7 @@ const SpawnSite = struct {
             return spawnRefusal(sink, "callee-func-type-unavailable", null)).param_types.len;
         if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
         if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
-        const frame_ty = try resolveChildFrameType(pt, callee_value.toIntern(), sink);
+        const frame_ty = try resolveRootFrameType(pt, callee_value.toIntern(), sink);
         // The callee analysis above is the last re-entry into Sema; the two argument tables are
         // taken here, from the offsets the payload holds, and read by the loops below.
         const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
@@ -418,7 +418,7 @@ const SpawnSite = struct {
 /// The wait is why the mutex protocol lives in one place: `ensureFuncBodyUpToDate` re-enters the
 /// compilation and returns with the mutex released, so the two read windows are bracketed by explicit
 /// unlock/lock while the `defer` covers the function's own reads on every exit path.
-fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!Type {
+fn resolveRootFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *FailureChannel.FailureSink) FailureChannel.Error!Type {
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     zcu.comp.mutex.lock();
@@ -445,7 +445,7 @@ fn resolveChildFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fai
     // lock.
     zcu.comp.mutex.lock();
     if (zcu.zfn_frame_types.get(callee)) |frame_ty| return Type.fromInterned(frame_ty);
-    return spawnRefusal(sink, "child-frame-not-registered", null);
+    return spawnRefusal(sink, "root-frame-not-registered", null);
 }
 
 /// Expand a single z_spawn: build the task head, the frame's parameters and the first drive
@@ -527,7 +527,7 @@ fn expandSpawnOne(
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its
     // body position is reused below, so the call still runs after every argument store and before
     // the state branch; the entry bitcast comes from the head, which keeps the call direct. The
-    // argument list is the ABI's triple (task, child frame, result); `TaskHead.resolve` proves the
+    // argument list is the ABI's triple (task, root frame, result); `TaskHead.resolve` proves the
     // cardinality against the entry signature.
     const erased_call_inst = try writer.appendCall(head.entry_val_inst.toRef(), &.{
         head.task_inst.toRef(),
@@ -790,8 +790,8 @@ fn emitSpawnFrame(
     // The frame start offset: the drive layer derives this same value from the stored alignment, so
     // both agree by computing the same function rather than by sharing a stored offset.
     const frame_start_ref = Air.internedToRef((try pt.intValue(usize_ty, site.frame_start)).toIntern());
-    const child_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, zcu);
-    const child_pc_zero = Air.internedToRef((try pt.intValue(child_pc_ty, 0)).toIntern());
+    const root_pc_ty = site.frame_ty.fieldType(FrameLayout.pc, zcu);
+    const root_pc_zero = Air.internedToRef((try pt.intValue(root_pc_ty, 0)).toIntern());
     const task_bytes_inst = try writer.appendBitcast(bytes_ptr_ty_ref, task.toRef());
     try out.append(gpa, task_bytes_inst);
     const frame_bytes_inst = try writer.appendPtrAdd(
@@ -808,11 +808,11 @@ fn emitSpawnFrame(
     );
     try out.append(gpa, frame_typed_ptr_inst);
     const pc_ptr_inst = try writer.appendStructFieldPtr(
-        Air.internedToRef((try TypeFacts.naturalPtrType(pt, child_pc_ty)).toIntern()),
+        Air.internedToRef((try TypeFacts.naturalPtrType(pt, root_pc_ty)).toIntern()),
         frame_typed_ptr_inst.toRef(),
         FrameLayout.pc,
     );
-    const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), child_pc_zero);
+    const pc_store_inst = try writer.appendStore(pc_ptr_inst.toRef(), root_pc_zero);
     try out.appendSlice(gpa, &.{ pc_ptr_inst, pc_store_inst });
     const param_slot_count = try CallSite.appendUserParamStores(
         writer,

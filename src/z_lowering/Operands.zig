@@ -697,14 +697,14 @@ fn leadingRefCount(comptime Header: type) usize {
 }
 
 /// The rewrite instance: `.replace` may write an operand, through the addresses the suppliers hand
-/// `visitOperand`. The other three contexts behave exactly as they do for `RefReader`.
-pub const RefRewriter = OperandWalker(.writable);
+/// `visitOperand`. The other three contexts behave exactly as they do for `ReadOnlyWalker`.
+pub const WritableWalker = OperandWalker(.writable);
 
 /// The read-only instance: find, collect and check all answer about operand fields without writing
 /// one, so they take the walker whose writable-address suppliers prune to null at comptime. A
 /// replace added to one of them fails loudly in `visitOperand` (it arrives with no address) rather
 /// than skipping the write.
-pub const RefReader = OperandWalker(.read_only);
+pub const ReadOnlyWalker = OperandWalker(.read_only);
 
 /// The `Air.Inst.Data` fields the operand reflection in `visitMemberOperands` cannot reach, named as
 /// "member.field". The list exists to be reported by the build-time check below.
@@ -1061,7 +1061,7 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
     const missed_ref_flags = try gpa.alloc(bool, live_count);
     errdefer gpa.free(missed_ref_flags);
     @memset(missed_ref_flags, false);
-    var walker: RefReader = .{ .sema = sema };
+    var walker: ReadOnlyWalker = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
         var refs = payloadRefs(sema, user, live_count);

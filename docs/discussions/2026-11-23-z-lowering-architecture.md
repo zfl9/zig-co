@@ -399,8 +399,8 @@ promotion / spill / placement"五行就是这张表。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
   单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。单目标窗口探针是
   `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`lowerTries` 的重指用它）。两个实例由工厂
-  `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`RefReader` /
-  `RefRewriter`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
+  `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`ReadOnlyWalker` /
+  `WritableWalker`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
   并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
   所以绕过这两个 supplier 的写不在类型检查之内。
 - **走查单元**：固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/`Air.ZSpawn`…）由
@@ -478,7 +478,7 @@ promotion / spill / placement"五行就是这张表。
 #### `PlanTables.zig`（593 行，4 pub，2 test）
 - **职责**：站点与投递策略：`collectSites`（每个 `.z_call` 解一次 `CallSite`）、`collectCallResults`
   （唯一消费者 → 直投；否则 caller-side slot）、`collectCallTails`（cancel guard 是否冗余）、
-  `collectStorage`，以及消费形状表 `ResultConsumer`/`resultConsumerOf`（哪个操作数带结果、落到哪种目标）。
+  `collectStorage`，以及消费形状表 `ResultReader`/`resultReaderOf`（哪个操作数带结果、落到哪种目标）。
 - **注意两个时机**：`collectCallResults` 排在相位 5（要 users 索引），`collectCallTails` 排在
   `SlotLayout.init` 的尾部（要已落定的 store 目的地）。**它们不在一起跑**，这是本文件最容易读错的地方。
 - **不做**：把投递步骤发射出去（`Emitter.replayDeliveryPlace`）。
@@ -489,7 +489,7 @@ promotion / spill / placement"五行就是这张表。
 - **职责**：投递准入：`CallResultTarget`（联合三变体 ＋ dispatch 那档在 `PlanTables`）、
   `DeliveryPlace`（根 ＋ 步骤）、公开入口 `settleStoreDeliveries`（内部私有的
   `compileStoreDestination`/`compileDeliveryPlace`）与
-  `targetAcceptsCalleeResult`/`dispatchAcceptsCalleeResult`。
+  `targetAcceptsCalleeResult`/`loopSwitchAcceptsCalleeResult`。
 - **不做**：发射那些步骤（`Emitter.replayDeliveryPlace`）；记录消费形状（`PlanTables.collectCallResults`）。
 - **牵动**：`placement-reach` 的十六例、`perf-baseline.md` §2.33/§2.34 的读数。
 - **第一处**：`CallResultTarget` 与 `DeliveryPlace` 的两段 doc；`compileStoreDestination` 的
@@ -545,8 +545,8 @@ promotion / spill / placement"五行就是这张表。
 
 #### `BodyPrologue.zig`（967 行，6 pub）
 - **职责**：六个 `place*`/`rewrite*` 相位：`rewriteStorage`（形参 / 提升局部 / ret_ptr 的使用重指）、
-  `emitSpills`（spill 槽指针 ＋ store 记录）、`placeContainerReads`、`placeCallResultReads`、
-  `placeYieldReads`、`placeZeroWidthReads`。
+  `emitSpills`（spill 槽指针 ＋ store 记录）、`serveContainerReads`、`serveCallResultReads`、
+  `serveYieldReads`、`serveZeroWidthReads`。
 - **不做**：判决。它执行 `SlotLayout` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
 - **牵动**：`zfn-param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
   放置之后，`maintenance.md` §1.2.8）。

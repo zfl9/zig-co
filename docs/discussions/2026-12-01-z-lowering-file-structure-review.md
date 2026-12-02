@@ -34,10 +34,10 @@
    - **Delivery 与 PlanTables 的环**：pass 内唯一的文件环。环可以消除；即使保留，也要先统一
      `StoreDeliveryAdmission` doc 里“private to the module that owns the step table”与
      “step table 在 PlanTables”之间的自相矛盾。
-   - **spawn 的 root frame 被写成 child frame**：`resolveChildFrameType`、`child-frame-not-registered`、
+   - **spawn 的 root frame 被写成 child frame**：`resolveRootFrameType`、`child-frame-not-registered`、
      `child_pc_*`、`(task, child frame, result)` 与 glossary 的 root／child 定义冲突。
    - **`dispatch` 一名两义**：glossary 的 dispatch 是 entry 的 pc 派发；
-     `PlanTables.dispatch_delivery`／`Delivery.dispatchAcceptsCalleeResult` 指的是
+     `PlanTables.loop_switch_delivery`／`Delivery.loopSwitchAcceptsCalleeResult` 指的是
      `switch_dispatch`（loop switch）的槽。
 3. **可选拆分两项**：`BodyPipeline.lowerTries` 与 `FlatPlan.LoweredTry` 的三处所有权分散；`AirChecks`
    里的 `AirSnapshot` 与文件名／模块 doc 不符。**不建议合并任何文件**，理由逐条列在“不拆、不并”节。
@@ -194,7 +194,7 @@ pass **唯一**一条布局层 import 装配模块的边：`TaskSpawn` 自己 im
 
 **现状。** `Delivery` import `PlanTables`（`StoreDeliveryAdmission` 持有 `*PlanTables`，`settleStoreDeliveries`、
 `compileStoreDestination`、`compileDeliveryPlace` 都收 `*PlanTables`）；`PlanTables` import `Delivery`
-（`CallResultTarget`、`DeliveryStep`、`targetAcceptsCalleeResult`、`dispatchAcceptsCalleeResult`）。
+（`CallResultTarget`、`DeliveryStep`、`targetAcceptsCalleeResult`、`loopSwitchAcceptsCalleeResult`）。
 这是 pass 内唯一的文件环；architecture 文档与 maintenance §1.0 已裁定为“同一张记录的两半”。
 
 但 `Delivery` 里 `StoreDeliveryAdmission` 的 doc 写的是：
@@ -214,7 +214,7 @@ pass **唯一**一条布局层 import 装配模块的边：`TaskSpawn` 自己 im
 1. **搬迁准入到 PlanTables（推荐，两个文件，不加文件）。** 把
    `CallResultTarget`、`StoreDelivery`、`StoreDestinationOrigin`、`StoreDeliveryAdmission`、
    `settleStoreDeliveries`、`compileStoreDestination`、`paramSlotField`、`storeAcceptsCalleeResult`、
-   `targetAcceptsCalleeResult`、`dispatchAcceptsCalleeResult` 移到 `PlanTables`；
+   `targetAcceptsCalleeResult`、`loopSwitchAcceptsCalleeResult` 移到 `PlanTables`；
    `Delivery` 只留 `DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`／`compileDeliveryPlace` 与常量地址的
    可重放性判定。`compileDeliveryPlace` 需要两张表：`delivery_steps`（追加）与 `alloc_frame`（判断
    `alloc` 根），改成窄参数（`steps: *std.ArrayListUnmanaged(DeliveryStep)`、
@@ -239,7 +239,7 @@ pass **唯一**一条布局层 import 装配模块的边：`TaskSpawn` 自己 im
 
 **现状。** `TaskSpawn` 里这些名字描述的是 `@spawn` 目标函数的帧：
 
-- `resolveChildFrameType`（返回 `zfn_frame_types` 里的 root frame 类型）；
+- `resolveRootFrameType`（返回 `zfn_frame_types` 里的 root frame 类型）；
 - 拒绝 token `"child-frame-not-registered"`；
 - 局部量 `child_pc_ty`／`child_pc_zero`／`child_pc_ptr`；
 - 注释 `the ABI's triple (task, child frame, result)`。
@@ -254,7 +254,7 @@ the emitter's pre-call setup”。
 
 **建议。** 在 `TaskSpawn` 内把这组名字统一到 root frame：
 
-- `resolveChildFrameType` → `resolveRootFrameType`（或 `resolveSpawnFrameType`）；
+- `resolveRootFrameType` → `resolveRootFrameType`（或 `resolveSpawnFrameType`）；
 - `"child-frame-not-registered"` → `"root-frame-not-registered"`；
 - `child_pc_*` → `root_pc_*` 或 `frame_pc_*`（该函数已经在 spawn frame 的语境里，`frame_` 足够）；
 - 注释改为 `(task, frame, result)` 或 `(task, root frame, result)`。
@@ -275,20 +275,20 @@ the emitter's pre-call setup”。
 **现状。** glossary 的 `dispatch（派发）` 专指 entry 的 `[pc load, switch]` 动态分派；
 `FrameLayout.emitEntryDispatch` 与 `Emitter.emitSwitchDispatch` 也按这个分工命名。但同一 pass 里还有：
 
-- `PlanTables.dispatch_delivery`：调用结果落到 `switch_dispatch` 的 loop-switch 槽；
-- `Delivery.dispatchAcceptsCalleeResult`：判断 `switch_dispatch` 的操作数类型；
-- `ResultConsumer` 的 `.dispatch` 变体（命名审查已建议把类型改成 `ResultReader`）。
+- `PlanTables.loop_switch_delivery`：调用结果落到 `switch_dispatch` 的 loop-switch 槽；
+- `Delivery.loopSwitchAcceptsCalleeResult`：判断 `switch_dispatch` 的操作数类型；
+- `ResultReader` 的 `.dispatch` 变体（命名审查已建议把类型改成 `ResultReader`）。
 
-**误读。** 读者按 glossary 把 `dispatch` 读成 entry 的 pc 派发，会以为 `dispatch_delivery` 与 pc 表有关，
-而它实际是 `switch_dispatch`（源码 `switch` 的 loop 形式）的槽；`dispatchAcceptsCalleeResult` 的
+**误读。** 读者按 glossary 把 `dispatch` 读成 entry 的 pc 派发，会以为 `loop_switch_delivery` 与 pc 表有关，
+而它实际是 `switch_dispatch`（源码 `switch` 的 loop 形式）的槽；`loopSwitchAcceptsCalleeResult` 的
 “dispatch”也不是 `emitEntryDispatch` 的那个 dispatch。`switch_dispatch` 是上游 AIR tag，tag 名本身
 已经足够精确，缩成 `dispatch` 才产生了第二义。
 
 **建议。** 把“loop switch 的槽”这一族统一到 `loop_switch`：
 
-- `PlanTables.dispatch_delivery` → `loop_switch_delivery`；
-- `Delivery.dispatchAcceptsCalleeResult` → `loopSwitchAcceptsCalleeResult`；
-- `ResultConsumer.dispatch` → `ResultReader.loop_switch`（与命名审查的 `ResultConsumer → ResultReader`
+- `PlanTables.loop_switch_delivery` → `loop_switch_delivery`；
+- `Delivery.loopSwitchAcceptsCalleeResult` → `loopSwitchAcceptsCalleeResult`；
+- `ResultReader.dispatch` → `ResultReader.loop_switch`（与命名审查的 `ResultReader → ResultReader`
   同批；两处都改时不要分两次提交）；
 - 注释 `dispatch-fed result` → `loop-switch-fed result`。
 
@@ -420,13 +420,13 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 3. **glossary 缺两个词条。**
    - `origin mark`（`OriginMarks.Mark`／`Table`／`no_origin`；`Emitter` 每个 lowering 起点写一个 mark，
      `EmittedBody.assertGraphEdges` 读它把发射体位置归到 AIR 指令）；
-   - `loop-switch delivery`（若采纳 3.5 的 `loop_switch_delivery`；今天是 `dispatch_delivery`）。
+   - `loop-switch delivery`（若采纳 3.5 的 `loop_switch_delivery`；今天是 `loop_switch_delivery`）。
    另外 glossary 的 `dispatch（派发）` 行应补一句：“`switch_dispatch` 是 loop switch 的 AIR tag，不叫
    dispatch；`emitSwitchDispatch` 发射的是它，不是 entry 的 pc 派发。”
 4. **`maintenance.md` §1.0 的 `AirView` 行与 3.1 的迁移同批改**；若只做 doc 修正，则把行文改成
    “AIR 读入口 + 原地写原语”。
-5. **`2026-12-01-naming-review-def-use-read-place.md` 与本文的交叉项**：`ResultConsumer → ResultReader`
-   （命名审查）与 `dispatch_delivery → loop_switch_delivery`（本文）改同一批字段与注释，避免一个改完
+5. **`2026-12-01-naming-review-def-use-read-place.md` 与本文的交叉项**：`ResultReader → ResultReader`
+   （命名审查）与 `loop_switch_delivery → loop_switch_delivery`（本文）改同一批字段与注释，避免一个改完
    另一个还留旧名；命名审查的 `place*` 动词决策与本文 `BodyPrologue`／`SlotLoads` 行的判定同批落在源码与
    `maintenance.md`，但两者不冲突。
 
@@ -451,7 +451,7 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 1. **spawn 的 root frame 术语**（3.4）：语义错误，改动约 8 处名字 + 1 段 doc；无门依赖。
 2. **`AirView`／`AirWriter` 写入口**（3.1）：名字与契约冲突，迁移 5 个声明，调用方已全部 import
    `AirWriter`，无新边。
-3. **`dispatch` 一名两义**（3.5）：字段与函数改名（`dispatchAcceptsCalleeResult` 今日只有 `PlanTables` 一个消费者），与命名审查的 `ResultConsumer → ResultReader` 同批。
+3. **`dispatch` 一名两义**（3.5）：字段与函数改名（`loopSwitchAcceptsCalleeResult` 今日只有 `PlanTables` 一个消费者），与命名审查的 `ResultReader → ResultReader` 同批。
 4. **`FrameSignature` 搬出 `SlotLayout`**（3.2）：消掉唯一向上边，约 215 行搬家 + 一个文件 + 文档。
 5. **`Delivery`／`PlanTables` 环**（3.3）：约 300 行归属重排；若维持裁定，至少统一 doc 的自相矛盾句。
 6. **`AirChecks` 模块 doc**（3.7）：零风险；搬迁可选。
@@ -467,7 +467,7 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 - 没有改任何源码、日志 key、门、工具或已存在的活文档；本文只新增这一份审阅记录。
 - 没有把并行 session 在 `BodyPrologue.zig`／`Emitter.zig`／`PlanTables.zig` 的未提交改动算进读数；
   行数是审阅开始时的水线，符号名是主语。
-- 没有覆盖命名审查已经记录的 `def`／`use`／`reader`／`place`／`appendWithReads` 等条目；两份记录互为补充，
+- 没有覆盖命名审查已经记录的 `def`／`use`／`reader`／`place`／`appendWithLoads` 等条目；两份记录互为补充，
   不互相替代。
 - 没有把“文件还能更小”当作拆分理由；`closed-issues.md` 的长函数裁定仍然有效，本文只在“所有权分散”
   或“名字与内容不符”时提出拆分。
