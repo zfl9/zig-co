@@ -1,6 +1,6 @@
 // The same two ordered readers as `resume-value-call-two-records.zig`, with the value direct: the
 // loads come from the `.resuming` payload and sit at the earlier reader, so one load serves both
-// (`resume-value-load ... uses=2 loads=1 anchor_kind=body_first`). The direct half takes the same
+// (`resume-value-load ... readers=2 loads=1 anchor_kind=body_first`). The direct half takes the same
 // grouping the framed value does; `resume-value-direct-if-arms.zig` is the shape where the two
 // readers are in different bodies and each keeps a load.
 const std = @import("std");

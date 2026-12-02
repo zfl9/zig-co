@@ -359,27 +359,27 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
-- `param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]` —— 每个有
+- `param-load: func=... def=... anchor=... anchor_kind=... readers=... loads=... [reason=...]` —— 每个有
   reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是
   cleanup body 的首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／
-  `body_first`／`container`／`entry`／`cleanup_entry`／`branch`，`uses` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry`
+  `body_first`／`container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry`
   时其余普通组全部并入，所以通常为 1）。`reason` 只在首条 load 为
   `entry`（`root-not-before`／`anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`
   （`admissible`）时出现。它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；
   `zfn-param-load` 门钉落点。该事件的前身 `param-load-placement` 按 reader 逐个报，读数按当时的
   名字引用（`perf-baseline.md` §2.23、§2.25）。
-- `param-cleanup-load: func=... body_id=... param_inst=... first_inst=... uses=... anchor_kind=cleanup_entry`
+- `param-cleanup-load: func=... body_id=... param_inst=... first_inst=... readers=... anchor_kind=cleanup_entry`
   —— 每个在 cleanup entry 铺下自己 load 的形参 cleanup 组一行：`body_id` 是 cleanup body，
-  `first_inst` 是它前面发射这条 load 的首成员，`uses` 是该 body 内被重定向的 reader 数。
+  `first_inst` 是它前面发射这条 load 的首成员，`readers` 是该 body 内被重定向的 reader 数。
   cleanup 只由 cancel arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup
   内部循环插入；参数已经有 entry load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
   与 `zfn-param-cleanup-multi-root` 钉复用形状）。`zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
   这个事件只属于形参：其他来源的 cleanup entry load 与它在同一条规则上（`SlotLoads.appendCleanupGroup`），
   但没有 per-body 事件，落点由各自的 per-def load 事件与 `cancel_guard_targets` 兑出的块位置钉住。
-- `register-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个跨挂起的
+- `register-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
-  与 placement 家族同一约定）。`uses` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
-  相等就是 per-reader 回退，差值就是共享节省的条数——`uses/loads` 是 load 共享唯一的收益观测面
+  与 placement 家族同一约定）。`readers` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
+  相等就是 per-reader 回退，差值就是共享节省的条数——`readers/loads` 是 load 共享唯一的收益观测面
   （`register-value-placement` 数的是放置，不是 load）。
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
   `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
@@ -388,7 +388,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   一条 load 压在分支前；这个分支沿属主链穿过 `block`／`loop` body 找到，臂不需要直接持有锚点）。
   一个定义的 load 分处多个锚点时，这一行报最早的那一条，
   `loads` 仍然数全部。`check-register-value-load.py`（门 `register-value-load`）拿它和 pre-opt IR 里的静态 load 数对账。
-- `resume-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个 `@yield` resume
+- `resume-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个 `@yield` resume
   value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
   **direct**（不占槽，读 driver 每次 dispatch 重写的 `.resuming` payload）。`def` 就是那条 `z_yield`；
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。未共享的帧放置报
@@ -399,16 +399,16 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报
   `cleanup_entry`。`delivery`（恢复点）要成立得有一条路径读到两个组的读者：
   `tests/zfn-resume-value-load-direct-switch.zig` 钉住 `@yield` 后接 `switch` 的形状（case reader 与
-  join reader 都由 yield 恢复点前的一条 load 服务，`uses=2 loads=1`）。
-  `uses/loads` 是两种放置共同的收益观测面：`uses` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
-  load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `uses > loads`，而
-  `uses == loads` 仍是每 reader 一条槽 load 的形态。
+  join reader 都由 yield 恢复点前的一条 load 服务，`readers=2 loads=1`）。
+  `readers/loads` 是两种放置共同的收益观测面：`readers` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
+  load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `readers > loads`，而
+  `readers == loads` 仍是每 reader 一条槽 load 的形态。
   `check-resume-value-load.py`（门 `resume-value-load`）同时读 frame 与 direct 两半；同一个
   `@yield` 只会出现在其中一行。
   更名（2026-11-30）：旧 `spill-load` 同时覆盖寄存器值与 frame 半边的 resume value，旧
   `payload-load` 覆盖 direct 半边；现按来源拆成 `register-value-load` 与 `resume-value-load`。更名前的
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
-- `call-result-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 第三个存储：每个
+- `call-result-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 第三个存储：每个
   `zcall` 结果一行（只覆盖进 `call_result_frame_requests`、因而由本 pass 铺读回 load 的站点；直接投递
   给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `PlanTables.CallResultTarget`），字段与
   另两个 load 事件相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
@@ -420,8 +420,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `cleanup_entry` load；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
   （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
   操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其
-  load。`uses/loads` 是这一半的
-  收益观测面，`uses == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
+  load。`readers/loads` 是这一半的
+  收益观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - placement 事件共享两件事：`total` 是事件覆盖的值数，`*_bytes` 是各放置承载的字节和；出现哪些
   放置名以逐条 bullet 为准（`alloc` / `value-container` 没有 `direct`，`loop-switch` 只有 `stack`，

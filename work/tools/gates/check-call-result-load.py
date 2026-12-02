@@ -106,7 +106,7 @@ from ir_facts import (  # noqa: E402 (sibling helper)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-call-result-load"
-# case, the (uses, loads) pair its counted line has to report, the anchor kind that line names, and
+# case, the (readers, loads) pair its counted line has to report, the anchor kind that line names, and
 # the shape whose position the gate also pins: `shared` (one load for several readers), `per_arm`
 # (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
 # hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
@@ -133,7 +133,7 @@ CASES = (
     ("cancel-cleanup-call-result-inner-loop", (2, 2), "container", "cleanup_loop"),
 )
 EVENT = re.compile(
-    r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 CALL = re.compile(r"^\s*(?:" + VALUE + r" = )?call [^@\n]*@([^\s(]+)\(([^)]*)\)")
@@ -332,7 +332,7 @@ def main(argv: list[str]) -> int:
         events = [event for event in EVENT.finditer(log) if int(event.group(4)) == expected[0]]
         if len(events) != 1:
             sys.exit(
-                f"{case}: {len(events)} call-result-load line(s) with uses={expected[0]}, expected "
+                f"{case}: {len(events)} call-result-load line(s) with readers={expected[0]}, expected "
                 "1: either the placement stopped being counted, or the pin's reader count changed"
             )
         event = events[0]

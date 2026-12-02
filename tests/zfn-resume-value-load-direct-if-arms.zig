@@ -1,5 +1,5 @@
 // The two readers of one directly placed resume value sit in the two arms of an `if`: the arms are
-// separate bodies, so each keeps its own load and `resume-value-load` reports uses=2 loads=2. A shared
+// separate bodies, so each keeps its own load and `resume-value-load` reports readers=2 loads=2. A shared
 // anchor would have to stand at or before the branch, the trade `closed-issues.md` records as not
 // taken.
 const std = @import("std");

@@ -1,6 +1,6 @@
 // One record naming the value twice is still one reader: `UsersIndex.add` keeps one edge per
 // `(def, user)` pair (placement counts readers, not operand mentions), and one redirect rewrites
-// both operand slots. The framed gear makes the count visible -- `uses=1 loads=1` -- while a direct
+// both operand slots. The framed gear makes the count visible -- `readers=1 loads=1` -- while a direct
 // value spends one payload load for the same reason and prints no line at all.
 const std = @import("std");
 

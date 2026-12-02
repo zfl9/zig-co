@@ -37,7 +37,7 @@ two-readers-across-a-yield shape, and the loop preheader. The anchor must stay b
 definition's store; the log's `anchor` and `def` are instruction indices, and the position guard is
 exactly `anchor` behind `def`. In the across-a-yield case the first read shares the save's payload
 load (it runs in the save's segment), while the second read is past the next suspension and keeps
-the slot load; its line is `uses=2 loads=1`.
+the slot load; its line is `readers=2 loads=1`.
 
 Direct gear: the payload pointer is found structurally -- a `getelementptr` into the task's
 `.resuming` union, whose own base is a `getelementptr` into the task parameter. The count of loads
@@ -78,7 +78,7 @@ from ir_facts import field_access  # noqa: E402 (sibling helper)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-resume-value-load"
-# case, gear, expected (uses, loads) per resume-value-load line, the anchor kinds those lines may
+# case, gear, expected (readers, loads) per resume-value-load line, the anchor kinds those lines may
 # name, and the placement shape the IR also pins. `direct` shapes: `shared` (one load for several
 # readers), `per_arm` (one load per arm block), `one_reader` (the load lives in the reader's arm),
 # `loop` (the load is hoisted to the loop's preheader). `frame` shapes: `reader` or `preheader`.
@@ -94,7 +94,7 @@ CASES = (
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "delivery"}
 EVENT = re.compile(
-    r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 VALUE = r"%[-A-Za-z$._0-9]+"
 GEP = re.compile(
@@ -298,7 +298,7 @@ def main(argv: list[str]) -> int:
         if gear == "direct":
             got = (int(events[0].group(4)), int(events[0].group(5)))
             if got != expected[0]:
-                sys.exit(f"{case}: {events[0].group(0)}: (uses, loads)={got}, expected {expected[0]}")
+                sys.exit(f"{case}: {events[0].group(0)}: (readers, loads)={got}, expected {expected[0]}")
             pointers = payload_pointers(body)
             if len(pointers) != 1:
                 sys.exit(
@@ -391,7 +391,7 @@ def main(argv: list[str]) -> int:
         # Frame gear: the value crosses a suspension, so the readers share a frame slot.
         got = sorted((int(event.group(4)), int(event.group(5))) for event in events)
         if got != sorted(expected):
-            sys.exit(f"{case}: frame-slot load (uses, loads) lines {got}, expected {sorted(expected)}")
+            sys.exit(f"{case}: frame-slot load (readers, loads) lines {got}, expected {sorted(expected)}")
         fields = field_access(body)
         candidates = {
             field: access for field, access in fields.items() if len(access[0]) == 1 and len(access[1]) > 0

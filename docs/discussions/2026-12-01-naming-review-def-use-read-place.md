@@ -250,9 +250,10 @@ insertion came to”；局部量 `insertion` → `outcome`（与 `PreheaderOutco
 
 **误读**：`uses` 在 glossary 的 def/use/user 行是“操作数出现次数”，但日志 `uses` 数的是 reader：
 users index 对一条指令内重复的同一个 def 只记一个 user（`EmissionOrder.build` 的去重），所以
-`x + x` 是 1 个 reader、2 次操作数出现，而 `register-value-load: uses=...` 报 1。读者若按 glossary
-的 `use` 去算 `uses/loads`，会得到错的分母。`failure-handling.md` 已说明 “`uses` 是被这个槽服务的
-reader 数”，但 glossary 的两行没有互相指认。`user_count` 则容易被读成“定义有多少个 user”。
+`x + x` 是 1 个 reader、2 次操作数出现，而当时的 `register-value-load: uses=...` 报 1。读者若按
+ Glossary 的 `use` 去算那个比值，会得到错的分母。当前树已把该日志 key 改成 `readers=`，并在
+ `glossary.md`／`failure-handling.md` 写明它是 reader 数；本段保留旧拼写作为审阅水线的记录。
+`user_count` 则容易被读成“定义有多少个 user”。
 
 **建议**：
 

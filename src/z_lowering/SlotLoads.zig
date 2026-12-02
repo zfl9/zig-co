@@ -511,15 +511,15 @@ pub fn insertSlotLoads(
             try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
             continue;
         }
-        const uses: u32 = @intCast(body.readers.items.len);
+        const reader_count: u32 = @intCast(body.readers.items.len);
         const entry = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
         if (entry) {
-            log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} uses={d} anchor_kind=cleanup_entry", .{
+            log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} readers={d} anchor_kind=cleanup_entry", .{
                 @intFromEnum(self.func_index),
                 body.body_id,
                 @intFromEnum(spec.def),
                 @intFromEnum(body.first_inst),
-                uses,
+                reader_count,
             });
         }
     }

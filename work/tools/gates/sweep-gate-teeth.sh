@@ -3182,9 +3182,9 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-two-loops.c.log"
 text = log.read_text(errors="replace")
-if "uses=2 loads=1" not in text:
+if "readers=2 loads=1" not in text:
     sys.exit("the two-loop pin no longer reports one load serving two readers")
-log.write_text(text.replace("uses=2 loads=1", "uses=2 loads=2", 1))
+log.write_text(text.replace("readers=2 loads=1", "readers=2 loads=2", 1))
 PY
     expect_red zfn_param_load_two_loops 'loads=2, expected 1' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops"
@@ -3203,9 +3203,9 @@ import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-branch-merge.c.log"
 text = log.read_text(errors="replace")
-if "anchor_kind=branch uses=2 loads=1" not in text:
+if "anchor_kind=branch readers=2 loads=1" not in text:
     sys.exit("the parameter branch pin no longer reports one shared load")
-log.write_text(text.replace("anchor_kind=branch uses=2 loads=1", "anchor_kind=branch uses=2 loads=2"))
+log.write_text(text.replace("anchor_kind=branch readers=2 loads=1", "anchor_kind=branch readers=2 loads=2"))
 PY
     expect_red zfn_param_load_branch 'loads=2, expected 1' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_branch"

@@ -14,6 +14,9 @@
 > `resume-value-load`（frame 与 direct 两个 gear 共用），`payload-load` 并入后者；门名也随来源
 > 改为 `register-value-load`／`resume-value-load`。本文正文的机制描述用现行名，§10 的落地步骤与
 > 引用的读数保留当时的门名与读数，路径随当前树更新。
+>
+> **日志 key（当前树）**：load 事件的 reader 计数由 `uses=` 改为 `readers=`；本文引用的历史读数
+> 保留当时的拼写，数值含义（被这个槽服务的 reader 数）不变。
 
 ## 1. 结论摘要
 

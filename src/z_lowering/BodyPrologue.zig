@@ -123,7 +123,7 @@ fn rewriteParamReaders(
     }, readers.items, entry_root);
     const summary = outcome.load;
     if (outcome.reason) |reason| {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d} reason={s}", .{
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d} reason={s}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             @intFromEnum(summary.anchor),
@@ -133,7 +133,7 @@ fn rewriteParamReaders(
             reason.token(),
         });
     } else {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             @intFromEnum(summary.anchor),
@@ -521,7 +521,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         var groups = try engine.groupReaders(.{ .at = def }, .write_dominates_site, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
-        log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(def),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
@@ -620,7 +620,7 @@ fn collectContainerWrites(
 /// not in how the loads are placed: `.stack` and `.frame` group their readers across the segment
 /// with `groupReaders`, while `.direct` groups only within a body because a re-entry rewrites the
 /// loop switch's slot. The `call-result-load` line reports the shape a definition took, one line per
-/// definition that lays at least one load: `loads` equal to `uses` is the reader-per-load fallback,
+/// definition that lays at least one load: `loads` equal to `readers` is the reader-per-load fallback,
 /// and the gap between them is the sharing the placement proved.
 pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
     // A body with no request has no load to place and no use for the entry root, so it is not
@@ -694,7 +694,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .continuation, entry_root);
         }
         const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
-        log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+        log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(z_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
@@ -821,7 +821,7 @@ fn serveGroupedYieldReads(
     // into a yield. A new clause that can drop a yield's crossing reader would break that, and the
     // assert is where it would surface: a silent return would drop the definition's
     // `resume-value-load` line and under-report the frame gear.
-    alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} uses={d}", .{
+    alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} readers={d}", .{
         @intFromEnum(inst), readers.items.len,
     });
     // No cleanup proof: a cleanup body is cloned for a `z_call` site and this dialect does not let a
@@ -830,10 +830,10 @@ fn serveGroupedYieldReads(
     var groups = try engine.groupReaders(.{ .at = inst }, .none, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
-    // `uses` names every reader of the yield; the readers served by the save's payload load cost
+    // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
     summary.use_count = @intCast(readers.items.len);
-    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
@@ -856,7 +856,7 @@ fn serveGroupedYieldReads(
 /// `storage_ptr` is the payload pointer, issued once per body (`payloadStatePointer`), not a frame
 /// field: every direct value in the body reads through the same pointer.
 ///
-/// The `resume-value-load` line reports which shape a definition took: `loads` against `uses`, one
+/// The `resume-value-load` line reports which shape a definition took: `loads` against `readers`, one
 /// line per definition that lays at least one load (an absent line is zero, like the placement
 /// family). The two numbers are equal for the per-reader fallback and the gap is the sharing that
 /// happened.
@@ -880,7 +880,7 @@ fn serveDirectYieldReads(
     var groups = try engine.groupReaders(.{ .at = inst }, .none, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
-    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
+    log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),

@@ -139,11 +139,11 @@ PARAM_GEP = re.compile(
 )
 CLEANUP_EVENT = re.compile(
     r"param-cleanup-load: func=(\d+) body_id=(\d+) param_inst=(\d+) first_inst=(\d+) "
-    r"uses=(\d+) anchor_kind=cleanup_entry"
+    r"readers=(\d+) anchor_kind=cleanup_entry"
 )
 PARAM_EVENT = re.compile(
     r"param-load: func=(\d+) def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) "
-    r"uses=(\d+) loads=(\d+)(?: reason=([a-z-]+))?"
+    r"readers=(\d+) loads=(\d+)(?: reason=([a-z-]+))?"
 )
 PLAN = re.compile(r"plan: func=(\d+) air_len=(\d+)")
 
@@ -366,7 +366,7 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: two param-load lines name the same def in func {func}")
         cleanup = cleanup_events(log, func)
 
-        def expect_event(def_idx: int, *, kind: str, uses: int | None = None,
+        def expect_event(def_idx: int, *, kind: str, readers: int | None = None,
                          loads: int | None = None, reason: str | None = None):
             event = events_by_def.get(def_idx)
             if event is None:
@@ -374,8 +374,8 @@ def main(argv: list[str]) -> int:
             got_kind = event.group(4)
             if got_kind != kind:
                 sys.exit(f"{case}: def={def_idx} anchor_kind={got_kind}, expected {kind}: {event.group(0)}")
-            if uses is not None and int(event.group(5)) != uses:
-                sys.exit(f"{case}: def={def_idx} uses={event.group(5)}, expected {uses}: {event.group(0)}")
+            if readers is not None and int(event.group(5)) != readers:
+                sys.exit(f"{case}: def={def_idx} readers={event.group(5)}, expected {readers}: {event.group(0)}")
             if loads is not None and int(event.group(6)) != loads:
                 sys.exit(f"{case}: def={def_idx} loads={event.group(6)}, expected {loads}: {event.group(0)}")
             if reason is not None and event.group(7) != reason:
@@ -403,13 +403,13 @@ def main(argv: list[str]) -> int:
         if shape == "late":
             if len(loads) != 1 or blocks[0] == "Entry":
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
-            expect_event(0, kind="def_reader", uses=1, loads=1)
+            expect_event(0, kind="def_reader", readers=1, loads=1)
         elif shape == "entry-anchor":
             # The entry fallback: a repeating group whose preheader proof failed. The load runs once
             # per drive, and the event names which of the two proofs refused the container.
             if len(loads) != 1 or blocks[0] != "Entry":
                 sys.exit(f"{case}: expected one entry load in Entry, found {len(loads)} in {blocks}")
-            event = expect_event(0, kind="entry", uses=1, loads=1)
+            event = expect_event(0, kind="entry", readers=1, loads=1)
             if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the entry fallback does not name a refused preheader proof")
         elif shape in ("preheader", "preheader-continuation"):
@@ -423,11 +423,11 @@ def main(argv: list[str]) -> int:
             if len(anchors) != 1:
                 sys.exit(f"{case}: the parameter preheaders name {sorted(anchors)}, not one container")
             for def_idx in range(params):
-                expect_event(def_idx, kind="container", uses=1, loads=1, reason="admissible")
+                expect_event(def_idx, kind="container", readers=1, loads=1, reason="admissible")
         elif shape == "switch-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            expect_event(0, kind="container", uses=1, loads=1, reason="admissible")
+            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
             switch_block = switch_block_after(body, loads[0][3])
             if switch_block is None or switch_block == blocks[0]:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
@@ -436,7 +436,7 @@ def main(argv: list[str]) -> int:
         elif shape == "switch-head-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            expect_event(0, kind="container", uses=1, loads=1, reason="admissible")
+            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
             switch_block = switch_block_after(body, loads[0][3])
             if switch_block is None or switch_block == blocks[0]:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
@@ -452,11 +452,11 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
-            expect_event(0, kind="def_reader", uses=1, loads=1)
+            expect_event(0, kind="def_reader", readers=1, loads=1)
         elif shape == "both":
             if len(loads) != 2 or "Entry" in blocks or len(set(blocks)) != 2:
                 sys.exit(f"{case}: expected one load in each side block, found {len(loads)} in {blocks}")
-            expect_event(0, kind="def_reader", uses=2, loads=2)
+            expect_event(0, kind="def_reader", readers=2, loads=2)
         elif shape == "one-body":
             # Two readers of one parameter in one block: one load, and it has to be the load both of
             # them read -- a load per reader is what this pin exists to see gone, and a load nobody
@@ -465,10 +465,10 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one reader load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: reader load in block {blocks[0]} looks like a preheader")
-            uses = load_use_count(body, loads[0][2])
-            if uses < 2:
-                sys.exit(f"{case}: the load has {uses} use(s): it serves one reader, not the body")
-            expect_event(0, kind="body_first", uses=2, loads=1)
+            readers = load_use_count(body, loads[0][2])
+            if readers < 2:
+                sys.exit(f"{case}: the load has {readers} use(s): it serves one reader, not the body")
+            expect_event(0, kind="body_first", readers=2, loads=1)
         elif shape == "branch":
             # One read inside an `if` arm and one behind the join. The arm body is not single-entry,
             # so its reader cannot anchor the join read; the conditional branch in front of both can,
@@ -477,7 +477,7 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
             if is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: the branch load in {blocks[0]} is a preheader")
-            event = expect_event(0, kind="branch", uses=2, loads=1)
+            event = expect_event(0, kind="branch", readers=2, loads=1)
             lines = body.splitlines()
             span = block_bounds(lines, blocks[0])
             if span is None:
@@ -504,14 +504,14 @@ def main(argv: list[str]) -> int:
         elif shape == "entry-load-delivery":
             # `p`'s loop reader forces the entry load; its store destination must reuse it. The
             # store is not a reader, so a second load at the continuation is visible only in the
-            # IR and in the field's load count, not in the `param-load` uses/loads pair.
+            # IR and in the field's load count, not in the `param-load` readers/loads pair.
             field_loads = by_field.get(PARAM_FIELD_BASE, [])
             if len(field_loads) != 1 or field_loads[0][0] != "Entry":
                 sys.exit(
                     f"{case}: parameter field {PARAM_FIELD_BASE} has loads in "
                     f"{[(block, line) for block, line, _ in field_loads]}, expected one in Entry"
                 )
-            event = expect_event(0, kind="entry", uses=2, loads=1)
+            event = expect_event(0, kind="entry", readers=2, loads=1)
             if event.group(7) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the entry load does not name a refused preheader proof")
         elif shape == "body-before-loop":
@@ -533,8 +533,8 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: the pre-loop reader in {k_block} moved to a cycle anchor")
             if load_use_count(body, k_line) < 2:
                 sys.exit(f"{case}: the pre-loop load serves one reader, not the loop's reader too")
-            expect_event(0, kind="container", uses=1, loads=1, reason="admissible")
-            expect_event(1, kind="body_first", uses=2, loads=1)
+            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
+            expect_event(1, kind="body_first", readers=2, loads=1)
         elif shape == "preheader-pair":
             # One loop, two sources: the parameter's preheader load and the call result's framed
             # load have to stand on the same container. Two halves of one rule naming two anchors is
@@ -542,7 +542,7 @@ def main(argv: list[str]) -> int:
             # half on its own is admissible.
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            event = expect_event(0, kind="container", uses=1, loads=1, reason="admissible")
+            event = expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
             if not is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
             anchors = {
@@ -578,7 +578,7 @@ def main(argv: list[str]) -> int:
                         "loops"
                     )
             for def_idx in range(params):
-                expect_event(def_idx, kind="container", uses=2, loads=1, reason="admissible")
+                expect_event(def_idx, kind="container", readers=2, loads=1, reason="admissible")
         elif shape == "branch-two-loops":
             # The first loop stands behind a braced `if` arm, so its preheader cannot serve the
             # second loop's reader and the forward merge refuses; the branch above the arm dominates
@@ -606,8 +606,8 @@ def main(argv: list[str]) -> int:
                     f"{case}: the loads stand in front of `{terminator[:60]}`, not a conditional "
                     "branch"
                 )
-            event = expect_event(0, kind="branch", uses=2, loads=1)
-            flag_event = expect_event(1, kind="def_reader", uses=1, loads=1)
+            event = expect_event(0, kind="branch", readers=2, loads=1)
+            flag_event = expect_event(1, kind="def_reader", readers=1, loads=1)
             if event.group(3) != flag_event.group(3):
                 sys.exit(
                     f"{case}: the loop parameter is anchored at {event.group(3)} and the condition "

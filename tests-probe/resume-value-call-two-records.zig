@@ -1,5 +1,5 @@
 // The other side of the same question: two records read the value in one segment, so the grouping
-// spends one load at the earlier reader for both -- `uses=2 loads=1` with `anchor_kind=body_first`.
+// spends one load at the earlier reader for both -- `readers=2 loads=1` with `anchor_kind=body_first`.
 // Together with `resume-value-call-same-ref.zig` this separates "one record, two mentions" (one
 // reader) from "two records, one segment" (two readers, one shared load).
 const std = @import("std");

@@ -115,7 +115,7 @@ FIELD_KEYS = {
     "anchor",
     "anchor_kind",
     "def",
-    "uses",
+    "readers",
     "loads",
     "tag",
     "type_tag",

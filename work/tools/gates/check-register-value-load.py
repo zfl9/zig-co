@@ -94,9 +94,9 @@ from ir_facts import (  # noqa: E402 (sibling helper)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-register-value-load"
-# case, expected (uses, loads) per register-value-load line, the anchor kinds those lines may name,
+# case, expected (readers, loads) per register-value-load line, the anchor kinds those lines may name,
 # and the expected placement of the frame load. A case with more than one definition names the kinds
-# it must stay within; the per-line pin is the (uses, loads) pair, which is what grouping changes.
+# it must stay within; the per-line pin is the (readers, loads) pair, which is what grouping changes.
 CASES = (
     ("zfn-register-value-load-body-first", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-register-value-load-yield-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
@@ -110,7 +110,7 @@ CASES = (
 )
 ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "cleanup_entry", "branch"}
 EVENT = re.compile(
-    r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
+    r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
 BRANCH_TARGET = re.compile(r"\blabel %([A-Za-z_][-A-Za-z0-9_.$]*)")
@@ -220,16 +220,16 @@ def main(argv: list[str]) -> int:
             )
         got = sorted((int(event.group(4)), int(event.group(5))) for event in events)
         if got != sorted(expected):
-            sys.exit(f"{case}: frame-slot load (uses, loads) lines {got}, expected {sorted(expected)}")
+            sys.exit(f"{case}: frame-slot load (readers, loads) lines {got}, expected {sorted(expected)}")
         for event in events:
             kind = event.group(3)
             if kind not in ANCHOR_KINDS:
                 sys.exit(f"{case}: {event.group(0)}: `{kind}` is not in the anchor-kind closed set")
             if kind not in anchor_kinds:
                 sys.exit(f"{case}: anchor_kind={kind}, expected one of {sorted(anchor_kinds)}: {event.group(0)}")
-            uses, loads = int(event.group(4)), int(event.group(5))
-            if loads < 1 or loads > uses:
-                sys.exit(f"{case}: {event.group(0)}: loads must be between 1 and uses")
+            readers, loads = int(event.group(4)), int(event.group(5))
+            if loads < 1 or loads > readers:
+                sys.exit(f"{case}: {event.group(0)}: loads must be between 1 and readers")
             # The position guard, in the one coordinate both fields are printed in: a definition laid
             # down after its anchor has not written the slot yet when the load runs. For a container
             # anchor this is exactly "the definition is outside the container", because a container's
