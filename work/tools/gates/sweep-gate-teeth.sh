@@ -3109,4 +3109,15 @@ PY
 fi
 
 echo "sweep: pass=$pass fail=$fail skip=$skip"
+# The doctored copies are session scratch, not an archive. A green sweep keeps only the verdicts and
+# the failing output it printed; the pin-run copies are whole gate run directories (hundreds of
+# megabytes each), and leaving them pushed `work/tmp` over its contract budget, which the `work-tree`
+# gate then reported red on the next pool run. A red sweep keeps every copy, so the failure can be
+# inspected without re-running the case.
+if [ "$fail" -eq 0 ]; then
+    for entry in "$T"/*; do
+        [ -d "$entry" ] || continue
+        rm -rf "$entry"
+    done
+fi
 exit $((fail > 0))
