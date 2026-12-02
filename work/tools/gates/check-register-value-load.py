@@ -15,6 +15,10 @@ definition cost one load per reader. The placement rule now groups readers by wh
   * readers inside a cancel cleanup share one load at the cleanup's entry when the definition
     dominates the `z_call` site the body was cloned for: the cancel arm enters the body at most once
     per task, so its arms and any loop it holds are served by that one load;
+  * a reader inside an `if` arm and a reader it can reach (the join, or whatever follows the arm)
+    share one load in front of that branch when some path reads the slot through both groups; two
+    arms that each read once and reach nothing else keep one load each, because every path through
+    the branch already paid one load and merging them would only lengthen the live range;
   * anything those steps cannot prove keeps one load per reader.
 
 An anchor is only admissible when no suspend point stands between it and every reader it serves: a
@@ -23,7 +27,7 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of eight corpus cases plus the `register-value-load` count
+This gate reads the pre-optimization IR of nine corpus cases plus the `register-value-load` count
 lines of their compile logs:
 
   * two readers of one value in one segment: one same-body load for both;
@@ -41,7 +45,10 @@ lines of their compile logs:
   * a value read in both arms of an `if` inside a cancel cleanup: one load at the cleanup's entry
     (the cancel guard's target block) serves both arms, while the ordinary return path keeps one load
     per arm. The two arms cannot share a body-local anchor, so the entry is the only position that
-    turns two loads into one.
+    turns two loads into one;
+  * a value read once inside an `if` arm and once after the join: one load in front of the branch,
+    read from both sides of it. The branch is the latest anchor the arm body does not rule out, and
+    the case pins the load's block to the one the branch's own terminator ends.
 
 The IR count is the number of loads through the frame field the definition owns. The field is found
 structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
@@ -98,9 +105,10 @@ CASES = (
     ("zfn-register-value-load-loop-body", ((2, 1),), {"container"}, "preheader"),
     ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
+    ("zfn-register-value-load-branch-merge", ((2, 1),), {"branch"}, "branch"),
     ("cancel-cleanup-spill-arm-reads", ((4, 3),), {"def_reader"}, "cleanup_arms"),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "cleanup_entry"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "cleanup_entry", "branch"}
 EVENT = re.compile(
     r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
@@ -266,6 +274,47 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: the load in block {blocks[0]} is not a loop preheader")
         if placement == "reader" and preheader:
             sys.exit(f"{case}: the load in block {blocks[0]} is a loop preheader, expected a reader position")
+        if placement == "branch":
+            # One reader inside an `if` arm and one behind the join. The arm body is not
+            # single-entry, so the arm reader does not dominate the join reader and the two open
+            # groups of their own; the branch instruction in front of both arms is the anchor they
+            # share. The load has to stand in the block the branch itself ends, and its readers have
+            # to be on both sides of it: an arm reader and a reader behind the join.
+            if len(candidates) != 1:
+                sys.exit(f"{case}: the branch case stores one slot, found {len(candidates)}")
+            loads = candidates[sorted(candidates)[0]][1]
+            if len(loads) != 1:
+                sys.exit(f"{case}: {len(loads)} loads for one slot, expected one at the branch")
+            result, line = loads[0]
+            lines = body.splitlines()
+            start, end = block_bounds(lines)[block_of_line(lines, line)]
+            terminator = ""
+            for entry in reversed(lines[start:end]):
+                if entry.strip():
+                    terminator = entry.strip()
+                    break
+            targets = set(BRANCH_TARGET.findall(terminator))
+            if not terminator.startswith("br i1") or not targets:
+                sys.exit(
+                    f"{case}: {result} stands in front of `{terminator[:60]}`, not of a conditional "
+                    "branch: the anchor moved off the branch"
+                )
+            consumer_blocks = {
+                block_of_line(lines, consumer)
+                for consumer in range(len(lines))
+                if re.search(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])", lines[consumer])
+                and consumer != line
+            }
+            if len(consumer_blocks) < 2:
+                sys.exit(
+                    f"{case}: {result} is read in {sorted(consumer_blocks)}, so the branch no longer "
+                    "serves readers on both sides of it"
+                )
+            if not (consumer_blocks & targets):
+                sys.exit(
+                    f"{case}: {result} is read only in {sorted(consumer_blocks)}, none of them a "
+                    f"target of the branch ({sorted(targets)}): the load is not in front of the branch"
+                )
         if placement == "cleanup_arms":
             # The value is read in both arms of an `if` inside a cancel cleanup. The arms cannot
             # share a body-local anchor, so one load serving both has to ride at the cleanup entry,

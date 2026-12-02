@@ -1,6 +1,7 @@
 // The same labeled block with the only `break` before its reader. The block is still entered
 // unconditionally, but the break reaches the parent read without running the block reader, so that
-// reader cannot anchor a load for the parent read: the two keep their own loads.
+// reader cannot anchor a load for the parent read. Both reads reach the call's resume point, so the
+// shared load stands there rather than at the reader inside the block.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

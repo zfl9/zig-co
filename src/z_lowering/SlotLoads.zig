@@ -186,6 +186,15 @@ const SlotReadSummary = struct {
 /// produces it, and the per-definition events report it as their first anchor only when every reader
 /// stands in cleanup bodies -- the defer body's ordinary path is a reader too, so a corpus case
 /// reports an earlier anchor and the gate reads the cleanup load's block instead.
+///
+/// `branch` and `delivery` are the two points a source names besides its readers. Both are ordinary
+/// instructions (`mergeBranchGroups` / `mergeDeliveryGroups`), so `LoadAnchor.inst` carries them.
+/// `branch` is the conditional branch that opens the arms a group's readers stand in: the one anchor
+/// an arm reader and a reader behind the join share, which the body grouping cannot name (an arm
+/// body is not single-entry, so its reader does not dominate the join). `delivery` is the
+/// instruction a suspend point resumes at: where a delivered value (`zcall` result, `@yield` resume
+/// value) first holds in its storage, and where a load runs on every drive that resumes at the
+/// point. Either token appears only when the load it names replaces at least two loads.
 const LoadAnchorKind = enum {
     def_reader,
     continuation,
@@ -193,6 +202,8 @@ const LoadAnchorKind = enum {
     container,
     entry,
     cleanup_entry,
+    branch,
+    delivery,
 
     pub fn token(self: LoadAnchorKind) []const u8 {
         return switch (self) {
@@ -202,6 +213,8 @@ const LoadAnchorKind = enum {
             .container => "container",
             .entry => "entry",
             .cleanup_entry => "cleanup_entry",
+            .branch => "branch",
+            .delivery => "delivery",
         };
     }
 };
@@ -396,9 +409,12 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 ///      every ordinary group into it;
 ///   4. merge every group whose final anchor covers it into that anchor's group, which is how a
 ///      preheader the promotion chose serves a group behind it;
-///   5. let each cleanup body reuse the entry load when one exists, or place one load at the
+///   5. merge the groups a conditional branch or a delivery point covers into one load at that
+///      point, when the point replaces at least two loads (`mergeBranchGroups`,
+///      `mergeDeliveryGroups`);
+///   6. let each cleanup body reuse the entry load when one exists, or place one load at the
 ///      cleanup entry when the source proves the value is there;
-///   6. install one load per group and redirect every member.
+///   7. install one load per group and redirect every member.
 ///
 /// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
 /// loop already runs at most once per drive and covers its repeating members, which is exactly the
@@ -415,7 +431,7 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 /// the reported `reason`; it answers why no preheader could carry the group that forced the
 /// fallback, not why the other groups moved.
 ///
-/// Step 4 reuses only the entry load. A body or preheader load stands after some drive root, and a
+/// Step 6 reuses only the entry load. A body or preheader load stands after some drive root, and a
 /// drive that resumes at a continuation past that root reaches the cleanup body without running it;
 /// the entry load is the one insertion laid down before the entry dispatch and therefore runs on
 /// every drive.
@@ -465,6 +481,12 @@ pub fn insertSlotLoads(
     // fallback keeps the walk over instruction anchors only; an entry load absorbs every ordinary
     // group in one step, so running the merge after it would find nothing left to do.
     try self.mergeForwardGroups(&groups);
+    // The two synthetic anchors join after the forward merge. A branch or a delivery point can be
+    // earlier than a group's anchor without being a group's anchor, which is the one thing
+    // `mergeForwardGroups` cannot see; the branch is asked first because it stands later and a load
+    // kept there has the shorter live range.
+    try self.mergeBranchGroups(&groups, slot.write);
+    try self.mergeDeliveryGroups(&groups, slot.write);
     if (entry_members.items.len != 0) {
         // One entry load serves every ordinary group, including the ones whose preheader proof
         // succeeded: the load is one instruction in the prologue material, before the entry
@@ -620,7 +642,11 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// A group whose readers all repeat inside one drive is then moved to the preheader of the cycle
 /// container they share, which is the only step that changes how often the load runs. The moved
 /// anchor can cover another group the reader anchors could not -- two sequential loops are the
-/// shape -- so the last step merges what the final anchors cover (`mergeForwardGroups`).
+/// shape -- so the last step merges what the final anchors cover (`mergeForwardGroups`). Two more
+/// merges follow it: a conditional branch that covers the groups its arms split apart
+/// (`mergeBranchGroups`) and the instruction a delivery resumes at (`mergeDeliveryGroups`). Both
+/// name a point the reader anchors cannot: neither is a reader, and neither is a container or an
+/// entry the promotion creates.
 ///
 /// `write` names the point whose storage write has to precede a preheader -- a spilled value's
 /// store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the callee
@@ -662,6 +688,12 @@ pub fn groupReaders(
         }
     }
     try self.mergeForwardGroups(&groups);
+    // The same two synthetic anchors the parameter path asks about. A parameter has no delivery
+    // point (its write is the caller's, `before_body`), so `mergeDeliveryGroups` returns at once;
+    // the branch is shared, and an entry load laid down afterwards absorbs the branch group with
+    // every other ordinary group.
+    try self.mergeBranchGroups(&groups, write);
+    try self.mergeDeliveryGroups(&groups, write);
     // The cleanup groups join after the merge: their anchors are not readers, and a load inside a
     // cleanup body is never covered by an ordinary anchor (the domains are separate).
     for (cleanup_bodies.items) |*body| _ = try self.appendCleanupGroup(write, cleanup, body, &groups, unshared);
@@ -808,6 +840,242 @@ fn anchorCoversGroup(self: SlotLoads, anchor: Air.Inst.Index, group: *const Read
         if (!self.graph.anchorReachesInSegment(pos_of, anchor, member)) return false;
     }
     return true;
+}
+
+/// Whether the write that fills the slot runs before `anchor` on every path. `before_body` is the
+/// parameter's caller-written slot, which no instruction names and no body store rewrites; every
+/// other write is an instruction, and the position test comes first because `anchorDominatesReader`
+/// asserts that order rather than answering it.
+///
+/// The question is asked of a *candidate* anchor rather than of a reader: a load in front of an
+/// anchor reads the slot there, so a write that does not dominate the anchor can leave the load
+/// reading storage the definition behind it has not filled. A reader the anchor dominates is not
+/// enough for that reason -- the anchor may stand in an arm the write only reaches on one path.
+fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool {
+    const inst = switch (write) {
+        .before_body => return true,
+        .at => |inst| inst,
+    };
+    const pos_of = &self.emission_order.pos_of;
+    const inst_node = pos_of.get(inst) orelse
+        abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)});
+    const anchor_node = pos_of.get(anchor) orelse
+        abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+    if (inst_node >= anchor_node) return false;
+    return self.emission_order.anchorDominatesReader(inst, anchor);
+}
+
+/// Whether one path can read the slot through two of the groups a synthetic anchor would absorb,
+/// which is the only thing that makes such a load cheaper than the loads it replaces.
+///
+/// A pair counts only when the two members come from different groups: two members of one group
+/// already share one load, so a path that reads both pays one either way. That is what separates the
+/// shape this rule answers (a reader inside an arm and a reader behind the join, so the path through
+/// the arm reads both) from two arms that each read once: no path from one group reaches the other
+/// there -- the arms are mutually exclusive -- so merging them would replace one load per path with
+/// one load per path and only lengthen the live range, which is not a trade this pass makes.
+///
+/// Reachability is asked with the in-segment query, which is the stronger question: a path that
+/// crosses a suspension between the two readers cannot share one load anyway. The emission order
+/// decides which direction is asked, and a reader that reaches a later one is the witness a forward
+/// load needs; a back edge that reaches an earlier member is the loop shape the preheader already
+/// covers.
+fn groupsReadTwice(self: SlotLoads, groups: *const ReaderGroups, moves: []const usize) bool {
+    const pos_of = &self.emission_order.pos_of;
+    for (moves, 0..) |first_index, first_position| {
+        const first = &groups.groups.items[first_index];
+        for (moves[first_position + 1 ..]) |second_index| {
+            const second = &groups.groups.items[second_index];
+            for (first.members.items) |before| {
+                const before_node = pos_of.get(before) orelse
+                    abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(before)});
+                for (second.members.items) |after| {
+                    const after_node = pos_of.get(after) orelse
+                        abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(after)});
+                    if (before_node >= after_node) continue;
+                    if (self.graph.anchorReachesInSegment(pos_of, before, after)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// Merge groups into the conditional branch that opens the arms their readers stand in.
+///
+/// The shape: one reader inside an arm, another behind the join (or anywhere else the arms' fall
+/// through reaches). `groupByBody` cannot name a shared anchor for them -- an arm body is not
+/// single-entry, so the arm reader does not dominate the join reader, and each reader opens a group
+/// of its own -- and `mergeForwardGroups` only merges into anchors that already exist, which are
+/// readers, preheaders and cleanup entries. The `cond_br` instruction is the anchor both readers
+/// share, and the pair of proofs the body grouping asks of a reader already answers for it:
+/// `anchorDominatesReader` places it before the arm it opens and before the join, and
+/// `anchorReachesInSegment` refuses a suspension on any path from it to a member -- which is also
+/// the drive-root proof, because a drive that resumes at a continuation between the branch and a
+/// member resumes at a suspension standing on such a path.
+///
+/// No dominator tree is needed for that, and none is built: the candidate is *named* by the body
+/// tree (the owner of the arm a group's anchor stands in), not searched for among all instructions,
+/// and the existing body-level query answers the one pair. What a search would buy is the answer for
+/// a synthesized point no table names, and no such point has a caller.
+///
+/// The branch earns the anchor only when both conditions hold:
+///   * it replaces at least two loads (the groups merged into it), or the static count is unchanged
+///     and all that grew is a live range;
+///   * some path reads the slot through two of those groups (`groupsReadTwice`), which is the win
+///     itself: the load at the branch replaces both reads. With two arms that each read once and no
+///     path reaching a member of both groups, a path paid one load before and pays one after, so the
+///     merge would buy static count only and pay live range. The condition also bounds the cost: a
+///     path that leaves an arm before reading still runs one load it may not have run before, the
+///     same bounded trade a preheader makes on a loop whose body never enters.
+///
+/// The order relative to `mergeForwardGroups` is fixed by what each can see: the forward merge works
+/// on anchors that exist, so it runs first and leaves one group per final anchor; the branch then
+/// absorbs the ones it covers, and the delivery point (`mergeDeliveryGroups`) is asked last so the
+/// load stays as close to its readers as the proofs allow.
+fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) FailureChannel.Error!void {
+    var merged = true;
+    while (merged) {
+        merged = false;
+        for (groups.groups.items, 0..) |_, index| {
+            if (groups.groups.items[index].absorbed) continue;
+            const seed = groups.groups.items[index].anchor.instOrNull() orelse continue;
+            var body = self.emission_order.bodyOfInst(seed);
+            while (true) {
+                switch (self.emission_order.bodyKind(body)) {
+                    .then_body, .else_body => {},
+                    else => break,
+                }
+                const branch = self.emission_order.ownerOf(body) orelse
+                    abortCompilation("a conditional body has no owner: body={d}", .{body});
+                if (try self.branchMergeAt(groups, index, branch, write)) {
+                    merged = true;
+                    break;
+                }
+                body = self.emission_order.parentBody(body) orelse break;
+            }
+            if (merged) break;
+        }
+    }
+}
+
+/// One candidate of `mergeBranchGroups`: absorb the groups `branch` covers into a load at the
+/// branch, and report whether that happened.
+fn branchMergeAt(
+    self: SlotLoads,
+    groups: *ReaderGroups,
+    seed: usize,
+    branch: Air.Inst.Index,
+    write: SlotWrite,
+) FailureChannel.Error!bool {
+    const pos_of = &self.emission_order.pos_of;
+    const branch_node = pos_of.get(branch) orelse
+        abortCompilation("a conditional branch is not in the emission order: inst={d}", .{@intFromEnum(branch)});
+    if (!writeReaches(self, write, branch)) return false;
+    // The seed is the group whose anchor stands in the arm; it has to move earlier like every other
+    // group, so its own anchor has to be behind the branch.
+    const seed_anchor = groups.groups.items[seed].anchor.instOf();
+    const seed_node = pos_of.get(seed_anchor) orelse
+        abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(seed_anchor)});
+    if (seed_node <= branch_node) return false;
+
+    var moves: std.ArrayListUnmanaged(usize) = .empty;
+    defer moves.deinit(self.gpa);
+    for (groups.groups.items, 0..) |*group, index| {
+        if (group.absorbed) continue;
+        // An entry or cleanup group is never absorbed: its load runs once per drive (or once per
+        // task) and a branch load would run on every path through the branch instead.
+        const anchor = group.anchor.instOrNull() orelse continue;
+        const anchor_node = pos_of.get(anchor) orelse
+            abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+        if (anchor_node <= branch_node) continue;
+        if (!self.anchorCoversGroup(branch, group)) continue;
+        try moves.append(self.gpa, index);
+    }
+    if (moves.items.len < 2) return false;
+    if (!self.groupsReadTwice(groups, moves.items)) return false;
+    try groups.groups.append(self.gpa, .{ .anchor = .{ .inst = branch }, .kind = .branch });
+    const target = &groups.groups.items[groups.groups.items.len - 1];
+    for (moves.items) |index| {
+        const group = &groups.groups.items[index];
+        try target.members.appendSlice(self.gpa, group.members.items);
+        group.members.clearRetainingCapacity();
+        group.absorbed = true;
+    }
+    return true;
+}
+
+/// The instruction a suspend point resumes at, or null when the point is not a suspend point or
+/// control leaves the function behind it.
+fn deliveryPoint(self: SlotLoads, site: Air.Inst.Index) ?Air.Inst.Index {
+    const node = self.emission_order.pos_of.get(site) orelse
+        abortCompilation("a suspend point is not in the emission order: inst={d}", .{@intFromEnum(site)});
+    const continuation = self.graph.resumeOf(node);
+    if (continuation == EmissionOrder.no_node) return null;
+    return self.emission_order.instAt(continuation);
+}
+
+/// Merge every group a delivered value's readers sit in into one load at the delivery point.
+///
+/// A suspend point hands its value over at its resume: a `zcall` result is written through the result
+/// pointer before the callee's drive ends, and a resume value is in the payload the driver wrote
+/// before it dispatched, so the instruction the point resumes at is a place where the storage holds
+/// this drive's value and a load registered there runs on every drive that resumes at the point. The
+/// value proof is the same one `anchorCoversGroup` asks anywhere: `anchorDominatesReader` over the
+/// members, and `anchorReachesInSegment`, which refuses a second suspension between the point and a
+/// member.
+///
+/// Two things are specific to a delivery. The point has to be behind the site: a suspend point at
+/// the tail of a body falls through to its head or to a join, and both are reachable without the
+/// site (`fallOffBody`), so a load there would read a slot this drive's delivery never filled. The
+/// point also has to be reachable only through the site, which is the same pair asked once more with
+/// the site as the anchor -- a `block` whose own `break` stands before the site is exactly the shape
+/// that fails it, and a load at the join would then run on a path the call never ran.
+///
+/// Like the branch, the point is taken only when it replaces at least two loads *and* some path
+/// reads the slot through two of them (`groupsReadTwice`). Two arms that each read once are the
+/// shape that fails the second condition: the delivery point would run once per path before the
+/// branch, which is what the two arm loads cost together, so the merge would buy static count only
+/// and pay live range. One group keeps its own anchor for the same reason: a reader anchor is behind
+/// the point (a shorter live range for the same count) and a preheader is entered at most once per
+/// loop (the same count, and a load the point would move in front of the loop the preheader was
+/// placed for).
+fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) FailureChannel.Error!void {
+    const site = switch (write) {
+        .before_body => return,
+        .at => |inst| inst,
+    };
+    if (!TagSets.isSuspendPoint(AirView.tagOf(self.sema, site))) return;
+    const point = self.deliveryPoint(site) orelse return;
+    const pos_of = &self.emission_order.pos_of;
+    const point_node = pos_of.get(point) orelse
+        abortCompilation("a delivery point is not in the emission order: inst={d}", .{@intFromEnum(point)});
+    const site_node = pos_of.get(site) orelse
+        abortCompilation("a suspend point is not in the emission order: inst={d}", .{@intFromEnum(site)});
+    if (point_node <= site_node) return;
+    if (!self.emission_order.anchorDominatesReader(site, point)) return;
+
+    var moves: std.ArrayListUnmanaged(usize) = .empty;
+    defer moves.deinit(self.gpa);
+    for (groups.groups.items, 0..) |*group, index| {
+        if (group.absorbed) continue;
+        const anchor = group.anchor.instOrNull() orelse continue;
+        const anchor_node = pos_of.get(anchor) orelse
+            abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+        if (anchor_node <= point_node) continue;
+        if (!self.anchorCoversGroup(point, group)) continue;
+        try moves.append(self.gpa, index);
+    }
+    if (moves.items.len < 2) return;
+    if (!self.groupsReadTwice(groups, moves.items)) return;
+    try groups.groups.append(self.gpa, .{ .anchor = .{ .inst = point }, .kind = .delivery });
+    const target = &groups.groups.items[groups.groups.items.len - 1];
+    for (moves.items) |index| {
+        const group = &groups.groups.items[index];
+        try target.members.appendSlice(self.gpa, group.members.items);
+        group.members.clearRetainingCapacity();
+        group.absorbed = true;
+    }
 }
 
 /// Whether `container`'s preheader may carry a load that serves `member`, and if not, which of the

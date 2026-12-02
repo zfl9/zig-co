@@ -600,6 +600,18 @@ pub fn anchorReachesInSegmentDelivered(
     return self.classifyReadToReadDelivered(pos_of, anchor, reader, delivery).crossing == .none;
 }
 
+/// The node a suspend point resumes at: the first instruction of the segment its suspension opens,
+/// which is where the emitter lays the resume label. `EmissionOrder.no_node` for a node that is not
+/// a suspend point and for a point control leaves the function behind (a `ret` follows it, so no
+/// reader can stand behind it either).
+///
+/// This is `availabilityPoint`'s table read on its own, for the callers that ask where a delivered
+/// value becomes readable rather than whether a definition and a read share a segment.
+pub fn resumeOf(self: *const SuspensionGraph, node: u32) u32 {
+    alwaysAssert(node < self.resume_of.len, "a resume position was asked for a node outside the graph: node={d}", .{node});
+    return self.resume_of[node];
+}
+
 /// The node a definition's live range becomes available at: a suspend point delivers its value
 /// only after the resume, so the first instruction of the new segment is where its storage first
 /// holds the value. `null` when that suspend point has no continuation the emitter wrote, which

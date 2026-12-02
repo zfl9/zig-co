@@ -114,6 +114,7 @@ CASES = (
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
     ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
     ("zfn-param-body-before-loop", "body-before-loop", 2),
+    ("zfn-param-branch-merge", "branch", 1),
     ("zfn-param-two-loops", "two-loops", 2),
     ("zfn-param-two-loops-skippable", "two-loops-skippable", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
@@ -180,6 +181,18 @@ def block_bounds(lines: list[str], name: str) -> tuple[int, int] | None:
             end = index
             break
     return start, end
+
+
+def block_of_line(lines: list[str], index: int) -> str:
+    """The name of the block that holds the line at `index`."""
+    block = "?"
+    for at, line in enumerate(lines):
+        label = BLOCK.match(line)
+        if label is not None:
+            block = label.group(1)
+        if at == index:
+            return block
+    return block
 
 
 def switch_block_after(body: str, load_line: int) -> str | None:
@@ -445,6 +458,38 @@ def main(argv: list[str]) -> int:
             if uses < 2:
                 sys.exit(f"{case}: the load has {uses} use(s): it serves one reader, not the body")
             expect_event(0, kind="body_first", uses=2, loads=1)
+        elif shape == "branch":
+            # One read inside an `if` arm and one behind the join. The arm body is not single-entry,
+            # so its reader cannot anchor the join read; the conditional branch in front of both can,
+            # and it runs on every path either read takes.
+            if len(loads) != 1 or blocks[0] == "Entry":
+                sys.exit(f"{case}: expected one load outside Entry, found {len(loads)} in {blocks}")
+            if is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: the branch load in {blocks[0]} is a preheader")
+            event = expect_event(0, kind="branch", uses=2, loads=1)
+            lines = body.splitlines()
+            span = block_bounds(lines, blocks[0])
+            if span is None:
+                sys.exit(f"{case}: the load's block {blocks[0]} is not in the IR")
+            start, end = span
+            terminator = ""
+            for line in reversed(lines[start:end]):
+                if line.strip():
+                    terminator = line.strip()
+                    break
+            if not terminator.startswith("br i1"):
+                sys.exit(f"{case}: the load stands in front of `{terminator[:60]}`, not a conditional branch")
+            if int(event.group(3)) <= int(event.group(2)):
+                sys.exit(f"{case}: the branch anchor is not behind the parameter definition")
+            result = loads[0][2].split("=", 1)[0].strip()
+            read_blocks = {
+                block_of_line(lines, index)
+                for index, line in enumerate(lines)
+                if re.search(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])", line)
+                and line.strip() != loads[0][2].strip()
+            }
+            if len(read_blocks) < 2:
+                sys.exit(f"{case}: the branch load is read in {sorted(read_blocks)}, so it does not serve both sides")
         elif shape == "entry-load-delivery":
             # `p`'s loop reader forces the entry load; its store destination must reuse it. The
             # store is not a reader, so a second load at the continuation is visible only in the

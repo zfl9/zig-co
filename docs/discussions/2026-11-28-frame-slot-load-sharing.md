@@ -157,16 +157,36 @@ user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 
 **锚点的频率不得变差**（代价判据，不是正确性判据）：锚点每轮执行、而某个组员只执行一次时，共享把
 一次 load 换成了多次。这条在规则 B 上成立的理由是位置而不是频率：锚点是容器、组员在容器 body 内，
-两者的迭代次数由同一个容器决定；规则 A 同理（锚点与组员同一个 body）。它的作用是给规则扩展设一道
-栅：任何新锚点都必须先回答“它的迭代次数是否不多于每个被服务的 user”，而本轮的两种规则不需要这道
-检查（证明形式见 §6.2）。
+两者的迭代次数由同一个容器决定；规则 A 同理（锚点与组员同一个 body）。规则 C／D 用的是同一道栅的
+**按路径**形式：一条路径上锚点至多执行一次（它不是容器），所以代价是“这条路径执行了锚点却没读该值
+时多付一次”。`mergeBranchGroups`／`mergeDeliveryGroups` 用 `groupsReadTwice` 要求“某条路径确实读到
+两组读者”，把这条路径的 2 条换 1 条；其余路径至多多付一次，与 preheader 在环体不执行时的取舍同类
+（见 `maintenance.md` §1.2.9）。两臂互斥、没有路径读到两组的形状不满足这条，仍按规则 A 各留一条
+（`closed-issues.md` 的兄弟臂判词）。
 
-### 规则 C —— 分支汇合的共同支配点：不做
+### 规则 C —— 分支点：已落地（按名字取，不搜索）
 
-user 分散在不同臂时，需要“发射前的指令级支配”才能选出共同支配点。今天唯一的支配信息是
-`EmittedBody.dominatorIntervals`，它建在**发射后**的 block 图上，发射前拿不到；另建一套指令级支配
-是本次最大的一块新分析，而规则 A 已经吃掉“同体”这一最常见形状。判词与重开判据在
-`docs/closed-issues.md`。
+规则 C 的原始判词是“发射前没有指令级支配，不做”。那条判词的技术前提不成立：**候选不需要被搜索出
+来**。组员在条件臂里时，包住它的 `cond_br` 由 body tree 直接给出（`bodyKind`／`ownerOf` 的属主链），
+而“它是否覆盖某组”就是 `groupByBody` 对 reader 问的那一对问题（`anchorDominatesReader` +
+`anchorReachesInSegment`）——两者都接受任意指令作为锚点，不需要 dominator 树。落地形状与代价判据在
+`maintenance.md` §1.2.9（`mergeBranchGroups`／`groupsReadTwice`），钉子是
+`tests/zfn-register-value-load-branch-merge.zig`（`uses=2 loads=1`、`anchor_kind=branch`）与
+`tests/zfn-param-branch-merge.zig`；反例 `zfn-register-value-load-if-arms`／
+`zfn-call-result-load-if-arms`（两臂互斥，`uses=2 loads=2`）钉住“没有路径读到两组就不合并”。
+“为所有指令建 dominator 树”的那份分析仍然不做：没有搜索它的消费者。
+
+### 规则 D —— 交付恢复点：已落地
+
+交付类来源（`.stack`／`.frame` call result、resume value）的槽在挂起点的恢复处才持有本 drive 的值，
+而 `SuspensionGraph` 已经存了每个挂起点的恢复节点（`resume_of`，`resumeOf` 读出）。恢复点因此是一个
+可按名字取的锚点：`anchorDominatesReader(site, point)` 保证不经站点就到不了它（块末尾的挂起点落到
+join 或环头时这条不成立，规则就退回），`anchorCoversGroup` 给出“恢复点覆盖全组”的证明，而
+`anchorReachesInSegment` 的“没有挂起点”同时排掉两个组员的第二次挂起。它换来的是 preheader 之间的
+合并：两个环分处条件两侧、第一个环的 preheader 不支配第二个时，一条恢复点 load 服务两处
+（`zfn-call-result-load-two-loops-skippable`，`(2,1)`、`anchor_kind=delivery`）；`labeled-block-break`
+的 block reader 与父体 reader 同理。单个组不用它（reader 锚点更近、preheader 更便宜），两臂互斥也
+不用它（`zfn-call-result-load-if-arms` 仍是 `(2,2)`）。
 
 ## 6. 三条守卫
 

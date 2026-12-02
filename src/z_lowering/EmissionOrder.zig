@@ -369,6 +369,37 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
     return true;
 }
 
+/// The kind of one body in the body tree. Callers ask about a body they reached through this
+/// order's tables (an instruction's owner, a member's parent), so an id outside the table is an
+/// internal invariant break rather than a body-table answer.
+pub fn bodyKind(self: *const EmissionOrder, body_id: u32) BodyTree.BodyKind {
+    if (@as(usize, body_id) >= self.body_tree.bodies.items.len) {
+        abortCompilation("body kind asked for a body outside the table: body={d}", .{body_id});
+    }
+    return self.body_tree.bodies.items[body_id].body_kind;
+}
+
+/// The instruction that owns `body_id` -- the container whose child body this is -- or null for the
+/// function body and for a body no instruction owns. A cleanup body's owner is the `z_call` site its
+/// cancel arm belongs to, which `cleanupSite` answers with the body checks that question needs.
+pub fn ownerOf(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
+    if (@as(usize, body_id) >= self.body_tree.bodies.items.len) {
+        abortCompilation("body owner asked for a body outside the table: body={d}", .{body_id});
+    }
+    return self.body_tree.bodies.items[body_id].owner;
+}
+
+/// The instruction at one emission position. A node id is an index into this order, so a caller that
+/// received one from a table keyed by the same order (the suspension graph's resume table, for
+/// instance) names a laid-down instruction here; a node outside the order is that table and the
+/// recording disagreeing.
+pub fn instAt(self: *const EmissionOrder, node: u32) Air.Inst.Index {
+    if (node >= self.order.items.len) {
+        abortCompilation("emission position outside the order: node={d} len={d}", .{ node, self.order.items.len });
+    }
+    return self.order.items[node];
+}
+
 /// The `z_call` site a cleanup body was cloned for, which is the site its cancel arm belongs to.
 /// A load placed at the cleanup entry runs in the cancel drive, so a source whose only write is an
 /// ordinary instruction proves availability by dominating this site: every path to the site ran the

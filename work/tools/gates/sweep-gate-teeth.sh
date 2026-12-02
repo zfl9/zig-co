@@ -2720,6 +2720,28 @@ PY_MUT
         python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load_cleanup"
 fi
 
+# Register-value load at a conditional branch: the kind token is what tells the branch anchor apart
+# from a body anchor, and the pin requires exactly that token. Naming the body answer instead is the
+# transcript a regression to per-reader loads leaves behind on that line.
+prepare register_value_load_branch
+if [ -z "$register_run" ]; then
+    echo "SWEEP SKIP register_value_load_branch: no work/log/gate-register-value-load run (run ./work/gates.sh --only register-value-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$register_run/." "$T/register_value_load_branch/"
+    python3 - "$T/register_value_load_branch" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-register-value-load-branch-merge.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=branch" not in text:
+    sys.exit("the branch pin no longer reports a branch anchor")
+log.write_text(text.replace("anchor_kind=branch", "anchor_kind=body_first"))
+PY
+    expect_red register_value_load_branch 'anchor_kind=body_first, expected one of' \
+        python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load_branch"
+fi
+
 # Resume-value load placement (direct gear): the count line is the only statement of how many payload loads one direct
 # resume value costs, and a value with no line reads as zero, so a deleted line has to fail rather
 # than pass as "nothing to check". The run directory is the gate's own (a prior
@@ -3019,6 +3041,28 @@ PY_MUT
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_cleanup"
 fi
 
+# Call-result load at the delivery point: the readers of the two-loop skippable pin cannot share a
+# preheader, so the token has to name the delivery's resume. A container token on that line is the
+# preheader answer the pin exists to distinguish from, and the gate has to refuse it.
+prepare call_result_load_delivery
+if [ -z "$call_result_run" ]; then
+    echo "SWEEP SKIP call_result_load_delivery: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$call_result_run/." "$T/call_result_load_delivery/"
+    python3 - "$T/call_result_load_delivery" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-call-result-load-two-loops-skippable.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=delivery" not in text:
+    sys.exit("the skippable-loops pin no longer reports a delivery anchor")
+log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=container"))
+PY
+    expect_red call_result_load_delivery 'anchor_kind=container, expected delivery' \
+        python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_delivery"
+fi
+
 # Parameter-load placement: the transcript and the IR are two halves of one decision, so each pin is
 # doctored on the half it reads. This gate also compares two sources' anchors, which means a doctored
 # log can make the halves disagree without touching an instruction.
@@ -3092,6 +3136,27 @@ log.write_text(text.replace("uses=2 loads=1", "uses=2 loads=2", 1))
 PY
     expect_red zfn_param_load_two_loops 'loads=2, expected 1' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops"
+fi
+
+# The branch pin is the same question for a parameter: one load in front of the `if` serves the arm
+# reader and the join reader, so putting a second load back into the event has to fail.
+prepare zfn_param_load_branch
+if [ -z "$zfn_param_run" ]; then
+    echo "SWEEP SKIP zfn_param_load_branch: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_param_run/." "$T/zfn_param_load_branch/"
+    python3 - "$T/zfn_param_load_branch" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-param-branch-merge.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=branch uses=2 loads=1" not in text:
+    sys.exit("the parameter branch pin no longer reports one shared load")
+log.write_text(text.replace("anchor_kind=branch uses=2 loads=1", "anchor_kind=branch uses=2 loads=2"))
+PY
+    expect_red zfn_param_load_branch 'loads=2, expected 1' \
+        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_branch"
 fi
 
 # Value-container load placement: the gate's whole subject is the number of loads through the

@@ -10,15 +10,16 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-**当前处理顺序（用户裁定 2026-12-01）**：非 reader 锚点 → zfn 调试信息。计数口径的只读仪器、
-preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组、`alloc` 的同段单
-store load 转发与通用 `cleanup_entry` 锚点（单写槽的写点支配 owning zcall 证明）已落地；
-`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+**当前处理顺序（用户裁定 2026-12-01）**：zfn 调试信息。计数口径的只读仪器、preheader 之后的二次
+收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组、`alloc` 的同段单 store load 转发、通用
+`cleanup_entry` 锚点（单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、
+交付恢复点的 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
-  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`），以及
-  `frame.params`（`SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／
-  entry／cleanup_entry 四个锚点）。两条路径共用 `partitionReaders` 与 `appendCleanupGroup`：
+  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
+  `mergeBranchGroups`／`mergeDeliveryGroups`），以及 `frame.params`（`SlotLoads.insertSlotLoads`：
+  `SlotWrite`／`SlotAvailability` 模型，body／container／entry／cleanup_entry／branch 五个锚点）。
+  两条路径共用 `partitionReaders`、`appendCleanupGroup` 与两个合成锚点的判据：
   cleanup body 的 reader 不与域外 reader 共组，可用性由来源的 `CleanupProof` 给出（形参
   `unconditional`、单写点来源 `write_dominates_site`、resume value `none`）。`value_container` 的同
   body 共同锚点走 `placeSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；它的 cleanup
@@ -29,34 +30,6 @@ store load 转发与通用 `cleanup_entry` 锚点（单写槽的写点支配 own
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
   load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
-
-### 非 reader 锚点：交付续点与服务分支
-
-- **现状**：`SpliceTables.LoadsBefore` 的落点目前只有 reader、cleanup body 首成员、容器 preheader
-  三种；交付续点与服务分支不在其中。交付类来源（`.stack` call result、`yield_direct` 的 payload）在
-  交付续点后若有多个组，只能每组从自己的 reader 起一条；`groupByBody` 也不会用交付续点或分支指令当
-  锚点。效果：
-  - `.stack` call result 在两个顺序循环各读一次：两个 preheader load；压在调用续点后的第一条 load
-    就能服务两者。
-  - 同一个 spilled register value 在一个 `if` 臂内读一次、在 join 之后必读一次：taken 路径两条
-    load；压在 `cond_br` 之前的一条就能服务两者，not-taken 路径次数不变。
-- **机理**：`groupByBody` 的 anchor 只来自 reader；`preheaderFor` 只把组移到容器。`cond_br` 的
-  owner、`zcall`/`@yield` 的 continuation 位置都在 body tree／emission order 里，但放置规则没有把它
-  当作可注册的锚点。分支形状与 `closed-issues.md` 的“兄弟臂”不同：兄弟臂互斥，当前 per-arm 在动态
-  次数上已经最优；这里是“条件臂 + join 后必执行 reader”，合并不会让任何路径变差。
-- **候选修法**：增加“交付续点”和“服务分支”两类非 reader 锚点。交付续点要有“至少一个 reader 被它
-  支配”的证明；分支点要有“该分支支配臂内 reader 与 join reader”的证明。两者都必须保留
-  `anchorReachesInSegment`（锚点到每个组员无挂起点），并且对“没有 reader 的路径”说明代价：交付续点
-  可能比 reader 锚点更投机，除非像本形状一样能证明 join／后续路径必读。
-- **验收与钉子**：两个形状各一个 pin：`.stack` 两循环只允许一条续点 load；`if` 臂 + join 只允许一条
-  分支前 load。`register-value-load`／`call-result-load` 的 `anchor_kind` 是闭集，新增锚点要同步
-  `check-log-schema.py`、`failure-handling.md` 与对应门；`SpliceTables.LoadsBefore` 的落点注释也要改。
-  语义钉子已转正：`tests/zfn-call-result-load-two-loops.zig`（续点）、
-  `tests/zfn-register-value-load-branch-merge.zig`（分支点）；load 数钉待实现时补。
-  分支锚点是对 `closed-issues.md`“分支汇合处的共同支配点（帧槽 load 的规则 C）”的补充：该行已判定
-  “两臂互斥”不合并，本条是“条件臂 + join 后必执行 reader”的不同形状，不按那一行直接关闭。
-- **live range 代价**：交付续点 load 从续点活到最后一个 reader，分支点 load 从分支活到 join；动态次数
-  下降，live range 变长。是否采纳取决于“这条路径必读”的证明强度，不能只按静态条数合并。
 
 ### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
 
@@ -114,7 +87,7 @@ store load 转发与通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
   | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 是（早于 defer 的已完成调用；写点支配 owning zcall） |
   | call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
-  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 是（捕获值；按投递点；cleanup 体内投递不可） |
+  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 否（仍 per-reader；见上一条） |
   | alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
   | alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（多 store；cleanup 体内 store 也不可） |
   | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
@@ -127,9 +100,12 @@ store load 转发与通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   每 drive 或每检查一次，不进这个引擎；delivery 目的地的 param 重读属于 param 源，只有 entry/prologue
   load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
   resume 源，可服务同段 reader；用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
-- **合法锚点**：direct（同段直接引用 `Air.Inst.Ref`）、reader、entry、cleanup_entry、preheader、continuation／delivery、
-  branch。后两类要有“每个路径至少一个 reader”或“join 必读”的证明；只有 preheader 作为主动频率
-  例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
+- **合法锚点**：direct（同段直接引用 `Air.Inst.Ref`）、reader、entry、cleanup_entry、preheader（容器），
+  以及两个**合成**点：branch（组员所在条件臂的 `cond_br`）与 delivery（来源写点恢复到的指令）。
+  branch／delivery 都按名字取（body tree 属主链／`SuspensionGraph.resumeOf`），判据仍是
+  `anchorDominatesReader` + `anchorReachesInSegment`，并且只在“换掉至少两条 load、且某条路径确实读到
+  两个组的读者”时成立（`groupsReadTwice`）；没有路径读到两组的形状仍各留一条（兄弟臂判词）。
+  只有 preheader 是主动的频率例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
   value_container 是“每路径单写”的扩展；`alloc` 的单 store 形状另走一条不共享、只前向替换的窄规则；
   其余来源先要有新的写点模型，不能按单一 def 硬套。
@@ -460,15 +436,15 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `441abb593cbd679e40253dac85dfbbe876cae203254d2afa45e1e7aa6e11b76b`
+指纹 `fa3b29ee5393a99267d229296c4881f003ecdc3bb1b43cf4846718367935e186`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **768/768 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **770/770 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**154/154**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**157/157**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继

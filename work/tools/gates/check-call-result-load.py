@@ -42,8 +42,10 @@ once per task. Fourteen pins state those shapes:
     `break`, and a second reader follows the block. The block reader's load dominates the parent
     read, so the two share it across the body boundary;
   * `zfn-call-result-load-labeled-block-break`: the same block with its only `break` before the
-    block reader. The break reaches the parent read without running the block reader, so the two
-    keep one load each; the case pins that the block boundary is not shared blindly;
+    block reader. The break reaches the parent read without running the block reader, so the block
+    reader cannot anchor the parent read; the answer is the call's resume point, which both reads
+    reach, and the case pins that the block boundary is not shared blindly -- the load stands
+    outside the block instead of moving to the reader inside it;
   * `zfn-call-result-load-parent-arm`: a reader before an `if` and a reader in its arm. The parent
     reader's load dominates the arm, so the arm joins it instead of opening a body of its own;
   * `zfn-call-result-load-parent-loop`: a reader before a loop and a reader in the loop body. The
@@ -55,7 +57,11 @@ once per task. Fourteen pins state those shapes:
     arm;
   * `cancel-cleanup-call-result-inner-loop`: a reader inside a loop the cleanup runs. The load stands
     at the cleanup's entry, not in the loop body, so the slot is read once per task instead of once
-    per iteration; the case pins the load's block and that the loop body only reads it.
+    per iteration; the case pins the load's block and that the loop body only reads it;
+  * `zfn-call-result-load-two-loops-skippable`: the two loops of the pin above, with the first one
+    behind a conditional. Its preheader does not dominate the second loop's, so the merge cannot fold
+    them; both readers reach the call's resume point, which carries one load instead. The case pins
+    that the load is not a preheader and that its block reaches both readers.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -100,8 +106,10 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # the shape whose position the gate also pins: `shared` (one load for several readers), `per_arm`
 # (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
 # hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
-# own loads in distinct blocks), `cleanup_arms` (one load at a cleanup entry for two arms) and
-# `cleanup_loop` (a cleanup entry load outside the loop that reads it).
+# own loads in distinct blocks), `two_loops` (one preheader load for two loops behind the call),
+# `delivery` (one load at the call's resume point for readers the preheaders cannot share),
+# `cleanup_arms` (one load at a cleanup entry for two arms) and `cleanup_loop` (a cleanup entry load
+# outside the loop that reads it).
 CASES = (
     ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -111,10 +119,11 @@ CASES = (
     ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
     ("zfn-call-result-load-dispatch", (2, 1), "body_first", "shared_slot"),
     ("zfn-call-result-load-labeled-block", (2, 1), "body_first", "shared"),
-    ("zfn-call-result-load-labeled-block-break", (2, 2), "def_reader", "split_body"),
+    ("zfn-call-result-load-labeled-block-break", (2, 1), "delivery", "delivery"),
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-two-loops", (2, 1), "container", "two_loops"),
+    ("zfn-call-result-load-two-loops-skippable", (2, 1), "delivery", "delivery"),
     ("cancel-cleanup-call-result-arm-reads", (4, 3), "continuation", "cleanup_arms"),
     ("cancel-cleanup-call-result-inner-loop", (2, 2), "container", "cleanup_loop"),
 )
@@ -464,6 +473,34 @@ def main(argv: list[str]) -> int:
                     sys.exit(
                         f"{case}: {result}: the readers are in {len(loops)} loop(s), expected two "
                         "sequential loops sharing the load"
+                    )
+            elif shape == "delivery":
+                # The readers sit in bodies no single preheader covers -- two loops the first of
+                # which is behind a conditional, or a block whose `break` bypasses its reader -- so
+                # the one load the case pins rides at the call's resume point: not on a preheader,
+                # and reaching every reader from its own block.
+                if start <= 0:
+                    sys.exit(
+                        f"{case}: {result}: the load stands in the entry block, so it is not at the "
+                        "call's resume point"
+                    )
+                if preheader_head(lines, index) is not None:
+                    sys.exit(
+                        f"{case}: {result}: the load's block is a loop preheader, so the readers "
+                        "still took the preheader answer instead of the delivery point"
+                    )
+                read_blocks = {block_of_line(lines, line) for line in consumers}
+                if len(read_blocks) < 2:
+                    sys.exit(
+                        f"{case}: {result} is read in one block, so it is not the shared load the "
+                        "delivery point exists for"
+                    )
+                reachable = reachable_blocks(lines, block_of_line(lines, index))
+                missed = sorted(read_blocks - reachable - {block_of_line(lines, index)})
+                if missed:
+                    sys.exit(
+                        f"{case}: {result} does not reach {missed} from its own block, so it cannot "
+                        "be the load those readers share"
                     )
             elif shape == "cleanup_arms" or shape == "cleanup_loop":
                 # The result is read in a cancel cleanup. One load can serve every reader in the
