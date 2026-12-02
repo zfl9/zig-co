@@ -102,13 +102,13 @@ CASES = (
     ("zfn-register-value-load-yield-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
     ("zfn-register-value-load-zcall-between", ((2, 2), (1, 1)), {"def_reader"}, "reader"),
     ("zfn-register-value-load-if-arms", ((2, 2),), {"def_reader"}, "reader"),
-    ("zfn-register-value-load-loop-body", ((2, 1),), {"container"}, "preheader"),
+    ("zfn-register-value-load-loop-body", ((2, 1),), {"cycle_container"}, "preheader"),
     ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-branch-merge", ((2, 1),), {"branch"}, "branch"),
     ("cancel-cleanup-spill-arm-reads", ((4, 3),), {"def_reader"}, "cleanup_arms"),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "cleanup_entry", "branch"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "cleanup_entry", "branch"}
 EVENT = re.compile(
     r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )

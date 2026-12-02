@@ -69,14 +69,14 @@ pub const BodyKind = enum {
     /// owner is that site's `z_call` instruction, and the member range lives in the site's payload.
     cleanup_body,
 
-    /// The container's name in a `body-walk-<name>-body` origin. Only the three container kinds
+    /// The body container's name in a `body-walk-<name>-body` origin. Only the three container kinds
     /// reach `emitChild`; any other kind is a registration mistake, not a log value.
-    pub fn containerToken(self: BodyKind) []const u8 {
+    pub fn bodyContainerToken(self: BodyKind) []const u8 {
         return switch (self) {
             .block_body => "block",
             .loop_body => "loop",
             .inline_body => "inline",
-            else => abortCompilation("body kind {s} has no container token", .{@tagName(self)}),
+            else => abortCompilation("body kind {s} has no body container token", .{@tagName(self)}),
         };
     }
 };

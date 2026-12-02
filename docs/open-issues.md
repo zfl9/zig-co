@@ -18,7 +18,7 @@
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
   `mergeBranchGroups`／`mergeDeliveryGroups`），以及 `frame.params`（`SlotLoads.insertSlotLoads`：
-  `SlotWrite`／`SlotAvailability` 模型，body／container／entry／cleanup_entry／branch 五个锚点）。
+  `SlotWrite`／`SlotAvailability` 模型，body／cycle_container／entry／cleanup_entry／branch 五个锚点）。
   两条路径共用 `partitionReaders`、`appendCleanupGroup` 与两个合成锚点的判据：
   cleanup body 的 reader 不与域外 reader 共组，可用性由来源的 `CleanupProof` 给出（形参
   `unconditional`、单写点来源 `write_dominates_site`、resume value `none`）。`value_container` 的同
@@ -27,53 +27,9 @@
   不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
-- `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
+- `param-load` 现在覆盖参数的全部 reader（含 cleanup），值容器的读回 load 与 `alloc` 的用户
   load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
-
-### `anchor_kind=container` 更名为 `cycle_container`（container 词汇清点）
-
-- **状态**：open，只记录方向与判据，暂不实施；改名不改 lowering 判据，只改日志 token、读它的门与
-  文档命名。
-- **现状**：`anchor_kind=container` 指 `SlotLoads.preheaderFor` 经 `EmissionOrder.cycleContainer`
-  选出的 `.loop`／`.loop_switch_br`；load 挂在该容器指令之前（文档里的 preheader），既不是
-  `value_container` 的槽，也不是 `TagSets.isContainer` 那组 block／loop／cond／try／switch 容器的统称。
-  `src/z_lowering/` 里 bare `container` 同时承载这三类含义（2026-12-02 读数：
-  `rg -n "container|Container" src/z_lowering` 命中 452 行），值容器路径里还有
-  `serveContainerReads`／`containerSlotPtr`／`CallResultTarget.container` 等同名缩写。
-- **建议**：枚举 field 与日志 token 取 `cycle_container`，与 `cycleContainer`、`hasCycleWithinDrive`
-  同族，并沿用 `branch`／`delivery` 那种“命名承载 load 的锚点指令”的一致性。`cycle_preheader`
-  是次选（描述落点，但 `anchor` 字段仍报容器指令，loop-switch 头也不是典型 preheader）；不要用
-  裸 `cycle`／`preheader`／`loop`，分别失之于太泛、与 `preheaderFor` 证明混淆、漏掉 `.loop_switch_br`。
-- **同步面**：`SlotLoads.LoadAnchorKind.token()`、四个 `check-*load.py` 的期望集合与
-  `sweep-gate-teeth.sh` 的 token 改写案例；`failure-handling.md`／`maintenance.md`／`glossary.md`
-  与 perf baseline／discussions 里作为当前锚点名出现的引用按改名工具规则同步，dated reading 保留其
-  测量口径。枚举标识符用 `work/tools/rename-identifiers.py` 改，字符串与 prose 定点同步，禁止
-  `sed -i` 全仓替换。
-- **词汇清点**：上一条的三类含义在 `src/z_lowering/` 都有稳定用法，不是大范围语义滥用：
-  - 通用 body container：`TagSets.container`／`isContainer`、`BodyKind.containerToken`、`FlatPlan`
-    join label、`EmittedBody` head／framing；这组定义清楚，保持原义。
-  - 值容器槽：`value_container*`、`serveContainerReads`、`containerSlotPtr`、
-    `PlacementAudit.valueContainer`、`CallResultTarget.container`、`ResultReader.container`；这组也站得住，
-    但局部常缩写成 bare `container`，要靠上下文区分。
-  - cycle container：`cycleContainer`、`preheaderFor`、`anchor_kind=container`；唯一暴露成日志 token 的
-    bare 词，是改名的主要对象。
-- **局部热点**：`SlotLoads.zig` 三类同文件（`LoadAnchorKind.container`／`ZeroWidthOrigin.container`／
-  “`block` container inside arm”）；`BodyPrologue.zig` 的 `container preheaders` 与
-  `serveContainerReads`／`containerSlotPtr` 相邻；`PlanTables.zig` 的 `ResultReader.container`／
-  `CallResultTarget.container` 与通用 body 注释同文件；`SlotLayout.zig` 的局部 `container` 变量基本都是
-  值容器 tally。整理只把确实造成误读的局部名与注释改成限定名，不批量重排，也不改
-  `TagSets.isContainer`／`BodyKind` 的既有语义。
-- **命名约定**：后续统一为“跨作用域名字不用裸 `container`”，覆盖类型名、enum field、函数名／API 与
-  日志 token；这里的问题不是把长词截短，而是省略了 `value`／`cycle`／`body` 这类限定词。唯一豁免是
-  无歧义的 local 变量在短作用域内可继续叫 `container`。值容器路径的
-  `serveContainerReads`／`containerSlotPtr`／`collectContainerWrites`／`CallResultTarget.container`／
-  `ResultReader.container` 都在统一集里：函数名写成带 `ValueContainer` 的名字，enum field 按所属类型
-  改成 `value_container`。`TagSets.isContainer`／`BodyKind.containerToken` 的通用 body container 语义保留，
-  名字在清点时按同一规则决定是否加 `Body` 限定。
-- **验收**：改名后 pre-opt IR 的 load 位置、`(readers, loads, anchor_kind)` pin 与运行结果不变；
-  门 `glossary`／`log-schema`／`register-value-load`／`resume-value-load`／`call-result-load`／
-  `zfn-param-load` 全绿，仓库里没有作为当前锚点名的 `anchor_kind=container`。
 
 ### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
 
@@ -224,15 +180,16 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `313cde84a5497e9b8166ccded684a96ab59dad53f10bfcca912f260ffbfa0cfa`
+指纹 `f54feaf322007b19132737cc43a39a4e9f9fcb4f4b0103bb1099fa8587afb7a7`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
-本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+本水线的读数（2026-12-03）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **771/771 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本指纹起 load 事件的 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
+本指纹起 preheader 锚点的日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
 load 事件覆盖 `param-load`（含 `cleanup_entry` 行）、`register-value-load`、`call-result-load`、
 `resume-value-load`、`value-container-load` 与 `alloc-load`；`.direct` call result 没有 pass load，
 不报 load 事件。`param-cleanup-load` 已并入 `param-load`。
@@ -256,7 +213,7 @@ safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
 `call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
 resume 门同时管 frame 与 direct 两个 gear（含 `@yield` 后接 `switch` 的 `delivery` pin），param 门管
-entry／body／container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
+entry／body／cycle_container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
 由沿属主链找到的 branch 收口），call-result 门管前向收口一例（`two_loops`）、两个合成锚点各一例
 （`two-loops-skippable` 的 branch 与 `labeled-block-break` 的 delivery）与 cleanup 两例，
 container 门管 `.stack`／`.frame` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；

@@ -180,7 +180,7 @@ const SlotReadSummary = struct {
 /// resume value or a framed call result is filled at the continuation the reader follows, so its
 /// unshared load names that read. `body_first` is an anchor at the earliest reader of a body that
 /// dominates the rest of its group (the group may include readers in a child or parent body); every
-/// source that gets this far produces it. `container` is the preheader of a cycle container, which
+/// source that gets this far produces it. `cycle_container` is the preheader of a cycle container, which
 /// only a source that can prove the slot is not rewritten by a re-entry takes: the frame-slot and
 /// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
 /// because a re-entry writes the dispatch slot again.
@@ -205,7 +205,7 @@ const LoadAnchorKind = enum {
     def_reader,
     continuation,
     body_first,
-    container,
+    cycle_container,
     entry,
     cleanup_entry,
     branch,
@@ -216,7 +216,7 @@ const LoadAnchorKind = enum {
             .def_reader => "def_reader",
             .continuation => "continuation",
             .body_first => "body_first",
-            .container => "container",
+            .cycle_container => "cycle_container",
             .entry => "entry",
             .cleanup_entry => "cleanup_entry",
             .branch => "branch",
@@ -347,7 +347,7 @@ const ReadSource = union(enum) {
 /// value with runtime bits are absent for a different reason: their placement hands `serveReads` a
 /// slot, so they never ask this question.
 const ZeroWidthOrigin = enum {
-    container,
+    value_container,
     z_inst,
 };
 
@@ -474,7 +474,7 @@ pub fn insertSlotLoads(
         switch (try self.preheaderFor(group, spec.write, entry_root)) {
             .chosen => |container| {
                 group.anchor = .{ .inst = container };
-                group.kind = .container;
+                group.kind = .cycle_container;
             },
             .refused => |reason| {
                 if (!spec.availability.at_entry) continue;
@@ -530,11 +530,11 @@ pub fn insertSlotLoads(
     }
 
     const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &groups, null);
-    // A container first load is admissible by construction; an entry first load carries the
+    // A cycle-container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
     const reason: ?PreheaderVerdict = switch (load.kind) {
         .entry => entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
-        .container => .admissible,
+        .cycle_container => .admissible,
         else => null,
     };
     return .{ .load = load, .reason = reason, .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa) };
@@ -687,7 +687,7 @@ pub fn groupReaders(
         switch (try self.preheaderFor(group, write, entry_root)) {
             .chosen => |container| {
                 group.anchor = .{ .inst = container };
-                group.kind = .container;
+                group.kind = .cycle_container;
             },
             .refused, .ineligible => {},
         }
@@ -1125,18 +1125,18 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
 /// `anchor_kind`, not the code.
 fn preheaderAdmissible(
     self: SlotLoads,
-    container: Air.Inst.Index,
+    cycle_container: Air.Inst.Index,
     member: Air.Inst.Index,
     entry_root: u32,
 ) PreheaderVerdict {
-    if (member == container) return .admissible;
+    if (member == cycle_container) return .admissible;
     const pos_of = &self.emission_order.pos_of;
-    const container_node = pos_of.get(container) orelse
+    const cycle_container_node = pos_of.get(cycle_container) orelse
         abortCompilation("a cycle container is not in the emission order: inst={d}", .{
-            @intFromEnum(container),
+            @intFromEnum(cycle_container),
         });
-    if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return .root_not_before;
-    if (!self.graph.anchorReachesInSegment(pos_of, container, member)) return .anchor_crosses_suspend;
+    if (!self.graph.driveRootsAtOrBefore(entry_root, cycle_container_node)) return .root_not_before;
+    if (!self.graph.anchorReachesInSegment(pos_of, cycle_container, member)) return .anchor_crosses_suspend;
     return .admissible;
 }
 
@@ -1156,7 +1156,7 @@ fn preheaderAdmissible(
 /// iteration, and the write that fills the slot runs at least as often.
 fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, entry_root: u32) FailureChannel.Error!PreheaderOutcome {
     const pos_of = &self.emission_order.pos_of;
-    var container: ?Air.Inst.Index = null;
+    var cycle_container: ?Air.Inst.Index = null;
     for (group.members.items) |member| {
         // A cleanup body is entered by the cancel arm, which is not a drive; the shared graph
         // deliberately has no edge into it, and `cycleContainer` refuses the query. Readers there
@@ -1170,14 +1170,14 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (!self.graph.hasCycleWithinDrive(node)) return .ineligible;
         const found = self.emission_order.cycleContainer(member);
-        if (container) |known| {
+        if (cycle_container) |known| {
             if (known != found) return .ineligible;
         } else {
-            container = found;
+            cycle_container = found;
         }
     }
-    const found = container orelse return .ineligible;
-    const container_node = pos_of.get(found) orelse
+    const found = cycle_container orelse return .ineligible;
+    const cycle_container_node = pos_of.get(found) orelse
         abortCompilation("a cycle container is not in the emission order: inst={d}", .{@intFromEnum(found)});
     // The load runs in front of the container instruction, so the write that fills the slot has to
     // be behind that point. A definition inside the container body is laid after the container
@@ -1185,7 +1185,7 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
     const write_after_container = switch (write) {
         .before_body => false,
         .at => |inst| (pos_of.get(inst) orelse
-            abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= container_node,
+            abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= cycle_container_node,
     };
     if (write_after_container) return .ineligible;
     for (group.members.items) |member| {
@@ -1328,7 +1328,7 @@ pub fn serveReads(
             // Pick the literal here: the enum value is runtime, but both tokens are static and the
             // origin helper takes a comptime token so its log record and Failure cannot drift.
             return switch (origin) {
-                .container => self.failures.refuse(FailureChannel.decodeAirFailure("container-reads")),
+                .value_container => self.failures.refuse(FailureChannel.decodeAirFailure("value-container-reads")),
                 .z_inst => self.failures.refuse(FailureChannel.decodeAirFailure("zero-width-reads")),
             };
         },

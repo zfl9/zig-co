@@ -17,7 +17,7 @@
 | `unreachable` | 0 | **本 pass 禁用**：release 构建里是未定义行为（见下文那一节）。 | — |
 | `.?` | 0 | **本 pass 禁用**：`x.?` 就是 `x orelse unreachable`，与上一行同一个承诺、同一个 release 行为。查表站位一律 `requirePresent`，其余值位置用 `abortCompilation`。门 `unwrap` 读整份 pass 源码（注释与字面量先抹空、`test` 声明按源码索引的 span 豁免）并双向证明豁免仍可用。 | — |
 
-`return false` 的处数包含大量普通谓词（`SlotLayout.Placement.valueContainerStaysInSegment`、`brNamesContainer` 等），
+`return false` 的处数包含大量普通谓词（`SlotLayout.Placement.valueContainerStaysInSegment`、`brNamesValueContainer` 等），
 不能当作失败模式数；`alwaysAssert` 与 `abortCompilation` 的数字是当前调用点，不是契约。
 `assert*` 是高层具名断言（`assertBodyShape`、`assertMatches` 等），失败也走
 `abortCompilation`；它们不是基础原语，不单列计数。
@@ -101,7 +101,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
    `internal.decode`；验自己刚写出来的东西失败 → `internal.check`。
 5. 同一事实只能有一个通道。改代码时 grep 同一句读取或同一个 origin：两处不一致，至少一处是陈旧的。
 
-图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`containerContinuation`、`containerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
+图构造读同一张 body tree 时也走这条规则：`EmissionOrder.bodyEntry`（体表查询，归它读的那两张表所在处）与 `SuspensionGraph.build` 的 `fallThrough`、`fallOffBody`、`bodyContainerContinuation`、`bodyContainerEntry` 返回 `?u32`，`null` 由调用点按 `suspension-graph-<step>` 记 `.decode.air` 并返回 `Failure`；`SpawnSite.decode` 在拷贝后第二次读 callee 类型时由 `errdefer site.deinit` 释放副本，再走同一条 `spawnRefusal`。不改分类的站点保持原分类：`decode` 的阶段级 `decode` origin、其余 `spawnRefusal` 的 `.decode.spawn`、`internal.unlowered_z_inst` 的 fallback，以及 `shape.instruction` 只对四个 builtin 有措辞。仍然 panic 的是带不回去的站点：`lowerZFnBodyInner` 的顺序/记账矛盾、`lowerFnBody` 的前置条件、frame layout 与 task head 的 `alwaysAssert`——它们没有 `Failure` 成员可装或没有函数级定位。
 
 **用户报文的写法**：同一类“这里不允许”统一成 `is not allowed in/outside …`；带主语与单复数
 （`@spawn args: expected 1 argument, found 2`），args／target 还带 found 类型；递归拒绝补 note：
@@ -361,7 +361,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
 - 四个 `*_load` 事件（`param-load`／`register-value-load`／`resume-value-load`／`call-result-load`）共用
   `src/z_lowering/SlotLoads.zig` 的八项 `LoadAnchorKind` 枚举：`def_reader`／`continuation`／
-  `body_first`／`container`／`entry`／`cleanup_entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
+  `body_first`／`cycle_container`／`entry`／`cleanup_entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
   可产生的子集，不是枚举全集。`anchor` 是该定义第一条 load 所在组的落点：指令锚点报那条 AIR 指令，
   `cleanup_entry` 报 cleanup body 首成员，`entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报
   最早那条，`loads` 数全部。形参的 cleanup 组若不是最早，由同一 `param-load` 事件补一条
@@ -371,12 +371,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   —— 每个有 reader 的形参按 `(def, body)` 一行：`body_id` 是普通 body 或 cleanup body，`anchor`
   是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是 cleanup body 的
   首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／`body_first`／
-  `container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条
+  `cycle_container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条
   `anchor_kind=cleanup_entry` 行，每条报自己的 `body_id` 与 `loads=1`；参数已经有 entry load 时
   cleanup 组复用它，没有额外行（`zfn-param-cleanup-loop` 与 `zfn-param-cleanup-multi-root` 钉复用形状）。
   `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余普通组
   全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
-  `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `container`（`admissible`）时出现。
+  `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `cycle_container`（`admissible`）时出现。
   它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`zfn-param-load` 门钉落点。
   该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
   行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
@@ -387,7 +387,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`register-value-placement` 数的是放置，不是 load）。
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
   `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
-  服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`container`（环容器的 preheader
+  服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`cycle_container`（环容器的 preheader
   一条 load 服务整个 drive 内重复的组）、`branch`（条件分支：组员分处臂内与臂外、且某条路径读到两个组时，
   一条 load 压在分支前；这个分支沿属主链穿过 `block`／`loop` body 找到，臂不需要直接持有锚点）。
   一个定义的 load 分处多个锚点时，这一行报最早的那一条，
@@ -398,7 +398,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   字段含义与 `register-value-load` 相同，同样只在至少铺一条 load 时打印。未共享的帧放置报
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
-  block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
+  block/父体 reader）与 `cycle_container`（环 preheader，drive 内重复的组）也都在这个事件里。
   `cleanup_entry` 与 `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报
   `cleanup_entry`。`delivery`（恢复点）要成立得有一条路径读到两个组的读者：
@@ -418,7 +418,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   另两个 load 事件相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
-  register value 相同的分组，报 `body_first`／`container`／`def_reader`／`branch`（`.frame` 的未共享
+  register value 相同的分组，报 `body_first`／`cycle_container`／`def_reader`／`branch`（`.frame` 的未共享
   锚点报 `continuation`；条件分支沿属主链穿过臂内的 `block`／`loop` body，`labeled-block-break`
   这种没有条件分支可用的形状在恢复点报 `delivery`）；cleanup body 的 reader 在写点（call 站点）支配 owning `z_call` 时共读首成员的一条
   `cleanup_entry` load；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
@@ -491,7 +491,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
-  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`container`／`register_value`／`alloc`）。
+  （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`value_container`／`register_value`／`alloc`）。
   它不是 `FrameSlotSource` 的镜面：调用结果与 resume 值共用 `z_value`，因为它们共用同一句 segment
   查询，而它们在帧里落两个不同的来源。本 pass 只有两个挂起原语 `@yield` 与 `zcall`，所以 `suspend`
   就是准确的词，也与 `z-spec.md` §3.1 “跨挂起存活”那句同源。这行只在**发射序看不出的那一种**上打：

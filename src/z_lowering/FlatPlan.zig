@@ -128,7 +128,7 @@ pub fn build(
             // `.loop_body` without one means the two tables disagree and the back edge it is the
             // target of would dangle.
             const owner = body_info.owner orelse abortCompilation(
-                "loop body without an owner container: body={d}",
+                "loop body without an owner body container: body={d}",
                 .{body_id},
             );
             try plan.loop_body_of.put(gpa, owner, @intCast(body_id));
@@ -141,7 +141,7 @@ pub fn build(
         var member_cursor = BodyTree.tabledBodyRef(sema, body_tree, @intCast(body_id)).cursor();
         while (member_cursor.next()) |inst| {
             const tag = tags[@intFromEnum(inst)];
-            if (TagSets.isContainer(tag)) {
+            if (TagSets.isBodyContainer(tag)) {
                 try plan.join_label_of.put(gpa, inst, plan.label_count);
                 plan.label_count += 1;
             }

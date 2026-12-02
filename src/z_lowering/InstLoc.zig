@@ -1,11 +1,11 @@
 //! Instruction location and write-back in the lowering pass.
 //!
-//! The locatable body set is `(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold})
+//! The locatable body set is `(TagSets.body_container_tags - {try, try_cold, try_ptr, try_ptr_cold})
 //! ∪ {z_call}`: a try body is not a located instruction body -- its members belong to a path the
 //! emitter lays down from the try payload, and a write-back that guessed its header shape would
 //! rewrite a body nobody located -- and a cancel cleanup is hosted by the `z_call` site whose
 //! cancel arm enters it, not by a value container. Both walkers must reach exactly this set, which
-//! `check-body-container-lockstep.py` derives from `TagSets.container` rather than from a list an
+//! `check-body-container-lockstep.py` derives from `TagSets.body_container_tags` rather than from a list an
 //! author maintains.
 //!
 //! Read-only up to `writeBodyAt`: locating hands out `InstLoc` values (plain offsets and enums),
@@ -357,7 +357,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
 /// Members of the single body a value container owns: `block`, `loop` or `inline_block`. The
 /// container kinds are the closed set `singleBodyWindow` accepts; every other owner reads its body
 /// through its own arm (cond arms, switch arms, cleanup sites).
-fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
+fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
     return AirView.borrowBody(sema, window.start, window.len);
 }
@@ -369,7 +369,7 @@ fn containerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 /// The `@intCast` into a `u32` body length is the AIR payload's own width (`Air.Block.payload` and
 /// `Air.DbgInlineBlock` both hold a `u32` offset), so a longer member list has no representation
 /// to truncate into: `air_extra` could not hold one past `maxInt(u32)`.
-fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
+fn writeValueContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     if (AirView.tagOf(sema, owner) == .dbg_inline_block) {
         const func = AirView.headerOf(sema, Air.DbgInlineBlock, owner, AirView.dataOf(sema, owner).ty_pl.payload).data.func;
@@ -416,7 +416,7 @@ pub fn bodyContaining(sema: *const Sema, inst_loc: InstLoc) BodyRef {
             // before the handle is built.
             return AirView.mainBodyRef(sema);
         },
-        .block_body, .loop_body, .inline_body => return containerBody(sema, bodyOwner(inst_loc)),
+        .block_body, .loop_body, .inline_body => return valueContainerBody(sema, bodyOwner(inst_loc)),
         .then_body, .else_body => return condArmOf(sema, bodyOwner(inst_loc), inst_loc.body_kind),
         .case_body, .switch_else_body => {
             const owner = bodyOwner(inst_loc);
@@ -571,7 +571,7 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
             return;
         },
         .block_body, .loop_body, .inline_body => {
-            return writeContainerBody(sema, bodyOwner(location), replacement);
+            return writeValueContainerBody(sema, bodyOwner(location), replacement);
         },
         .then_body, .else_body => return writeCondArmBody(sema, location, replacement),
         .case_body, .switch_else_body => {

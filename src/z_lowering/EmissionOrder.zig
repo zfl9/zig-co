@@ -49,7 +49,7 @@ const log = FailureChannel.log;
 /// reads, and a tag the recording does not reach is a path no later fallback can recover. A new
 /// suspend point is recorded in `order` and `suspend_points` here and given its continuation by the
 /// plan; the graph numbers it from those two tables. The container gate reads this switch's arms
-/// together with `childrenOf`, `emitBody` and `TagSets.container`, and the operand-walk gate checks
+/// together with `childrenOf`, `emitBody` and `TagSets.body_container_tags`, and the operand-walk gate checks
 /// the user index this order builds; neither infers the descent from this comment.
 ///
 /// The spawn first-call set is derived from this order as well: a spawn's arguments are operands
@@ -432,7 +432,7 @@ pub fn firstMember(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
 }
 
 /// The outermost cycle container that encloses the reader and can carry its preheader load.
-/// A loop-switch head with no outer cycle is its own container: the member hook emits the load
+/// A loop-switch head with no outer cycle is its own cycle container: the member hook emits the load
 /// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
 /// ask only about a reader the graph reports as repeating within one drive, so the answer is
 /// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
@@ -440,7 +440,7 @@ pub fn firstMember(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
 pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst.Index {
     const body_tree = self.body_tree;
     var current = self.bodyOfInst(user);
-    var container: ?Air.Inst.Index = null;
+    var cycle_container: ?Air.Inst.Index = null;
     var steps: usize = 0;
     while (true) {
         if (@as(usize, current) >= body_tree.bodies.items.len) {
@@ -461,7 +461,7 @@ pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst
         }
         const owner = info.owner orelse break;
         switch (AirView.tagOf(self.sema, owner)) {
-            .loop, .loop_switch_br => container = owner,
+            .loop, .loop_switch_br => cycle_container = owner,
             else => {},
         }
         current = body_tree.body_of.get(owner) orelse
@@ -470,9 +470,9 @@ pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst
             });
         steps += 1;
     }
-    if (container) |found| return found;
+    if (cycle_container) |found| return found;
     if (AirView.tagOf(self.sema, user) == .loop_switch_br) return user;
-    abortCompilation("a reader that repeats within a drive has no enclosing loop container: inst={d}", .{
+    abortCompilation("a reader that repeats within a drive has no enclosing cycle container: inst={d}", .{
         @intFromEnum(user),
     });
 }
@@ -489,7 +489,7 @@ const RecordFailure = struct {
         body_members,
         child_body,
         lowered_try,
-        unhandled_container,
+        unhandled_body_container,
     };
 };
 
@@ -576,7 +576,7 @@ fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
     try self.order.append(self.gpa, inst);
     if (AirView.tagOf(self.sema, inst) == .br) {
         const target = AirView.dataOf(self.sema, inst).br.block_inst;
-        if (TagSets.isContainer(AirView.tagOf(self.sema, target))) {
+        if (TagSets.isBodyContainer(AirView.tagOf(self.sema, target))) {
             const entry = try self.branches_of.getOrPut(self.gpa, target);
             if (!entry.found_existing) entry.value_ptr.* = .empty;
             try entry.value_ptr.append(self.gpa, inst);
@@ -723,10 +723,10 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                 if (try self.recordBody(child)) |failure| return failure;
             },
             else => {
-                if (TagSets.isContainer(AirView.tagOf(self.sema, inst))) return .{
+                if (TagSets.isBodyContainer(AirView.tagOf(self.sema, inst))) return .{
                     .body_id = body_id,
                     .inst = inst,
-                    .reason = .unhandled_container,
+                    .reason = .unhandled_body_container,
                 };
                 try self.recordMember(body_id, inst, &previous);
             },

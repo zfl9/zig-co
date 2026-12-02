@@ -69,7 +69,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 三处的查表 miss 都是内部不变量（`abortCompilation`／`alwaysAssert`），没有“缺了就往安全方向倒”
 的默认答案：缺一条边或漏一个节点会把真实的跨挂起读答成同 segment，而静默跳过只把这个错误留在
 后面。安全方向只留给“真存在两种合法结局”的判断（如 `classify` 的 `else => escape`、
-`containerContinuation` 之外的 `.unknown`）。
+`bodyContainerContinuation` 之外的 `.unknown`）。
 
 `EmissionOrder` 与 emitter 的下降面必须一致：`EmissionOrder` 多走一个 tag 会造出 emitter 不发的节点，
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
@@ -84,7 +84,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - **图必须建模语义性省略，并与 emitter 共用同一份判定。** 零宽 switch 的 fold 是 case 列表的省略：操作数
   无运行期位、只有一个可能值时，第一条带 item／range 的 case 就是全部执行路径。emitter 只发一条分支；
   图若仍按 case 列表派生每条 prong 与 else 的边，就描述了没有 drive 会走的控制流，而关安全检查时 Sema
-  的穷尽 switch 用的是**空 else 体**（`wantSafety()` 为假时 `else_body = &.{}`），`containerEntry` 把空体
+  的穷尽 switch 用的是**空 else 体**（`wantSafety()` 为假时 `else_body = &.{}`），`bodyContainerEntry` 把空体
   拼成 fall-through，那条派生边会落到可达的 join 上，“目标不可达即豁免”因此失去落点。判定只有
   `AirView.switchFold` 一处，`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch 臂同读。
 - **豁免按“进入”判断，按压缩后的落点判断会漏。** 图故意没有 cancel 边，清理体的入口由发射出的 cancel
@@ -132,10 +132,10 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `TagSets.container`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
+- `TagSets.body_container_tags`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
-  `(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
+  `(TagSets.body_container_tags - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
   InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
@@ -143,7 +143,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `SuspensionGraph.build`：为 tag 写后继边（body 首位、`join_label_of`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。`check-suspension-graph-arms.py` 从上游
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
-  未知 helper 直接红，派生 container 集必须等于 `TagSets.container`，图的臂必须恰好是
+  未知 helper 直接红，派生 body container 集必须等于 `TagSets.body_container_tags`，图的臂必须恰好是
   （container − lowered try）+ branch + terminator + 两个挂起点，且每个 tag 只能被一条臂回答。
 - 新增携带 Ref 操作数的 tag 时再看两张角色表：`AllocStorage.useRole` 与 `Flow.classify`。两表都不
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`
@@ -166,7 +166,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
 （`cleanup_sites`）；`buildEmissionAnalysis` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
-补上同样的臂，而 `childrenOf`／`isContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
+补上同样的臂，而 `childrenOf`／`isBodyContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 #### 1.2.3 新增 z 原语或隐藏操作数
 
@@ -433,20 +433,20 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   门的 `cleanup_arms`／`cleanup_loop` 钉住（`CleanupProof.write_dominates_site` 的正例两侧）。
   参数槽必须只读。判据本身由 `zfn-param-loop-after-zcall`（形参 `param-load.anchor` 与同一环
   `call-result-load.anchor` 是同一个 id）与 `zfn-param-loop-switch-zcall`（head 形状报
-  `anchor_kind=container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
+  `anchor_kind=cycle_container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
   reader 的 root 判据仍由 `register-value-load` 门的
   `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`
   （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`zfn_param_load_reason`
   （把 head 的 `reason=admissible` 换成 `root-not-before`）、`zfn_param_load_two_loops`
   （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与
   `zfn_param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
-  `container`，属主链上溯判据必须在 event 上变红）。
+  `cycle_container`，属主链上溯判据必须在 event 上变红）。
 - 日志：`param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   每个有 reader 的形参按 `(def, body)` 一行，`anchor` 是这条 load 的落点（`entry` 时是 def 本身，
   `cleanup_entry` 时是 cleanup body 首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／
-  `container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正
+  `cycle_container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正
   铺下的条数（有 entry load 时普通组全部并入，所以通常是 1）；`reason` 只在首条 load 是
-  `entry`（两问之一的否）或 `container`（`admissible`）时出现。cleanup body 真的铺下自己的 load
+  `entry`（两问之一的否）或 `cycle_container`（`admissible`）时出现。cleanup body 真的铺下自己的 load
   时再出一条 `anchor_kind=cleanup_entry` 行，复用 entry load 的组没有这一行。原有的独立
   `param-cleanup-load` 已并入本事件；改字段先改 `log-schema` 与读它的工具。
   `BodyTree.loop_depth`/`enclosing_loop` 已退役，不要按旧词法环写规则。
@@ -551,7 +551,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   （`BodyPrologue.serveDirectYieldReads` → `groupReaders`）：存储是 driver 每次 dispatch 重写的
   payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为它写的那一段里，所以 load 可以
   站在 reader 旁的任意支配点——覆盖该 reader 的最早 anchor（`body_first`，同 body 以及被它支配的
-  block/父体 reader 都算）、drive 内重复的组取环容器 preheader（`container`）、没有覆盖锚点时每
+  block/父体 reader 都算）、drive 内重复的组取环容器 preheader（`cycle_container`）、没有覆盖锚点时每
   reader 一条（`def_reader`）。
   `write = .at(inst)` 的位置是 `@yield`：yield 结束循环体时容器指令早于 yield，preheader 因此被拒
   （payload 每次 dispatch 重写，环外的 load 会读到上一次的值），这一形状的 per-reader 是强制的。单独的段入口
@@ -570,10 +570,10 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   reader 及其 load，再到后面的 reader。分组因此是 `groupByBody(..., delivered_by = z_inst)`：交付
   调用自己的挂起不算分离（`SuspensionGraph.anchorReachesInSegmentDelivered` 把它的 bit 从 `cut_rows`
   交集里减掉），别的挂起点仍会分开两组；跨 body 的 reader 只在支配证明成立时共享（同一个 case 内的
-  block/父体），不能被支配的仍各留一条。`ret`／`container`／`store`
+  block/父体），不能被支配的仍各留一条。`ret`／`value_container`／`store`
   三个直投形状不进这里：它们没有我们铺的 load（`PlanTables.CallResultTarget`），容器的读者归
-  `serveContainerReads`。
-- `value_container`（`BodyPrologue.serveContainerReads` → `SlotLoads.serveSlotReads`）：
+  `serveValueContainerReads`。
+- `value_container`（`BodyPrologue.serveValueContainerReads` → `SlotLoads.serveSlotReads`）：
   容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以不能套
   `groupReaders` 的 preheader 规则。窄规则只接受“所有 reader 在同一个普通 body、所有投递都在最早
   reader 之前”的形状：这样 load 挂在最早 reader 前，每条到达该 body 的路径都已经过某个投递，且
@@ -612,7 +612,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   只在至少一条 load 时打印；`resume-value-load` 同形，逐 `@yield` 一行，frame 与 direct 两种放置
   共用这个事件（同一个 `@yield` 只出现在其中一行）；`call-result-load` 同形，服务 `call_result`
   的读回，三个挡位都报。`anchor_kind` 是闭集
-  `def_reader`／`continuation`／`body_first`／`container`／`cleanup_entry`／`branch`／`delivery`，
+  `def_reader`／`continuation`／`body_first`／`cycle_container`／`cleanup_entry`／`branch`／`delivery`，
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
@@ -635,7 +635,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 - `work/tools/gates/check-resume-value-load.py`（门 `resume-value-load`）读 7 个 pin 的 pre-opt IR
   与 `resume-value-load` 计数行，两种放置共用这个事件：4 个 direct pin（同 body 两读
   `body_first`、兄弟臂各一条 `def_reader` 且分处两个 block、单 reader 在 `if` 臂内
-  `def_reader`、环内单 reader `container` 且 load 的 block 是 preheader）与 3 个 frame pin（同
+  `def_reader`、环内单 reader `cycle_container` 且 load 的 block 是 preheader）与 3 个 frame pin（同
   body、夹 `@yield`、环 preheader；未共享锚点报 `continuation`）。夹 `@yield` 的 frame pin 是
   `readers=2 loads=1`：第一个 reader 在 save 段内，直接用 save 的 payload load；第二个 reader 跨下一个
   yield，保留槽 load。direct 半边按“task 参数 → `.resuming` union 字段 0”的 GEP 链定位 payload

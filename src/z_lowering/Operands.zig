@@ -728,7 +728,7 @@ const UnenumeratedFieldReport = struct {
 /// purpose. Each one is listed in `entries` with the code that reads it: a field the rules cannot
 /// reach is the same missed operand problem, and listing a new one is the moment to decide how it is
 /// read.
-const ContainerFields = struct {
+const BodyContainerFields = struct {
     const entries = [_]struct { member: []const u8, field: []const u8, reader: []const u8 }{
         .{ .member = "br", .field = "block_inst", .reader = "EmissionOrder.record, checkEmitOrder" },
         .{ .member = "repeat", .field = "loop_inst", .reader = "checkEmitOrder" },
@@ -793,7 +793,7 @@ fn collectUnenumerated(
                     continue;
                 }
                 if (field.type == Air.Inst.Index) {
-                    if (!ContainerFields.isNamed(member, field.name)) report.add(path);
+                    if (!BodyContainerFields.isNamed(member, field.name)) report.add(path);
                     continue;
                 }
                 if (typeMentions(field.type, Air.Inst.Index)) report.add(path);

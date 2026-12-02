@@ -298,7 +298,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
         abortCompilation("call result without a placement: inst={d}", .{@intFromEnum(z_inst)});
     return switch (target) {
         // The function's own result location is the default destination, and this arm is the only
-        // one that names it: a `void` body has none, while `.container` and `.store` hand the
+        // one that names it: a `void` body has none, while `.value_container` and `.store` hand the
         // callee storage they resolve themselves. The lookup therefore belongs here rather than
         // above the switch, where a `void` caller would be asked for a destination it never uses.
         .result => requirePresent(
@@ -306,7 +306,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             "call result delivered to the result location without one: inst={d}",
             .{@intFromEnum(z_inst)},
         ).ref,
-        .container => |container_inst| blk: {
+        .value_container => |container_inst| blk: {
             const slot = try self.valueContainerPtr(container_inst);
             if (slot.needs_append) try self.emitted_body.append(self.gpa, slot.ptr_inst);
             break :blk slot.ptr_inst.toRef();
@@ -868,7 +868,7 @@ fn emitChild(
     inst: Air.Inst.Index,
     comptime body_kind: BodyKind,
 ) FailureChannel.Error!void {
-    const origin = comptime body_kind.containerToken();
+    const origin = comptime body_kind.bodyContainerToken();
     const child_id = self.body_tree.childBodyId(inst, body_kind, .none) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-" ++ origin ++ "-body"));
     const join = self.plan.join_label_of.get(inst) orelse
@@ -1009,7 +1009,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                 // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
                 // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                 // refusal list, and the check names the ones it finds missing.
-                if (TagSets.isContainer(inst_tag)) {
+                if (TagSets.isBodyContainer(inst_tag)) {
                     return self.failures.refuse(FailureChannel.decodeAirFailureFmt(
                         "body-walk-container",
                         "tag={s}",

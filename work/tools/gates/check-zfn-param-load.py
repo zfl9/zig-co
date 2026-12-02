@@ -62,7 +62,7 @@ compares the parameter's `param-load` anchor with the result's `call-result-load
 `loop-switch-zcall` reads the parameter as a loop-switch head's operand and puts the call in an arm:
 the continuation reaches the head while standing past it, but the head's read is the initial store
 before the head label, which the dispatch does not re-run, so the head takes the preheader
-(`anchor_kind=container reason=admissible`). The gate also requires the switch instruction to consume
+(`anchor_kind=cycle_container reason=admissible`). The gate also requires the switch instruction to consume
 the load's result, which is what keeps the head shape distinct from a reader in the arm. The root
 proof still guards every non-head reader; its independent work is pinned by
 `zfn-register-value-load-root-in-loop` in the `register-value-load` gate.
@@ -416,11 +416,11 @@ def main(argv: list[str]) -> int:
             if len(anchors) != 1:
                 sys.exit(f"{case}: the parameter preheaders name {sorted(anchors)}, not one container")
             for def_idx in range(params):
-                expect_event(def_idx, kind="container", readers=1, loads=1, reason="admissible")
+                expect_event(def_idx, kind="cycle_container", readers=1, loads=1, reason="admissible")
         elif shape == "switch-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
+            expect_event(0, kind="cycle_container", readers=1, loads=1, reason="admissible")
             switch_block = switch_block_after(body, loads[0][3])
             if switch_block is None or switch_block == blocks[0]:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
@@ -429,7 +429,7 @@ def main(argv: list[str]) -> int:
         elif shape == "switch-head-preheader":
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
+            expect_event(0, kind="cycle_container", readers=1, loads=1, reason="admissible")
             switch_block = switch_block_after(body, loads[0][3])
             if switch_block is None or switch_block == blocks[0]:
                 sys.exit(f"{case}: the load is not in a block before a switch head (block {blocks[0]})")
@@ -526,7 +526,7 @@ def main(argv: list[str]) -> int:
                 sys.exit(f"{case}: the pre-loop reader in {k_block} moved to a cycle anchor")
             if load_use_count(body, k_line) < 2:
                 sys.exit(f"{case}: the pre-loop load serves one reader, not the loop's reader too")
-            expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
+            expect_event(0, kind="cycle_container", readers=1, loads=1, reason="admissible")
             expect_event(1, kind="body_first", readers=2, loads=1)
         elif shape == "preheader-pair":
             # One loop, two sources: the parameter's preheader load and the call result's framed
@@ -535,13 +535,13 @@ def main(argv: list[str]) -> int:
             # half on its own is admissible.
             if len(loads) != 1:
                 sys.exit(f"{case}: expected one preheader load, found {len(loads)} in {blocks}")
-            event = expect_event(0, kind="container", readers=1, loads=1, reason="admissible")
+            event = expect_event(0, kind="cycle_container", readers=1, loads=1, reason="admissible")
             if not is_preheader(body, blocks[0]):
                 sys.exit(f"{case}: block {blocks[0]} does not branch to a back-edge target")
             anchors = {
                 int(match.group(1))
                 for match in re.finditer(
-                    r"call-result-load: def=\d+ anchor=(\d+) anchor_kind=container", log
+                    r"call-result-load: def=\d+ anchor=(\d+) anchor_kind=cycle_container", log
                 )
             }
             if int(event.group(4)) not in anchors:
@@ -571,7 +571,7 @@ def main(argv: list[str]) -> int:
                         "loops"
                     )
             for def_idx in range(params):
-                expect_event(def_idx, kind="container", readers=2, loads=1, reason="admissible")
+                expect_event(def_idx, kind="cycle_container", readers=2, loads=1, reason="admissible")
         elif shape == "branch-two-loops":
             # The first loop stands behind a braced `if` arm, so its preheader cannot serve the
             # second loop's reader and the forward merge refuses; the branch above the arm dominates

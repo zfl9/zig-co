@@ -3,16 +3,16 @@
 
 `childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
 down for, `EmissionOrder.recordBody` says which ones the emission order descends into, and
-`TagSets.container` is the list the emitter's fallback arm reads to refuse a container it did not
+`TagSets.body_container_tags` is the list the emitter's fallback arm reads to refuse a container it did not
 lay down. They are the same set seen from four ends, and the failures are not symmetric. Adding a
 container to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
 `recordBody` alone gives the graph emission nodes and positions for a body the emitter never emits.
 Adding one to `childrenOf` alone makes the emitter treat a container as a leaf, which drops the
-body's instructions and fails the emitted-body walk loudly. Adding one to `TagSets.container` alone
+body's instructions and fails the emitted-body walk loudly. Adding one to `TagSets.body_container_tags` alone
 is the quietest: the fallback arm is what refuses a container the switch above did not name, so a
 container missing from the list gets passed through to the backend as if it were a leaf instruction.
 
-So the rule is one set in four places: `TagSets.container`, `childrenOf`'s arms plus the two switch
+So the rule is one set in four places: `TagSets.body_container_tags`, `childrenOf`'s arms plus the two switch
 tags its callers expand specially, the tags whose `emitBody` arm expands a body, and the tags whose
 `recordBody` arm recurses into a child. An `emitBody` arm counts as body-expanding when it calls
 `emitChild`, `emitBody` or `emitSwitch`, or hands the work to a helper that does. A `recordBody` arm
@@ -21,7 +21,7 @@ names a loop body but appends a branch, and from `z_yield`/`z_call`, which recor
 without owning a body.
 
 Every one of those four is read from the source index: the arms are the switch cases the parser
-saw, not lines beginning with a dot, and `TagSets.container` is the array literal inside the member
+saw, not lines beginning with a dot, and `TagSets.body_container_tags` is the array literal inside the member
 declaration the index publishes. Counting braces per line cannot answer either question -- the
 pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a multi-line literal
 whose elements a line scan cannot separate from the dotted paths around it.
@@ -29,7 +29,7 @@ whose elements a line scan cannot separate from the dotted paths around it.
 The two InstLoc walkers are a fifth consumer, not a fifth source of the set. They descend
 `Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new container there the way it
 catches a missing arm in an exhaustive switch. They must reach
-`(TagSets.container - {try, try_cold, try_ptr, try_ptr_cold}) | {z_call}`: try bodies are not
+`(TagSets.body_container_tags - {try, try_cold, try_ptr, try_ptr_cold}) | {z_call}`: try bodies are not
 located instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cleanup body
 is hosted by the `z_call` site rather than by a value container. The walkers' conditions and the
 `singleBodyWindow` switch are read through expression facts, not line scans.
@@ -52,7 +52,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 from expression_facts import Expressions  # noqa: E402
 from zig_source_ast_client import SourceAstError  # noqa: E402
 
-CONTAINER_LIST = "container"
+CONTAINER_LIST = "body_container_tags"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
@@ -204,7 +204,7 @@ def records_body(body: str) -> bool:
     """Whether one `recordBody` arm recurses into a child body.
 
     The switch is exhaustive, so the arms that lay down a suspend point or a leaf value name no
-    child. A container that reaches the fallback is refused by `TagSets.isContainer`, so it cannot
+    child. A container that reaches the fallback is refused by `TagSets.isBodyContainer`, so it cannot
     look body-expanding here either.
     """
     return "self.recordBody(" in body
@@ -269,9 +269,9 @@ def main() -> int:
     extra = sorted(listed - checks)
     if absent or extra:
         if absent:
-            print("TagSets.container is missing containers the walk knows: %s" % ", ".join(absent))
+            print("TagSets.body_container_tags is missing containers the walk knows: %s" % ", ".join(absent))
         if extra:
-            print("TagSets.container names tags that carry no body: %s" % ", ".join(extra))
+            print("TagSets.body_container_tags names tags that carry no body: %s" % ", ".join(extra))
         return 1
 
     expected = (listed - INST_LOC_EXCLUDED) | {INST_LOC_CLEANUP_HOST}

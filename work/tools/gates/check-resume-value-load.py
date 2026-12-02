@@ -86,13 +86,13 @@ CASES = (
     ("zfn-resume-value-load-direct-same-segment", "direct", ((2, 1),), {"body_first"}, "shared"),
     ("zfn-resume-value-load-direct-if-arms", "direct", ((2, 2),), {"def_reader"}, "per_arm"),
     ("zfn-resume-value-load-direct-one-reader", "direct", ((1, 1),), {"def_reader"}, "one_reader"),
-    ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"container"}, "loop"),
+    ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"cycle_container"}, "loop"),
     ("zfn-resume-value-load-direct-switch", "direct", ((2, 1),), {"delivery"}, "shared"),
     ("zfn-resume-value-load-frame-body-first", "frame", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
-    ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"container"}, "preheader"),
+    ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"cycle_container"}, "preheader"),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "delivery"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "delivery"}
 EVENT = re.compile(
     r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )

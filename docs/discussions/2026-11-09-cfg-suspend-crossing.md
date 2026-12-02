@@ -318,7 +318,7 @@ escape 面。
 ## 6. B 类：把 `br` 投递建成派生，而不是逃逸
 
 `br` 的 operand 是块结果，后续 use 引用的是 `block` 指令本身，而 `UsersIndex` 里没有
-`br → block_inst` 这条边（`brNamesContainer` 这个 helper 的注释正是为了绕这个缺口而写：
+`br → block_inst` 这条边（`brNamesValueContainer` 这个 helper 的注释正是为了绕这个缺口而写：
 「the use walk does not report it」）。所以「地址经过 `br`」今天被记成逃逸，其实是一条
 **carrier 派生**：
 
@@ -603,7 +603,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`，emitter 的续点与
   dispatch 表，以及回边形状的测试。
-- 新增 container / control-flow tag：`TagSets.container`、`childrenOf`、`emitBody` 的下降臂，
+- 新增 body container / control-flow tag：`TagSets.body_container_tags`、`childrenOf`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
   users 索引，`EmissionOrder.SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`

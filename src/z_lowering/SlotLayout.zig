@@ -197,7 +197,7 @@ const LayoutBuild = struct {
         for (self.tables.value_containers.items) |inst| {
             const container_ty = AirView.dataOf(self.sema, inst).ty_pl.ty.toType();
             // A container whose value has no runtime bits stores and delivers nothing: its
-            // readers name the type's one value (see `serveContainerReads`), so it owns no slot
+            // readers name the type's one value (see `serveValueContainerReads`), so it owns no slot
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
             // handing it zero-width storage.
             if (!container_ty.hasRuntimeBits(zcu)) continue;
@@ -550,7 +550,7 @@ const Placement = union(enum) {
     /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
     /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
     /// instruction holding the same integer would otherwise cost the container its stack placement.
-    fn brNamesContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
+    fn brNamesValueContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
         if (tag != .br) return false;
         const br_data = data.br;
         if (br_data.block_inst == block_inst) return true;
@@ -603,8 +603,8 @@ const Placement = union(enum) {
                     if (operand_inst == container_inst) continue;
                 }
                 alwaysAssert(
-                    brNamesContainer(.br, AirView.dataOf(sema, br), container_inst),
-                    "container target index entry does not name the container",
+                    brNamesValueContainer(.br, AirView.dataOf(sema, br), container_inst),
+                    "value container target index entry does not name the value container",
                     .{},
                 );
                 try deliveries.append(gpa, br);
@@ -613,7 +613,7 @@ const Placement = union(enum) {
         var call_result_target_it = call_result_target.iterator();
         while (call_result_target_it.next()) |entry| {
             const targets_container = switch (entry.value_ptr.*) {
-                .container => |container| container == container_inst,
+                .value_container => |value_container_inst| value_container_inst == container_inst,
                 else => false,
             };
             if (!targets_container) continue;
@@ -621,7 +621,7 @@ const Placement = union(enum) {
         }
         for (deliveries.items) |delivery| {
             for (readers.items) |reader| {
-                if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .container, delivery, reader)) return false;
+                if (SuspensionGraph.liveAcrossSuspend(graph, &emission_order.pos_of, .value_container, delivery, reader)) return false;
             }
         }
         // A container no delivery writes has no segment this pass can anchor on, so its readers are compared
@@ -645,35 +645,35 @@ const Placement = union(enum) {
     }
 };
 
-test "a br names a container through its target or its operand, and nothing else does" {
+test "a br names a value container through its target or its operand, and nothing else does" {
     const container: Air.Inst.Index = @enumFromInt(7);
     const other: Air.Inst.Index = @enumFromInt(9);
     // The delivery: the branch targets the container, so it writes the container's slot.
-    try std.testing.expect(Placement.brNamesContainer(
+    try std.testing.expect(Placement.brNamesValueContainer(
         .br,
         .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
         container,
     ));
     // A branch carrying the container's value reads it.
-    try std.testing.expect(Placement.brNamesContainer(
+    try std.testing.expect(Placement.brNamesValueContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
         container,
     ));
     // An unrelated branch must not count: counting it would promote the slot into the frame.
-    try std.testing.expect(!Placement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesValueContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
         container,
     ));
     // A comptime operand carries no index to compare.
-    try std.testing.expect(!Placement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesValueContainer(
         .br,
         .{ .br = .{ .block_inst = other, .operand = .none } },
         container,
     ));
     // Only branches are considered at all.
-    try std.testing.expect(!Placement.brNamesContainer(
+    try std.testing.expect(!Placement.brNamesValueContainer(
         .block,
         .{ .br = .{ .block_inst = container, .operand = .none } },
         container,

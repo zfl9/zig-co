@@ -271,13 +271,13 @@ fn collectSites(
 /// one absence is a rule rather than an accident: `Sema.zirStoreNode` tags a store into the
 /// function's result location `.ret_ptr`, so that write never becomes a store delivery -- the emitter
 /// skips the instruction and the caller's result pointer is what `emitRet` delivers into.
-const ResultReader = enum { container, ret, store, loop_switch };
+const ResultReader = enum { value_container, ret, store, loop_switch };
 
 /// Which reader shape a tag forms, if any: the single answer the collection asks -- which operand
 /// names the result, and what the delivery target is.
 fn resultReaderOf(tag: Air.Inst.Tag) ?ResultReader {
     return switch (tag) {
-        .br => .container,
+        .br => .value_container,
         .ret, .ret_safe => .ret,
         .store, .store_safe => .store,
         .switch_dispatch => .loop_switch,
@@ -346,14 +346,14 @@ pub fn collectCallResults(
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.
                 .store => AirView.dataOf(sema, user).bin_op.rhs,
-                .container, .loop_switch => AirView.dataOf(sema, user).br.operand,
+                .value_container, .loop_switch => AirView.dataOf(sema, user).br.operand,
                 .ret => AirView.dataOf(sema, user).un_op,
             };
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             delivery_reader_count += 1;
             last_delivery_shape = switch (reader_kind) {
-                .container => .{ .target = .{ .container = AirView.dataOf(sema, user).br.block_inst } },
+                .value_container => .{ .target = .{ .value_container = AirView.dataOf(sema, user).br.block_inst } },
                 .ret => .{ .target = .result },
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
@@ -420,7 +420,7 @@ fn callTailShape(tables: *const PlanTables, site: Air.Inst.Index) ?CallTailShape
             .{ .store_then_ret_load = delivery.store_inst }
         else
             null,
-        .container => null,
+        .value_container => null,
     };
 }
 
@@ -595,7 +595,7 @@ pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
 /// and settled with the other placements (see `collectCallResults`).
 pub const CallResultTarget = union(enum) {
     result,
-    container: Air.Inst.Index,
+    value_container: Air.Inst.Index,
     /// The single reader is a store of the result, so the store steps aside for the callee's own
     /// write. `collectCallResults` records the shape as a candidate; the admission accepts
     /// it only when the delivery can name that destination on the resumed side (see
@@ -812,7 +812,7 @@ fn targetAcceptsCalleeResult(
 ) bool {
     return switch (target) {
         .result => result_ty.toIntern() == callee_result_ty.toIntern(),
-        .container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
+        .value_container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
             callee_result_ty.toIntern(),
         .store => |delivery| storeAcceptsCalleeResult(pt, sema, delivery.store_inst, callee_result_ty),
     };
@@ -858,7 +858,7 @@ test "call tail shape reads only settled delivery state" {
     try std.testing.expectEqual(CallTailShape.store_then_ret_load, std.meta.activeTag(through_store));
     try std.testing.expectEqual(store, through_store.store_then_ret_load);
 
-    try tables.call_result_target.put(gpa, site, .{ .container = @enumFromInt(11) });
+    try tables.call_result_target.put(gpa, site, .{ .value_container = @enumFromInt(11) });
     try std.testing.expect(callTailShape(&tables, site) == null);
 
     const zero_width_site: Air.Inst.Index = @enumFromInt(13);
@@ -872,7 +872,7 @@ test "result reader mapping stays closed under AIR tags" {
     // reader must keep answering null rather than aliasing one of the four shapes.
     inline for (std.meta.tags(Air.Inst.Tag)) |tag| {
         const expected: ?ResultReader = switch (tag) {
-            .br => .container,
+            .br => .value_container,
             .ret, .ret_safe => .ret,
             .store, .store_safe => .store,
             .switch_dispatch => .loop_switch,

@@ -644,7 +644,7 @@ const BodyEmission = struct {
         };
         try body_prologue.rewriteStorage();
         try body_prologue.emitSpills();
-        try body_prologue.serveContainerReads();
+        try body_prologue.serveValueContainerReads();
         try body_prologue.serveCallResultReads();
         try body_prologue.serveYieldReads(self.params.task);
         try body_prologue.serveZeroWidthReads();

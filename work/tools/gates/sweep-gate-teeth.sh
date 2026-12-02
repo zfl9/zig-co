@@ -828,7 +828,7 @@ old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
 PY
-expect_red body 'TagSets.container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
+expect_red body 'TagSets.body_container_tags is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
 
 # 4b. body containers: both InstLoc locators drop the cleanup-host arm. The compiler cannot catch
@@ -1528,7 +1528,7 @@ PY
 expect_red graph_arm_helper 'cannot classify: analyzeInstFence' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --liveness "$T/graph_arm_helper/Liveness.zig"
 
-# 34e. suspension-graph arms: `TagSets.container` drifting from upstream's container arms. The table
+# 34e. suspension-graph arms: `TagSets.body_container_tags` drifting from upstream's container arms. The table
 # is the emitter's own list; a container only it knows drops a body from the graph, and a container
 # only Liveness knows is laid down as if it had no body.
 clone_lowering graph_arm_table
@@ -1539,7 +1539,7 @@ old = "    .switch_br, .loop_switch_br, .dbg_inline_block,"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,", 1))
 PY
-expect_red graph_arm_table 'TagSets.container and upstream' \
+expect_red graph_arm_table 'TagSets.body_container_tags and upstream' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_table/z_lowering.zig"
 
 # 35. role coverage: a classified tag removed from `useRole`. The walker still covers it, and the
@@ -2916,9 +2916,9 @@ log = root / "t_zfn-resume-value-load-direct-switch.c.log"
 text = log.read_text(errors="replace")
 if "anchor_kind=delivery" not in text:
     sys.exit("the resume switch pin no longer reports a delivery anchor")
-log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=container"))
+log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=cycle_container"))
 PY
-    expect_red resume_value_load_delivery 'anchor_kind=container, expected one of' \
+    expect_red resume_value_load_delivery 'anchor_kind=cycle_container, expected one of' \
         python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_delivery"
 fi
 
@@ -3086,9 +3086,9 @@ log = root / "t_zfn-call-result-load-labeled-block-break.c.log"
 text = log.read_text(errors="replace")
 if "anchor_kind=delivery" not in text:
     sys.exit("the labeled-block pin no longer reports a delivery anchor")
-log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=container"))
+log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=cycle_container"))
 PY
-    expect_red call_result_load_delivery 'anchor_kind=container, expected delivery' \
+    expect_red call_result_load_delivery 'anchor_kind=cycle_container, expected delivery' \
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_delivery"
 fi
 
@@ -3109,9 +3109,9 @@ log = root / "t_zfn-call-result-load-two-loops-skippable.c.log"
 text = log.read_text(errors="replace")
 if "anchor_kind=branch" not in text:
     sys.exit("the skippable-loops pin no longer reports a branch anchor")
-log.write_text(text.replace("anchor_kind=branch", "anchor_kind=container"))
+log.write_text(text.replace("anchor_kind=branch", "anchor_kind=cycle_container"))
 PY
-    expect_red call_result_load_branch 'anchor_kind=container, expected branch' \
+    expect_red call_result_load_branch 'anchor_kind=cycle_container, expected branch' \
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_branch"
 fi
 
@@ -3136,11 +3136,11 @@ import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-loop-after-zcall.c.log"
 text = log.read_text(errors="replace")
-containers = {int(m.group(1)) for m in re.finditer(r"param-load: .*? anchor=(\d+) anchor_kind=container", text)}
+containers = {int(m.group(1)) for m in re.finditer(r"param-load: .*? anchor=(\d+) anchor_kind=cycle_container", text)}
 if not containers:
-    sys.exit("the pair pin no longer logs a container")
+    sys.exit("the pair pin no longer logs a cycle container")
 moved = max(containers) + 100
-log.write_text(re.sub(r"(param-load: .*? anchor=)\d+( anchor_kind=container)", lambda m: f"{m.group(1)}{moved}{m.group(2)}", text))
+log.write_text(re.sub(r"(param-load: .*? anchor=)\d+( anchor_kind=cycle_container)", lambda m: f"{m.group(1)}{moved}{m.group(2)}", text))
 PY
     expect_red zfn_param_load_pair 'preheader names container 1[0-9]{2} while the call result reads back from' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_pair"
@@ -3227,9 +3227,9 @@ log = root / "t_zfn-param-two-loops-skippable.c.log"
 text = log.read_text(errors="replace")
 if "anchor_kind=branch" not in text:
     sys.exit("the skippable-loops parameter pin no longer reports a branch anchor")
-log.write_text(text.replace("anchor_kind=branch", "anchor_kind=container"))
+log.write_text(text.replace("anchor_kind=branch", "anchor_kind=cycle_container"))
 PY
-    expect_red zfn_param_load_two_loops_branch 'anchor_kind=container, expected branch' \
+    expect_red zfn_param_load_two_loops_branch 'anchor_kind=cycle_container, expected branch' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops_branch"
 fi
 

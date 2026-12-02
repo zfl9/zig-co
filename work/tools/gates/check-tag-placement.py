@@ -128,7 +128,7 @@ def main() -> int:
         record = source_set.record
         source = source_set.source
         declared = tag_list(record, source, "non_register")
-        containers = tag_list(record, source, "container")
+        containers = tag_list(record, source, "body_container_tags")
         answered = arm_tags(record, source, "emitBody")
         mirror_tables = {
             "no_op_debug_arm": "emits_nothing",

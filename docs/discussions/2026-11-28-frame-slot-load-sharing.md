@@ -299,7 +299,7 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 **事件**：`register-value-load: def=… anchor=… anchor_kind=… uses=… loads=…` 与
 `resume-value-load: …`（同形），per-def 一行，只在至少一条 load 时打印（缺行即零，与现有 placement
 事件同约定）。`anchor_kind` 是闭集：`def_reader`（per-reader 回退）／`continuation`（写点在续点的
-per-reader 回退）／`body_first`（规则 A）／`container`（规则 B）／`branch`（条件分支）／`delivery`
+per-reader 回退）／`body_first`（规则 A）／`cycle_container`（规则 B）／`branch`（条件分支）／`delivery`
 （交付恢复点）；`entry` 与 `cleanup_entry` 是形参与单写槽两类 hoist 的锚点，由各自的插入路径产出。
 直接存储的入口锚点已退役。回退形态也要报——否则“没共享”与“没读数”分不开。一个 def 的 load 分处多个锚点时，
 这一行报最早的那条（按发射位置）。第三个存储是同形的 `call-result-load`（call result 的读回，三个
@@ -324,13 +324,13 @@ red-path 案例：删掉计数行，以及给 IR 里该槽补一条 load。
 2. 两个 use 之间夹 `@yield` → **保持 2 条**（§6.1 进入点守卫，这是错码线）；
 3. 两个 use 之间夹 `zcall` → **保持 2 条**（同一个守卫；`zcall` 的续点也是 drive 入口）；
 4. use 分散在两个 `if` 臂 → 保持 2 条（规则 A／B 都不覆盖，作为“不硬凑共享”的反向钉）；
-5. 循环内两个 use、def 在环外 → 1 条 `container`（规则 B 的 preheader）；
+5. 循环内两个 use、def 在环外 → 1 条 `cycle_container`（规则 B 的 preheader）；
 6. def 在容器 body 内、use 也在容器 body 内 → 锚点仍是组内最早 reader，**不挂容器锚点**（§6.2 位置
    守卫的负钉子：挂到容器上会在第二次迭代读到上一轮的值）；
 7. 每个组员的 `redirectRead` 必须替换到引用（`alwaysAssert` 已内置），门再断言每条 load 都有使用者。
 
 `resume_value` 的两个钉子：同一续点后的两个 use 共享一条 load（`body_first`）；两个 use 分居两个
-yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内两个 use、yield 在环外”→ 1 条 `container`。
+yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内两个 use、yield 在环外”→ 1 条 `cycle_container`。
 `yield_direct` 半边也走同一套 `groupReaders`（见 §9）。
 
 “def 在容器内、user 在容器之外”这一形状**构造不出来**：AIR 操作数只能引用更早铺下的指令，body 的
@@ -361,7 +361,7 @@ yield 两侧 → 各一条（`continuation`）；第三个钉子取“loop 内�
 `yield_direct` 半边（`resume-value-load`，`serveDirectYieldReads`）与 `yield_frame` 走同一套分组：存储是
 每次 dispatch 重写的 `.resuming` payload，`zInstResultStaysInSegment` 保证每个 reader 都在 driver 为
 它写的那一段里，所以锚点取该段的 reader 或环容器 preheader——覆盖 reader 的最早 anchor（`body_first`，
-同 body 或被它支配的 block/父体都算）、drive 内重复的组取容器（`container`）、没有覆盖锚点时每
+同 body 或被它支配的 block/父体都算）、drive 内重复的组取环容器（`cycle_container`）、没有覆盖锚点时每
 reader 一条（`def_reader`）。`def_node` 是 `@yield` 的
 位置，yield 结束循环体时容器早于它、preheader 被拒（payload 每次 dispatch 重写，环外的 load 会读到
 上一次的值），per-reader 在这种形状是强制的。原“多 reader 用续点段段入口、单 reader 锚自己”的
@@ -377,7 +377,7 @@ load。读数见 `perf-baseline.md` §2.43。
 在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位的
 load 不能提到环前；但同一个 case body 的成员按发射序执行，重入会先重跑最早 reader 及其 load，因此
 同 body（及被它支配的 block/父体）复用一条，别的挂起点仍分开。直投给 `ret`／容器／store 目的地的三个形状没有这个 pass 的
-load（`PlanTables.CallResultTarget`），不在本节射程内；容器的读者归 `serveContainerReads`。
+load（`PlanTables.CallResultTarget`），不在本节射程内；值容器的读者归 `serveValueContainerReads`。
 
 ## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 
@@ -417,8 +417,8 @@ load（`PlanTables.CallResultTarget`），不在本节射程内；容器的读�
    判据换成 `SuspensionGraph.driveRootsAtOrBefore`（每个根都在容器之前即可），否则 `zcall` 续点与发起
    它的 entry 同时可达会让所有“call 之后的环”都拿不到 preheader。形参 `classify` 此后也不再单独
    持有单根查询：`DriveRootSet`／`driveRootSet` 的最后一个消费者就是它，两处统一后该查询一并删除，
-   两个半边对同一棵环给出同一个 `container`。验收：同 body 两读 `body_first (2,1)`、
-   兄弟臂 `(2,2)`、环内单 reader `container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
+   两个半边对同一棵环给出同一个 `cycle_container`。验收：同 body 两读 `body_first (2,1)`、
+   兄弟臂 `(2,2)`、环内单 reader `cycle_container (1,1)`；语料 `call-result-load` 的 load 338 → 437（同
    739 例，兄弟臂每条各付一条），`payload-load` 24 → 28，`spill-load` 逐项不变，`frame-bytes` 只随两
    个新钉增加（`perf-baseline.md` §2.43）。
 10. **save 段的 payload load 复用**：`BodyPrologue.serveGroupedYieldReads` 把与 save 同段、且在
@@ -439,7 +439,7 @@ load（`PlanTables.CallResultTarget`），不在本节射程内；容器的读�
 
 ## 11. 早期信号的实测结论
 
-- **信号 1**（同 body 两 user 在语料里找不到）：语料里有（`body_first` 22 组、`container` 3 组），
+- **信号 1**（同 body 两 user 在语料里找不到）：语料里有（`body_first` 22 组、`cycle_container` 3 组），
   且用户的裁定是“语料盈利与否不是权威判据”：理论上存在收益且 ROI 不低就做。信号 1 因此不作为
   否决条件，只作为“收益有多大”的读数。
 - **信号 2**（`frame-bytes` 或放置计数变化）：未发生；同一语料、同一 unit 组成的配对读数逐项 Δ0

@@ -336,7 +336,7 @@ fn valueContainer(
     layout: *const SlotLayout,
     frame: FrameSourceTallies,
 ) Zcu.SemaError!Event {
-    var container: Placed = .{ .frame = frame.value_container };
+    var value_container: Placed = .{ .frame = frame.value_container };
     var requested: usize = 0;
     var requested_bytes: u64 = 0;
     for (tables.value_containers.items) |inst| {
@@ -346,31 +346,31 @@ fn valueContainer(
         requested += 1;
         requested_bytes += container_bytes;
         if (!layout.value_container_stack.contains(inst)) continue;
-        const tally = container.tallyPtr(.stack);
+        const tally = value_container.tallyPtr(.stack);
         tally.count += 1;
         tally.bytes += container_bytes;
     }
-    const container_total = container.total().count;
+    const value_container_total = value_container.total().count;
     alwaysAssert(
-        requested == container_total,
+        requested == value_container_total,
         "value-container placements do not partition the requested containers: total={d} stack={d} frame={d}",
-        .{ requested, container.stack.count, container.frame.count },
+        .{ requested, value_container.stack.count, value_container.frame.count },
     );
     alwaysAssert(
-        requested_bytes == container.stack.bytes + container.frame.bytes,
+        requested_bytes == value_container.stack.bytes + value_container.frame.bytes,
         "value-container bytes disagree with the frame fields: requested={d} placed={d}",
-        .{ requested_bytes, container.stack.bytes + container.frame.bytes },
+        .{ requested_bytes, value_container.stack.bytes + value_container.frame.bytes },
     );
-    if (container_total > 0) {
+    if (value_container_total > 0) {
         log.debug("value-container-placement: total={d} stack={d} frame={d} stack_bytes={d} frame_bytes={d}", .{
-            container_total,
-            container.stack.count,
-            container.frame.count,
-            container.stack.bytes,
-            container.frame.bytes,
+            value_container_total,
+            value_container.stack.count,
+            value_container.frame.count,
+            value_container.stack.bytes,
+            value_container.frame.bytes,
         });
     }
-    return .{ .covered = container_total, .placed = container };
+    return .{ .covered = value_container_total, .placed = value_container };
 }
 
 /// A loop switch's operand only has to survive the back edge inside one drive, so the lowering puts

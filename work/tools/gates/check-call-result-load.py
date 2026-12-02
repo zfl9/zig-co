@@ -120,17 +120,17 @@ CASES = (
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
     ("zfn-call-result-load-frame", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-one-reader", (1, 1), "def_reader", "one_reader"),
-    ("zfn-call-result-load-loop", (1, 1), "container", "loop"),
+    ("zfn-call-result-load-loop", (1, 1), "cycle_container", "loop"),
     ("zfn-call-result-load-loop-resume", (2, 2), "continuation", "loop_refused"),
     ("zfn-call-result-load-dispatch", (2, 1), "body_first", "shared_slot"),
     ("zfn-call-result-load-labeled-block", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-labeled-block-break", (2, 1), "delivery", "delivery"),
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
-    ("zfn-call-result-load-two-loops", (2, 1), "container", "two_loops"),
+    ("zfn-call-result-load-two-loops", (2, 1), "cycle_container", "two_loops"),
     ("zfn-call-result-load-two-loops-skippable", (2, 1), "branch", "branch"),
     ("cancel-cleanup-call-result-arm-reads", (4, 3), "continuation", "cleanup_arms"),
-    ("cancel-cleanup-call-result-inner-loop", (2, 2), "container", "cleanup_loop"),
+    ("cancel-cleanup-call-result-inner-loop", (2, 2), "cycle_container", "cleanup_loop"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"

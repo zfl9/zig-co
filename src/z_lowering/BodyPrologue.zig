@@ -575,18 +575,18 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 /// from the planner, and both take the same common-anchor rule (`serveSlotReads`). A container whose
 /// value has no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue`
 /// refuses it): its readers name the type's one value instead.
-pub fn serveContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
+pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     for (self.tables.value_containers.items) |block_inst| {
         const container_ty = AirView.dataOf(self.sema, block_inst).ty_pl.ty.toType();
         if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
-            try engine.serveReads(block_inst, container_ty, .{ .single = .container });
+            try engine.serveReads(block_inst, container_ty, .{ .single = .value_container });
             continue;
         }
         var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer writes.deinit(self.gpa);
-        try self.collectContainerWrites(block_inst, &writes);
-        const slot_ptr = try self.containerSlotPtr(block_inst, container_ty);
+        try self.collectValueContainerWrites(block_inst, &writes);
+        const slot_ptr = try self.valueContainerSlotPtr(block_inst, container_ty);
         if (try engine.serveSlotReads(block_inst, container_ty, slot_ptr, writes.items)) |outcome| {
             const summary = outcome.load;
             log.debug("value-container-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -605,7 +605,7 @@ pub fn serveContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
 /// segment, otherwise the frame field. The field pointer is built here and appended once, ahead of
 /// every load that reads through it; `SlotLayout` reserved the field, so a missing index is the two
 /// halves disagreeing rather than a container without a slot.
-fn containerSlotPtr(
+fn valueContainerSlotPtr(
     self: *BodyPrologue,
     block_inst: Air.Inst.Index,
     container_ty: Type,
@@ -631,7 +631,7 @@ fn containerSlotPtr(
 /// and the call site is the write that matters there, but keeping the branch in the list can only
 /// make the shared-load proof stricter. A container whose slot has no writer at all is not a shape
 /// the placement can group, and `serveSlotReads` falls back per reader.
-fn collectContainerWrites(
+fn collectValueContainerWrites(
     self: *BodyPrologue,
     block_inst: Air.Inst.Index,
     writes: *std.ArrayListUnmanaged(Air.Inst.Index),
@@ -642,8 +642,8 @@ fn collectContainerWrites(
     var target_it = self.tables.call_result_target.iterator();
     while (target_it.next()) |entry| {
         switch (entry.value_ptr.*) {
-            .container => |container| {
-                if (container == block_inst) try writes.append(self.gpa, entry.key_ptr.*);
+            .value_container => |value_container| {
+                if (value_container == block_inst) try writes.append(self.gpa, entry.key_ptr.*);
             },
             else => {},
         }

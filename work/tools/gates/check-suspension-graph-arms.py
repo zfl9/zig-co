@@ -29,7 +29,7 @@ never hands to Liveness -- the fork's own `z_*` tags and the two `inferred_alloc
 
 Three equivalences then close the loop:
 
-  * the derived container set must equal `TagSets.container`, the table the emitter also walks, so a
+  * the derived container set must equal `TagSets.body_container_tags`, the table the emitter also walks, so a
     tag added to one side only fails;
   * the graph's outer `switch (tag)` must carry exactly
     `(container - lowered try) + branch + terminator + {z_yield, z_call}` arms;
@@ -39,7 +39,7 @@ Three equivalences then close the loop:
 The four lowered-try containers are excluded from the graph's arm set on purpose: a lowered try is
 laid down as a flag/payload stand-in pair, and the constructor gives the pair its edges from
 `lowered_try_of` before the tag switch. The exclusion is checked the other way (each must still be a
-`TagSets.container` member and a Liveness container), so a tag dropped from the table without being
+`TagSets.body_container_tags` member and a Liveness container), so a tag dropped from the table without being
 dropped here fails.
 
 Usage:
@@ -68,7 +68,7 @@ from zig_source_ast_client import (  # noqa: E402
     load_file,
 )
 
-CONTAINER_LIST = "container"
+CONTAINER_LIST = "body_container_tags"
 # The pass's suspend-point table; the graph's arm switch must name exactly these tags.
 SUSPEND_LIST = "suspend_point"
 
@@ -81,10 +81,10 @@ CONDITION = "tag"
 # Upstream's own division of the control-flow tags. A helper reached from an `analyzeInst` arm but
 # absent here is red: the gate refuses to guess which edge a new family needs.
 EDGE_HELPERS = {
-    "analyzeInstBlock": "container",
-    "analyzeInstLoop": "container",
-    "analyzeInstCondBr": "container",
-    "analyzeInstSwitchBr": "container",
+    "analyzeInstBlock": "body_container",
+    "analyzeInstLoop": "body_container",
+    "analyzeInstCondBr": "body_container",
+    "analyzeInstSwitchBr": "body_container",
     "analyzeInstBr": "branch",
     "analyzeInstRepeat": "branch",
     "analyzeInstSwitchDispatch": "branch",
@@ -196,7 +196,7 @@ def liveness_edges(record, source, all_tags):
     upstream classifies every tag exactly once.
     """
     expressions = Expressions(record, source)
-    groups = {"container": set(), "branch": set(), "terminator": set()}
+    groups = {"body_container": set(), "branch": set(), "terminator": set()}
     answered = set()
     for switch in tag_switches(record, source, LIVENESS_FUNCTION, require_condition=False):
         for case in switch["cases"]:
@@ -250,7 +250,7 @@ def liveness_edges(record, source, all_tags):
             answered |= tags
             for kind in kinds:
                 groups[kind] |= tags
-    return groups["container"], groups["branch"], groups["terminator"], answered
+    return groups["body_container"], groups["branch"], groups["terminator"], answered
 
 
 def graph_arms(record, source, source_set):
@@ -306,9 +306,9 @@ def main() -> int:
     if containers != declared:
         only_table = sorted(containers - declared)
         only_liveness = sorted(declared - containers)
-        print("TagSets.container and upstream's container arms disagree: %d vs %d" % (len(containers), len(declared)))
+        print("TagSets.body_container_tags and upstream's container arms disagree: %d vs %d" % (len(containers), len(declared)))
         if only_table:
-            print("  only in TagSets.container: %s" % ", ".join(only_table))
+            print("  only in TagSets.body_container_tags: %s" % ", ".join(only_table))
         if only_liveness:
             print("  only in upstream's container arms: %s" % ", ".join(only_liveness))
         print("a container the graph does not know drops its whole body from the graph")
@@ -322,7 +322,7 @@ def main() -> int:
         return 1
 
     groups = {
-        "container": declared - LOWERED_TRY,
+        "body_container": declared - LOWERED_TRY,
         "suspend": suspends,
         "terminator": terminator,
         "branch": branch,
@@ -356,7 +356,7 @@ def main() -> int:
         "suspension graph arms accounted for: %d = %d container + %d suspend + %d terminator + %d branch"
         % (
             len(answered),
-            len(groups["container"]),
+            len(groups["body_container"]),
             len(groups["suspend"]),
             len(groups["terminator"]),
             len(groups["branch"]),
