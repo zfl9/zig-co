@@ -384,8 +384,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `anchor` 是该定义第一条 load（按发射位置最早的那一条）的落点，`anchor_kind` 是它的闭集类别：
   `def_reader`（未共享：load 就压在读它的 reader 上）、`body_first`（覆盖全组的最早 anchor 一条 load
   服务全组：同 body 的最早 reader，或它支配的 block/父体 reader）、`container`（环容器的 preheader
-  一条 load 服务整个 drive 内重复的组）、`branch`（条件臂的 `cond_br`：组员分处臂内与臂外、且某条
-  路径读到两个组时，一条 load 压在分支前）。一个定义的 load 分处多个锚点时，这一行报最早的那一条，
+  一条 load 服务整个 drive 内重复的组）、`branch`（条件分支：组员分处臂内与臂外、且某条路径读到两个组时，
+  一条 load 压在分支前；这个分支沿属主链穿过 `block`／`loop` body 找到，臂不需要直接持有锚点）。
+  一个定义的 load 分处多个锚点时，这一行报最早的那一条，
   `loads` 仍然数全部。`check-register-value-load.py`（门 `register-value-load`）拿它和 pre-opt IR 里的静态 load 数对账。
 - `resume-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个 `@yield` resume
   value 一行，两种放置共用这一个事件：**frame**（跨过下一个挂起点，续点的 save 写帧槽）与
@@ -394,10 +395,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
-  `cleanup_entry` 与 `delivery` 在 `anchor_kind` 闭集里，但 resume value 的 cleanup reader 不可构造
+  `cleanup_entry` 与 `delivery` 在 `anchor_kind` 闭集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报
-  `cleanup_entry`；`delivery`（恢复点）要成立得有一条路径读到两个组的读者，`@yield` 的形状里还没有
-  这样的 pin，规则本身对它开着。
+  `cleanup_entry`。`delivery`（恢复点）要成立得有一条路径读到两个组的读者：
+  `tests/zfn-resume-value-load-direct-switch.zig` 钉住 `@yield` 后接 `switch` 的形状（case reader 与
+  join reader 都由 yield 恢复点前的一条 load 服务，`uses=2 loads=1`）。
   `uses/loads` 是两种放置共同的收益观测面：`uses` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
   load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `uses > loads`，而
   `uses == loads` 仍是每 reader 一条槽 load 的形态。
@@ -413,7 +415,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
   register value 相同的分组，报 `body_first`／`container`／`def_reader`／`branch`（`.frame` 的未共享
-  锚点报 `continuation`，两个挡位共用的恢复点报 `delivery`）；cleanup body 的 reader 在写点（call 站点）支配 owning `z_call` 时共读首成员的一条
+  锚点报 `continuation`；条件分支沿属主链穿过臂内的 `block`／`loop` body，`labeled-block-break`
+  这种没有条件分支可用的形状在恢复点报 `delivery`）；cleanup body 的 reader 在写点（call 站点）支配 owning `z_call` 时共读首成员的一条
   `cleanup_entry` load；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
   （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
   操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其

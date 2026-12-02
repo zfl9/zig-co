@@ -420,8 +420,9 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   （`preheader`／`preheader-continuation`，每个参数一条且同一容器）、anchor-keyed 分组
   （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
   load）、二次收口（`two-loops`：两个无条件顺序循环各读一次，每个参数只剩一条 preheader load 且
-  被两条读共同使用；`two-loops-skippable`：第一个环在条件分支里、不支配第二个环，合并必须拒绝，
-  每环各一条）、switch head（`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
+  被两条读共同使用；`branch-two-loops`：第一个环在带花括号的条件臂里，前向合并拒绝后由
+  `mergeBranchGroups` 把两组并到分支前的一条 load，两个环 reader 仍共用它）、switch head
+  （`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
   load）与 cleanup（`cleanup-entry`／`cleanup-entry-reuse`／`cleanup-entry-multi`：复用形状要求
   整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
   `param-cleanup-load`）。每个 pin 的每条 load 都必须被读；
@@ -433,8 +434,10 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   reader 的 root 判据仍由 `register-value-load` 门的
   `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`
   （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`zfn_param_load_reason`
-  （把 head 的 `reason=admissible` 换成 `root-not-before`）与 `zfn_param_load_two_loops`
-  （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）。
+  （把 head 的 `reason=admissible` 换成 `root-not-before`）、`zfn_param_load_two_loops`
+  （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与
+  `zfn_param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
+  `container`，属主链上溯判据必须在 event 上变红）。
 - 日志：`param-load: func=... def=... anchor=... anchor_kind=... uses=... loads=... [reason=...]`
   每个有 reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，
   `cleanup_entry` 时是首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／`container`／
@@ -489,14 +492,22 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   是每个环一条 load。合并判据是把 `groupByBody` 的询价原样用到整组上（`anchorCoversGroup`：先比
   发射序，再 `anchorDominatesReader` + `anchorReachesInSegment`），并只允许并入**更早锚点**的组：
   往后移会让一条每 drive 一次的 load 变成每轮一次，而 preheader 的全部理由就是反方向。目标取最近的
-  此类锚点，并重复到不动（链上中间锚点收进来的组员能跟着继续前移）。只处理指令锚点：entry 组自己
+  此类锚点，并重复到不动（链上中间锚点收进来的组员能跟着继续前移）。目标并不限于**创建更早**的组：
+  组按 reader 位置创建，preheader 会把后建组的锚点移到更早的位置，所以搜索覆盖所有其他组，只由
+  “锚点更早”这一条判据过滤。只处理指令锚点：entry 组自己
   吸收普通组，cleanup 组只能复用 entry load。第一个环在条件里（不支配第二个环）时 `anchorDominatesReader`
-  拒绕，两组各留一条——这是 `zfn-param-two-loops-skippable` 钉住的判据。
+  拒绕，前向合并留两条——但 `mergeBranchGroups` 随后会把两组并到条件分支前的同一条 load，见下条与
+  `zfn-param-two-loops-skippable`。
 - `SlotLoads.mergeBranchGroups`／`mergeDeliveryGroups`：两个**合成**锚点，都只按名字取、不搜索。
-  `mergeBranchGroups` 从某个组的锚点出发，沿 `EmissionOrder.bodyKind`／`ownerOf` 向上枚举包住它的
-  `then_body`／`else_body`（内层先试），候选是那些条件体的 `cond_br`；`mergeDeliveryGroups` 的候选是
+  `mergeBranchGroups` 从某个组的锚点出发，沿 `EmissionOrder.parentBody` 上溯整条属主链，每经过一个
+  `then_body`／`else_body` 就问一次它的属主 `cond_br`（内层先试）；`block`／`loop`／case body 不是
+  条件体，但要**穿过它们继续上溯**：带花括号的 `if` 臂在 AIR 里是 `block` 容器，环体又在 `loop` 之下，
+  停在第一个非条件体上会让这两种形状永远找不到分支（`zfn-param-two-loops-skippable` 与
+  `zfn-call-result-load-two-loops-skippable` 钉住两个来源的同一形状）。上溯到 cleanup body 为止：
+  cancel arm 是独立域，cleanup 外的条件分支不能覆盖 cleanup 内的 reader。`mergeDeliveryGroups` 的候选是
   `SuspensionGraph.resumeOf(site)` 给出的恢复指令（站点必须是 `TagSets.isSuspendPoint`，且
-  `EmissionOrder.instAt` 落回同一个发射序）。判据仍是 `groupByBody` 对 reader 问的那两条：`anchorCoversGroup`
+  `EmissionOrder.instAt` 落回同一个发射序；resume value 的 `@yield` 也走这里，`@yield` 后接 `switch`
+  的 pin 报 `delivery`）。判据仍是 `groupByBody` 对 reader 问的那两条：`anchorCoversGroup`
   （先比发射序，再 `anchorDominatesReader` + `anchorReachesInSegment`）对每个被并组员成立，外加
   候选早于每个被并组的锚点（否则是把 load 往后移）、写点支配候选（`writeReaches`：load 在候选处读槽，
   写点不在候选之前就会读到未写的槽）、以及交付点特有的“站点支配恢复点”（`fallOffBody` 让块末尾的
@@ -505,7 +516,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   **两条都要求“某条路径读到两个组的读者”**（`groupsReadTwice`，同组的两条读者只算一条 load）。
   没有这一条，两臂互斥的形状也满足支配证明：每次进 `if` 本来就只执行一条 load，合并后仍是 1 条，
   只赔 live range（`closed-issues.md` 的兄弟臂判词）。有了它，分支形状才是有读者的路径上 2→1、
-  其余路径不变；交付点形状（两个环分处条件两侧、block 的 `break` 绕过块内 reader）同理。
+  其余路径不变；交付点形状（block 的 `break` 绕过块内 reader、`@yield` 后接 `switch` 的 case reader
+  与 join reader）同理。
   成本边界：从臂里提前退出、或两个环都不执行的路径仍要执行这一条（有界的一次），与 preheader 在
   环体不执行时的取舍同类。**这不是指令级支配分析**：候选由 body tree／`resume_of` 指名，问题仍由
   现有的 body 级查询回答，`closed-issues.md` 拒绝的“为所有指令建 dominator 树”没有做，也不需要。
@@ -637,8 +649,9 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   pin 的 loop-switch 槽还被 switch head 自己读（操作数），门把“消费者只有 switch 指令”的那条 load 从
   call-result load 计数里排除，`shared_slot` 形状再断言共享的那条被两个 reader 读；labeled-block 的
   正例要求 block reader 的 load 同时服务父 body，反例要求两条 load 分处两个 block（`split_body`），
-  parent-arm／parent-loop 要求祖先 reader 的 load 服务子 body 的 reader；`delivery` 形状（两个 pin：
-  `two-loops-skippable` 与 `labeled-block-break`）要求 load 不在 preheader 上、被两个 block 读、且从
+  parent-arm／parent-loop 要求祖先 reader 的 load 服务子 body 的 reader；`branch` 形状
+  （`two-loops-skippable`）要求 load 不在 preheader 上、站在 `br i1` 所在 block、读者分处它打开的两个
+  环；`delivery` 形状（`labeled-block-break`）要求 load 不在 preheader 上、被两个 block 读、且从
   自己的 block 能达到它们。十五个 pin 是
   `tests/zfn-call-result-load-{same-segment,if-arms,frame,one-reader,loop,loop-resume,dispatch,labeled-block,labeled-block-break,parent-arm,parent-loop,two-loops,two-loops-skippable}.zig`
   与两个 `cancel-cleanup-call-result-*`。

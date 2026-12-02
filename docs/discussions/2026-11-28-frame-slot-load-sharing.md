@@ -169,10 +169,13 @@ user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 规则 C 的原始判词是“发射前没有指令级支配，不做”。那条判词的技术前提不成立：**候选不需要被搜索出
 来**。组员在条件臂里时，包住它的 `cond_br` 由 body tree 直接给出（`bodyKind`／`ownerOf` 的属主链），
 而“它是否覆盖某组”就是 `groupByBody` 对 reader 问的那一对问题（`anchorDominatesReader` +
-`anchorReachesInSegment`）——两者都接受任意指令作为锚点，不需要 dominator 树。落地形状与代价判据在
+`anchorReachesInSegment`）——两者都接受任意指令作为锚点，不需要 dominator 树。属主链要一直上溯到
+cleanup body 为止：带花括号的 `if` 臂是 `block` 容器，环体在 `loop` 之下，停在第一个非条件体上会
+让“臂里的环 reader 与环后 reader”这种形状找不到分支。落地形状与代价判据在
 `maintenance.md` §1.2.9（`mergeBranchGroups`／`groupsReadTwice`），钉子是
-`tests/zfn-register-value-load-branch-merge.zig`（`uses=2 loads=1`、`anchor_kind=branch`）与
-`tests/zfn-param-branch-merge.zig`；反例 `zfn-register-value-load-if-arms`／
+`tests/zfn-register-value-load-branch-merge.zig`（`uses=2 loads=1`、`anchor_kind=branch`）、
+`tests/zfn-param-branch-merge.zig` 与两个 two-loops-skippable pin（第一个环在带花括号的条件臂里，
+仍由分支前的一条 load 服务两个环）；反例 `zfn-register-value-load-if-arms`／
 `zfn-call-result-load-if-arms`（两臂互斥，`uses=2 loads=2`）钉住“没有路径读到两组就不合并”。
 “为所有指令建 dominator 树”的那份分析仍然不做：没有搜索它的消费者。
 
@@ -182,11 +185,12 @@ user 在同一 drive 内重复（`hasCycleWithinDrive`），且：
 而 `SuspensionGraph` 已经存了每个挂起点的恢复节点（`resume_of`，`resumeOf` 读出）。恢复点因此是一个
 可按名字取的锚点：`anchorDominatesReader(site, point)` 保证不经站点就到不了它（块末尾的挂起点落到
 join 或环头时这条不成立，规则就退回），`anchorCoversGroup` 给出“恢复点覆盖全组”的证明，而
-`anchorReachesInSegment` 的“没有挂起点”同时排掉两个组员的第二次挂起。它换来的是 preheader 之间的
-合并：两个环分处条件两侧、第一个环的 preheader 不支配第二个时，一条恢复点 load 服务两处
-（`zfn-call-result-load-two-loops-skippable`，`(2,1)`、`anchor_kind=delivery`）；`labeled-block-break`
-的 block reader 与父体 reader 同理。单个组不用它（reader 锚点更近、preheader 更便宜），两臂互斥也
-不用它（`zfn-call-result-load-if-arms` 仍是 `(2,2)`）。
+`anchorReachesInSegment` 的“没有挂起点”同时排掉两个组员的第二次挂起。它接住的是没有分支可用的形状：
+`labeled-block-break` 的 block reader 与父体 reader（`(2,1)`、`anchor_kind=delivery`），以及 `@yield`
+后接 `switch` 的 case reader 与 join reader（`zfn-resume-value-load-direct-switch`）。两个环分处条件
+两侧、第一个环在带花括号的臂里时，属主链上溯找到的分支比恢复点更晚，规则 C 的 branch 先生效
+（`zfn-call-result-load-two-loops-skippable`，`(2,1)`、`branch`）。单个组不用它（reader 锚点更近、
+preheader 更便宜），两臂互斥也不用它（`zfn-call-result-load-if-arms` 仍是 `(2,2)`）。
 
 ## 6. 三条守卫
 
@@ -292,8 +296,9 @@ yield 的续点，load 被跳过，`use` 读一条没铺下的指令。所以判
 **事件**：`register-value-load: def=… anchor=… anchor_kind=… uses=… loads=…` 与
 `resume-value-load: …`（同形），per-def 一行，只在至少一条 load 时打印（缺行即零，与现有 placement
 事件同约定）。`anchor_kind` 是闭集：`def_reader`（per-reader 回退）／`continuation`（写点在续点的
-per-reader 回退）／`body_first`（规则 A）／`container`（规则 B）；direct 存储的入口锚点已退役，它
-同样只报这四枚。回退形态也要报——否则“没共享”与“没读数”分不开。一个 def 的 load 分处多个锚点时，
+per-reader 回退）／`body_first`（规则 A）／`container`（规则 B）／`branch`（条件分支）／`delivery`
+（交付恢复点）；`entry` 与 `cleanup_entry` 是形参与单写槽两类 hoist 的锚点，由各自的插入路径产出。
+直接存储的入口锚点已退役。回退形态也要报——否则“没共享”与“没读数”分不开。一个 def 的 load 分处多个锚点时，
 这一行报最早的那条（按发射位置）。第三个存储是同形的 `call-result-load`（call result 的读回，三个
 挡位都报），同一个定义只出现在属于它的那一行。同步面：
 `work/tools/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
@@ -421,6 +426,13 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
    load 后，把其余所有普通组（已取到容器 preheader 的也包括）并入该 load：`at_entry` 的可用性证明
    覆盖它们，再铺一条只会把同一个值读两次。一个形参因此只剩一条 load，normal defer／环前 reader
    不再各铺一条；`zfn-param-cleanup-multi-root` 的 `uses=5 loads=2` 变为 `(5,1)`。
+12. **非 reader 锚点沿属主链到达**：`mergeBranchGroups` 沿 `parentBody` 上溯整条属主链，穿过
+   `block`／`loop`／case body，遇 cleanup body 截止（cancel arm 是独立域）；条件臂里的 read 因此
+   不再需要臂体直接是 `then_body`。`zfn-param-two-loops-skippable` 与
+   `zfn-call-result-load-two-loops-skippable` 从每个环一条 load 变为分支前一条（`anchor_kind=branch`）；
+   `zfn-call-result-load-labeled-block-break` 仍是 `delivery`；`@yield` 后接 `switch` 的
+   `zfn-resume-value-load-direct-switch` 也由恢复点服务（`delivery`）。`mergeForwardGroups` 的目标
+   同时从“创建更早的组”放宽到任意锚点更早的组（判据仍是严格更早）。
 
 ## 11. 早期信号的实测结论
 

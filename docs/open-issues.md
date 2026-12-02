@@ -101,10 +101,11 @@
   load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
   resume 源，可服务同段 reader；用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
 - **合法锚点**：direct（同段直接引用 `Air.Inst.Ref`）、reader、entry、cleanup_entry、preheader（容器），
-  以及两个**合成**点：branch（组员所在条件臂的 `cond_br`）与 delivery（来源写点恢复到的指令）。
-  branch／delivery 都按名字取（body tree 属主链／`SuspensionGraph.resumeOf`），判据仍是
-  `anchorDominatesReader` + `anchorReachesInSegment`，并且只在“换掉至少两条 load、且某条路径确实读到
-  两个组的读者”时成立（`groupsReadTwice`）；没有路径读到两组的形状仍各留一条（兄弟臂判词）。
+  以及两个**合成**点：branch（包住组员的条件体的 `cond_br`，沿 owner 链穿过臂内的 `block`／`loop` body
+  找到，到 cleanup body 截止）与 delivery（来源写点恢复到的指令）。branch／delivery 都按名字取
+  （body tree 属主链／`SuspensionGraph.resumeOf`），判据仍是 `anchorDominatesReader` +
+  `anchorReachesInSegment`，并且只在“换掉至少两条 load、且某条路径确实读到两个组的读者”时成立
+  （`groupsReadTwice`）；没有路径读到两组的形状仍各留一条（兄弟臂判词）。
   只有 preheader 是主动的频率例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
   value_container 是“每路径单写”的扩展；`alloc` 的单 store 形状另走一条不共享、只前向替换的窄规则；
@@ -436,15 +437,15 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `fa3b29ee5393a99267d229296c4881f003ecdc3bb1b43cf4846718367935e186`
+指纹 `6e9c689209872e11ab34e7cb83420dd4d4deeeb6f77adbe643e16f36f62eb034`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **770/770 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **771/771 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**157/157**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
@@ -464,9 +465,10 @@ safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
 `call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
-resume 门同时管 frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点与
-preheader 收口的两侧（`two-loops` 正例与 `two-loops-skippable` 反例），call-result 门同收口一例
-（`two_loops`），
+resume 门同时管 frame 与 direct 两个 gear（含 `@yield` 后接 `switch` 的 `delivery` pin），param 门管
+entry／body／container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
+由沿属主链找到的 branch 收口），call-result 门管前向收口一例（`two_loops`）、两个合成锚点各一例
+（`two-loops-skippable` 的 branch 与 `labeled-block-break` 的 delivery）与 cleanup 两例，
 container 门管 `.stack`／`.frame` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
 `release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
