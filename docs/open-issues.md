@@ -50,9 +50,24 @@
   与 perf baseline／discussions 里作为当前锚点名出现的引用按改名工具规则同步，dated reading 保留其
   测量口径。枚举标识符用 `work/tools/rename-identifiers.py` 改，字符串与 prose 定点同步，禁止
   `sed -i` 全仓替换。
-- **词汇清点**：同一件事里只读盘点 `src/z_lowering/` 的 `container` 用法，按“通用 body container／
-  value_container／cycle_container”三类列清单；只把确实造成误读的局部名与注释改为限定名，不批量重排
-  452 处，也不改 `TagSets.isContainer`／`BodyKind` 的既有语义。
+- **词汇清点**：上一条的三类含义在 `src/z_lowering/` 都有稳定用法，不是大范围语义滥用：
+  - 通用 body container：`TagSets.container`／`isContainer`、`BodyKind.containerToken`、`FlatPlan`
+    join label、`EmittedBody` head／framing；这组定义清楚，保持原义。
+  - 值容器槽：`value_container*`、`serveContainerReads`、`containerSlotPtr`、
+    `PlacementAudit.valueContainer`、`CallResultTarget.container`、`ResultReader.container`；这组也站得住，
+    但局部常缩写成 bare `container`，要靠上下文区分。
+  - cycle container：`cycleContainer`、`preheaderFor`、`anchor_kind=container`；唯一暴露成日志 token 的
+    bare 词，是改名的主要对象。
+- **局部热点**：`SlotLoads.zig` 三类同文件（`LoadAnchorKind.container`／`ZeroWidthOrigin.container`／
+  “`block` container inside arm”）；`BodyPrologue.zig` 的 `container preheaders` 与
+  `serveContainerReads`／`containerSlotPtr` 相邻；`PlanTables.zig` 的 `ResultReader.container`／
+  `CallResultTarget.container` 与通用 body 注释同文件；`SlotLayout.zig` 的局部 `container` 变量基本都是
+  值容器 tally。整理只把确实造成误读的局部名与注释改成限定名，不批量重排，也不改
+  `TagSets.isContainer`／`BodyKind` 的既有语义。
+- **命名约定**：后续统一为“类型名、enum field 与日志 token 不缩写”，至少让这些名字自带语义限定；
+  local 变量在短作用域内可继续用 `container` 之类短名，但跨文件或跨层引用要写清是哪一类。值容器路径的
+  `serveContainerReads`／`containerSlotPtr`／`CallResultTarget.container`／`ResultReader.container`
+  是需要统一的对象；`TagSets.isContainer`／`BodyKind.containerToken` 的通用 body container 语义保留。
 - **验收**：改名后 pre-opt IR 的 load 位置、`(readers, loads, anchor_kind)` pin 与运行结果不变；
   门 `glossary`／`log-schema`／`register-value-load`／`resume-value-load`／`call-result-load`／
   `zfn-param-load` 全绿，仓库里没有作为当前锚点名的 `anchor_kind=container`。
