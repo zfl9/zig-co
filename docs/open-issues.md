@@ -28,6 +28,38 @@
   事件化仍单独记在最后一节。
 - 特别标记的一处：`.frame` container 的 per-reader（live range 最短、load 数最多）；对应条目在下面。
 
+### 发布档零宽 loop-switch fold 与发射后边集断言（编译器 ICE）
+
+- **现状**：`-OReleaseFast` 与 `-OReleaseSmall` 下，`tests/zst-loop-switch-one-enum.zig`、
+  `zst-loop-switch-one-enum-suspend.zig`、`zst-loop-switch-u0-range.zig` 在 lowering 阶段触发
+  `EmittedBody.assertGraphEdges` 的 ICE：
+  `the graph derives an edge the emitted body never performs: from_tag=loop_switch_br to_tag=dbg_stmt`
+  （ReleaseSmall 下 `to_tag` 是 `z_yield`／`load`）。Debug 与 ReleaseSafe 全绿。复现：
+  `ZIG_CO_ZFLAGS='-OReleaseFast' ./work/run-tests.sh zst-loop-switch`（单独
+  `./zig build-exe -OReleaseFast -fno-emit-bin tests/zst-loop-switch-one-enum.zig` 也复现）；
+  该批量 unit 在发布档下整 unit 记 CRASH，所以这两个模式的全量矩阵当前不可报绿。
+- **机理**（实测：Debug／ReleaseSafe 的 `loop_switch_br` `else_body_len=3`，ReleaseFast／Small 为 `0`）：
+  1. Sema 对**没有 else prong 的穷尽 switch** 写
+     `else_body = if (else_prong.body.len != 0 or case_block.wantSafety()) … else &.{}`：关安全检查时
+     else 体为空，开时是 `dbg_stmt` + `corruptSwitch` panic 三条。
+  2. `SuspensionGraph` 的 `.switch_br`／`.loop_switch_br` 臂对每个 case 体与 else 体各派生一条边；
+     `containerEntry` 对空体落到 `fallThrough`（父体的下一个成员）。这对**能落到 else** 的 switch 正确。
+  3. `Emitter.emitSwitch` 的零宽 fold 只发一条 `z_br` 到「第一个带 item／range 的 case」；空 else 体
+     仍被发射成死块（label + 无 origin 的 `z_br` 到 join），发射体里没有任何 transfer 对应 graph 的
+     switch→fallThrough 边。
+  4. `EmittedBody.checkDerived` 的「目标块不可达就豁免」按**压缩后**的落点判断；空 else 体没有自己的
+     run，压缩穿过它落到 join 的第一个 attributed 指令（可达块），豁免不触发 ⇒ ICE。安全检查开时
+     else 体非空，其首成员在 else 体自己的块里、而该块被 fold 跳过（不可达）⇒ 豁免成立，所以只有
+     发布档现形。
+- **根因**：`assertGraphEdges` 的判词「recording 与 emitter 按 tag 下降，没有输入能让两者分歧」对
+  **零宽 switch 的 fold** 不成立——fold 是 case 列表的语义省略，graph 没有建模；else 体为空时
+  `containerEntry` 把它折成 fall-through，又让「不可达」豁免失去落点。
+- **修法方向**：把 fold 判定收成一份（`AirView`），`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch
+  臂共用；fold 生效时 graph 只派生被选中那一个 case 的边，不派生 else 与其余 case。这样 graph 描述的
+  就是可执行控制流，`checkDerived` 的严格断言恢复为真，placement 也不再保留不可达 prong 的保守边。
+- **验收与钉子**：三个用例在 Debug／ReleaseSafe／ReleaseFast／ReleaseSmall 下都编过；结构门全绿；
+  需要一条发布档的自动面（现在 `gates.sh` 与矩阵默认只跑 Debug，这个类别只能靠人记得复跑）。
+
 ### preheader 之后的二次收口
 
 - **现状**：分组先生成组，再把每组锚点移到容器 preheader，移完不再回头看新锚点能否覆盖后面的组。
