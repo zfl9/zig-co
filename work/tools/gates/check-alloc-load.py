@@ -28,6 +28,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+from ir_facts import ALLOCA, LOAD, STORE, function_body, load_use_count  # noqa: E402 (sibling helper)
 from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-alloc-load"
@@ -37,28 +38,7 @@ CASES = (
     ("alloc-two-reads-store-between", 2, 2, "store"),
     ("alloc-two-reads-call-between", 2, 1, "call"),
 )
-VALUE = r"%[-A-Za-z$._0-9]+"
-ALLOCA = re.compile(r"^\s*(" + VALUE + r")\s*=\s*alloca\b")
-LOAD = re.compile(r"^\s*(" + VALUE + r")\s*=\s*load\b[^\n]*\bptr\s+(" + VALUE + r")")
-STORE = re.compile(r"^\s*store\b[^\n]*\bptr\s+(" + VALUE + r")")
 PLACEMENT = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
-
-
-def function_body(ir: str, symbol: str) -> str:
-    match = re.search(r"^define [^\n]*@" + re.escape(symbol) + r"\([^\n]*\{$", ir, re.M)
-    if match is None:
-        sys.exit(f"missing worker symbol {symbol}: the module or the case name changed")
-    end = ir.find("\n}\n", match.end())
-    if end < 0:
-        sys.exit(f"the body of {symbol} never closes: the IR is truncated")
-    return ir[match.end():end]
-
-
-def load_use_count(body: str, load_line: str) -> int:
-    """How many instructions name the value the load defines (the load's own line excluded)."""
-    result = load_line.split("=", 1)[0].strip()
-    pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
-    return sum(1 for line in body.splitlines() if re.search(pattern, line) and line.strip() != load_line.strip())
 
 
 def scan_accesses(body: str) -> tuple[dict[str, int], dict[str, list[tuple[str, int]]], dict[str, list[int]]]:
@@ -93,7 +73,12 @@ def main(run_dir: str | None) -> int:
         ir_path = run.run_dir / f"t_{case}.pre.ll"
         if not ir_path.is_file():
             sys.exit(f"missing pre-optimization module {ir_path}")
-        body = function_body(ir_path.read_text(errors="replace"), f"{case}.worker")
+        try:
+            body = function_body(ir_path.read_text(errors="replace"), f"{case}.worker")
+        except ValueError as error:
+            sys.exit(f"{ir_path.name}: {error}")
+        if body is None:
+            sys.exit(f"missing worker symbol {case}.worker: the module or the case name changed")
         allocas, loads_by, stores_by = scan_accesses(body)
         candidates = [name for name in allocas if loads_by.get(name)]
         if len(candidates) != 1:

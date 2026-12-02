@@ -2970,11 +2970,18 @@ body_start = start + 1
 end = next((index for index in range(body_start, len(lines)) if lines[index] == "}\n"), None)
 if end is None:
     sys.exit("the value-container pin's worker body never closes")
+allocas = {
+    match.group(1)
+    for line in lines[body_start:end]
+    if (match := re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*alloca\b", line)) is not None
+}
+if not allocas:
+    sys.exit("the pin's worker declares no alloca")
 for index in range(body_start, end):
-    if "= load " not in lines[index] or "ptr %4" not in lines[index]:
+    load = re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*load\b[^\n]*,\s*ptr\s+(%[-A-Za-z$._0-9]+)", lines[index])
+    if load is None or load.group(2) not in allocas:
         continue
-    result = lines[index].split("=", 1)[0].strip()
-    duplicate = lines[index].replace(result, "%999", 1)
+    duplicate = lines[index].replace(load.group(1), "%999", 1)
     lines.insert(index + 1, duplicate)
     ir_path.write_text("".join(lines))
     break
@@ -3012,11 +3019,18 @@ body_start = start + 1
 end = next((index for index in range(body_start, len(lines)) if lines[index] == "}\n"), None)
 if end is None:
     sys.exit("the alloc pin's worker body never closes")
+allocas = {
+    match.group(1)
+    for line in lines[body_start:end]
+    if (match := re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*alloca\b", line)) is not None
+}
+if not allocas:
+    sys.exit("the pin's worker declares no alloca")
 for index in range(body_start, end):
-    if "= load " not in lines[index] or "ptr %4" not in lines[index]:
+    load = re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*load\b[^\n]*,\s*ptr\s+(%[-A-Za-z$._0-9]+)", lines[index])
+    if load is None or load.group(2) not in allocas:
         continue
-    result = lines[index].split("=", 1)[0].strip()
-    duplicate = lines[index].replace(result, "%999", 1)
+    duplicate = lines[index].replace(load.group(1), "%999", 1)
     lines.insert(index + 1, duplicate)
     ir_path.write_text("".join(lines))
     break

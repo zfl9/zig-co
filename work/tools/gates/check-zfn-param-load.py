@@ -81,6 +81,15 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+from ir_facts import (  # noqa: E402 (sibling helper)
+    BLOCK,
+    LOAD,
+    STORE,
+    VALUE,
+    function_body,
+    load_result_is_read,
+    load_use_count,
+)
 from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-zfn-param-load"
@@ -106,8 +115,6 @@ CASES = (
     ("zfn-param-body-before-loop", "body-before-loop", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
 )
-VALUE = r"%[-A-Za-z$._0-9]+"
-BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
 # The frame prints its parameter slots after the pc and its padding field, so the slots of a case
 # with P parameters are fields 2 .. 2+P-1, in declaration order. Later fields are value containers,
 # not parameters, and are deliberately not matched.
@@ -115,8 +122,6 @@ PARAM_FIELD_BASE = 2
 PARAM_GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
 )
-LOAD = re.compile(r"^\s*(" + VALUE + r") = load\b[^\n]*\bptr (" + VALUE + r")")
-STORE = re.compile(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")")
 # The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
 # canceling prong first. The true target is the cleanup body the guard enters.
 TASK_GEP = re.compile(r'^\s*(' + VALUE + r') = getelementptr inbounds %"ztask\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+")
@@ -131,16 +136,6 @@ PARAM_EVENT = re.compile(
     r"uses=(\d+) loads=(\d+)(?: reason=([a-z-]+))?"
 )
 PLAN = re.compile(r"plan: func=(\d+) air_len=(\d+)")
-
-
-def function_body(ir: str, symbol: str) -> str | None:
-    match = re.search(r"^define [^\n]*@" + re.escape(symbol) + r"\([^\n]*\{$", ir, re.M)
-    if match is None:
-        return None
-    end = ir.find("\n}\n", match.end())
-    if end < 0:
-        sys.exit(f"the body of {symbol} never closes: the IR is truncated")
-    return ir[match.end():end]
 
 
 def scan_param_access(body: str, param_fields: set[int]) -> tuple[list[tuple[int, str, str, int]], list[str]]:
@@ -170,29 +165,6 @@ def scan_param_access(body: str, param_fields: set[int]) -> tuple[list[tuple[int
         if store is not None and store.group(1) in gepts:
             stores.append(line.strip())
     return loads, stores
-
-
-def load_result_is_read(body: str, load_line: str) -> bool:
-    """Whether some other instruction in the body names the value this load defines.
-
-    Existence in the right block says where the load stands, not that anyone reads it: a reader
-    whose operand an earlier rewrite already replaced leaves its own load dead, and a dead load is
-    exactly what a placement that did not happen looks like.
-    """
-    result = load_line.split("=", 1)[0].strip()
-    if not result.startswith("%"):
-        return False
-    pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
-    return len(re.findall(pattern, body)) > 1
-
-
-def load_use_count(body: str, load_line: str) -> int:
-    """How many instructions name the value this load defines (the load's own line excluded)."""
-    result = load_line.split("=", 1)[0].strip()
-    if not result.startswith("%"):
-        return 0
-    pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
-    return sum(1 for line in body.splitlines() if re.search(pattern, line) and line.strip() != load_line)
 
 
 def block_bounds(lines: list[str], name: str) -> tuple[int, int] | None:
@@ -378,7 +350,10 @@ def main(argv: list[str]) -> int:
             sys.exit(f"missing {ir_path}: the engine kept no module for {case}")
         ir = ir_path.read_text(errors="replace")
         symbol = f"{case}.worker"
-        body = function_body(ir, symbol)
+        try:
+            body = function_body(ir, symbol)
+        except ValueError as error:
+            sys.exit(f"{ir_path.name}: {error}")
         if body is None:
             sys.exit(f"missing the {symbol} definition in {ir_path}: the case shape changed")
         log = pins.text(case)

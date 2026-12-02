@@ -20,6 +20,11 @@ element GEPs over them. A pointer loaded from memory, a phi/select, a call resul
 unknown root are reported as `other`; guessing a root there would turn an alias question into a
 number. Debug intrinsics are not readers, so a load used only by one is reported as `dead`.
 
+The module is read as line text, and two limits follow from that: a trailing `;` comment is not
+stripped (the engine's modules print comments on their own lines), and a `%name` that appears inside
+a string constant would be counted as a use (no such constant carries one today). Anything that
+needs a structural answer goes through `source-ast/`; the census only counts instructions.
+
 Usage:
     ZIG_CO_NO_BATCH=1 ZIG_CO_IR=pre ./work/run-tests.sh [keyword...]
     python3 work/tools/instruments/slot-load-census.py [RUN_DIR] [--case SUBSTR] [--top N] [--all]
