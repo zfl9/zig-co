@@ -31,6 +31,32 @@
   load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
 
+### `anchor_kind=container` 更名为 `cycle_container`（container 词汇清点）
+
+- **状态**：open，只记录方向与判据，暂不实施；改名不改 lowering 判据，只改日志 token、读它的门与
+  文档命名。
+- **现状**：`anchor_kind=container` 指 `SlotLoads.preheaderFor` 经 `EmissionOrder.cycleContainer`
+  选出的 `.loop`／`.loop_switch_br`；load 挂在该容器指令之前（文档里的 preheader），既不是
+  `value_container` 的槽，也不是 `TagSets.isContainer` 那组 block／loop／cond／try／switch 容器的统称。
+  `src/z_lowering/` 里 bare `container` 同时承载这三类含义（2026-12-02 读数：
+  `rg -n "container|Container" src/z_lowering` 命中 452 行），值容器路径里还有
+  `serveContainerReads`／`containerSlotPtr`／`CallResultTarget.container` 等同名缩写。
+- **建议**：枚举 field 与日志 token 取 `cycle_container`，与 `cycleContainer`、`hasCycleWithinDrive`
+  同族，并沿用 `branch`／`delivery` 那种“命名承载 load 的锚点指令”的一致性。`cycle_preheader`
+  是次选（描述落点，但 `anchor` 字段仍报容器指令，loop-switch 头也不是典型 preheader）；不要用
+  裸 `cycle`／`preheader`／`loop`，分别失之于太泛、与 `preheaderFor` 证明混淆、漏掉 `.loop_switch_br`。
+- **同步面**：`SlotLoads.LoadAnchorKind.token()`、四个 `check-*load.py` 的期望集合与
+  `sweep-gate-teeth.sh` 的 token 改写案例；`failure-handling.md`／`maintenance.md`／`glossary.md`
+  与 perf baseline／discussions 里作为当前锚点名出现的引用按改名工具规则同步，dated reading 保留其
+  测量口径。枚举标识符用 `work/tools/rename-identifiers.py` 改，字符串与 prose 定点同步，禁止
+  `sed -i` 全仓替换。
+- **词汇清点**：同一件事里只读盘点 `src/z_lowering/` 的 `container` 用法，按“通用 body container／
+  value_container／cycle_container”三类列清单；只把确实造成误读的局部名与注释改为限定名，不批量重排
+  452 处，也不改 `TagSets.isContainer`／`BodyKind` 的既有语义。
+- **验收**：改名后 pre-opt IR 的 load 位置、`(readers, loads, anchor_kind)` pin 与运行结果不变；
+  门 `glossary`／`log-schema`／`register-value-load`／`resume-value-load`／`call-result-load`／
+  `zfn-param-load` 全绿，仓库里没有作为当前锚点名的 `anchor_kind=container`。
+
 ### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
 
 - **现状**：单写槽的 cleanup 读已落地：`register_value` 与 `call_result` 的 `.stack`／`.frame` 挡位
