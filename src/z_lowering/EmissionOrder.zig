@@ -7,12 +7,11 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
-const FlatPlan = @import("./FlatPlan.zig");
 const InstTable = @import("./InstTable.zig");
 const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const UsersIndex = @import("./UsersIndex.zig");
-const LoweredTry = FlatPlan.LoweredTry;
+const LoweredTry = @import("./LoweredTry.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
 const log = FailureChannel.log;
@@ -63,7 +62,7 @@ sema: *const Sema,
 body_tree: *const BodyTree,
 gpa: std.mem.Allocator,
 /// What a lowered try put in its place, so the order records the pair rather than the try.
-lowered_try_of: *const std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
+lowered_try_of: *const LoweredTry.Table,
 order: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// Suspend-point instructions in emission order. The graph numbers its suspend nodes by this
 /// list, which is what lets a definition's own suspension be excluded from its own question.
@@ -737,7 +736,7 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
 }
 
 /// Map each lowered-try stand-in to the body that owns the original try. The body tree was built
-/// before `lowerTries` appended the stand-ins, so `body_tree.body_of` cannot answer for them; the
+/// before `LoweredTry.lower` appended the stand-ins, so `body_tree.body_of` cannot answer for them; the
 /// try pair names the original instruction, whose body is already known. Filling the table once
 /// lets the prologue ask a direct question instead of walking every try for every reader.
 fn recordStandInBodies(self: *EmissionOrder) void {

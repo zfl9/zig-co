@@ -381,10 +381,10 @@ fn writeContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const A
             .body_len = @intCast(replacement.len),
         });
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-        AirView.setPayload(sema, owner, new_extra);
+        AirWriter.setPayload(sema, owner, new_extra);
         return;
     }
-    try AirView.setBlockBody(sema, owner, replacement);
+    try AirWriter.setBlockBody(sema, owner, replacement);
 }
 
 /// The container a located body belongs to. `InstLoc.owner` is null for `.main` only, so a caller that
@@ -555,7 +555,7 @@ fn writeSwitchBody(
     }
     const else_body = if (body_kind == .switch_else_body) replacement else write_iter.elseBody();
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
-    AirView.setPayload(sema, owner, new_payload);
+    AirWriter.setPayload(sema, owner, new_payload);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -625,7 +625,7 @@ fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Ins
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));
-    AirView.setPayload(sema, owner, new_cond_extra);
+    AirWriter.setPayload(sema, owner, new_cond_extra);
 }
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
@@ -665,8 +665,8 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 /// The tag and its payload word are written through `AirView`, the single write point for both
 /// tables: a direct write here would be the one mutation the borrow and view gates cannot see.
 pub fn replaceZWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
-    AirView.setTag(sema, z_inst, .dbg_empty_stmt);
-    AirView.dataPtrOf(sema, z_inst).* = .{ .no_op = {} };
+    AirWriter.setTag(sema, z_inst, .dbg_empty_stmt);
+    AirWriter.dataPtrOf(sema, z_inst).* = .{ .no_op = {} };
 }
 
 test "an expansion kind names one z instruction family" {

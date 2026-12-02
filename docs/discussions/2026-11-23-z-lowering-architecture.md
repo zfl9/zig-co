@@ -106,7 +106,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 |---|---|---|---|
 | 1. plan layer（只读） | `PlanSession.init` / `PlanSession.build` | 体树与标签表描述 append 之前的体 | 复用 append 后的索引 → 悬垂 |
 | 2. scope gate（无 append） | 结果类型解析、`splitBodyParams`、`assertParamSlotSequence`、`lowerZTaskInst`、`PlanTables.build` | 拒绝时还没写任何东西；`collectSites` 要在 try 替身出现之前解出站点 | 拒绝要附带回滚；站点解码会看见替身 |
-| 3. first growth | `lowerTries` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
+| 3. first growth | `LoweredTry.lower` | 替身必须在该走查之前存在 | 替身没有被记录 → 没有节点 |
 | 4. emission order | `PlanSession.buildEmissionAnalysis`（发射序 → 图 → spill 分析） | 走查只覆盖体成员，替身不是成员，靠 `stand_in_body_of` 兜 | 图与索引少一条边，跨挂起判据答 `unknown` |
 | 5. delivery policy | `PlanTables.collectCallResults` | 投递策略要问"谁读这个结果" | 读到空 users 索引，答案恒 `null`（方向安全，但丢掉优化） |
 | 6. layout | `SlotLayout.init`（第一条 alloca）→ `assertLayout` → `PlacementAudit.reportFrameBytes` | 帧的输入（发射序证据＋spill 集合＋四张请求表）此时才齐 | 帧按半套证据定尺寸 → 与发射出的体不符 |
@@ -125,7 +125,7 @@ fan-in 高不是问题，**fan-in 高且语义混杂才是**。`FailureChannel` 
 **"第一次增长"有两个含义，别混。** 相位 3 是**只读半段**的第一次增长（try 替身），相位 6 是**发射半段**
 的第一次增长（`SlotLayout.init` 发出的 alloca）。两处各有自己的文档句，说的是同一件事的两个阶段。
 
-### 2.1 `lowerTries` 为什么是第一次增长
+### 2.1 `LoweredTry.lower` 为什么是第一次增长
 
 Sema 的 `try` 在 AIR 里是“载荷值 ＋ 一条必 `ret` 的错误路径”，而错误路径里的 `ret` 会被 zfn ABI 改写。
 pass 把它拆成 `is_non_err[_ptr]` ＋ `unwrap_errunion_payload[_ptr]` 两条替身，把消费者重指到载荷，
@@ -295,7 +295,7 @@ promotion / spill / placement"五行就是这张表。
 ### 5.4 顺序敏感的"缓存空表"形状
 
 直接读一张还没填的表**不会失败**：它读到空表、答 `null`（方向安全），于是丢掉的只是那条优化，
-而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`Delivery.settleStoreDeliveries` 的存在就是这个教训：
+而下游没有任何东西能把它和"规则真的拒了这一形状"区分开。`PlanTables.settleStoreDeliveries` 的存在就是这个教训：
 判据依赖更晚才填的表时，把相位检查放进**表的 owner**，并把会写表的步骤编译器收成私有，
 而不是把顺序写成注释，也不是把断言留给外部调用点。
 
@@ -356,13 +356,13 @@ promotion / spill / placement"五行就是这张表。
   布局 pin（`@sizeOf(Inst.Index)` 等）与 `@ptrCast` 站点同生共死。
 - **第一处**：`Failure` 的 doc——它写明"两类、内部分 check/decode"这一整套；再看 `FailureSink.first`。
 
-#### `AirView.zig`（304 行，15 pub，0 test）
-- **职责**：唯一 AIR 读入口（`of`/`tagOf`/`dataOf`/`dataPtrOf`/`setTag`/`setPayload`）、
-  偏移句柄 `BodyRef`/`BodyCursor`、`childrenOf`、`fieldPtrOf`、body 写原语（`appendBodyWords`/`setBlockBody`）。
+#### `AirView.zig`（15 pub，0 test）
+- **职责**：唯一 AIR 只读入口（`of`/`tagOf`/`dataOf`）、偏移句柄 `BodyRef`/`BodyCursor`、
+  `childrenOf`、`fieldPtrOf`。原地写与 body 追加归 `AirWriter`。
 - **上游**：`FailureChannel`。
 - **下游**：24 个文件。
 - **不做**：判据。它只回答"这条指令长什么样"。
-- **牵动**：`body-containers`（`childrenOf` 是四个枚举之一；`setPayload` 的 switch 是"本 pass 会重写
+- **牵动**：`body-containers`（`childrenOf` 是四个枚举之一；`AirWriter.setPayload` 的 switch 是"本 pass 会重写
   哪些容器"的名单）、`borrows`/`view-liveness`（跨 append 纪律）、`air-data`（`dataOf` 的成员选择）。
 - **第一处**：`of` 与 `BodyRef` 的两段 doc——"每次重取"这条纪律的实体。
 
@@ -398,7 +398,7 @@ promotion / spill / placement"五行就是这张表。
   `findRefPayloadOffset`。还包括发射后的定义可见性判据（`DefinitionVisibility`）。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
   单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。单目标窗口探针是
-  `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`lowerTries` 的重指用它）。两个实例由工厂
+  `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`LoweredTry.lower` 的重指用它）。两个实例由工厂
   `OperandWalker` 的 `access` 参数（`enum { read_only, writable }`）参数化（`ReadOnlyWalker` /
   `WritableWalker`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
   并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
@@ -501,7 +501,7 @@ promotion / spill / placement"五行就是这张表。
   `Delivery` 的公开入口，不拥有它的对象。
 - **不做**：判决理由（`AllocStorage`/`SpillAnalysis`/`SlotLayout.Placement` 产出，这里只把判决变成槽）。
 - **第一处**：`init` 的私有 helper 调用列表，按代码顺序是 pc 槽 → param 槽 → loop-switch alloca →
-  value container → 局部提升 → `Delivery.settleStoreDeliveries` →
+  value container → 局部提升 → `PlanTables.settleStoreDeliveries` →
   `collectCallTails` → call-result 放置 → yield 放置 → spill 槽 → child 槽。**调用顺序本身是契约**：
   `collectCallTails` 必须排在 `settleStoreDeliveries` 之后（它读已落定的 store 目的地），
   call-result 放置必须排在局部提升之后（`alloc_frame` 那时才有）。`FrameSignature.assertMatches`
@@ -595,7 +595,7 @@ promotion / spill / placement"五行就是这张表。
 
 #### `BodyPipeline.zig`（800 行，1 pub）
 - **职责**：`lowerZFnBody`（snapshot 事务边界）与 `lowerZFnBodyInner`（九相位的顺序声明）＋
-  `BodyEmission`（layout/publish/expand/auditPlacement/prologue/emit/verify 七个方法）＋ `lowerTries`＋
+  `BodyEmission`（layout/publish/expand/auditPlacement/prologue/emit/verify 七个方法）＋ `LoweredTry.lower`＋
   `splitBodyParams`/`assertParamSlotSequence`/`lowerZTaskInst`。
 - **不做**：具体的版面与发射（都在被调方）。
 - **第一处**：`lowerZFnBodyInner` 的相位注释表——它是本文件的全部内容。
@@ -635,11 +635,11 @@ promotion / spill / placement"五行就是这张表。
   `locateBody` 因此不需要先单独扫一遍 main body；`findNextExpansion` 的旧名与它"只返回指令、位置靠
   `locateBody` 再走一遍"的旧形状都已退役——那是每一个站点付两遍 DFS 的来源。
 
-#### `AirChecks.zig`（442 行，3 pub，2 test）
-- **职责**：`AirSnapshot`（唯一回滚原语）、`checkLowered`（引用完整性 ＋ 零未降 z 指令）、
+#### `AirChecks.zig`（3 pub，2 test）
+- **职责**：`checkLowered`（引用完整性 ＋ 零未降 z 指令）、
   `assertLowered`（每一 build mode 都跑的表自洽 tripwire）、`checkEmitOrder`（发射序 DFS）。
 - **不做**：`EmittedBody` 的语义检查（那是发射后自检）。
-- **第一处**：`AirSnapshot` 与 `assertLowered` 的 doc——前者写"回滚边界"，后者写"为什么每模式都跑"。
+- **第一处**：`assertLowered` 的 doc——写"为什么每模式都跑"。回滚由 `BodyPipeline` 的 `AirSnapshot` 拥有。
 
 #### `Diagnostics.zig`（245 行，3 pub，2 test）
 - **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）、
@@ -697,30 +697,32 @@ promotion / spill / placement"五行就是这张表。
 | 文件 | 先看 | 最容易误判 |
 |---|---|---|
 | `Pass.zig` | 终局报告的三个分支（unlowered / 回滚无残留 / 正常） | 以为 `assertLowered` 能看见悬垂索引 |
-| `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 七方法 | 以为 `lowerTries` 应该在布局之后 |
+| `BodyPipeline.zig` | 九相位表 ＋ `BodyEmission` 七方法 ＋ `AirSnapshot` 事务边界 | 以为 `LoweredTry.lower` 应该在布局之后 |
 | `TaskDrive.zig` | `emitDriveGuard`（build mode 决定 safety） | 以为 guard 恒合成 |
 | `TaskSpawn.zig` | `expandSpawnOne` 的相位注释 ＋ `spawnRefusal` 的两档 | 以为 30 条 guard 是不可拆的坏味道 |
 | `TaskHead.zig` | `resolve`（按字段名、不信声明位置）＋终态钩子的已验证 tuple | 以为它可以读 `@Task()` 的字段索引，或自己再查一次 `on_finish` |
 | `Emitter.zig` | `emitBody` 的成员循环 ＋ `emitChildCall` | 以为 `emitBody` 自己在做放置 |
 | `BodyPrologue.zig` | `rewriteStorage` 的四态 ＋ `redirectUses` 的最末位置 | 以为序言可以随时 sweep |
 | `FrameLayout.zig` | `appendLocalSlot`（带 `FrameSlotSource`）＋ `assertLayout` | 以为 22 个 `pub` 是余量 |
-| `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约）＋ `FrameSignature`（含原位改写索引） | 以为 `Delivery.settleStoreDeliveries` 是多余包装 |
+| `SlotLayout.zig` | `init` 的私有 helper 调用列表（顺序是契约） | 以为 `PlanTables.settleStoreDeliveries` 是多余包装 |
 | `AllocStorage.zig` | `useRole` 表 → `Flow.classify` 表 | 把两张表当一个 |
 | `PlanSession.zig` | `checkPlan` 的八组对账 | 以为标签顺序 = 发射顺序 |
 | `PlanTables.zig` | `collectCallResults` → `collectCallTails` 的两个时机 | 以为 cancel guard 在解站点时就定了 |
-| `Delivery.zig` | `compileStoreDestination` 的三条候选答案 | 以为 `.rederived` 是优化而非语义 |
+| `Delivery.zig` | `compileDeliveryPlace` 的根与步骤 | 以为 `.rederived` 是优化而非语义；准入在 `PlanTables` |
 | `EmissionOrder.zig` | `recordBody` 的 switch ＋ `buildUsersIndex` 的两道拒绝 | 以为 users 索引能回答"读在哪个点" |
 | `SuspensionGraph.zig` | 模块 doc ＋ `build` 的 12 臂目录 | 以为 `forward` 与 `back_edge` 可以合并 |
 | `SpillAnalysis.zig` | `analyze` 的候选过滤 | 以为它会分配槽 |
 | `FlatPlan.zig` | 模块 doc（四组记录：标签 / ordinal+pc / provenance / audit） | 以为 `missed_refs` 是外部临时量，或扫描顺序需要等于发射顺序 |
+| `LoweredTry.zig` | `StandIn`／`Table`／`lower` | 以为替身是体成员 |
+| `FrameSignature.zig` | `capture` 与 `assertMatches` 的四个 off-frame 集合 | 以为证明属于帧布局 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
 | `Operands.zig` | `visit` 按 arm 读 ＋ `PayloadWindow` | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
-| `AirChecks.zig` | `AirSnapshot` ＋ `assertLowered` | 以为 restore 也恢复 `zfn_frame_types` |
+| `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `BodyPipeline`） |
 | `Diagnostics.zig` | `reportFailure` ＋ `walkUnsupportedWording` 的四个 tag | 给新 tag 随手加一句措辞 |
 | `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 origin helper ＋ `logLoweredAirViolation` | 把 `spawnRefusal` 拆成按 payload（它不在本文件） |
 | `AirView.zig` | `of` 与 `BodyRef` | 以为 `BodyRef.get()` 可以绑定后跨 append |
-| `AirWriter.zig` | `appendSwitchBr` ＋ 三个 switch 单测 | 以为 switch 载荷可以增量修补 |
+| `AirWriter.zig` | `appendSwitchBr` ＋ `setBlockBody`／`setMainBody` 与三个 switch 单测 | 以为 `AirView` 也能原地写 AIR |
 | `TypeFacts.zig` | `singleValueRef` 的"零位 vs 一值" | 把两者当一个谓词 |
 | `TagSets.zig` | `comptime` 审计块 ＋ `isRegisterValue` | 用枚举而不是减法加集合 |
 | `InstTable.zig` | 模块 doc（为何不用 hash map）＋ `set`/`setOnce` 的写侧不变量 | 以为 `set` 与 `get` 的越界约定相同（写是 always-on 断言，读答缺席） |

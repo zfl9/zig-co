@@ -23,10 +23,12 @@ test {
     _ = @import("z_lowering/EmissionOrder.zig");
     _ = @import("z_lowering/EmittedBody.zig");
     _ = @import("z_lowering/Emitter.zig");
+    _ = @import("z_lowering/FrameSignature.zig");
     _ = @import("z_lowering/FlatPlan.zig");
     _ = @import("z_lowering/FrameLayout.zig");
     _ = @import("z_lowering/InstLoc.zig");
     _ = @import("z_lowering/InstTable.zig");
+    _ = @import("z_lowering/LoweredTry.zig");
     _ = @import("z_lowering/AllocStorage.zig");
     _ = @import("z_lowering/PlacementAudit.zig");
     _ = @import("z_lowering/PlanSession.zig");

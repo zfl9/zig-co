@@ -54,58 +54,6 @@ pub fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
     return sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }
 
-/// Mutable handle to one instruction's data payload (write counterpart of dataOf; take it
-/// fresh per write - appends may reallocate the backing store).
-pub fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
-    return &sema.air_instructions.items(.data)[@intFromEnum(inst)];
-}
-
-/// Store one instruction tag (write counterpart of tagOf; same fresh-per-write rule).
-pub fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
-    sema.air_instructions.items(.tag)[@intFromEnum(inst)] = tag;
-}
-
-/// Store a fresh extra payload offset into a container inst. The payload field depends on the
-/// tag (ty_pl for block/loop/inlined bodies, pl_op for the operand/body tags) - one place encoding
-/// that mapping, so a container cannot be rewritable in one walk and unhandled in another. The
-/// switch is the set of containers this pass rewrites, not every tag that owns an extra payload;
-/// adding a rewrite site is what adds a row here.
-pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
-    const data_ptr = dataPtrOf(sema, inst);
-    const tag = tagOf(sema, inst);
-    switch (tag) {
-        .block, .loop, .dbg_inline_block => data_ptr.ty_pl.payload = payload,
-        .cond_br, .@"try", .switch_br, .loop_switch_br => data_ptr.pl_op.payload = payload,
-        else => abortCompilation("setPayload on non-rewritable container tag: {s}", .{@tagName(tag)}),
-    }
-}
-
-/// Append one `Air.Block`-shaped body to `air_extra` and return the payload offset its header took.
-/// The declared length and the appended words are the same list here, so a caller cannot write a
-/// header for one member list and append another. `setBlockBody` and `AirWriter.setMainBody` are the
-/// two owners that point an instruction (or the main-block entry) at the result.
-///
-/// `members` must not point into `air_extra`: the header append may move that store before the
-/// slice is read. Every caller passes an owned list (a caller-built body or a stack literal);
-/// `writeBodyAt` states the same rule for the replacement bodies it re-points.
-pub fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaError!u32 {
-    const gpa = sema.gpa;
-    // Reserve the header and its members together: a second growth would move a slice a caller
-    // took from `air_extra` before this call.
-    const payload_words = @typeInfo(Air.Block).@"struct".fields.len + members.len;
-    try sema.air_extra.ensureUnusedCapacity(gpa, payload_words);
-    const payload = sema.addExtraAssumeCapacity(Air.Block{ .body_len = @intCast(members.len) });
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
-    return payload;
-}
-
-/// Point `owner`'s body payload at a freshly appended member list (see `appendBodyWords`). One
-/// statement for the block bodies the drive, cancel and terminal sequences open, so their header
-/// lengths cannot drift from the members they name.
-pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Inst.Index) Zcu.SemaError!void {
-    setPayload(sema, owner, try appendBodyWords(sema, members));
-}
-
 /// Check a window against a live table length without overflowing the addition.
 ///
 /// The one bounds guard for `air_extra` windows: a payload range is arithmetic on the `u32` an

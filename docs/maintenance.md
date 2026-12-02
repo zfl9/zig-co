@@ -23,15 +23,15 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 视图与 body 读取）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 只读视图与 body 读取）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
-`TagSets.zig`（tag 分类）、`FlatPlan.zig`、`SpillRecord.zig`（spill 数据记录，不含分析）、
+`TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
 `SpillAnalysis.zig`（spill 集合判据，不含放置）、`EmissionOrder.zig`、`SuspensionGraph.zig`、
-`FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`Delivery.zig`、`PlanTables.zig`、`PlanSession.zig`、
+`FrameLayout.zig`、`SlotLayout.zig`、`SlotLoads.zig`、`CallSite.zig`、`Delivery.zig`（投递 place 代数）、`PlanTables.zig`（计划表与 store 投递准入）、`PlanSession.zig`、
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
-`TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`、`AirWriter.zig`（构建计划与发射）。
+`TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`（构建计划与发射）。
 新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
 （`FailureChannel.zig`、`AirView.zig`、`TypeFacts.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
@@ -46,10 +46,13 @@
 两者都只读不建表，所以它们不因此获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
-`Delivery.zig` 与 `PlanTables.zig` 是一对：`PlanTables` 拥有表，`Delivery` 拥有表的准入类型与准入函数，
-互相 import 是同一张记录的两半，也是 pass 内唯一的文件环；Zig 的惰性分析不构成初始化环，改任一侧时
-把另一端一起读。取消守卫的尾形判定随 `collectCallTails` 留在 `PlanTables`：`CallTailShape` 与两条判定
-只读已落定的投递表和 body 序列，不属于投递准入面。
+`Delivery.zig` 与 `PlanTables.zig` 单向分层：`PlanTables` 拥有投递表、目标类型与 store 准入，
+`Delivery` 只把目的地编译成可重放的 place 步骤（`DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`）。
+`PlanTables → Delivery` 是唯一方向，pass 内没有文件环；改 place 代数时读 `Delivery`，改准入时读
+`PlanTables`。`FrameSignature.zig` 处在装配层：它向 `SlotLayout` 只取四个 off-frame 集合，向
+`TaskSpawn` 只问 `isExpansionInst`，`SlotLayout` 不再向上 import 装配层。`AirSnapshot` 随事务留在
+`BodyPipeline`，`AirChecks` 只做提交前自检。取消守卫的尾形判定随 `collectCallTails` 留在
+`PlanTables`：`CallTailShape` 与两条判定只读已落定的投递表和 body 序列，不属于投递准入面。
 
 ### 1.1 总则：新形状必须同时被三处看见
 
@@ -211,7 +214,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   **不要**靠发射后验证器兜底：`.arg` 在 emitted body 里“可见”但 backend 给出的值是 `undef`，
   可见性不是携带值。
   **前置条件要落在“问得出口”的地方**：判据若依赖一个更晚才填的表，就把它绑进一个只在那个
-  表可用之后才能调用的决定入口（`Delivery.settleStoreDeliveries`，内部构造私有 `StoreDeliveryAdmission`），
+  表可用之后才能调用的决定入口（`PlanTables.settleStoreDeliveries`，内部构造私有 `StoreDeliveryAdmission`），
   而不是把顺序写成注释后再直接读表，也不是把相位检查留给调用点。
   直接读表的写法在顺序被无意改早时**不会失败**：它读到空表、给每个站点答 `null`（方向安全），
   于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。准入前的
@@ -569,7 +572,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   调用自己的挂起不算分离（`SuspensionGraph.anchorReachesInSegmentDelivered` 把它的 bit 从 `cut_rows`
   交集里减掉），别的挂起点仍会分开两组；跨 body 的 reader 只在支配证明成立时共享（同一个 case 内的
   block/父体），不能被支配的仍各留一条。`ret`／`container`／`store`
-  三个直投形状不进这里：它们没有我们铺的 load（`Delivery.CallResultTarget`），容器的读者归
+  三个直投形状不进这里：它们没有我们铺的 load（`PlanTables.CallResultTarget`），容器的读者归
   `serveContainerReads`。
 - `value_container`（`BodyPrologue.serveContainerReads` → `SlotLoads.serveSlotReads`）：
   容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以不能套

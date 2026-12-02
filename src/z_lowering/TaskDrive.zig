@@ -286,7 +286,7 @@ fn emitDriveGuard(
         try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{ panic_call, guard_unreach_inst })
     else
         try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{guard_unreach_inst});
-    try AirView.setBlockBody(sema, guard_block, &.{guard_cond_br});
+    try AirWriter.setBlockBody(sema, guard_block, &.{guard_cond_br});
     try out.append(gpa, guard_block);
     return state_ptr_inst;
 }
@@ -556,7 +556,7 @@ fn expandCancelOne(
     try gate_arm.appendSlice(gpa, sequence.items);
     try gate_arm.append(gpa, try writer.appendBr(gate_block_inst, .void_value));
     const gate_cond_inst = try writer.appendCondBr(is_terminal_inst.toRef(), &.{gate_skip_br_inst}, gate_arm.items);
-    try AirView.setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
+    try AirWriter.setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
     try else_arm.appendSlice(gpa, &.{
@@ -564,7 +564,7 @@ fn expandCancelOne(
         is_canceled_inst, is_terminal_inst, gate_block_inst, outer_else_br_inst,
     });
     const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items);
-    try AirView.setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
+    try AirWriter.setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
     try cancel_prefix.appendSlice(gpa, &.{ cancel_ptr_inst, is_canceling_inst, outer_block_inst });

@@ -133,7 +133,7 @@ fn rewriteParamReaders(
             reason.token(),
         });
     } else {
-        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} use_count={d} load_count={d}", .{
+        log.debug("param-load: func={d} def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             @intFromEnum(summary.anchor),

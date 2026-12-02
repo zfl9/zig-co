@@ -12,11 +12,11 @@ const Delivery = @import("./Delivery.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
+const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 const PlanSession = @import("./PlanSession.zig");
 const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
-const CallResultTarget = Delivery.CallResultTarget;
 const DeliveryStep = Delivery.DeliveryStep;
 
 /// Tables the layout and the emitter read back while a zfn body is lowered: decoded call sites,
@@ -375,7 +375,7 @@ pub fn collectCallResults(
             // `delivery_reader_count == 1` was counted while a shape was assigned, so the slot is filled.
             switch (requirePresent(last_delivery_shape, "a delivery use without a reader shape: inst={d}", .{@intFromEnum(z_inst.*)})) {
                 .loop_switch => |loop_switch_inst| {
-                    if (Delivery.loopSwitchAcceptsCalleeResult(pt, sema, loop_switch_inst, site.callee_result_ty)) {
+                    if (loopSwitchAcceptsCalleeResult(pt, sema, loop_switch_inst, site.callee_result_ty)) {
                         try self.loop_switch_delivery.put(gpa, z_inst.*, loop_switch_inst);
                         try self.call_result_frame_requests.append(gpa, z_inst.*);
                         continue;
@@ -383,7 +383,7 @@ pub fn collectCallResults(
                 },
                 .target => |resolved| {
                     // A shape the direct write cannot serve drops to the slot below.
-                    if (all_reader_count == 1 and Delivery.targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
+                    if (all_reader_count == 1 and targetAcceptsCalleeResult(pt, sema, resolved, site.callee_result_ty, result_ty)) {
                         try self.call_result_target.put(gpa, z_inst.*, resolved);
                         continue;
                     }
@@ -585,6 +585,253 @@ pub fn build(session: *PlanSession) FailureChannel.Error!PlanTables {
     try tables.collectSites(pt, sema, body_tree, session.failures);
     try tables.collectStorage(pt, sema, body_tree, session.failures);
     return tables;
+}
+
+/// Where a call result value lands when it has exactly one reader and that reader is a
+/// delivery shape: a `ret` reads the function result location, a `br` into a value container reads
+/// that block's own frame slot, or a store names its destination directly. Every other reader
+/// shape (and every multi-reader call site) takes the caller-side slot instead. A
+/// `switch_dispatch` is not a target here: its slot is recorded in `loop_switch_delivery`
+/// and settled with the other placements (see `collectCallResults`).
+pub const CallResultTarget = union(enum) {
+    result,
+    container: Air.Inst.Index,
+    /// The single reader is a store of the result, so the store steps aside for the callee's own
+    /// write. `collectCallResults` records the shape as a candidate; the admission accepts
+    /// it only when the delivery can name that destination on the resumed side (see
+    /// `compileStoreDestination`), and drops the entry for the caller-side slot otherwise.
+    store: StoreDelivery,
+};
+
+/// A store-shaped call-result target: the store whose destination the callee fills, and the origin of
+/// that destination.
+const StoreDelivery = struct { store_inst: Air.Inst.Index, destination_origin: StoreDestinationOrigin };
+
+/// The origin of a store delivery's destination: which way the address is obtained after the call
+/// site's continuation label. The admission decides it and the emitter acts on it, which is why the
+/// target carries the answer instead of a second table keyed by the site: a table the emitter missed
+/// would silently hand the callee `undef`, while a tagged union makes the emitter's switch total.
+const StoreDestinationOrigin = union(enum) {
+    /// The site was collected before the frame existed, so no answer is available yet. `SlotLayout`'s
+    /// admission replaces this tag before anything reads the target, and the emitter treats a
+    /// remaining one as the phase break it is rather than as a destination.
+    undecided,
+    /// The prologue already derived the destination: the store names an `alloc` the frame took, so
+    /// `rewriteStorage` has re-pointed every use of it at a field pointer the entry zone emits above
+    /// every continuation. The emitter reads the store's own operand, which is that pointer; nothing
+    /// has to be replayed, because the material is already in the body.
+    operand,
+    /// The destination is a place the delivery derives again after the label, compiled into steps
+    /// where the admission read it (see `DeliveryPlace`).
+    rederived: Delivery.DeliveryPlace,
+};
+
+/// The store-delivery admission, private to the module that owns the step table. It is the only
+/// writer of `delivery_steps`; a caller that reached `compileStoreDestination` directly could skip
+/// the phase check and lose every direct delivery silently, because reading an unfinished
+/// `alloc_frame` answers null for all sites and `direct=0` looks exactly like a refused shape.
+const StoreDeliveryAdmission = struct {
+    tables: *PlanTables,
+    sema: *const Sema,
+    /// The placements the alloc loop produced. Passed in so the phase check can tell a finished loop
+    /// from an empty table instead of trusting the caller's order.
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    /// Declared runtime parameters in frame order; a destination leaf names one of their slots.
+    user_param_insts: []const Air.Inst.Index,
+
+    /// Admit or drop every store-shaped target. An admitted site keeps its entry, records the
+    /// destination's origin -- compiling the place into steps when the delivery derives it again --
+    /// and gains a `store_filled` marker; a dropped site loses the entry and asks for a caller-side
+    /// slot. The answer and the marker are one decision, so the emitter cannot act on a store the
+    /// admission did not mark, or skip one it did.
+    fn settle(self: StoreDeliveryAdmission) Zcu.SemaError!void {
+        const gpa = self.sema.gpa;
+        const tables = self.tables;
+        // Keys to drop are collected first: the loop iterates the table it would mutate.
+        var demoted: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer demoted.deinit(gpa);
+        var target_it = tables.call_result_target.iterator();
+        while (target_it.next()) |entry| {
+            const store_inst = switch (entry.value_ptr.*) {
+                .store => |delivery| delivery.store_inst,
+                else => continue,
+            };
+            const origin = try compileStoreDestination(self.sema, tables, self.user_param_insts, store_inst);
+            const destination_origin = origin orelse {
+                try demoted.append(gpa, entry.key_ptr.*);
+                continue;
+            };
+            entry.value_ptr.* = .{ .store = .{
+                .store_inst = store_inst,
+                .destination_origin = destination_origin,
+            } };
+            try tables.store_filled.put(gpa, store_inst, {});
+        }
+        for (demoted.items) |z_inst| {
+            _ = tables.call_result_target.remove(z_inst);
+            try tables.call_result_frame_requests.append(gpa, z_inst);
+        }
+    }
+
+    /// Every collected `alloc` ends the layout loop in either map, so the two counts summing to
+    /// `alloc_insts` is the observable that the loop ran. An empty list is a function with no locals,
+    /// not an unfinished collection.
+    fn assertAllocPlaced(self: StoreDeliveryAdmission) void {
+        const placed = self.tables.alloc_frame.count() + self.alloc_stack.count();
+        alwaysAssert(
+            placed == self.tables.alloc_insts.items.len,
+            "store delivery settled before the local placements were final: placed={d} collected={d}",
+            .{ placed, self.tables.alloc_insts.items.len },
+        );
+    }
+};
+
+/// Settle store-shaped call-result targets once local placement is final. The phase check lives here,
+/// beside the step table's owner, so a caller cannot reach `compileStoreDestination` before the frame
+/// has named its slots and turn a phase mistake into a lost optimization.
+pub fn settleStoreDeliveries(
+    sema: *const Sema,
+    tables: *PlanTables,
+    alloc_stack: *const std.AutoHashMapUnmanaged(Air.Inst.Index, void),
+    user_param_insts: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const admission: StoreDeliveryAdmission = .{
+        .tables = tables,
+        .sema = sema,
+        .alloc_stack = alloc_stack,
+        .user_param_insts = user_param_insts,
+    };
+    admission.assertAllocPlaced();
+    try admission.settle();
+}
+
+/// Where a delivery store's destination comes from when `Emitter.callResultLocation` reads it, so
+/// the callee may write through it instead of the store copying the value afterwards; null when the
+/// delivery cannot name that destination at all.
+///
+/// The question is a read point, not a type. `callResultLocation` reads the destination after the
+/// call site's continuation label, because that is where the resumed drive derives it again; a
+/// destination laid down before the suspension therefore reads a value the previous drive produced.
+/// `storeAcceptsCalleeResult` answers the type half of the admission; this answers where the value
+/// comes from. The answer is null for every shape this cannot prove: the site falls back to the
+/// caller-side slot, the store is laid down again, and the callee writes the slot instead of the
+/// destination.
+///
+/// Two answers name the storage at that point. `.operand` is an `alloc` the frame took and the
+/// prologue already re-pointed at a field pointer. `.rederived` is every other place compiled into
+/// steps by `Delivery.compileDeliveryPlace` and replayed by `Emitter.replayDeliveryPlace`. A place
+/// that bottoms out in a value, a stack-resident local, a volatile destination or a hidden `.arg`
+/// is refused. `tests/zcall-store-delivery-rewritten-cell.zig` and
+/// `tests/zcall-store-delivery-derived-index-runtime.zig` are the negative controls.
+///
+/// Compiling at admission rather than decoding the place again at emission is what keeps the two
+/// halves equal: the AIR the emitter sees is not the AIR this question reads, and a step list records
+/// the place as admitted before `rewriteStorage` changes its spelling.
+fn compileStoreDestination(
+    sema: *const Sema,
+    tables: *PlanTables,
+    user_param_insts: []const Air.Inst.Index,
+    store_inst: Air.Inst.Index,
+) Zcu.SemaError!?StoreDestinationOrigin {
+    const dest_ref = AirView.dataOf(sema, store_inst).bin_op.lhs;
+    if (dest_ref.toIndexAllowNone()) |dest_inst| {
+        switch (AirView.tagOf(sema, dest_inst)) {
+            // The prologue's own derivation: the store's operand is the slot pointer the entry zone
+            // emits, so the delivery needs no steps (see the doc's first answer).
+            .alloc => {
+                if (!tables.alloc_frame.contains(dest_inst)) return null;
+                return StoreDestinationOrigin{ .operand = {} };
+            },
+            // A hidden `.arg` names the drive's raw frame, task or result pointer, which no source
+            // shape stores through. The step compiler accepts an `.arg` leaf for the projections,
+            // so the refusal belongs to the destination itself.
+            .arg => if (Delivery.paramSlotField(user_param_insts, dest_inst) == null) return null,
+            else => {},
+        }
+    }
+    // The place is compiled before `rewriteStorage` runs, so every step names the place as the
+    // source wrote it. A refusal must leave the list where it started: `compileDeliveryPlace`
+    // appends only after its operand compiled, and this assertion is what keeps a future step that
+    // appends first from leaving a dead range behind.
+    const step_pos: u32 = @intCast(tables.delivery_steps.items.len);
+    const compiled = try Delivery.compileDeliveryPlace(
+        sema,
+        &tables.delivery_steps,
+        &tables.alloc_frame,
+        user_param_insts,
+        dest_ref,
+    );
+    const root = compiled orelse {
+        alwaysAssert(
+            tables.delivery_steps.items.len == step_pos,
+            "a refused delivery place left steps behind: len={d} expected={d}",
+            .{ tables.delivery_steps.items.len, step_pos },
+        );
+        return null;
+    };
+    return StoreDestinationOrigin{ .rederived = .{
+        .root = root,
+        .step_pos = step_pos,
+        .step_count = @intCast(tables.delivery_steps.items.len - step_pos),
+    } };
+}
+
+/// Whether a call result may land in a store's destination instead of through that store.
+/// The callee writes at its `ret`, which is where the store would have written, so the two agree
+/// on what the destination holds and on everything read afterwards. A volatile destination
+/// keeps its store, because its write is an observable event with a programmed position. The
+/// destination must carry exactly the callee's result type, since the callee writes it through
+/// the ABI's `*anyopaque` result pointer. Lifetime is the other half of the admission and is
+/// answered by `compileStoreDestination`.
+fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
+    const zcu = pt.zcu;
+    const air = AirView.of(sema);
+    const dest_ty = air.typeOf(AirView.dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
+    if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
+    const ptr_info = dest_ty.ptrInfo(zcu);
+    if (ptr_info.flags.is_volatile) return false;
+    // The delivery hands the callee the ABI's `*anyopaque`, which lives in the generic address space.
+    // A destination in another space would need an address-space cast on the way in, and the
+    // delivery emits a bitcast; refusing keeps the shape on the caller-side slot, where the store's
+    // own pointer type is what the backend sees.
+    if (ptr_info.flags.address_space != .generic) return false;
+    return Type.fromInterned(ptr_info.child).toIntern() == callee_result_ty.toIntern();
+}
+
+/// Whether a stored call-result target may take the callee's own write instead of the caller-side
+/// slot. The callee writes through the ABI's `*anyopaque` result pointer, so the destination has to
+/// carry exactly the callee's result type. AIR types every operand, which already proves the match
+/// for the `ret` and `br` shapes, and the store check proves its own case. A `switch_dispatch` is
+/// not a stored target; `loopSwitchAcceptsCalleeResult` answers its type question.
+fn targetAcceptsCalleeResult(
+    pt: Zcu.PerThread,
+    sema: *const Sema,
+    target: CallResultTarget,
+    callee_result_ty: Type,
+    result_ty: Type,
+) bool {
+    return switch (target) {
+        .result => result_ty.toIntern() == callee_result_ty.toIntern(),
+        .container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
+            callee_result_ty.toIntern(),
+        .store => |delivery| storeAcceptsCalleeResult(pt, sema, delivery.store_inst, callee_result_ty),
+    };
+}
+
+/// Whether a `switch_dispatch` reader's loop-switch slot can carry the callee's result. The slot
+/// names the type the switch dispatches on, and that is the value the callee writes. Keeping this
+/// separate from `targetAcceptsCalleeResult` is what lets `CallResultTarget` name only locations the
+/// emitter resolves from its entries; a dispatch site is recorded in `loop_switch_delivery`.
+fn loopSwitchAcceptsCalleeResult(
+    pt: Zcu.PerThread,
+    sema: *const Sema,
+    loop_switch_inst: Air.Inst.Index,
+    callee_result_ty: Type,
+) bool {
+    const switch_inst = AirView.dataOf(sema, loop_switch_inst).br.block_inst;
+    const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
+    const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
+    return operand_ty.toIntern() == callee_result_ty.toIntern();
 }
 
 test "call tail shape reads only settled delivery state" {

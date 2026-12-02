@@ -629,7 +629,7 @@ pub fn emitTerminalSequence(
             &.{ canceled_state_inst, done_then_br_inst },
             &.{ done_state_inst, done_else_br_inst },
         );
-        try AirView.setBlockBody(sema, done_block_inst, &.{done_cond_inst});
+        try AirWriter.setBlockBody(sema, done_block_inst, &.{done_cond_inst});
         try outer_else.appendSlice(sema.gpa, &.{ cancel_ptr_inst, is_canceling_inst, done_block_inst });
     } else {
         const done_state_inst = try writer.appendSetUnionTag(
@@ -650,7 +650,7 @@ pub fn emitTerminalSequence(
         &.{ yielded_state_inst, yield_br_inst },
         outer_else.items,
     );
-    try AirView.setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
+    try AirWriter.setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
     assertNoTaskAccessAfterHook(
         sema,
         outer_else.items,

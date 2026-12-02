@@ -374,7 +374,7 @@ load。读数见 `perf-baseline.md` §2.43。
 在重入时把下一个操作数写进去，而重入是**回边不是挂起点**，`crossesSuspend` 看不见，所以这一挡位的
 load 不能提到环前；但同一个 case body 的成员按发射序执行，重入会先重跑最早 reader 及其 load，因此
 同 body（及被它支配的 block/父体）复用一条，别的挂起点仍分开。直投给 `ret`／容器／store 目的地的三个形状没有这个 pass 的
-load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者归 `serveContainerReads`。
+load（`PlanTables.CallResultTarget`），不在本节射程内；容器的读者归 `serveContainerReads`。
 
 ## 10. 落地形状（每步一个提交，规则在 maintenance.md §1.2.9）
 

@@ -6,6 +6,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const BodyTree = @import("./BodyTree.zig");
+const LoweredTry = @import("./LoweredTry.zig");
 const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const abortCompilation = @import("./FailureChannel.zig").abortCompilation;
@@ -58,8 +59,9 @@ pc_ty: Type = Type.fromInterned(.u32_type),
 join_label_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
 /// Body id of a `loop`'s body, the target a `repeat` jumps back to (continue).
 loop_body_of: std.AutoHashMapUnmanaged(Air.Inst.Index, u32) = .empty,
-/// The stand-ins a lowered try was given, keyed by the try instruction.
-lowered_try_of: std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry) = .empty,
+/// The stand-ins a lowered try was given, keyed by the try instruction. `LoweredTry` owns the
+/// table type and its producer; the session preserves it across resets because it resets the plan.
+lowered_try_of: LoweredTry.Table = .empty,
 /// One past the highest label issued; labels are dense over [0, label_count).
 label_count: u32 = 0,
 /// Per-instruction flag: the payload names a reference the operand walk does not report, so that
@@ -73,14 +75,6 @@ label_count: u32 = 0,
 /// `AirWriter`, which lays down each tag's canonical payload -- so a miss there could only be a
 /// writer bug, the one class of miss this tripwire cannot cover.
 missed_refs: []bool = &.{},
-
-/// The two halves the flat path puts in a try's place: a flag that says whether the operand holds
-/// an error, and the payload read the value consumers follow. The try instruction itself stays
-/// untouched so the body tree can still find the error path it owns.
-pub const LoweredTry = struct {
-    flag_inst: Air.Inst.Index,
-    payload_inst: Air.Inst.Index,
-};
 
 pub fn deinit(self: *FlatPlan, gpa: std.mem.Allocator) void {
     gpa.free(self.missed_refs);
@@ -118,7 +112,7 @@ fn pcSlotType(suspend_point_count: usize) Type {
 pub fn build(
     sema: *const Sema,
     body_tree: *const BodyTree,
-    lowered_try_of: *std.AutoHashMapUnmanaged(Air.Inst.Index, LoweredTry),
+    lowered_try_of: *LoweredTry.Table,
 ) Zcu.SemaError!FlatPlan {
     const gpa = sema.gpa;
     var plan: FlatPlan = .{};

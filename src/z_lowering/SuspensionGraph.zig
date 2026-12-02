@@ -513,7 +513,7 @@ fn classifyFromStart(
 /// This is the pure form of the question: no event, no placement decision, `unknown` counted as a
 /// crossing. It serves the consumers that must stay silent -- the audit in `assertAllocPlacements`,
 /// the spill admission in `SpillAnalysis.analyze`, and the spawn-expansion proof in
-/// `SlotLayout.FrameSignature`. A placement path asks `liveAcrossSuspend` instead: the same question,
+/// `FrameSignature`. A placement path asks `liveAcrossSuspend` instead: the same question,
 /// plus the record of why the value left the stack. The read-to-read comparison has its own form
 /// (`classifyReadToRead`); a read is not a definition and must not be shifted to the continuation.
 pub fn crossesSuspend(

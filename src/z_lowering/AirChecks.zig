@@ -12,53 +12,6 @@ const Failure = FailureChannel.Failure;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// Assertion kit: AIR snapshot + rollback (restore the pre-lowering state on anything
-/// but success, so a failed attempt leaves its z instructions in place, where the pass names
-/// them and fails the compilation -- an unlowered instruction names its tag, a rolled-back body names the
-/// refusal; orphaned mutations never leak - the institutional backstop of the
-/// mutate-then-read-only principle).
-/// Rollback boundary contract (silent-corruption backstop): every body handle in the pass is
-/// a function-local BodyRef, so none outlives the lowering attempt that created it; restore
-/// is the only length shrink in the pass, and any handle that ever did cross it trips
-/// BodyRef.get's length check loud, in every build mode. Side maps are attempt-locals too;
-/// globals are dropped explicitly by the pipeline's rollback helper (`dropFrameKeys`).
-/// extra fully copied (including hidden-operand backfills and other in-place overwrite
-/// entries; the main_block entry listed, restored together). That copy is also what a rewritten
-/// cancel cleanup rides on: its range lives in the owning `z_call`'s payload, below this length,
-/// so restoring the prefix puts the old range back without a second ledger.
-pub const AirSnapshot = struct {
-    tags: []Air.Inst.Tag = &.{},
-    datas: []Air.Inst.Data = &.{},
-    extra: []u32 = &.{},
-
-    pub fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
-        const gpa = sema.gpa;
-        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
-        errdefer gpa.free(tags);
-        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
-        errdefer gpa.free(datas);
-        const extra = try gpa.dupe(u32, sema.air_extra.items);
-        errdefer gpa.free(extra);
-        return .{ .tags = tags, .datas = datas, .extra = extra };
-    }
-
-    pub fn restore(self: *const AirSnapshot, sema: *Sema) void {
-        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
-        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
-        sema.air_instructions.len = self.tags.len;
-        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
-        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
-    }
-
-    pub fn release(self: *AirSnapshot, sema: *Sema) void {
-        const gpa = sema.gpa;
-        gpa.free(self.tags);
-        gpa.free(self.datas);
-        gpa.free(self.extra);
-        self.* = .{};
-    }
-};
-
 /// One queued body and the nesting depth at which it was reached. Depth travels with the body so
 /// the collection pass can refuse a malformed cyclic self-description instead of appending the same
 /// range until it runs out of memory. Width stays unbounded: an entry dispatch legally carries one

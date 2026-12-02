@@ -117,7 +117,7 @@ cell 状态与任何非 cell 状态、或两个不同 cell 状态合并时是冲
 `Air.zig` 把它们的操作数写成 `*?T`／`*E!T`，后端在操作数是指针时真的 `load`（`llvm.zig` 的
 `airIsNonNull`），所以它们和 `load` 一样读 origin 存储。把四个与值形式合在同一个角色里，
 会让“只有 tag 测试”的跨挂起形状留在栈上；今天 Sema 的 `if (x) |*v|`／ref 模式 `orelse`/`catch`
-和 `lowerTries` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
+和 `LoweredTry.lower` 都会在同一路径上陪一个 payload-pointer 派生，掩盖了漏提升，但那是巧合，不是契约。
 角色表把它们钉成 `access`，并用单测枚举四个 tag 防止回退。
 
 ### borrow：drive 实参

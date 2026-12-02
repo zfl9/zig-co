@@ -19,6 +19,14 @@
 > 行号与行数会随并行改动漂移；`BodyPrologue.zig`、`Emitter.zig`、`PlanTables.zig` 在审阅期间有未提交改动，
 > 本文以符号名为主语。读数水线是审阅开始时的树，不追那批改动。
 
+## 当前归口（实现后的树）
+
+本文下半部分是 2026-12-01 的只读审阅快照，读数保留当时的水线。当前树按以下归口实现：
+`AirView` 只读，`AirWriter` 独占原地写与 body 追加；`FrameSignature.zig` 持有 spawn 展开的重建证明；
+`PlanTables` 拥有投递表、目标与 store 准入，`Delivery` 只编译可重放的 place；`LoweredTry.zig`
+持有 try 替身的类型、表与生产者，`PlanSession` 仍负责跨重建保留；`AirSnapshot` 随事务留在
+`BodyPipeline`，`AirChecks` 只做提交前自检。本文件环已消失。
+
 ## 结论
 
 1. **文件集合基本正确，没有需要合并的文件。** 36 个文件基本各自一个概念（例外是 `Delivery` 的“准入 + place
@@ -37,9 +45,9 @@
    - **spawn 的 root frame 被写成 child frame**：`resolveRootFrameType`、`child-frame-not-registered`、
      `child_pc_*`、`(task, child frame, result)` 与 glossary 的 root／child 定义冲突。
    - **`dispatch` 一名两义**：glossary 的 dispatch 是 entry 的 pc 派发；
-     `PlanTables.loop_switch_delivery`／`Delivery.loopSwitchAcceptsCalleeResult` 指的是
+     `PlanTables.loop_switch_delivery`／`PlanTables.loopSwitchAcceptsCalleeResult` 指的是
      `switch_dispatch`（loop switch）的槽。
-3. **可选拆分两项**：`BodyPipeline.lowerTries` 与 `FlatPlan.LoweredTry` 的三处所有权分散；`AirChecks`
+3. **可选拆分两项**：`LoweredTry.lower` 与替身类型的三处所有权分散；`AirChecks`
    里的 `AirSnapshot` 与文件名／模块 doc 不符。**不建议合并任何文件**，理由逐条列在“不拆、不并”节。
 4. **文档缺口三项**：architecture 文档的逐文件卡片缺 `SlotLoads`／`OriginMarks`；maintenance §1.0
    的依赖段缺 `SlotLayout → TaskSpawn`；glossary 没有 `origin mark` 与 `loop-switch delivery` 的词条。
@@ -87,7 +95,7 @@ architecture 文档的判断一致：`FailureChannel` 与 `AirView` 是两个真
 | `OriginMarks` | 发射位置 → AIR 指令的 mark 表 | 叶子；emitter 写、`EmittedBody` 读 | 保留；glossary 补词条 |
 | `Operands` | 操作数走查、载荷窗口、`DefinitionVisibility` | 读取层；唯一走查实现 | 保留（长表已裁定） |
 | `BodyTree` | 体树扫描与体表 | 读取层；体结构的唯一权威 | 保留 |
-| `FlatPlan` | 标签、续点／序号、`lowered_try_of`、`missed_refs` | 记录层；`LoweredTry` 的类型与表在这里，生产者却在 BodyPipeline | 可选拆分（见 3.6） |
+| `FlatPlan` | 标签、续点／序号、`lowered_try_of`、`missed_refs` | 记录层；替身类型与表现在归 `LoweredTry`，生产者也在那里 | 已拆分（见 3.6） |
 | `EmissionOrder` | 发射序、成员链、`users`、`branches_of`、spawn 首驱集合 | 记录层；每个表都以发射序为键 | 保留 |
 | `SuspensionGraph` | 发射序 CFG、挂起位集、四态交叉分类、查询缓存 | 记录层；约 1200 行生产代码 + 约 800 行测试与夹具 | 保留（见 4） |
 | `SpillAnalysis` | 跨挂起寄存器值集合 | 记录层；单消费者 `PlanSession` | 保留 |
@@ -95,16 +103,16 @@ architecture 文档的判断一致：`FailureChannel` 与 `AirView` 是两个真
 | `FrameLayout` | 帧数据结构、组秩、对齐、序言发射原语 | 布局层；24 个 `pub` 是真的跨文件使用 | 保留 |
 | `CallSite` | 一个 `z_call` 的解码记录 + 参数区写入 | 布局层；`appendUserParamStores` 也写 spawn 的 root frame | 术语修正（见 3.4） |
 | `PlanTables` | 站点、投递目标、投递步骤、alloc／yield／cancel 表 | 布局层；字段集合本身就是表集合 | 搬运准入（见 3.3） |
-| `Delivery` | 投递准入 + place 代数 | 布局层；与 `PlanTables` 双向 import | 拆分归属（见 3.3） |
-| `SlotLayout` | 帧槽决策、五张栈表、`ChildSlot`、`FrameSignature` | 布局层；`FrameSignature` 是跨相位证明，且在文件外只有一个调用者 | 搬出证明（见 3.2） |
+| `Delivery` | 可重放的投递 place 代数 | 布局层；只被 `PlanTables` 单向依赖 | 已拆分（见 3.3） |
+| `SlotLayout` | 帧槽决策、五张栈表、`ChildSlot` | 布局层；不再 import 装配层 | 已搬出证明（见 3.2） |
 | `AllocStorage` | `State`／`UseRole`／`Flow`／`Placement`／`PromotionReason` | 布局层；两张大表是同一个论证，已裁定不拆 | 保留 |
 | `SlotLoads` | reader 分组、preheader、entry／cleanup 锚点、load 安装 | 布局层与发射层之间；8 个 `pub` 只被 `BodyPrologue` 调用 | 保留 |
 | `BodyPrologue` | 序言重写 + 四个 `place*Reads` 相位（共六个公开相位） | 发射层；执行已下的判决，不改判据 | 保留；`place` 动词见命名审查 |
 | `Emitter` | 平坦发射、`emitChildCall`、switch、出口尾 | 发射层；只读计划表与槽表 | 保留 |
 | `EmittedBody` | 提交前自检 + dominator 区间 + 图边对拍 | 验证层；单 owner，内部算法不单独成文件（见 4） | 保留 |
 | `PlacementAudit` | 七个放置事件的账与两半对账 | 验证层；单消费者 `BodyPipeline` | 保留 |
-| `AirChecks` | `AirSnapshot`（回滚）+ `checkLowered`／`assertLowered`／`checkEmitOrder` | 验证层；模块 doc 只写了 checks | doc 修正；可选搬迁（见 3.7） |
-| `BodyPipeline` | 九相位脚本、`BodyEmission`、`lowerTries`、参数拆分 | 装配层；相位顺序是内容 | 可选拆分（见 3.6） |
+| `AirChecks` | `checkLowered`／`assertLowered`／`checkEmitOrder` | 验证层；回滚在 `BodyPipeline` | 已归位（见 3.7） |
+| `BodyPipeline` | 九相位脚本、`BodyEmission`、`AirSnapshot`、参数拆分 | 装配层；相位顺序是内容 | 替身已拆出（见 3.6） |
 | `TaskDrive` | `@resume`／`@cancel` 展开 | 装配层；drive 原语 | 保留 |
 | `TaskSpawn` | `@spawn` 解码与展开 | 装配层；root frame 被叫成 child frame | 术语修正（见 3.4） |
 | `TaskHead` | task ABI、按名解析字段、终态序列 | ABI 叶子；16 个 `pub` 是真实的跨文件接口 | 保留 |
@@ -123,7 +131,7 @@ architecture 文档的判断一致：`FailureChannel` 与 `AirView` 是两个真
 - `setTag`、`setPayload`：原地改写；
 - `appendBodyWords`、`setBlockBody`：把成员表写进 `air_extra`。
 
-对照 `AirWriter`：它的 `setMainBody` 调 `AirView.appendBodyWords`。也就是说，“把 owner 的 body 指向一张成员表”
+对照 `AirWriter`：它的 `setMainBody` 调 `AirWriter.appendBodyWords`。也就是说，“把 owner 的 body 指向一张成员表”
 这一个操作，主 body 的入口在 AirWriter，容器 body 的入口在 AirView；两个入口是同一件事的两半。
 
 **误读。** 一个读者要回答“谁写 AIR”时必须同时打开两个文件，而 §7.1 的借用纪律正是以“读入口”与
@@ -276,7 +284,7 @@ the emitter's pre-call setup”。
 `FrameLayout.emitEntryDispatch` 与 `Emitter.emitSwitchDispatch` 也按这个分工命名。但同一 pass 里还有：
 
 - `PlanTables.loop_switch_delivery`：调用结果落到 `switch_dispatch` 的 loop-switch 槽；
-- `Delivery.loopSwitchAcceptsCalleeResult`：判断 `switch_dispatch` 的操作数类型；
+- `loopSwitchAcceptsCalleeResult`：判断 `switch_dispatch` 的操作数类型；
 - `ResultReader` 的 `.dispatch` 变体（命名审查已建议把类型改成 `ResultReader`）。
 
 **误读。** 读者按 glossary 把 `dispatch` 读成 entry 的 pc 派发，会以为 `loop_switch_delivery` 与 pc 表有关，
@@ -287,9 +295,8 @@ the emitter's pre-call setup”。
 **建议。** 把“loop switch 的槽”这一族统一到 `loop_switch`：
 
 - `PlanTables.loop_switch_delivery` → `loop_switch_delivery`；
-- `Delivery.loopSwitchAcceptsCalleeResult` → `loopSwitchAcceptsCalleeResult`；
-- `ResultReader.dispatch` → `ResultReader.loop_switch`（与命名审查的 `ResultReader → ResultReader`
-  同批；两处都改时不要分两次提交）；
+- `loopSwitchAcceptsCalleeResult` 留在 `PlanTables`；
+- `ResultReader` 的 `.dispatch` 变体 → `.loop_switch`（与命名审查同批；两处都改时不要分两次提交）；
 - 注释 `dispatch-fed result` → `loop-switch-fed result`。
 
 保留 `switch_dispatch`（上游 tag）、`emitEntryDispatch`（entry pc 派发）、`emitSwitchDispatch`（源码
@@ -299,20 +306,20 @@ the emitter's pre-call setup”。
 `PlacementAudit.zig`（如引用）；无日志 key、无测试断言；文档同批改 glossary 的 `dispatch` 行
 （注明 `switch_dispatch` 是 loop switch 的 tag，不叫 dispatch）与命名审查记录。纯改名。
 
-### 3.6 可选拆分：`lowerTries` 与 `LoweredTry` 的所有权分散
+### 3.6 替身归位：`LoweredTry.lower` 与 `LoweredTry` 的所有权
 
 **现状。** 一个 `lowered try` 替身（`{flag_inst, payload_inst}`）有五个面分布在四个文件：
 
-- **类型**：`FlatPlan.LoweredTry`；
+- **类型**：`LoweredTry.StandIn`；
 - **表**：`FlatPlan.lowered_try_of`；
-- **生产者**：`BodyPipeline.lowerTries`（首次增长、重指消费者、`relinkArg`、`findPayloadRefIn` 盲区检查）；
+- **生产者**：`LoweredTry.lower`（首次增长、重指消费者、`relinkArg`、`findPayloadRefIn` 盲区检查）；
 - **跨重建的保留者**：`PlanSession.resetPlanPreservingTries`；
 - **消费者**：`EmissionOrder.lowered_try_of`（借用）与 `InstLoc`（定位替身）。
 
 `FlatPlan` 的模块 doc 已经承认“Try provenance is the exception: `lowered_try_of` is owned by the session
 and adopted here”；`PlanSession.build` 用 `FlatPlan.build(sema, body_tree, &plan.lowered_try_of)` 把旧表
 作为参数传回。一个读者要改替身的生命周期，必须同时读 `FlatPlan`（类型／表）、`PlanSession`（保留）、
-`BodyPipeline`（生产）三个文件；而 `BodyPipeline` 的模块 doc 只有“Body pipeline”，`lowerTries` 的 97 行
+`BodyPipeline`（生产）三个文件；而 `BodyPipeline` 的模块 doc 只有“Body pipeline”，替身生产的 97 行
 混在九相位脚本中间。
 
 **建议（可选）。** 新增 `LoweredTry.zig`，把类型、表、生产者、保留动作收在一起：
@@ -320,7 +327,7 @@ and adopted here”；`PlanSession.build` 用 `FlatPlan.build(sema, body_tree, &
 - `pub const StandIn = struct { flag_inst: Air.Inst.Index, payload_inst: Air.Inst.Index };`
 - `pub const Table = std.AutoHashMapUnmanaged(Air.Inst.Index, StandIn);`
 - `pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!void`（即今天的
-  `lowerTries`；`tables` 是可变指针，因为重指后要经 `call_site_of.getPtr(user).relinkArg(...)` 同步站点拷贝）。
+  `LoweredTry.lower`；`tables` 是可变指针，因为重指后要经 `call_site_of.getPtr(user).relinkArg(...)` 同步站点拷贝）。
 
 `PlanSession.resetPlanPreservingTries` **留在 PlanSession**：它重置的是整个 `FlatPlan`（类型、表、`missed_refs`
 都在里面），不是这张表；新文件只拥有类型、表与生产者。`FlatPlan.lowered_try_of` 的类型改成
@@ -334,11 +341,11 @@ and adopted here”；`PlanSession.build` 用 `FlatPlan.build(sema, body_tree, &
 **成本。** 第 37 个文件 + 门面注册 + 文档（architecture 文档的相位 3 段与 `FlatPlan`／`BodyPipeline` 卡片、
 maintenance §1.0 的 `FlatPlan` 行、glossary 的 lowered try 行）。`suspension-graph-arms` 门读的是两个
 `lowered_try_of` **字段名**（`FlatPlan.lowered_try_of` 与 `EmissionOrder.lowered_try_of`），本提案只换
-字段类型与生产者，字段名不变，门不受影响；没有门钉 `lowerTries` 的位置。
+字段类型与生产者，字段名不变，门不受影响；没有门钉 `LoweredTry.lower` 的位置。
 
 **判定点。** `closed-issues.md` 的“长函数不拆”只按长度判；本项不是长度，而是“一个表的类型、生产者、
 保留者分散在三个文件，且 `FlatPlan` 的 doc 自己说它只是 adopted”。如果认为这个分散可接受，最低成本
-的做法是在 `FlatPlan.lowered_try_of` 的 doc 与 `lowerTries` 的 doc 之间互指（今天只有 `FlatPlan` 一侧
+的做法是在 `FlatPlan.lowered_try_of` 的 doc 与 `LoweredTry.lower` 的 doc 之间互指（今天只有 `FlatPlan` 一侧
 说了 session 所有权）。建议至少补互指；是否拆由用户定。
 
 ### 3.7 可选搬迁：`AirChecks` 里的 `AirSnapshot` 与文件名不符
@@ -455,7 +462,7 @@ maintenance §1.0 的 `AirChecks` 行。无门钉位置。
 4. **`FrameSignature` 搬出 `SlotLayout`**（3.2）：消掉唯一向上边，约 215 行搬家 + 一个文件 + 文档。
 5. **`Delivery`／`PlanTables` 环**（3.3）：约 300 行归属重排；若维持裁定，至少统一 doc 的自相矛盾句。
 6. **`AirChecks` 模块 doc**（3.7）：零风险；搬迁可选。
-7. **`lowerTries` 拆分**（3.6）：可选；若不做，至少补 `FlatPlan.lowered_try_of` 与 `lowerTries` 的互指。
+7. **替身拆分**（3.6）：已完成；`LoweredTry` 持有类型、表与生产者，`PlanSession` 保留跨重建的表。
 8. **文档缺口**（5）：随上面各项同批做，不单独起一批。
 
 前五项都是纯归属/术语，不改运行期语义；按 `conventions.md` §2.2.1，逻辑重的部分仍应走工具与门。

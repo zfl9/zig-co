@@ -410,7 +410,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   读数按当时的名字引用（`perf-baseline.md` §2.36 起），数字不变。
 - `call-result-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 第三个存储：每个
   `zcall` 结果一行（只覆盖进 `call_result_frame_requests`、因而由本 pass 铺读回 load 的站点；直接投递
-  给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `Delivery.CallResultTarget`），字段与
+  给 `ret`／容器／store 目的地的那三个形状没有我们的 load，见 `PlanTables.CallResultTarget`），字段与
   另两个 load 事件相同，同样只在至少铺一条 load 时打印。存储由 callee 写：它在 `ret` 处通过调用时传入的
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽

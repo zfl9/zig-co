@@ -131,7 +131,7 @@ zfn h() u32 {
 - 交付形状只有一个：dispatch 之外，它还必须是该结果全函数唯一的 laid-down read；
 - 这个交付形状是 `ret`、写进某个 value container 的 `br`、`store`，或 `switch_dispatch`；
 - 目标类型与 callee 结果类型精确相同；store 还要求指针在 generic address space 且非 volatile；
-- store 目的地必须能在续点之后重新派生（`Delivery.compileStoreDestination`）：留在原生栈的局部、
+- store 目的地必须能在续点之后重新派生（`PlanTables.compileStoreDestination`）：留在原生栈的局部、
   以 `load` 为底的 place、运行期索引等会退回 caller-side slot。place 的取值/取样规则见
   `docs/z-spec.md` §6.9。
 
@@ -447,10 +447,10 @@ locals-placement.frame  = alloc.frame + call-result.frame
   `FrameSlotSource`）。
 - `FrameLayout.appendLocalSlot` / `FrameSlotSource` / `FrameSourceTallies`：`locals` 组的槽分配，
   以及每个槽由哪个判决产出。
-- `Delivery.CallResultTarget` / `Delivery.targetAcceptsCalleeResult` / `Delivery.storeAcceptsCalleeResult`
+- `PlanTables.CallResultTarget` / `PlanTables.targetAcceptsCalleeResult` / `PlanTables.storeAcceptsCalleeResult`
   （`PlanTables` 只别名该类型）：direct 的三种目标与类型/volatile/地址空间检查；store 还要经过
-  `Delivery.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch 另记在
-  `PlanTables.loop_switch_delivery`，由 `Delivery.loopSwitchAcceptsCalleeResult` 查类型。
+  `PlanTables.settleStoreDeliveries` / `compileStoreDestination` 的续点可派生准入；dispatch 另记在
+  `PlanTables.loop_switch_delivery`，由 `PlanTables.loopSwitchAcceptsCalleeResult` 查类型。
 - `AllocStorage.decidePlacement` / `AllocStorage.PromotionReason`：alloc 的按需提升判据（两条反向条件）。
 - `SlotLayout.Placement.valueContainerStaysInSegment` / `SlotLayout.Placement.zInstResultStaysInSegment`：容器、call result、resume value 的
   “读者是否留在同一个 segment”判据。

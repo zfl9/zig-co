@@ -14,8 +14,8 @@ const BodyTree = @import("./BodyTree.zig");
 const EmittedBody = @import("./EmittedBody.zig");
 const Emitter = @import("./Emitter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const LoweredTry = @import("./LoweredTry.zig");
 const FrameLayout = @import("./FrameLayout.zig");
-const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
 const PlacementAudit = @import("./PlacementAudit.zig");
 const PlanSession = @import("./PlanSession.zig");
@@ -26,19 +26,59 @@ const TaskDrive = @import("./TaskDrive.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TaskSpawn = @import("./TaskSpawn.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const AirSnapshot = AirChecks.AirSnapshot;
 const BaseRefs = TaskHead.BaseRefs;
 const ZFnParams = TaskHead.ZFnParams;
-const FrameSignature = SlotLayout.FrameSignature;
+const FrameSignature = @import("./FrameSignature.zig");
 const LoadsBefore = SpliceTables.LoadsBefore;
-const ReadOnlyWalker = Operands.ReadOnlyWalker;
-const WritableWalker = Operands.WritableWalker;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
 const abortCompilation = FailureChannel.abortCompilation;
-const alwaysAssert = FailureChannel.alwaysAssert;
 const requirePresent = FailureChannel.requirePresent;
 const log = FailureChannel.log;
+
+/// The AIR snapshot is owned by the transaction in `lowerZFnBody`, the only place that rolls back.
+/// Restore returns the body to what Sema handed over, so a failed attempt leaves its z instructions
+/// in place, where the pass names them and fails the compilation. It is the institutional backstop
+/// of the mutate-then-read-only principle: every body handle is a function-local `BodyRef`, none
+/// outlives the attempt that created it, and restore is the only length shrink in the pass. Side maps
+/// are attempt-locals too; frame keys are dropped explicitly by `dropFrameKeys`.
+///
+/// `extra` is copied fully, including hidden-operand backfills and other in-place overwrite entries,
+/// with the `main_block` entry restored together. A rewritten cancel cleanup rides on the same copy:
+/// its range lives in the owning `z_call`'s payload below this length, so restoring the prefix puts
+/// the old range back without a second ledger.
+const AirSnapshot = struct {
+    tags: []Air.Inst.Tag = &.{},
+    datas: []Air.Inst.Data = &.{},
+    extra: []u32 = &.{},
+
+    fn capture(sema: *Sema) Zcu.SemaError!AirSnapshot {
+        const gpa = sema.gpa;
+        const tags = try gpa.dupe(Air.Inst.Tag, sema.air_instructions.items(.tag));
+        errdefer gpa.free(tags);
+        const datas = try gpa.dupe(Air.Inst.Data, sema.air_instructions.items(.data));
+        errdefer gpa.free(datas);
+        const extra = try gpa.dupe(u32, sema.air_extra.items);
+        errdefer gpa.free(extra);
+        return .{ .tags = tags, .datas = datas, .extra = extra };
+    }
+
+    fn restore(self: *const AirSnapshot, sema: *Sema) void {
+        @memcpy(sema.air_instructions.items(.tag)[0..self.tags.len], self.tags);
+        @memcpy(sema.air_instructions.items(.data)[0..self.datas.len], self.datas);
+        sema.air_instructions.len = self.tags.len;
+        @memcpy(sema.air_extra.items[0..self.extra.len], self.extra);
+        sema.air_extra.shrinkRetainingCapacity(self.extra.len);
+    }
+
+    fn release(self: *AirSnapshot, sema: *Sema) void {
+        const gpa = sema.gpa;
+        gpa.free(self.tags);
+        gpa.free(self.datas);
+        gpa.free(self.extra);
+        self.* = .{};
+    }
+};
 
 /// Rollback hygiene: drop this function's frame registration, so a later call site that asks for a
 /// failed callee finds no layout instead of an abandoned one. `ensureFuncBodyUpToDate` reports the
@@ -159,8 +199,8 @@ fn lowerZTaskInst(
     try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
     for (task_insts.items) |inst| {
         const ty = AirView.dataOf(sema, inst).ty_op.ty;
-        AirView.setTag(sema, inst, .bitcast);
-        AirView.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
+        AirWriter.setTag(sema, inst, .bitcast);
+        AirWriter.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
     }
 }
 
@@ -338,7 +378,7 @@ fn lowerZFnBodyInner(
             .{ entry_air_len, sema.air_instructions.len, entry_extra_len, sema.air_extra.items.len },
         );
     }
-    try lowerTries(&session, &tables);
+    try LoweredTry.lower(&session, &tables);
     try PlanSession.buildEmissionAnalysis(&session);
     // The call-result delivery policy asks who reads each result, and the emission order's users
     // index is that answer; the layout below asks for the slots it requests, so it runs here.
@@ -745,108 +785,3 @@ const BodyEmission = struct {
         );
     }
 };
-
-/// Put a flag and a payload read in the place of every try in the walked bodies. Air defines a
-/// try as a payload value plus an error path that always returns; the backend would lay that
-/// path down itself, with a plain AIR `ret` the zfn ABI has to rewrite, so the flat path takes
-/// the instruction apart instead. Each consumer is re-pointed at the payload read, which makes
-/// the value an ordinary register value the cross-suspend analysis can carry. The instruction
-/// itself keeps its shape, so the body tree still finds the error path it owns, and the emitter
-/// lays the path down with the rest of the body.
-fn lowerTries(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!void {
-    const pt = session.pt;
-    const sema = session.sema;
-    const body_tree = &session.body_tree;
-    const plan = &session.plan;
-    const zcu = pt.zcu;
-    const gpa = sema.gpa;
-    const ip = &zcu.intern_pool;
-    // No appends while a body slice is borrowed, so the tries are collected first.
-    var tries: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer tries.deinit(gpa);
-    for (body_tree.bodies.items, 0..) |_, body_id| {
-        const members = BodyTree.bodyRefById(sema, body_tree, @intCast(body_id)) orelse
-            return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
-        var cursor = members.cursor();
-        while (cursor.next()) |inst| {
-            switch (AirView.tagOf(sema, inst)) {
-                .@"try", .try_cold, .try_ptr, .try_ptr_cold => try tries.append(gpa, inst),
-                else => {},
-            }
-        }
-    }
-    if (tries.items.len == 0) return;
-    var writer: AirWriter = .{ .sema = sema };
-    for (tries.items) |inst| {
-        const pointer_operand = switch (AirView.tagOf(sema, inst)) {
-            .try_ptr, .try_ptr_cold => true,
-            else => false,
-        };
-        // The appends below move the AIR arrays, so the instruction and its type are read
-        // through a view taken for this try. A view captured before the loop would still point
-        // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
-        const data = AirView.dataOf(sema, inst);
-        const operand: Air.Inst.Ref = if (pointer_operand)
-            AirView.headerOf(sema, Air.TryPtr, inst, data.ty_pl.payload).data.ptr
-        else
-            data.pl_op.operand;
-        const result_ty = AirView.of(sema).typeOfIndex(inst, ip);
-        const flag = try writer.appendInst(.{
-            // Pointer operands read through is_non_err_ptr (same boolean contract as
-            // is_non_err; the plain tag would hand codegen a pointer type it rejects).
-            .tag = if (pointer_operand) .is_non_err_ptr else .is_non_err,
-            .data = .{ .un_op = operand },
-        });
-        const payload = try writer.appendInst(.{
-            .tag = if (pointer_operand) .unwrap_errunion_payload_ptr else .unwrap_errunion_payload,
-            .data = .{ .ty_op = .{ .ty = Air.internedToRef(result_ty.toIntern()), .operand = operand } },
-        });
-        try plan.lowered_try_of.put(gpa, inst, .{ .flag_inst = flag, .payload_inst = payload });
-    }
-    // The stand-ins are not body members, so every instruction has to be asked whether it names a
-    // try. One read-only pass collects each instruction's operands; the writable walk then runs only
-    // for the pairs that actually name one, because a rewrite per try would walk the whole AIR once
-    // per try. A user outside every body is never emitted, and its operand is left alone.
-    var walker: ReadOnlyWalker = .{ .sema = sema };
-    var rewriter: WritableWalker = .{ .sema = sema };
-    var collected: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer collected.deinit(gpa);
-    const live_count: u32 = @intCast(sema.air_instructions.len);
-    for (0..live_count) |user_idx| {
-        const user: Air.Inst.Index = @enumFromInt(user_idx);
-        collected.clearRetainingCapacity();
-        const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
-        if (!collected_outcome.ok) {
-            return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
-        }
-        for (collected.items) |operand| {
-            if (operand == user) continue; // a self-reference is not a use the rewrite could drop
-            const lowered = plan.lowered_try_of.get(operand) orelse continue;
-            const outcome = try Operands.walk(&rewriter, user, .{
-                .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
-            });
-            if (!outcome.ok) {
-                return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
-            }
-            // The collect walk just reported this operand, so the replace walk has to find it: the
-            // two walks share one arm list, and an answer that differed would send the rewrite to a
-            // different instruction than the one that was read.
-            alwaysAssert(outcome.found, "a collected operand was not replaced: use_inst={d} def_inst={d}", .{
-                @intFromEnum(user), @intFromEnum(operand),
-            });
-            // A `z_call` keeps its arguments on the inner call, and the site copied them when it
-            // was decoded. The walk above reaches that inner table, so the copy is relinked with it:
-            // the same pairing `SlotLoads.redirectRead` performs for the prologue's rewrites, and
-            // the one place where a call argument could otherwise be left naming the try.
-            if (tables.call_site_of.getPtr(user)) |site| site.relinkArg(operand, lowered.payload_inst.toRef());
-        }
-        // A payload word the walk does not report can still name a try. Asking the raw window for the
-        // whole replacement set answers that in one scan per instruction, where a probe per try would
-        // re-scan the same payload once per try, and the scan skips the targets the walk did report:
-        // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
-        // the body is refused instead of shipping a use of an instruction nothing lays down.
-        const hit = Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items) orelse continue;
-        Operands.reportMissedRef(sema, user, hit.target, hit.offset);
-        return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
-    }
-}
