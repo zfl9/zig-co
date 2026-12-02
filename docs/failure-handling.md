@@ -359,6 +359,13 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
+- 四个 `*_load` 事件（`param-load`／`register-value-load`／`resume-value-load`／`call-result-load`）共用
+  `src/z_lowering/SlotLoads.zig` 的八项 `LoadAnchorKind` 枚举：`def_reader`／`continuation`／
+  `body_first`／`container`／`entry`／`cleanup_entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
+  可产生的子集，不是枚举全集。`anchor` 是该定义第一条 load 所在组的落点：指令锚点报那条 AIR 指令，
+  `cleanup_entry` 报 cleanup body 首成员，`entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报
+  最早那条，`loads` 数全部。因此 cleanup 组若不是最早，per-def 事件不会显示它，要看
+  `param-cleanup-load`（仅形参）或 pre-opt IR。
 - `param-load: func=... def=... anchor=... anchor_kind=... readers=... loads=... [reason=...]` —— 每个有
   reader 的形参一行，`anchor` 是第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是
   cleanup body 的首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／
@@ -395,7 +402,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
-  `cleanup_entry` 与 `delivery` 在 `anchor_kind` 闭集里；resume value 的 cleanup reader 不可构造
+  `cleanup_entry` 与 `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
   （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报
   `cleanup_entry`。`delivery`（恢复点）要成立得有一条路径读到两个组的读者：
   `tests/zfn-resume-value-load-direct-switch.zig` 钉住 `@yield` 后接 `switch` 的形状（case reader 与
