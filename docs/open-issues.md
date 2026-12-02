@@ -512,15 +512,15 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f57a1db69b427da34ca550e3b1caf052cbee38e6ae6748c8863583b98cce5bb4`
+指纹 `13cedbcee50203ab8fe81b9178d9b9fdff375afc8b20ff201a618cc9baea4e0c`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **764/764 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **765/765 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**151/151**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**152/152**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
@@ -540,7 +540,9 @@ safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
 `call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
-resume 门同时管 frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点，
+resume 门同时管 frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点与
+preheader 收口的两侧（`two-loops` 正例与 `two-loops-skippable` 反例），call-result 门同收口一例
+（`two_loops`），
 container 门管 `.stack`／`.frame` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
 `release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
