@@ -205,7 +205,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `6e9c689209872e11ab34e7cb83420dd4d4deeeb6f77adbe643e16f36f62eb034`
+指纹 `94ee36229b5ccdc60b2df8218ca6e95b30d65bfc6a8f69486e703eb2ab93e335`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
@@ -213,7 +213,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本指纹起 load 事件的 reader 计数 key
+为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
