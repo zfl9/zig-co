@@ -65,6 +65,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+from ir_facts import field_access  # noqa: E402 (sibling helper)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-register-value-load"
@@ -84,12 +85,7 @@ ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
 EVENT = re.compile(
     r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
-VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
-GEP = re.compile(r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)(?:,.*)?$")
-LOAD = re.compile(r"^\s*(" + VALUE + r") = load (i8|" + VALUE + r"|[^,\n]*), ptr (" + VALUE + r")")
-STORE = re.compile(r"^\s*store\b[^\n]*\bptr (" + VALUE + r")")
-SWITCH_ON = re.compile(r"^\s*switch i8 " + VALUE + r",")
 BRANCH_TARGET = re.compile(r"\blabel %([A-Za-z_][-A-Za-z0-9_.$]*)")
 
 
@@ -101,70 +97,6 @@ def function_body(ir: str, symbol: str) -> str | None:
     if end < 0:
         sys.exit(f"the body of {symbol} never closes: the IR is truncated")
     return ir[match.end():end]
-
-
-def frame_fields(body: str) -> tuple[int, dict[str, int]]:
-    """The frame's program-counter field index and its slot-pointer values by GEP result.
-
-    The frame is the struct parameter whose field zero is loaded as the program counter and switched
-    on: that pair is the entry dispatch, and it is the one access every zfn body starts with. Anchoring
-    the derivation on the dispatch keeps the search from picking the task head, whose fields are
-    also constant-index GEPs of a parameter. The dispatch field itself is returned separately: it is
-    stored once (the yield parks the task) and loaded once (the dispatch), which is the same shape a
-    spilled value's slot has, so the caller has to exclude it by identity rather than by shape.
-    """
-    gepts: dict[str, tuple[str, int]] = {}
-    for line in body.splitlines():
-        fact = GEP.match(line)
-        if fact is not None:
-            gepts[fact.group(1)] = (fact.group(2), int(fact.group(3)))
-    loads: dict[str, tuple[str, str]] = {}
-    for line in body.splitlines():
-        fact = LOAD.match(line)
-        if fact is not None:
-            loads[fact.group(1)] = (fact.group(2), fact.group(3))
-    frame = None
-    for line in body.splitlines():
-        if SWITCH_ON.match(line) is None:
-            continue
-        switched = re.search(r"switch i8 (" + VALUE + r"),", line)
-        if switched is None or switched.group(1) not in loads:
-            continue
-        element_ty, pointer = loads[switched.group(1)]
-        if element_ty != "i8" or pointer not in gepts:
-            continue
-        base, index = gepts[pointer]
-        if index != 0:
-            continue
-        frame = base
-        break
-    if frame is None:
-        sys.exit("no entry dispatch found: the frame's program-counter field could not be located")
-    return 0, {result: index for result, (base, index) in gepts.items() if base == frame}
-
-
-def field_access(body: str) -> dict[int, tuple[list[int], list[tuple[str, int]]]]:
-    """Per frame field: the store line indexes, and the (result, line index) of every load.
-
-    The program-counter field is dropped: it is written by every yield and every call and read by the
-    entry dispatch, so it shares the spilled value's one-store-one-load shape in a body with exactly
-    one suspension.
-    """
-    pc_field, fields = frame_fields(body)
-    stores: dict[int, list[int]] = {}
-    loads: dict[int, list[tuple[str, int]]] = {}
-    for index, line in enumerate(body.splitlines()):
-        store = STORE.match(line)
-        if store is not None and store.group(1) in fields:
-            stores.setdefault(fields[store.group(1)], []).append(index)
-        load = LOAD.match(line)
-        if load is not None and load.group(3) in fields:
-            loads.setdefault(fields[load.group(3)], []).append((load.group(1), index))
-    return {
-        field: (stores.get(field, []), loads.get(field, []))
-        for field in set(stores) | set(loads)
-        if field != pc_field
-    }
 
 
 def load_result_is_read(body: str, result: str) -> bool:

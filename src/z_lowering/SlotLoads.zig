@@ -899,6 +899,11 @@ pub fn placeReads(
 /// it accepts never reads a stale value. The same check is why the anchor is the earliest reader,
 /// not the delivery: a delivery is inside a child body and its position is not a place the
 /// emitter can hang a load on.
+///
+/// The gear that chose `slot_ptr` does not enter the proof. A stack slot only has to last one
+/// segment and a frame slot holds the delivered value across suspends, so the same positional
+/// answer serves both: the load stands at the earliest reader, after every delivery in the emission
+/// order, and `groupByBody` rejects any reader separated from that anchor by a suspension.
 pub fn placeSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,

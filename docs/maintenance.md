@@ -435,8 +435,9 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
 该容器的 branch 时也覆盖父 body；祖先 body 的 reader 覆盖其子 body 的 reader），drive 内重复且共享环容器的组改用容器
 preheader，证明不出来的组退回每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
 `resume_value`（`BodyPrologue.placeGroupedYieldReads` 与 `placeDirectYieldReads`）与 `call_result`
-（`BodyPrologue.placeCallResultReads`）；`value_container` 的 `.stack` 档另走一条窄的共同锚点规则
-（见下），`.frame` 档仍不共享；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。改这条规则时同步：
+（`BodyPrologue.placeCallResultReads`）；`value_container` 另走一条窄的共同锚点规则（见下），
+`.stack` 与 `.frame` 两个挡位共用它；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
+改这条规则时同步：
 
 - `SuspensionGraph.anchorReachesInSegment`：单向判据（`classifyReadToRead(pos_of, anchor, reader)
   .crossing == .none`），回答“锚点到组员之间有没有挂起点”。**不要**用对称的 `isSameSegment` 替代：
@@ -498,17 +499,19 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   block/父体），不能被支配的仍各留一条。`ret`／`container`／`store`
   三个直投形状不进这里：它们没有我们铺的 load（`Delivery.CallResultTarget`），容器的读者归
   `placeContainerReads`。
-- `value_container` 的 `.stack` 档（`BodyPrologue.placeContainerReads` → `SlotLoads.placeSlotReads`）：
+- `value_container`（`BodyPrologue.placeContainerReads` → `SlotLoads.placeSlotReads`）：
   容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以不能套
   `groupReaders` 的 preheader 规则。窄规则只接受“所有 reader 在同一个普通 body、所有投递都在最早
   reader 之前”的形状：这样 load 挂在最早 reader 前，每条到达该 body 的路径都已经过某个投递，且
   load 与任何 reader 之间没有后一次投递；共同锚点因此是 reader，不是投递本身（投递在子 body 里，
   不是可挂 load 的指令）。只要有一个投递在锚点之后、reader 跨 body 或进 cleanup body，就退回
-  `placeReads` 的每 reader 一条。`.frame` 档可能跨挂起，还没有同一套投递—段证明，仍走 per-reader。
-  容器读回 load 没有自己的事件：判据是 pre-optimization IR 里该 alloca 的 load 数，
-  `work/tools/gates/check-zfn-container-load.py` 把它们与 `value-container-placement` 的 `stack=1`
-  一起钉住。重开范围只有 `.stack`、同 body、所有投递在最早 reader 之前这一条；`.frame`、跨段、
-  派生地址与 cleanup reader 仍按旧判词不共享。
+  `placeReads` 的每 reader 一条。挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone
+  alloca（`.stack`），跨挂起的槽是帧字段（`.frame`）。帧槽跨挂起仍持有投递写入的值，所以共享不需要
+  新的“投递到锚点”证明；段证明就是 `groupByBody` 对锚点与每个 reader 之间的那道查询。容器读回 load
+  没有自己的事件：判据是 pre-optimization IR 里该槽的 load 数，`work/tools/gates/check-zfn-container-load.py`
+  按挡位读 alloca 或帧字段，与 `value-container-placement` 的 `stack`／`frame` 计数一起钉住。
+  `.frame` 跨 body／segment 的形状（每个 reader 只能由它之前最近一次投递服务）与 cleanup reader 仍按
+  per-reader 不共享。
 - `alloc` 的用户 load（`BodyPrologue.forwardAllocLoads`，在 `rewriteStorage` 把 alloc 的 uses
   改到帧槽之前运行）：用户的 load 不是 pass 铺的读回，组表不适用，窄规则只做同段内的 store-load
   转发。准入同时要求：
@@ -536,10 +539,12 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `def_reader`／`continuation`／`body_first`／`container`，一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `uses > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/tools/gates/check-zfn-container-load.py`（门 `zfn-container-load`）读
-  `tests/zfn-value-container-two-reads.zig` 的 pre-opt IR：容器的两个投递都在同一 body 的 join 之前，
-  两个 reader 共用一条 load，load 的结果有两个 use；同时要求 `value-container-placement` 的
-  `stack=1` 不变。回退到 per-reader 时运行结果仍正确，只有 IR 会红。
+- 测试与门：`work/tools/gates/check-zfn-container-load.py`（门 `zfn-container-load`）读两个 pin：
+  `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
+  与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
+  的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”，并分别要求
+  `value-container-placement` 的 `stack=1`／`frame=1` 不变。回退到 per-reader 时运行结果仍正确，
+  只有 IR 会红。
   `work/tools/gates/check-register-value-load.py`（门 `register-value-load`）读 7 个
   pin 的 pre-opt IR 与 `register-value-load` 计数行，断言“每条 frame-slot load 都被读”“IR 的静态
   load 数 == 计数行”“组锚点在 def 之后”以及每个 pin 的 `(uses, loads, anchor_kind)` 与落点

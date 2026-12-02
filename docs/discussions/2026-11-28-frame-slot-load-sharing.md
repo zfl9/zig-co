@@ -37,9 +37,11 @@
 - 本次落 **两级规则**（同体分组、容器 preheader），两级都只在“能证明”的分组上共享，证明不出来一律
   回退到 per-reader load。回退是恒等变换，不是次优解。
 - 覆盖面：把 `register_value`、`resume_value` 与 `call_result` 三个来源纳入（前两个由用户裁定
-  2026-11-28；`call_result` 由交付契约的论证补上，见 §9）。`alloc`／`value_container` 两个来源不做，
-  判词与重开判据在 `docs/closed-issues.md`——它们的存储在同一段里会被多次改写，合并一条 load 会读到
-  其中某一版，那是语义理由而非“锚点找不到”。
+  2026-11-28；`call_result` 由交付契约的论证补上，见 §9）。`alloc` 的多 store 形状不做（判词与重开判据在
+  `docs/closed-issues.md`：同一段里会被多次改写，合并一条 load 会读到其中某一版，那是语义理由而非
+  “锚点找不到”）；`value_container` 不走这个引擎——它的槽有多个投递点——但它同 body、所有投递在最早
+  reader 之前时共享一条 load（`maintenance.md` §1.2.9），跨 segment 的形状仍按 `closed-issues.md` 的
+  判词不共享。
 - **第三个存储的判词修正**：原来的判词说“共享要求槽的写点能在 body 的 CFG 里定位”，并因此排除
   `call_result`（写点在 callee 里）。真实前提更弱：**该存储在续点之后持有本次调用的值**。callee 在
   `ret` 处通过调用时传入的结果指针写，这次写发生在 caller 恢复续点之前，caller 体里对该存储没有

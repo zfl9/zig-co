@@ -2992,6 +2992,51 @@ PY
         python3 "$TOOLS/check-zfn-container-load.py" "$T/zfn_container_load_ir"
 fi
 
+# Value-container load placement, frame gear: the framed pin's slot is a frame field whose pointer
+# is rebuilt per use, so the duplicate is a second load through a `getelementptr` of the container
+# field. Same run directory, same regression, and the gate must name the frame field it counted.
+prepare zfn_container_load_ir_frame
+if [ -z "$zfn_container_run" ]; then
+    echo "SWEEP SKIP zfn_container_load_ir_frame: no work/log/gate-zfn-container-load run (run ./work/gates.sh --only zfn-container-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_container_run/." "$T/zfn_container_load_ir_frame/"
+    python3 - "$T/zfn_container_load_ir_frame" "$PROJ_ROOT/work/tools/lib" <<'PY'
+import pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[2])
+import ir_facts
+root = pathlib.Path(sys.argv[1])
+case = "zfn-value-container-frame-two-reads"
+ir_path = root / f"t_{case}.pre.ll"
+text = ir_path.read_text(errors="replace")
+body = ir_facts.function_body(text, f"{case}.worker")
+if body is None:
+    sys.exit("missing the frame pin's worker body")
+fields = ir_facts.field_access(body)
+container = [field for field, (stores, _) in fields.items() if len(stores) >= 2]
+if len(container) != 1:
+    sys.exit(f"expected one multi-delivery frame field, found {sorted(container)}")
+field = container[0]
+slot_pointers = {
+    result for result, index in ir_facts.frame_fields(body)[1].items() if index == field
+}
+lines = text.splitlines(True)
+body_line = text[: text.index(body)].count("\n")
+for index in range(body_line, len(lines)):
+    load = ir_facts.LOAD.match(lines[index])
+    if load is None or load.group(2) not in slot_pointers:
+        continue
+    lines.insert(index + 1, lines[index].replace(load.group(1), "%999", 1))
+    ir_path.write_text("".join(lines))
+    break
+else:
+    sys.exit("the frame pin no longer loads through the container field")
+PY
+    expect_red zfn_container_load_ir_frame 'frame field [0-9]+ carries 2 loads' \
+        python3 "$TOOLS/check-zfn-container-load.py" "$T/zfn_container_load_ir_frame"
+fi
+
 # Alloc load forwarding: the gate's subject is the number of loads through the one-store local, so a
 # second load is the regression it must catch. The run directory is the gate's own (a prior
 # `./work/gates.sh --only alloc-load` run).

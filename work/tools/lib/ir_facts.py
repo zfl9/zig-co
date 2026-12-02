@@ -10,7 +10,11 @@ one copy does not fix the others. The rules live here, stated once:
   A pointee type may itself contain `ptr` (`load ptr, ptr %p`), so the first `ptr` on the line is
   the type half the time and the operand the other;
 - `function_body` takes a symbol's body out of the module by its `define` line and the first
-  `}` at column zero, and `load_use_count` counts the instructions that name a load's result.
+  `}` at column zero, and `load_use_count` counts the instructions that name a load's result;
+- `frame_fields` and `field_access` answer where a zfn's frame is and what each field carries: the
+  frame is the base of the `i8` load the entry dispatch switches on, and a field's stores and loads
+  are the accesses through any `getelementptr` of it. The program-counter field is excluded by the
+  caller, because every yield and call rewrites it.
 
 Limits of a line reader, not of the compiler: a trailing `;` comment is not stripped (the engine's
 modules print comments on their own lines), and a `%name` inside a string constant would be counted
@@ -19,6 +23,7 @@ modules print comments on their own lines), and a `%name` inside a string consta
 """
 
 import re
+import sys
 
 VALUE = r"%[-A-Za-z$._0-9]+"
 BLOCK = re.compile(r"^([A-Za-z_][-A-Za-z0-9_.$]*):")
@@ -26,6 +31,14 @@ ALLOCA = re.compile(r"^\s*(" + VALUE + r")\s*=\s*alloca\b")
 # Both forms anchor on the comma before the operand: `load <ty>, ptr %p` and `store <ty> <v>, ptr %p`.
 LOAD = re.compile(r"^\s*(" + VALUE + r")\s*=\s*load\b[^\n]*,\s*ptr\s+(" + VALUE + r")")
 STORE = re.compile(r"^\s*store\b[^\n]*,\s*ptr\s+(" + VALUE + r")")
+# The frame layout is read through constant-index GEPs of the frame parameter: `i32 0, i32 N`. The
+# optional tail is metadata (`!dbg`, `!tbaa`): a delivery pointer is built at the source `br`, so it
+# carries the location the entry-zone pointers do not.
+GEP = re.compile(
+    r"^\s*(" + VALUE + r") = getelementptr inbounds (.*?), ptr (" + VALUE + r"), i32 0, i32 (\d+)(?:, !.*)?$"
+)
+TYPED_LOAD = re.compile(r"^\s*(" + VALUE + r")\s*=\s*load ([^,\n]+),\s*ptr\s+(" + VALUE + r")")
+SWITCH_I8 = re.compile(r"^\s*switch i8 (" + VALUE + r"),")
 
 
 def function_body(ir: str, symbol: str) -> str | None:
@@ -56,6 +69,69 @@ def load_use_count(body: str, load_line: str) -> int:
     pattern = name_pattern(result)
     stripped = load_line.strip()
     return sum(1 for line in body.splitlines() if re.search(pattern, line) and line.strip() != stripped)
+
+
+def frame_fields(body: str) -> tuple[int, dict[str, int]]:
+    """The frame's program-counter field index and its slot-pointer values by GEP result.
+
+    The frame is the struct parameter whose program-counter field is loaded as `i8` and switched on:
+    that pair is the entry dispatch, and it is the one access every zfn body starts with. Anchoring
+    the derivation on the dispatch keeps the search from picking the task head, whose fields are also
+    constant-index GEPs of a parameter. The dispatch field is returned separately: it is stored once
+    (the yield parks the task) and loaded once (the dispatch), which is the same shape a spilled
+    value's slot has, so the caller has to exclude it by identity rather than by shape.
+    """
+    gepts: dict[str, tuple[str, int]] = {}
+    for line in body.splitlines():
+        fact = GEP.match(line)
+        if fact is not None:
+            gepts[fact.group(1)] = (fact.group(3), int(fact.group(4)))
+    dispatched: dict[str, str] = {}
+    for line in body.splitlines():
+        fact = TYPED_LOAD.match(line)
+        if fact is not None and fact.group(2).strip() == "i8":
+            dispatched[fact.group(1)] = fact.group(3)
+    frame = None
+    pc_field = 0
+    for line in body.splitlines():
+        switched = SWITCH_I8.match(line)
+        if switched is None:
+            continue
+        pointer = dispatched.get(switched.group(1))
+        if pointer is None:
+            continue
+        owner = gepts.get(pointer)
+        if owner is None:
+            continue
+        frame, pc_field = owner
+        break
+    if frame is None:
+        sys.exit("no entry dispatch found: the frame's program-counter field could not be located")
+    return pc_field, {result: index for result, (base, index) in gepts.items() if base == frame}
+
+
+def field_access(body: str) -> dict[int, tuple[list[int], list[tuple[str, int]]]]:
+    """Per frame field: the store line indexes, and the (result, line index) of every load.
+
+    The program-counter field is dropped: it is written by every yield and every call and read by the
+    entry dispatch, so it shares the spilled value's one-store-one-load shape in a body with exactly
+    one suspension.
+    """
+    pc_field, fields = frame_fields(body)
+    stores: dict[int, list[int]] = {}
+    loads: dict[int, list[tuple[str, int]]] = {}
+    for index, line in enumerate(body.splitlines()):
+        store = STORE.match(line)
+        if store is not None and store.group(1) in fields:
+            stores.setdefault(fields[store.group(1)], []).append(index)
+        load = LOAD.match(line)
+        if load is not None and load.group(2) in fields:
+            loads.setdefault(fields[load.group(2)], []).append((load.group(1), index))
+    return {
+        field: (stores.get(field, []), loads.get(field, []))
+        for field in set(stores) | set(loads)
+        if field != pc_field
+    }
 
 
 def load_result_is_read(body: str, load_line: str) -> bool:

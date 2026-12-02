@@ -540,10 +540,11 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 }
 
 /// A value-carrying container delivers its result into its own frame slot, or into the alloca
-/// that stands in for one when the read stays in the same segment. The slot pointer is issued in
-/// the prologue, so the read stays valid across a suspend as well. A container whose value has
-/// no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue` refuses
-/// it): its readers name the type's one value instead.
+/// that stands in for one when the read stays in the same segment. The gear decides where the slot
+/// lives, not how its readers are served: a framed slot is issued and appended here, an alloca came
+/// from the planner, and both take the same common-anchor rule (`placeSlotReads`). A container whose
+/// value has no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue`
+/// refuses it): its readers name the type's one value instead.
 pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     for (self.tables.value_containers.items) |block_inst| {
@@ -552,32 +553,36 @@ pub fn placeContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             try engine.placeReads(block_inst, container_ty, .{ .single = .container });
             continue;
         }
-        if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| {
-            var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-            defer writes.deinit(self.gpa);
-            try self.collectContainerWrites(block_inst, &writes);
-            try engine.placeSlotReads(block_inst, container_ty, alloc_inst, writes.items);
-            continue;
-        }
-        const slot_ptr = blk: {
-            const field_ptr = try self.writer.appendStructFieldPtr(
-                Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
-                self.frame_ptr_inst.toRef(),
-                requirePresent(
-                    self.tables.value_container_frame.get(block_inst),
-                    "a framed value container without a slot: inst={d}",
-                    .{@intFromEnum(block_inst)},
-                ),
-            );
-            try self.emitted_body.append(self.gpa, field_ptr);
-            break :blk field_ptr;
-        };
-        // A framed container can cross a suspension. Its delivery points need the same
-        // common-anchor proof as a stack container, including the segment checks the frame gear
-        // exists for; that proof is not part of this narrow stack shape yet.
-        try engine.placeReads(block_inst, container_ty, .{ .slot = slot_ptr });
+        var writes: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+        defer writes.deinit(self.gpa);
+        try self.collectContainerWrites(block_inst, &writes);
+        const slot_ptr = try self.containerSlotPtr(block_inst, container_ty);
+        try engine.placeSlotReads(block_inst, container_ty, slot_ptr, writes.items);
     }
     return;
+}
+
+/// Pointer to a container's own slot: the entry-zone alloca when the deliveries and reads share one
+/// segment, otherwise the frame field. The field pointer is built here and appended once, ahead of
+/// every load that reads through it; `SlotLayout` reserved the field, so a missing index is the two
+/// halves disagreeing rather than a container without a slot.
+fn containerSlotPtr(
+    self: *BodyPrologue,
+    block_inst: Air.Inst.Index,
+    container_ty: Type,
+) FailureChannel.Error!Air.Inst.Index {
+    if (self.layout.value_container_stack.get(block_inst)) |alloc_inst| return alloc_inst;
+    const field_ptr = try self.writer.appendStructFieldPtr(
+        Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern()),
+        self.frame_ptr_inst.toRef(),
+        requirePresent(
+            self.tables.value_container_frame.get(block_inst),
+            "a framed value container without a slot: inst={d}",
+            .{@intFromEnum(block_inst)},
+        ),
+    );
+    try self.emitted_body.append(self.gpa, field_ptr);
+    return field_ptr;
 }
 
 /// Every instruction that can write a value container's slot: a `br` that targets the container

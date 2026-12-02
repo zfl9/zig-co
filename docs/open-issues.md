@@ -10,23 +10,22 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-**当前处理顺序（用户裁定 2026-12-01）**：`value_container` 的 `.frame` 同 body 尾项 → preheader
-后二次收口 → cleanup 的窄可用性查询（通用 `entry`／`cleanup_entry` 与 cleanup reader 共享）→
-非 reader 锚点 → zfn 调试信息。计数口径的只读仪器、`value_container` 的 `.stack` 共同锚点分组与
-`alloc` 的同段单 store load 转发已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+**当前处理顺序（用户裁定 2026-12-01）**：preheader 后二次收口 → cleanup 的窄可用性查询（通用
+`entry`／`cleanup_entry` 与 cleanup reader 共享）→ 非 reader 锚点 → zfn 调试信息。计数口径的只读
+仪器、`value_container` 的 `.stack`／`.frame` 共同锚点分组与 `alloc` 的同段单 store load 转发已落地；
+`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`），以及 `frame.params`（
   `SlotLoads.insertSlotLoads`：`SlotWrite`／`SlotAvailability` 模型，body／container／entry／
-  cleanup_entry 四个锚点）。`value_container` 的 `.stack` 同 body 共同锚点走 `placeSlotReads`；其
-  `.frame` 档仍走 `placeReads`。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads` 的窄
-  store-load 转发，不经过组表。
+  cleanup_entry 四个锚点）。`value_container` 的同 body 共同锚点走 `placeSlotReads`，两个挡位共用：
+  `.stack` 读 alloca，`.frame` 读帧字段。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads` 的
+  窄 store-load 转发，不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），container 的读回 load 与 `alloc` 的用户
   load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
-- 特别标记的一处：`.frame` container 的 per-reader（live range 最短、load 数最多）；对应条目在下面。
 
 ### preheader 之后的二次收口
 
@@ -205,25 +204,6 @@
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
   value_container 是“每路径单写”的扩展；`alloc` 的单 store 形状另走一条不共享、只前向替换的窄规则；
   其余来源先要有新的写点模型，不能按单一 def 硬套。
-
-### value_container 的 `.frame` 档：同 body 共同锚点尾项
-
-- **现状**：`.stack` 档已由 `SlotLoads.placeSlotReads` 按同 body 共同锚点共享；`.frame` 档仍走
-  `placeReads`，每个 reader 一条 load。`SlotLayout` 选 `.frame` 只说明至少有一对投递／读跨挂起，
-  不说明这些 reader 不能共享：frame 槽跨挂起仍然持有该值。
-- **同 body 形状**：所有 reader 在同一个普通 body、所有投递在最早 reader 之前时，`.stack` 的位置
-  条件同样成立；`groupByBody` 还会拒绝锚点到 reader 之间的挂起。这里不需要新的“最近投递”分析，
-  缺的是一个 frame 形状的 pin 与 IR 门，确认 `SlotLayout` 真的选了 `.frame`、且该帧字段只铺一条
-  load。建议在 `alloc` 之后先做这一半，范围与 `.stack` 尾项同量级。
-- **跨 body／segment 形状**：每个 reader 只能由它之前最近一次投递的值服务；同一个 frame 槽在不同
-  segment 可能是不同投递，不能简单把 load 提到共同 reader。这需要 segment-aware 的“每个 reader
-  之前最近一次投递”证明，单列，等出现常态形状与配对读数再评估。
-- **验收与钉子**：建议 pin `tests/zfn-value-container-frame-two-reads.zig`：block 投递 → `@yield`
-  → 两个 reader；`value-container-placement` 必须是 `frame=1`，pre-opt IR 里该帧字段只允许一条
-  load，load 的结果服务两个 reader；门 `zfn-container-load` 扩成两个形状。反例：reader 分处不同
-  body／segment，或投递在锚点之后，保留 per-reader。
-- **依赖与状态（用户确认 2026-12-01）**：不依赖 #8 的 alloc 转发，也不阻塞任何事项；`.frame` 现在
-  仍 per-reader 是未共享，不是正确性缺口。先记录同 body 尾项；跨 body 只作为后续重开方向。
 
 ### load 计数口径：uses/loads 只覆盖三个来源
 
@@ -551,15 +531,15 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `c8f49da9ac68d58966404aeb475483cbe8adc7650e76845f2658cc3dc46d3a8d`
+指纹 `f57a1db69b427da34ca550e3b1caf052cbee38e6ae6748c8863583b98cce5bb4`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **763/763 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **764/764 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**150/150**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
+**151/151**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
 编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
@@ -567,12 +547,11 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复全绿（取证时语料 750 例）。该尾巴不在本水线里，
 只是这条判据的一次性取证（读数归 git）。
 
-发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹**只做了抽样**，全量未复跑。
-门 `release-lowering` 在 `-fstrip` 与 `-OReleaseFast` 下各编一遍四个钉住的形状（零宽 loop-switch
-fold 三种拼写、cleanup 首成员为 `block` 的 canceled labeled switch），全部通过；运行时抽样
-`zst-loop-switch`／`zst-switch`／`cancel-cleanup` **各 19/19 PASS**（ReleaseFast 与 ReleaseSmall
-各一次）。上一份全量发布档读数所在的指纹
-`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 为 ReleaseSafe 全量
+发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹的全量未复跑，只跑了门
+`release-lowering`（在 `gates.sh` 全跑里通过：`-fstrip` 与 `-OReleaseFast` 下各编一遍四个钉住的
+形状——零宽 loop-switch fold 三种拼写、cleanup 首成员为 `block` 的 canceled labeled switch）。
+下面这次运行时抽样与全量读数是在指纹
+`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 上取的：ReleaseSafe 全量
 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一 `resume-after-done-panics` 是用例头标注的
 safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用例）；三档的 iterator 均为
 **19/19 PASS**。两份拒绝语料只在 Debug 跑过；发布档不隐含本指纹或拒绝组通过，抽样也不隐含全量。
@@ -581,7 +560,7 @@ safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
 `call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
 resume 门同时管 frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点，
-container 门管 `.stack` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
+container 门管 `.stack`／`.frame` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
 `release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
