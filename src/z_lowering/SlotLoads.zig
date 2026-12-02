@@ -772,7 +772,10 @@ pub fn groupByBody(
 /// moves a repeating group's anchor to its container. Two sequential loops that each read the value
 /// once are two groups until that move -- the first loop's body reader does not dominate the second
 /// loop's -- and one container preheader serving both loops afterwards. Nothing in the first step can
-/// see that: the covering anchor is not a reader, it is the container the second step chose.
+/// see that: the covering anchor is not a reader, it is the container the second step chose. The
+/// groups are created in reader order, and a preheader can move a later group's anchor in front of
+/// an earlier group's, so the target is chosen from every other group rather than from the ones the
+/// scan has already passed.
 ///
 /// A merge is legal only into a group whose anchor stands earlier in the emission order. Moving a
 /// load forward would let a container that repeats serve a group that does not, which trades one
@@ -789,7 +792,9 @@ pub fn groupByBody(
 /// Only a group anchored at an instruction takes part. An entry load is laid down before the entry
 /// dispatch and its group absorbs every ordinary group on its own (`insertSlotLoads`), and a
 /// cleanup body's group reuses that load or keeps its own -- a body or preheader load can stand after
-/// a drive root that a drive resuming at the cleanup's site did not run.
+/// a drive root that a drive resuming at the cleanup's site did not run. The target is searched among
+/// every other group, not only the ones created before this one: the creation order follows the
+/// readers, and the preheader step may move a later group's anchor behind an earlier group's.
 fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.Error!void {
     const pos_of = &self.emission_order.pos_of;
     var merged = true;
@@ -802,7 +807,8 @@ fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.
                 abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
             var target: ?usize = null;
             var target_node: u32 = 0;
-            for (groups.groups.items[0..index], 0..) |*earlier, earlier_index| {
+            for (groups.groups.items, 0..) |*earlier, earlier_index| {
+                if (earlier_index == index) continue;
                 if (earlier.absorbed) continue;
                 const earlier_anchor = earlier.anchor.instOrNull() orelse continue;
                 const earlier_node = pos_of.get(earlier_anchor) orelse
@@ -919,6 +925,14 @@ fn groupsReadTwice(self: SlotLoads, groups: *const ReaderGroups, moves: []const 
 /// and the existing body-level query answers the one pair. What a search would buy is the answer for
 /// a synthesized point no table names, and no such point has a caller.
 ///
+/// The walk follows the whole owner chain rather than stopping at the first body that is not an
+/// arm. A braced `if` body is a `block` container inside the arm in AIR, and a loop body sits under
+/// its `loop`; neither kind is a conditional body, yet both stand inside one. Stopping there would
+/// hide the branch from exactly the shapes whose arm contains a block or a loop -- for example two
+/// loops whose first one is behind a conditional, where the branch is the only anchor the two
+/// loop preheaders share. It stops at a cleanup body instead: the cancel arm is a domain of its own,
+/// so no branch outside it can cover a reader inside it.
+///
 /// The branch earns the anchor only when both conditions hold:
 ///   * it replaces at least two loads (the groups merged into it), or the static count is unchanged
 ///     and all that grew is a live range;
@@ -943,14 +957,18 @@ fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) F
             var body = self.emission_order.bodyOfInst(seed);
             while (true) {
                 switch (self.emission_order.bodyKind(body)) {
-                    .then_body, .else_body => {},
-                    else => break,
-                }
-                const branch = self.emission_order.ownerOf(body) orelse
-                    abortCompilation("a conditional body has no owner: body={d}", .{body});
-                if (try self.branchMergeAt(groups, index, branch, write)) {
-                    merged = true;
-                    break;
+                    .then_body, .else_body => {
+                        const branch = self.emission_order.ownerOf(body) orelse
+                            abortCompilation("a conditional body has no owner: body={d}", .{body});
+                        if (try self.branchMergeAt(groups, index, branch, write)) {
+                            merged = true;
+                            break;
+                        }
+                    },
+                    // A cleanup body is entered by the cancel arm, which is not a drive: no branch
+                    // outside it can cover a reader inside it, so the walk stops at its boundary.
+                    .cleanup_body => break,
+                    else => {},
                 }
                 body = self.emission_order.parentBody(body) orelse break;
             }

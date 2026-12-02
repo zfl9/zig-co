@@ -2894,6 +2894,34 @@ PY
         python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_frame_ir"
 fi
 
+# Resume-value load at the delivery point: a resume value read in a `switch` case and behind the
+# switch shares one payload load at the yield's resume point, the only anchor both groups reach.
+# Naming a body or preheader answer instead is the per-group shape the delivery rule exists to
+# replace, and the pin requires the delivery token.
+prepare resume_value_load_delivery
+resume_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-resume-value-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    resume_run="$candidate"
+done
+if [ -z "$resume_run" ]; then
+    echo "SWEEP SKIP resume_value_load_delivery: no work/log/gate-resume-value-load run (run ./work/gates.sh --only resume-value-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$resume_run/." "$T/resume_value_load_delivery/"
+    python3 - "$T/resume_value_load_delivery" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-resume-value-load-direct-switch.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=delivery" not in text:
+    sys.exit("the resume switch pin no longer reports a delivery anchor")
+log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=container"))
+PY
+    expect_red resume_value_load_delivery 'anchor_kind=container, expected one of' \
+        python3 "$TOOLS/check-resume-value-load.py" "$T/resume_value_load_delivery"
+fi
+
 # Call-result load: the count line is the only statement of how many loads one call result's readers
 # cost, and a value with no line reads as zero, so a deleted line has to fail rather than pass as
 # "nothing to check". The run directory is the gate's own (a prior
@@ -3041,9 +3069,10 @@ PY_MUT
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_cleanup"
 fi
 
-# Call-result load at the delivery point: the readers of the two-loop skippable pin cannot share a
-# preheader, so the token has to name the delivery's resume. A container token on that line is the
-# preheader answer the pin exists to distinguish from, and the gate has to refuse it.
+# Call-result load at the delivery point: the readers of the labeled-block pin cannot share a
+# preheader or a branch (the block's `break` bypasses the block reader), so the token has to name the
+# delivery's resume. A container token on that line is the preheader answer the pin exists to
+# distinguish from, and the gate has to refuse it.
 prepare call_result_load_delivery
 if [ -z "$call_result_run" ]; then
     echo "SWEEP SKIP call_result_load_delivery: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
@@ -3053,14 +3082,37 @@ else
     python3 - "$T/call_result_load_delivery" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
-log = root / "t_zfn-call-result-load-two-loops-skippable.c.log"
+log = root / "t_zfn-call-result-load-labeled-block-break.c.log"
 text = log.read_text(errors="replace")
 if "anchor_kind=delivery" not in text:
-    sys.exit("the skippable-loops pin no longer reports a delivery anchor")
+    sys.exit("the labeled-block pin no longer reports a delivery anchor")
 log.write_text(text.replace("anchor_kind=delivery", "anchor_kind=container"))
 PY
     expect_red call_result_load_delivery 'anchor_kind=container, expected delivery' \
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_delivery"
+fi
+
+# Call-result load in front of a conditional branch: the two-loop skippable pin's first loop stands
+# behind a braced `if` arm, so the branch above it is the only anchor the two loop preheaders share.
+# Naming the preheader answer instead is the shape a walk that stops at the arm's block body leaves on
+# that line, and the gate has to refuse it.
+prepare call_result_load_branch
+if [ -z "$call_result_run" ]; then
+    echo "SWEEP SKIP call_result_load_branch: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$call_result_run/." "$T/call_result_load_branch/"
+    python3 - "$T/call_result_load_branch" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-call-result-load-two-loops-skippable.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=branch" not in text:
+    sys.exit("the skippable-loops pin no longer reports a branch anchor")
+log.write_text(text.replace("anchor_kind=branch", "anchor_kind=container"))
+PY
+    expect_red call_result_load_branch 'anchor_kind=container, expected branch' \
+        python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_branch"
 fi
 
 # Parameter-load placement: the transcript and the IR are two halves of one decision, so each pin is
@@ -3157,6 +3209,28 @@ log.write_text(text.replace("anchor_kind=branch uses=2 loads=1", "anchor_kind=br
 PY
     expect_red zfn_param_load_branch 'loads=2, expected 1' \
         python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_branch"
+fi
+
+# The owner-chain climb is what makes the branch reachable from an anchor under the arm's `block` and
+# `loop` bodies. The two-loop skippable pin is that shape: naming the preheader answer instead of the
+# branch is the line a walk that stops at the first non-arm body leaves behind.
+prepare zfn_param_load_two_loops_branch
+if [ -z "$zfn_param_run" ]; then
+    echo "SWEEP SKIP zfn_param_load_two_loops_branch: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$zfn_param_run/." "$T/zfn_param_load_two_loops_branch/"
+    python3 - "$T/zfn_param_load_two_loops_branch" <<'PY'
+import pathlib, sys
+root = pathlib.Path(sys.argv[1])
+log = root / "t_zfn-param-two-loops-skippable.c.log"
+text = log.read_text(errors="replace")
+if "anchor_kind=branch" not in text:
+    sys.exit("the skippable-loops parameter pin no longer reports a branch anchor")
+log.write_text(text.replace("anchor_kind=branch", "anchor_kind=container"))
+PY
+    expect_red zfn_param_load_two_loops_branch 'anchor_kind=container, expected branch' \
+        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops_branch"
 fi
 
 # Value-container load placement: the gate's whole subject is the number of loads through the

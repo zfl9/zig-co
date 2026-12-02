@@ -15,7 +15,7 @@ the branch into a child body, so it covers the child; and a `block`/`inline` bod
 anchor its parent body's reader when no branch to the block precedes it. A cancel cleanup is a
 domain of its own: its readers share one load at the cleanup's entry when the delivering call
 dominates the `z_call` site the body was cloned for, because the cancel arm enters the body at most
-once per task. Fourteen pins state those shapes:
+once per task. Fifteen pins state those shapes:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
     the entry-zone alloca is the storage and one load at the earlier reader serves both;
@@ -59,9 +59,13 @@ once per task. Fourteen pins state those shapes:
     at the cleanup's entry, not in the loop body, so the slot is read once per task instead of once
     per iteration; the case pins the load's block and that the loop body only reads it;
   * `zfn-call-result-load-two-loops-skippable`: the two loops of the pin above, with the first one
-    behind a conditional. Its preheader does not dominate the second loop's, so the merge cannot fold
-    them; both readers reach the call's resume point, which carries one load instead. The case pins
-    that the load is not a preheader and that its block reaches both readers.
+    behind a braced `if` arm. Its preheader does not dominate the second loop's, so the forward
+    merge cannot fold them; the conditional branch above the arm dominates both loops and the taken
+    path reads both groups, so one load in front of the branch serves them. The arm body is a
+    `block` container in AIR and the loop body sits under its `loop`, so the branch is found by
+    walking the owner chain through those bodies -- stopping at the first non-arm body would report
+    the delivery's resume point instead. The case pins that the load is not a preheader and that
+    the readers sit in the two loops.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -107,9 +111,10 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
 # hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
 # own loads in distinct blocks), `two_loops` (one preheader load for two loops behind the call),
-# `delivery` (one load at the call's resume point for readers the preheaders cannot share),
-# `cleanup_arms` (one load at a cleanup entry for two arms) and `cleanup_loop` (a cleanup entry load
-# outside the loop that reads it).
+# `branch` (one load in front of a conditional for two loops the branch opens), `delivery` (one
+# load at the call's resume point for a block whose `break` bypasses its reader), `cleanup_arms`
+# (one load at a cleanup entry for two arms) and `cleanup_loop` (a cleanup entry load outside the
+# loop that reads it).
 CASES = (
     ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -123,7 +128,7 @@ CASES = (
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-two-loops", (2, 1), "container", "two_loops"),
-    ("zfn-call-result-load-two-loops-skippable", (2, 1), "delivery", "delivery"),
+    ("zfn-call-result-load-two-loops-skippable", (2, 1), "branch", "branch"),
     ("cancel-cleanup-call-result-arm-reads", (4, 3), "continuation", "cleanup_arms"),
     ("cancel-cleanup-call-result-inner-loop", (2, 2), "container", "cleanup_loop"),
 )
@@ -474,11 +479,41 @@ def main(argv: list[str]) -> int:
                         f"{case}: {result}: the readers are in {len(loops)} loop(s), expected two "
                         "sequential loops sharing the load"
                     )
+            elif shape == "branch":
+                # The first loop stands behind a braced `if` arm, so the two preheaders cannot share
+                # a group; the conditional branch above the arm dominates both loops, and the taken
+                # path reads both groups, so one load in front of the branch serves them. The load
+                # must not be a preheader, and both readers must sit in loops the branch opens.
+                if start <= 0:
+                    sys.exit(
+                        f"{case}: {result}: the load stands in the entry block, so it is not in "
+                        "front of a conditional branch"
+                    )
+                if preheader_head(lines, index) is not None:
+                    sys.exit(
+                        f"{case}: {result}: the load's block is a loop preheader, so the readers "
+                        "still took the preheader answer instead of the branch"
+                    )
+                terminator = ""
+                for entry in reversed(lines[start:end]):
+                    if entry.strip():
+                        terminator = entry.strip()
+                        break
+                if not terminator.startswith("br i1"):
+                    sys.exit(
+                        f"{case}: {result} stands in front of `{terminator[:60]}`, not of a "
+                        "conditional branch: the anchor moved off the branch"
+                    )
+                loops = {enclosing_loop(lines, [line]) for line in consumers}
+                if None in loops or len(loops) != 2:
+                    sys.exit(
+                        f"{case}: {result}: the readers are in {len(loops)} loop(s), expected the "
+                        "two loops the branch opens"
+                    )
             elif shape == "delivery":
-                # The readers sit in bodies no single preheader covers -- two loops the first of
-                # which is behind a conditional, or a block whose `break` bypasses its reader -- so
-                # the one load the case pins rides at the call's resume point: not on a preheader,
-                # and reaching every reader from its own block.
+                # The readers sit in bodies no single preheader covers -- a block whose `break`
+                # bypasses its reader -- so the one load the case pins rides at the call's resume
+                # point: not on a preheader, and reaching every reader from its own block.
                 if start <= 0:
                     sys.exit(
                         f"{case}: {result}: the load stands in the entry block, so it is not at the "

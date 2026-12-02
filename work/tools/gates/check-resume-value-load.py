@@ -16,13 +16,17 @@ on separate paths, so each arm keeps its own load). For a framed value an unshar
 `continuation` rather than `def_reader`: the slot's only write is the yield's continuation. For a
 direct value the per-reader shape is not an error -- it is the shape the grouping refuses to share.
 
-This gate reads the pre-optimization IR of seven corpus cases plus the `resume-value-load` lines of
-their compile logs. The four direct cases:
+This gate reads the pre-optimization IR of eight corpus cases plus the `resume-value-load` lines of
+their compile logs. The five direct cases:
 
   * two readers in one segment: one payload load for both, at the earlier reader;
   * two readers in the two arms of an `if`: one load per arm, each in the arm's block. A shared
     anchor would have to stand at or before the branch, which is the trade `closed-issues.md`
     records as not taken;
+  * a reader inside a `switch` case and a reader behind the switch: the case body is not
+    single-entry and a switch arm is not a conditional body, so no branch anchor names them; the
+    instruction the yield resumes at covers both, and the case reader reaches the join read, so
+    one load rides there (`anchor_kind=delivery`);
   * one reader inside an `if` arm: the reader is the anchor, so the load lives in the arm. An entry
     anchor would run it on the path that does not read the value;
   * one reader inside a loop body: the load is hoisted to the loop's preheader, one per loop entry
@@ -83,11 +87,12 @@ CASES = (
     ("zfn-resume-value-load-direct-if-arms", "direct", ((2, 2),), {"def_reader"}, "per_arm"),
     ("zfn-resume-value-load-direct-one-reader", "direct", ((1, 1),), {"def_reader"}, "one_reader"),
     ("zfn-resume-value-load-direct-loop", "direct", ((1, 1),), {"container"}, "loop"),
+    ("zfn-resume-value-load-direct-switch", "direct", ((2, 1),), {"delivery"}, "shared"),
     ("zfn-resume-value-load-frame-body-first", "frame", ((2, 1),), {"body_first"}, "reader"),
     ("zfn-resume-value-load-frame-yield-between", "frame", ((2, 1),), {"continuation"}, "reader"),
     ("zfn-resume-value-load-frame-loop-body", "frame", ((2, 1),), {"container"}, "preheader"),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "delivery"}
 EVENT = re.compile(
     r"resume-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )

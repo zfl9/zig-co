@@ -27,7 +27,7 @@ The grouping is keyed on the group's anchor, not on its members: a pre-loop read
 inside the loop share the pre-loop load, because that load already runs once per drive. Only a
 group that starts inside the cycle has a frequency to trade.
 
-This gate reads the pre-optimization IR of twenty corpus cases. The four original shapes pin one
+This gate reads the pre-optimization IR of twenty-three corpus cases. The four original shapes pin one
 reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
 the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
 pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root
@@ -43,6 +43,17 @@ grouping: two readers of one parameter in one block share one load at the earlie
 gate requires that load to have more than one use. The `body-before-loop` pin covers the anchor-keyed
 rule: a pre-loop reader and a loop reader share the pre-loop load, so the loop adds no second load. A
 parameter read in a loop and in a yield-separated second segment pins `one load per side`.
+
+The two non-reader anchors are pinned here as well. `zfn-param-branch-merge` reads the parameter
+once inside an `if` arm and once behind the join: the arm body is not single-entry, so its reader
+cannot dominate the join read, and the conditional branch in front of both carries one load. A
+braced `if` body is a `block` container in AIR and a loop body sits under its `loop`, so the branch
+is reached by walking the owner chain through those bodies rather than stopping at the first body
+that is not an arm; `zfn-param-two-loops-skippable` pins that climb: the first of two loops stands
+behind a braced `if` arm, the forward merge refuses (the first preheader does not dominate the
+second loop), and the branch still folds both loop groups into one load. The condition read from
+the branch parameter sits in the same block, which is what makes the pin a shared-anchor case
+rather than a per-reader fallback.
 
 The last two pins carry the preheader proof itself, because a placement rule that answers a shape
 two ways can be right on either side and wrong as a rule. `loop-after-zcall` reads a parameter and a
@@ -116,7 +127,7 @@ CASES = (
     ("zfn-param-body-before-loop", "body-before-loop", 2),
     ("zfn-param-branch-merge", "branch", 1),
     ("zfn-param-two-loops", "two-loops", 2),
-    ("zfn-param-two-loops-skippable", "two-loops-skippable", 2),
+    ("zfn-param-two-loops-skippable", "branch-two-loops", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
 )
 # The frame prints its parameter slots after the pc and its padding field, so the slots of a case
@@ -568,32 +579,58 @@ def main(argv: list[str]) -> int:
                     )
             for def_index in range(params):
                 expect_event(def_index, kind="container", uses=2, loads=1, reason="admissible")
-        elif shape == "two-loops-skippable":
-            # The first loop stands behind a branch, so its preheader does not dominate the second
-            # loop's reader: the merge has to refuse and each loop keeps its own load. The third
-            # load belongs to the `first` parameter, read once at the branch itself.
-            if len(loads) != params + 1:
+        elif shape == "branch-two-loops":
+            # The first loop stands behind a braced `if` arm, so its preheader cannot serve the
+            # second loop's reader and the forward merge refuses; the branch above the arm dominates
+            # both loops, and the taken path reads both groups, so one load in front of the branch
+            # serves both loops. The other load is `first`'s own condition read in that block.
+            if len(loads) != 2 or len(set(blocks)) != 1:
                 sys.exit(
-                    f"{case}: expected one load per loop preheader plus the branch reader "
-                    f"({params + 1}), found {len(loads)} in {blocks}"
+                    f"{case}: expected two loads in one block outside Entry, found {len(loads)} "
+                    f"in {blocks}"
+                )
+            if blocks[0] == "Entry" or is_preheader(body, blocks[0]):
+                sys.exit(f"{case}: the shared loads stand in {blocks[0]}, not in front of the branch")
+            lines = body.splitlines()
+            span = block_bounds(lines, blocks[0])
+            if span is None:
+                sys.exit(f"{case}: the load's block {blocks[0]} is not in the IR")
+            start, end = span
+            terminator = ""
+            for line in reversed(lines[start:end]):
+                if line.strip():
+                    terminator = line.strip()
+                    break
+            if not terminator.startswith("br i1"):
+                sys.exit(
+                    f"{case}: the loads stand in front of `{terminator[:60]}`, not a conditional "
+                    "branch"
+                )
+            event = expect_event(0, kind="branch", uses=2, loads=1)
+            flag_event = expect_event(1, kind="def_reader", uses=1, loads=1)
+            if event.group(3) != flag_event.group(3):
+                sys.exit(
+                    f"{case}: the loop parameter is anchored at {event.group(3)} and the condition "
+                    f"read at {flag_event.group(3)}, not one branch"
                 )
             k_loads = by_field.get(PARAM_FIELD_BASE, [])
-            if len(k_loads) != 2 or len({block for block, _, _ in k_loads}) != 2:
+            if len(k_loads) != 1:
                 sys.exit(
-                    f"{case}: the loop parameter has loads in "
-                    f"{[(block, line) for block, line, _ in k_loads]}, expected one per loop"
+                    f"{case}: the loop parameter has {len(k_loads)} load(s) in "
+                    f"{[(block, line) for block, line, _ in k_loads]}, expected one at the branch"
                 )
-            for block, _, _ in k_loads:
-                if not is_preheader(body, block):
-                    sys.exit(f"{case}: the loop parameter's load in {block} is not a preheader")
-            expect_event(0, kind="container", uses=2, loads=2, reason="admissible")
-            flag_loads = by_field.get(PARAM_FIELD_BASE + 1, [])
-            if len(flag_loads) != 1 or flag_loads[0][0] == "Entry":
+            result = k_loads[0][1].split("=", 1)[0].strip()
+            read_blocks = {
+                block_of_line(lines, index)
+                for index, line in enumerate(lines)
+                if re.search(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])", line)
+                and line.strip() != k_loads[0][1].strip()
+            }
+            if len(read_blocks) < 2:
                 sys.exit(
-                    f"{case}: the flag parameter reads back from "
-                    f"{[(block, line) for block, line, _ in flag_loads]}, expected one non-entry load"
+                    f"{case}: the branch load is read in {sorted(read_blocks)}, so it does not serve "
+                    "both loops"
                 )
-            expect_event(1, kind="def_reader", uses=1, loads=1)
         elif shape == "cleanup-entry":
             # The cleanup body owns its load because no entry load exists. The event count and the
             # IR's cancel-target loads are the two views of the same placement.
