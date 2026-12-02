@@ -64,10 +64,13 @@
   `CallResultTarget.container` 与通用 body 注释同文件；`SlotLayout.zig` 的局部 `container` 变量基本都是
   值容器 tally。整理只把确实造成误读的局部名与注释改成限定名，不批量重排，也不改
   `TagSets.isContainer`／`BodyKind` 的既有语义。
-- **命名约定**：后续统一为“类型名、enum field 与日志 token 不缩写”，至少让这些名字自带语义限定；
-  local 变量在短作用域内可继续用 `container` 之类短名，但跨文件或跨层引用要写清是哪一类。值容器路径的
-  `serveContainerReads`／`containerSlotPtr`／`CallResultTarget.container`／`ResultReader.container`
-  是需要统一的对象；`TagSets.isContainer`／`BodyKind.containerToken` 的通用 body container 语义保留。
+- **命名约定**：后续统一为“跨作用域名字不用裸 `container`”，覆盖类型名、enum field、函数名／API 与
+  日志 token；这里的问题不是把长词截短，而是省略了 `value`／`cycle`／`body` 这类限定词。唯一豁免是
+  无歧义的 local 变量在短作用域内可继续叫 `container`。值容器路径的
+  `serveContainerReads`／`containerSlotPtr`／`collectContainerWrites`／`CallResultTarget.container`／
+  `ResultReader.container` 都在统一集里：函数名写成带 `ValueContainer` 的名字，enum field 按所属类型
+  改成 `value_container`。`TagSets.isContainer`／`BodyKind.containerToken` 的通用 body container 语义保留，
+  名字在清点时按同一规则决定是否加 `Body` 限定。
 - **验收**：改名后 pre-opt IR 的 load 位置、`(readers, loads, anchor_kind)` pin 与运行结果不变；
   门 `glossary`／`log-schema`／`register-value-load`／`resume-value-load`／`call-result-load`／
   `zfn-param-load` 全绿，仓库里没有作为当前锚点名的 `anchor_kind=container`。
