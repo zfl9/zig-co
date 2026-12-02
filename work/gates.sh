@@ -436,6 +436,13 @@ gate alloc-load python3 "$G/check-alloc-load.py"
 # exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 gate dispatch-shape python3 "$G/check-dispatch-shape.py"
+# Release-mode lowering: the pass's own emitted-body self-check must hold in the AIR shapes the
+# matrix never builds. `-fstrip` removes every `dbg_stmt` (Sema skips them in a stripped module) and
+# `-OReleaseFast` empties an exhaustive switch's else body, and both shapes once aborted
+# `EmittedBody.assertGraphEdges` -- a compiler crash in the user's release build while Debug stayed
+# green. The gate compiles one shape per recorded failure
+# (work/tools/gates/check-release-lowering.sh).
+gate release-lowering "$G/check-release-lowering.sh"
 # Direct zcall ABI check: a lowered zfn takes only the hidden triple, so the caller must not reload
 # the parameters it stored into the child frame. The backend drops the user-argument positions, so a
 # reload is dead weight no case can observe -- only the pre-optimization IR shows the loads

@@ -551,14 +551,14 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `62652eac712ecbaa828f536ddb38a880d20becd1e4fc92218fb808c80c6e7bbb`
+指纹 `c8f49da9ac68d58966404aeb475483cbe8adc7650e76845f2658cc3dc46d3a8d`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-02）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **763/763 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
-`./work/gates.sh` **pass=53 red=0 skip=0 (total=53)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
 **150/150**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。
 
 发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
@@ -567,18 +567,22 @@ architecture 文档的卡片与 `glossary.md` 的锚点，需同一批改（§7.
 报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复全绿（取证时语料 750 例）。该尾巴不在本水线里，
 只是这条判据的一次性取证（读数归 git）。
 
-发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹未复跑。发布档读数所在的
-指纹 `b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 的读数为
-ReleaseSafe 全量 **716/716 PASS**、ReleaseFast 全量 **715/716**（唯一
-`resume-after-done-panics` 是用例头标注的 safety-only 形状）、ReleaseSmall 全量 **715/716**
-（同一 safety-only 用例）；三档的 iterator 均为 **19/19 PASS**。两份拒绝语料只在 Debug 跑过；
-发布档不隐含本指纹或拒绝组通过。
+发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹**只做了抽样**，全量未复跑。
+门 `release-lowering` 在 `-fstrip` 与 `-OReleaseFast` 下各编一遍四个钉住的形状（零宽 loop-switch
+fold 三种拼写、cleanup 首成员为 `block` 的 canceled labeled switch），全部通过；运行时抽样
+`zst-loop-switch`／`zst-switch`／`cancel-cleanup` **各 19/19 PASS**（ReleaseFast 与 ReleaseSmall
+各一次）。上一份全量发布档读数所在的指纹
+`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 为 ReleaseSafe 全量
+**716/716 PASS**、ReleaseFast 全量 **715/716**（唯一 `resume-after-done-panics` 是用例头标注的
+safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用例）；三档的 iterator 均为
+**19/19 PASS**。两份拒绝语料只在 Debug 跑过；发布档不隐含本指纹或拒绝组通过，抽样也不隐含全量。
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 53（`register-value-load`、`resume-value-load`、
+`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
 `call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
 resume 门同时管 frame 与 direct 两个 gear，param 门管 entry／body／container／cleanup 四个锚点，
-container 门管 `.stack` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发）：
+container 门管 `.stack` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
+`release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
 `source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份

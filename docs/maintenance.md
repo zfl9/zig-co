@@ -91,6 +91,9 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   子 body；剥离调试信息后 `Sema.zirDbgStmt` 一条 `dbg_stmt` 都不发（`-fstrip`，`-OReleaseSmall` 默认
   带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
 
+这两类形状都只在矩阵不构建的模式里出现，门 `release-lowering` 是它们的自动面：
+用两种模式各编一遍钉住的形状，见 `work/tools/gates/check-release-lowering.sh`。
+
 ### 1.2 按变更面
 
 #### 1.2.1 新增 caller suspend point
