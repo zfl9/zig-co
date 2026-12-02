@@ -986,7 +986,7 @@ fn closeResumeReachable(graph: *SuspensionGraph) void {
 /// builder, not the input.
 pub fn build(
     gpa: std.mem.Allocator,
-    sema: *const Sema,
+    sema: *Sema,
     body_tree: *const BodyTree,
     emission_order: *const EmissionOrder,
     sink: *FailureChannel.FailureSink,
@@ -1094,21 +1094,37 @@ pub fn build(
                 AirView.assertSwitchPayloadFits(sema, inst);
                 const view = AirView.of(sema);
                 const unwrapped = view.unwrapSwitch(inst);
+                // A zero-width operand takes exactly one case and the emitter branches straight to
+                // it (`AirView.switchFold`). Deriving the other prongs as well would describe control
+                // flow no drive performs, and the else body is then the wrong place to land: with
+                // runtime safety off it is empty, so `containerEntry` spells the edge as the
+                // container's fall-through and the emitted-body edge check reads it on the join.
+                const folded_case: ?u32 = switch (try AirView.switchFold(sema, inst)) {
+                    .case_idx => |case_idx| case_idx,
+                    .none, .refuse_valueless => null,
+                };
                 var case_iter = unwrapped.iterateCases();
                 while (case_iter.next()) |switch_case| {
+                    if (folded_case) |folded| {
+                        if (folded != switch_case.idx) continue;
+                    }
                     const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
                         return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }));
                     const entry = containerEntry(sema, body_tree, emission_order, node, child) orelse
                         return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }));
                     try appendEdge(&edges, gpa, entry);
                 }
-                // The body tree tables a `switch_else_body` for every switch, empty or not, so a miss is the
-                // body tree and this graph disagreeing rather than a switch without an else arm.
-                const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
-                    return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
-                const else_entry = containerEntry(sema, body_tree, emission_order, node, else_body) orelse
-                    return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
-                try appendEdge(&edges, gpa, else_entry);
+                // A folded switch never enters its else arm. The `refuse_valueless` answer keeps the
+                // normal edges: the emitter refuses that shape before any emitted body is checked.
+                if (folded_case == null) {
+                    // The body tree tables a `switch_else_body` for every switch, empty or not, so a miss is the
+                    // body tree and this graph disagreeing rather than a switch without an else arm.
+                    const else_body = body_tree.childBodyId(inst, .switch_else_body, .none) orelse
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
+                    const else_entry = containerEntry(sema, body_tree, emission_order, node, else_body) orelse
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-else", "inst={d}", .{@intFromEnum(inst)}));
+                    try appendEdge(&edges, gpa, else_entry);
+                }
             },
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.

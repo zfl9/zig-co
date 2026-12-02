@@ -1225,7 +1225,7 @@ const EdgeCheck = struct {
                 if (self.origins.at(self.blocks.starts.items[next]) == last_origin) continue;
                 const to = self.entryNode(next);
                 if (to == EmissionOrder.no_node) continue;
-                if (self.cancelArmEnters(to)) continue;
+                if (self.cancelArmEnters(from, to)) continue;
                 try self.expect(from, to);
             }
         }
@@ -1273,8 +1273,8 @@ const EdgeCheck = struct {
                 abortCompilation(
                     "the graph derives an edge the emitted body never performs: from_inst={d} from_tag={s} to_inst={d} to_tag={s} to_block={d}",
                     .{
-                        @intFromEnum(from_inst), @tagName(AirView.tagOf(self.sema, from_inst)),
-                        @intFromEnum(to_inst),   @tagName(AirView.tagOf(self.sema, to_inst)),
+                        @intFromEnum(from_inst),                      @tagName(AirView.tagOf(self.sema, from_inst)),
+                        @intFromEnum(to_inst),                        @tagName(AirView.tagOf(self.sema, to_inst)),
                         self.blocks.block_of_pos[self.first_pos[to]],
                     },
                 );
@@ -1282,18 +1282,31 @@ const EdgeCheck = struct {
         }
     }
 
-    /// Whether `to` is the moment a cancel drive starts: a cleanup body is entered from the cancel
-    /// arm and from no ordinary instruction, so the graph gives its first member no incoming edge at
-    /// all -- that absence is what makes a read inside the body count as a later segment. The emitted
-    /// body still has the branch (the cancel guard), and it is not an edge the graph is missing.
+    /// Whether `from`'s transfer enters a cancel cleanup body: the cancel arm is the only way in,
+    /// and the graph gives a cleanup body's entry no incoming edge at all (`SuspensionGraph` builds
+    /// no cancel arm). The emitted cancel guard still branches there, and that branch is not an edge
+    /// the graph is missing.
     ///
-    /// Only the entry is exempt. Transfers *inside* the cleanup body are ordinary edges of the graph
-    /// like any other, which is why the test names the body's first member rather than its kind.
-    fn cancelArmEnters(self: *const EdgeCheck, to: u32) bool {
-        const body_id = self.emission_order.body_of_node.items[to];
-        if (body_id >= self.body_tree.bodies.items.len) return false;
-        if (self.body_tree.bodies.items[body_id].body_kind != .cleanup_body) return false;
-        return self.emission_order.first_of.items[body_id] == to;
+    /// The question is about entering, so it names the cleanup body an ancestor of `to` and requires
+    /// `from` to stand outside that subtree: a transfer *inside* the cleanup is an ordinary edge of
+    /// the graph like any other. Asking about the target's own body kind instead misses the entry
+    /// whenever the cleanup body's first member is a container the emitter lays no run down for (the
+    /// `block` around a labeled switch): `entryNode` follows the label chain into that container's
+    /// child body, so the target names the child, not the cleanup. Stripping debug info removes the
+    /// `dbg_stmt` marks that would otherwise stop the chain at the cleanup's first member, so the
+    /// stripped build is where this shape reaches the check.
+    fn cancelArmEnters(self: *const EdgeCheck, from: u32, to: u32) bool {
+        var cleanup = self.emission_order.body_of_node.items[to];
+        while (true) {
+            if (cleanup >= self.body_tree.bodies.items.len) return false;
+            if (self.body_tree.bodies.items[cleanup].body_kind == .cleanup_body) break;
+            cleanup = self.emission_order.parentBody(cleanup) orelse return false;
+        }
+        var from_body = self.emission_order.body_of_node.items[from];
+        while (true) {
+            if (from_body == cleanup) return false;
+            from_body = self.emission_order.parentBody(from_body) orelse return true;
+        }
     }
 
     /// Whether `to` is where the drive re-enters `node`: the derived resume edge of a suspend point,

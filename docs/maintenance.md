@@ -76,6 +76,21 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 是否一致”，这道断言回答“臂连到的后继是否与 emitter 真发出的一致”——两者都缺一不可，因为前者对
 “集合不变、目标连错”完全无感。它开在所有构建模式上（`debugAssert` 不承担这里的判据）。
 
+这道断言成立的前提有两条，都不是“门已经保证”而是它自己的判据：
+
+- **图必须建模语义性省略，并与 emitter 共用同一份判定。** 零宽 switch 的 fold 是 case 列表的省略：操作数
+  无运行期位、只有一个可能值时，第一条带 item／range 的 case 就是全部执行路径。emitter 只发一条分支；
+  图若仍按 case 列表派生每条 prong 与 else 的边，就描述了没有 drive 会走的控制流，而关安全检查时 Sema
+  的穷尽 switch 用的是**空 else 体**（`wantSafety()` 为假时 `else_body = &.{}`），`containerEntry` 把空体
+  拼成 fall-through，那条派生边会落到可达的 join 上，“目标不可达即豁免”因此失去落点。判定只有
+  `AirView.switchFold` 一处，`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch 臂同读。
+- **豁免按“进入”判断，按压缩后的落点判断会漏。** 图故意没有 cancel 边，清理体的入口由发射出的 cancel
+  guard 分支进入；`EmittedBody.cancelArmEnters` 因此问的是“这条转移是否进入 cleanup 子树”（从目标 body
+  沿 owner 链找 cleanup 祖先，再从源 body 的祖先链确认源在子树外），而不是目标的 body kind。清理体
+  首成员若是 emitter 不发 run 的容器（包住 labeled switch 的 `block`），`entryNode` 会沿标签链走进它的
+  子 body；剥离调试信息后 `Sema.zirDbgStmt` 一条 `dbg_stmt` 都不发（`-fstrip`，`-OReleaseSmall` 默认
+  带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
+
 ### 1.2 按变更面
 
 #### 1.2.1 新增 caller suspend point

@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
@@ -222,6 +223,53 @@ pub fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
         abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
             @intFromEnum(inst), @tagName(tag), payload, sema.air_extra.items.len,
         });
+}
+
+/// Which case a zero-width switch takes, or why its case list cannot be folded.
+///
+/// A zero-width operand leaves the dispatch nothing to compare, and a type with one possible value
+/// needs no comparison anyway: every item and range endpoint is coerced to the operand's type, so all
+/// of them equal the operand and the first case carrying one is the case the switch takes. A plain
+/// switch on a one-valued operand never reaches the pass (Sema resolves it itself); the loop switch
+/// survives because it re-enters its own dispatch.
+///
+/// Two consumers read this answer and must not decide it separately: `Emitter.emitSwitch` lays one
+/// branch to `case_idx` instead of a dispatch, and `SuspensionGraph` derives that one edge instead of
+/// one edge per prong. A graph that keeps the other prongs describes control flow no drive performs,
+/// and the emitted-body edge check (`EmittedBody.assertGraphEdges`) reports it under the modes whose
+/// AIR elides the else body (`else_body_len == 0` when runtime safety is off).
+///
+/// `refuse_valueless` names the shape Sema rejects: a valueless operand (`noreturn`, an empty enum)
+/// has no value to fold onto, so a case list that carries an item anyway means the front end changed.
+/// The graph keeps its normal edges for this answer because the emitter refuses the shape before any
+/// emitted body is checked.
+const SwitchFold = union(enum) {
+    none,
+    case_idx: u32,
+    refuse_valueless,
+};
+
+/// The fold `SwitchFold` describes. `inst` must be a `switch_br` or `loop_switch_br`; the
+/// payload is proven to fit first, so a truncated case list is an ICE here rather than a slice past
+/// the extra table.
+pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
+    assertSwitchPayloadFits(sema, inst);
+    const view = of(sema);
+    const unwrapped = view.unwrapSwitch(inst);
+    const operand_ty = view.typeOf(unwrapped.operand, &sema.pt.zcu.intern_pool);
+    // A runtime operand with bits is a dispatch like any other; the fold is about the operand type,
+    // not about the case list.
+    if (operand_ty.hasRuntimeBits(sema.pt.zcu)) return .none;
+    var first_carrying: ?u32 = null;
+    var case_iter = unwrapped.iterateCases();
+    while (case_iter.next()) |switch_case| {
+        if (switch_case.items.len == 0 and switch_case.ranges.len == 0) continue;
+        if (first_carrying == null) first_carrying = switch_case.idx;
+    }
+    if ((try TypeFacts.singleValueRef(sema, operand_ty)) != null) {
+        return if (first_carrying) |case_idx| .{ .case_idx = case_idx } else .none;
+    }
+    return if (first_carrying != null) .refuse_valueless else .none;
 }
 
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.

@@ -742,28 +742,21 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
             return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-operand"));
         }
     }
-    // A zero-width operand leaves the dispatch nothing to compare, and a type with one possible
-    // value needs no comparison anyway: every item and range endpoint is a value of that type,
-    // so all of them equal the operand, and the first case that carries one is the case the
-    // switch takes. Folding that case list into a single branch is the dispatch itself, not a
-    // shortcut past it; the loop switch is where this shape survives, since Sema resolves a
-    // plain switch on a one-valued operand itself. A valueless type (`noreturn`, an empty enum)
-    // can carry no item at all -- Sema rejects an item it cannot coerce to the operand's type --
-    // so that shape is refused by name rather than folded onto a value that does not exist.
+    // A zero-width operand has no dispatch to make: its case list folds to the one case the
+    // operand's single value selects (`AirView.switchFold`). The suspension graph derives the same
+    // single edge, so a folded case list cannot be dispatched on one side and branched on the
+    // other.
     const operand_ty = AirView.of(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
-    const has_items = switch_plan.case_items.items.len != 0 or switch_plan.case_ranges.items.len != 0;
     var folded_case_body: ?u32 = null;
-    if (!operand_ty.hasRuntimeBits(self.pt.zcu)) {
-        if ((try TypeFacts.singleValueRef(self.sema, operand_ty)) != null) {
-            // First match wins, and every case that carries an item or a range matches.
-            for (switch_plan.cases.items) |case| {
-                if (case.item_count == 0 and case.range_count == 0) continue;
-                folded_case_body = case.body_id;
-                break;
-            }
-        } else if (has_items) {
-            return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-zero-width"));
-        }
+    switch (try AirView.switchFold(self.sema, inst)) {
+        .none => {},
+        .refuse_valueless => return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-zero-width")),
+        .case_idx => |case_idx| {
+            alwaysAssert(case_idx < switch_plan.cases.items.len, "a folded switch case is outside the plan: case_idx={d} cases={d}", .{
+                case_idx, switch_plan.cases.items.len,
+            });
+            folded_case_body = switch_plan.cases.items[case_idx].body_id;
+        },
     }
     // A loop switch re-enters its own dispatch, so its operand cannot be read once
     // where the switch stands: the head stores the initial operand into the entry-zone
@@ -887,6 +880,20 @@ fn emitChild(
     return;
 }
 
+/// Lay one value instruction down as it stands, and park a cross-suspend definition in its slot
+/// right after it -- while its value is in hand and no path has left the definition behind yet.
+///
+/// The member loop's named arms answer control flow and containers themselves; every other value
+/// instruction and every load the prologue did not forward takes this path, so the splice bookkeeping
+/// (`stores_laid`, the total `assertSplicesLaid` reconciles) has one writer for those arms.
+fn layDefinition(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
+    try self.emitted_body.append(self.gpa, inst);
+    if (self.store_by_def.get(inst)) |store| {
+        try self.emitted_body.append(self.gpa, store);
+        self.stores_laid += 1;
+    }
+}
+
 pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void {
     if (body_id != 0) {
         // A body's label opens no run of its own: its predecessors are the arm that branches here
@@ -925,9 +932,8 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
             },
             // z-dialect: a user load the prologue forwarded to an earlier load has no code of its
             // own. Its former readers already name the surviving load; laying it down would leave a
-            // dead load in the pre-optimization IR. The fallback arm parks a spilled definition in
-            // its slot right after the definition, so this arm owns that store for every load that
-            // is still laid down.
+            // dead load in the pre-optimization IR. Every load that is still laid down takes the
+            // shared definition arm, which also parks a cross-suspend definition's spill store.
             .load => {
                 if (self.tables.alloc_forwarded_loads.contains(inst)) {
                     // A spilled load is excluded from forwarding: its `store_by_def` store names the
@@ -936,11 +942,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                         @intFromEnum(inst),
                     });
                 } else {
-                    try self.emitted_body.append(self.gpa, inst);
-                    if (self.store_by_def.get(inst)) |store| {
-                        try self.emitted_body.append(self.gpa, store);
-                        self.stores_laid += 1;
-                    }
+                    try self.layDefinition(inst);
                 }
             },
             .ret_ptr => {},
@@ -1041,15 +1043,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                             .{@tagName(inst_tag)},
                         ));
                     },
-                    else => {
-                        try self.emitted_body.append(self.gpa, inst);
-                        // A cross-suspend definition parks itself right here, while its value
-                        // is in hand and no path has left the definition behind yet.
-                        if (self.store_by_def.get(inst)) |store| {
-                            try self.emitted_body.append(self.gpa, store);
-                            self.stores_laid += 1;
-                        }
-                    },
+                    else => try self.layDefinition(inst),
                 }
             },
         }

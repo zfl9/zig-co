@@ -239,7 +239,9 @@ pub fn cleanupOwner(self: *const EmissionOrder, body_id: u32) CleanupOwner {
 /// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
 /// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
 /// enters the cleanup. `anchorDominatesReader` guards that difference with the cleanup domain.
-fn parentBody(self: *const EmissionOrder, body_id: u32) ?u32 {
+/// `EmittedBody.cancelArmEnters` is the other reader: it asks whether a transfer enters a cleanup
+/// subtree, which walks this chain from both ends.
+pub fn parentBody(self: *const EmissionOrder, body_id: u32) ?u32 {
     const body_tree = self.body_tree;
     if (@as(usize, body_id) >= body_tree.bodies.items.len) {
         abortCompilation("body owner chain left the body table: body={d}", .{body_id});

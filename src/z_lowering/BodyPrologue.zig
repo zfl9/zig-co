@@ -266,7 +266,7 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!
         const source = loads.items[0];
         for (loads.items[1..]) |load| {
             try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-            try self.tables.alloc_forwarded_loads.put(gpa, load, source);
+            try self.tables.alloc_forwarded_loads.put(gpa, load, {});
         }
     }
 }
@@ -330,11 +330,12 @@ fn allocForwardShape(
     if (source_node <= store_node) return false;
     if (!self.emission_order.anchorDominatesReader(store, source)) return false;
     if (!self.graph.anchorReachesInSegment(pos_of, store, source)) return false;
+    // `loads` is sorted by emission position and `source` is its first element, so the checks
+    // above have already proven every later load stands after the store.
     var last_node = source_node;
     for (loads) |load| {
         if (self.emission_order.bodyOfInst(load) != store_body) return false;
         const node = pos_of.get(load) orelse return false;
-        if (node <= store_node) return false;
         if (load != source) {
             if (!self.emission_order.anchorDominatesReader(source, load)) return false;
             if (!self.graph.anchorReachesInSegment(pos_of, source, load)) return false;
@@ -347,6 +348,9 @@ fn allocForwardShape(
         switch (AirView.tagOf(self.sema, inst)) {
             .store, .store_safe => {
                 const dest = AirView.dataOf(self.sema, inst).bin_op.lhs.toIndexAllowNone() orelse continue;
+                // The direct-use filter admitted exactly one store (the one at `store_node`, behind
+                // the interval), so a second one here means the users index missed a use. Keep the
+                // conservative answer for that disagreement rather than trusting the count.
                 if (dest == alloc_inst) return false;
             },
             else => if (blocksAllocLoadForward(AirView.tagOf(self.sema, inst))) return false,
@@ -798,11 +802,18 @@ fn placeGroupedYieldReads(
         if (!entry.found_existing) entry.value_ptr.* = .empty;
         try entry.value_ptr.appendSlice(self.gpa, save_readers.items);
     }
-    // Every reader of a framed yield crosses a further suspension, so a save with no slot reader
-    // would mean the layout chose the frame gear for a value that could stay in the payload. That
-    // is a disagreement between the layout and this classification, not a shape a program can
-    // produce: a silent return here would drop the definition's `resume-value-load` line and
-    // under-report the frame gear.
+    // A framed yield always has a slot reader. The layout framed the value because some emitted
+    // reader crosses a suspension (`SlotLayout.zInstResultStaysInSegment` asks `classifyCrossing`
+    // with the yield's own path cut and its suspend bit masked), while this partition asks the
+    // weaker `resumeSaveReachesReader` (`classifyFromStart`: no cut, the own bit counted), whose
+    // witnesses are a superset -- every reader that made the layout choose the frame gear is not a
+    // save reader here and lands in `slot_readers`. The two enumerations differ only by
+    // `isEmittedRead`'s two extra clauses (`store_filled`, and a `br` whose target is the value),
+    // and neither can name a yield's user: a store is `store_filled` only for a callee-written
+    // delivery, whose value operand is the `z_call`, and a `br` delivers into a container, never
+    // into a yield. A new clause that can drop a yield's crossing reader would break that, and the
+    // assert is where it would surface: a silent return would drop the definition's
+    // `resume-value-load` line and under-report the frame gear.
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} uses={d}", .{
         @intFromEnum(inst), readers.items.len,
     });
