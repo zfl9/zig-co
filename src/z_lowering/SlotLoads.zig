@@ -63,6 +63,12 @@ const CleanupProof = enum {
     /// The slot holds this drive's value in every cleanup body: the caller wrote it before the
     /// first drive and nothing in the body rewrites it (a frame parameter).
     unconditional,
+    /// The slot's only write point dominates the `z_call` site each cleanup body was cloned for.
+    /// Every path to that site ran the write, and the cancel arm runs only after the site
+    /// suspended, so the cleanup reads the value the site paused on. A single-store slot whose
+    /// store sits in a conditional arm the site may skip, or after the site, fails the proof and
+    /// keeps its readers on their own loads.
+    write_dominates_site,
 };
 
 const SlotAvailability = struct {
@@ -173,11 +179,13 @@ const SlotReadSummary = struct {
 /// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
 /// because a re-entry writes the dispatch slot again.
 ///
-/// `entry` and `cleanup_entry` belong to the entry-available source (a frame parameter): `entry` is
-/// the prologue material before the entry dispatch, where one load runs on every drive and may
-/// serve readers in several segments; a refused preheader creates it, and it then absorbs every
-/// ordinary group. `cleanup_entry` is a cleanup body's first member, where one load serves every
-/// reader the cancel arm reaches. The other three events do not produce these two tokens.
+/// `entry` is the prologue material before the entry dispatch, where one load runs on every drive and
+/// may serve readers in several segments; only the parameter source produces it, because it is also
+/// the fallback a refused preheader takes there. `cleanup_entry` is a cleanup body's first member,
+/// where one load serves every reader the cancel arm reaches; any source whose `CleanupProof` holds
+/// produces it, and the per-definition events report it as their first anchor only when every reader
+/// stands in cleanup bodies -- the defer body's ordinary path is a reader too, so a corpus case
+/// reports an earlier anchor and the gate reads the cleanup load's block instead.
 const LoadAnchorKind = enum {
     def_reader,
     continuation,
@@ -481,34 +489,16 @@ pub fn insertSlotLoads(
             try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
             continue;
         }
-        switch (slot.availability.at_cleanup) {
-            .unconditional => {
-                const members = body.readers;
-                body.readers = .empty;
-                log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} uses={d} anchor_kind=cleanup_entry", .{
-                    @intFromEnum(self.func_index),
-                    body.body_id,
-                    @intFromEnum(slot.def),
-                    @intFromEnum(body.first_inst),
-                    members.items.len,
-                });
-                try groups.groups.append(self.gpa, .{
-                    .anchor = .{ .cleanup_entry = .{ .body_id = body.body_id, .first_inst = body.first_inst } },
-                    .kind = .cleanup_entry,
-                    .members = members,
-                });
-            },
-            .none => {
-                // No proof that the value is in the slot at the cleanup entry: keep the ordinary
-                // body grouping inside the cleanup domain. One load per anchor the graph proves is
-                // the conservative answer, and it is never a missing insertion.
-                var body_groups = try self.groupByBody(body.readers.items, slot.unshared, null);
-                defer body_groups.deinit(self.gpa);
-                for (body_groups.groups.items) |*group| {
-                    try groups.groups.append(self.gpa, group.*);
-                    group.members = .empty;
-                }
-            },
+        const uses: u32 = @intCast(body.readers.items.len);
+        const entry = try self.appendCleanupGroup(slot.write, slot.availability.at_cleanup, body, &groups, slot.unshared);
+        if (entry) {
+            log.debug("param-cleanup-load: func={d} body_id={d} param_inst={d} first_inst={d} uses={d} anchor_kind=cleanup_entry", .{
+                @intFromEnum(self.func_index),
+                body.body_id,
+                @intFromEnum(slot.def),
+                @intFromEnum(body.first_inst),
+                uses,
+            });
         }
     }
 
@@ -521,6 +511,85 @@ pub fn insertSlotLoads(
         else => null,
     };
     return .{ .load = load, .reason = reason };
+}
+
+/// Append the group one cleanup body's readers need, and report whether it rides at the cleanup
+/// entry.
+///
+/// The cleanup entry carries one load when the source proves the slot already holds this drive's
+/// value there (`cleanupEntryAdmissible`): the cancel arm enters the body at most once per task, so
+/// every reader in it is served by that one load, whether it stands at the body's first member, in
+/// a nested body, or inside a loop the cleanup itself runs. Without the proof the readers keep the
+/// body-local grouping the shared emission order still proves, which is one load per covering
+/// anchor inside the cleanup and never a missing insertion.
+///
+/// The entry choice is positional, not measured: a cleanup body has no suspension, so every reader
+/// the cancel arm reaches runs after its first member, and the load runs once per task whether it
+/// sits there or at the reader an inner body would choose. What the entry buys is the readers a
+/// body-local anchor cannot cover (the two arms of an `if` in the cleanup) and the ones a loop
+/// inside the cleanup would otherwise reload per iteration.
+fn appendCleanupGroup(
+    self: SlotLoads,
+    write: SlotWrite,
+    proof: CleanupProof,
+    body: *CleanupReaders,
+    groups: *ReaderGroups,
+    unshared: LoadAnchorKind,
+) FailureChannel.Error!bool {
+    if (self.cleanupEntryAdmissible(write, proof, body)) {
+        const members = body.readers;
+        body.readers = .empty;
+        try groups.groups.append(self.gpa, .{
+            .anchor = .{ .cleanup_entry = .{ .body_id = body.body_id, .first_inst = body.first_inst } },
+            .kind = .cleanup_entry,
+            .members = members,
+        });
+        return true;
+    }
+    var body_groups = try self.groupByBody(body.readers.items, unshared, null);
+    defer body_groups.deinit(self.gpa);
+    for (body_groups.groups.items) |*group| {
+        try groups.groups.append(self.gpa, group.*);
+        group.members = .empty;
+    }
+    return false;
+}
+
+/// Whether the slot holds this drive's value at `body`'s entry.
+///
+/// `unconditional` is the caller-written parameter: the storage predates the first drive and no
+/// body store can rewrite it. `write_dominates_site` is every source with one write point: the
+/// write has to dominate the `z_call` site the body was cloned for, which is the instruction whose
+/// continuation the cancel arm replaces. The proof is asked of the ordinary body tree, so a write
+/// inside a cleanup body answers `false` (it stands in another cleanup domain), and the position
+/// guard refuses a write laid down at or after the site before dominance is even asked, because
+/// `anchorDominatesReader` asserts the order rather than answering it.
+fn cleanupEntryAdmissible(
+    self: SlotLoads,
+    write: SlotWrite,
+    proof: CleanupProof,
+    body: *const CleanupReaders,
+) bool {
+    switch (proof) {
+        .none => return false,
+        .unconditional => return true,
+        .write_dominates_site => {
+            const inst = switch (write) {
+                // A parameter's slot is filled before the first drive; no instruction in the body
+                // names that write, and none rewrites the slot.
+                .before_body => return true,
+                .at => |inst| inst,
+            };
+            const site = self.emission_order.cleanupSite(body.body_id);
+            const pos_of = &self.emission_order.pos_of;
+            const inst_node = pos_of.get(inst) orelse
+                abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)});
+            const site_node = pos_of.get(site) orelse
+                abortCompilation("a cleanup site is not in the emission order: inst={d}", .{@intFromEnum(site)});
+            if (inst_node >= site_node) return false;
+            return self.emission_order.anchorDominatesReader(inst, site);
+        },
+    }
 }
 
 /// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
@@ -558,17 +627,30 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// fills behind it. A parameter has no body write (`before_body`), so the guard does not apply to
 /// it.
 ///
-/// Every frame-slot source takes this wrapper. The parameter source drives `groupByBody` and
-/// `preheaderFor` itself, because a repeating group that loses the preheader falls back to the
-/// entry load instead of staying at its body anchor (`insertSlotLoads`).
+/// Every frame-slot source takes this wrapper, and it owns the cleanup split: readers in a cleanup
+/// body cannot share a load with readers outside it (the cancel arm is a drive of its own), so each
+/// body is answered separately (`appendCleanupGroup`) while the ordinary readers take the grouping
+/// and the preheader. The parameter source drives `groupByBody` and `preheaderFor` itself instead,
+/// because a repeating group that loses the preheader falls back to the entry load there
+/// (`insertSlotLoads`).
 pub fn groupReaders(
     self: SlotLoads,
     write: SlotWrite,
+    cleanup: CleanupProof,
     readers: []Air.Inst.Index,
     unshared: LoadAnchorKind,
     entry_root: u32,
 ) FailureChannel.Error!ReaderGroups {
-    var groups = try self.groupByBody(readers, unshared, null);
+    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer ordinary.deinit(self.gpa);
+    var cleanup_bodies: std.ArrayListUnmanaged(CleanupReaders) = .empty;
+    defer {
+        for (cleanup_bodies.items) |*body| body.readers.deinit(self.gpa);
+        cleanup_bodies.deinit(self.gpa);
+    }
+    try self.partitionReaders(readers, &ordinary, &cleanup_bodies);
+
+    var groups = try self.groupByBody(ordinary.items, unshared, null);
     errdefer groups.deinit(self.gpa);
     for (groups.groups.items) |*group| {
         switch (try self.preheaderFor(group, write, entry_root)) {
@@ -580,6 +662,9 @@ pub fn groupReaders(
         }
     }
     try self.mergeForwardGroups(&groups);
+    // The cleanup groups join after the merge: their anchors are not readers, and a load inside a
+    // cleanup body is never covered by an ordinary anchor (the domains are separate).
+    for (cleanup_bodies.items) |*body| _ = try self.appendCleanupGroup(write, cleanup, body, &groups, unshared);
     return groups;
 }
 

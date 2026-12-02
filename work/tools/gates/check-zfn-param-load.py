@@ -86,6 +86,7 @@ from ir_facts import (  # noqa: E402 (sibling helper)
     LOAD,
     STORE,
     VALUE,
+    cancel_guard_targets,
     function_body,
     load_result_is_read,
     load_use_count,
@@ -124,11 +125,6 @@ PARAM_FIELD_BASE = 2
 PARAM_GEP = re.compile(
     r"^\s*(" + VALUE + r") = getelementptr inbounds .*?, ptr (" + VALUE + r"), i32 0, i32 (\d+)$"
 )
-# The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
-# canceling prong first. The true target is the cleanup body the guard enters.
-TASK_GEP = re.compile(r'^\s*(' + VALUE + r') = getelementptr inbounds %"ztask\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+")
-CANCEL_LOAD = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")")
-CANCEL_BRANCH = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([A-Za-z_][-A-Za-z0-9_.$]*), label %")
 CLEANUP_EVENT = re.compile(
     r"param-cleanup-load: func=(\d+) body_id=(\d+) param_inst=(\d+) first_inst=(\d+) "
     r"uses=(\d+) anchor_kind=cleanup_entry"
@@ -218,26 +214,6 @@ def block_branch_targets(body: str, block: str) -> set[str]:
 
 def block_branches_to(body: str, block: str, target: str) -> bool:
     return target in block_branch_targets(body, block)
-
-
-def cancel_guard_targets(body: str) -> set[str]:
-    """The blocks a cancel guard branches to when `task.canceling` is set."""
-    task_geps: set[str] = set()
-    cancel_loads: set[str] = set()
-    targets: set[str] = set()
-    for line in body.splitlines():
-        gep = TASK_GEP.match(line)
-        if gep is not None:
-            task_geps.add(gep.group(1))
-    for line in body.splitlines():
-        load = CANCEL_LOAD.match(line)
-        if load is not None and load.group(2) in task_geps:
-            cancel_loads.add(load.group(1))
-    for line in body.splitlines():
-        branch = CANCEL_BRANCH.match(line)
-        if branch is not None and branch.group(1) in cancel_loads:
-            targets.add(branch.group(2))
-    return targets
 
 
 def back_edge_targets(body: str) -> set[str]:

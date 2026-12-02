@@ -518,7 +518,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             try readers.append(self.gpa, user);
         }
         if (readers.items.len == 0) continue;
-        var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
+        var groups = try engine.groupReaders(.{ .at = def }, .write_dominates_site, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
         log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
@@ -675,8 +675,10 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // covering anchor (a reader in the same body, a block body's reader that reaches its
             // parent, or an ancestor-body reader), or at a cycle container's preheader when the body
             // repeats inside one drive. Readers no shared anchor dominates (the two arms of an `if`
-            // with no parent reader) keep one load each.
-            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .def_reader, entry_root);
+            // with no parent reader) keep one load each. A cleanup body's readers share one load at
+            // its entry: the call site is what the cleanup is cloned for, so this same `.at = z_inst`
+            // write point is the one the cleanup proof dominates (`CleanupProof.write_dominates_site`).
+            groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .def_reader, entry_root);
         } else if (self.tables.dispatch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
             // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
@@ -689,7 +691,7 @@ pub fn placeCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // cannot cover keep their own loads.
             groups = try engine.groupByBody(readers.items, .def_reader, z_inst);
         } else {
-            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .continuation, entry_root);
+            groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .continuation, entry_root);
         }
         const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{
@@ -822,7 +824,10 @@ fn placeGroupedYieldReads(
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} uses={d}", .{
         @intFromEnum(inst), readers.items.len,
     });
-    var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
+    // No cleanup proof: a cleanup body is cloned for a `z_call` site and this dialect does not let a
+    // body mix `zcall` with `@yield` (`rej-mix-yield-zcall`), so no cleanup body holds a resume
+    // reader. The fallback is the conservative answer, not a missing one.
+    var groups = try engine.groupReaders(.{ .at = inst }, .none, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `uses` names every reader of the yield; the readers served by the save's payload load cost
@@ -872,7 +877,7 @@ fn placeDirectYieldReads(
         try readers.append(self.gpa, user);
     }
     if (readers.items.len == 0) return;
-    var groups = try engine.groupReaders(.{ .at = inst }, readers.items, .def_reader, entry_root);
+    var groups = try engine.groupReaders(.{ .at = inst }, .none, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} uses={d} loads={d}", .{

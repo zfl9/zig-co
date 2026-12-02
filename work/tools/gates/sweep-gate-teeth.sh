@@ -2657,6 +2657,69 @@ PY
         python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load_ir"
 fi
 
+# The cleanup-entry pin: a spilled value read in both arms of an `if` inside a cancel cleanup serves
+# both from one load at the cleanup's entry. Moving that load into the arm that reads it keeps the
+# count intact -- so the count checks stay green -- and has to fail the position check, which is what
+# separates the entry anchor from the per-reader fallback.
+prepare register_value_load_cleanup
+register_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-register-value-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    register_run="$candidate"
+done
+if [ -z "$register_run" ]; then
+    echo "SWEEP SKIP register_value_load_cleanup: no work/log/gate-register-value-load run (run ./work/gates.sh --only register-value-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$register_run/." "$T/register_value_load_cleanup/"
+    python3 - "$T/register_value_load_cleanup" "$TOOLS/check-register-value-load.py" <<'PY_MUT'
+import importlib.util, pathlib, re, sys
+# Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
+# in its own body, which is too late for its own compilation.
+sys.dont_write_bytecode = True
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("register_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+case = "cancel-cleanup-spill-arm-reads"
+ir_path = root / f"t_{case}.pre.ll"
+ir = ir_path.read_text(errors="replace")
+worker = re.compile(r"^define [^\n]*@" + re.escape(case) + r"\.worker\([^\n]*\{$")
+start = next((index for index, line in enumerate(ir.splitlines(True)) if worker.match(line)), None)
+if start is None:
+    sys.exit("missing the cleanup pin's define line")
+body = gate.function_body(ir, f"{case}.worker")
+lines = body.splitlines()
+inside = set()
+for target in gate.cancel_guard_targets(body):
+    inside |= gate.reachable_blocks(lines, target)
+if not inside:
+    sys.exit("the cleanup pin has no cancel guard target")
+access = gate.field_access(body)
+candidates = {field: entry for field, entry in access.items() if len(entry[0]) == 1}
+if len(candidates) != 1:
+    sys.exit(f"the cleanup pin has {len(candidates)} spill slot(s), expected one")
+field, (_, loads) = next(iter(candidates.items()))
+found = [(result, index) for result, index in loads if gate.block_of_line(lines, index) in inside]
+if len(found) != 1:
+    sys.exit(f"field {field} carries {len(found)} load(s) in the cleanup, the fixture changed")
+result, index = found[0]
+pattern = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
+consumers = [at for at, line in enumerate(lines) if pattern.search(line) and at != index]
+if not consumers:
+    sys.exit(f"{result} is read by nothing, the fixture changed")
+file_lines = ir.splitlines(True)
+load_text = file_lines[start + index]
+del file_lines[start + index]
+# Into the block that reads it, just before that instruction: the reader's own position is exactly
+# the fallback the pin refuses.
+file_lines.insert(start + consumers[0] - 1, load_text)
+ir_path.write_text("".join(file_lines))
+PY_MUT
+    expect_red register_value_load_cleanup 'not at the cleanup entry' \
+        python3 "$TOOLS/check-register-value-load.py" "$T/register_value_load_cleanup"
+fi
+
 # Resume-value load placement (direct gear): the count line is the only statement of how many payload loads one direct
 # resume value costs, and a value with no line reads as zero, so a deleted line has to fail rather
 # than pass as "nothing to check". The run directory is the gate's own (a prior
@@ -2888,6 +2951,72 @@ else:
 PY
     expect_red call_result_load_ir 'the count line and the body disagree' \
         python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_ir"
+fi
+
+# The cleanup-entry pin: a call result read inside a loop the cleanup runs serves that loop from one
+# load at the cleanup's entry. Moving the load into the loop body keeps the count intact -- the gate's
+# count checks stay green -- and has to fail the position check, which is the per-iteration reload the
+# entry anchor exists to remove.
+prepare call_result_load_cleanup
+call_result_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-call-result-load/run-tests-*; do
+    [ -d "$candidate" ] || continue
+    call_result_run="$candidate"
+done
+if [ -z "$call_result_run" ]; then
+    echo "SWEEP SKIP call_result_load_cleanup: no work/log/gate-call-result-load run (run ./work/gates.sh --only call-result-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$call_result_run/." "$T/call_result_load_cleanup/"
+    python3 - "$T/call_result_load_cleanup" "$TOOLS/check-call-result-load.py" <<'PY_MUT'
+import importlib.util, pathlib, re, sys
+# Loading the gate as a module would otherwise leave `__pycache__` beside it: the gate sets the flag
+# in its own body, which is too late for its own compilation.
+sys.dont_write_bytecode = True
+root = pathlib.Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location("call_result_gate", sys.argv[2])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+case = "cancel-cleanup-call-result-inner-loop"
+ir_path = root / f"t_{case}.pre.ll"
+ir = ir_path.read_text(errors="replace")
+worker = re.compile(r"^define [^\n]*@" + re.escape(case) + r"\.worker\([^\n]*\{$")
+start = next((index for index, line in enumerate(ir.splitlines(True)) if worker.match(line)), None)
+if start is None:
+    sys.exit("missing the cleanup pin's define line")
+body = gate.function_body(ir, f"{case}.worker")
+lines = body.splitlines()
+inside = set()
+for target in gate.cancel_guard_targets(body):
+    inside |= gate.reachable_blocks(lines, target)
+if not inside:
+    sys.exit("the cleanup pin has no cancel guard target")
+storage = gate.result_storage(body, case)
+keys = gate.storage_keys(body)
+found = [
+    (fact.group(1), index)
+    for index, line in enumerate(lines)
+    if (fact := gate.LOAD.match(line)) is not None
+    and keys.get(fact.group(3), fact.group(3)) == storage
+    and gate.block_of_line(lines, index) in inside
+]
+if len(found) != 1:
+    sys.exit(f"the cleanup carries {len(found)} result load(s), the fixture changed")
+result, index = found[0]
+pattern = re.compile(r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])")
+consumers = [at for at, line in enumerate(lines) if pattern.search(line) and at != index]
+if not consumers:
+    sys.exit(f"{result} is read by nothing, the fixture changed")
+file_lines = ir.splitlines(True)
+load_text = file_lines[start + index]
+del file_lines[start + index]
+# Into the loop body that reads it, just before that instruction: the per-iteration reload the pin
+# refuses.
+file_lines.insert(start + consumers[0] - 1, load_text)
+ir_path.write_text("".join(file_lines))
+PY_MUT
+    expect_red call_result_load_cleanup 'not at the cleanup entry' \
+        python3 "$TOOLS/check-call-result-load.py" "$T/call_result_load_cleanup"
 fi
 
 # Parameter-load placement: the transcript and the IR are two halves of one decision, so each pin is

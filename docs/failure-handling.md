@@ -374,6 +374,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   cleanup 只由 cancel arm 进入一次，所以这条 load 不按 owner zcall 的环频率、也不按 cleanup
   内部循环插入；参数已经有 entry load 时 cleanup 组复用它，没有这一行（`zfn-param-cleanup-loop`
   与 `zfn-param-cleanup-multi-root` 钉复用形状）。`zfn-param-load` 门的 `cleanup-entry` pin 钉落点。
+  这个事件只属于形参：其他来源的 cleanup entry load 与它在同一条规则上（`SlotLoads.appendCleanupGroup`），
+  但没有 per-body 事件，落点由各自的 per-def load 事件与 `cancel_guard_targets` 兑出的块位置钉住。
 - `register-value-load: def=... anchor=... anchor_kind=... uses=... loads=...` —— 每个跨挂起的
   寄存器值定义一行（`FrameSlotSource.register_value`），只在它至少铺下一条 load 时打印（行缺席就是零，
   与 placement 家族同一约定）。`uses` 是被这个槽服务的 reader 数，`loads` 是实际铺下的 load 数，两者
@@ -391,6 +393,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `container`（环 preheader，drive 内重复的组）也都在这个事件里。
+  `cleanup_entry` 在 `anchor_kind` 闭集里，但 resume value 的 cleanup reader 不可构造（zfn 不能混用
+  `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报它。
   `uses/loads` 是两种放置共同的收益观测面：`uses` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
   load；frame 半边与 save 同段的 reader 用 save 的 payload load，因此可以出现 `uses > loads`，而
   `uses == loads` 仍是每 reader 一条槽 load 的形态。
@@ -406,7 +410,8 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   结果指针落值，而这次写发生在 caller 恢复续点之前，所以锚点只要在续点之后就能服务全部 reader。
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
   register value 相同的分组，报 `body_first`／`container`／`def_reader`（`.frame` 的未共享锚点报
-  `continuation`）；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
+  `continuation`）；cleanup body 的 reader 在写点（call 站点）支配 owning `z_call` 时共读首成员的一条
+  `cleanup_entry` load；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
   （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
   操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其
   load。`uses/loads` 是这一半的

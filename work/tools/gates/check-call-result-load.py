@@ -12,8 +12,10 @@ at an anchor that reaches every reader in the group, one per cycle container's p
 body repeats inside one drive, and one per reader when no shared anchor reaches them. A body's
 members run in order, so its earliest reader is an anchor; a reader in an ancestor body stands before
 the branch into a child body, so it covers the child; and a `block`/`inline` body's reader can also
-anchor its parent body's reader when no branch to the block precedes it. Eleven pins state those
-shapes:
+anchor its parent body's reader when no branch to the block precedes it. A cancel cleanup is a
+domain of its own: its readers share one load at the cleanup's entry when the delivering call
+dominates the `z_call` site the body was cloned for, because the cancel arm enters the body at most
+once per task. Fourteen pins state those shapes:
 
   * `zfn-call-result-load-same-segment`: two readers in the straight-line segment behind the call, so
     the entry-zone alloca is the storage and one load at the earlier reader serves both;
@@ -46,7 +48,14 @@ shapes:
     reader's load dominates the arm, so the arm joins it instead of opening a body of its own;
   * `zfn-call-result-load-parent-loop`: a reader before a loop and a reader in the loop body. The
     parent load runs before the loop and serves every iteration; the group holds a non-repeating
-    member, so it cannot move to the preheader.
+    member, so it cannot move to the preheader;
+  * `cancel-cleanup-call-result-arm-reads`: both arms of an `if` inside a cancel cleanup. The arms
+    cannot share a body-local anchor, so the case pins one load at the cleanup's entry (the cancel
+    guard's target block) read by both arms, and that the ordinary return path keeps one load per
+    arm;
+  * `cancel-cleanup-call-result-inner-loop`: a reader inside a loop the cleanup runs. The load stands
+    at the cleanup's entry, not in the loop body, so the slot is read once per task instead of once
+    per iteration; the case pins the load's block and that the loop body only reads it.
 
 The storage is found structurally: the child call's pointer arguments are scanned for the one the
 caller loads through, and that argument's storage is the result pointer the callee writes -- its
@@ -80,6 +89,10 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
+from ir_facts import (  # noqa: E402 (sibling helper)
+    cancel_guard_targets,
+    reachable_blocks,
+)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-call-result-load"
@@ -87,7 +100,8 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # the shape whose position the gate also pins: `shared` (one load for several readers), `per_arm`
 # (one load per arm block), `one_reader` (the load lives in the reader's arm), `loop` (the load is
 # hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
-# own loads in distinct blocks).
+# own loads in distinct blocks), `cleanup_arms` (one load at a cleanup entry for two arms) and
+# `cleanup_loop` (a cleanup entry load outside the loop that reads it).
 CASES = (
     ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -101,6 +115,8 @@ CASES = (
     ("zfn-call-result-load-parent-arm", (3, 1), "body_first", "shared"),
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-two-loops", (2, 1), "container", "two_loops"),
+    ("cancel-cleanup-call-result-arm-reads", (4, 3), "continuation", "cleanup_arms"),
+    ("cancel-cleanup-call-result-inner-loop", (2, 2), "container", "cleanup_loop"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
@@ -200,6 +216,12 @@ def load_result_is_read(body: str, result: str) -> bool:
     """Whether some other instruction in the body names the value this load defines."""
     pattern = r"(?<![-A-Za-z$._0-9])" + re.escape(result) + r"(?![-A-Za-z$._0-9])"
     return len(re.findall(pattern, body)) > 1
+
+
+def block_of_line(lines: list[str], index: int) -> str:
+    """The name of the basic block that holds `index`."""
+    start, _ = block_span(lines, index)
+    return lines[start].split(":", 1)[0].strip()
 
 
 def preheader_head(lines: list[str], index: int) -> str | None:
@@ -443,6 +465,57 @@ def main(argv: list[str]) -> int:
                         f"{case}: {result}: the readers are in {len(loops)} loop(s), expected two "
                         "sequential loops sharing the load"
                     )
+            elif shape == "cleanup_arms" or shape == "cleanup_loop":
+                # The result is read in a cancel cleanup. One load can serve every reader in the
+                # body only from the body's entry: the arms of an `if` in the cleanup cannot share a
+                # body-local anchor, and a load inside a loop the cleanup runs is reloaded per
+                # iteration. The cancel guard's target block names the entry, and the reachable set
+                # from it names the subtree -- a load anywhere else under that target is the
+                # per-reader fallback the pin exists to see gone.
+                targets = cancel_guard_targets(body)
+                if not targets:
+                    sys.exit(f"{case}: no cancel guard target in the IR")
+                inside: set[str] = set()
+                for target in targets:
+                    inside |= reachable_blocks(lines, target)
+                in_cleanup = [
+                    (result, index)
+                    for result, index in counted
+                    if block_of_line(lines, index) in inside
+                ]
+                if len(in_cleanup) != 1:
+                    sys.exit(
+                        f"{case}: the cleanup body carries {len(in_cleanup)} result load(s), "
+                        f"expected one at its entry: "
+                        f"{[(block_of_line(lines, index), result) for result, index in in_cleanup]}"
+                    )
+                result, index = in_cleanup[0]
+                block = block_of_line(lines, index)
+                if block not in targets:
+                    sys.exit(
+                        f"{case}: {result} stands in {block}, not at the cleanup entry "
+                        f"{sorted(targets)}"
+                    )
+                consumers = consumers_of[result]
+                if any(block_of_line(lines, line) not in inside for line in consumers):
+                    sys.exit(
+                        f"{case}: {result} is read outside the cleanup subtree, so it is not the "
+                        "load that serves those readers"
+                    )
+                if shape == "cleanup_arms" and len(consumers) < 2:
+                    sys.exit(
+                        f"{case}: {result} at the cleanup entry serves one reader, so the two arms "
+                        "no longer share it"
+                    )
+                if shape == "cleanup_loop":
+                    loop = enclosing_loop(lines, consumers)
+                    if loop is None:
+                        sys.exit(f"{case}: {result}: no back edge encloses its readers")
+                    if loop[0] < index < loop[1]:
+                        sys.exit(
+                            f"{case}: {result} stands inside the loop the cleanup runs, so the "
+                            "slot is reloaded per iteration instead of once at the entry"
+                        )
         if shape == "per_arm":
             blocks = {block_span(lines, index)[0] for _, index in loads}
             if len(blocks) != len(loads):

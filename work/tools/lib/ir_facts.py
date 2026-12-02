@@ -142,3 +142,78 @@ def load_result_is_read(body: str, load_line: str) -> bool:
     exactly what a placement that did not happen looks like.
     """
     return load_use_count(body, load_line) > 0
+
+
+# The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
+# canceling prong first. The true target is the cleanup body the guard enters.
+TASK_GEP = re.compile(
+    r'^\s*(' + VALUE + r') = getelementptr inbounds %"ztask\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+"
+)
+CANCEL_LOAD = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")")
+CANCEL_BRANCH = re.compile(
+    r"^\s*br i1 (" + VALUE + r"), label %([A-Za-z_][-A-Za-z0-9_.$]*), label %"
+)
+BRANCH_TARGET = re.compile(r"\blabel %([A-Za-z_][-A-Za-z0-9_.$]*)")
+
+
+def cancel_guard_targets(body: str) -> set[str]:
+    """The blocks a cancel guard branches to when `task.canceling` is set.
+
+    A cleanup body is entered by the cancel arm, which is not a drive: the guard reads the task's
+    canceling flag and branches into the cleanup clone first. That branch is the only IR evidence
+    that a block belongs to the cleanup rather than to the ordinary path the same defer also runs
+    on, so a gate pinning a cleanup placement locates the body through it.
+    """
+    task_geps: set[str] = set()
+    cancel_loads: set[str] = set()
+    targets: set[str] = set()
+    for line in body.splitlines():
+        gep = TASK_GEP.match(line)
+        if gep is not None:
+            task_geps.add(gep.group(1))
+    for line in body.splitlines():
+        load = CANCEL_LOAD.match(line)
+        if load is not None and load.group(2) in task_geps:
+            cancel_loads.add(load.group(1))
+    for line in body.splitlines():
+        branch = CANCEL_BRANCH.match(line)
+        if branch is not None and branch.group(1) in cancel_loads:
+            targets.add(branch.group(2))
+    return targets
+
+
+def reachable_blocks(lines: list[str], start: str) -> set[str]:
+    """Every block reachable from `start` by following branches, `start` included.
+
+    A cleanup body is a subtree of the function's own blocks (it is spliced in, not outlined), so
+    "inside the cleanup" is the reachable set of its guard target. Following only branch operands
+    keeps the walk away from a block that shares a successor with the cleanup: nothing outside the
+    guard's target is reachable from it unless a branch leads there.
+    """
+    starts: dict[str, int] = {}
+    for index, line in enumerate(lines):
+        label = BLOCK.match(line)
+        if label is not None:
+            starts[label.group(1)] = index
+    if start not in starts:
+        sys.exit(f"no block named {start}: the cancel guard names a label the body does not have")
+    order = list(starts.items())
+    bounds: dict[str, tuple[int, int]] = {}
+    for position, (name, at) in enumerate(order):
+        end = order[position + 1][1] if position + 1 < len(order) else len(lines)
+        bounds[name] = (at, end)
+    seen: set[str] = set()
+    pending = [start]
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        span = bounds.get(current)
+        if span is None:
+            continue
+        for line in lines[span[0]:span[1]]:
+            for target in BRANCH_TARGET.findall(line):
+                if target in bounds and target not in seen:
+                    pending.append(target)
+    return seen

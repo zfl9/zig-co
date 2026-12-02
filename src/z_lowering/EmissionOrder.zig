@@ -369,6 +369,28 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
     return true;
 }
 
+/// The `z_call` site a cleanup body was cloned for, which is the site its cancel arm belongs to.
+/// A load placed at the cleanup entry runs in the cancel drive, so a source whose only write is an
+/// ordinary instruction proves availability by dominating this site: every path to the site ran the
+/// write, and the cancel arm runs only after the site suspended. Callers ask only about a cleanup
+/// body that already has a reader; a non-cleanup body or a missing owner is an internal invariant
+/// break, not a body-table answer.
+///
+/// The site is the owner instruction, not `parentBody`'s answer: a cleanup body's parent is the
+/// calling body, but the site is the one instruction whose continuation the cancel arm replaces.
+pub fn cleanupSite(self: *const EmissionOrder, body_id: u32) Air.Inst.Index {
+    const body_tree = self.body_tree;
+    if (@as(usize, body_id) >= body_tree.bodies.items.len) {
+        abortCompilation("cleanup site asked for a body outside the table: body={d}", .{body_id});
+    }
+    const info = body_tree.bodies.items[body_id];
+    if (info.body_kind != .cleanup_body) {
+        abortCompilation("cleanup site asked for a non-cleanup body: body={d} kind={s}", .{ body_id, @tagName(info.body_kind) });
+    }
+    return info.owner orelse
+        abortCompilation("a cleanup body has no owning site: body={d}", .{body_id});
+}
+
 /// The first member of a tabled body. A load placed at a cleanup entry rides in front of this
 /// member, so `emitBody` lays it down before anything the cleanup itself emits, a container's own
 /// labels included. Callers ask only about a cleanup body that already has a reader, so an empty

@@ -416,17 +416,24 @@ load（`Delivery.CallResultTarget`），不在本节射程内；容器的读者�
 - **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
   两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
-## 12. cleanup body 的帧槽 reader：params 之外的来源仍 open（判词在 open-issues）
+## 12. cleanup body 的帧槽 reader：单写槽已接入，`value_container` 仍 open
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没有 cancel 边，`anchorDominatesReader`
-对 cleanup reader 按不同域拒绝，所以 cleanup 的收集与“写点支配 owning zcall”证明没有接进分组。
-旧判词“def 可能从未执行”不准确：defer/errdefer body 不能含 `zcall`／`@yield`，捕获值在 defer
-之前写好，写点通常支配 owning zcall；params 只是首驱前写槽的特例。真正需要的是普通域的
-`anchorDominatesReader(store, owning zcall)` 查询（见 `open-issues.md` 的通用 entry/cleanup 条目）；
-如果该查询足够，不必维护整张 overlay；只有还要把 cleanup 读并入环／case 分组时，才需要 overlay 的
-入口语义。params 已在 `insertSlotLoads` 里按 cleanup 域复用 entry load（没有 entry load 时在 cleanup
-首成员各发一条）；其余来源仍保持 per-reader load（未实现），判词与验收在 `open-issues.md` 的
-“cleanup body 的帧槽 reader 共享”条。
+对 cleanup reader 按不同域拒绝，所以“把 cleanup 读并入写点所在的组”永远不成立——两条插入路径改成
+按 cleanup 域先拆再各自回答（`SlotLoads.partitionReaders` + `appendCleanupGroup`）。
+
+单写点来源的答案不需要 overlay 图，只需要普通域的一条位置查询：槽的唯一写点支配 body 克隆自的那个
+`z_call` 站点（`EmissionOrder.cleanupSite`），于是 cancel 时槽里一定是本 drive 的值，一条 load 挂在
+cleanup 首成员即可服务 body 内全部 reader（含 `if` 两臂与 body 内循环）。`CleanupProof` 把这条证明
+和形参的 `unconditional` 放在同一个枚举里：`register_value` 与 `call_result` 的 `.stack`／`.frame`
+挡位用 `write_dominates_site`，`resume_value` 是 `none`（zfn 不能混用 `zcall` 与 `@yield`，cleanup
+reader 不可构造）。读数：`cancel-cleanup-spill-arm-reads` 与 `cancel-cleanup-call-result-arm-reads`
+的 `loads` 各 4→3（一个 body 的两条臂共读首成员一条），`cancel-cleanup-call-result-inner-loop` 静态
+不变、但 cleanup 那条 load 从环体移到 entry（每次任务 4 次执行变 1 次）。
+
+仍 open 的是 `value_container`：它的“每路径单写、多个静态投递点”模型要按投递点证明
+“所有投递都在 cleanup 站点之前”，比单写点的支配查询多一层；`alloc` 的多 store 形状同样不在这个枚举
+里。判词与验收在 `open-issues.md` 的“cleanup body 的帧槽 reader 共享”条（已缩到这两个来源）。
 
 ## 13. 与 `open-issues.md` 的关系
 

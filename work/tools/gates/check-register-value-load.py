@@ -12,7 +12,10 @@ definition cost one load per reader. The placement rule now groups readers by wh
     iteration is unchanged;
   * a group whose readers all repeat inside one drive and share an enclosing cycle container moves
     the load to the container's preheader, which runs once per entry instead of once per iteration;
-  * anything the two steps cannot prove keeps one load per reader.
+  * readers inside a cancel cleanup share one load at the cleanup's entry when the definition
+    dominates the `z_call` site the body was cloned for: the cancel arm enters the body at most once
+    per task, so its arms and any loop it holds are served by that one load;
+  * anything those steps cannot prove keeps one load per reader.
 
 An anchor is only admissible when no suspend point stands between it and every reader it serves: a
 drive that resumes at a continuation skips the load, and a reader on that path would then name a load
@@ -20,7 +23,7 @@ that never ran. The anchor also has to stay behind the definition's store, so a 
 the definition cannot carry the load; the log's `anchor` and `def` are instruction indices, and the
 position guard is exactly `anchor` behind `def`.
 
-This gate reads the pre-optimization IR of seven corpus cases plus the `register-value-load` count
+This gate reads the pre-optimization IR of eight corpus cases plus the `register-value-load` count
 lines of their compile logs:
 
   * two readers of one value in one segment: one same-body load for both;
@@ -34,7 +37,11 @@ lines of their compile logs:
     read the first one's bytes;
   * a value read in a loop-switch case whose other case holds a `zcall`: the call's continuation
     reaches the switch head through the dispatch, so the root proof keeps the load at the reader even
-    though the anchor query passes. The case pins the root proof's independent work.
+    though the anchor query passes. The case pins the root proof's independent work;
+  * a value read in both arms of an `if` inside a cancel cleanup: one load at the cleanup's entry
+    (the cancel guard's target block) serves both arms, while the ordinary return path keeps one load
+    per arm. The two arms cannot share a body-local anchor, so the entry is the only position that
+    turns two loads into one.
 
 The IR count is the number of loads through the frame field the definition owns. The field is found
 structurally -- the frame's field that is stored once and loaded at least once, which is the shape a
@@ -49,6 +56,12 @@ outside it -- is not constructible for a register value: AIR operands can only n
 down before them, a body's instructions are contiguous, and a value's scope does not leave its body.
 That guard therefore has no corpus case of its own; the loop-body-definition case pins the same side
 of it (the definition inside the loop keeps its load inside the loop).
+
+The cleanup proof's refusals are unconstructible for the same kind of reason: a `defer` can only name
+instructions in scope that are lexically before it, so a definition inside an arm the site may skip
+has to escape through a `block` result, whose own instruction dominates the site; and a definition
+after the site cannot be named by a defer registered before it. The gate therefore pins the positive
+side (one entry load for the cleanup's arms) and the entry position, not a refusal case.
 
 Usage:
     python3 work/tools/gates/check-register-value-load.py [run-dir]
@@ -65,7 +78,12 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from ir_facts import field_access  # noqa: E402 (sibling helper)
+from ir_facts import (  # noqa: E402 (sibling helper)
+    cancel_guard_targets,
+    field_access,
+    load_use_count,
+    reachable_blocks,
+)
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
 RUN_ROOT = "work/log/gate-register-value-load"
@@ -80,8 +98,9 @@ CASES = (
     ("zfn-register-value-load-loop-body", ((2, 1),), {"container"}, "preheader"),
     ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
+    ("cancel-cleanup-spill-arm-reads", ((4, 3),), {"def_reader"}, "cleanup_arms"),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "container", "cleanup_entry"}
 EVENT = re.compile(
     r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) uses=(\d+) loads=(\d+)"
 )
@@ -247,6 +266,42 @@ def main(argv: list[str]) -> int:
             sys.exit(f"{case}: the load in block {blocks[0]} is not a loop preheader")
         if placement == "reader" and preheader:
             sys.exit(f"{case}: the load in block {blocks[0]} is a loop preheader, expected a reader position")
+        if placement == "cleanup_arms":
+            # The value is read in both arms of an `if` inside a cancel cleanup. The arms cannot
+            # share a body-local anchor, so one load serving both has to ride at the cleanup entry,
+            # which the cancel guard's target block names: outside that block -- inside an arm, or
+            # inside a loop the cleanup runs -- is the per-reader fallback the pin exists to see
+            # gone.
+            lines = body.splitlines()
+            targets = cancel_guard_targets(body)
+            if not targets:
+                sys.exit(f"{case}: no cancel guard target in the IR")
+            inside: set[str] = set()
+            for target in targets:
+                inside |= reachable_blocks(lines, target)
+            for field in sorted(candidates):
+                found = [
+                    (result, line)
+                    for result, line in candidates[field][1]
+                    if block_of_line(lines, line) in inside
+                ]
+                if len(found) != 1:
+                    sys.exit(
+                        f"{case}: field {field} carries {len(found)} load(s) inside the cleanup body, "
+                        f"expected one at its entry: {[(block_of_line(lines, line), line) for _, line in found]}"
+                    )
+                result, line = found[0]
+                block = block_of_line(lines, line)
+                if block not in targets:
+                    sys.exit(
+                        f"{case}: field {field}'s cleanup load stands in {block}, not at the cleanup "
+                        f"entry {sorted(targets)}"
+                    )
+                if load_use_count(body, lines[line]) < 2:
+                    sys.exit(
+                        f"{case}: {result} at the cleanup entry serves one reader, so the two arms "
+                        "no longer share it"
+                    )
     return 0
 
 
