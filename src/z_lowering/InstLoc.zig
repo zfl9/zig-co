@@ -20,6 +20,7 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstView = @import("./InstView.zig");
 const BodyKey = BodyTree.BodyKey;
 const BodyKind = BodyTree.BodyKind;
 const BodyRef = AirView.BodyRef;
@@ -138,8 +139,6 @@ fn locateNextExpansionRec(
     // an unlowered instruction still fails, so the cap stays as a guard rather than disappearing.
     if (depth > BodyTree.max_body_nesting) return null;
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const view = AirView.of(sema);
     for (body, 0..) |inst, pos| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (needsExpansionTag(expansion_kind, inst_tag) and !failed_expansions.contains(inst)) {
@@ -149,50 +148,39 @@ fn locateNextExpansionRec(
             };
         }
         if (inst_tag == .cond_br) {
-            const cond_extra = AirView.headerOf(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
-            const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            if (locateNextExpansionRec(sema, then_body.get(), childWalk(inst, inst_tag, .then_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
-            const else_body = AirView.borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
-            if (locateNextExpansionRec(sema, else_body.get(), childWalk(inst, inst_tag, .else_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
+            const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
+            if (locateNextExpansionRec(sema, cond.then_body.get(), childWalk(inst, inst_tag, .then_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
+            if (locateNextExpansionRec(sema, cond.else_body.get(), childWalk(inst, inst_tag, .else_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| return found;
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // A switch arm is a body like a cond arm: the emitter lowers every case and the else
             // body, so the expansions have to reach them too, or their z instructions survive
             // unlowered and the emitter is handed a body it would have carried.
-            AirView.assertSwitchPayloadFits(sema, inst);
-            var case_iter = view.unwrapSwitch(inst).iterateCases();
-            // The case bodies trail the switch payload; borrow them through the same checked handle
-            // the body tree uses, so a body length that runs past the table aborts here instead of
-            // recursing into a slice that points outside it.
+            // The case bodies trail the switch payload; the decoded case handle checks each body
+            // window against the live table, so a length that runs past it aborts here instead of
+            // recursing into words outside the table.
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+            var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.idx });
-                const case_body = AirView.bodyRefFromSlice(sema, switch_case.body);
-                if (locateNextExpansionRec(sema, case_body.get(), arm, expansion_kind, failed_expansions, depth + 1)) |found| {
+                const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.index });
+                if (locateNextExpansionRec(sema, switch_case.body.get(), arm, expansion_kind, failed_expansions, depth + 1)) |found| {
                     return found;
                 }
             }
-            const else_body = AirView.bodyRefFromSlice(sema, case_iter.elseBody());
-            if (locateNextExpansionRec(sema, else_body.get(), childWalk(inst, inst_tag, .switch_else_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| {
+            if (locateNextExpansionRec(sema, switch_payload.cases.elseBody().get(), childWalk(inst, inst_tag, .switch_else_body, .none), expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         } else if (inst_tag == .z_call) {
             // A cleanup is entered from the site's cancel arm, so the search reaches its members
             // only through the site. A z instruction inside a `defer` would otherwise stay
             // unexpanded and be refused as unlowered.
-            const z_call_payload = AirView.headerOf(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
-            if (z_call_payload.cleanup_len == 0) continue;
-            const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            const cleanup_body = InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup orelse continue;
             const cleanup = childWalk(inst, inst_tag, .cleanup_body, .none);
             if (locateNextExpansionRec(sema, cleanup_body.get(), cleanup, expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         } else if (singleBodyWindow(sema, inst)) |window| {
-            const child_body = AirView.borrowBody(sema, window.start, window.len);
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
-            if (locateNextExpansionRec(sema, child_body.get(), child, expansion_kind, failed_expansions, depth + 1)) |found| {
+            if (locateNextExpansionRec(sema, window.body.get(), child, expansion_kind, failed_expansions, depth + 1)) |found| {
                 return found;
             }
         }
@@ -236,47 +224,31 @@ fn locateInstRec(
         };
     }
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const view = AirView.of(sema);
     for (body) |inst| {
         const inst_tag = tags[@intFromEnum(inst)];
         if (inst_tag == .cond_br) {
-            const cond_extra = AirView.headerOf(sema, Air.CondBr, inst, datas[@intFromEnum(inst)].pl_op.payload);
-            const then_body = AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            if (locateInstRec(sema, then_body.get(), target, childWalk(inst, inst_tag, .then_body, .none), depth + 1)) |found| return found;
-            const else_body = AirView.borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
-            if (locateInstRec(sema, else_body.get(), target, childWalk(inst, inst_tag, .else_body, .none), depth + 1)) |found| return found;
+            const cond = InstView.payloadAs(sema, inst, .pl_op_cond_br);
+            if (locateInstRec(sema, cond.then_body.get(), target, childWalk(inst, inst_tag, .then_body, .none), depth + 1)) |found| return found;
+            if (locateInstRec(sema, cond.else_body.get(), target, childWalk(inst, inst_tag, .else_body, .none), depth + 1)) |found| return found;
         } else if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
             // The write-back re-serializes the whole switch payload, so the location has to say
             // which case it came from.
-            AirView.assertSwitchPayloadFits(sema, inst);
-            var case_iter = view.unwrapSwitch(inst).iterateCases();
-            // The case bodies trail the switch payload; borrow them through the same checked handle
-            // the body tree uses, so a body length that runs past the table aborts here instead of
-            // recursing into a slice that points outside it.
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+            var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.idx });
-                const case_body = AirView.bodyRefFromSlice(sema, switch_case.body);
-                if (locateInstRec(sema, case_body.get(), target, arm, depth + 1)) |found| return found;
+                const arm = childWalk(inst, inst_tag, .case_body, .{ .case_idx = switch_case.index });
+                if (locateInstRec(sema, switch_case.body.get(), target, arm, depth + 1)) |found| return found;
             }
-            const else_body = AirView.bodyRefFromSlice(sema, case_iter.elseBody());
-            if (locateInstRec(sema, else_body.get(), target, childWalk(inst, inst_tag, .switch_else_body, .none), depth + 1)) |found| return found;
+            if (locateInstRec(sema, switch_payload.cases.elseBody().get(), target, childWalk(inst, inst_tag, .switch_else_body, .none), depth + 1)) |found| return found;
         } else if (inst_tag == .z_call) {
             // The cleanup is a body of the site, entered from its cancel arm: a member's position
             // is its index in the range the site's payload names.
-            const z_call_payload = AirView.headerOf(sema, Air.ZCall, inst, datas[@intFromEnum(inst)].ty_pl.payload).data;
-            if (z_call_payload.cleanup_len == 0) continue;
-            const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            const cleanup_body = InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup orelse continue;
             const cleanup = childWalk(inst, inst_tag, .cleanup_body, .none);
             if (locateInstRec(sema, cleanup_body.get(), target, cleanup, depth + 1)) |found| return found;
         } else if (singleBodyWindow(sema, inst)) |window| {
-            const child_body = AirView.borrowBody(sema, window.start, window.len);
             const child = childWalk(inst, inst_tag, window.body_kind, .none);
-            if (locateInstRec(sema, child_body.get(), target, child, depth + 1)) |found| return found;
+            if (locateInstRec(sema, window.body.get(), target, child, depth + 1)) |found| return found;
         }
     }
     return null;
@@ -305,17 +277,13 @@ fn assertOwnerTag(sema: *const Sema, owner: Air.Inst.Index, expected: []const Ai
 /// `cond_br` cannot own, so the wrong kind aborts rather than silently reading the else arm.
 fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) BodyRef {
     assertOwnerTag(sema, owner, &.{.cond_br}, body_kind);
-    const cond_extra = AirView.headerOf(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
+    const cond = InstView.payloadAs(sema, owner, .pl_op_cond_br);
     // The kind switch is the only place an arm is chosen, so a kind outside this pair aborts before
     // the payload is read. `unreachable` is not an option anywhere in this pass: a release build
     // makes it undefined behaviour, and the guard that would have caught it is optimized away.
     return switch (body_kind) {
-        .then_body => AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len),
-        .else_body => AirView.borrowBody(
-            sema,
-            cond_extra.end + cond_extra.data.then_body_len,
-            cond_extra.data.else_body_len,
-        ),
+        .then_body => cond.then_body,
+        .else_body => cond.else_body,
         else => abortCompilation("cond_br arm body kind expected, found {s}", .{@tagName(body_kind)}),
     };
 }
@@ -333,22 +301,18 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 /// it is the one that also names the kind, and because it runs on ordinary function bodies, before any
 /// body tree exists; the switch and cleanup arms delegate to `BodyTree` because those reads depend
 /// on nothing the tree owns.
-const SingleBodyWindow = struct { body_kind: BodyKind, start: usize, len: u32 };
+const SingleBodyWindow = struct { body_kind: BodyKind, body: AirView.BodyRef };
 
 fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
     const inst_tag = AirView.tagOf(sema, inst);
     switch (inst_tag) {
         .block, .loop => {
-            const extra = AirView.headerOf(sema, Air.Block, inst, AirView.dataOf(sema, inst).ty_pl.payload);
-            return .{
-                .body_kind = if (inst_tag == .loop) .loop_body else .block_body,
-                .start = extra.end,
-                .len = extra.data.body_len,
-            };
+            const body = InstView.payloadAs(sema, inst, .ty_pl_block).body;
+            return .{ .body_kind = if (inst_tag == .loop) .loop_body else .block_body, .body = body };
         },
         .dbg_inline_block => {
-            const extra = AirView.headerOf(sema, Air.DbgInlineBlock, inst, AirView.dataOf(sema, inst).ty_pl.payload);
-            return .{ .body_kind = .inline_body, .start = extra.end, .len = extra.data.body_len };
+            const body = InstView.payloadAs(sema, inst, .ty_pl_dbg_inline_block).body;
+            return .{ .body_kind = .inline_body, .body = body };
         },
         else => return null,
     }
@@ -359,7 +323,7 @@ fn singleBodyWindow(sema: *const Sema, inst: Air.Inst.Index) ?SingleBodyWindow {
 /// through its own arm (cond arms, switch arms, cleanup sites).
 fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
     const window = singleBodyWindow(sema, inst) orelse abortCompilation("single-body container expected", .{});
-    return AirView.borrowBody(sema, window.start, window.len);
+    return window.body;
 }
 
 /// Write back the single body a container instruction owns (new payload re-pointed, old body
@@ -372,7 +336,7 @@ fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 fn writeValueContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     const gpa = sema.gpa;
     if (AirView.tagOf(sema, owner) == .dbg_inline_block) {
-        const func = AirView.headerOf(sema, Air.DbgInlineBlock, owner, AirView.dataOf(sema, owner).ty_pl.payload).data.func;
+        const func = InstView.payloadAs(sema, owner, .ty_pl_dbg_inline_block).func;
         // One reservation for the header and the members: a second growth would move the store
         // between the two appends and leave the header describing a shorter body.
         try sema.air_extra.ensureUnusedCapacity(gpa, AirView.headerWordCount(Air.DbgInlineBlock) + replacement.len);
@@ -594,25 +558,22 @@ fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Ins
     const owner = bodyOwner(location);
     const in_then = location.body_kind == .then_body;
     assertOwnerTag(sema, owner, &.{.cond_br}, location.body_kind);
-    const cond_extra = AirView.headerOf(sema, Air.CondBr, owner, AirView.dataOf(sema, owner).pl_op.payload);
-    // Reserve the header plus both arms before borrowing anything from air_extra. A slice
-    // taken before this reservation would dangle once the array grows, and reading it back
-    // would splice freed memory into the body (debug fills freed memory with 0xAA, an
-    // instruction index that names nothing). The lengths are values, so sizing the
-    // reservation needs no borrow, and every append after it is AssumeCapacity.
-    const hints = cond_extra.data.branch_hints;
+    // The decode hands the arms over as offset handles, and the hints as a value, so the
+    // reservation below needs no borrow: a slice taken before it would dangle once the array
+    // grows, and reading it back would splice freed memory into the body (debug fills freed memory
+    // with 0xAA, an instruction index that names nothing). Every append after the reservation is
+    // AssumeCapacity.
+    const cond = InstView.payloadAs(sema, owner, .pl_op_cond_br);
+    const hints = cond.branch_hints;
     // One `usize` copy of each arm length: the member offsets below are `usize` arithmetic on a
     // `u32` field, and the reservation needs the numbers before anything is borrowed.
-    const old_then_len: usize = cond_extra.data.then_body_len;
-    const old_else_len: usize = cond_extra.data.else_body_len;
+    const old_then_len: usize = cond.then_body.len;
+    const old_else_len: usize = cond.else_body.len;
     try sema.air_extra.ensureUnusedCapacity(
         gpa,
         AirView.headerWordCount(Air.CondBr) + replacement.len + (if (in_then) old_else_len else old_then_len),
     );
-    const other_arm: BodyRef = if (in_then)
-        AirView.borrowBody(sema, cond_extra.end + old_then_len, cond_extra.data.else_body_len)
-    else
-        AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
+    const other_arm: BodyRef = if (in_then) cond.else_body else cond.then_body;
     // Derived after the last growth: no append below can move the store (they are all
     // AssumeCapacity against the reservation above), so these immediates stay exact (see BodyRef
     // held_slice).

@@ -7,6 +7,7 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const Failure = FailureChannel.Failure;
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
@@ -333,14 +334,7 @@ fn assertBodyShape(
         // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
         // rather than by the emitter reading past the table.
         if (tag == .z_call) {
-            const z_call_payload = AirView.headerOf(
-                sema,
-                Air.ZCall,
-                inst,
-                AirView.dataOf(sema, inst).ty_pl.payload,
-            ).data;
-            if (z_call_payload.cleanup_len != 0) {
-                const cleanup_body = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
+            if (InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup) |cleanup_body| {
                 assertBodyShape(sema, cleanup_body.get(), depth + 1);
             }
             continue;

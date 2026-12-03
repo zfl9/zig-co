@@ -88,6 +88,7 @@ PAYLOAD_DATA_FORMS = {
     "vector_store_elem_bin": "vector_store_elem",
     "pl_op_call_args": "pl_op",
     "ty_pl_z_spawn": "ty_pl",
+    "ty_pl_z_call": "ty_pl",
     "ty_pl_aggregate": "ty_pl",
     "ty_pl_asm": "ty_pl",
     "ty_pl_shuffle_one": "ty_pl",

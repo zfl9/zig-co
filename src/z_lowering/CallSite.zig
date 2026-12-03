@@ -61,15 +61,9 @@ pub fn decode(
     if (AirView.tagOf(sema, z_inst) != .z_call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    // The `z_call` header itself (inner `.call` index, argument count, cleanup range) holds no
-    // operand reference, so the schema does not model it as a payload form and the raw typed read
-    // stays here.
-    const inner_call_inst = AirView.headerOf(
-        sema,
-        Air.ZCall,
-        z_inst,
-        AirView.dataOf(sema, z_inst).ty_pl.payload,
-    ).data.inner_call;
+    // The `z_call` header holds no operand reference (an inner `.call` index, a count and the
+    // cleanup range), so the decoded payload is read only for the index.
+    const inner_call_inst = InstView.payloadAs(sema, z_inst, .ty_pl_z_call).inner_call;
     const callee_result_ty: Type = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
     if (AirView.tagOf(sema, inner_call_inst) != .call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
@@ -168,13 +162,9 @@ pub fn decode(
     // the call site, so pairing each argument with its callee parameter type here makes the record
     // exact.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_len));
-    var arg_cursor = call.args.cursor();
     const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count];
-    for (user_param_types) |param_ty| {
-        const arg_ref = arg_cursor.next() orelse abortCompilation(
-            "call argument window shorter than the callee's parameters: z_inst={d} args={d} params={d}",
-            .{ @intFromEnum(z_inst), extra_idx, user_param_types.len },
-        );
+    for (user_param_types, 0..) |param_ty, arg_idx| {
+        const arg_ref = InstView.windowAt(Air.Inst.Ref, call.args, @intCast(arg_idx));
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
     return site;

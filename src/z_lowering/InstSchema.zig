@@ -58,8 +58,9 @@ pub const DataForm = enum {
 /// normal case); the other members name a fixed extra record whose references, together with the
 /// `Data` fields, form the payload. The call, spawn, aggregate, assembly and shuffle forms also
 /// carry their trailing Ref/mask windows; the block/try/cond forms carry their body index
-/// windows; and the switch forms carry the case tables, their non-operand item/range refs and
-/// bodies. Cancellation cleanup is still `.data` here; its reader keeps its own decoder.
+/// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies;
+/// and the z call form carries the site's cancel-cleanup range, an index window that may be
+/// empty.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
 pub const PayloadForm = enum {
@@ -76,6 +77,7 @@ pub const PayloadForm = enum {
     vector_store_elem_bin,
     pl_op_call_args,
     ty_pl_z_spawn,
+    ty_pl_z_call,
     ty_pl_aggregate,
     ty_pl_asm,
     ty_pl_shuffle_one,
@@ -321,7 +323,7 @@ const rows = [_]Row{
     .{ .tag = .union_init, .data_form = .ty_pl, .payload_form = .ty_pl_union_init },
     .{ .tag = .field_parent_ptr, .data_form = .ty_pl, .payload_form = .ty_pl_field_parent_ptr },
     .{ .tag = .save_err_return_trace_index, .data_form = .ty_pl },
-    .{ .tag = .z_call, .data_form = .ty_pl },
+    .{ .tag = .z_call, .data_form = .ty_pl, .payload_form = .ty_pl_z_call },
     .{ .tag = .z_spawn, .data_form = .ty_pl, .payload_form = .ty_pl_z_spawn },
     .{ .tag = .z_resume, .data_form = .ty_pl, .payload_form = .ty_pl_bin },
     .{ .tag = .z_cancel, .data_form = .ty_pl, .payload_form = .ty_pl_bin },
@@ -441,6 +443,7 @@ comptime {
             .pl_op_bin, .pl_op_atomic_rmw, .pl_op_call_args => .pl_op,
             .vector_store_elem_bin => .vector_store_elem,
             .ty_pl_z_spawn,
+            .ty_pl_z_call,
             .ty_pl_aggregate,
             .ty_pl_asm,
             .ty_pl_shuffle_one,
@@ -494,6 +497,7 @@ test "payload forms name the extra records and windows the walk decodes" {
     try std.testing.expectEqual(PayloadForm.data, payloadForm(.add));
     try std.testing.expectEqual(PayloadForm.pl_op_call_args, payloadForm(.call));
     try std.testing.expectEqual(PayloadForm.ty_pl_z_spawn, payloadForm(.z_spawn));
+    try std.testing.expectEqual(PayloadForm.ty_pl_z_call, payloadForm(.z_call));
     try std.testing.expectEqual(PayloadForm.ty_pl_aggregate, payloadForm(.aggregate_init));
     try std.testing.expectEqual(PayloadForm.ty_pl_asm, payloadForm(.assembly));
     try std.testing.expectEqual(PayloadForm.ty_pl_shuffle_one, payloadForm(.shuffle_one));

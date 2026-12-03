@@ -224,6 +224,24 @@ fn payload(self: InstView) Payload {
                 .init_args = init_args,
             } };
         },
+        .ty_pl_z_call => blk: {
+            const ty_pl = self.tyPl();
+            const z_call = AirView.headerOf(self.sema, Air.ZCall, self.inst, ty_pl.payload).data;
+            // An empty range means the site had no live plain defer, and the recorded offset is
+            // then meaningless; a null window keeps that contract instead of handing out a body
+            // handle into words the site never owned.
+            const cleanup = if (z_call.cleanup_len == 0) null else AirView.borrowBody(
+                self.sema,
+                z_call.cleanup_off,
+                z_call.cleanup_len,
+            );
+            break :blk .{ .ty_pl_z_call = .{
+                .ty = ty_pl.ty,
+                .args_len = z_call.args_len,
+                .inner_call = z_call.inner_call,
+                .cleanup = cleanup,
+            } };
+        },
         .ty_pl_aggregate => blk: {
             const ty_pl = self.tyPl();
             const elem_count: usize = @intCast(ty_pl.ty.toType().arrayLen(self.sema.pt.zcu));
@@ -342,6 +360,7 @@ pub fn forEachExtraOperandRef(
 fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
     return switch (form) {
         .data,
+        .ty_pl_z_call,
         .ty_pl_block,
         .ty_pl_dbg_inline_block,
         .pl_op_cond_br,
@@ -461,9 +480,7 @@ fn Window(comptime T: type) type {
         len: u32,
         extra_len: usize,
 
-        /// Read the window's words off the live table. The result is borrowed for the statement
-        /// that asked for it, like `BodyRef.get`, so no caller may bind it to a name.
-        pub fn get(self: @This()) []const T {
+        fn get(self: @This()) []const T {
             const items = self.sema.air_extra.items;
             const end: usize = @as(usize, self.off) + self.len;
             if (end > items.len or items.len < self.extra_len)
@@ -473,11 +490,11 @@ fn Window(comptime T: type) type {
             return @ptrCast(items[self.off..][0..self.len]);
         }
 
-        pub fn cursor(self: @This()) WindowCursor(T) {
+        fn cursor(self: @This()) WindowCursor(T) {
             return self.range(0, self.len);
         }
 
-        pub fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
+        fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
             const live_len = self.get().len;
             if (hi > live_len or lo > hi)
                 abortCompilation("extra window range [{d},{d}) over len {d}", .{ lo, hi, live_len });
@@ -493,7 +510,7 @@ fn WindowCursor(comptime T: type) type {
         pos: u32,
         end: u32,
 
-        pub fn next(self: *@This()) ?T {
+        fn next(self: *@This()) ?T {
             if (self.pos >= self.end) return null;
             const member = self.window.get()[self.pos];
             self.pos += 1;
@@ -503,6 +520,21 @@ fn WindowCursor(comptime T: type) type {
 }
 
 const RefWindow = Window(Air.Inst.Ref);
+
+/// The words of one decoded payload window. The window's own readers stay private to this file's
+/// decode; a consumer that needs the table copies it here, in the statement that asked for it,
+/// because the slice is borrowed from the live `air_extra` and an append would move it.
+pub fn windowWords(comptime T: type, window: Window(T)) []const T {
+    return window.get();
+}
+
+/// One word of a decoded payload window by position. Payload tables are read positionally at every
+/// consumer, so this names the read without handing out a slice to hold.
+pub fn windowAt(comptime T: type, window: Window(T), pos: u32) T {
+    if (pos >= window.len)
+        abortCompilation("window position {d} outside {d} words at off={d}", .{ pos, window.len, window.off });
+    return window.get()[pos];
+}
 
 /// A body-index window is the existing `BodyRef` handle: it already carries the offset, length and
 /// rollback tripwire, and body readers already iterate it with `BodyCursor`. The alias names the
@@ -546,8 +578,10 @@ fn extraRef(sema: *const Sema, inst: Air.Inst.Index, off: usize) Air.Inst.Ref {
 /// One switch case's payload windows. `items` holds the comptime case items and `ranges` holds
 /// `(lo, hi)` pairs; both are `non_operand_ref` tables (the switch never reports them as operand
 /// uses), while `body` is an index window. Keeping them typed prevents a later audit from treating
-/// the case table as a flat Ref list.
+/// the case table as a flat Ref list. `index` is the case's position in table order, which is the
+/// key every body reader names an arm by (`BodyKey.case_idx`).
 const SwitchCase = struct {
+    index: u32,
     items: RefWindow,
     ranges: RefWindow,
     body: IndexWindow,
@@ -575,7 +609,7 @@ const Switch = struct {
         pub fn next(self: *@This()) ?SwitchCase {
             if (self.index >= self.cases.cases_len) return null;
             const case = self.cases.readCase(self.cursor);
-            const windows = self.cases.caseWindows(case);
+            const windows = self.cases.caseWindows(case, self.index);
             self.cursor = Switch.nextCaseStart(case);
             self.index += 1;
             return windows;
@@ -615,7 +649,7 @@ const Switch = struct {
 
     /// The windows of one case whose header is in hand. The header was re-read from the live table,
     /// so a shortened table fails loud instead of handing out handles into another payload.
-    fn caseWindows(self: Switch, case: SwitchCaseRecord) SwitchCase {
+    fn caseWindows(self: Switch, case: SwitchCaseRecord, index: u32) SwitchCase {
         const items_start = case.end;
         const items = borrowWindow(Air.Inst.Ref, self.sema, self.inst, items_start, case.items_len);
         const ranges_start = items_start + @as(usize, case.items_len);
@@ -623,7 +657,7 @@ const Switch = struct {
         const ranges = borrowWindow(Air.Inst.Ref, self.sema, self.inst, ranges_start, ranges_words);
         const body_start = ranges_start + ranges_words;
         const body = AirView.borrowBody(self.sema, body_start, case.body_len);
-        return .{ .items = items, .ranges = ranges, .body = body };
+        return .{ .index = index, .items = items, .ranges = ranges, .body = body };
     }
 
     /// Start of the next case record, from the header the caller already read.
@@ -727,6 +761,12 @@ const Payload = union(InstSchema.PayloadForm) {
         ctx_value: Air.Inst.Ref,
         init_fn: Air.Inst.Ref,
         init_args: RefWindow,
+    },
+    ty_pl_z_call: struct {
+        ty: Air.Inst.Ref,
+        args_len: u32,
+        inner_call: Air.Inst.Index,
+        cleanup: ?IndexWindow,
     },
     ty_pl_aggregate: struct {
         ty: Air.Inst.Ref,
@@ -841,6 +881,9 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
         .vector_store_elem_bin,
         => {},
         .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .ty_pl_z_call => |decoded| {
+            if (decoded.cleanup) |cleanup| try visit(ctx, indexWindow(cleanup));
+        },
         .ty_pl_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
         .ty_pl_dbg_inline_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
         .pl_op_cond_br => |decoded| {
@@ -907,6 +950,7 @@ fn fixedHeader(self: InstView) ?AuditWindow {
     return switch (InstSchema.payloadForm(self.tag())) {
         .data,
         .pl_op_call_args,
+        .ty_pl_z_call,
         .ty_pl_aggregate,
         .ty_pl_asm,
         .ty_pl_shuffle_one,
@@ -1417,6 +1461,45 @@ test "payload decodes body index windows" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "the z call payload carries the call index and an optional cleanup body" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // z_call: ty_pl {ty, payload=0} + ZCall {args_len, inner_call, cleanup_off, cleanup_len}.
+    // An empty range is the site with no live plain defer, and the recorded offset is then
+    // meaningless: the decode must answer null rather than hand out a body handle.
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 9, 0, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 0,
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).payload()) {
+        .ty_pl_z_call => |z_call| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), z_call.ty);
+            try std.testing.expectEqual(@as(u32, 2), z_call.args_len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), z_call.inner_call);
+            try std.testing.expect(z_call.cleanup == null);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // The same header with a recorded range: the cleanup is an index window into the members the
+    // range names, read through the handle so a later growth cannot dangle it.
+    try sema.air_extra.appendSlice(gpa, &.{ 1, 3, 8, 1, 11 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 4,
+    } } });
+    const cleanup = payloadAs(&sema, @enumFromInt(1), .ty_pl_z_call).cleanup orelse
+        return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 1), cleanup.len);
+    try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), cleanup.get()[0]);
 }
 
 test "payload decodes switch cases and the else body" {

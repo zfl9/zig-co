@@ -282,6 +282,12 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                     outcome = outcome.merge(try walker.visitRefs(spawn_extra.end, init_args_len, ctx));
                     return outcome;
                 },
+                // ZCall{args_len, inner_call, cleanup_off, cleanup_len}: the record carries an
+                // instruction index, two range words and a count, but no reference, so its
+                // fields are not operand words. The inner call's argument table is walked by
+                // `visitCallArgs`, which the caller runs after this arm (the site owns no operand
+                // of its own: both the callee and its arguments live in that inner table).
+                .ty_pl_z_call => return .{ .ok = true, .found = false },
                 // The elements are one Ref each, counted by the aggregate type (struct fields /
                 // array / vector len; see InternPool.aggregateTypeLen). Struct literals land
                 // here, so leaving this form to the skip group would reject every function that
@@ -415,8 +421,7 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
         fn visitCallArgs(walker: *@This(), z_inst: Air.Inst.Index, ctx: VisitContext) Zcu.SemaError!VisitResult {
             const tags = walker.sema.air_instructions.items(.tag);
             if (tags[@intFromEnum(z_inst)] != .z_call) return .{ .ok = true, .found = false };
-            const payload = walker.sema.air_instructions.items(.data)[@intFromEnum(z_inst)].ty_pl.payload;
-            const inner_call_inst = AirView.headerOf(walker.sema, Air.ZCall, z_inst, payload).data.inner_call;
+            const inner_call_inst = InstView.payloadAs(walker.sema, z_inst, .ty_pl_z_call).inner_call;
             const inner_tag = tags[@intFromEnum(inner_call_inst)];
             switch (inner_tag) {
                 .call, .call_always_tail, .call_never_tail, .call_never_inline => {},

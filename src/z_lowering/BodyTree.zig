@@ -8,6 +8,7 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
+const InstView = @import("./InstView.zig");
 const BodyRef = AirView.BodyRef;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -219,10 +220,11 @@ pub fn scanBodies(
     var site_pos: usize = 0;
     while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
         const site = self.cleanup_sites.items[site_pos];
-        const payload = sema.air_instructions.items(.data)[@intFromEnum(site)].ty_pl.payload;
-        const z_call_payload = AirView.headerOf(sema, Air.ZCall, site, payload).data;
-        const members = AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
-        try self.addBody(sema, site, .cleanup_body, .none, members.get(), 0);
+        // The site was listed only when its payload named a non-empty range, so a null window
+        // here means the walk and the decode disagree about the same record.
+        const cleanup = InstView.payloadAs(sema, site, .ty_pl_z_call).cleanup orelse
+            return abortCompilation("a tabled cleanup site has no recorded range: site={d}", .{@intFromEnum(site)});
+        try self.addBody(sema, site, .cleanup_body, .none, cleanup.get(), 0);
     }
     // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
     // spot). Only a walk that finished can answer the count: a shape downgrade stops it
@@ -492,20 +494,18 @@ pub fn collectTaggedMembers(
 
 /// The members of one switch arm: `case_idx` names a case, `null` names the else body. Switch
 /// payloads keep every body inline behind that case's items and ranges, so an arm is only
-/// reachable by walking the cases. The iterator borrows from the view's extra snapshot, so the
-/// offset handle is taken at the borrow point, before any append can move the backing store.
+/// reachable by walking the cases; the decoded case handle carries the arm's body as an offset
+/// handle, taken before any append can move the backing store.
 pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?BodyRef {
-    AirView.assertSwitchPayloadFits(sema, owner);
-    const view = AirView.of(sema);
-    var case_iter = view.unwrapSwitch(owner).iterateCases();
+    const switch_payload = InstView.payloadAs(sema, owner, .pl_op_switch);
     if (case_idx) |wanted| {
+        var case_iter = switch_payload.cases.caseCursor();
         while (case_iter.next()) |switch_case| {
-            if (switch_case.idx == wanted) return AirView.bodyRefFromSlice(sema, switch_case.body);
+            if (switch_case.index == wanted) return switch_case.body;
         }
         return null;
     }
-    while (case_iter.next()) |_| {}
-    return AirView.bodyRefFromSlice(sema, case_iter.elseBody());
+    return switch_payload.cases.elseBody();
 }
 
 /// Members of a tabled body, read back from its owner's payload. The dispatch mirrors
@@ -522,47 +522,31 @@ pub fn switchArmOf(sema: *const Sema, owner: Air.Inst.Index, case_idx: ?u32) ?Bo
 fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32) ?BodyRef {
     const info = body_tree.bodies.items[body_id];
     const owner = info.owner orelse return null;
-    const datas = sema.air_instructions.items(.data);
     switch (info.body_kind) {
         // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
         // shape every other body has; the site's payload names the range, so the re-point every
         // expansion does is visible here without a table to keep in step.
         .cleanup_body => return cleanupBodyOf(sema, owner),
-        .block_body, .loop_body => {
-            const block_extra = AirView.headerOf(sema, Air.Block, owner, datas[@intFromEnum(owner)].ty_pl.payload);
-            return AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
-        },
+        .block_body, .loop_body => return InstView.payloadAs(sema, owner, .ty_pl_block).body,
         .then_body, .else_body => {
-            const cond_extra = AirView.headerOf(sema, Air.CondBr, owner, datas[@intFromEnum(owner)].pl_op.payload);
-            if (info.body_kind == .then_body)
-                return AirView.borrowBody(sema, cond_extra.end, cond_extra.data.then_body_len);
-            return AirView.borrowBody(
-                sema,
-                cond_extra.end + cond_extra.data.then_body_len,
-                cond_extra.data.else_body_len,
-            );
+            const cond = InstView.payloadAs(sema, owner, .pl_op_cond_br);
+            return if (info.body_kind == .then_body) cond.then_body else cond.else_body;
         },
         .try_body => {
-            // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) share the slot: dispatch on
-            // the owner tag (closed set - both register in walkBody above). Anything else
-            // is our own registration bug, fail loud (as the unlowered report does).
+            // try (pl_op + Try) and try_ptr (ty_pl + TryPtr) differ in the form their body window
+            // rides on, so the owner tag picks the form (closed set - both register in walkBody
+            // above). Anything else is our own registration bug, fail loud (as the unlowered report
+            // does).
             const owner_tag = AirView.tagOf(sema, owner);
-            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold) {
-                const try_ptr_extra = AirView.headerOf(sema, Air.TryPtr, owner, datas[@intFromEnum(owner)].ty_pl.payload);
-                return AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
-            }
-            if (owner_tag == .@"try" or owner_tag == .try_cold) {
-                const try_extra = AirView.headerOf(sema, Air.Try, owner, datas[@intFromEnum(owner)].pl_op.payload);
-                return AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
-            }
+            if (owner_tag == .try_ptr or owner_tag == .try_ptr_cold)
+                return InstView.payloadAs(sema, owner, .ty_pl_try_ptr).body;
+            if (owner_tag == .@"try" or owner_tag == .try_cold)
+                return InstView.payloadAs(sema, owner, .pl_op_try).body;
             return abortCompilation("try_body owned by a non-try instruction: owner={d} tag={s}", .{
                 @intFromEnum(owner), @tagName(owner_tag),
             });
         },
-        .inline_body => {
-            const inline_extra = AirView.headerOf(sema, Air.DbgInlineBlock, owner, datas[@intFromEnum(owner)].ty_pl.payload);
-            return AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
-        },
+        .inline_body => return InstView.payloadAs(sema, owner, .ty_pl_dbg_inline_block).body,
         .case_body => {
             const case_idx = switch (info.key) {
                 .case_idx => |case_idx| case_idx,
@@ -584,12 +568,10 @@ pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
         abortCompilation("cleanup body needs a z_call owner, found {s}: owner={d}", .{
             @tagName(owner_tag), @intFromEnum(owner),
         });
-    const z_call_payload = AirView.headerOf(sema, Air.ZCall, owner, AirView.dataOf(sema, owner).ty_pl.payload).data;
-    if (z_call_payload.cleanup_len == 0) abortCompilation(
+    return InstView.payloadAs(sema, owner, .ty_pl_z_call).cleanup orelse abortCompilation(
         "cleanup body without a recorded range: owner={d}",
         .{@intFromEnum(owner)},
     );
-    return AirView.borrowBody(sema, z_call_payload.cleanup_off, z_call_payload.cleanup_len);
 }
 
 // The tables the body tree reads back are Sema's, so a mismatch is a compiler bug: splitting the
