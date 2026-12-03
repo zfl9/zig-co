@@ -146,6 +146,8 @@ def check_case(
     lines = body.splitlines()
     slots = slot_access(body, gear)
     candidates = [name for name, (stores, _) in slots.items() if stores >= 2]
+    if shape not in ("shared", "cleanup_entry", "cleanup_refused"):
+        sys.exit(f"{case}: unknown shape {shape!r}")
     if not candidates:
         sys.exit(f"{case}: no {gear} slot with two deliveries: the pin no longer reaches the shape")
 
