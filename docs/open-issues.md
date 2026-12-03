@@ -252,6 +252,25 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `register-value-load`、`call-result-load`、`resume-value-load`、`value-container-load` 与
   `live-across-suspend-reach` 保持绿。
 
+### EmittedBody 验证入口的调用契约
+
+- **现状**：`check` 收 9 个位置参数，唯一调用方是 `BodyEmission.verify`，实参都来自同一组字段；
+  参数名在调用点不可见。
+- **现状**：文件根单测钉 dominator 区间与空体拒绝；`assertGraphEdges` 的双向边对拍没有文件级单测，
+  牙齿靠语料（见本节水线的图边取证）。新增控制流形状时只加单测不会碰到这条对拍。
+- **现状**：同一次 `BodyEmission.verify` 里，`check` 与 `assertGraphEdges` 各自对同一 body 做一次
+  `scanBlocks` + `buildBlockEdges`。两处调用同一个推导函数，不会得出不同答案，但建表做了两遍。
+- **方向**：给 `check` 用具名 options struct；把“新边形状要配语料”的约束写进入口文档或
+  `maintenance.md`；只有配对读数显示重复建表成为编译时间热点时，才让两份检查共用一次内部
+  scan/edges，并保持 `check` 的 sink 通道与 `assert*` 的 abort 通道分离。
+- **边界**：不与 `AirChecks` 合并，不把 dominator 区间拆成 `Dominators.zig`，不改失败分类；裁定见
+  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。`EdgeCheck.resumeNames` 裸读
+  `SuspensionGraph` 字段已记在“SuspensionGraph 查询接口的表示边界”，这里不重复。
+- **验收**：`run-unit.sh EmittedBody` 与 `pub-visibility`、`test-scope`、`test-registration`、
+  `failure-origins`、`log-schema`、`source-ast`、`source-parsing`、`walk`、`body-containers`、
+  `suspension-graph-arms`、`terminator-arms`、`release-lowering` 保持绿；故意连错一条已有边的牙齿
+  仍能变 ICE。共享 scan 若改动，先给出同机配对读数。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
