@@ -173,9 +173,10 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   tag→payload 表，`View.payload()` 返回合并的 typed `Payload`（含 `Data` 与 extra 窗口），
   `rawData()`/`rawExtra()` 只留给 schema/审计/gate；所有 consumer 按 form 读，tag 目录只留在
   `View.decode`。
-- **可增强**：漏参考审计可从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
-  窗口”，并带 region 区分；`PayloadWindow`/`leadingRefCount`/`visitExtra` 的重复表可被 schema 吸收；
-  `AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc` 的载荷解码可逐步收口。
+- **可增强**：漏参考审计已从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
+  窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），
+  `leadingRefCount`/`visitExtra` 待退役；`AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc`
+  的载荷解码可逐步收口。
 - **边界**：不改上游存储模型，不把 `extra` 改成 per-instruction slice，不盲扫整个共享 `extra` 池；
   视图只保证 consumer 层类型安全，schema 与 writer 的对账仍靠 gate/生成器；Ref 支配、类型、body
   范围等 IR 语义仍由现有检查负责。
@@ -192,13 +193,19 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   对 `Air.zig` 文档、`InstSchema.rows` 与 walker；`check-walk-lockstep.py` 的
   `schema_payload_agreement` 对固定 extra、trailing Ref/mask、简单 body index 与 switch case 行。
   漏参考审计已接入只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView`
-  单测覆盖）：`scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 按 schema 扫描 extra
-  operand 窗口，Data 暂走旧窄表，日志带 `payload_kind=data|extra` 与 `u32` word offset。
-  验证（2026-12-03）：build 指纹 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`；
-  `run-unit z_lowering` 94/94；全量 `run-tests` 773/773、`run-reject` 124/124；`gates --quick`
-  36/36。待收尾：Data 窗口切到 schema、`PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；
-  写路径的 `InstWriter` 只是记录项，未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4
-  与相关 gate/日志文档。
+  单测覆盖）：`scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 的 Data 窗口改由
+  `InstView.dataMemberBytes` 按 `InstSchema.rows` 定界（旧表的 `inferred_alloc` 整 payload 窗口随之
+  收窄到成员的 2 字节），extra 窗口仍由 schema 枚举，日志带 `payload_kind=data|extra` 与 `u32` word
+  offset。`PayloadWindow` 的 narrow/code_cited 两表已退役：窗口宽度从 schema 行推导，8 条未文档化
+  窄成员行的 writer citation 随行迁入 `InstSchema.rows`；`air-data` 现在对账上游文档、schema 行、
+  walker arm 与 citation 四项（原窗口表的 doc/cited 两表检查随之退役），牙齿改为 doctored schema
+  行与缺失 citation 两例。
+  验证（2026-12-03，build 指纹
+  `a0e9b9c98fc1a8447ce6c212de245a8fcd4486b0658fc01a82bded2ba7753eb2`）：全量 `run-tests`
+  773/773、`run-reject` 124/124；`run-unit` 142/142（`z_lowering` 过滤 93/93，较上一切减 2 加 1）；
+  `gates` pass=54 red=0 skip=0；牙齿 164/164。待收尾：`Operands` 的
+  `leadingRefCount`/`visitFixedRefs`/`visitExtra` 退役（改读 `InstView.payload()`）；写路径的
+  `InstWriter` 只是记录项，未决定。同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
 
 ### SuspensionGraph 查询接口的表示边界
 

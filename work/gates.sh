@@ -509,11 +509,12 @@ gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
 # existing placement gate cannot cover this: it reads the cases' own stdout, and these rules only report
 # in the pass log (work/tools/gates/check-live-across-suspend-reach.py).
 gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
-# AIR payload window: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
+# AIR payload table: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
 # member occupies, because the bytes outside it belong to another instruction and a leftover there
-# decoded as a live reference once. The window table is generated from Air.zig's tag docs, so this
-# gate re-derives it and demands agreement with the operand walk as well
-# (work/tools/gates/check-air-data-lockstep.py).
+# decoded as a live reference once. `InstSchema.rows` is the single tag -> member table and a scan's
+# window is that member's size; this gate re-derives the mapping from Air.zig's tag docs and demands
+# agreement with the operand walk and with the writer citations that adjudicate the tags Air.zig
+# leaves undocumented (work/tools/gates/check-air-data-lockstep.py).
 gate air-data python3 "$G/check-air-data-lockstep.py"
 # Operand walk lockstep: our visit()/extra() must read the same members and extra words
 # upstream liveness reads, skips must be empty on both sides, and unmodeled tags exactly listed.

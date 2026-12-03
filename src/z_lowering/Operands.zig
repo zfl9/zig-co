@@ -8,7 +8,6 @@ const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
-const TagSets = @import("./TagSets.zig");
 const log = FailureChannel.log;
 
 /// What one walk is asked. `check` and `collect` are one pass over the instruction's whole operand
@@ -818,125 +817,6 @@ comptime {
     }
 }
 
-/// Byte count of an `Air.Inst.Data` payload. Every member of that union fits in these bytes, which the
-/// comptime check below pins; in safety builds the compiler appends a secret tag after the payload, so
-/// a scan bounded only by the value's size would reach bytes no member uses. Those bytes are the tag's,
-/// they hold values that have nothing to do with the instruction, and they exist only in safety builds
-/// -- which is why the cross-check below is bounded by the payload rather than by the value's size.
-/// Payloads longer than the union live in `air_extra`, where the visitor's own paths are the only
-/// reader. Being inside the payload is not enough on its own: a tag activates one member of the
-/// union, and the bytes outside that member belong to whatever instruction used this slot before, so
-/// the reference scans read the window `PayloadWindow.of` returns rather than these bytes.
-/// The table is indexed by tag value, and `Air.Inst.Tag` must stay dense for that (checked below).
-const PayloadWindow = struct {
-    /// The full payload every tag's member fits inside. The `Air.Inst.Data` union stores no member
-    /// wider than this, asserted by the comptime block below.
-    const bytes: usize = 8;
-
-    /// Tags whose `Air.Inst.Data` member is narrower than the payload window. A scan that reads the whole
-    /// payload instead reaches bytes the instruction never wrote - the reused instruction array still
-    /// holds another instruction's payload there, and a leftover can decode as a live reference, which
-    /// is indistinguishable from a member the operand walk does not enumerate. The member is the tag's
-    /// own statement in `Air.zig` ("Uses the `X` field."), and `work/tools/gates/check-air-data-lockstep.py`
-    /// re-derives this list from that file, compares it with the member the operand walk consults, and
-    /// fails when either drifts. A tag missing here keeps the full window, so an upstream tag this table
-    /// has not been taught cannot narrow a scan. Undocumented tags adjudicated by reading the
-    /// writer live in `code_cited` below.
-    const narrow = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
-        .{ .tag = .repeat, .member = "repeat" },
-        .{ .tag = .ret_addr, .member = "no_op" },
-        .{ .tag = .frame_addr, .member = "no_op" },
-        .{ .tag = .alloc, .member = "ty" },
-        .{ .tag = .ret_ptr, .member = "ty" },
-        .{ .tag = .c_va_start, .member = "ty" },
-        .{ .tag = .sqrt, .member = "un_op" },
-        .{ .tag = .sin, .member = "un_op" },
-        .{ .tag = .cos, .member = "un_op" },
-        .{ .tag = .tan, .member = "un_op" },
-        .{ .tag = .exp, .member = "un_op" },
-        .{ .tag = .exp2, .member = "un_op" },
-        .{ .tag = .log, .member = "un_op" },
-        .{ .tag = .log2, .member = "un_op" },
-        .{ .tag = .log10, .member = "un_op" },
-        .{ .tag = .floor, .member = "un_op" },
-        .{ .tag = .ceil, .member = "un_op" },
-        .{ .tag = .round, .member = "un_op" },
-        .{ .tag = .trunc_float, .member = "un_op" },
-        .{ .tag = .neg, .member = "un_op" },
-        .{ .tag = .is_null, .member = "un_op" },
-        .{ .tag = .is_non_null, .member = "un_op" },
-        .{ .tag = .is_null_ptr, .member = "un_op" },
-        .{ .tag = .is_non_null_ptr, .member = "un_op" },
-        .{ .tag = .is_err, .member = "un_op" },
-        .{ .tag = .is_non_err, .member = "un_op" },
-        .{ .tag = .is_err_ptr, .member = "un_op" },
-        .{ .tag = .is_non_err_ptr, .member = "un_op" },
-        .{ .tag = .ret, .member = "un_op" },
-        .{ .tag = .ret_load, .member = "un_op" },
-        .{ .tag = .is_named_enum_value, .member = "un_op" },
-        .{ .tag = .tag_name, .member = "un_op" },
-        .{ .tag = .error_name, .member = "un_op" },
-        .{ .tag = .cmp_lt_errors_len, .member = "un_op" },
-        .{ .tag = .c_va_end, .member = "un_op" },
-    };
-
-    /// Tags Air.zig leaves undocumented, adjudicated by reading the writer instead of the docs
-    /// (all 44 undocumented tags read 2026-09-23; 8 narrow, 36 exactly the full payload and
-    /// needing no row). Each row cites its construction site; the gate pins the rows (narrow
-    /// member, still undocumented, writer-site comment present, present walker arm agrees).
-    /// A writer change needs a re-audit of the cited site.
-    const code_cited = [_]struct { tag: Air.Inst.Tag, member: []const u8 }{
-        .{ .tag = .breakpoint, .member = "no_op" }, // writer: addNoOp, Sema.zig
-        .{ .tag = .trap, .member = "no_op" }, // writer: addNoOp, Sema.zig
-        .{ .tag = .unreach, .member = "no_op" }, // writer: addNoOp, Sema.zig
-        .{ .tag = .dbg_empty_stmt, .member = "no_op" }, // writer: addNoOp, Sema.zig
-        .{ .tag = .neg_optimized, .member = "un_op" }, // writer: addUnOp shared with neg, Sema.zig
-        .{ .tag = .ret_safe, .member = "un_op" }, // writer: addUnOp shared with ret, Sema.zig
-        .{ .tag = .set_err_return_trace, .member = "un_op" }, // writer: addUnOp, Sema.zig
-        .{ .tag = .err_return_trace, .member = "ty" }, // writer: addTy, Sema.zig
-    };
-
-    /// Payload window the reference scans may read per tag: the size of the member the tag activates,
-    /// taken from reflection rather than from a copied number, and the full payload for every tag the
-    /// narrow list does not name. The two lists must stay disjoint (a tag in both would have its
-    /// window silently overwritten here); `work/tools/gates/check-air-data-lockstep.py` rejects that
-    /// case, so this table does not re-check it.
-    const table = blk: {
-        var windows: [TagSets.count]u8 = @splat(@intCast(bytes));
-        for (narrow) |narrow_row| {
-            windows[@intFromEnum(narrow_row.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, narrow_row.member)));
-        }
-        for (code_cited) |cited| {
-            windows[@intFromEnum(cited.tag)] = @intCast(@sizeOf(@FieldType(Air.Inst.Data, cited.member)));
-        }
-        break :blk windows;
-    };
-
-    /// Payload bytes the reference scans may read for `tag`, clamped to the bytes the union stores.
-    fn of(tag: Air.Inst.Tag, available: usize) usize {
-        return @min(available, table[@intFromEnum(tag)]);
-    }
-};
-
-comptime {
-    // The window table is indexed by tag value, so a sparse upstream enum would index out of bounds.
-    // The member count itself is pinned by the tag-set audit above, which stops the build on a tag
-    // `Air.Inst.Tag` gains upstream.
-    for (@typeInfo(Air.Inst.Tag).@"enum".fields, 0..) |tag_field, i| {
-        if (tag_field.value != i) {
-            @compileError("Air.Inst.Tag is not dense: the payload window table indexes by tag value");
-        }
-    }
-}
-
-comptime {
-    for (@typeInfo(Air.Inst.Data).@"union".fields) |field| {
-        if (@sizeOf(field.type) > PayloadWindow.bytes) {
-            @compileError("an Air.Inst.Data member is larger than the reference cross-check's bound");
-        }
-    }
-}
-
 /// One naturally aligned word that decodes as a live instruction reference. Both the
 /// target-specific probes and the whole-body scan read through one location vocabulary, so the
 /// Data window and the schema's extra windows cannot disagree about what `payload_offset` means.
@@ -970,14 +850,16 @@ const PayloadRefIterator = struct {
     }
 };
 
-/// Words of `user`'s Data member that decode as references to live instructions. The window is the
-/// one `PayloadWindow.of` allows for the tag, so the scan never reaches padding, a safety tag or a
-/// byte the active member does not write. The extra half is `InstView.forEachExtraOperandRef`.
+/// Words of `user`'s `Air.Inst.Data` member that decode as references to live instructions, and no
+/// word past it. The window is the member the schema's row names (`InstView.dataMemberBytes`), so
+/// the scan never reaches the union's other bytes: those belong to whatever occupied the slot
+/// before, and a leftover there decodes as a live reference the walk cannot explain. The extra half
+/// is `InstView.forEachExtraOperandRef`.
 fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) PayloadRefIterator {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes: []const u8 = std.mem.asBytes(data);
     return .{
-        .bytes = bytes[0..PayloadWindow.of(AirView.tagOf(sema, user), bytes.len)],
+        .bytes = bytes[0..InstView.dataMemberBytes(sema, user)],
         .live_count = live_count,
     };
 }
@@ -1224,18 +1106,6 @@ test "the operand walk reports a reference nested below a struct field" {
     try std.testing.expectEqual(@as(usize, 1), violations);
 }
 
-test "the reference scan window follows the tag's own payload member" {
-    // `repeat` writes four bytes (`loop_inst`), so a scan reading the whole payload reads four bytes
-    // this instruction never wrote, and a leftover there can decode as a live reference. The window
-    // has to come from the tag; the lockstep gate in `work/tools/gates/check-air-data-lockstep.py`
-    // re-derives the narrow list from `Air.zig` and fails when it drifts.
-    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.repeat, PayloadWindow.bytes));
-    try std.testing.expectEqual(@as(usize, 0), PayloadWindow.of(.ret_addr, PayloadWindow.bytes));
-    try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.sqrt, PayloadWindow.bytes));
-    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.br, PayloadWindow.bytes));
-    try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.add, PayloadWindow.bytes));
-}
-
 test "the reference probe reads schema extra windows" {
     const gpa = std.testing.allocator;
     var sema: Sema = undefined;
@@ -1283,16 +1153,6 @@ test "the extra audit skips uninitialized body slots" {
     defer gpa.free(flags);
     try std.testing.expectEqual(@as(usize, 1), flags.len);
     try std.testing.expect(!flags[0]);
-}
-
-test "the narrow window table names each tag once and stays inside the payload" {
-    var seen: [TagSets.count]bool = @splat(false);
-    for (PayloadWindow.narrow) |narrow| {
-        try std.testing.expect(!seen[@intFromEnum(narrow.tag)]);
-        seen[@intFromEnum(narrow.tag)] = true;
-        const window = PayloadWindow.of(narrow.tag, PayloadWindow.bytes);
-        try std.testing.expect(window < PayloadWindow.bytes);
-    }
 }
 
 test "definition visibility answers dominance, block order and the label exception" {

@@ -23,7 +23,9 @@
 //! below are comments, not a second index. A skipped tag still has an active member, so it is
 //! assigned here like any other; leaving it out would let a consumer read the wrong bytes just as
 //! silently as a wrong arm. The assignments agree with `Air.zig`'s "Uses the `X` field." docs and
-//! with the operand walk's first member read; `check-air-data-lockstep.py` compares all three.
+//! with the operand walk's first member read; `check-air-data-lockstep.py` compares all three. A tag
+//! the upstream docs leave undocumented carries its writer-site citation on the row, because for
+//! those tags the row is the only statement of which member is active.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -89,6 +91,13 @@ comptime {
     if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != TagSets.count) {
         @compileError("Air.Inst.Tag count and TagSets.count disagree");
     }
+    // `data_entries` and `payload_entries` are indexed by enum value, so a sparse upstream enum
+    // would index out of bounds. The field count above only pins the array length.
+    for (@typeInfo(Air.Inst.Tag).@"enum".fields, 0..) |tag_field, i| {
+        if (tag_field.value != i) {
+            @compileError("Air.Inst.Tag is not dense: the schema tables index by enum value");
+        }
+    }
     const data_fields = @typeInfo(Air.Inst.Data).@"union".fields;
     const form_fields = @typeInfo(DataForm).@"enum".fields;
     if (data_fields.len != form_fields.len) {
@@ -112,15 +121,18 @@ const Row = struct {
     payload_form: PayloadForm = .data,
 };
 
-/// Every `Air.Inst.Tag`, with the `Air.Inst.Data` member its writer fills.
+/// Every `Air.Inst.Tag`, with the `Air.Inst.Data` member its writer fills. A tag `Air.zig` leaves
+/// undocumented carries a `// writer:` citation on its row: the row is then the only statement of
+/// which member is active, and for a member narrower than the payload a wrong row silently widens
+/// the reference scans into the slot's leftovers.
 const rows = [_]Row{
     // no_op
-    .{ .tag = .trap, .data_form = .no_op },
-    .{ .tag = .breakpoint, .data_form = .no_op },
+    .{ .tag = .trap, .data_form = .no_op }, // writer: addNoOp, Sema.zig
+    .{ .tag = .breakpoint, .data_form = .no_op }, // writer: addNoOp, Sema.zig
     .{ .tag = .ret_addr, .data_form = .no_op },
     .{ .tag = .frame_addr, .data_form = .no_op },
-    .{ .tag = .dbg_empty_stmt, .data_form = .no_op },
-    .{ .tag = .unreach, .data_form = .no_op },
+    .{ .tag = .dbg_empty_stmt, .data_form = .no_op }, // writer: addNoOp, Sema.zig
+    .{ .tag = .unreach, .data_form = .no_op }, // writer: addNoOp, Sema.zig
 
     // un_op
     .{ .tag = .sqrt, .data_form = .un_op },
@@ -137,7 +149,7 @@ const rows = [_]Row{
     .{ .tag = .round, .data_form = .un_op },
     .{ .tag = .trunc_float, .data_form = .un_op },
     .{ .tag = .neg, .data_form = .un_op },
-    .{ .tag = .neg_optimized, .data_form = .un_op },
+    .{ .tag = .neg_optimized, .data_form = .un_op }, // writer: addUnOp shared with neg, Sema.zig
     .{ .tag = .is_null, .data_form = .un_op },
     .{ .tag = .is_non_null, .data_form = .un_op },
     .{ .tag = .is_null_ptr, .data_form = .un_op },
@@ -147,13 +159,13 @@ const rows = [_]Row{
     .{ .tag = .is_err_ptr, .data_form = .un_op },
     .{ .tag = .is_non_err_ptr, .data_form = .un_op },
     .{ .tag = .ret, .data_form = .un_op },
-    .{ .tag = .ret_safe, .data_form = .un_op },
+    .{ .tag = .ret_safe, .data_form = .un_op }, // writer: addUnOp shared with ret, Sema.zig
     .{ .tag = .ret_load, .data_form = .un_op },
     .{ .tag = .is_named_enum_value, .data_form = .un_op },
     .{ .tag = .tag_name, .data_form = .un_op },
     .{ .tag = .error_name, .data_form = .un_op },
     .{ .tag = .cmp_lt_errors_len, .data_form = .un_op },
-    .{ .tag = .set_err_return_trace, .data_form = .un_op },
+    .{ .tag = .set_err_return_trace, .data_form = .un_op }, // writer: addUnOp, Sema.zig
     .{ .tag = .c_va_end, .data_form = .un_op },
 
     // bin_op
@@ -226,7 +238,7 @@ const rows = [_]Row{
     // ty
     .{ .tag = .alloc, .data_form = .ty },
     .{ .tag = .ret_ptr, .data_form = .ty },
-    .{ .tag = .err_return_trace, .data_form = .ty },
+    .{ .tag = .err_return_trace, .data_form = .ty }, // writer: addTy, Sema.zig
     .{ .tag = .c_va_start, .data_form = .ty },
 
     // arg

@@ -309,7 +309,7 @@ promotion / spill / placement"五行就是这张表。
 |---|---|---|
 | 容器枚举三处（`TagSets.body_container` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
 | 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | arm 与 `payload` 逐 tag 对表 |
-| AIR 载荷窗口表（`PayloadWindow`）漂移 | `air-data` | doc 表 ＋ walker arm ＋ writer site 三方 |
+| AIR 载荷表（`InstSchema.rows`）漂移 | `air-data` | 上游 doc ＋ walker arm ＋ 窄成员行的 writer site 三方 |
 | 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
@@ -659,7 +659,7 @@ promotion / spill / placement"五行就是这张表。
 2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `AllocStorage.useRole`
    （一次 use 的角色）/ `AllocStorage.Flow.classify`（状态相关的那半）。第三张表只补 `null`，
    缺 arm 是 abort 而不是 escape。
-3. **`payload` 窗口的两个副本**：`Operands.PayloadWindow`（narrow / code_cited）与 walker 的 arm。
+3. **`payload` 形状的两个副本**：`InstSchema.rows` 与 walker 的 arm（窗口宽度由前者推导）。
    读错窗口 = 读到别的字节，而切出来的东西仍然"看起来像代码"。
 4. **失败通道的四件事**：`Failure` 的类、`refuse` 的 sticky、`absorb` 的边界、`decode*` 的 origin。
    改任一个都要同批改 `failure-origins` 门与 `failure-handling.md` 的表。
@@ -718,7 +718,7 @@ promotion / spill / placement"五行就是这张表。
 | `SlotLoads.zig` | `groupReaders` 的分组规则 ＋ `insertSlotLoads`／`installGroupedLoads` 的锚点与发射 | 以为 `serve*Reads` 自己铺 load |
 | `OriginMarks.zig` | `resolve` 把 emitter 写的 mark 变成按发射位置的归属表 | 以为 `assertGraphEdges` 能凭发射序猜出 AIR 指令 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
-| `Operands.zig` | `visit` 按 arm 读 ＋ `PayloadWindow` | 顺序读到字符串里的 `{` |
+| `Operands.zig` | `visit` 按 arm 读；窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
 | `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `BodyPipeline`） |
 | `Diagnostics.zig` | `reportFailure` ＋ `walkUnsupportedWording` 的四个 tag | 给新 tag 随手加一句措辞 |

@@ -155,7 +155,7 @@ architecture 文档的判断一致：`FailureChannel` 与 `AirView` 是两个真
 **影响面。** 五个声明的调用者（`InstLoc`、`BodyPipeline`、`TaskDrive`、`TaskHead`）**已经全部 import
 `AirWriter`**，所以没有一条新依赖边，也没有环：`AirWriter → AirView` 保持单向。
 门不钉这些符号的文件位置：`body-containers` 读的是 `childrenOf`／`emitBody`／`recordBody`／
-`TagSets.body_container`，`air-data` 读的是 `Operands.PayloadWindow` 与上游声明，都不读 `setTag`／`setPayload`
+`TagSets.body_container`，`air-data` 读的是 `InstSchema.rows`、walker 的 arm 与上游声明，都不读 `setTag`／`setPayload`
 的位置；迁移时保持 `setPayload` 的 tag switch 内容不变即可。文档同批改：`maintenance.md` §1.0 的
 `AirView` 行、architecture 文档的 `AirView`／`AirWriter` 卡片。`AirView.of` 的 “Read-only AIR view”
 说的是 view 对象，不用改。

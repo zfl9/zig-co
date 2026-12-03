@@ -293,9 +293,10 @@ fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem"
 
 /// Call `visit(ctx, target, location)` for every live instruction reference in the schema-declared
 /// extra operand windows, and for no other word. This is the extra-table half of the missed-ref
-/// audit: Data still comes from `Operands.payloadRefs` until the operand switch retires its narrow
-/// table, so the two halves can be rolled in separately. Switch case items/ranges, body indexes and
-/// shuffle masks are not operand references and are skipped by role.
+/// audit; the Data half is `Operands.payloadRefs`, which bounds itself with `dataMemberBytes`. The
+/// two halves roll in separately because a reserved body slot has no `Data` to decode.
+/// Switch case items/ranges, body indexes and shuffle masks are not operand references and are
+/// skipped by role.
 pub fn forEachExtraOperandRef(
     sema: *const Sema,
     user: Air.Inst.Index,
@@ -856,14 +857,23 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
     }
 }
 
-/// The active `Air.Inst.Data` member's word count. `DataForm` names the same member the schema
-/// selects, so this replaces the hand-maintained narrow table in `Operands.PayloadWindow`.
-fn dataWordCount(self: InstView) u32 {
-    return switch (InstSchema.dataForm(self.tag())) {
-        inline else => |form| @intCast(
-            (@sizeOf(@FieldType(Air.Inst.Data, @tagName(form))) + @sizeOf(u32) - 1) / @sizeOf(u32),
-        ),
+/// Bytes of the `Air.Inst.Data` member the schema names for `inst`. The member's own size, not the
+/// union's: the bytes past it belong to whatever occupied the slot before, and a leftover there can
+/// decode as a live reference. Tag-only, so it answers for a slot whose `Data` union is still
+/// unwritten (Sema reserves an unlabeled block that way) and the reference scans can bound their
+/// window without reading the member.
+pub fn dataMemberBytes(sema: *const Sema, inst: Air.Inst.Index) u32 {
+    return switch (InstSchema.dataForm(AirView.tagOf(sema, inst))) {
+        inline else => |form| @intCast(@sizeOf(@FieldType(Air.Inst.Data, @tagName(form)))),
     };
+}
+
+/// The active `Air.Inst.Data` member's word count, which is the unit `AuditWindow.len` uses. The
+/// reference scan reads `dataMemberBytes` bytes instead: rounding a member narrower than a word up
+/// to whole words would read padding that can decode as a live reference.
+fn dataWordCount(self: InstView) u32 {
+    const member_bytes = dataMemberBytes(self.sema, self.inst);
+    return (member_bytes + @sizeOf(u32) - 1) / @sizeOf(u32);
 }
 
 /// A fixed extra header is a candidate only when it contains at least one `Air.Inst.Ref`; headers
@@ -1007,6 +1017,32 @@ test "data decodes the member the schema names" {
     switch (instView(&sema, @enumFromInt(3)).data()) {
         .no_op => {},
         else => return error.TestUnexpectedResult,
+    }
+}
+
+test "the data payload window is the member the schema names" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // The width comes from the schema row, so the scan reads the member and never the union: a
+    // tag the table has not taught cannot widen its window, and a narrow member stays narrow.
+    const expected = [_]struct { tag: Air.Inst.Tag, bytes: u32 }{
+        .{ .tag = .repeat, .bytes = 4 },
+        .{ .tag = .ret_addr, .bytes = 0 },
+        .{ .tag = .sqrt, .bytes = 4 },
+        .{ .tag = .br, .bytes = 8 },
+        .{ .tag = .add, .bytes = 8 },
+        // `InferredAlloc` is two bytes wide. A scan that rounded it up to one word would decode the
+        // slot's leftover bytes, which can read as a live reference.
+        .{ .tag = .inferred_alloc, .bytes = 2 },
+    };
+    for (expected, 0..) |row, idx| {
+        try sema.air_instructions.append(gpa, .{ .tag = row.tag, .data = undefined });
+        try std.testing.expectEqual(row.bytes, dataMemberBytes(&sema, @enumFromInt(idx)));
     }
 }
 

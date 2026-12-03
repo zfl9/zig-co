@@ -772,17 +772,29 @@ else
     fail=$((fail + 1))
 fi
 
-# 2. air-data lockstep: one override row names a member the write does not use.
+# 2. air-data lockstep: one schema row names a member Air.zig does not document for the tag.
 clone_lowering airdata
-python3 - "$T/airdata/z_lowering/Operands.zig" <<'PY'
+python3 - "$T/airdata/z_lowering/InstSchema.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = '.{ .tag = .alloc, .member = "ty" },'
+old = '.{ .tag = .alloc, .data_form = .ty },'
 assert t.count(old) == 1
-p.write_text(t.replace(old, '.{ .tag = .alloc, .member = "bin_op" },', 1))
+p.write_text(t.replace(old, '.{ .tag = .alloc, .data_form = .bin_op },', 1))
 PY
-expect_red airdata 'override says' python3 "$TOOLS/check-air-data-lockstep.py" \
+expect_red airdata 'InstSchema says' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2a. air-data lockstep: the writer citation that is the only statement of a narrow window is gone.
+clone_lowering airdata_cited
+python3 - "$T/airdata_cited/z_lowering/InstSchema.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = '.{ .tag = .neg_optimized, .data_form = .un_op }, // writer: addUnOp shared with neg, Sema.zig'
+assert t.count(old) == 1
+p.write_text(t.replace(old, '.{ .tag = .neg_optimized, .data_form = .un_op },', 1))
+PY
+expect_red airdata_cited 'carries no writer citation' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_cited/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
 # 3. walk lockstep: the walk reads a member liveness does not.
 clone_lowering walk

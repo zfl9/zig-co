@@ -226,7 +226,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：`air-data` 门对账 `Air.zig`
   文档、`InstSchema` 的 Data 表与 walker 的第一成员读取，`walk` 门再把固定 extra、
   trailing Ref/mask、简单 body index 与 switch case 窗口的 `PayloadForm` 行同
-  walker/`childrenOf`/`InstView.payload` 逐 tag 对账。
+  walker/`childrenOf`/`InstView.payload` 逐 tag 对账。Air.zig 没有文档的 tag 若其成员比整个
+  payload 窄（`no_op`/`un_op`/`ty`/`repeat`），`InstSchema` 的行尾必须带 `// writer:` 引用：
+  这时行是窗口宽度的唯一声明，`air-data` 在缺引用时变红；有文档的行不允许再带引用。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
