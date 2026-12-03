@@ -178,6 +178,29 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   属于 UB。改 `check-zfn-hidden-debug.py` 和任何“无 record”断言属于测试口径变更，落地前需要
   用户确认。
 
+### AIR 操作数载荷视图：单点 schema 与 Data/extra 漏参考审计
+
+- **现状**：`Air.Inst` 的 `tag`、`Data`、`extra` 是分离的表示；`Data` 是无标签 union，`extra` 是共享的
+  `u32` 池，`tag → Data 成员`、`Data.payload → extra 记录`、extra 内部 Ref/长度/trailing 布局都靠约定。
+  `try_ptr` 这类“操作数只在 extra 里”的形状，若 walker arm 读错或漏读，`scanMissedRefs` /
+  `findRefPayloadOffset` 只扫 `Data` 看不出残留。
+- **方向**：在 pass 内加只读 `InstSchema` + `InstView` 投影，不改 `Air.zig`：schema 是唯一的
+  tag→payload 表，`View` 返回 typed `DataView`/`ExtraView` 与 `RefWindow`/`IndexWindow`；所有
+  consumer 按 form 读，tag 目录只留在 `View.decode`。
+- **可增强**：漏参考审计可从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
+  窗口”，并带 region 区分；`PayloadWindow`/`leadingRefCount`/`visitExtra` 的重复表可被 schema 吸收；
+  `AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc` 的载荷解码可逐步收口。
+- **边界**：不改上游存储模型，不把 `extra` 改成 per-instruction slice，不盲扫整个共享 `extra` 池；
+  视图只保证 consumer 层类型安全，schema 与 writer 的对账仍靠 gate/生成器；Ref 支配、类型、body
+  范围等 IR 语义仍由现有检查负责。
+- **验收**：schema 覆盖每个 tag；新增 tag/字段要么编译失败、要么 gate 变红；`try_ptr`、`UnionInit`、
+  `Call`、`ZSpawn`、`Asm`、`Shuffle` 等 extra 形状有正反钉；审计的负例能命中 Data 与 extra；现有
+  语料、`run-unit`、`gates`、`release-lowering`（触及 `Air.Inst.Data` 读写面时）行为不变。
+- **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
+  单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
+- **状态**：open，设计已记录，未排期；不改变当前 load 主线与 zfn 调试信息的顺序。落地时同步
+  `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `f54feaf322007b19132737cc43a39a4e9f9fcb4f4b0103bb1099fa8587afb7a7`
