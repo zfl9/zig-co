@@ -129,7 +129,7 @@ fn rewriteParamReaders(
             body_id,
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.use_count,
+            summary.reader_count,
             summary.load_count,
             reason.token(),
         });
@@ -140,7 +140,7 @@ fn rewriteParamReaders(
             body_id,
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.use_count,
+            summary.reader_count,
             summary.load_count,
         });
     }
@@ -555,7 +555,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             @intFromEnum(def),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.use_count,
+            summary.reader_count,
             summary.load_count,
         });
     }
@@ -593,7 +593,7 @@ pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
                 @intFromEnum(block_inst),
                 @intFromEnum(summary.anchor),
                 summary.kind.token(),
-                summary.use_count,
+                summary.reader_count,
                 summary.load_count,
             });
         }
@@ -737,7 +737,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             @intFromEnum(z_inst),
             @intFromEnum(summary.anchor),
             summary.kind.token(),
-            summary.use_count,
+            summary.reader_count,
             summary.load_count,
         });
     }
@@ -871,12 +871,12 @@ fn serveGroupedYieldReads(
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
     // no slot load and are therefore absent from `loads`.
-    summary.use_count = @intCast(readers.items.len);
+    summary.reader_count = @intCast(readers.items.len);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
-        summary.use_count,
+        summary.reader_count,
         summary.load_count,
     });
 }
@@ -923,7 +923,7 @@ fn serveDirectYieldReads(
         @intFromEnum(inst),
         @intFromEnum(summary.anchor),
         summary.kind.token(),
-        summary.use_count,
+        summary.reader_count,
         summary.load_count,
     });
 }

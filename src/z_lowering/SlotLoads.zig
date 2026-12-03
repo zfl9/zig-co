@@ -306,7 +306,7 @@ pub const ReaderGroups = struct {
 const LoadSummary = struct {
     anchor: Air.Inst.Index,
     kind: LoadAnchorKind,
-    use_count: u32,
+    reader_count: u32,
     load_count: u32,
     /// The entry load this insertion laid down, when one exists. The parameter source sweeps the
     /// body's remaining readers into it; every other source has no entry anchor and leaves it null.
@@ -1247,7 +1247,7 @@ pub fn installGroupedLoads(
             .inst => |inst| inst,
         },
         .kind = first_group.kind,
-        .use_count = groups.totalMembers(),
+        .reader_count = groups.totalMembers(),
         .load_count = groups.loadCount(),
         .entry_load = entry_load,
     };
@@ -1404,7 +1404,7 @@ fn fallbackSlotReads(
     return .{ .load = .{
         .anchor = anchor,
         .kind = .def_reader,
-        .use_count = @intCast(readers.len),
+        .reader_count = @intCast(readers.len),
         .load_count = @intCast(readers.len),
     } };
 }

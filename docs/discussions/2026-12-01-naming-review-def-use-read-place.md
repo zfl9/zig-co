@@ -264,6 +264,8 @@ users index 对一条指令内重复的同一个 def 只记一个 user（`Emissi
   `uses`/`loads`），`PlanTables.delivery_reader_count`／`all_reader_count`。
 - `user_count` → `user_param_count`（`Sema.zig` 已有同拼法，且与 `user_param_insts` 同族）。
 
+**现行**：源码字段是 `LoadSummary.reader_count`／`load_count`，日志 key 是 `readers`／`loads`。字段数的是 reader（每个 user 一次），不是 use 边；上列 `use_count`／`uses` 是本段审阅水线的旧拼写，保留作 old→new 记录。
+
 **影响面**：`SlotLoads.zig`、`BodyPrologue.zig`（日志实参）、`PlanTables.zig`、`BodyPipeline.zig`；
 日志 schema 不改。若决定改日志 key，则 gate/工具/`failure-handling.md` 同批改，属于另一个决策。
 

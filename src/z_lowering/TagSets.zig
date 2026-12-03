@@ -10,14 +10,15 @@ const Air = @import("../Air.zig");
 /// on an upstream merge stops the build until it is placed in the set it belongs to.
 pub const count: usize = 221;
 
-// Audit tables are indexed by tag value and sized from the enum itself, so a count mismatch still
-// reaches the dedicated check at the end of the comptime block instead of an out-of-bounds error.
+/// Audit tables are indexed by tag value and sized from the enum itself, so a count mismatch still
+/// reaches the dedicated check at the end of the comptime block instead of an out-of-bounds error.
 const tag_slot_count = @typeInfo(Air.Inst.Tag).@"enum".fields.len;
 
 /// Tags that own a child body and a join position.
 const body_container = [_]Air.Inst.Tag{
-    .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
-    .switch_br, .loop_switch_br, .dbg_inline_block,
+    .block,          .loop,             .cond_br,      .@"try",
+    .try_cold,       .try_ptr,          .try_ptr_cold, .switch_br,
+    .loop_switch_br, .dbg_inline_block,
 };
 
 /// Tags where a drive ends: the pc dispatch re-enters the body after one. The plan gives each a
