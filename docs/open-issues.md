@@ -309,6 +309,22 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   保持绿；新增 tag 时相应门或语料先变红再恢复。本轮因 `gates.sh` 并发竞态未复跑这些门，不作为
   本轮通过结论。
 
+### BodyPrologue 相位顺序与操作数入口
+
+- **现状**：六个公开相位只由 `BodyPipeline` 的六行调用顺序绑定，`BodyPrologue` 自己没有
+  `runAll`。这个顺序是内容（先改指针，再铺 spill，再按来源读回），不是可重排的脚本。
+- **现状**：`redirectUses` 用 `visitOwnPayload`（逐指令扫全 AIR，`z_call` 的内层 call 会被单独
+  访问），`auditUses` 用 `walk`（补 `z_call` 的参数表）。这是正确性差异，但只写在 `Operands.walk`
+  的文档里。
+- **方向**：在模块头列一张“相位 → operand 入口 → 是否补 `z_call` 参数”的表；是否增加 `runAll`
+  wrapper 由 `BodyPipeline` 的归属决定，不把装配层搬进这个文件。
+- **边界**：不与 `Emitter` 合并，不拆六个相位，不改事件 token；文件裁定见
+  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。它与 Emitter 的二段式调用同属
+  调用方契约，但各自记录，不另起新机制。
+- **验收**：`param-load`、`register-value-load`、`value-container-load`、`call-result-load`、
+  `resume-value-load`、`alloc-load`、`alloc-storage-reach`、`placement-reach`、`failure-origins` 与
+  `log-schema` 保持绿。工作区里 `InstView` 审计切换尚未收口，本轮不作为通过结论。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
