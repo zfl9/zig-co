@@ -636,12 +636,14 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/tools/gates/check-value-container-load.py`（门 `value-container-load`）读两个 pin：
+- 测试与门：`work/tools/gates/check-value-container-load.py`（门 `value-container-load`）读四个 case：
   `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
   与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
-  的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”，并分别要求
-  `value-container-placement` 的 `stack=1`／`frame=1` 不变。回退到 per-reader 时运行结果仍正确，
-  只有 IR 会红。
+  的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”；cleanup 正例
+  `cancel-cleanup-value-container-two-reads` 要求 cancel target 块只有一条 load 服务两臂，反例
+  `cancel-cleanup-value-container-inner-delivery` 要求 cleanup 内定义的容器没有 entry load、两臂
+  各一条；四个 case 同时要求 `value-container-placement` 的 `stack`／`frame` 计数不变。回退到
+  per-reader 时运行结果仍正确，只有 IR 会红。
   `work/tools/gates/check-register-value-load.py`（门 `register-value-load`）读 9 个
   pin 的 pre-opt IR 与 `register-value-load` 计数行，断言“每条 frame-slot load 都被读”“IR 的静态
   load 数 == 计数行”“组锚点在 def 之后”以及每个 pin 的 `(readers, loads, anchor_kind)` 与落点

@@ -430,9 +430,11 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   收益观测面，`readers == loads` 就是回退形态。`check-call-result-load.py`（门 `call-result-load`）拿它和
   pre-opt IR 里通过结果指针的 load 数对账。
 - `value-container-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
-  按 `(def, body)` 一行，与 `call-result-load` 同形：`.stack` 与 `.frame` 两挡共用 `groupReaders`
-  的共同锚点规则，挡位仍由 `value-container-placement` 记。`readers` 是容器值的 reader 数，
-  `loads` 是实际铺下的条数；无运行期位的容器没有 load，也没有这一行。
+  按 def 一行（reader 可跨 body，事件不带 body 字段），与 `call-result-load` 同形：`.stack` 与
+  `.frame` 两挡共用 `SlotLoads.serveSlotReads` 的同一条判据——普通 reader 共享同一 body 的最早
+  reader 锚点，cleanup reader 在投递都在 cleanup body 之外时共读 cleanup entry 一条——挡位仍由
+  `value-container-placement` 记。`readers` 是容器值的 reader 数，`loads` 是实际铺下的条数；
+  无运行期位的容器没有 load，也没有这一行。
   `check-value-container-load.py`（门 `value-container-load`）拿它和 pre-opt IR 的共享 load 对账。
 - `alloc-load: func=... def=... anchor=... readers=... loads=...` —— 单 store `alloc` 的前向替换：
   `anchor` 是保留下来的第一条直接 load，`readers` 是最终由它服务的 reader 数，`loads=1` 是

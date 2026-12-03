@@ -466,10 +466,11 @@ gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-param-load.py).
 gate param-load python3 "$G/check-param-load.py"
 # Value-container load placement: a container is written by every branch that delivers into it, so
-# its readers cannot use the single-write preheader grouping. A stack container whose readers share
-# one ordinary body and whose deliveries all stand before the earliest reader now shares one load;
-# the per-reader fallback is invisible at run time, and only the pre-optimization IR plus the
-# unchanged `value-container-placement` stack count show which placement ran
+# its readers cannot use the single-write preheader grouping. Readers that share one ordinary body,
+# with every delivery before the earliest reader, share one load; a cleanup body's readers share one
+# entry load when every delivery stands outside cleanup bodies, and a container delivered inside the
+# cleanup keeps per-arm loads. The per-reader fallback is invisible at run time, and only the
+# pre-optimization IR plus the unchanged `value-container-placement` counts show which placement ran
 # (work/tools/gates/check-value-container-load.py).
 gate value-container-load python3 "$G/check-value-container-load.py"
 # Register-value load placement: a register value that crosses a suspension parks itself in a frame

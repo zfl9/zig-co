@@ -184,27 +184,21 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   语料、`run-unit`、`gates`、`release-lowering`（触及 `Air.Inst.Data` 读写面时）行为不变。
 - **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
   单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
-- **状态**：open，实施中（用户裁定 2026-12-03 先落地）。第一刀已落：只读 `InstSchema`（tag →
-  `Air.Inst.Data` 成员的唯一表）＋ `InstView.Data`，`InstView.fieldPtrOf` 已切到该投影；
-  `check-air-data-lockstep.py` 增加 `Air.zig` 文档 vs `InstSchema.rows` vs walker 的三方对账。
-  第二刀已落：`InstSchema.PayloadForm` 与 `InstView.Payload` 覆盖 Data + 固定 extra（`Bin`、
-  `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
-  `fieldPtrOf` 已消费 `payload()`；`walk` 门把固定 extra 的 schema 行与 walker 的 extra 表逐 tag
-  对账。第三刀已落：`Window`/`RefWindow`/`WindowCursor` 与 `Payload` 的 trailing 窗口，覆盖
-  `Call` 参数表、`ZSpawn` 的 init 参数、`AggregateInit` 元素表、`Asm` 的 Ref 表、`ShuffleOne/Two`
-  的 mask+operand；`walk` 门同时要求这些行不能停在 `.data`。第四刀已落：`Payload` 的简单
-  body index 窗口，覆盖 `block`/`loop`、`dbg_inline_block`、`cond_br`、`try`/`try_cold` 与
-  `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`Switch`/
-  `SwitchCase` 与 `switch_br`/`loop_switch_br` 的 case items/ranges/body 及 else body；items/
-  ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。视图层已拆为
-  `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计已落
-  只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView` 单测覆盖），
-  并接入 `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn`：Data 暂走旧窄表，extra
-  operand 窗口按 schema 扫描；日志带 `payload_kind=data|extra` 与 `u32` word offset。6b 验证
-  （2026-12-03）：build 指纹 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`；
+- **状态**：open，实施中（用户裁定 2026-12-03 先落地）。已落地：只读 `InstSchema`（tag →
+  `Air.Inst.Data` 成员的唯一表，含 `PayloadForm`）与 `InstView.Data`/`Payload`（Data、固定 extra、
+  trailing Ref/mask、简单 body index、switch case/else 与 `Window`/`SwitchCase` handle），
+  `InstView.fieldPtrOf` 已切到该投影；视图层拆为 `AirView.zig` raw 读取与 `InstView.zig` typed
+  投影（文件根类型 `InstView`）。门已同批对账：`check-air-data-lockstep.py` 的 `schema_agreement`
+  对 `Air.zig` 文档、`InstSchema.rows` 与 walker；`check-walk-lockstep.py` 的
+  `schema_payload_agreement` 对固定 extra、trailing Ref/mask、简单 body index 与 switch case 行。
+  漏参考审计已接入只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView`
+  单测覆盖）：`scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 按 schema 扫描 extra
+  operand 窗口，Data 暂走旧窄表，日志带 `payload_kind=data|extra` 与 `u32` word offset。
+  验证（2026-12-03）：build 指纹 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`；
   `run-unit z_lowering` 94/94；全量 `run-tests` 773/773、`run-reject` 124/124；`gates --quick`
-  36/36。Data 窗口切换与 `PayloadWindow` 退役仍待后续切片；写路径的 `InstWriter` 只是记录项，
-  未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
+  36/36。待收尾：Data 窗口切到 schema、`PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；
+  写路径的 `InstWriter` 只是记录项，未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4
+  与相关 gate/日志文档。
 
 ### SuspensionGraph 查询接口的表示边界
 
@@ -379,7 +373,15 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
-（`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+（该次测量时的 `cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+这是**最后一次全量套件水线**：下面每个读数都在这一指纹上取得，不混入其它树的数字。
+
+编译器源码后来的前进（AIR 操作数载荷视图）在 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`
+上重跑过全量 `./work/run-tests.sh` **773/773 PASS**、`./work/run-reject.sh` **124/124 REJECT**
+与 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**，另有 `run-unit.sh z_lowering` **94/94**
+与 `gates.sh --quick` **36/36**；iterator 两套、unit 全量、牙齿与形状矩阵未在该指纹重跑，
+读数仍是上面这份水线的。当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹
+范围内；任何 `src/` 编辑都会前进它），下一次全量套件运行替换本节。
 
 本水线的读数（2026-12-03）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
