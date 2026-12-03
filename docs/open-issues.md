@@ -246,8 +246,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **方向**：把两条路径的步骤顺序收进一个内部 pipeline，policy 只决定拒绝 preheader 后是否建
   entry 组；把原地排序写进 `groupByBody` 的文档（或改为内部复制）；把成员移交收成一个 helper
   或写成 `ReaderGroup.members` 的字段不变量；在模块 doc 加一张“入口 → 允许的字面量组合”表。
-- **边界**：不拆文件，不改判定或事件 token，不为假想的第二消费者提前公开私有类型；文件裁定见
-  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。已关的合并方向见
+- **边界**：不拆文件，不改判定或事件 token，不为假想的第二消费者提前公开私有类型；文件职责见
+  `docs/maintenance.md` §1.0。已关的合并方向见
   `closed-issues.md` 的“同段兄弟 body 的帧槽 reader 互斥合并”“同一 frame 槽跨 segment 的容器
   load 共享”与“在发射序阶段建指令级 dominator 树”。分组与合并的图查询成本沿用上一节的缓存
   条目，不在这里另立性能事项。
@@ -267,9 +267,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **方向**：给 `check` 用具名 options struct；把“新边形状要配语料”的约束写进入口文档或
   `maintenance.md`；只有配对读数显示重复建表成为编译时间热点时，才让两份检查共用一次内部
   scan/edges，并保持 `check` 的 sink 通道与 `assert*` 的 abort 通道分离。
-- **边界**：不与 `AirChecks` 合并，不把 dominator 区间拆成 `Dominators.zig`，不改失败分类；裁定见
-  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。`EdgeCheck.resumeNames` 裸读
-  `SuspensionGraph` 字段已记在“SuspensionGraph 查询接口的表示边界”，这里不重复。
+- **边界**：不与 `AirChecks` 合并，不把 dominator 区间拆成 `Dominators.zig`，不改失败分类；归属见
+  `docs/maintenance.md` §1.0，长度判词见 `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”。
+  `EdgeCheck.resumeNames` 裸读 `SuspensionGraph` 字段已记在“SuspensionGraph 查询接口的表示边界”，这里不重复。
 - **验收**：`run-unit.sh EmittedBody` 与 `pub-visibility`、`test-scope`、`test-registration`、
   `failure-origins`、`log-schema`、`source-ast`、`source-parsing`、`walk`、`body-containers`、
   `suspension-graph-arms`、`terminator-arms`、`release-lowering` 保持绿；故意连错一条已有边的牙齿
@@ -306,8 +306,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   边形状要同步发射面门或语料”写进入口文档或 `maintenance.md`。
 - **边界**：不拆 `emitBody` 与 `emitChildCall`，判词见 `closed-issues.md` 的“拆分 lowering pass 的
   长函数与深层嵌套”。`emitBody` fallback 里重复调用 `AirView.tagOf` 是 `check-tag-placement.py`
-  的精确文本锚点，不当冗余清掉；不与 `BodyPrologue` 合并，理由见
-  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。
+  的精确文本锚点，不当冗余清掉；不与 `BodyPrologue` 合并，归属见 `docs/maintenance.md` §1.0。
 - **验收**：`tag-placement`、`body-containers`、`terminator-arms`、`zcall-frame-transfer`、
   `zcall-pc-store`、`zcall-tail-cancel`、`release-lowering`、`failure-origins` 与 `log-schema`
   保持绿；新增 tag 时相应门或语料先变红再恢复。本轮因 `gates.sh` 并发竞态未复跑这些门，不作为
@@ -322,8 +321,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   的文档里。
 - **方向**：在模块头列一张“相位 → operand 入口 → 是否补 `z_call` 参数”的表；是否增加 `runAll`
   wrapper 由 `BodyPipeline` 的归属决定，不把装配层搬进这个文件。
-- **边界**：不与 `Emitter` 合并，不拆六个相位，不改事件 token；文件裁定见
-  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。它与 Emitter 的二段式调用同属
+- **边界**：不与 `Emitter` 合并，不拆六个相位，不改事件 token；文件归属见
+  `docs/maintenance.md` §1.0。它与 Emitter 的二段式调用同属
   调用方契约，但各自记录，不另起新机制。
 - **验收**：`param-load`、`register-value-load`、`value-container-load`、`call-result-load`、
   `resume-value-load`、`alloc-load`、`alloc-storage-reach`、`placement-reach`、`failure-origins` 与
@@ -342,7 +341,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   写明维护验收：新增 tag 时 frame signature 用例先红再恢复。若以后有稳定结构事实再考虑加门。
 - **边界**：不拆 `SpawnSite.decode` 与 `expandSpawnOne`，判词见 `closed-issues.md` 的“拆分 lowering
   pass 的长函数与深层嵌套”；不改 `spawnRefusal` token 与 frame proof 语义；不与 `TaskDrive` 合并，
-  文件裁定见 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。
+  文件归属见 `docs/maintenance.md` §1.0。
 - **验收**：`run-tests.sh spawn`、`zcall` 与 `zcall-frame-transfer` 保持绿；新增展开 tag 时 frame
   signature proof 能挡住外来 frame 输入。本轮未跑这些门，不作为通过结论。
 
@@ -356,8 +355,8 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `zcall-store-delivery-*` 与语料覆盖；新增 store delivery 形状时只加单测碰不到 admission。
 - **方向**：在模块头加相位 finality 表；把 admission 的覆盖边界写进入口文档或 `maintenance.md`，
   明确“新 store delivery 形状要同步语料/门”。
-- **边界**：不把 `Delivery` 合回来，不按字段数量拆表，也不用单测替代语料门；文件裁定见
-  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md` 的 `PlanTables`／`Delivery` 两条。
+- **边界**：不把 `Delivery` 合回来，不按字段数量拆表，也不用单测替代语料门；职责与单向依赖见
+  `docs/maintenance.md` §1.0。
 - **验收**：`zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`、`call-result-load` 与
   `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。本轮未跑，不作为通过
   结论。
@@ -372,7 +371,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **方向**：把“新 tag 同时改两表 + 配两种 pin”写进入口文档或 `maintenance.md`，并以
   `role-coverage` 先红再恢复为新增 tag 的门槛。
 - **边界**：不拆 `useRole` 与 `Flow.classify`——两张大表是同一个论证，判词见 `closed-issues.md`
-  与 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`；不把 spawn first-drive 的
+  的“拆分 lowering pass 的长函数与深层嵌套”；不把 spawn first-drive 的
   站点判据搬进 tag 表。
 - **验收**：`role-coverage`、`alloc-storage-reach` 与 `alloc-load` 保持绿；新增 tag 时先看
   `role-coverage` 红，再补同段/跨段用例恢复。本轮未跑，不作为通过结论。
