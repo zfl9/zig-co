@@ -10,9 +10,9 @@
 //! `DataForm` members are named exactly after the `Air.Inst.Data` members: `AirView.DataView`
 //! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
 //! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
-//! covers the `Data` half of the payload plus the fixed extra records, trailing Ref/mask windows
-//! and the simple body-index windows the pass decodes. Switch payloads and the cancellation
-//! cleanup still keep their own shape; those readers have not moved onto this table.
+//! covers the `Data` half of the payload plus the fixed extra records, trailing Ref/mask windows,
+//! the simple body-index windows and the switch case tables the pass decodes. Cancellation cleanup
+//! still keeps its own shape; that reader has not moved onto this table.
 //!
 //! A row is one tag, not a group: the tags that share a form mean different things, and a shared
 //! group would make the gate parse a nested array instead of two enum literals. The form sections
@@ -51,10 +51,11 @@ pub const DataForm = enum {
 /// The semantic payload shape of one tag. `data` means the `Data` member is the whole payload (the
 /// normal case); the other members name a fixed extra record whose references, together with the
 /// `Data` fields, form the payload. The call, spawn, aggregate, assembly and shuffle forms also
-/// carry their trailing Ref/mask windows, and the block/try/cond forms carry their body index
-/// windows. Switch payloads and cancellation cleanup are still `.data` here; their readers keep
-/// their own decoders. `payloadForm` is the only query consumers use; the comptime audit below
-/// ties each non-`data` form to the `DataForm` that can carry it.
+/// carry their trailing Ref/mask windows; the block/try/cond forms carry their body index
+/// windows; and the switch forms carry the case tables, their non-operand item/range refs and
+/// bodies. Cancellation cleanup is still `.data` here; its reader keeps its own decoder.
+/// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
+/// form to the `DataForm` that can carry it.
 const PayloadForm = enum {
     data,
     ty_pl_bin,
@@ -77,6 +78,7 @@ const PayloadForm = enum {
     ty_pl_dbg_inline_block,
     pl_op_cond_br,
     pl_op_try,
+    pl_op_switch,
 };
 
 comptime {
@@ -323,8 +325,8 @@ const rows = [_]Row{
     .{ .tag = .call_never_tail, .form = .pl_op, .payload = .pl_op_call_args },
     .{ .tag = .call_never_inline, .form = .pl_op, .payload = .pl_op_call_args },
     .{ .tag = .cond_br, .form = .pl_op, .payload = .pl_op_cond_br },
-    .{ .tag = .switch_br, .form = .pl_op },
-    .{ .tag = .loop_switch_br, .form = .pl_op },
+    .{ .tag = .switch_br, .form = .pl_op, .payload = .pl_op_switch },
+    .{ .tag = .loop_switch_br, .form = .pl_op, .payload = .pl_op_switch },
     .{ .tag = .@"try", .form = .pl_op, .payload = .pl_op_try },
     .{ .tag = .try_cold, .form = .pl_op, .payload = .pl_op_try },
     .{ .tag = .dbg_var_ptr, .form = .pl_op },
@@ -430,7 +432,7 @@ comptime {
             .ty_pl_block,
             .ty_pl_dbg_inline_block,
             => .ty_pl,
-            .pl_op_cond_br, .pl_op_try => .pl_op,
+            .pl_op_cond_br, .pl_op_try, .pl_op_switch => .pl_op,
         };
         if (expected) |form| {
             if (row.form != form) {
@@ -455,9 +457,9 @@ pub fn dataForm(tag: Air.Inst.Tag) DataForm {
 }
 
 /// The payload shape `tag` carries: the `Data` member alone, or that member plus a fixed extra
-/// record, a trailing Ref/mask window, or a body-index window. The body forms cover the simple
-/// carriers (`block`/`loop`, `dbg_inline_block`, `cond_br`, `try`, `try_ptr`); switch payloads
-/// still keep their own decoder.
+/// record, a trailing Ref/mask window, a body-index window, or a switch case table. The simple
+/// body forms cover `block`/`loop`, `dbg_inline_block`, `cond_br`, `try` and `try_ptr`; the switch
+/// form covers `switch_br`/`loop_switch_br` including their non-operand items/ranges.
 pub fn payloadForm(tag: Air.Inst.Tag) PayloadForm {
     return payload_entries[@intFromEnum(tag)];
 }
@@ -485,6 +487,8 @@ test "payload forms name the extra records and windows the walk decodes" {
     try std.testing.expectEqual(PayloadForm.ty_pl_dbg_inline_block, payloadForm(.dbg_inline_block));
     try std.testing.expectEqual(PayloadForm.pl_op_cond_br, payloadForm(.cond_br));
     try std.testing.expectEqual(PayloadForm.pl_op_try, payloadForm(.@"try"));
+    try std.testing.expectEqual(PayloadForm.pl_op_switch, payloadForm(.switch_br));
+    try std.testing.expectEqual(PayloadForm.pl_op_switch, payloadForm(.loop_switch_br));
 }
 
 test "every tag has a data form and every form has a tag" {

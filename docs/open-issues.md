@@ -11,8 +11,9 @@
 边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
-AIR 类型安全视图（前四刀已落地：只读 `InstSchema` + `DataView`，Data + fixed extra 的合并
-`Payload`，trailing Ref/mask 窗口，以及简单 body index 窗口；后续按设计档顺序推进），收口后
+AIR 类型安全视图（前五刀已落地：只读 `InstSchema` + `DataView`，Data + fixed extra 的合并
+`Payload`，trailing Ref/mask 窗口，简单 body index 窗口，以及 switch case 窗口；后续按设计档
+顺序推进），收口后
 进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
@@ -193,9 +194,11 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `Call` 参数表、`ZSpawn` 的 init 参数、`AggregateInit` 元素表、`Asm` 的 Ref 表、`ShuffleOne/Two`
   的 mask+operand；`walk` 门同时要求这些行不能停在 `.data`。第四刀已落：`Payload` 的简单
   body index 窗口，覆盖 `block`/`loop`、`dbg_inline_block`、`cond_br`、`try`/`try_cold` 与
-  `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。`switch_br`/`loop_switch_br`
-  的复合载荷、漏参考审计、`Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，
-  未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
+  `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`SwitchView`/
+  `SwitchCase` 与 `switch_br`/`loop_switch_br` 的 case items/ranges/body 及 else body；items/
+  ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。漏参考
+  审计、`Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
+  `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
 ## 2. 当前水线（唯一基准）
 

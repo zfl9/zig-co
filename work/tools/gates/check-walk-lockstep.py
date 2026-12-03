@@ -41,13 +41,15 @@ Six checks:
       would hold its shape; the one such arm (the `.z_spawn` slots) decodes
       through visitExtra() and carries a row. A new hand decode therefore needs
       either a move into visitExtra() or a check here that reads it in place.
-  schema_payload_agreement: every fixed extra record, trailing Ref/mask window
-      and simple body-index window the walk/`childrenOf` decodes has an
-      `InstSchema` payload row naming the same form for that tag's Data member;
-      a record or window with no schema row is a missing consumer view, and a
-      row left on `.data` is a missing window rather than a neutral default. The
-      expected form comes from the walk's own extra table or `childrenOf`'s arms,
-      not a second tag list.
+  schema_payload_agreement: every fixed extra record, trailing Ref/mask window,
+      simple body-index window and composite switch payload the walk,
+      `childrenOf` or `SwitchView` decodes has an `InstSchema` payload row
+      naming the same form for that tag's Data member; a record or window with
+      no schema row is a missing consumer view, and a row left on `.data` is a
+      missing window rather than a neutral default. The expected form comes from
+      the walk's own extra table and the gate's trailing/body/switch rows; body
+      rows are checked against `childrenOf`'s arms and composite forms against
+      the `InstView.payload` decoder.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
       aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
@@ -314,6 +316,14 @@ PAYLOAD_FORM_FOR_BODY = {
     "try_cold": "pl_op_try",
     "try_ptr": "ty_pl_try_ptr",
     "try_ptr_cold": "ty_pl_try_ptr",
+}
+
+# Composite switch payloads. Their items/ranges are explicitly non-operand refs and their bodies
+# are index windows, so they are not a `childrenOf` arm; `SwitchView` decodes them. The schema row
+# and the exhaustive `Payload` switch are the pair this gate keeps together.
+PAYLOAD_FORM_FOR_COMPOSITE = {
+    "switch_br": "pl_op_switch",
+    "loop_switch_br": "pl_op_switch",
 }
 
 
@@ -948,15 +958,19 @@ def main(argv: list[str]) -> int:
         if row is None:
             expected = PAYLOAD_FORM_FOR_BODY.get(tag)
             if expected is None:
+                expected = PAYLOAD_FORM_FOR_COMPOSITE.get(tag)
+            if expected is None:
                 if payload_form != "data":
                     problems.append(f"{tag}: schema names payload {payload_form} with no extra row")
             elif payload_form != expected:
-                problems.append(f"{tag}: schema payload {payload_form}, body decoder requires {expected}")
+                problems.append(f"{tag}: schema payload {payload_form}, decoder requires {expected}")
             continue
         struct, _, _, _ = row
         expected = PAYLOAD_FORM_FOR_TRAILING.get(tag)
         if expected is None:
             expected = PAYLOAD_FORM_FOR_BODY.get(tag)
+        if expected is None:
+            expected = PAYLOAD_FORM_FOR_COMPOSITE.get(tag)
         if expected is None:
             expected = PAYLOAD_FORM_FOR_RECORD.get(struct, {}).get(data_form)
         if expected is None:
@@ -971,6 +985,12 @@ def main(argv: list[str]) -> int:
     for tag, form in sorted(PAYLOAD_FORM_FOR_BODY.items()):
         if tag not in body_tags:
             problems.append(f"{tag}: schema payload {form}, but childrenOf has no arm")
+    payload_forms = set()
+    for labels, _, _ in indexed_prongs(lower_file, "payload"):
+        payload_forms.update(labels)
+    for form in sorted(set(PAYLOAD_FORM_FOR_COMPOSITE.values())):
+        if form not in payload_forms:
+            problems.append(f"switch payload {form} has no InstView.payload arm")
     for tag, (struct, offsets, trailing, where) in sorted(row_tags.items()):
         if where == "fork":
             _, _, live_unreach, _ = live.get(tag, (None, False, False, []))

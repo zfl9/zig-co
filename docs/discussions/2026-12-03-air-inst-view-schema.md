@@ -9,7 +9,9 @@
 > `fieldPtrOf` 已消费合并视图。第三刀已落：`Window`/`RefWindow`/`WindowCursor` 与 trailing
 > Ref/mask 窗口（`Call` 参数、`ZSpawn` init 参数、`AggregateInit` 元素、`Asm` Ref 表、
 > `ShuffleOne/Two` mask+operand）。第四刀已落：`Payload` 的简单 body `Index` 窗口
-> （`block`/`loop`、`dbg_inline_block`、`cond_br`、`try`、`try_ptr`）；switch 复合载荷仍待下一刀。
+> （`block`/`loop`、`dbg_inline_block`、`cond_br`、`try`、`try_ptr`）。第五刀已落：
+> `SwitchView`/`SwitchCase` 覆盖 `switch_br`/`loop_switch_br` 的 items/ranges/body 与 else body；
+> items/ranges 标为非操作数 Ref。
 > **性质**：讨论档，供设计与实施参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
 > `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
 > **关联**：`docs/open-issues.md` 的同名条目；`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4
@@ -443,7 +445,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 3. 已落固定 extra：`Bin`、`VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、
    `AtomicRmw`、`UnionInit`；已落 trailing 窗口：`Call`、`ZSpawn`、`Asm`、`ShuffleOne/Two`、
    `AggregateInit`；已落简单 body `Index` 窗口：`block`/`loop`、`dbg_inline_block`、`cond_br`、
-   `try`、`try_ptr`。`switch_br`/`loop_switch_br` 的 items/ranges/case/else 复合窗口待下一刀。
+   `try`、`try_ptr`；已落 `switch_br`/`loop_switch_br` 的 items/ranges/case/else 复合窗口。
 4. 审计扩展到 schema 窗口；更新日志字段与门。
 5. `PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；`check-air-data-lockstep` 改为 schema 对账。
 6. 生成 schema 或保持手写 + gate；决定后把生成物纳入构建/CI。
@@ -479,8 +481,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   `visitFixedRefs`/`leadingRefCount`、`PayloadWindow`、`scanMissedRefs`、`findRefPayloadOffset`、
   `findPayloadRefIn`、`reportMissedRef`。
 - `src/z_lowering/AirView.zig`：`tagOf`/`dataOf`/`InstView`/`DataView`/`dataViewOf`/`payload`/
-  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`headerOf`/
-  `assertExtraWindowFits`/`childrenOf`/`fieldPtrOf`。
+  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`SwitchView`/`SwitchCase`/
+  `headerOf`/`assertExtraWindowFits`/`childrenOf`/`fieldPtrOf`。
 - `src/z_lowering/InstSchema.zig`：`DataForm`、`PayloadForm`、`rows`、`entries`、`payload_entries`、
   `dataForm`、`payloadForm`（tag → Data/Payload 形式的唯一表）。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。

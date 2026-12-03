@@ -198,6 +198,7 @@ const InstView = struct {
             .ty_pl_try_ptr => blk: {
                 const ty_pl = self.tyPl();
                 const try_ptr = headerOf(self.sema, Air.TryPtr, self.inst, ty_pl.payload);
+                assertExtraWindowFits(self.sema, self.inst, try_ptr.end, try_ptr.data.body_len);
                 const body = borrowBody(self.sema, try_ptr.end, try_ptr.data.body_len);
                 break :blk .{ .ty_pl_try_ptr = .{
                     .ty = ty_pl.ty,
@@ -255,12 +256,14 @@ const InstView = struct {
             .ty_pl_block => blk: {
                 const ty_pl = self.tyPl();
                 const block = headerOf(self.sema, Air.Block, self.inst, ty_pl.payload);
+                assertExtraWindowFits(self.sema, self.inst, block.end, block.data.body_len);
                 const body = borrowBody(self.sema, block.end, block.data.body_len);
                 break :blk .{ .ty_pl_block = .{ .ty = ty_pl.ty, .body = body } };
             },
             .ty_pl_dbg_inline_block => blk: {
                 const ty_pl = self.tyPl();
                 const inline_block = headerOf(self.sema, Air.DbgInlineBlock, self.inst, ty_pl.payload);
+                assertExtraWindowFits(self.sema, self.inst, inline_block.end, inline_block.data.body_len);
                 const body = borrowBody(self.sema, inline_block.end, inline_block.data.body_len);
                 break :blk .{ .ty_pl_dbg_inline_block = .{
                     .ty = ty_pl.ty,
@@ -272,6 +275,8 @@ const InstView = struct {
                 const pl_op = self.plOp();
                 const cond = headerOf(self.sema, Air.CondBr, self.inst, pl_op.payload);
                 const then_len: usize = cond.data.then_body_len;
+                assertExtraWindowFits(self.sema, self.inst, cond.end, cond.data.then_body_len);
+                assertExtraWindowFits(self.sema, self.inst, cond.end + then_len, cond.data.else_body_len);
                 const then_body = borrowBody(self.sema, cond.end, cond.data.then_body_len);
                 const else_body = borrowBody(self.sema, cond.end + then_len, cond.data.else_body_len);
                 break :blk .{ .pl_op_cond_br = .{
@@ -284,8 +289,25 @@ const InstView = struct {
             .pl_op_try => blk: {
                 const pl_op = self.plOp();
                 const try_extra = headerOf(self.sema, Air.Try, self.inst, pl_op.payload);
+                assertExtraWindowFits(self.sema, self.inst, try_extra.end, try_extra.data.body_len);
                 const body = borrowBody(self.sema, try_extra.end, try_extra.data.body_len);
                 break :blk .{ .pl_op_try = .{ .operand = pl_op.operand, .body = body } };
+            },
+            .pl_op_switch => blk: {
+                const pl_op = self.plOp();
+                assertSwitchPayloadFits(self.sema, self.inst);
+                const switch_extra = headerOf(self.sema, Air.SwitchBr, self.inst, pl_op.payload);
+                break :blk .{ .pl_op_switch = .{
+                    .operand = pl_op.operand,
+                    .cases = .{
+                        .sema = self.sema,
+                        .inst = self.inst,
+                        .off = pl_op.payload,
+                        .cases_len = switch_extra.data.cases_len,
+                        .else_body_len = switch_extra.data.else_body_len,
+                        .extra_len = self.sema.air_extra.items.len,
+                    },
+                } };
             },
             .pl_op_call_args => blk: {
                 const pl_op = self.plOp();
@@ -375,10 +397,10 @@ const InstView = struct {
     }
 };
 
-/// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window or a
-/// simple body-index window gets a variant that names the references and the window together, so
-/// a consumer cannot read the header and forget the table. Switch payloads and the cancellation
-/// cleanup still remain `.data`; their readers keep their own decoders.
+/// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window, a simple
+/// body-index window or a switch case table gets a variant that names the references and the
+/// windows together, so a consumer cannot read the header and forget the table. The cancellation
+/// cleanup still remains `.data`; its reader keeps its own decoder.
 const Payload = union(enum) {
     data: DataView,
     ty_pl_bin: struct {
@@ -453,6 +475,10 @@ const Payload = union(enum) {
         operand: Air.Inst.Ref,
         body: IndexWindow,
     },
+    pl_op_switch: struct {
+        operand: Air.Inst.Ref,
+        cases: SwitchView,
+    },
     pl_op_call_args: struct {
         operand: Air.Inst.Ref,
         args: RefWindow,
@@ -490,6 +516,101 @@ const Payload = union(enum) {
         b: Air.Inst.Ref,
         mask: ShuffleTwoMaskWindow,
     },
+};
+
+/// One switch case's payload windows. `items` holds the comptime case items and `ranges` holds
+/// `(lo, hi)` pairs; both are `non_operand_ref` tables (the switch never reports them as operand
+/// uses), while `body` is an index window. Keeping them typed prevents a later audit from treating
+/// the case table as a flat Ref list.
+const SwitchCase = struct {
+    items: RefWindow,
+    ranges: RefWindow,
+    body: IndexWindow,
+};
+
+/// A switch payload decoded from its header. `caseAt` re-parses the case table from the live
+/// `air_extra`; the whole payload was checked by `switchPayloadFits` when this handle was made, and
+/// `assertLive` trips if a rollback shortened the table afterwards. This is a handle, not a
+/// snapshot: do not bind slices from it across an append.
+const SwitchView = struct {
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    off: u32,
+    cases_len: u32,
+    else_body_len: u32,
+    extra_len: usize,
+
+    fn assertLive(self: SwitchView) void {
+        const live = self.sema.air_extra.items.len;
+        if (live < self.extra_len)
+            abortCompilation("stale switch view (off={d} cases={d} taken={d} live={d})", .{
+                self.off, self.cases_len, self.extra_len, live,
+            });
+    }
+
+    fn caseStart(self: SwitchView) usize {
+        return @as(usize, self.off) + headerWordCount(Air.SwitchBr) +
+            Air.SwitchBr.hintBagCount(self.cases_len);
+    }
+
+    fn rangesWordCount(ranges_len: u32) usize {
+        if (ranges_len > std.math.maxInt(usize) / 2)
+            abortCompilation("switch range count outside address space: {d}", .{ranges_len});
+        return @as(usize, ranges_len) * 2;
+    }
+
+    fn readCase(self: SwitchView, cursor: usize) SwitchCaseRecord {
+        const case_words = headerWordCount(Air.SwitchBr.Case);
+        assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
+        const case_extra = of(self.sema).extraData(Air.SwitchBr.Case, cursor);
+        return .{
+            .end = case_extra.end,
+            .items_len = case_extra.data.items_len,
+            .ranges_len = case_extra.data.ranges_len,
+            .body_len = case_extra.data.body_len,
+        };
+    }
+
+    fn advanceCase(self: SwitchView, cursor: usize) usize {
+        const case = self.readCase(cursor);
+        return case.end + @as(usize, case.items_len) +
+            rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
+    }
+
+    /// The selected case's windows. `caseAt` re-reads the header and each shifted case before it
+    /// builds the handles, so a table that no longer holds the saved offsets fails loud.
+    fn caseAt(self: SwitchView, index: u32) SwitchCase {
+        self.assertLive();
+        if (index >= self.cases_len)
+            abortCompilation("switch case index outside payload: index={d} cases={d}", .{ index, self.cases_len });
+        var cursor = self.caseStart();
+        var case_idx: u32 = 0;
+        while (case_idx < index) : (case_idx += 1) cursor = self.advanceCase(cursor);
+        const case = self.readCase(cursor);
+        const items_start = case.end;
+        const items = borrowWindow(Air.Inst.Ref, self.sema, self.inst, items_start, case.items_len);
+        const ranges_start = items_start + @as(usize, case.items_len);
+        const ranges_words = rangesWordCount(case.ranges_len);
+        const ranges = borrowWindow(Air.Inst.Ref, self.sema, self.inst, ranges_start, ranges_words);
+        const body_start = ranges_start + ranges_words;
+        const body = borrowBody(self.sema, body_start, case.body_len);
+        return .{ .items = items, .ranges = ranges, .body = body };
+    }
+
+    fn elseBody(self: SwitchView) IndexWindow {
+        self.assertLive();
+        var cursor = self.caseStart();
+        var case_idx: u32 = 0;
+        while (case_idx < self.cases_len) : (case_idx += 1) cursor = self.advanceCase(cursor);
+        return borrowBody(self.sema, cursor, self.else_body_len);
+    }
+};
+
+const SwitchCaseRecord = struct {
+    end: usize,
+    items_len: u32,
+    ranges_len: u32,
+    body_len: u32,
 };
 
 fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
@@ -1261,6 +1382,58 @@ test "payload decodes body index windows" {
             try std.testing.expectEqual(@as(u32, 2), try_ptr.body.len);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(15)), try_ptr.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(16)), try_ptr.body.get()[1]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "payload decodes switch cases and the else body" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // cases_len=2, else_body_len=1, one hint bag, two cases, then the else body.
+    try sema.air_extra.appendSlice(gpa, &.{
+        2, 1, // SwitchBr
+        0, // hint bag
+        1, 1, 2, // case 0: one item, one range, two body members
+        3, // item
+        4, 5, // range
+        6, 7, // body
+        0, 0, 1, // case 1: no items/ranges, one body member
+        8, // body
+        9, // else body
+    });
+    try sema.air_instructions.append(gpa, .{ .tag = .switch_br, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(10),
+        .payload = 0,
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).payload()) {
+        .pl_op_switch => |switch_inst| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), switch_inst.operand);
+            try std.testing.expectEqual(@as(u32, 2), switch_inst.cases.cases_len);
+
+            const first = switch_inst.cases.caseAt(0);
+            try std.testing.expectEqual(@as(u32, 1), first.items.len);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), first.items.get()[0]);
+            try std.testing.expectEqual(@as(u32, 2), first.ranges.len);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), first.ranges.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges.get()[1]);
+            try std.testing.expectEqual(@as(u32, 2), first.body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(6)), first.body.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), first.body.get()[1]);
+
+            const second = switch_inst.cases.caseAt(1);
+            try std.testing.expectEqual(@as(u32, 0), second.items.len);
+            try std.testing.expectEqual(@as(u32, 0), second.ranges.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), second.body.get()[0]);
+
+            const else_body = switch_inst.cases.elseBody();
+            try std.testing.expectEqual(@as(u32, 1), else_body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), else_body.get()[0]);
         },
         else => return error.TestUnexpectedResult,
     }
