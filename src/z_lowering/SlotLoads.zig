@@ -1397,25 +1397,10 @@ pub fn serveReads(
     }
 }
 
-/// Lay down a slot's reads when the slot has more than one static write point. A container's
-/// result is written by every `br` that targets it (and by a call site whose result the callee
-/// delivers into it), so the container's readers cannot use the single-write preheader engine. This
-/// function answers the narrow common-anchor shape: when every reader is in one ordinary body and
-/// every write stands before the earliest reader, one load at that reader runs after a delivery on
-/// every path that reaches any member and serves them all. A write at or after the anchor, a reader
-/// in a child or cleanup body, or more than one body group falls back to one load per reader.
-///
-/// The all-writes-before-anchor test is what keeps a later delivery from being served by an earlier
-/// load: the write list is an over-approximation (a `br` whose operand a call or yield delivers
-/// writes no container store), so a shape this function rejects may have been safe, while a shape
-/// it accepts never reads a stale value. The same check is why the anchor is the earliest reader,
-/// not the delivery: a delivery is inside a child body and its position is not a place the
-/// emitter can hang a load on.
-///
-/// The gear that chose `slot_ptr` does not enter the proof. A stack slot only has to last one
-/// segment and a frame slot holds the delivered value across suspends, so the same positional
-/// answer serves both: the load stands at the earliest reader, after every delivery in the emission
-/// order, and `groupByBody` rejects any reader separated from that anchor by a suspension.
+/// Lay down one load per reader when the slot has no groupable definition: no collected write
+/// point, so no delivery proof exists. The value-container shapes that do have a proof are answered
+/// by `appendValueContainerOrdinaryGroups` (ordinary readers) and `appendCleanupGroup` (cleanup
+/// bodies); this is the conservative answer for the shapes neither proof describes.
 fn fallbackSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1450,8 +1435,19 @@ fn fallbackSlotReads(
 }
 
 /// Group a value container's ordinary readers under the narrow common anchor: every reader in one
-/// ordinary body and every delivery before the earliest reader. A shape this cannot prove keeps one
-/// load per reader; `serveSlotReads` adds the cleanup-entry group separately.
+/// ordinary body and every delivery before the earliest reader, so the load at that reader runs
+/// after a delivery on every path that reaches the group. The all-writes-before-anchor test is what
+/// keeps a later delivery from being served by an earlier load: the write list is an
+/// over-approximation (a `br` whose operand a call or yield delivers writes no container store), so
+/// a rejected shape may have been safe, while an accepted one never reads a stale value. The anchor
+/// is the earliest reader, not the delivery: a delivery sits inside a child body and is not a place
+/// the emitter can hang a load on.
+///
+/// The gear that chose the slot pointer does not enter the proof: a stack slot only has to last one
+/// segment and a frame slot holds the delivered value across suspends, so the same positional
+/// answer serves both, and `groupByBody` rejects any reader separated from the anchor by a
+/// suspension. A shape this cannot prove keeps one load per reader; `serveSlotReads` adds the
+/// cleanup-entry group separately.
 fn appendValueContainerOrdinaryGroups(
     self: SlotLoads,
     readers: []Air.Inst.Index,
@@ -1523,11 +1519,12 @@ fn appendOneReaderGroup(self: SlotLoads, groups: *ReaderGroups, reader: Air.Inst
 }
 
 /// Insert one value container's reads. The slot has one write per delivery, so the ordinary readers
-/// keep the narrow common-anchor rule. Readers in a cleanup body cannot share that anchor (the cancel
-/// arm is a drive of its own), but they need no delivery proof: a cleanup body has no suspension and
-/// a delivery inside it is the only write that could change the slot between its entry and a reader,
-/// so `CleanupProof.deliveries_outside_cleanup` places one entry load exactly when every delivery
-/// stands outside cleanup bodies. A shape neither proof covers keeps one load per reader.
+/// keep the narrow common-anchor rule. Readers in a cleanup body cannot share that anchor (the
+/// cancel arm is a drive of its own), but they need no per-write dominance proof: a cleanup body
+/// has no suspension and a delivery inside it is the only write that could change the slot between
+/// its entry and a reader, so `CleanupProof.deliveries_outside_cleanup` places one entry load
+/// exactly when every delivery stands outside cleanup bodies. A shape neither proof covers keeps one
+/// load per reader.
 pub fn serveSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,

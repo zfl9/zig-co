@@ -266,7 +266,7 @@ TRAILING_TABLE = {
 }
 
 SCHEMA_ROWS = "const rows = "
-SCHEMA_ENTRIES = "const entries: [TagSets.count]DataForm"
+SCHEMA_ENTRIES = "const data_entries: [TagSets.count]DataForm"
 
 # The payload form each fixed extra record requires for each Data member. The schema itself
 # enforces the same pairing at compile time; this gate compares it with the operand walk's own
@@ -331,7 +331,7 @@ def schema_payload_rows(source_file):
     """Return {tag: (data form, payload form)} from InstSchema.rows.
 
     The rows are struct literals; `payload_form` is optional and defaults to `data`. The span stops at
-    the derived `entries` table, so comments and the fill loop are not read as rows.
+    the derived `data_entries` table, so comments and the fill loop are not read as rows.
     """
     start = source_file.text.index(SCHEMA_ROWS)
     end = source_file.text.index(SCHEMA_ENTRIES, start)

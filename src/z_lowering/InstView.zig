@@ -317,7 +317,7 @@ pub fn forEachExtraOperandRef(
 /// before the block is filled, and `scanMissedRefs` walks every slot, so decoding those forms would
 /// read an uninitialized `Data` union. Their extra windows are index/non-operand regions the audit
 /// does not scan anyway.
-fn hasExtraOperandRef(form: anytype) bool {
+fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
     return switch (form) {
         .data,
         .ty_pl_block,
@@ -529,7 +529,7 @@ const SwitchCase = struct {
     body: IndexWindow,
 };
 
-/// A switch payload decoded from its header. `caseAt` re-parses the case table from the live
+/// A switch payload decoded from its header. `caseCursor` re-parses the case table from the live
 /// `air_extra`; the whole payload was checked by `switchPayloadFits` when this handle was made, and
 /// `assertLive` trips if a rollback shortened the table afterwards. This is a handle, not a
 /// snapshot: do not bind slices from it across an append.
@@ -540,6 +540,23 @@ const Switch = struct {
     cases_len: u32,
     else_body_len: u32,
     extra_len: usize,
+
+    /// One case's windows in table order. `next` re-reads the case header, so a shortened table
+    /// fails loud, and the shared prefix is walked once instead of once per case.
+    const CaseCursor = struct {
+        cases: Switch,
+        cursor: usize,
+        index: u32,
+
+        fn next(self: *CaseCursor) ?SwitchCase {
+            if (self.index >= self.cases.cases_len) return null;
+            const case = self.cases.readCase(self.cursor);
+            const windows = self.cases.caseWindows(case);
+            self.cursor = Switch.nextCaseStart(case);
+            self.index += 1;
+            return windows;
+        }
+    };
 
     fn assertLive(self: Switch) void {
         const live = self.sema.air_extra.items.len;
@@ -572,22 +589,9 @@ const Switch = struct {
         };
     }
 
-    fn advanceCase(self: Switch, cursor: usize) usize {
-        const case = self.readCase(cursor);
-        return case.end + @as(usize, case.items_len) +
-            rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
-    }
-
-    /// The selected case's windows. `caseAt` re-reads the header and each shifted case before it
-    /// builds the handles, so a table that no longer holds the saved offsets fails loud.
-    fn caseAt(self: Switch, index: u32) SwitchCase {
-        self.assertLive();
-        if (index >= self.cases_len)
-            abortCompilation("switch case index outside payload: index={d} cases={d}", .{ index, self.cases_len });
-        var cursor = self.caseStart();
-        var case_idx: u32 = 0;
-        while (case_idx < index) : (case_idx += 1) cursor = self.advanceCase(cursor);
-        const case = self.readCase(cursor);
+    /// The windows of one case whose header is in hand. The header was re-read from the live table,
+    /// so a shortened table fails loud instead of handing out handles into another payload.
+    fn caseWindows(self: Switch, case: SwitchCaseRecord) SwitchCase {
         const items_start = case.end;
         const items = borrowWindow(Air.Inst.Ref, self.sema, self.inst, items_start, case.items_len);
         const ranges_start = items_start + @as(usize, case.items_len);
@@ -598,11 +602,23 @@ const Switch = struct {
         return .{ .items = items, .ranges = ranges, .body = body };
     }
 
+    /// Start of the next case record, from the header the caller already read.
+    fn nextCaseStart(case: SwitchCaseRecord) usize {
+        return case.end + @as(usize, case.items_len) +
+            rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
+    }
+
+    fn caseCursor(self: Switch) CaseCursor {
+        self.assertLive();
+        return .{ .cases = self, .cursor = self.caseStart(), .index = 0 };
+    }
+
     fn elseBody(self: Switch) IndexWindow {
         self.assertLive();
         var cursor = self.caseStart();
         var case_idx: u32 = 0;
-        while (case_idx < self.cases_len) : (case_idx += 1) cursor = self.advanceCase(cursor);
+        while (case_idx < self.cases_len) : (case_idx += 1)
+            cursor = nextCaseStart(self.readCase(cursor));
         return AirView.borrowBody(self.sema, cursor, self.else_body_len);
     }
 };
@@ -735,15 +751,20 @@ const Payload = union(enum) {
     },
 };
 
+/// The two tables a decoded payload word can come from: the active `Air.Inst.Data` member or the
+/// shared `air_extra` table. A location always names its source, because a word index is only
+/// meaningful against the table it was measured in. Not exported: `PayloadLocation` is the
+/// contract, and a consumer reads the field through it without naming the enum, so a `pub` here
+/// would only widen the module surface.
+const PayloadSource = enum { data, extra };
+
 /// Where one decoded payload reference sits. `offset` is a `u32` word index from the start of the
 /// named source, not a byte offset: `air_extra` is a `[]u32`, and using one unit keeps the Data
 /// member and the shared extra table comparable in the missed-ref log.
 pub const PayloadLocation = struct {
-    source: enum { data, extra },
+    source: PayloadSource,
     offset: u32,
 };
-
-const AuditWindowSource = enum { data, extra };
 
 const AuditWindowRole = enum { operand_ref, non_operand_ref, index, mask };
 
@@ -751,7 +772,7 @@ const AuditWindowRole = enum { operand_ref, non_operand_ref, index, mask };
 /// from the start of the named source, so the Data member and the shared extra table use one unit;
 /// the source tag keeps a reader from treating an extra word index as a Data byte offset.
 const AuditWindow = struct {
-    source: AuditWindowSource,
+    source: PayloadSource,
     off: u32,
     len: u32,
     role: AuditWindowRole,
@@ -802,9 +823,8 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
         },
         .pl_op_try => |decoded| try visit(ctx, indexWindow(decoded.body)),
         .pl_op_switch => |decoded| {
-            var case_idx: u32 = 0;
-            while (case_idx < decoded.cases.cases_len) : (case_idx += 1) {
-                const case = decoded.cases.caseAt(case_idx);
+            var cases = decoded.cases.caseCursor();
+            while (cases.next()) |case| {
                 try visit(ctx, refWindow(case.items, .non_operand_ref));
                 try visit(ctx, refWindow(case.ranges, .non_operand_ref));
                 try visit(ctx, indexWindow(case.body));
@@ -1367,7 +1387,8 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), switch_inst.operand);
             try std.testing.expectEqual(@as(u32, 2), switch_inst.cases.cases_len);
 
-            const first = switch_inst.cases.caseAt(0);
+            var cases = switch_inst.cases.caseCursor();
+            const first = cases.next() orelse return error.TestUnexpectedResult;
             try std.testing.expectEqual(@as(u32, 1), first.items.len);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), first.items.get()[0]);
             try std.testing.expectEqual(@as(u32, 2), first.ranges.len);
@@ -1377,10 +1398,11 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(6)), first.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), first.body.get()[1]);
 
-            const second = switch_inst.cases.caseAt(1);
+            const second = cases.next() orelse return error.TestUnexpectedResult;
             try std.testing.expectEqual(@as(u32, 0), second.items.len);
             try std.testing.expectEqual(@as(u32, 0), second.ranges.len);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), second.body.get()[0]);
+            try std.testing.expect(cases.next() == null);
 
             const else_body = switch_inst.cases.elseBody();
             try std.testing.expectEqual(@as(u32, 1), else_body.len);

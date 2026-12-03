@@ -60,7 +60,7 @@ pub const DataForm = enum {
 /// bodies. Cancellation cleanup is still `.data` here; its reader keeps its own decoder.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
-const PayloadForm = enum {
+pub const PayloadForm = enum {
     data,
     ty_pl_bin,
     pl_op_bin,
@@ -374,7 +374,7 @@ const rows = [_]Row{
 
 /// Tag-indexed data-form table. The fill below is the only construction site: each tag must be named by
 /// exactly one row, and every form must own at least one row.
-const entries: [TagSets.count]DataForm = blk: {
+const data_entries: [TagSets.count]DataForm = blk: {
     var table: [TagSets.count]DataForm = @splat(.no_op);
     var assigned: [TagSets.count]bool = @splat(false);
     for (rows) |row| {
@@ -405,9 +405,9 @@ comptime {
     }
 }
 
-/// Tag-indexed payload-form table, derived from the same rows as `entries`. A row's `payload_form`
-/// defaults to `.data`, so a tag that only carries `Data` needs no third field; a fixed extra record
-/// names its form explicitly.
+/// Tag-indexed payload-form table, derived from the same rows as `data_entries`. A row's
+/// `payload_form` defaults to `.data`, so a tag that only carries `Data` needs no third field; a
+/// fixed extra record names its form explicitly.
 const payload_entries: [TagSets.count]PayloadForm = blk: {
     var table: [TagSets.count]PayloadForm = @splat(.data);
     for (rows) |row| table[@intFromEnum(row.tag)] = row.payload_form;
@@ -457,7 +457,7 @@ comptime {
 
 /// The `Air.Inst.Data` member `tag` activates.
 pub fn dataForm(tag: Air.Inst.Tag) DataForm {
-    return entries[@intFromEnum(tag)];
+    return data_entries[@intFromEnum(tag)];
 }
 
 /// The payload shape `tag` carries: the `Data` member alone, or that member plus a fixed extra

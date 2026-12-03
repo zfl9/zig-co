@@ -75,7 +75,7 @@ DOC_TABLE = "const narrow = "
 CITED_TABLE = "const code_cited = "
 WINDOW_TABLES_END = "const table = "
 SCHEMA_ROWS = "const rows = "
-SCHEMA_ENTRIES = "const entries: [TagSets.count]DataForm"
+SCHEMA_ENTRIES = "const data_entries: [TagSets.count]DataForm"
 
 # The Data member each fixed payload form decodes through. The schema's own audit enforces the same
 # pairing at compile time; this copy makes a row whose two forms disagree a gate failure even if the
@@ -138,7 +138,7 @@ def table_span(source, start_marker, end_marker):
 def schema_span(source):
     """Return the span of the schema's tag table.
 
-    `InstSchema.rows` is the single tag -> Data-member table; the entries block below it is
+    `InstSchema.rows` is the single tag -> Data-member table; the `data_entries` block below it is
     derived, so the rows are the only thing the gate reads. The markers are byte offsets via
     `SourceText.index`, matching every other span this gate hands to the expression facts.
     """
