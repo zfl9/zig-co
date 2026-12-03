@@ -810,6 +810,35 @@ PY
 expect_red airdata_form 'operand walk reads bin_op' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_form/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
+# 2c. air-data lockstep: a consumer decodes a record the schema models itself instead of asking the
+# view, which is the pairing the row exists to make impossible (the member and the record come from
+# one row, or they can disagree).
+clone_lowering airdata_raw
+python3 - "$T/airdata_raw/z_lowering/TaskDrive.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);"
+assert t.count(old) == 1
+new = "    const drive_inputs = AirView.headerOf(sema, Air.Bin, z_inst, AirView.dataOf(sema, z_inst).ty_pl.payload).data;"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_raw 'reads Bin with the raw helper' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2d. air-data lockstep: a consumer indexes the shared extra table by offset, which no window
+# proved; the same words are reachable through the decoded handle.
+clone_lowering airdata_extra
+python3 - "$T/airdata_extra/z_lowering/TaskSpawn.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "        try site.init_args.appendSlice(zcu.gpa, InstView.windowWords(Air.Inst.Ref, spawn.init_args));"
+assert t.count(old) == 1
+new = "        try site.init_args.appendSlice(zcu.gpa, @as([]const Air.Inst.Ref, @ptrCast(sema.air_extra.items[spawn.init_args.off..][0..init_args_len])));"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_extra 'reads a word of air_extra by offset' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_extra/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
 # 3. walk lockstep: a form whose member holds operands is skipped by the data half. The form switch
 # stays exhaustive either way, so only the liveness comparison sees that the tags behind it stopped
 # being walked.

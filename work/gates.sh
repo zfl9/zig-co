@@ -514,7 +514,9 @@ gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # decoded as a live reference once. `InstSchema.rows` is the single tag -> member table and a scan's
 # window is that member's size; this gate re-derives the mapping from Air.zig's tag docs and demands
 # agreement with the operand walk and with the writer citations that adjudicate the tags Air.zig
-# leaves undocumented (work/tools/gates/check-air-data-lockstep.py).
+# leaves undocumented. It also holds the read side to one decoder: a payload the schema models is
+# read through `InstView.payloadAs`, and `air_extra` is indexed only through a window the decode
+# proved (work/tools/gates/check-air-data-lockstep.py).
 gate air-data python3 "$G/check-air-data-lockstep.py"
 # Operand walk lockstep: the `InstSchema` form tables the walk decodes through must agree with
 # upstream liveness (Data member per tag), with the extra records Air.zig declares (per payload

@@ -18,7 +18,7 @@ Disagreement is a red gate, never a quiet default.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Three checks:
+Four checks:
   tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
       the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
       sweep over an empty set);
@@ -27,6 +27,12 @@ Three checks:
       optional `PayloadForm` names the form its `DataForm` can carry. The row is what consumers
       decode through, so a drift here is the silent wrong-member read the other checks exist to
       prevent.
+  payload_readers: a consumer decodes a payload the schema models through `InstView.payloadAs`
+      and reads `air_extra` only through a window the decode proved, so the `Data` member and the
+      extra record always come from the same row. Three files stay on the raw layer (the decode,
+      the raw view below it, and the rewrite walker, which hands each Ref back out) and one
+      function does (the audit, which checks a window before decoding it); a record the schema
+      does not model has no payload form and keeps its raw read.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -71,6 +77,40 @@ DATA_RECEIVER = "data"
 SCHEMA_ROWS = "const rows = "
 SCHEMA_ENTRIES = "const data_entries: [TagSets.count]DataForm"
 WRITER_CITATION = "// writer:"
+
+# The one decoder of a payload the schema models, and the raw helpers it replaces. A modeled record
+# read through the raw helper pairs the member with a record the schema never tied together, which
+# is the mistake this table exists to make impossible.
+DECODER = "payloadAs"
+RAW_HELPERS = ("headerOf", "extraData")
+
+# Reads that legitimately stay raw, and why. The modeled record set is derived from the decoder's
+# own arms, so a new payload form never needs an edit here.
+RAW_READER_FILES = {
+    # The decoder itself, whose arms are the modeled record set.
+    "InstView.zig",
+    # The raw layer: window bounds, body handles and `childrenOf`, which answer for the pass below
+    # the decode.
+    "AirView.zig",
+    # The rewrite walker reads a record field by field because it hands each Ref back out for
+    # rewriting; the decode would copy the values instead of giving it the words.
+    "Operands.zig",
+}
+RAW_READER_FUNCTIONS = {
+    # The audit checks every window against the live table before decoding, so a payload Sema wrote
+    # wrong downgrades into a named audit instead of panicking inside the view.
+    ("BodyTree.zig", "walkBody"),
+}
+
+# `air_extra` is one append-only table shared by every instruction, so a word index only means
+# something against a window the decode proved. These files are the layers that own an index.
+RAW_EXTRA_FILES = {
+    "AirView.zig",        # the raw view: window bounds and the typed header read
+    "InstView.zig",       # the decode: windows, trailing tables and the switch table
+    "Operands.zig",       # the rewrite walker: transient field pointers into the same words
+    "AirWriter.zig",      # the writer: reservations and the records it appends
+    "BodyPipeline.zig",   # rollback: restores the snapshot it took
+}
 
 # The Data member each fixed payload form decodes through. The schema's own audit enforces the same
 # pairing at compile time; this copy makes a row whose two forms disagree a gate failure even if the
@@ -204,6 +244,83 @@ def parse_walk_forms(record, source):
     return forms
 
 
+def modeled_records(expressions, record, source_set):
+    """Return the extra records the decoder decodes, as struct names.
+
+    Each arm of `InstView.payload()` reads one record through the raw helper, so the set of
+    records a consumer may not decode itself is exactly the set the decoder names. Deriving it is
+    what keeps a new payload form from needing a second list here.
+    """
+    functions = [function for function in record["functions"] if function["name"] == "payload"]
+    if len(functions) != 1:
+        sys.exit(f"FAIL: expected one payload function in the decoder, found {len(functions)}")
+    span = functions[0]["body_span"]
+    path, _line = source_set.origin(span["start"])
+    if not path.name.endswith("InstView.zig"):
+        sys.exit(f"FAIL: the payload decoder is in {path.name}, expected InstView.zig")
+    records = set()
+    for fact in expressions.calls_named(span, "headerOf"):
+        parts = expressions.parts(fact)
+        if len(parts) >= 2 and parts[1].startswith("Air."):
+            records.add(parts[1][len("Air."):])
+    if not records:
+        sys.exit("FAIL: the payload decoder names no extra record")
+    return records
+
+
+def enclosing_function(record, at):
+    """Return the innermost indexed function whose body holds one span."""
+    best = None
+    for function in record["functions"]:
+        span = function["body_span"]
+        if span["start"] <= at and at < span["end"]:
+            if best is None or span["start"] >= best["body_span"]["start"]:
+                best = function
+    return best
+
+
+def payload_reader_problems(source_set, modeled):
+    """Report raw reads of a modeled payload and raw indexes into `air_extra`.
+
+    Two shapes stay legitimate: a record the schema does not model (the label/jump id headers,
+    which carry no operand and no window) and the audit walk, which must test a window before it
+    decodes one. Everything else goes through `InstView.payloadAs`, so the member and the record
+    come from one row.
+    """
+    record = source_set.record
+    text = source_set.source
+    expressions = Expressions(record, text)
+    whole = text.whole()
+    problems = []
+    for helper in RAW_HELPERS:
+        for fact in expressions.calls_named(whole, helper):
+            parts = expressions.parts(fact)
+            name = next((part[len("Air."):] for part in parts if part.startswith("Air.")), None)
+            if name is None or name not in modeled:
+                continue
+            path, line = source_set.origin(fact["span"]["start"])
+            function = enclosing_function(record, fact["span"]["start"])
+            function_name = function["name"] if function else "<file>"
+            if path.name in RAW_READER_FILES:
+                continue
+            if (path.name, function_name) in RAW_READER_FUNCTIONS:
+                continue
+            problems.append(
+                f"{path.name}:{line}: {function_name}() reads {name} with the raw helper, "
+                f"the schema models it: use {DECODER}"
+            )
+    for fact in expressions.of_kind(whole, "index"):
+        if not expressions.text(fact["base"]).endswith("air_extra.items"):
+            continue
+        path, line = source_set.origin(fact["span"]["start"])
+        if path.name in RAW_EXTRA_FILES:
+            continue
+        problems.append(
+            f"{path.name}:{line}: reads a word of air_extra by offset, no window proves it"
+        )
+    return problems
+
+
 def main(argv: list[str]) -> int:
     # The two source paths may be overridden for fault injection: a doctored copy has to
     # make this gate name the drift, which is the only evidence the check is live. The
@@ -228,6 +345,7 @@ def main(argv: list[str]) -> int:
         expressions, schema_span(lower_text), lower_text
     )
     walk_forms = parse_walk_forms(source_record, lower_text)
+    modeled = modeled_records(expressions, source_record, source_set)
 
     if len(docs) < MIN_TAGS:
         print(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}",
@@ -242,7 +360,7 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
 
-    problems = []
+    problems = payload_reader_problems(source_set, modeled)
     schema_forms = set(schema.values())
     for form in sorted(set(walk_forms) - schema_forms):
         problems.append(f"{form}: operand walk decodes a form InstSchema never assigns")
@@ -285,7 +403,7 @@ def main(argv: list[str]) -> int:
         f"air data lockstep OK: tags={len(docs)} narrow={narrow_rows} "
         f"cited={sum(1 for cited in schema_cited.values() if cited)} schema={len(schema)} "
         f"payloads={sum(1 for payload in schema_payloads.values() if payload != 'data')} "
-        f"forms={len(walk_forms)}"
+        f"forms={len(walk_forms)} modeled={len(modeled)}"
     )
     return 0
 

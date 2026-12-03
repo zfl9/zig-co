@@ -259,13 +259,29 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `operand = .none`，liveness 也不读该成员，走查多读一个空槽是安全方向（多读只会让值活得更久），
   `walk` 门用 `LIVENESS_SILENT` 从 `Sema.zig` 的 writer 证明槽为空。`Shape.instruction` 因此失去
   唯一由程序形状产生的来源，改归 `internal.check.operand_walk`（走查覆盖自检的 ICE note）。
+  载荷消费者已迁移（`InstView.payloadAs`）：`LoweredTry`、`Delivery`、`TaskDrive`、
+  `EmissionOrder`（spawn first call）、`Emitter`（cond 提示）、`EmittedBody`（struct field）、
+  `AllocStorage`（bin 与两种 field-pointer）、`CallSite`/`TaskSpawn`（实参表走窗口与按位读，
+  不再绑定 `air_extra` 切片）、`InstLoc`（两条镜像体走查、cond/try/switch 臂、cleanup 与
+  单体容器）、`BodyTree`（注册、按 id 回读、switch 臂）。`z_call` 头成为 `ty_pl_z_call` 载荷
+  形式（5 处 cleanup 区间解码收口，空区间用 null 表达 `cleanup_len == 0` 的契约），
+  `SwitchCase` 带 case 下标。`BodyTree.walkBody` 仍走 raw 层：它先对 live 表证明窗口再解码，
+  这样 Sema 写坏的载荷是具名审计而不是视图内 panic。`air-data` 新增 `payload_readers`：schema
+  建模的记录只经 `payloadAs` 读取、`air_extra` 只在 decode 证明过的窗口上按下标读（白名单：
+  `InstView`/`AirView`/`Operands` 三个 raw 层文件与 `BodyTree.walkBody` 一个函数），牙齿 2 例
+  （raw `headerOf` 与裸 `air_extra` 下标）。
+  仍留 raw 读取的还有 switch 派发（`unwrapSwitch` 的 case 项/提示权重是语义比较，
+  不是载荷窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模，`headerOf` 即其
+  类型化读取）。
   验证（2026-12-03，build 指纹
-  `7ef55301214629a153a997150268275d89d89bca7c89abf159ce5ec4e8c1c2d7`）：全量 `run-tests`
-  773/773、`run-reject` 124/124；`run-unit` 143/143（`z_lowering` 过滤 94/94；新增的 1 例是
-  “空操作数槽的 builtin 按 modeled 走”）；`gates` pass=54 red=0 skip=0；牙齿 166/166；
-  `run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含 `@wasmMemorySize`）。
-  待收尾：写路径的 `InstWriter` 只是记录项，未决定；`InstView.payload()` 仍只有审计与探针在读，
-  等 consumer 迁移时再收口。同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
+  `cd57de9a726134fa27a3736c2cc94e104953e0ff8e881e22f6e0910a1f7cd754`）：全量 `run-tests`
+  773/773、`run-reject` 124/124；`run-unit` 144/144（`z_lowering` 过滤 95/95；新增 2 例：
+  “空操作数槽的 builtin 按 modeled 走”和 `z_call` 清理窗口的空/非空解码）；`gates` pass=54
+  red=0 skip=0；牙齿 168/168；`run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含
+  `@wasmMemorySize`）。
+  待收尾：写路径的 `InstWriter` 只是记录项，未决定（`InstLoc.writeSwitchBody`/`writeCleanupBody`
+  仍按 raw 记录重序列化；`writeCondArmBody` 与 `writeValueContainerBody` 已改读视图）。
+  同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
 
 ### SuspensionGraph 查询接口的表示边界
 

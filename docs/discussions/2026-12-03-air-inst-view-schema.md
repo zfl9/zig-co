@@ -313,10 +313,12 @@ fork z tag 的行一起对账；能生成就生成，生成文件必须可复现
 
 ### 4.4 建议的 boundary 纪律
 
-- 除 `InstView`/`InstSchema` 外，pass 源码不得直接读 `Air.Inst.Data` 的成员或 `air_extra` 的
-  任意 word；`AirView`/`AirWriter` 是受控的底层，允许它们持有原始视图。
-- 用 lint/gate 检查 `Air.Inst.Data` 与 `Sema.air_extra` 的直接成员访问，allowlist 只留
-  `InstView`、`AirView`、`AirWriter`、`InstSchema`。这样“新增代码绕过视图”也会变红。
+- 已落：schema 建模的载荷记录只经 `InstView.payloadAs` 解码，`air_extra` 只在 decode 证明过的
+  窗口上按下标读；`check-air-data-lockstep.py` 的 `payload_readers` 为此变红，白名单只有
+  `InstView`/`AirView`/`Operands` 三个 raw 层文件与 `BodyTree.walkBody` 一个函数（每个都有
+  “为什么必须 raw”的注释）。
+- 未做：`Air.Inst.Data` 的**成员**读（`ty_op.ty`、`bin_op.lhs` 这类标量叶子）没有统一入口；
+  83 处仍按 tag 臂直接读。它们是类型检查过的字段读，风险不同于“读错窗口”，暂不设门。
 - schema 表与 `InstView` 的解码是 review 的第一站；其它文件只按 form 读，不再出现 tag 目录。
 
 ## 5. 这套模式能增强哪些现有逻辑
@@ -478,8 +480,13 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 待收尾：
 
-- 写路径的 `InstWriter` 只是记录项，未决定；`InstView.payload()` 目前只有审计与探针在读，
-  consumer 迁移（`AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc` 的载荷解码）时再收口。
+- consumer 已按视图读取：`payloadAs` 覆盖 `LoweredTry`/`Delivery`/`TaskDrive`/`EmissionOrder`/
+  `Emitter`/`EmittedBody`/`AllocStorage`/`CallSite`/`TaskSpawn`/`InstLoc`/`BodyTree` 的载荷解码，
+  `z_call` 头成为 `ty_pl_z_call` 形式。`BodyTree.walkBody` 是唯一有意留在 raw 层的读点（先证明
+  窗口再解码，写坏的载荷降级为具名审计而非视图内 panic），`air-data` 的 `payload_readers` 把这条
+  边界钉住。
+- 仍走 raw 读取的两类：switch 派发（`unwrapSwitch` 的 case 项与提示权重是语义比较，不是载荷
+  窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模）。
 - `Operands` 的 tag 目录已退役：`visit` 只读一次 tag 做 `dataForm`/`payloadForm` 两次查询，
   `visitDataHalf`/`visitExtraHalf` 各 18/22 个 form 臂；`visitExtra` 不复存在。
 
