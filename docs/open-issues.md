@@ -194,7 +194,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
+**162/162**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
 本水线的 preheader 锚点日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
 load 事件覆盖 `param-load`（含 `cleanup_entry` 行）、`register-value-load`、`call-result-load`、
 `resume-value-load`、`value-container-load` 与 `alloc-load`；`.direct` call result 没有 pass load，

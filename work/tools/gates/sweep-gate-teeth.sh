@@ -3327,6 +3327,107 @@ PY
         python3 "$TOOLS/check-value-container-load.py" "$T/value_container_load_ir_frame"
 fi
 
+# Value-container cleanup entry: the gate's cleanup branch requires exactly one container load in
+# the cancel guard's target subtree and that it stands at the target block. Duplicate the entry load
+# inside that subtree; the gate must report the second load rather than accept the shape.
+prepare value_container_load_cleanup
+if [ -z "$value_container_run" ]; then
+    echo "SWEEP SKIP value_container_load_cleanup: no work/log/gate-value-container-load run (run ./work/gates.sh --only value-container-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$value_container_run/." "$T/value_container_load_cleanup/"
+    python3 - "$T/value_container_load_cleanup" "$PROJ_ROOT/work/tools/lib" <<'PY'
+import pathlib, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[2])
+import ir_facts
+root = pathlib.Path(sys.argv[1])
+case = "cancel-cleanup-value-container-two-reads"
+ir_path = root / f"t_{case}.pre.ll"
+text = ir_path.read_text(errors="replace")
+body = ir_facts.function_body(text, f"{case}.worker")
+if body is None:
+    sys.exit("missing the cleanup pin's worker body")
+targets = ir_facts.cancel_guard_targets(body)
+if not targets:
+    sys.exit("the cleanup pin has no cancel guard target")
+fields = ir_facts.field_access(body)
+containers = [field for field, (stores, _) in fields.items() if len(stores) >= 2]
+if len(containers) != 1:
+    sys.exit(f"expected one multi-delivery frame field, found {sorted(containers)}")
+field = containers[0]
+slot_pointers = {result for result, index in ir_facts.frame_fields(body)[1].items() if index == field}
+lines = text.splitlines(True)
+body_line = text[: text.index(body)].count("\n")
+labels = {f"{target}:" for target in targets}
+for index in range(body_line, len(lines)):
+    if lines[index].strip() not in labels:
+        continue
+    for cursor in range(index + 1, len(lines)):
+        if lines[cursor].strip().endswith(":"):
+            break
+        load = ir_facts.LOAD.match(lines[cursor])
+        if load is None or load.group(2) not in slot_pointers:
+            continue
+        lines.insert(cursor + 1, lines[cursor])
+        ir_path.write_text("".join(lines))
+        break
+    else:
+        continue
+    break
+else:
+    sys.exit("the cleanup target block no longer holds the container load")
+PY
+    expect_red value_container_load_cleanup 'the cleanup subtree carries 2 container loads' \
+        python3 "$TOOLS/check-value-container-load.py" "$T/value_container_load_cleanup"
+fi
+
+# Value-container cleanup refusal: a container defined inside the cleanup must not get an entry
+# load. Move one of its arm loads to the cancel guard's target block; the gate must report the load
+# at the entry rather than accept it.
+prepare value_container_load_cleanup_refused
+if [ -z "$value_container_run" ]; then
+    echo "SWEEP SKIP value_container_load_cleanup_refused: no work/log/gate-value-container-load run (run ./work/gates.sh --only value-container-load first)"
+    skip=$((skip + 1))
+else
+    cp -R "$value_container_run/." "$T/value_container_load_cleanup_refused/"
+    python3 - "$T/value_container_load_cleanup_refused" "$PROJ_ROOT/work/tools/lib" <<'PY'
+import pathlib, re, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[2])
+import ir_facts
+root = pathlib.Path(sys.argv[1])
+case = "cancel-cleanup-value-container-inner-delivery"
+ir_path = root / f"t_{case}.pre.ll"
+text = ir_path.read_text(errors="replace")
+body = ir_facts.function_body(text, f"{case}.worker")
+if body is None:
+    sys.exit("missing the inner-delivery pin's worker body")
+targets = ir_facts.cancel_guard_targets(body)
+if not targets:
+    sys.exit("the inner-delivery pin has no cancel guard target")
+allocas = set(re.findall(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*alloca\b", body, re.MULTILINE))
+lines = text.splitlines(True)
+body_line = text[: text.index(body)].count("\n")
+labels = {f"{target}:" for target in targets}
+for index in range(body_line, len(lines)):
+    load = ir_facts.LOAD.match(lines[index])
+    if load is None or load.group(2) not in allocas:
+        continue
+    moved = lines.pop(index)
+    target_line = next((at for at in range(body_line, len(lines)) if lines[at].strip() in labels), None)
+    if target_line is None:
+        sys.exit("the cancel target block disappeared while moving the arm load")
+    lines.insert(target_line + 1, moved)
+    ir_path.write_text("".join(lines))
+    break
+else:
+    sys.exit("the inner-delivery pin no longer loads through an alloca")
+PY
+    expect_red value_container_load_cleanup_refused 'stands at the cleanup entry' \
+        python3 "$TOOLS/check-value-container-load.py" "$T/value_container_load_cleanup_refused"
+fi
+
 # Alloc load forwarding: the gate's subject is the number of loads through the one-store local, so a
 # second load is the regression it must catch. The run directory is the gate's own (a prior
 # `./work/gates.sh --only alloc-load` run).
