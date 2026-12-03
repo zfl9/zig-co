@@ -1,0 +1,391 @@
+//! The single tag -> `Air.Inst.Data` member table for the lowering pass.
+//!
+//! `Air.Inst` stores `tag` and `data` as separate fields and `Data` is an untagged union, so
+//! nothing in the type system ties a tag to the member its writer filled. Every consumer that
+//! decodes a payload would otherwise restate that mapping, and a consumer reading the wrong member
+//! keeps compiling. This file states the mapping once: `rows` assigns every `Air.Inst.Tag` to
+//! exactly one `DataForm`, the comptime audits below turn a missing or duplicate assignment into a
+//! build error, and `dataForm` is the only query consumers use.
+//!
+//! `DataForm` members are named exactly after the `Air.Inst.Data` members: `AirView.DataView`
+//! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
+//! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
+//! covers the `Data` half of the payload only. Extra records, their trailing windows and body-index
+//! tables are a separate table; until that one lands, extra readers keep their own decoders.
+//!
+//! A row is one tag, not a group: the tags that share a form mean different things, and a shared
+//! group would make the gate parse a nested array instead of two enum literals. The form sections
+//! below are comments, not a second index. A skipped tag still has an active member, so it is
+//! assigned here like any other; leaving it out would let a consumer read the wrong bytes just as
+//! silently as a wrong arm. The assignments agree with `Air.zig`'s "Uses the `X` field." docs and
+//! with the operand walk's first member read; `check-air-data-lockstep.py` compares all three.
+
+const std = @import("std");
+const Air = @import("../Air.zig");
+const TagSets = @import("./TagSets.zig");
+
+/// The active `Air.Inst.Data` member of one tag, named exactly as the union member so
+/// `@FieldType(Air.Inst.Data, @tagName(form))` is the decode type.
+pub const DataForm = enum {
+    no_op,
+    un_op,
+    bin_op,
+    ty,
+    arg,
+    ty_op,
+    ty_pl,
+    br,
+    repeat,
+    pl_op,
+    dbg_stmt,
+    atomic_load,
+    prefetch,
+    reduce,
+    vector_store_elem,
+    ty_nav,
+    inferred_alloc_comptime,
+    inferred_alloc,
+};
+
+comptime {
+    if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != TagSets.count) {
+        @compileError("Air.Inst.Tag count and TagSets.count disagree");
+    }
+    const data_fields = @typeInfo(Air.Inst.Data).@"union".fields;
+    const form_fields = @typeInfo(DataForm).@"enum".fields;
+    if (data_fields.len != form_fields.len) {
+        @compileError("DataForm does not cover every Air.Inst.Data member");
+    }
+    for (data_fields) |field| {
+        if (!@hasField(DataForm, field.name)) {
+            @compileError("DataForm is missing Air.Inst.Data member: " ++ field.name);
+        }
+    }
+    for (form_fields) |field| {
+        if (!@hasField(Air.Inst.Data, field.name)) {
+            @compileError("DataForm member is not an Air.Inst.Data member: " ++ field.name);
+        }
+    }
+}
+
+const Row = struct {
+    tag: Air.Inst.Tag,
+    form: DataForm,
+};
+
+/// Every `Air.Inst.Tag`, with the `Air.Inst.Data` member its writer fills.
+const rows = [_]Row{
+    // no_op
+    .{ .tag = .trap, .form = .no_op },
+    .{ .tag = .breakpoint, .form = .no_op },
+    .{ .tag = .ret_addr, .form = .no_op },
+    .{ .tag = .frame_addr, .form = .no_op },
+    .{ .tag = .dbg_empty_stmt, .form = .no_op },
+    .{ .tag = .unreach, .form = .no_op },
+
+    // un_op
+    .{ .tag = .sqrt, .form = .un_op },
+    .{ .tag = .sin, .form = .un_op },
+    .{ .tag = .cos, .form = .un_op },
+    .{ .tag = .tan, .form = .un_op },
+    .{ .tag = .exp, .form = .un_op },
+    .{ .tag = .exp2, .form = .un_op },
+    .{ .tag = .log, .form = .un_op },
+    .{ .tag = .log2, .form = .un_op },
+    .{ .tag = .log10, .form = .un_op },
+    .{ .tag = .floor, .form = .un_op },
+    .{ .tag = .ceil, .form = .un_op },
+    .{ .tag = .round, .form = .un_op },
+    .{ .tag = .trunc_float, .form = .un_op },
+    .{ .tag = .neg, .form = .un_op },
+    .{ .tag = .neg_optimized, .form = .un_op },
+    .{ .tag = .is_null, .form = .un_op },
+    .{ .tag = .is_non_null, .form = .un_op },
+    .{ .tag = .is_null_ptr, .form = .un_op },
+    .{ .tag = .is_non_null_ptr, .form = .un_op },
+    .{ .tag = .is_err, .form = .un_op },
+    .{ .tag = .is_non_err, .form = .un_op },
+    .{ .tag = .is_err_ptr, .form = .un_op },
+    .{ .tag = .is_non_err_ptr, .form = .un_op },
+    .{ .tag = .ret, .form = .un_op },
+    .{ .tag = .ret_safe, .form = .un_op },
+    .{ .tag = .ret_load, .form = .un_op },
+    .{ .tag = .is_named_enum_value, .form = .un_op },
+    .{ .tag = .tag_name, .form = .un_op },
+    .{ .tag = .error_name, .form = .un_op },
+    .{ .tag = .cmp_lt_errors_len, .form = .un_op },
+    .{ .tag = .set_err_return_trace, .form = .un_op },
+    .{ .tag = .c_va_end, .form = .un_op },
+
+    // bin_op
+    .{ .tag = .add, .form = .bin_op },
+    .{ .tag = .add_safe, .form = .bin_op },
+    .{ .tag = .add_optimized, .form = .bin_op },
+    .{ .tag = .add_wrap, .form = .bin_op },
+    .{ .tag = .add_sat, .form = .bin_op },
+    .{ .tag = .sub, .form = .bin_op },
+    .{ .tag = .sub_safe, .form = .bin_op },
+    .{ .tag = .sub_optimized, .form = .bin_op },
+    .{ .tag = .sub_wrap, .form = .bin_op },
+    .{ .tag = .sub_sat, .form = .bin_op },
+    .{ .tag = .mul, .form = .bin_op },
+    .{ .tag = .mul_safe, .form = .bin_op },
+    .{ .tag = .mul_optimized, .form = .bin_op },
+    .{ .tag = .mul_wrap, .form = .bin_op },
+    .{ .tag = .mul_sat, .form = .bin_op },
+    .{ .tag = .div_float, .form = .bin_op },
+    .{ .tag = .div_float_optimized, .form = .bin_op },
+    .{ .tag = .div_trunc, .form = .bin_op },
+    .{ .tag = .div_trunc_optimized, .form = .bin_op },
+    .{ .tag = .div_floor, .form = .bin_op },
+    .{ .tag = .div_floor_optimized, .form = .bin_op },
+    .{ .tag = .div_exact, .form = .bin_op },
+    .{ .tag = .div_exact_optimized, .form = .bin_op },
+    .{ .tag = .rem, .form = .bin_op },
+    .{ .tag = .rem_optimized, .form = .bin_op },
+    .{ .tag = .mod, .form = .bin_op },
+    .{ .tag = .mod_optimized, .form = .bin_op },
+    .{ .tag = .max, .form = .bin_op },
+    .{ .tag = .min, .form = .bin_op },
+    .{ .tag = .bit_and, .form = .bin_op },
+    .{ .tag = .bit_or, .form = .bin_op },
+    .{ .tag = .shr, .form = .bin_op },
+    .{ .tag = .shr_exact, .form = .bin_op },
+    .{ .tag = .shl, .form = .bin_op },
+    .{ .tag = .shl_exact, .form = .bin_op },
+    .{ .tag = .shl_sat, .form = .bin_op },
+    .{ .tag = .xor, .form = .bin_op },
+    .{ .tag = .cmp_lt, .form = .bin_op },
+    .{ .tag = .cmp_lt_optimized, .form = .bin_op },
+    .{ .tag = .cmp_lte, .form = .bin_op },
+    .{ .tag = .cmp_lte_optimized, .form = .bin_op },
+    .{ .tag = .cmp_eq, .form = .bin_op },
+    .{ .tag = .cmp_eq_optimized, .form = .bin_op },
+    .{ .tag = .cmp_gte, .form = .bin_op },
+    .{ .tag = .cmp_gte_optimized, .form = .bin_op },
+    .{ .tag = .cmp_gt, .form = .bin_op },
+    .{ .tag = .cmp_gt_optimized, .form = .bin_op },
+    .{ .tag = .cmp_neq, .form = .bin_op },
+    .{ .tag = .cmp_neq_optimized, .form = .bin_op },
+    .{ .tag = .bool_and, .form = .bin_op },
+    .{ .tag = .bool_or, .form = .bin_op },
+    .{ .tag = .store, .form = .bin_op },
+    .{ .tag = .store_safe, .form = .bin_op },
+    .{ .tag = .set_union_tag, .form = .bin_op },
+    .{ .tag = .array_elem_val, .form = .bin_op },
+    .{ .tag = .slice_elem_val, .form = .bin_op },
+    .{ .tag = .ptr_elem_val, .form = .bin_op },
+    .{ .tag = .memset, .form = .bin_op },
+    .{ .tag = .memset_safe, .form = .bin_op },
+    .{ .tag = .memcpy, .form = .bin_op },
+    .{ .tag = .memmove, .form = .bin_op },
+    .{ .tag = .atomic_store_unordered, .form = .bin_op },
+    .{ .tag = .atomic_store_monotonic, .form = .bin_op },
+    .{ .tag = .atomic_store_release, .form = .bin_op },
+    .{ .tag = .atomic_store_seq_cst, .form = .bin_op },
+
+    // ty
+    .{ .tag = .alloc, .form = .ty },
+    .{ .tag = .ret_ptr, .form = .ty },
+    .{ .tag = .err_return_trace, .form = .ty },
+    .{ .tag = .c_va_start, .form = .ty },
+
+    // arg
+    .{ .tag = .arg, .form = .arg },
+
+    // ty_op
+    .{ .tag = .not, .form = .ty_op },
+    .{ .tag = .bitcast, .form = .ty_op },
+    .{ .tag = .clz, .form = .ty_op },
+    .{ .tag = .ctz, .form = .ty_op },
+    .{ .tag = .popcount, .form = .ty_op },
+    .{ .tag = .byte_swap, .form = .ty_op },
+    .{ .tag = .bit_reverse, .form = .ty_op },
+    .{ .tag = .abs, .form = .ty_op },
+    .{ .tag = .load, .form = .ty_op },
+    .{ .tag = .fptrunc, .form = .ty_op },
+    .{ .tag = .fpext, .form = .ty_op },
+    .{ .tag = .intcast, .form = .ty_op },
+    .{ .tag = .intcast_safe, .form = .ty_op },
+    .{ .tag = .trunc, .form = .ty_op },
+    .{ .tag = .optional_payload, .form = .ty_op },
+    .{ .tag = .optional_payload_ptr, .form = .ty_op },
+    .{ .tag = .optional_payload_ptr_set, .form = .ty_op },
+    .{ .tag = .wrap_optional, .form = .ty_op },
+    .{ .tag = .unwrap_errunion_payload, .form = .ty_op },
+    .{ .tag = .unwrap_errunion_err, .form = .ty_op },
+    .{ .tag = .unwrap_errunion_payload_ptr, .form = .ty_op },
+    .{ .tag = .unwrap_errunion_err_ptr, .form = .ty_op },
+    .{ .tag = .errunion_payload_ptr_set, .form = .ty_op },
+    .{ .tag = .wrap_errunion_payload, .form = .ty_op },
+    .{ .tag = .wrap_errunion_err, .form = .ty_op },
+    .{ .tag = .struct_field_ptr_index_0, .form = .ty_op },
+    .{ .tag = .struct_field_ptr_index_1, .form = .ty_op },
+    .{ .tag = .struct_field_ptr_index_2, .form = .ty_op },
+    .{ .tag = .struct_field_ptr_index_3, .form = .ty_op },
+    .{ .tag = .get_union_tag, .form = .ty_op },
+    .{ .tag = .slice_len, .form = .ty_op },
+    .{ .tag = .slice_ptr, .form = .ty_op },
+    .{ .tag = .ptr_slice_len_ptr, .form = .ty_op },
+    .{ .tag = .ptr_slice_ptr_ptr, .form = .ty_op },
+    .{ .tag = .array_to_slice, .form = .ty_op },
+    .{ .tag = .int_from_float, .form = .ty_op },
+    .{ .tag = .int_from_float_optimized, .form = .ty_op },
+    .{ .tag = .int_from_float_safe, .form = .ty_op },
+    .{ .tag = .int_from_float_optimized_safe, .form = .ty_op },
+    .{ .tag = .float_from_int, .form = .ty_op },
+    .{ .tag = .splat, .form = .ty_op },
+    .{ .tag = .error_set_has_value, .form = .ty_op },
+    .{ .tag = .addrspace_cast, .form = .ty_op },
+    .{ .tag = .c_va_arg, .form = .ty_op },
+    .{ .tag = .c_va_copy, .form = .ty_op },
+    .{ .tag = .z_yield, .form = .ty_op },
+    .{ .tag = .z_task, .form = .ty_op },
+
+    // ty_pl
+    .{ .tag = .ptr_add, .form = .ty_pl },
+    .{ .tag = .ptr_sub, .form = .ty_pl },
+    .{ .tag = .add_with_overflow, .form = .ty_pl },
+    .{ .tag = .sub_with_overflow, .form = .ty_pl },
+    .{ .tag = .mul_with_overflow, .form = .ty_pl },
+    .{ .tag = .shl_with_overflow, .form = .ty_pl },
+    .{ .tag = .assembly, .form = .ty_pl },
+    .{ .tag = .block, .form = .ty_pl },
+    .{ .tag = .loop, .form = .ty_pl },
+    .{ .tag = .cmp_vector, .form = .ty_pl },
+    .{ .tag = .cmp_vector_optimized, .form = .ty_pl },
+    .{ .tag = .try_ptr, .form = .ty_pl },
+    .{ .tag = .try_ptr_cold, .form = .ty_pl },
+    .{ .tag = .dbg_inline_block, .form = .ty_pl },
+    .{ .tag = .struct_field_ptr, .form = .ty_pl },
+    .{ .tag = .struct_field_val, .form = .ty_pl },
+    .{ .tag = .slice, .form = .ty_pl },
+    .{ .tag = .slice_elem_ptr, .form = .ty_pl },
+    .{ .tag = .ptr_elem_ptr, .form = .ty_pl },
+    .{ .tag = .shuffle_one, .form = .ty_pl },
+    .{ .tag = .shuffle_two, .form = .ty_pl },
+    .{ .tag = .cmpxchg_weak, .form = .ty_pl },
+    .{ .tag = .cmpxchg_strong, .form = .ty_pl },
+    .{ .tag = .aggregate_init, .form = .ty_pl },
+    .{ .tag = .union_init, .form = .ty_pl },
+    .{ .tag = .field_parent_ptr, .form = .ty_pl },
+    .{ .tag = .save_err_return_trace_index, .form = .ty_pl },
+    .{ .tag = .z_call, .form = .ty_pl },
+    .{ .tag = .z_spawn, .form = .ty_pl },
+    .{ .tag = .z_resume, .form = .ty_pl },
+    .{ .tag = .z_cancel, .form = .ty_pl },
+    .{ .tag = .z_label, .form = .ty_pl },
+    .{ .tag = .z_br, .form = .ty_pl },
+
+    // br
+    .{ .tag = .br, .form = .br },
+    .{ .tag = .switch_dispatch, .form = .br },
+
+    // repeat
+    .{ .tag = .repeat, .form = .repeat },
+
+    // pl_op
+    .{ .tag = .call, .form = .pl_op },
+    .{ .tag = .call_always_tail, .form = .pl_op },
+    .{ .tag = .call_never_tail, .form = .pl_op },
+    .{ .tag = .call_never_inline, .form = .pl_op },
+    .{ .tag = .cond_br, .form = .pl_op },
+    .{ .tag = .switch_br, .form = .pl_op },
+    .{ .tag = .loop_switch_br, .form = .pl_op },
+    .{ .tag = .@"try", .form = .pl_op },
+    .{ .tag = .try_cold, .form = .pl_op },
+    .{ .tag = .dbg_var_ptr, .form = .pl_op },
+    .{ .tag = .dbg_var_val, .form = .pl_op },
+    .{ .tag = .dbg_arg_inline, .form = .pl_op },
+    .{ .tag = .select, .form = .pl_op },
+    .{ .tag = .atomic_rmw, .form = .pl_op },
+    .{ .tag = .mul_add, .form = .pl_op },
+    .{ .tag = .wasm_memory_size, .form = .pl_op },
+    .{ .tag = .wasm_memory_grow, .form = .pl_op },
+    .{ .tag = .work_item_id, .form = .pl_op },
+    .{ .tag = .work_group_size, .form = .pl_op },
+    .{ .tag = .work_group_id, .form = .pl_op },
+    .{ .tag = .z_cond_br, .form = .pl_op },
+
+    // dbg_stmt
+    .{ .tag = .dbg_stmt, .form = .dbg_stmt },
+
+    // atomic_load
+    .{ .tag = .atomic_load, .form = .atomic_load },
+
+    // prefetch
+    .{ .tag = .prefetch, .form = .prefetch },
+
+    // reduce
+    .{ .tag = .reduce, .form = .reduce },
+    .{ .tag = .reduce_optimized, .form = .reduce },
+
+    // vector_store_elem
+    .{ .tag = .vector_store_elem, .form = .vector_store_elem },
+
+    // ty_nav
+    .{ .tag = .runtime_nav_ptr, .form = .ty_nav },
+
+    // inferred_alloc_comptime
+    .{ .tag = .inferred_alloc_comptime, .form = .inferred_alloc_comptime },
+
+    // inferred_alloc
+    .{ .tag = .inferred_alloc, .form = .inferred_alloc },
+};
+
+/// Tag-indexed form table. The fill below is the only construction site: each tag must be named by
+/// exactly one row, and every form must own at least one row.
+const entries: [TagSets.count]DataForm = blk: {
+    var table: [TagSets.count]DataForm = @splat(.no_op);
+    var assigned: [TagSets.count]bool = @splat(false);
+    for (rows) |row| {
+        const idx = @intFromEnum(row.tag);
+        if (assigned[idx]) {
+            @compileError("tag assigned to more than one DataForm: " ++ @tagName(row.tag));
+        }
+        assigned[idx] = true;
+        table[idx] = row.form;
+    }
+    for (assigned, 0..) |is_assigned, idx| {
+        if (!is_assigned) {
+            @compileError("tag has no DataForm assignment: " ++
+                @tagName(@as(Air.Inst.Tag, @enumFromInt(idx))));
+        }
+    }
+    break :blk table;
+};
+
+comptime {
+    var used: [@typeInfo(DataForm).@"enum".fields.len]bool = @splat(false);
+    for (rows) |row| used[@intFromEnum(row.form)] = true;
+    for (used, 0..) |is_used, idx| {
+        if (!is_used) {
+            @compileError("DataForm has no tag row: " ++
+                @tagName(@as(DataForm, @enumFromInt(idx))));
+        }
+    }
+}
+
+/// The `Air.Inst.Data` member `tag` activates.
+pub fn dataForm(tag: Air.Inst.Tag) DataForm {
+    return entries[@intFromEnum(tag)];
+}
+
+test "every tag has a data form and every form has a tag" {
+    var seen: [@typeInfo(DataForm).@"enum".fields.len]bool = @splat(false);
+    for (0..@typeInfo(Air.Inst.Tag).@"enum".fields.len) |idx| {
+        const form = dataForm(@enumFromInt(idx));
+        seen[@intFromEnum(form)] = true;
+    }
+    for (seen) |used| try std.testing.expect(used);
+}
+
+test "the schema names the members the walk decodes through a tag switch" {
+    try std.testing.expectEqual(DataForm.ty_pl, dataForm(.try_ptr));
+    try std.testing.expectEqual(DataForm.ty_pl, dataForm(.z_label));
+    try std.testing.expectEqual(DataForm.pl_op, dataForm(.@"try"));
+    try std.testing.expectEqual(DataForm.ty_op, dataForm(.struct_field_ptr_index_0));
+    try std.testing.expectEqual(DataForm.bin_op, dataForm(.atomic_store_seq_cst));
+    try std.testing.expectEqual(DataForm.dbg_stmt, dataForm(.dbg_stmt));
+    try std.testing.expectEqual(DataForm.no_op, dataForm(.trap));
+}

@@ -1,7 +1,9 @@
 # AIR 操作数载荷视图：单点 schema 与 Data/extra 漏参考审计
 
 > **记录日期**：2026-12-03。
-> **状态**：设计提案（open，未排期）；不是已裁定方案，也不改变当前 load 主线与 zfn 调试信息的顺序。
+> **状态**：设计提案（open，实施中）。用户裁定 2026-12-03 先落地；第一刀已落：只读
+> `InstSchema`（tag → `Air.Inst.Data` 成员）＋ `AirView.DataView`，`fieldPtrOf` 已切换，
+> `check-air-data-lockstep.py` 已增加 `Air.zig` 文档、`InstSchema.rows` 与 walker 的三方对账。
 > **性质**：讨论档，供设计与实施参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
 > `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
 > **关联**：`docs/open-issues.md` 的同名条目；`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4
@@ -427,7 +429,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 建议顺序：
 
-1. 只读 `InstSchema` + `InstView`，先实现 `rawData()`/`rawExtra()` 与 `Window`；`Operands` 暂不切换。
+1. 只读 `InstSchema`（tag → `Data` 成员）与 `InstView.data()`／`DataView`；`rawExtra()` 与
+   `Window` 随 extra 切片落地；`Operands` 暂不切换。
 2. 增加合并的 `payload()`，先让 `Operands` 的 Data 部分走它；extra 先用旧 arm 做对照。
 3. `payload()` 覆盖 extra；`try_ptr`、`UnionInit`、`Call`、`ZSpawn`、`Asm`、`Shuffle` 作为首批形状。
 4. 审计扩展到 schema 窗口；更新日志字段与门。
@@ -443,7 +446,19 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？审计只查标注完整性还是也扫？
 - `payload_kind`/offset 的日志字段与 `failure-handling.md` 的更新范围。
 - 是否允许 `AirView`/`AirWriter` 之外直接读 `Data`/`air_extra`；如何写 lint/gate。
+- 写路径是否引入 `InstWriter`（与 `AirWriter` 对仗、由 schema 派生的写视图）？用户 2026-12-03
+  提出，待评估；当前 `replace` 仍走 `Operands` 的 transient 字段指针，`InstView` 只读。
 - 迁移期两套表的并存期限；旧 gate 何时退役。
+
+**已定（用户裁定 2026-12-03）**：
+
+- schema 手写 + gate 对账，不引入生成器；`DataForm` 成员名与 `Air.Inst.Data` 成员名相同。
+- 文件边界：`InstSchema.zig` 是叶；`InstView`／`DataView` 先放 `AirView.zig`，复用现有
+  `headerOf`／`windowFits`；extra 窗口切片时再评估是否拆分或下沉窗口原语。
+- `InstView` 只读；`replace` 继续走 `Operands` 的 transient 字段指针；`InstWriter` 只记录，
+  不决定。
+- 漏参考审计维持默认常开；`switch_br` 的 items/ranges 在 extra 切片中按 `non_operand_ref`
+  标注，不当作 operand miss。
 
 ## 10. 源码与文档锚点
 
@@ -452,8 +467,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/`visitExtra`/
   `visitFixedRefs`/`leadingRefCount`、`PayloadWindow`、`scanMissedRefs`、`findRefPayloadOffset`、
   `findPayloadRefIn`、`reportMissedRef`。
-- `src/z_lowering/AirView.zig`：`tagOf`/`dataOf`/`headerOf`/`assertExtraWindowFits`/`childrenOf`/
-  `fieldPtrOf`。
+- `src/z_lowering/AirView.zig`：`tagOf`/`dataOf`/`InstView`/`DataView`/`dataViewOf`/`headerOf`/
+  `assertExtraWindowFits`/`childrenOf`/`fieldPtrOf`。
+- `src/z_lowering/InstSchema.zig`：`DataForm`、`rows`、`entries`、`dataForm`（tag → `Data` 成员的唯一表）。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。
 - `src/z_lowering/AirChecks.zig` / `EmittedBody.zig`：`scanMissedRefs` 的两个消费点。
 - `src/z_lowering/AllocStorage.zig`：`useRole`/`Flow.classify`（语义角色，不由视图替代）。

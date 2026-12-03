@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstSchema = @import("./InstSchema.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
@@ -20,20 +21,28 @@ pub const FieldPtr = struct {
 };
 
 pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
-    const data = dataOf(sema, inst);
-    return switch (tagOf(sema, inst)) {
-        .struct_field_ptr => blk: {
-            const struct_field = headerOf(sema, Air.StructField, inst, data.ty_pl.payload).data;
+    const view = instView(sema, inst);
+    const tag = view.tag();
+    return switch (view.data()) {
+        .ty_pl => |ty_pl| blk: {
+            if (tag != .struct_field_ptr) break :blk null;
+            const struct_field = headerOf(sema, Air.StructField, inst, ty_pl.payload).data;
             break :blk .{
                 .base = struct_field.struct_operand,
                 .field_idx = struct_field.field_index,
-                .ptr_ty = data.ty_pl.ty,
+                .ptr_ty = ty_pl.ty,
             };
         },
-        .struct_field_ptr_index_0 => .{ .base = data.ty_op.operand, .field_idx = 0, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_1 => .{ .base = data.ty_op.operand, .field_idx = 1, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_2 => .{ .base = data.ty_op.operand, .field_idx = 2, .ptr_ty = data.ty_op.ty },
-        .struct_field_ptr_index_3 => .{ .base = data.ty_op.operand, .field_idx = 3, .ptr_ty = data.ty_op.ty },
+        .ty_op => |ty_op| blk: {
+            const field_idx: u32 = switch (tag) {
+                .struct_field_ptr_index_0 => 0,
+                .struct_field_ptr_index_1 => 1,
+                .struct_field_ptr_index_2 => 2,
+                .struct_field_ptr_index_3 => 3,
+                else => break :blk null,
+            };
+            break :blk .{ .base = ty_op.operand, .field_idx = field_idx, .ptr_ty = ty_op.ty };
+        },
         else => null,
     };
 }
@@ -52,6 +61,99 @@ pub fn tagOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Tag {
 /// Live-fetch one instruction data payload (see tagOf).
 pub fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
     return sema.air_instructions.items(.data)[@intFromEnum(inst)];
+}
+
+/// Typed projection of the `Air.Inst.Data` member a tag activates. `InstSchema` owns the tag ->
+/// member table; this union spells each member with its declared type, so a consumer that enters a
+/// variant can read only that member's fields. `dataViewOf` switches on the form, never on the tag:
+/// adding a tag that reuses an existing form is a schema-row change, while adding a form stops the
+/// build until its decode arm exists.
+const DataView = union(InstSchema.DataForm) {
+    no_op: @FieldType(Air.Inst.Data, "no_op"),
+    un_op: @FieldType(Air.Inst.Data, "un_op"),
+    bin_op: @FieldType(Air.Inst.Data, "bin_op"),
+    ty: @FieldType(Air.Inst.Data, "ty"),
+    arg: @FieldType(Air.Inst.Data, "arg"),
+    ty_op: @FieldType(Air.Inst.Data, "ty_op"),
+    ty_pl: @FieldType(Air.Inst.Data, "ty_pl"),
+    br: @FieldType(Air.Inst.Data, "br"),
+    repeat: @FieldType(Air.Inst.Data, "repeat"),
+    pl_op: @FieldType(Air.Inst.Data, "pl_op"),
+    dbg_stmt: @FieldType(Air.Inst.Data, "dbg_stmt"),
+    atomic_load: @FieldType(Air.Inst.Data, "atomic_load"),
+    prefetch: @FieldType(Air.Inst.Data, "prefetch"),
+    reduce: @FieldType(Air.Inst.Data, "reduce"),
+    vector_store_elem: @FieldType(Air.Inst.Data, "vector_store_elem"),
+    ty_nav: @FieldType(Air.Inst.Data, "ty_nav"),
+    inferred_alloc_comptime: @FieldType(Air.Inst.Data, "inferred_alloc_comptime"),
+    inferred_alloc: @FieldType(Air.Inst.Data, "inferred_alloc"),
+};
+
+comptime {
+    const data_fields = @typeInfo(Air.Inst.Data).@"union".fields;
+    const view_fields = @typeInfo(DataView).@"union".fields;
+    if (data_fields.len != view_fields.len) {
+        @compileError("DataView does not cover every Air.Inst.Data member");
+    }
+    for (data_fields) |field| {
+        if (!@hasField(DataView, field.name)) {
+            @compileError("DataView is missing Air.Inst.Data member: " ++ field.name);
+        }
+        if (@FieldType(DataView, field.name) != field.type) {
+            @compileError("DataView member type differs from Air.Inst.Data: " ++ field.name);
+        }
+    }
+}
+
+/// Decode one instruction's data union through the schema. The switch is exhaustive over
+/// `DataForm`: a new form fails the build here, and a new tag that reuses a form needs only its
+/// schema row.
+fn dataViewOf(tag: Air.Inst.Tag, data: Air.Inst.Data) DataView {
+    return switch (InstSchema.dataForm(tag)) {
+        .no_op => .{ .no_op = data.no_op },
+        .un_op => .{ .un_op = data.un_op },
+        .bin_op => .{ .bin_op = data.bin_op },
+        .ty => .{ .ty = data.ty },
+        .arg => .{ .arg = data.arg },
+        .ty_op => .{ .ty_op = data.ty_op },
+        .ty_pl => .{ .ty_pl = data.ty_pl },
+        .br => .{ .br = data.br },
+        .repeat => .{ .repeat = data.repeat },
+        .pl_op => .{ .pl_op = data.pl_op },
+        .dbg_stmt => .{ .dbg_stmt = data.dbg_stmt },
+        .atomic_load => .{ .atomic_load = data.atomic_load },
+        .prefetch => .{ .prefetch = data.prefetch },
+        .reduce => .{ .reduce = data.reduce },
+        .vector_store_elem => .{ .vector_store_elem = data.vector_store_elem },
+        .ty_nav => .{ .ty_nav = data.ty_nav },
+        .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data.inferred_alloc_comptime },
+        .inferred_alloc => .{ .inferred_alloc = data.inferred_alloc },
+    };
+}
+
+/// One instruction's read-only view. Every field is re-read from the live tables, so a view is a
+/// pair of small values rather than a borrowed slice: appends between two reads cannot make it
+/// dangle. Write paths stay with `Operands`' transient field pointers; this type never hands out an
+/// address.
+const InstView = struct {
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+
+    fn tag(self: InstView) Air.Inst.Tag {
+        return tagOf(self.sema, self.inst);
+    }
+
+    fn rawData(self: InstView) Air.Inst.Data {
+        return dataOf(self.sema, self.inst);
+    }
+
+    fn data(self: InstView) DataView {
+        return dataViewOf(self.tag(), self.rawData());
+    }
+};
+
+fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
+    return .{ .sema = sema, .inst = inst };
 }
 
 /// Check a window against a live table length without overflowing the addition.
@@ -431,6 +533,49 @@ pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
         else => {},
     }
     return children;
+}
+
+test "data view decodes the member the schema names" {
+    const bin_data: Air.Inst.Data = .{ .bin_op = .{
+        .lhs = @enumFromInt(3),
+        .rhs = @enumFromInt(4),
+    } };
+    switch (dataViewOf(.add, bin_data)) {
+        .bin_op => |bin| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), bin.lhs);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), bin.rhs);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const try_ptr_data: Air.Inst.Data = .{ .ty_pl = .{
+        .ty = @enumFromInt(5),
+        .payload = 9,
+    } };
+    switch (dataViewOf(.try_ptr, try_ptr_data)) {
+        .ty_pl => |ty_pl| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), ty_pl.ty);
+            try std.testing.expectEqual(@as(u32, 9), ty_pl.payload);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    const switch_data: Air.Inst.Data = .{ .pl_op = .{
+        .operand = @enumFromInt(6),
+        .payload = 11,
+    } };
+    switch (dataViewOf(.switch_br, switch_data)) {
+        .pl_op => |pl_op| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), pl_op.operand);
+            try std.testing.expectEqual(@as(u32, 11), pl_op.payload);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    switch (dataViewOf(.trap, .{ .no_op = {} })) {
+        .no_op => {},
+        else => return error.TestUnexpectedResult,
+    }
 }
 
 test "switch payload validation covers the header, hint bags, cases, and else body" {

@@ -17,7 +17,7 @@ Disagreement is a red gate, never a quiet default.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Four checks:
+Five checks:
   tag_shape: the tag set parsed from Air.zig must match the pinned shape (a failing
       parse must be loud);
   doc_table: every tag documented with a narrow member must appear in the override
@@ -26,7 +26,11 @@ Four checks:
       must be the same member;
   cited_rows: every code-cited row must name a narrow member, must stay undocumented
       (the doc table owns documented tags), must carry its writer-site comment, and a
-      present walker arm must agree.
+      present walker arm must agree;
+  schema_agreement: the single tag -> Data-member table (`InstSchema.rows`) must name every
+      tag, and its form must agree with Air.zig's doc, the operand walk's arm and the cited rows.
+      This is the table consumers decode through, so a drift here is the silent wrong-member read
+      the other checks exist to prevent.
 """
 
 import re
@@ -69,6 +73,8 @@ VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
 DOC_TABLE = "const narrow = "
 CITED_TABLE = "const code_cited = "
 WINDOW_TABLES_END = "const table = "
+SCHEMA_ROWS = "const rows = "
+SCHEMA_ENTRIES = "const entries: [TagSets.count]DataForm"
 
 
 def split_tables(source):
@@ -99,6 +105,45 @@ def table_span(source, start_marker, end_marker):
     if end <= start:
         sys.exit(f"FAIL: {start_marker} does not precede {end_marker} in z_lowering.zig")
     return {"start": start, "end": end}
+
+
+def schema_span(source):
+    """Return the span of the schema's tag table.
+
+    `InstSchema.rows` is the single tag -> Data-member table; the entries block below it is
+    derived, so the rows are the only thing the gate reads. The markers are byte offsets via
+    `SourceText.index`, matching every other span this gate hands to the expression facts.
+    """
+    start = source.index(SCHEMA_ROWS)
+    end = source.index(SCHEMA_ENTRIES, start)
+    if end <= start:
+        sys.exit(f"FAIL: {SCHEMA_ROWS} does not precede {SCHEMA_ENTRIES} in the pass source")
+    return {"start": start, "end": end}
+
+
+def parse_schema(expressions, span):
+    """Return {tag: member} from `InstSchema.rows`.
+
+    A row is a struct literal with `tag` and `form`; both are enum literals. The form's enum member
+    name is the `Air.Inst.Data` member name, so it is compared with the doc/walk members as-is.
+    Duplicate tags fail here: the compile-time audit also rejects them, but a gate that silently
+    kept the last row would hide the drift.
+    """
+    members = {}
+    for fact in expressions.of_kind(span, "struct_literal"):
+        value_spans = dict(zip(expressions.names(fact["parts"]), fact["values"]))
+        if set(value_spans) != {"tag", "form"}:
+            sys.exit(f"FAIL: schema row designs {sorted(value_spans)}, expected tag and form")
+        tag = normalize_tag(expressions.text(value_spans["tag"]))
+        form = normalize_tag(expressions.text(value_spans["form"]))
+        if not tag:
+            sys.exit("FAIL: schema row names no tag")
+        if not form:
+            sys.exit(f"FAIL: schema row for {tag} names no form")
+        if tag in members:
+            sys.exit(f"FAIL: tag {tag} appears in more than one schema row")
+        members[tag] = form
+    return members
 
 
 def parse_overrides(expressions, span):
@@ -188,6 +233,7 @@ def main(argv: list[str]) -> int:
     doc_span, cited_span = split_tables(lower_text)
     overrides = parse_overrides(expressions, doc_span)
     cited = parse_overrides(expressions, cited_span)
+    schema = parse_schema(expressions, schema_span(lower_text))
     arms = parse_walk_members(source_record, lower_text)
 
     if len(docs) < MIN_TAGS:
@@ -197,6 +243,10 @@ def main(argv: list[str]) -> int:
     if len(arms) < MIN_MAPPED_TAGS:
         print(f"FAIL: resolved {len(arms)} tag to member mappings, expected at least "
               f"{MIN_MAPPED_TAGS}", file=sys.stderr)
+        return 1
+    if len(schema) < MIN_TAGS:
+        print(f"FAIL: parsed {len(schema)} tags from InstSchema, expected at least {MIN_TAGS}",
+              file=sys.stderr)
         return 1
 
     expected = {tag: member for tag, member in docs.items() if member in NARROW_MEMBERS}
@@ -228,6 +278,20 @@ def main(argv: list[str]) -> int:
         walked = arms.get(tag)
         if walked is not None and walked != member:
             problems.append(f"{tag}: operand walk reads {walked}, cited row says {member}")
+    for tag in sorted(set(docs) - set(schema)):
+        problems.append(f"{tag}: Air.zig declares this tag, InstSchema has no row")
+    for tag in sorted(set(schema) - set(docs)):
+        problems.append(f"{tag}: InstSchema names a tag Air.zig does not declare")
+    for tag, member in schema.items():
+        documented = docs.get(tag)
+        if documented is not None and documented != member:
+            problems.append(f"{tag}: InstSchema says {member}, Air.zig documents {documented}")
+        walked = arms.get(tag)
+        if walked is not None and walked != member:
+            problems.append(f"{tag}: InstSchema says {member}, operand walk reads {walked}")
+        cited_member = cited.get(tag)
+        if cited_member is not None and cited_member != member:
+            problems.append(f"{tag}: InstSchema says {member}, cited row says {cited_member}")
     # A writer-site citation is a trailing comment, so it stays a line check, but the rows
     # it belongs to come from the table: every row must carry one, and the counts say so.
     cited_text = lower_text.slice(cited_span)
@@ -243,7 +307,7 @@ def main(argv: list[str]) -> int:
         return 1
     print(
         f"air data lockstep OK: tags={len(docs)} narrow={len(expected)} overrides={len(overrides)} "
-        f"cited={len(cited)} arms={len(arms)}"
+        f"cited={len(cited)} schema={len(schema)} arms={len(arms)}"
     )
     return 0
 

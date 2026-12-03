@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 只读视图与 body 读取）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（AIR 只读视图、body 读取与 typed `DataView` 投影）、`InstSchema.zig`（tag → `Air.Inst.Data` 成员的唯一表；`AirView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
@@ -36,7 +36,7 @@
 （`FailureChannel.zig`、`AirView.zig`、`TypeFacts.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 
-依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`AirView.zig` 与 `TypeFacts.zig` 只依赖 `FailureChannel.zig` 及上游；`TagSets.zig`、
+依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 与 `TypeFacts.zig` 只依赖 `FailureChannel.zig`、`InstSchema.zig` 及上游；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
@@ -222,6 +222,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 callee。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
+  新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：该门现在把 `Air.zig` 的文档、
+  `InstSchema` 的表与 walker 的第一成员读取三方对账。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
@@ -272,7 +274,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `alloc-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
 - 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
-  否则 `classify` 看到的是别的字节。
+  否则 `classify` 看到的是别的字节。tag 的 `Data` 成员变化时同步 `InstSchema.rows`；
+  `useRole`／`Flow.classify` 的逐 tag 表仍按语义角色维护，不由 schema 替代。
 
 #### 1.2.5 改 carrier / cell
 
@@ -697,7 +700,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | 漂移面 | 门 / 钉子 |
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
-| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py` |
+| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`Air.zig` 文档 vs `InstSchema.rows` vs walker） |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-storage-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
 | 地址分类方向写反 | `check-alloc-storage-reach.py` 的正反例与 `address_escape` 断言 |

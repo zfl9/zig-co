@@ -10,8 +10,9 @@
 本节记录当前 open 事项。load 放置评估留下的事项已收口；运行时调试信息一条单列，通用 load 引擎的
 边界保留作参考。
 
-**当前处理顺序（用户裁定 2026-12-01；2026-12-03 调整为 load 主线收口后进入 zfn 调试）**：
-zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
+**当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
+AIR 类型安全视图（第一刀：只读 `InstSchema` + `DataView` 已落地；后续按设计档顺序推进），收口后
+进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
@@ -181,8 +182,12 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   语料、`run-unit`、`gates`、`release-lowering`（触及 `Air.Inst.Data` 读写面时）行为不变。
 - **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
   单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
-- **状态**：open，设计已记录，未排期；不改变当前 load 主线与 zfn 调试信息的顺序。落地时同步
-  `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
+- **状态**：open，实施中（用户裁定 2026-12-03 先落地）。第一刀已落：只读 `InstSchema`（tag →
+  `Air.Inst.Data` 成员的唯一表）＋ `AirView.DataView`，`fieldPtrOf` 已切到该投影；
+  `check-air-data-lockstep.py` 增加 `Air.zig` 文档 vs `InstSchema.rows` vs walker 的三方对账。
+  `InstView.payload()`、extra 窗口、漏参考审计与 `Operands` 切换仍待后续切片；写路径的
+  `InstWriter` 只是记录项，未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与
+  相关 gate/日志文档。
 
 ## 2. 当前水线（唯一基准）
 
