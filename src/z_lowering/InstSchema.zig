@@ -10,8 +10,9 @@
 //! `DataForm` members are named exactly after the `Air.Inst.Data` members: `AirView.DataView`
 //! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
 //! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
-//! covers the `Data` half of the payload only. Extra records, their trailing windows and body-index
-//! tables are a separate table; until that one lands, extra readers keep their own decoders.
+//! covers the `Data` half of the payload plus the fixed extra records and trailing Ref/mask windows the
+//! pass decodes. Body-index tables are still a separate shape; until that table lands, body
+//! readers keep their own decoders.
 //!
 //! A row is one tag, not a group: the tags that share a form mean different things, and a shared
 //! group would make the gate parse a nested array instead of two enum literals. The form sections
@@ -49,11 +50,11 @@ pub const DataForm = enum {
 
 /// The semantic payload shape of one tag. `data` means the `Data` member is the whole payload (the
 /// normal case); the other members name a fixed extra record whose references, together with the
-/// `Data` fields, form the payload. Trailing tables (call arguments, spawn init arguments, assembly
-/// references, shuffle operands, aggregate elements) and body-index windows are not represented yet;
-/// their tags stay `.data` until the window table lands, and their existing readers keep decoding
-/// them in the meantime. `payloadForm` is the only query consumers use; the comptime audit below
-/// ties each non-`data` form to the `DataForm` that can carry it.
+/// `Data` fields, form the payload. The call, spawn, aggregate, assembly and shuffle forms also
+/// carry their trailing Ref/mask windows. Body-index windows are not represented yet; their tags
+/// stay `.data` until that table lands, and their existing readers keep decoding them in the
+/// meantime. `payloadForm` is the only query consumers use; the comptime audit below ties each
+/// non-`data` form to the `DataForm` that can carry it.
 const PayloadForm = enum {
     data,
     ty_pl_bin,
@@ -66,6 +67,12 @@ const PayloadForm = enum {
     pl_op_atomic_rmw,
     ty_pl_union_init,
     vector_store_elem_bin,
+    pl_op_call_args,
+    ty_pl_z_spawn,
+    ty_pl_aggregate,
+    ty_pl_asm,
+    ty_pl_shuffle_one,
+    ty_pl_shuffle_two,
 };
 
 comptime {
@@ -271,7 +278,7 @@ const rows = [_]Row{
     .{ .tag = .sub_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .mul_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .shl_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
-    .{ .tag = .assembly, .form = .ty_pl },
+    .{ .tag = .assembly, .form = .ty_pl, .payload = .ty_pl_asm },
     .{ .tag = .block, .form = .ty_pl },
     .{ .tag = .loop, .form = .ty_pl },
     .{ .tag = .cmp_vector, .form = .ty_pl, .payload = .ty_pl_vector_cmp },
@@ -284,16 +291,16 @@ const rows = [_]Row{
     .{ .tag = .slice, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .slice_elem_ptr, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .ptr_elem_ptr, .form = .ty_pl, .payload = .ty_pl_bin },
-    .{ .tag = .shuffle_one, .form = .ty_pl },
-    .{ .tag = .shuffle_two, .form = .ty_pl },
+    .{ .tag = .shuffle_one, .form = .ty_pl, .payload = .ty_pl_shuffle_one },
+    .{ .tag = .shuffle_two, .form = .ty_pl, .payload = .ty_pl_shuffle_two },
     .{ .tag = .cmpxchg_weak, .form = .ty_pl, .payload = .ty_pl_cmpxchg },
     .{ .tag = .cmpxchg_strong, .form = .ty_pl, .payload = .ty_pl_cmpxchg },
-    .{ .tag = .aggregate_init, .form = .ty_pl },
+    .{ .tag = .aggregate_init, .form = .ty_pl, .payload = .ty_pl_aggregate },
     .{ .tag = .union_init, .form = .ty_pl, .payload = .ty_pl_union_init },
     .{ .tag = .field_parent_ptr, .form = .ty_pl, .payload = .ty_pl_field_parent_ptr },
     .{ .tag = .save_err_return_trace_index, .form = .ty_pl },
     .{ .tag = .z_call, .form = .ty_pl },
-    .{ .tag = .z_spawn, .form = .ty_pl },
+    .{ .tag = .z_spawn, .form = .ty_pl, .payload = .ty_pl_z_spawn },
     .{ .tag = .z_resume, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .z_cancel, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .z_label, .form = .ty_pl },
@@ -307,10 +314,10 @@ const rows = [_]Row{
     .{ .tag = .repeat, .form = .repeat },
 
     // pl_op
-    .{ .tag = .call, .form = .pl_op },
-    .{ .tag = .call_always_tail, .form = .pl_op },
-    .{ .tag = .call_never_tail, .form = .pl_op },
-    .{ .tag = .call_never_inline, .form = .pl_op },
+    .{ .tag = .call, .form = .pl_op, .payload = .pl_op_call_args },
+    .{ .tag = .call_always_tail, .form = .pl_op, .payload = .pl_op_call_args },
+    .{ .tag = .call_never_tail, .form = .pl_op, .payload = .pl_op_call_args },
+    .{ .tag = .call_never_inline, .form = .pl_op, .payload = .pl_op_call_args },
     .{ .tag = .cond_br, .form = .pl_op },
     .{ .tag = .switch_br, .form = .pl_op },
     .{ .tag = .loop_switch_br, .form = .pl_op },
@@ -409,8 +416,14 @@ comptime {
             .ty_pl_cmpxchg,
             .ty_pl_union_init,
             => .ty_pl,
-            .pl_op_bin, .pl_op_atomic_rmw => .pl_op,
+            .pl_op_bin, .pl_op_atomic_rmw, .pl_op_call_args => .pl_op,
             .vector_store_elem_bin => .vector_store_elem,
+            .ty_pl_z_spawn,
+            .ty_pl_aggregate,
+            .ty_pl_asm,
+            .ty_pl_shuffle_one,
+            .ty_pl_shuffle_two,
+            => .ty_pl,
         };
         if (expected) |form| {
             if (row.form != form) {
@@ -435,13 +448,13 @@ pub fn dataForm(tag: Air.Inst.Tag) DataForm {
 }
 
 /// The payload shape `tag` carries: the `Data` member alone, or that member plus a fixed extra
-/// record. Trailing tables and body-index windows are still `.data` in this table; their readers
-/// keep their own decoders until the window table lands.
+/// record or a trailing Ref/mask window. Body-index windows are still `.data` in this table;
+/// their readers keep their own decoders until the body table lands.
 pub fn payloadForm(tag: Air.Inst.Tag) PayloadForm {
     return payload_entries[@intFromEnum(tag)];
 }
 
-test "payload forms name the fixed extra records the walk decodes" {
+test "payload forms name the extra records and windows the walk decodes" {
     try std.testing.expectEqual(PayloadForm.ty_pl_try_ptr, payloadForm(.try_ptr));
     try std.testing.expectEqual(PayloadForm.ty_pl_struct_field, payloadForm(.struct_field_ptr));
     try std.testing.expectEqual(PayloadForm.ty_pl_struct_field, payloadForm(.struct_field_val));
@@ -453,7 +466,12 @@ test "payload forms name the fixed extra records the walk decodes" {
     try std.testing.expectEqual(PayloadForm.pl_op_bin, payloadForm(.select));
     try std.testing.expectEqual(PayloadForm.vector_store_elem_bin, payloadForm(.vector_store_elem));
     try std.testing.expectEqual(PayloadForm.data, payloadForm(.add));
-    try std.testing.expectEqual(PayloadForm.data, payloadForm(.call));
+    try std.testing.expectEqual(PayloadForm.pl_op_call_args, payloadForm(.call));
+    try std.testing.expectEqual(PayloadForm.ty_pl_z_spawn, payloadForm(.z_spawn));
+    try std.testing.expectEqual(PayloadForm.ty_pl_aggregate, payloadForm(.aggregate_init));
+    try std.testing.expectEqual(PayloadForm.ty_pl_asm, payloadForm(.assembly));
+    try std.testing.expectEqual(PayloadForm.ty_pl_shuffle_one, payloadForm(.shuffle_one));
+    try std.testing.expectEqual(PayloadForm.ty_pl_shuffle_two, payloadForm(.shuffle_two));
 }
 
 test "every tag has a data form and every form has a tag" {

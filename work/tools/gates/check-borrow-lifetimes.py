@@ -26,12 +26,13 @@ an append, so binding one is not a hazard. The slice paths that survive are the 
       not used after the same list grows. The range form reports `slab_range_mutation` and is why
       the index publishes loop spans: the input is evaluated once and stays live through the body,
       and the body's end is not the whole node's end (an `else` runs after the last iteration).
-  slice_return. A function that borrows a body must not return it as `[]const Air.Inst.Index`
-      (or an optional of it): return a `BodyRef` handle so callers cannot bind a
-      slice across a growth point. The reviewed handle read (BodyRef.get) is allowlisted.
+  slice_return. A function that borrows a body or a trailing `air_extra` window must not
+      return it as `[]const Air.Inst.Index`/`[]const Air.Inst.Ref` (or an optional of
+      one): return a `BodyRef`/`Window` handle so callers cannot bind a slice across a
+      growth point. The reviewed handle reads (BodyRef.get/Window.get) are allowlisted.
   wrapper_slice. Nor may it return the slice hidden in a wrapper type (a `const T = []const
-      Air.Inst.Index` alias, or a struct/union with such a field): the caller
-      binding `t.field` across its own appends is the same hazard.
+      Air.Inst.Index`/`[]const Air.Inst.Ref` alias, or a struct/union with such a field):
+      the caller binding `t.field` across its own appends is the same hazard.
 
 Purity model: scopes are the index's function list, each with the byte span of its body, so a
 nested `fn` method is a scope and a `{` inside a format string is not. A scope is IMPURE when the
@@ -132,11 +133,11 @@ AIR_SRC = re.compile(
 # one back across an append. Searching the whole signature flagged every helper that took a body
 # right after a generic argument list (`...(Air.Inst.Index), main: []const Air.Inst.Index`).
 RET_SLICE_OK = {"get"}
-RET_SLICE = re.compile(r"\??\[\]const Air\.Inst\.Index")
-RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
-# wrapper_slice support: a wrapper type holds the body slice behind a name, so a helper can
-# return it without the return type ever spelling the slice out.
-BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.Index")
+RET_SLICE = re.compile(r"\??\[\]const Air\.Inst\.(?:Index|Ref)")
+RET_PARAMS_BODY_SLICE = re.compile(r"\[\](?:const )?Air\.Inst\.(?:Index|Ref)")
+# wrapper_slice support: a wrapper type holds the body/window slice behind a name, so a helper
+# can return it without the return type ever spelling the slice out.
+BODY_SLICE_TXT = re.compile(r"\[\](?:const )?Air\.Inst\.(?:Index|Ref)")
 BORROW_SRC = re.compile(
     r"borrowBody\(|bodyRefFromSlice\(|bodyRefFromOwner\(|bodyRefById\(|getMainBody\("
 )
@@ -327,6 +328,8 @@ def main() -> int:
         ("borrowBody(", 1),
         ("bodyRefFromSlice(", 1),
         ("BodyCursor", 1),
+        ("Window(", 1),
+        ("WindowCursor", 1),
         (".get()", 1),
         ("air_extra.items", 1),
         ("air_extra.items[", 1),

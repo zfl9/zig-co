@@ -91,6 +91,12 @@ PAYLOAD_DATA_FORMS = {
     "pl_op_atomic_rmw": "pl_op",
     "ty_pl_union_init": "ty_pl",
     "vector_store_elem_bin": "vector_store_elem",
+    "pl_op_call_args": "pl_op",
+    "ty_pl_z_spawn": "ty_pl",
+    "ty_pl_aggregate": "ty_pl",
+    "ty_pl_asm": "ty_pl",
+    "ty_pl_shuffle_one": "ty_pl",
+    "ty_pl_shuffle_two": "ty_pl",
 }
 
 

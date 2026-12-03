@@ -159,10 +159,10 @@ const InstView = struct {
     }
 
     /// The merged read-only payload: the `Data` member alone for tags without a modeled extra
-    /// record, or the `Data` fields plus the fixed extra record's references. Trailing tables and
-    /// body windows stay with their existing readers (`childrenOf`, `CallSite`, ...) until the
-    /// window table lands. `payload()` switches on the schema's payload form, so a new form stops
-    /// the build here.
+    /// record, or the `Data` fields plus the fixed record/trailing window's references. Body
+    /// windows stay with their existing readers (`childrenOf`, `CallSite`, ...) until the body
+    /// table lands. `payload()` switches on the schema's payload form, so a new form stops the
+    /// build here.
     fn payload(self: InstView) Payload {
         return switch (InstSchema.payloadForm(self.tag())) {
             .data => .{ .data = self.data() },
@@ -251,6 +251,63 @@ const InstView = struct {
                     .rhs = bin.rhs,
                 } };
             },
+            .pl_op_call_args => blk: {
+                const pl_op = self.plOp();
+                const call = headerOf(self.sema, Air.Call, self.inst, pl_op.payload);
+                const args = borrowWindow(Air.Inst.Ref, self.sema, self.inst, call.end, call.data.args_len);
+                break :blk .{ .pl_op_call_args = .{ .operand = pl_op.operand, .args = args } };
+            },
+            .ty_pl_z_spawn => blk: {
+                const ty_pl = self.tyPl();
+                const spawn = headerOf(self.sema, Air.ZSpawn, self.inst, ty_pl.payload);
+                const init_args = borrowWindow(Air.Inst.Ref, self.sema, self.inst, spawn.end, spawn.data.init_args_len);
+                break :blk .{ .ty_pl_z_spawn = .{
+                    .ty = ty_pl.ty,
+                    .allocator = spawn.data.allocator,
+                    .first_call = spawn.data.first_call,
+                    .allocation = spawn.data.allocation,
+                    .ctx_value = spawn.data.ctx_value,
+                    .init_fn = spawn.data.init_fn,
+                    .init_args = init_args,
+                } };
+            },
+            .ty_pl_aggregate => blk: {
+                const ty_pl = self.tyPl();
+                const elem_count: usize = @intCast(ty_pl.ty.toType().arrayLen(self.sema.pt.zcu));
+                const elements = borrowWindow(Air.Inst.Ref, self.sema, self.inst, ty_pl.payload, elem_count);
+                break :blk .{ .ty_pl_aggregate = .{ .ty = ty_pl.ty, .elements = elements } };
+            },
+            .ty_pl_asm => blk: {
+                const ty_pl = self.tyPl();
+                const asm_extra = headerOf(self.sema, Air.Asm, self.inst, ty_pl.payload);
+                const ref_count: usize = @as(usize, asm_extra.data.flags.outputs_len) + asm_extra.data.inputs_len;
+                const refs = borrowWindow(Air.Inst.Ref, self.sema, self.inst, asm_extra.end, ref_count);
+                break :blk .{ .ty_pl_asm = .{
+                    .ty = ty_pl.ty,
+                    .source_len = asm_extra.data.source_len,
+                    .inputs_len = asm_extra.data.inputs_len,
+                    .outputs_len = asm_extra.data.flags.outputs_len,
+                    .clobbers = asm_extra.data.clobbers,
+                    .flags = asm_extra.data.flags,
+                    .refs = refs,
+                } };
+            },
+            .ty_pl_shuffle_one => blk: {
+                const ty_pl = self.tyPl();
+                const mask_len: usize = @intCast(ty_pl.ty.toType().vectorLen(self.sema.pt.zcu));
+                const mask = borrowWindow(Air.ShuffleOneMask, self.sema, self.inst, ty_pl.payload, mask_len);
+                const operand = extraRef(self.sema, self.inst, @as(usize, ty_pl.payload) + mask_len);
+                break :blk .{ .ty_pl_shuffle_one = .{ .ty = ty_pl.ty, .operand = operand, .mask = mask } };
+            },
+            .ty_pl_shuffle_two => blk: {
+                const ty_pl = self.tyPl();
+                const mask_len: usize = @intCast(ty_pl.ty.toType().vectorLen(self.sema.pt.zcu));
+                const mask = borrowWindow(Air.ShuffleTwoMask, self.sema, self.inst, ty_pl.payload, mask_len);
+                const start = @as(usize, ty_pl.payload) + mask_len;
+                const a = extraRef(self.sema, self.inst, start);
+                const b = extraRef(self.sema, self.inst, start + 1);
+                break :blk .{ .ty_pl_shuffle_two = .{ .ty = ty_pl.ty, .a = a, .b = b, .mask = mask } };
+            },
         };
     }
 
@@ -282,10 +339,11 @@ const InstView = struct {
     }
 };
 
-/// The merged payload view. Fixed extra records only: a tag whose record has a trailing table or a
-/// body window remains `.data` until the window table lands, so no consumer reads a partial shape
-/// as complete. `ty_pl_try_ptr.body_len` is the header's scalar; the body index list itself stays
-/// with `childrenOf` until `IndexWindow` lands.
+/// The merged payload view. A tag with a fixed extra record or a trailing Ref/mask window gets a
+/// variant that names the references and the window together, so a consumer cannot read the
+/// header and forget the table. Body index windows still remain `.data` until `IndexWindow`
+/// lands; `ty_pl_try_ptr.body_len` is the header's scalar, and the body list itself stays with
+/// `childrenOf` in the meantime.
 const Payload = union(enum) {
     data: DataView,
     ty_pl_bin: struct {
@@ -341,6 +399,43 @@ const Payload = union(enum) {
         lhs: Air.Inst.Ref,
         rhs: Air.Inst.Ref,
     },
+    pl_op_call_args: struct {
+        operand: Air.Inst.Ref,
+        args: RefWindow,
+    },
+    ty_pl_z_spawn: struct {
+        ty: Air.Inst.Ref,
+        allocator: Air.Inst.Ref,
+        first_call: Air.Inst.Ref,
+        allocation: Air.Inst.Ref,
+        ctx_value: Air.Inst.Ref,
+        init_fn: Air.Inst.Ref,
+        init_args: RefWindow,
+    },
+    ty_pl_aggregate: struct {
+        ty: Air.Inst.Ref,
+        elements: RefWindow,
+    },
+    ty_pl_asm: struct {
+        ty: Air.Inst.Ref,
+        source_len: u32,
+        inputs_len: u32,
+        outputs_len: u31,
+        clobbers: @FieldType(Air.Asm, "clobbers"),
+        flags: Air.Asm.Flags,
+        refs: RefWindow,
+    },
+    ty_pl_shuffle_one: struct {
+        ty: Air.Inst.Ref,
+        operand: Air.Inst.Ref,
+        mask: ShuffleOneMaskWindow,
+    },
+    ty_pl_shuffle_two: struct {
+        ty: Air.Inst.Ref,
+        a: Air.Inst.Ref,
+        b: Air.Inst.Ref,
+        mask: ShuffleTwoMaskWindow,
+    },
 };
 
 fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
@@ -389,6 +484,96 @@ pub fn assertExtraWindowFits(sema: *const Sema, inst: Air.Inst.Index, start: usi
         abortCompilation("payload window outside extra: inst={d} tag={s} start={d} count={d} live={d}", .{
             @intFromEnum(inst), @tagName(tagOf(sema, inst)), start, count, live,
         });
+}
+
+/// One typed window into `air_extra`: an offset and length, never a slice. Appends may move the
+/// backing store, so a window re-derives its base on every `get()`; the `extra_len` tripwire makes a
+/// read after a rollback fail loud, exactly as `BodyRef` does. The element type is restricted to a
+/// `u32`-sized word so the view can reinterpret the shared table without a second encoding.
+fn Window(comptime T: type) type {
+    comptime {
+        if (@sizeOf(T) != @sizeOf(u32) or @alignOf(T) > @alignOf(u32))
+            @compileError("Window element must fit one aligned u32 word");
+    }
+    return struct {
+        sema: *const Sema,
+        off: u32,
+        len: u32,
+        extra_len: usize,
+
+        fn get(self: @This()) []const T {
+            const items = self.sema.air_extra.items;
+            const end: usize = @as(usize, self.off) + self.len;
+            if (end > items.len or items.len < self.extra_len)
+                abortCompilation("stale extra window (off={d} len={d} taken={d} live={d})", .{
+                    self.off, self.len, self.extra_len, items.len,
+                });
+            return @ptrCast(items[self.off..][0..self.len]);
+        }
+
+        fn cursor(self: @This()) WindowCursor(T) {
+            return self.range(0, self.len);
+        }
+
+        fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
+            const live_len = self.get().len;
+            if (hi > live_len or lo > hi)
+                abortCompilation("extra window range [{d},{d}) over len {d}", .{ lo, hi, live_len });
+            return .{ .window = self, .pos = @intCast(lo), .end = @intCast(hi) };
+        }
+    };
+}
+
+/// Per-iteration offset cursor over a `Window`; the loop form of one, matching `BodyCursor`.
+fn WindowCursor(comptime T: type) type {
+    return struct {
+        window: Window(T),
+        pos: u32,
+        end: u32,
+
+        fn next(self: *@This()) ?T {
+            if (self.pos >= self.end) return null;
+            const member = self.window.get()[self.pos];
+            self.pos += 1;
+            return member;
+        }
+    };
+}
+
+const RefWindow = Window(Air.Inst.Ref);
+
+const ShuffleOneMaskWindow = Window(Air.ShuffleOneMask);
+
+const ShuffleTwoMaskWindow = Window(Air.ShuffleTwoMask);
+
+/// Prove a trailing window and return its offset handle. The `u32` conversion is checked before
+/// the bounds check so a table longer than the AIR offset space cannot silently truncate the
+/// window start; the handle's rollback tripwire is taken at this same moment.
+fn borrowWindow(
+    comptime T: type,
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    off: usize,
+    len: usize,
+) Window(T) {
+    if (off > std.math.maxInt(u32) or len > std.math.maxInt(u32))
+        abortCompilation("extra window outside u32 range: inst={d} tag={s} off={d} len={d}", .{
+            @intFromEnum(inst), @tagName(tagOf(sema, inst)), off, len,
+        });
+    assertExtraWindowFits(sema, inst, off, len);
+    return .{
+        .sema = sema,
+        .off = @intCast(off),
+        .len = @intCast(len),
+        .extra_len = sema.air_extra.items.len,
+    };
+}
+
+/// Read one `Ref` word from a window. The caller has already proven the window; this is the
+/// single-word spelling so shuffle operands do not each spell the enum conversion.
+fn extraRef(sema: *const Sema, inst: Air.Inst.Index, off: usize) Air.Inst.Ref {
+    assertExtraWindowFits(sema, inst, off, 1);
+    return @enumFromInt(sema.air_extra.items[off]);
 }
 
 /// The word count one extra payload header occupies. `Air.SwitchBr` counts its two header words
@@ -863,6 +1048,68 @@ test "payload decodes fixed extra records" {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(19)), union_init.ty);
             try std.testing.expectEqual(@as(u32, 2), union_init.field_index);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(18)), union_init.init);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "payload decodes trailing Ref windows" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // call: pl_op {callee, payload=0} + Call {args_len=2} + [arg, arg].
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 7, 8 });
+    try sema.air_instructions.append(gpa, .{ .tag = .call, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(6),
+        .payload = 0,
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).payload()) {
+        .pl_op_call_args => |call| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), call.operand);
+            try std.testing.expectEqual(@as(u32, 2), call.args.len);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(7)), call.args.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(8)), call.args.get()[1]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // z_spawn: ty_pl {ty, payload=3} + ZSpawn{5 Refs, init_args_len=2} + [arg, arg].
+    try sema.air_extra.appendSlice(gpa, &.{ 9, 10, 11, 12, 13, 2, 14, 15 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_spawn, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(16),
+        .payload = 3,
+    } } });
+    switch (instView(&sema, @enumFromInt(1)).payload()) {
+        .ty_pl_z_spawn => |spawn| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(16)), spawn.ty);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(9)), spawn.allocator);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(13)), spawn.init_fn);
+            try std.testing.expectEqual(@as(u32, 2), spawn.init_args.len);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(14)), spawn.init_args.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(15)), spawn.init_args.get()[1]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // assembly: ty_pl {ty, payload=11} + Asm{source_len, inputs_len, clobbers, flags} + refs.
+    const asm_flags = @as(u32, @bitCast(Air.Asm.Flags{ .outputs_len = 2, .is_volatile = true }));
+    try sema.air_extra.appendSlice(gpa, &.{ 4, 2, 17, asm_flags, 18, 19, 20, 21 });
+    try sema.air_instructions.append(gpa, .{ .tag = .assembly, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(22),
+        .payload = 11,
+    } } });
+    switch (instView(&sema, @enumFromInt(2)).payload()) {
+        .ty_pl_asm => |assembly| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(22)), assembly.ty);
+            try std.testing.expectEqual(@as(u32, 2), assembly.inputs_len);
+            try std.testing.expectEqual(@as(u31, 2), assembly.outputs_len);
+            try std.testing.expectEqual(@as(u32, 4), assembly.source_len);
+            try std.testing.expectEqual(@as(u32, 4), assembly.refs.len);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(21)), assembly.refs.get()[3]);
         },
         else => return error.TestUnexpectedResult,
     }
