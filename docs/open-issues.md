@@ -271,6 +271,26 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `suspension-graph-arms`、`terminator-arms`、`release-lowering` 保持绿；故意连错一条已有边的牙齿
   仍能变 ICE。共享 scan 若改动，先给出同机配对读数。
 
+### gates.sh 并发运行裁剪掉在跑的运行目录
+
+- **现象**：两个 `gates.sh` 并发时，后启动的一次在 `zig_co_trim_all` 等 cache 锁之前已经执行
+  `zig_co_run_dir` + `zig_co_run_prune`。默认 keep=1，于是先启动、仍在写的 `run-gates-<stamp>/`
+  被整目录删除。先启动那次的 gate 子进程随后写 `gate-*.log`／`gate-*.meta` 报
+  `No such file or directory`，汇总读不到 meta 后 `read -r rc ms` 得到空值，报 `ms: unbound
+  variable`。现场只剩后启动那次的运行目录。
+- **根因**：`work/gates.sh` 在取得任何锁之前先创建并裁剪本套件运行目录；全组 flock
+  （`zig_co_trim_all`）虽然在后面会让两次 gates 串行，但裁剪窗口已经过去。`work/run.sh` 是先
+  `zig_co_lock` 再 `zig_co_run_dir`／`zig_co_run_prune`，同一 suite 的矩阵没有这个窗口。
+- **候选修法（未实施）**：把 `zig_co_trim_all || exit 2` 提到 `zig_co_run_dir`／
+  `zig_co_run_prune` 之前，复用已有全组锁覆盖运行目录裁剪；或按 `docs/conventions.md` §4.1 的
+  锁口径，在 gates 自己的 `RUN_ROOT` 旁用 `zig_co_lock "$RUN_ROOT/run-gates.pid" "gates run"`，
+  取得后再建目录与裁剪。两者都做也可，但先确认嵌套 gate 的 `ZIG_CO_RUN_ROOT` 不会让 pid 锁误判。
+- **边界**：不改 `dir.sh` 的保留规则（按计数、当前运行按路径排除、每套件独立根）；不因这次
+  现象调大默认 keep；不改 cache 组锁的继承语义。
+- **验收**：并发启动两次 `gates.sh`，先启动的一次必须完整产出摘要，后启动的一次要么等待且不
+  剪前者目录、要么按锁口径 rc=2 退出；`work-tree` 门仍绿；复现至少覆盖一次 `--quick` 或
+  `--only` 与默认并发。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
