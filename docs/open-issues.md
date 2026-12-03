@@ -100,6 +100,47 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 `value_container` 用 `deliveries_outside_cleanup`；规则在 `maintenance.md` §1.2.9 与源码注释，
 `alloc` 多 store 的判词仍在 `closed-issues.md`。
 
+### load 落点后续讨论项
+
+以下是后续讨论项，不是已决定方案，也不重开 `closed-issues.md` 已裁定的方向。判据沿用
+**动态执行次数优先、live range 次之**；每项落地前都要给出同机配对读数、pre-opt IR 正反钉与
+受影响门的同步。register value、resume value、call result 三个来源未发现动态次数层面的明显缺口；
+register value 的余量只有 cleanup entry 落点偏早，并入下面的 cleanup 讨论项。
+
+- **value container 缺 preheader／branch 合并**：`SlotLoads.serveSlotReads` 的普通 reader 目前只走
+  “同一 body 且所有投递在最早 reader 之前”的窄规则，其余形状退回 per-reader；它既不问
+  `preheaderFor`，也不调 `mergeBranchGroups`／`mergeForwardGroups`，`SlotWrite.deliveries` 在
+  `preheaderFor` 与 `writeReaches` 中直接被拒。于是投递在循环前、reader 在无挂起循环体内的形状
+  每迭代付一条 load，arm + join 的两个 reader 也不能共享分支前的 load。讨论方向是在同段、
+  投递不落在候选锚点之后的形状上补“投递覆盖”证明：每条到达锚点的路径都经过某个投递，且
+  锚点到组员之间没有后一次投递；然后让 value container 复用 `cycle_container` 与 `branch`
+  锚点。跨 segment 多投递、投递在环内、环内有挂起点仍按现有判词不共享。
+- **cleanup entry 从“可用即前置”改为“按收益落点”**：`appendCleanupGroup` 当前只要
+  `cleanupEntryAdmissible` 成立，就把该 cleanup body 的全部 reader 并到首成员的一条
+  `cleanup_entry`。源码注释已写明这是位置选择而非频率测量；它只证明槽在该入口持有本 drive 的值，
+  没有证明入口是动态次数或 live range 最优的锚点。单 reader、互斥两臂各读一次、arm + join 等
+  形状可以把 load 放到 reader／臂内／分支点，动态次数不增而 live range 更短。
+  待核实的前提：cleanup body 是 pass 为某个 zcall site 插入的 cancel arm，只在 `canceling` 时
+  进入；每个 zcall site 的该 cleanup body 在任务中至多进入一次，进入后任务终止；cleanup body
+  内不可能有挂起点（`z-spec.md` 的窄拒绝及 `rej-*` 钉子）。若这些前提成立，cleanup body 内的
+  循环与分支应按常规 body 的策略在**同一 cleanup 域内**选 `groupByBody`／`preheaderFor`／
+  `mergeBranchGroups` 锚点，包括 `cycle_container` 与 `branch`，不必无条件提到 cleanup entry；
+  只有重复读者或同路径多组确实因入口合并而减少动态次数时才保留 entry。仍需保留的特殊性是
+  域边界：cancel arm 没有接进主 `SuspensionGraph`，跨域支配不能成立；cleanup 域内的写点证明
+  需要经 `cleanupSite` 把 owning zcall 作为代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
+  现有 `cancel-cleanup-*` 与 `zfn-param-cleanup-outside` 钉子需要同步，门不能只数静态 load。
+- **alloc 单 store 跨 body 与 preheader**：`BodyPrologue.allocForwardShape` 要求所有 load 与唯一
+  store 在同一 ordinary body；store 在父体、直接 load 在无挂起循环体内时被整体拒绝，回到
+  per-load。窄规则已有的别名与写干扰证明（地址不逃逸、store 支配首 load、首 load 支配后 load、
+  区间内无 call／未建模写／第二次 store）足以支持把同 body 限制放宽为跨 body 支配，并把存活的
+  首 load 在可证明时移到循环 `preheader`。这一改动要同时处理 `PlanTables.alloc_forwarded_loads`
+  与 emitter 的 moved-load 发射，并用“store 在环内”“环内有 call／原子写”等反例钉住边界。
+- **param entry 拆分**：`insertSlotLoads` 的 entry 吸收通常保证动态次数最少，且
+  `PlanTables.param_entry_load` 让 store-delivery 的 param 根复用同一条 load。若某参数没有
+  `DeliveryRoot.param`／delivery-root 消费者，且普通 reader 只形成一个组，可以保留普通 body
+  load，并让 cleanup reader 使用自己的 `cleanup_entry`：普通路径与 cancel 路径仍各一条 load，
+  live range 更短。存在 delivery-root 时必须保留 entry，否则续点会重新读槽，第一指标反而变差。
+
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
 - **顺序（用户裁定 2026-12-01）**：load 主线收口后做；load 主线已收口，本项是当前下一项。
