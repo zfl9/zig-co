@@ -342,6 +342,22 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **验收**：`run-tests.sh spawn`、`zcall` 与 `zcall-frame-transfer` 保持绿；新增展开 tag 时 frame
   signature proof 能挡住外来 frame 输入。本轮未跑这些门，不作为通过结论。
 
+### PlanTables 相位 finality 与投递准入覆盖
+
+- **现状**：公开字段的相位有效性分散在各字段注释：`call_result_target` 在 settle 前可能带
+  `.undecided`，`loop_switch_delivery` 还会被 `SlotLayout` 后删，`zero_width_calls` 与
+  `call_result_frame_requests` 是互补分区。没有一张“phase → 表 final 状态”总表。
+- **现状**：文件级单测只有两道（call tail 只读 settled state、result reader 的 tag 闭集）。
+  `compileStoreDestination` 的 step range 不变量与 `collectCallResults` 的 reader 计数靠
+  `zcall-store-delivery-*` 与语料覆盖；新增 store delivery 形状时只加单测碰不到 admission。
+- **方向**：在模块头加相位 finality 表；把 admission 的覆盖边界写进入口文档或 `maintenance.md`，
+  明确“新 store delivery 形状要同步语料/门”。
+- **边界**：不把 `Delivery` 合回来，不按字段数量拆表，也不用单测替代语料门；文件裁定见
+  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md` 的 `PlanTables`／`Delivery` 两条。
+- **验收**：`zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`、`call-result-load` 与
+  `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。本轮未跑，不作为通过
+  结论。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
