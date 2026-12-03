@@ -313,7 +313,7 @@ promotion / spill / placement"五行就是这张表。
 | 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
 | 控制流边漏接 | `suspension-graph-arms` | 臂集合 = (container − lowered try) + branch + terminator + 两挂起点 |
-| 形参 load 落点 | `zfn-param-load` | 五种 pin，每条 load 都必须被读 |
+| 形参 load 落点 | `param-load` | 五种 pin，每条 load 都必须被读 |
 | 直投 store 目的地 | `placement-reach` | 十六例精确计数（含两例反向对照） |
 | alloc 存储闭包 | `alloc-storage-reach` | 正反例 ＋ `address_escape` 断言 |
 | `log.debug` 事件/字段漂移 | `log-schema` | 事件闭集、字段 snake_case、`PROMOTION_REASONS` 与 enum 相等 |
@@ -548,7 +548,7 @@ promotion / spill / placement"五行就是这张表。
   `emitSpills`（spill 槽指针 ＋ store 记录）、`serveValueContainerReads`、`serveCallResultReads`、
   `serveYieldReads`、`serveZeroWidthReads`。
 - **不做**：判决。它执行 `SlotLayout` 与各分析已下的判决，并把替换记录进 `loads_before`/`store_by_def`。
-- **牵动**：`zfn-param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
+- **牵动**：`param-load`（五种 pin）、序言 all-uses sweep 的**最末位置**（`redirectUses` 必须在所有
   放置之后，`maintenance.md` §1.2.8）。
 - **第一处**：`rewriteStorage` 的 doc（它列出四态放置：reader 旁 / cleanup entry / 容器 preheader / 序言）。
 

@@ -78,7 +78,7 @@ P and a load through any other field (a value container) is not a parameter read
 case or its worker fails the symbol lookup rather than passing silently.
 
 Usage:
-    python3 work/tools/gates/check-zfn-param-load.py [run-dir]
+    python3 work/tools/gates/check-param-load.py [run-dir]
 
 The optional run directory is a previous `run_pins` output: the gate then reads it instead of
 compiling the pins, which is how the teeth sweep doctors one event line and re-checks the verdict.
@@ -104,7 +104,7 @@ from ir_facts import (  # noqa: E402 (sibling helper)
 )
 from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
-RUN_ROOT = "work/log/gate-zfn-param-load"
+RUN_ROOT = "work/log/gate-param-load"
 CASES = (
     ("zfn-param-late-done", "late", 1),
     ("zfn-param-sparse-read", "entry-anchor", 1),
@@ -324,7 +324,7 @@ def switch_head_consumes(body: str, load_line: int, load_text: str) -> bool:
 
 def main(argv: list[str]) -> int:
     if len(argv) > 1:
-        sys.exit("usage: check-zfn-param-load.py [run-dir]")
+        sys.exit("usage: check-param-load.py [run-dir]")
     if argv:
         run_dir = Path(argv[0])
         if not run_dir.is_dir():

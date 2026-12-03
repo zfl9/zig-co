@@ -161,7 +161,7 @@ def guard_shape(
 def main() -> int:
     faults: list[str] = []
     # One engine run for every case, so the three compiles overlap; ZIG_CO_IR names the emitted module
-    # after the unit, and with no plan every case is its own unit (see check-zfn-param-load.py for why
+    # after the unit, and with no plan every case is its own unit (see check-param-load.py for why
     # this replaces one invocation per case).
     pins = run_pins(tuple(EXPECT), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
     pins.require_pass()

@@ -377,7 +377,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余普通组
   全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
   `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `cycle_container`（`admissible`）时出现。
-  它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`zfn-param-load` 门钉落点。
+  它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`param-load` 门钉落点。
   该事件的前身 `param-load-placement` 按 reader 逐个报，`param-cleanup-load` 曾是独立的 per-body
   行，读数按当时的名字引用（`perf-baseline.md` §2.23、§2.25）。
 - `register-value-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 每个跨挂起的
@@ -431,7 +431,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   按 `(def, body)` 一行，与 `call-result-load` 同形：`.stack` 与 `.frame` 两挡共用 `groupReaders`
   的共同锚点规则，挡位仍由 `value-container-placement` 记。`readers` 是容器值的 reader 数，
   `loads` 是实际铺下的条数；无运行期位的容器没有 load，也没有这一行。
-  `check-zfn-container-load.py`（门 `zfn-container-load`）拿它和 pre-opt IR 的共享 load 对账。
+  `check-value-container-load.py`（门 `value-container-load`）拿它和 pre-opt IR 的共享 load 对账。
 - `alloc-load: func=... def=... anchor=... readers=... loads=...` —— 单 store `alloc` 的前向替换：
   `anchor` 是保留下来的第一条直接 load，`readers` 是最终由它服务的 reader 数，`loads=1` 是
   保留下来的 load 条数；这个窄规则不插入新 load，也不扩展 `anchor_kind` 闭集。不满足单 store、

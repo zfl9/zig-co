@@ -68,7 +68,7 @@ def function_body(ir: str, symbol: str) -> str | None:
 def main() -> int:
     # One engine run per mode: the two pins of a mode share the -O level but not a module, and
     # ZIG_CO_IR names the emitted module after the unit, so one invocation keeps both modules and the
-    # two compiles overlap (see check-zfn-param-load.py for why one invocation per case is not used).
+    # two compiles overlap (see check-param-load.py for why one invocation per case is not used).
     for mode, flag, control_record in MODES:
         pins = run_pins(
             tuple(case for case, _, _ in CASES),

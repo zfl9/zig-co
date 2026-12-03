@@ -1,6 +1,6 @@
 // One parameter read before a loop and again inside it, in one suspension-free segment. The
 // pre-loop reader must not change how the loop reader sees the caller-written value; the runtime
-// assertion covers the values, and the `zfn-param-load` gate pins the one load the two readers share.
+// assertion covers the values, and the `param-load` gate pins the one load the two readers share.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

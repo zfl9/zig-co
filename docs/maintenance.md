@@ -418,7 +418,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   落点，因为 `Emitter.assertSplicesLaid` 在 walk 结束时要求每张表的登记总数等于已铺下条数；
   `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
    store 查询点。
-- 测试：`work/tools/gates/check-zfn-param-load.py` 的 shapes 覆盖 body（`late`／`reader`／
+- 测试：`work/tools/gates/check-param-load.py` 的 shapes 覆盖 body（`late`／`reader`／
   `one-body`）、entry 回退（`entry-anchor`，`reason` 必须是两问之一的否）、容器 preheader
   （`preheader`／`preheader-continuation`，每个参数一条且同一容器）、anchor-keyed 分组
   （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
@@ -435,11 +435,11 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   `call-result-load.anchor` 是同一个 id）与 `zfn-param-loop-switch-zcall`（head 形状报
   `anchor_kind=cycle_container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
   reader 的 root 判据仍由 `register-value-load` 门的
-  `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `zfn_param_load_pair`
-  （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`zfn_param_load_reason`
-  （把 head 的 `reason=admissible` 换成 `root-not-before`）、`zfn_param_load_two_loops`
+  `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `param_load_pair`
+  （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`param_load_reason`
+  （把 head 的 `reason=admissible` 换成 `root-not-before`）、`param_load_two_loops`
   （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与
-  `zfn_param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
+  `param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
   `cycle_container`，属主链上溯判据必须在 event 上变红）。
 - 日志：`param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   每个有 reader 的形参按 `(def, body)` 一行，`anchor` 是这条 load 的落点（`entry` 时是 def 本身，
@@ -583,7 +583,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   alloca（`.stack`），跨挂起的槽是帧字段（`.frame`）。帧槽跨挂起仍持有投递写入的值，所以共享不需要
   新的“投递到锚点”证明；段证明就是 `groupByBody` 对锚点与每个 reader 之间的那道查询。容器读回 load
   报 `value-container-load`（`def`／`anchor`／`anchor_kind`／`readers`／`loads`，`.stack` 与 `.frame`
-  两挡共用），`work/tools/gates/check-zfn-container-load.py` 拿事件计数与按挡位读到的 alloca／帧字段
+  两挡共用），`work/tools/gates/check-value-container-load.py` 拿事件计数与按挡位读到的 alloca／帧字段
   load 对账，并与 `value-container-placement` 的 `stack`／`frame` 计数一起钉住。
   `.frame` 跨 body／segment 的形状（每个 reader 只能由它之前最近一次投递服务）与 cleanup reader 仍按
   per-reader 不共享。
@@ -616,7 +616,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/tools/gates/check-zfn-container-load.py`（门 `zfn-container-load`）读两个 pin：
+- 测试与门：`work/tools/gates/check-value-container-load.py`（门 `value-container-load`）读两个 pin：
   `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
   与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
   的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”，并分别要求
@@ -694,9 +694,9 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
-| 形参 load 落点漂移 | `zfn-param-load`、`param-load`（含 `cleanup_entry` 行）、`SuspensionGraph` 环/drive 根单测 |
+| 形参 load 落点漂移 | `param-load`（含 `cleanup_entry` 行）、`SuspensionGraph` 环/drive 根单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝／恢复点（`delivery`）的共享；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.serveCallResultReads` 的三挡位分支与 `SlotLoads.groupReaders`／`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
-| 容器／`alloc` 的读回 load 落点漂移 | `zfn-container-load` 门读 `value-container-load` 与两挡 IR；`alloc-load` 门读 `alloc-load` 与三例 IR；两者与 `value-container-placement`／`alloc-placement` 成对 |
+| 容器／`alloc` 的读回 load 落点漂移 | `value-container-load` 门读自身事件与两挡 IR；`alloc-load` 门读 `alloc-load` 与三例 IR；两者与 `value-container-placement`／`alloc-placement` 成对 |

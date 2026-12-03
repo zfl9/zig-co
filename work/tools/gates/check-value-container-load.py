@@ -23,7 +23,7 @@ back to per-reader placement would leave two loads and pass every runtime assert
 which is why the IR is read at all.
 
 Usage:
-    python3 work/tools/gates/check-zfn-container-load.py [run-dir]
+    python3 work/tools/gates/check-value-container-load.py [run-dir]
 
 The optional run directory is a previous `run_pins` output; without it the gate compiles the pins.
 """
@@ -46,7 +46,7 @@ from ir_facts import (  # noqa: E402 (sibling helper)
 )
 from pins import Pins, run_pins  # noqa: E402 (sibling helper, located by its own marker)
 
-RUN_ROOT = "work/log/gate-zfn-container-load"
+RUN_ROOT = "work/log/gate-value-container-load"
 # case, gear, expected (total, stack, frame) of the `value-container-placement` line. The gear also
 # selects where the gate looks for the slot: an entry-zone alloca or a frame field.
 CASES = (

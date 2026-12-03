@@ -463,15 +463,15 @@ gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
-# pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-zfn-param-load.py).
-gate zfn-param-load python3 "$G/check-zfn-param-load.py"
+# pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-param-load.py).
+gate param-load python3 "$G/check-param-load.py"
 # Value-container load placement: a container is written by every branch that delivers into it, so
 # its readers cannot use the single-write preheader grouping. A stack container whose readers share
 # one ordinary body and whose deliveries all stand before the earliest reader now shares one load;
 # the per-reader fallback is invisible at run time, and only the pre-optimization IR plus the
 # unchanged `value-container-placement` stack count show which placement ran
-# (work/tools/gates/check-zfn-container-load.py).
-gate zfn-container-load python3 "$G/check-zfn-container-load.py"
+# (work/tools/gates/check-value-container-load.py).
+gate value-container-load python3 "$G/check-value-container-load.py"
 # Register-value load placement: a register value that crosses a suspension parks itself in a frame
 # slot at its definition and is read back through it. The load used to sit at every reader; grouping
 # costs no correctness only when no suspend point stands between the anchor and every reader it serves

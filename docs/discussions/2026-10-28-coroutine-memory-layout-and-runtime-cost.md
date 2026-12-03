@@ -392,7 +392,7 @@ control-vs-control null 约 25 ps，所以时间收益的置信度低于计数�
 边界：一次只测一个迟读形参；多个迟读形参的 load 数线性相加，但时间收益受 load port 和最终布局影响，
 不能直接乘。`rounds` 这类环内 reader 不走这条路径（per-reader 方案回退序言），本读数只覆盖“环外形参”。
 实现后 `late_done` 的 load 已在最终块、`sparse_read` 的循环体内没有形参 load（IR 门
-`zfn-param-load` 钉住两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
+`param-load` 钉住两种形状，并加了 `loop_switch_br` 回边与 `both_mut` 两侧读者）。
 
 ## 6. 发现与归属
 

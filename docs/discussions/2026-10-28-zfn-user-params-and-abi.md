@@ -327,7 +327,7 @@ python3 work/tools/instruments/frame-bytes.py
 
 | 形状 | 现状（有环 reader ⇒ 序言 `load`） | 一律按 reader 放置 |
 |---|---|---|
-| 无环 reader | 每 reader 一条 | 同（已实测，见门 `zfn-param-load`） |
+| 无环 reader | 每 reader 一条 | 同（已实测，见门 `param-load`） |
 | natural loop reader | 每 drive 一条（含不进环的 drive） | 每进环一次一条（LICM 提到 preheader）⇒ 略好 |
 | 带挂起的环 reader | 每 drive 一条 | 每轮一条（LICM 不作用）⇒ 差 |
 
@@ -337,7 +337,7 @@ python3 work/tools/instruments/frame-bytes.py
   `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.8 对“每次 resume
   少一条 `load`”测得约 45–55 ps（约 1.4 ns/resume 的 3%）。删掉这一档等于把同类一条 `load`
   从每 drive 退回每轮。
-- 删掉还会连带删掉钉住它的用例（`work/tools/gates/check-zfn-param-load.py` 的两个“序言 `load`”
+- 删掉还会连带删掉钉住它的用例（`work/tools/gates/check-param-load.py` 的两个“序言 `load`”
   形状），回归随之不可见 —— 与本仓“把测量做成门”的纪律相反。
 
 **若将来要再动**：方向不是“全下沉”，而是把规则升级成“放在支配该 reader 全部执行的最晚块”：

@@ -17,7 +17,7 @@
 #   * a path argument (`check-borrow-lifetimes.py`, the two lockstep gates, `--file`/`--glossary`/`--root`);
 #   * a scratch corpus root for the two doc gates;
 #   * a log directory for the two diagnostics gates (needs a prior `./work/run-reject.sh`, else they skip);
-#     the register-value-load, resume-value-load, call-result-load, zfn-param-load, zfn-container-load and
+#     the register-value-load, resume-value-load, call-result-load, param-load, value-container-load and
 #     alloc-load gates read their own pins' run directories the same way (each needs a prior
 #     `./work/gates.sh --only <gate>`, else that case skips);
 #   * a fixture directory for the zon gate, which takes it as an argument so a doctored copy never
@@ -824,9 +824,9 @@ clone_lowering body
 python3 - "$T/body/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
+old = "    .loop_switch_br, .dbg_inline_block,\n};"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
+p.write_text(t.replace(old, "    .loop_switch_br,\n};", 1))
 PY
 expect_red body 'TagSets.body_container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
@@ -1535,9 +1535,9 @@ clone_lowering graph_arm_table
 python3 - "$T/graph_arm_table/z_lowering/TagSets.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    .switch_br, .loop_switch_br, .dbg_inline_block,"
+old = "    .loop_switch_br, .dbg_inline_block,"
 assert t.count(old) == 1
-p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,", 1))
+p.write_text(t.replace(old, "    .loop_switch_br,", 1))
 PY
 expect_red graph_arm_table 'TagSets.body_container and upstream' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_table/z_lowering.zig"
@@ -3118,20 +3118,20 @@ fi
 # Parameter-load placement: the transcript and the IR are two halves of one decision, so each pin is
 # doctored on the half it reads. This gate also compares two sources' anchors, which means a doctored
 # log can make the halves disagree without touching an instruction.
-prepare zfn_param_load_pair
-zfn_param_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-zfn-param-load/run-tests-*; do
+prepare param_load_pair
+param_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-param-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    zfn_param_run="$candidate"
+    param_run="$candidate"
 done
-if [ -z "$zfn_param_run" ]; then
-    echo "SWEEP SKIP zfn_param_load_pair: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+if [ -z "$param_run" ]; then
+    echo "SWEEP SKIP param_load_pair: no work/log/gate-param-load run (run ./work/gates.sh --only param-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_param_run/." "$T/zfn_param_load_pair/"
+    cp -R "$param_run/." "$T/param_load_pair/"
     # Re-point the parameter's preheader decision at a container no call result anchors on: the two
     # halves then name different loops, which is the shape this pin exists to catch.
-    python3 - "$T/zfn_param_load_pair" <<'PY'
+    python3 - "$T/param_load_pair" <<'PY'
 import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-loop-after-zcall.c.log"
@@ -3142,20 +3142,20 @@ if not containers:
 moved = max(containers) + 100
 log.write_text(re.sub(r"(param-load: .*? anchor=)\d+( anchor_kind=cycle_container)", lambda m: f"{m.group(1)}{moved}{m.group(2)}", text))
 PY
-    expect_red zfn_param_load_pair 'preheader names container 1[0-9]{2} while the call result reads back from' \
-        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_pair"
+    expect_red param_load_pair 'preheader names container 1[0-9]{2} while the call result reads back from' \
+        python3 "$TOOLS/check-param-load.py" "$T/param_load_pair"
 fi
 
 # The same gate, on the head-preheader side: the head's admissible decision has to name its reason,
 # and a doctored reason must turn the pin red. A reader that keeps the entry load for a different
 # reason than the pinned one is the same defect on the refusal side.
-prepare zfn_param_load_reason
-if [ -z "$zfn_param_run" ]; then
-    echo "SWEEP SKIP zfn_param_load_reason: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+prepare param_load_reason
+if [ -z "$param_run" ]; then
+    echo "SWEEP SKIP param_load_reason: no work/log/gate-param-load run (run ./work/gates.sh --only param-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_param_run/." "$T/zfn_param_load_reason/"
-    python3 - "$T/zfn_param_load_reason" <<'PY'
+    cp -R "$param_run/." "$T/param_load_reason/"
+    python3 - "$T/param_load_reason" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-loop-switch-zcall.c.log"
@@ -3164,20 +3164,20 @@ if "reason=admissible" not in text:
     sys.exit("the loop-switch pin no longer reports an admissible head preheader")
 log.write_text(text.replace("reason=admissible", "reason=root-not-before"))
 PY
-    expect_red zfn_param_load_reason 'reason=root-not-before, expected admissible' \
-        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_reason"
+    expect_red param_load_reason 'reason=root-not-before, expected admissible' \
+        python3 "$TOOLS/check-param-load.py" "$T/param_load_reason"
 fi
 
 # The two-loop pin is the only one whose load count depends on the post-preheader merge: putting the
 # second load back into the event has to fail the pin, or the gate would pass on the very shape the
 # merge exists to remove.
-prepare zfn_param_load_two_loops
-if [ -z "$zfn_param_run" ]; then
-    echo "SWEEP SKIP zfn_param_load_two_loops: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+prepare param_load_two_loops
+if [ -z "$param_run" ]; then
+    echo "SWEEP SKIP param_load_two_loops: no work/log/gate-param-load run (run ./work/gates.sh --only param-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_param_run/." "$T/zfn_param_load_two_loops/"
-    python3 - "$T/zfn_param_load_two_loops" <<'PY'
+    cp -R "$param_run/." "$T/param_load_two_loops/"
+    python3 - "$T/param_load_two_loops" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-two-loops.c.log"
@@ -3186,19 +3186,19 @@ if "readers=2 loads=1" not in text:
     sys.exit("the two-loop pin no longer reports one load serving two readers")
 log.write_text(text.replace("readers=2 loads=1", "readers=2 loads=2", 1))
 PY
-    expect_red zfn_param_load_two_loops 'loads=2, expected 1' \
-        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops"
+    expect_red param_load_two_loops 'loads=2, expected 1' \
+        python3 "$TOOLS/check-param-load.py" "$T/param_load_two_loops"
 fi
 
 # The branch pin is the same question for a parameter: one load in front of the `if` serves the arm
 # reader and the join reader, so putting a second load back into the event has to fail.
-prepare zfn_param_load_branch
-if [ -z "$zfn_param_run" ]; then
-    echo "SWEEP SKIP zfn_param_load_branch: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+prepare param_load_branch
+if [ -z "$param_run" ]; then
+    echo "SWEEP SKIP param_load_branch: no work/log/gate-param-load run (run ./work/gates.sh --only param-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_param_run/." "$T/zfn_param_load_branch/"
-    python3 - "$T/zfn_param_load_branch" <<'PY'
+    cp -R "$param_run/." "$T/param_load_branch/"
+    python3 - "$T/param_load_branch" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-branch-merge.c.log"
@@ -3207,20 +3207,20 @@ if "anchor_kind=branch readers=2 loads=1" not in text:
     sys.exit("the parameter branch pin no longer reports one shared load")
 log.write_text(text.replace("anchor_kind=branch readers=2 loads=1", "anchor_kind=branch readers=2 loads=2"))
 PY
-    expect_red zfn_param_load_branch 'loads=2, expected 1' \
-        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_branch"
+    expect_red param_load_branch 'loads=2, expected 1' \
+        python3 "$TOOLS/check-param-load.py" "$T/param_load_branch"
 fi
 
 # The owner-chain climb is what makes the branch reachable from an anchor under the arm's `block` and
 # `loop` bodies. The two-loop skippable pin is that shape: naming the preheader answer instead of the
 # branch is the line a walk that stops at the first non-arm body leaves behind.
-prepare zfn_param_load_two_loops_branch
-if [ -z "$zfn_param_run" ]; then
-    echo "SWEEP SKIP zfn_param_load_two_loops_branch: no work/log/gate-zfn-param-load run (run ./work/gates.sh --only zfn-param-load first)"
+prepare param_load_two_loops_branch
+if [ -z "$param_run" ]; then
+    echo "SWEEP SKIP param_load_two_loops_branch: no work/log/gate-param-load run (run ./work/gates.sh --only param-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_param_run/." "$T/zfn_param_load_two_loops_branch/"
-    python3 - "$T/zfn_param_load_two_loops_branch" <<'PY'
+    cp -R "$param_run/." "$T/param_load_two_loops_branch/"
+    python3 - "$T/param_load_two_loops_branch" <<'PY'
 import pathlib, sys
 root = pathlib.Path(sys.argv[1])
 log = root / "t_zfn-param-two-loops-skippable.c.log"
@@ -3229,25 +3229,25 @@ if "anchor_kind=branch" not in text:
     sys.exit("the skippable-loops parameter pin no longer reports a branch anchor")
 log.write_text(text.replace("anchor_kind=branch", "anchor_kind=cycle_container"))
 PY
-    expect_red zfn_param_load_two_loops_branch 'anchor_kind=cycle_container, expected branch' \
-        python3 "$TOOLS/check-zfn-param-load.py" "$T/zfn_param_load_two_loops_branch"
+    expect_red param_load_two_loops_branch 'anchor_kind=cycle_container, expected branch' \
+        python3 "$TOOLS/check-param-load.py" "$T/param_load_two_loops_branch"
 fi
 
 # Value-container load placement: the gate's whole subject is the number of loads through the
 # container's alloca, so a second load is the regression it must catch. The run directory is the
-# gate's own (a prior `./work/gates.sh --only zfn-container-load` run).
-prepare zfn_container_load_ir
-zfn_container_run=""
-for candidate in "$PROJ_ROOT"/work/log/gate-zfn-container-load/run-tests-*; do
+# gate's own (a prior `./work/gates.sh --only value-container-load` run).
+prepare value_container_load_ir
+value_container_run=""
+for candidate in "$PROJ_ROOT"/work/log/gate-value-container-load/run-tests-*; do
     [ -d "$candidate" ] || continue
-    zfn_container_run="$candidate"
+    value_container_run="$candidate"
 done
-if [ -z "$zfn_container_run" ]; then
-    echo "SWEEP SKIP zfn_container_load_ir: no work/log/gate-zfn-container-load run (run ./work/gates.sh --only zfn-container-load first)"
+if [ -z "$value_container_run" ]; then
+    echo "SWEEP SKIP value_container_load_ir: no work/log/gate-value-container-load run (run ./work/gates.sh --only value-container-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_container_run/." "$T/zfn_container_load_ir/"
-    python3 - "$T/zfn_container_load_ir" <<'PY'
+    cp -R "$value_container_run/." "$T/value_container_load_ir/"
+    python3 - "$T/value_container_load_ir" <<'PY'
 import pathlib, re, sys
 root = pathlib.Path(sys.argv[1])
 ir_path = root / "t_zfn-value-container-two-reads.pre.ll"
@@ -3278,20 +3278,20 @@ for index in range(body_start, end):
 else:
     sys.exit("the value-container pin no longer loads through the container alloca")
 PY
-    expect_red zfn_container_load_ir 'carries 2 loads' \
-        python3 "$TOOLS/check-zfn-container-load.py" "$T/zfn_container_load_ir"
+    expect_red value_container_load_ir 'carries 2 loads' \
+        python3 "$TOOLS/check-value-container-load.py" "$T/value_container_load_ir"
 fi
 
 # Value-container load placement, frame gear: the framed pin's slot is a frame field whose pointer
 # is rebuilt per use, so the duplicate is a second load through a `getelementptr` of the container
 # field. Same run directory, same regression, and the gate must name the frame field it counted.
-prepare zfn_container_load_ir_frame
-if [ -z "$zfn_container_run" ]; then
-    echo "SWEEP SKIP zfn_container_load_ir_frame: no work/log/gate-zfn-container-load run (run ./work/gates.sh --only zfn-container-load first)"
+prepare value_container_load_ir_frame
+if [ -z "$value_container_run" ]; then
+    echo "SWEEP SKIP value_container_load_ir_frame: no work/log/gate-value-container-load run (run ./work/gates.sh --only value-container-load first)"
     skip=$((skip + 1))
 else
-    cp -R "$zfn_container_run/." "$T/zfn_container_load_ir_frame/"
-    python3 - "$T/zfn_container_load_ir_frame" "$PROJ_ROOT/work/tools/lib" <<'PY'
+    cp -R "$value_container_run/." "$T/value_container_load_ir_frame/"
+    python3 - "$T/value_container_load_ir_frame" "$PROJ_ROOT/work/tools/lib" <<'PY'
 import pathlib, sys
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[2])
@@ -3323,8 +3323,8 @@ for index in range(body_line, len(lines)):
 else:
     sys.exit("the frame pin no longer loads through the container field")
 PY
-    expect_red zfn_container_load_ir_frame 'frame field [0-9]+ carries 2 loads' \
-        python3 "$TOOLS/check-zfn-container-load.py" "$T/zfn_container_load_ir_frame"
+    expect_red value_container_load_ir_frame 'frame field [0-9]+ carries 2 loads' \
+        python3 "$TOOLS/check-value-container-load.py" "$T/value_container_load_ir_frame"
 fi
 
 # Alloc load forwarding: the gate's subject is the number of loads through the one-store local, so a

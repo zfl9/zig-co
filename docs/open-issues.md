@@ -28,7 +28,7 @@
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup），值容器的读回 load 与 `alloc` 的用户
-  load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`zfn-container-load`／`alloc-load`），
+  load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`value-container-load`／`alloc-load`），
   事件化仍单独记在最后一节。
 
 ### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
@@ -50,7 +50,7 @@
   读数说明值得做 reaching-definition。
 - **验收与钉子**：正例：`const c = ...` 投递在 defer 之前、cleanup 读 `c` 两次 → cleanup entry 一条
   load；反例：cleanup 体内投递（写点在入口之后）仍 per-reader。门要同时读 pre-opt IR 与 load 事件；
-  `zfn-container-load` 现有形状只覆盖普通 body，新增 cleanup 形状时要按 cancel target 块定位。
+  `value-container-load` 现有形状只覆盖普通 body，新增 cleanup 形状时要按 cancel target 块定位。
   语义钉子已转正：`tests/cancel-cleanup-value-container-read.zig`（运行时值），load 数钉待实现时补。
 - **边界**：形 cleanup 行已并入 `param-load` 的 `anchor_kind=cleanup_entry`；`resume_value` 的 cleanup reader 不可构造。
 
@@ -211,7 +211,7 @@ safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用
 
 门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
 `grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
-`call-result-load`、`zfn-param-load`、`zfn-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
+`call-result-load`、`param-load`、`value-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
 resume 门同时管 frame 与 direct 两个 gear（含 `@yield` 后接 `switch` 的 `delivery` pin），param 门管
 entry／body／cycle_container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
 由沿属主链找到的 branch 收口），call-result 门管前向收口一例（`two_loops`）、两个合成锚点各一例
