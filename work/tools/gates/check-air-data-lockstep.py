@@ -152,8 +152,8 @@ def schema_span(source):
 def parse_schema(expressions, span):
     """Return ({tag: data form}, {tag: payload form}) from `InstSchema.rows`.
 
-    A row is a struct literal with `tag` and `form`; a fixed extra record adds `payload`, while a
-    row whose payload is the `Data` member alone leaves it defaulted. The form names are the
+    A row is a struct literal with `tag` and `data_form`; a fixed extra record adds `payload_form`,
+    while a row whose payload is the `Data` member alone leaves it defaulted. The form names are the
     `Air.Inst.Data`/`InstSchema.PayloadForm` members, so they compare with the doc/walk members
     as-is. Duplicate tags fail here: the compile-time audit also rejects them, but a gate that
     silently kept the last row would hide the drift.
@@ -163,10 +163,13 @@ def parse_schema(expressions, span):
     for fact in expressions.of_kind(span, "struct_literal"):
         value_spans = dict(zip(expressions.names(fact["parts"]), fact["values"]))
         fields = set(value_spans)
-        if fields not in ({"tag", "form"}, {"tag", "form", "payload"}):
-            sys.exit(f"FAIL: schema row designs {sorted(fields)}, expected tag, form and optional payload")
+        if fields not in ({"tag", "data_form"}, {"tag", "data_form", "payload_form"}):
+            sys.exit(
+                f"FAIL: schema row designs {sorted(fields)}, "
+                "expected tag, data_form and optional payload_form"
+            )
         tag = normalize_tag(expressions.text(value_spans["tag"]))
-        form = normalize_tag(expressions.text(value_spans["form"]))
+        form = normalize_tag(expressions.text(value_spans["data_form"]))
         if not tag:
             sys.exit("FAIL: schema row names no tag")
         if not form:
@@ -174,8 +177,8 @@ def parse_schema(expressions, span):
         if tag in forms:
             sys.exit(f"FAIL: tag {tag} appears in more than one schema row")
         forms[tag] = form
-        payloads[tag] = (normalize_tag(expressions.text(value_spans["payload"]))
-                         if "payload" in fields else "data")
+        payloads[tag] = (normalize_tag(expressions.text(value_spans["payload_form"]))
+                         if "payload_form" in fields else "data")
     return forms, payloads
 
 

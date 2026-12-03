@@ -330,7 +330,7 @@ PAYLOAD_FORM_FOR_COMPOSITE = {
 def schema_payload_rows(source_file):
     """Return {tag: (data form, payload form)} from InstSchema.rows.
 
-    The rows are struct literals; `payload` is optional and defaults to `data`. The span stops at
+    The rows are struct literals; `payload_form` is optional and defaults to `data`. The span stops at
     the derived `entries` table, so comments and the fill loop are not read as rows.
     """
     start = source_file.text.index(SCHEMA_ROWS)
@@ -345,14 +345,17 @@ def schema_payload_rows(source_file):
             [source_file.expr.text(value) for value in fact["values"]],
         ))
         fields = set(values)
-        if fields not in ({"tag", "form"}, {"tag", "form", "payload"}):
-            sys.exit(f"FAIL: schema row designs {sorted(fields)}, expected tag, form and optional payload")
+        if fields not in ({"tag", "data_form"}, {"tag", "data_form", "payload_form"}):
+            sys.exit(
+                f"FAIL: schema row designs {sorted(fields)}, "
+                "expected tag, data_form and optional payload_form"
+            )
         tag = norm_tag(values["tag"])
         if tag in rows:
             sys.exit(f"FAIL: schema row for {tag} appears twice")
         rows[tag] = (
-            norm_tag(values["form"]),
-            norm_tag(values["payload"]) if "payload" in fields else "data",
+            norm_tag(values["data_form"]),
+            norm_tag(values["payload_form"]) if "payload_form" in fields else "data",
         )
     return rows
 
