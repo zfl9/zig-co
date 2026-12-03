@@ -488,7 +488,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `src/z_lowering/AirView.zig`：`of`/`tagOf`/`dataOf`/`windowFits`/`headerOf`/`assertExtraWindowFits`/
   `switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/`BodyRef`/`BodyCursor`/`borrowBody`/
   `mainBodyRef`/`childrenOf`。
-- `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`dataOf`/`InstView`/
+- `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`data`/`InstView`/
   `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`Switch`/`SwitchCase`。
 - `src/z_lowering/InstSchema.zig`：`DataForm`、`PayloadForm`、`rows`、`entries`、`payload_entries`、
   `dataForm`、`payloadForm`（tag → Data/Payload 形式的唯一表）。

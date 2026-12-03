@@ -30,7 +30,28 @@ fn rawData(self: InstView) Air.Inst.Data {
 }
 
 fn data(self: InstView) Data {
-    return dataOf(self.tag(), self.rawData());
+    const inst_tag = self.tag();
+    const data_value = self.rawData();
+    return switch (InstSchema.dataForm(inst_tag)) {
+        .no_op => .{ .no_op = data_value.no_op },
+        .un_op => .{ .un_op = data_value.un_op },
+        .bin_op => .{ .bin_op = data_value.bin_op },
+        .ty => .{ .ty = data_value.ty },
+        .arg => .{ .arg = data_value.arg },
+        .ty_op => .{ .ty_op = data_value.ty_op },
+        .ty_pl => .{ .ty_pl = data_value.ty_pl },
+        .br => .{ .br = data_value.br },
+        .repeat => .{ .repeat = data_value.repeat },
+        .pl_op => .{ .pl_op = data_value.pl_op },
+        .dbg_stmt => .{ .dbg_stmt = data_value.dbg_stmt },
+        .atomic_load => .{ .atomic_load = data_value.atomic_load },
+        .prefetch => .{ .prefetch = data_value.prefetch },
+        .reduce => .{ .reduce = data_value.reduce },
+        .vector_store_elem => .{ .vector_store_elem = data_value.vector_store_elem },
+        .ty_nav => .{ .ty_nav = data_value.ty_nav },
+        .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data_value.inferred_alloc_comptime },
+        .inferred_alloc => .{ .inferred_alloc = data_value.inferred_alloc },
+    };
 }
 
 /// The merged read-only payload: the `Data` member alone for tags without a modeled extra,
@@ -283,7 +304,7 @@ pub const FieldPtr = struct {
 
 /// Typed projection of the `Air.Inst.Data` member a tag activates. `InstSchema` owns the tag ->
 /// member table; this union spells each member with its declared type, so a consumer that enters a
-/// variant can read only that member's fields. `dataOf` switches on the form, never on the tag:
+/// variant can read only that member's fields. `data` switches on the form, never on the tag:
 /// adding a tag that reuses an existing form is a schema-row change, while adding a form stops the
 /// build until its decode arm exists. The tag is the named `InstSchema.DataForm` rather than an
 /// inferred `union(enum)` tag: the schema is a leaf and cannot import this file, yet its rows must
@@ -670,38 +691,19 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     };
 }
 
-/// Decode one instruction's data union through the schema. The switch is exhaustive over
-/// `DataForm`: a new form fails the build here, and a new tag that reuses a form needs only its
-/// schema row.
-fn dataOf(inst_tag: Air.Inst.Tag, data_value: Air.Inst.Data) Data {
-    return switch (InstSchema.dataForm(inst_tag)) {
-        .no_op => .{ .no_op = data_value.no_op },
-        .un_op => .{ .un_op = data_value.un_op },
-        .bin_op => .{ .bin_op = data_value.bin_op },
-        .ty => .{ .ty = data_value.ty },
-        .arg => .{ .arg = data_value.arg },
-        .ty_op => .{ .ty_op = data_value.ty_op },
-        .ty_pl => .{ .ty_pl = data_value.ty_pl },
-        .br => .{ .br = data_value.br },
-        .repeat => .{ .repeat = data_value.repeat },
-        .pl_op => .{ .pl_op = data_value.pl_op },
-        .dbg_stmt => .{ .dbg_stmt = data_value.dbg_stmt },
-        .atomic_load => .{ .atomic_load = data_value.atomic_load },
-        .prefetch => .{ .prefetch = data_value.prefetch },
-        .reduce => .{ .reduce = data_value.reduce },
-        .vector_store_elem => .{ .vector_store_elem = data_value.vector_store_elem },
-        .ty_nav => .{ .ty_nav = data_value.ty_nav },
-        .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data_value.inferred_alloc_comptime },
-        .inferred_alloc => .{ .inferred_alloc = data_value.inferred_alloc },
-    };
-}
-
 test "data decodes the member the schema names" {
-    const bin_data: Air.Inst.Data = .{ .bin_op = .{
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    try sema.air_instructions.append(gpa, .{ .tag = .add, .data = .{ .bin_op = .{
         .lhs = @enumFromInt(3),
         .rhs = @enumFromInt(4),
-    } };
-    switch (dataOf(.add, bin_data)) {
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).data()) {
         .bin_op => |bin| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), bin.lhs);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), bin.rhs);
@@ -709,11 +711,11 @@ test "data decodes the member the schema names" {
         else => return error.TestUnexpectedResult,
     }
 
-    const try_ptr_data: Air.Inst.Data = .{ .ty_pl = .{
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
         .ty = @enumFromInt(5),
         .payload = 9,
-    } };
-    switch (dataOf(.try_ptr, try_ptr_data)) {
+    } } });
+    switch (instView(&sema, @enumFromInt(1)).data()) {
         .ty_pl => |ty_pl| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), ty_pl.ty);
             try std.testing.expectEqual(@as(u32, 9), ty_pl.payload);
@@ -721,11 +723,11 @@ test "data decodes the member the schema names" {
         else => return error.TestUnexpectedResult,
     }
 
-    const switch_data: Air.Inst.Data = .{ .pl_op = .{
+    try sema.air_instructions.append(gpa, .{ .tag = .switch_br, .data = .{ .pl_op = .{
         .operand = @enumFromInt(6),
         .payload = 11,
-    } };
-    switch (dataOf(.switch_br, switch_data)) {
+    } } });
+    switch (instView(&sema, @enumFromInt(2)).data()) {
         .pl_op => |pl_op| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), pl_op.operand);
             try std.testing.expectEqual(@as(u32, 11), pl_op.payload);
@@ -733,7 +735,8 @@ test "data decodes the member the schema names" {
         else => return error.TestUnexpectedResult,
     }
 
-    switch (dataOf(.trap, .{ .no_op = {} })) {
+    try sema.air_instructions.append(gpa, .{ .tag = .trap, .data = .{ .no_op = {} } });
+    switch (instView(&sema, @enumFromInt(3)).data()) {
         .no_op => {},
         else => return error.TestUnexpectedResult,
     }
