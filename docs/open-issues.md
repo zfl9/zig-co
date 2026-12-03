@@ -325,6 +325,23 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `resume-value-load`、`alloc-load`、`alloc-storage-reach`、`placement-reach`、`failure-origins` 与
   `log-schema` 保持绿。工作区里 `InstView` 审计切换尚未收口，本轮不作为通过结论。
 
+### TaskSpawn 展开契约的两处文档面
+
+- **现状**：`expandSpawnOne` 的注释说“non-zero count 也意味着 AIR grew，`BodyEmission.expand`
+  relies on that”，但 `BodyPipeline` 实际直接用 `expansion.count != 0` 触发 plan rebuild，没有再
+  检查指令数。当前行为一致，但 count 的契约被写成了代理量。
+- **现状**：`isExpansionInst` 是 `FrameSignature.assertMatches` 依赖的闭集 tag 白名单；新增展开
+  会 append 的 tag 时必须同步它，否则 frame proof 会把新指令当成外来 frame 输入。本轮没找到
+  专门盯这张表的门。
+- **方向**：把 `expandSpawnOne` 的注释改成“count 是 plan rebuild trigger；每次成功展开至少 append
+  task head 是另一条事实”，不在调用点另加 instruction-count 判断；为 `isExpansionInst` 的白名单
+  写明维护验收：新增 tag 时 frame signature 用例先红再恢复。若以后有稳定结构事实再考虑加门。
+- **边界**：不拆 `SpawnSite.decode` 与 `expandSpawnOne`，判词见 `closed-issues.md` 的“拆分 lowering
+  pass 的长函数与深层嵌套”；不改 `spawnRefusal` token 与 frame proof 语义；不与 `TaskDrive` 合并，
+  文件裁定见 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。
+- **验收**：`run-tests.sh spawn`、`zcall` 与 `zcall-frame-transfer` 保持绿；新增展开 tag 时 frame
+  signature proof 能挡住外来 frame 输入。本轮未跑这些门，不作为通过结论。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
