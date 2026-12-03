@@ -74,7 +74,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 `EmissionOrder` 与 emitter 的下降面必须一致：`EmissionOrder` 多走一个 tag 会造出 emitter 不发的节点，
 少走一个 tag 会让 emitter 发出的指令没有节点。`check-body-container-lockstep.py`、`check-walk-lockstep.py`
-与 `check-air-data-lockstep.py` 分别从容器枚举、操作数走查与 AIR 载荷窗口三个方向守这条一致性。
+与 `check-air-data-lockstep.py` 分别从容器枚举、schema 的 form 表与上游 liveness、AIR 载荷行与
+上游文档三个方向守这条一致性。
 运行期还有第四道：`EmittedBody.assertGraphEdges` 在提交门前把派生边集与发射体实际做的转移按 run 对拍
 （每个 position 的归属来自 emitter 的 origin mark），不一致即 `abortCompilation`。静态门回答“臂与 tag 集合
 是否一致”，这道断言回答“臂连到的后继是否与 emitter 真发出的一致”——两者都缺一不可，因为前者对
@@ -224,11 +225,15 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
   新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：`air-data` 门对账 `Air.zig`
-  文档、`InstSchema` 的 Data 表与 walker 的第一成员读取，`walk` 门再把固定 extra、
+  文档、`InstSchema` 的 Data 表与 walker 的 form 解码（每个 reflect 臂读的成员必须就是 form 的
+  名字），`walk` 门再把 schema 的 form 与上游 liveness 逐 tag 对账，并覆盖固定 extra、
   trailing Ref/mask、简单 body index 与 switch case 窗口的 `PayloadForm` 行同
-  walker/`childrenOf`/`InstView.payload` 逐 tag 对账。Air.zig 没有文档的 tag 若其成员比整个
+  walker/`childrenOf`/`InstView.payload` 的关系。Air.zig 没有文档的 tag 若其成员比整个
   payload 窄（`no_op`/`un_op`/`ty`/`repeat`），`InstSchema` 的行尾必须带 `// writer:` 引用：
   这时行是窗口宽度的唯一声明，`air-data` 在缺引用时变红；有文档的行不允许再带引用。
+  `walk` 门另有一条空槽例外：上游 liveness 不读成员、writer 又把它写成 `.none` 的 tag
+  （`wasm_memory_size` 与三个 work-group builtin）列在 `LIVENESS_SILENT`，门从
+  `Sema.zig` 读 writer 证明槽为空；writer 开始填这个槽时门变红。
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
@@ -278,7 +283,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
   `alloc-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
-- 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
+- 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 `InstSchema.rows`（walker 按 form
+  读，不另加 tag arm）与 `check-air-data-lockstep.py`；
   漏参考审计的 extra 扫描只对 `InstView` 标为 operand 的 payload form 做类型化解码；无标签块的
   `data = undefined` 预留槽位不能进入 `Data` 联合体读取。
   否则 `classify` 看到的是别的字节。tag 的 `Data` 成员变化时同步 `InstSchema.rows`；固定
@@ -711,7 +717,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | 漂移面 | 门 / 钉子 |
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
-| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`Air.zig` 文档 vs `InstSchema.rows` vs walker；固定 extra、trailing、body 与 switch 窗口的 `PayloadForm` 行 vs walker/`childrenOf`/`InstView.payload`） |
+| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`InstSchema.rows` vs `Air.zig` 文档；schema 的 `DataForm` vs 上游 liveness、`PayloadForm` vs walker 的 form 臂与 `childrenOf`/`InstView.payload`；`LIVENESS_SILENT` 从 `Sema.zig` 读 writer 的空槽） |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-storage-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
 | 地址分类方向写反 | `check-alloc-storage-reach.py` 的正反例与 `address_escape` 断言 |

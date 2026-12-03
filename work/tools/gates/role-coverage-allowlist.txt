@@ -122,6 +122,10 @@ ret_addr # no-ref
 ret_ptr # no-ref
 runtime_nav_ptr # no-ref
 save_err_return_trace_index # no-ref
+wasm_memory_size # no-ref
+work_group_id # no-ref
+work_group_size # no-ref
+work_item_id # no-ref
 
 # --- flow
 block # flow

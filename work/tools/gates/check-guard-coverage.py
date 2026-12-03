@@ -153,11 +153,6 @@ STRING_PARAMETER = re.compile(
 )
 IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
-# `walkUnsupportedWording` is the decision record for which AIR tags the pass acknowledges as
-# unsupported: it returns the wording, and the instruction refusal prints it. A case pins the
-# refusal, so every string in its table is a guard even though no failing helper names it.
-UNSUPPORTED_WORDING_FN = "walkUnsupportedWording"
-
 Z_SURFACES = (
     "zfn",
     "zcall",
@@ -280,28 +275,6 @@ def forwarding_helpers(path, record, source):
             return found
 
 
-def unsupported_wording(record, source):
-    """Return [(site, text)] for the wording `walkUnsupportedWording` can return.
-
-    The table is a `return switch (tag)` whose arms are one string each, so the function has no
-    calls for the fact layer to report: its messages reach a case through the instruction refusal
-    that prints them. The literals are therefore read from the function's own `body_span`, which the
-    index gives, rather than from a guess at where the body ends.
-    """
-    function = next(
-        (item for item in record["functions"] if item["name"] == UNSUPPORTED_WORDING_FN), None
-    )
-    if function is None:
-        return []
-    body = source.slice(function["body_span"])
-    base = function["body_span"]["start"]
-    found = []
-    for match in re.finditer(r'"([^"]*)"', body):
-        site = f"{function['name']}:{source.line_of(base + match.start())}"
-        found.append((site, match.group(1)))
-    return found
-
-
 def guard_inventory(records, sources):
     """Return [(site, message)] and the derived forwarders, first site wins, sorted by message."""
     found: dict[str, str] = {}
@@ -331,14 +304,6 @@ def guard_inventory(records, sources):
                     continue
                 site = f"{path}:{source.line_of(run['span']['start'])}"
                 found.setdefault(message, site)
-
-    for path, record in records.items():
-        if Path(path).name != LOWERING_FILE:
-            continue
-        for site, message in unsupported_wording(record, sources[path]):
-            if not is_z_surface(message):
-                continue
-            found.setdefault(message, f"{path}:{site.rsplit(':', 1)[1]}")
 
     return sorted((site, message) for message, site in found.items()), derived
 

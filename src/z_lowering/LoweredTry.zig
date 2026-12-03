@@ -99,7 +99,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         collected.clearRetainingCapacity();
         const collected_outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!collected_outcome.ok) {
-            return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
+            return session.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(sema, user)));
         }
         for (collected.items) |operand| {
             if (operand == user) continue; // a self-reference is not a use the rewrite could drop
@@ -108,7 +108,7 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
                 .replace = .{ .old = operand, .new = lowered.payload_inst.toRef() },
             });
             if (!outcome.ok) {
-                return session.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
+                return session.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(sema, user)));
             }
             // The collect walk just reported this operand, so the replace walk has to find it: the
             // two walks share one arm list, and an answer that differed would send the rewrite to a

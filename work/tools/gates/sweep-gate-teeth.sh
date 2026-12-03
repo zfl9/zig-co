@@ -796,40 +796,72 @@ PY
 expect_red airdata_cited 'carries no writer citation' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_cited/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 3. walk lockstep: the walk reads a member liveness does not.
+# 2b. air-data lockstep: a form arm reads a member other than the one the form names. The switch
+# stays exhaustive, so only the walk-side comparison can see the wrong slot.
+clone_lowering airdata_form
+python3 - "$T/airdata_form/z_lowering/Operands.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = ".un_op => walker.visitMemberOperands(&data.un_op, ctx),"
+assert t.count(old) == 1
+new = ".un_op => walker.visitMemberOperands(&data.bin_op, ctx),"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_form 'operand walk reads bin_op' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_form/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 3. walk lockstep: a form whose member holds operands is skipped by the data half. The form switch
+# stays exhaustive either way, so only the liveness comparison sees that the tags behind it stopped
+# being walked.
 clone_lowering walk
 python3 - "$T/walk/z_lowering/Operands.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = ".atomic_load => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].atomic_load, ctx),"
+old = "                .ty_op => walker.visitMemberOperands(&data.ty_op, ctx),\n"
 assert t.count(old) == 1
-new = ".atomic_load => return walker.visitMemberOperands(&datas[@intFromEnum(idx)].reduce, ctx),"
+new = "                .ty_op => .{ .ok = true, .found = false },\n"
 p.write_text(t.replace(old, new, 1))
 PY
-expect_red walk 'liveness (member|reads)' python3 "$TOOLS/check-walk-lockstep.py" \
-    "$T/walk/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig"
+expect_red walk 'skips form ty_op .*liveness reads operands' python3 "$TOOLS/check-walk-lockstep.py" \
+    "$T/walk/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig" \
+    "$PROJ_ROOT/src/Sema.zig"
+
+# 3a. walk lockstep: the vacant-slot acknowledgement outlives the writer that justified it. A writer
+# that starts filling the operand slot turns the over-read into a real operand liveness does not
+# know about, so the row's citation must not be enough: the gate reads Sema.
+clone_lowering walk_vacant
+python3 - "$PROJ_ROOT/src/Sema.zig" "$T/walk_vacant/Sema.zig" <<'PY'
+import sys, pathlib
+source = pathlib.Path(sys.argv[1]).read_text()
+start = source.index("fn zirWasmMemorySize(")
+end = source.index("fn zirWasmMemoryGroup", start) if "fn zirWasmMemoryGroup" in source[start:] else source.index("fn zirWasmMemoryGrow", start)
+body = source[start:end]
+old = ".operand = .none,"
+assert body.count(old) == 1, body.count(old)
+pathlib.Path(sys.argv[2]).write_text(source[:start] + body.replace(old, ".operand = .none_but_filled,", 1) + source[end:])
+PY
+expect_red walk_vacant 'zirWasmMemorySize no longer leaves the operand slot' python3 "$TOOLS/check-walk-lockstep.py" \
+    "$T/walk_vacant/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig" \
+    "$T/walk_vacant/Sema.zig"
 
 # A visitFixedRefs arm whose record name is wrong still has the right offsets when the two structs
-# share a Ref prefix: cmp_vector's VectorCmp and Bin both lead with {lhs, rhs}, so an arm that says
-# `Air.Bin` walks the right words and proves only a two-word window of the three-word record. The
-# gate derives the record's leading Ref prefix from the name the arm hands over, so it must also
-# require the name the row pins -- otherwise this drift is green.
+# share a Ref prefix: VectorCmp and Bin both lead with {lhs, rhs}, so an arm that says `Air.Bin`
+# walks the right words and proves only a two-word window of the three-word record. The gate
+# derives the record's leading Ref prefix from the name the arm hands over, so it must also require
+# the name the row pins -- otherwise this drift is green.
 clone_lowering walk_record
 python3 - "$T/walk_record/z_lowering/Operands.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = """                .cmp_vector,
-                .cmp_vector_optimized,
-                => return walker.visitFixedRefs(inst, payload, Air.VectorCmp, ctx),"""
+old = ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.VectorCmp, ctx),"
 assert t.count(old) == 1
-new = """                .cmp_vector,
-                .cmp_vector_optimized,
-                => return walker.visitFixedRefs(inst, payload, Air.Bin, ctx),"""
+new = ".ty_pl_vector_cmp => return walker.visitFixedRefs(idx, walker.tyPl(idx).payload, Air.Bin, ctx),"
 p.write_text(t.replace(old, new, 1))
 PY
-expect_red walk_record 'cmp_vector(_optimized)?: extra arm names Bin, VectorCmp requires VectorCmp' \
+expect_red walk_record 'ty_pl_vector_cmp: extra arm names Bin, VectorCmp requires VectorCmp' \
     python3 "$TOOLS/check-walk-lockstep.py" \
-    "$T/walk_record/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig"
+    "$T/walk_record/z_lowering.zig" "$PROJ_ROOT/src/Air.zig" "$PROJ_ROOT/src/Air/Liveness.zig" \
+    "$PROJ_ROOT/src/Sema.zig"
 
 # 4. body containers: a container dropped from the fallback refusal list.
 clone_lowering body

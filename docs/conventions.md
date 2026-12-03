@@ -935,7 +935,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 | `place<值>` | 决定并记录一个值的放置（`placeCallResults` 等） | 不写诊断；放置决定进表 |
 | `serve<reader>Reads` | 把每个 reader 接到它该读的值上：铺 load，或（zero-width）指向类型唯一值 | 不写诊断；`insertSlotLoads` 是其中的共享插入，不产生 load 的回退也用此动词 |
 | `log*` | 只写一行调试 transcript（`log.debug`） | 不改状态；用户可见诊断与度量报告走 `report*`；可把它记录的那个值原样返回（`logLoweredAirViolation`），让调用点一行写完日志与结论，不得借返回值计算新结论 |
-| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `instructionFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个直接返回 `Failure`，`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag；第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
+| `decodeAirFailure` / `decodeAirFailureFmt` / `decodeCalleeFailure` / `operandWalkFailure` / `decodeDriveFailure` / `emittedBodyFailure` / `spawnRefusal` | 记录失败原点并返回 `Failure` | 返回值；日志与原因同源。前六个直接返回 `Failure`，`spawnRefusal` 把它交给 `sink.refuse` 并返回 tag；第一个失败的记账只在 body 边界的 `FailureSink.first`。前两个写 `.decode.air`（读不动拿到的体），`decodeCalleeFailure` 写 `.decode.callee`，`operandWalkFailure` 写 `.check.operand_walk`（走查自己的覆盖检查），`spawnRefusal` 只有带尺寸或对齐的那两档进 `shape`（第三个参数 `?Failure.Shape.SpawnLimit` 就是分类开关，不是可选载荷） |
 
 `report*` 与 `log*` 的分界是**读者**，不是日志级别：`report*` 产出的是人或工具当作证据读的东西
 （`errMsg`/diagnostic note、门与仪器解析的 `*-placement:` 度量行、`frame-padding` 统计），

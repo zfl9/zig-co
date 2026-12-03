@@ -17,46 +17,34 @@ fails loudly instead of joining the uncovered set quietly.
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
 Six checks:
-  member_agreement: for every tag our visit() reads through a Data member, the
-      liveness reader must read the same member. The walk's
-      visitMemberOperands reflects over every Ref field of the member, so same
-      member means same
-      coverage; a different member means the wrong bytes (the try_ptr shape).
-      Fork-owned z_* z instructions must stay unreachable in liveness (the invariant
-      their arms rely on), and composite-operand arms (call tables, aggregates,
-      assembly, shuffles) resolve through the extra table below.
-  extra_agreement: every visitExtra() arm decoding references must match the extra
-      struct Air.zig declares: fixed structs pin their Ref offsets on both
-      sides, and an arm that walks one through visitFixedRefs is read as that
-      record's leading Ref fields, so naming a different record is a mismatch.
-      A record whose Ref fields are not all leading (Air.UnionInit interleaves a
-      scalar) cannot be handed to that helper, so its arm must spell the offsets
-      and name no record. Trailing conventions (call args, spawn init arguments,
-      aggregate elements, assembly references, shuffle operands) stay registered
-      with their writer citation. An arm without a row, or a row without an arm,
-      fails.
-      Boundary: these rows pin the arms that decode through visitExtra(). A visit()
-      arm that read fixed extra offsets by hand would have no row, and the
-      payload-window scans cannot reach extra words either, so nothing here
-      would hold its shape; the one such arm (the `.z_spawn` slots) decodes
-      through visitExtra() and carries a row. A new hand decode therefore needs
-      either a move into visitExtra() or a check here that reads it in place.
-  schema_payload_agreement: every fixed extra record, trailing Ref/mask window,
-      simple body-index window and composite switch payload the walk,
-      `childrenOf` or `Switch` decodes has an `InstSchema` payload row
-      naming the same form for that tag's Data member; a record or window with
-      no schema row is a missing consumer view, and a row left on `.data` is a
-      missing window rather than a neutral default. The expected form comes from
-      the walk's own extra table and the gate's trailing/body/switch rows; body
-      rows are checked against `childrenOf`'s arms and composite forms against
-      the `InstView.payload` decoder.
+  member_agreement: for every tag, the `DataForm` the schema assigns is the `Data` member
+      liveness reads, and the walk reflects exactly the forms whose members are operand
+      slots. The walk keys on the form, so the form is the only statement of which member a
+      tag activates; a form the walk skips against an operand liveness reads is the try_ptr
+      class of miss (silent in release builds). A tag whose liveness arm reads no member is
+      allowed only when its writer leaves the operand slot `.none`, which the gate reads out of
+      `Sema.zig`: the walk then over-reads a vacant slot, and an over-read only keeps a value
+      live longer.
+  extra_agreement: every arm of the walk's payload-form switch matches the extra struct Air.zig
+      declares: a fixed form pins its Ref offsets on both sides, and an arm that walks one
+      through visitFixedRefs is read as that record's leading Ref fields, so naming a different
+      record is a mismatch. A record whose Ref fields are not all leading (Air.UnionInit
+      interleaves a scalar) cannot be handed to that helper, so its arm must spell the offsets
+      and name no record. A form without a row, or a row without an arm, fails.
+  schema_payload_agreement: every fixed extra record, trailing Ref/mask window, simple
+      body-index window and composite switch payload has a schema payload row naming the same
+      form for that tag's Data member; a record or window with no schema row is a missing
+      consumer view, and a row left on `.data` is a missing window rather than a neutral
+      default. The expected form comes from the walk's form arms and the gate's trailing/body/
+      switch rows; body rows are checked against `childrenOf`'s arms and composite forms against
+      the `InstView.payload` decoder. Fixed-record forms are also checked against the record
+      liveness names for the same tag, the reader that would decode the wrong words.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
       aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
-      each side reads: the walk's arm, every upstream reader of the same
-      record, the count word and length call each side takes its length from,
-      and the relation between them (the word a table starts past, the order
-      two windows appear in, the operands both sides must name). A row without a
-      pin, or a pin without a row, is a convention nobody checked.
+      each side reads: the walk's form arm, every upstream reader of the same record, the count
+      word and length call each side takes its length from, and the relation between them (the
+      word a table starts past, the order two windows appear in, the operands both sides must
+      name). A row without a pin, or a pin without a row, is a convention nobody checked.
   body_tag_agreement: the tags that own a *container* child body have to be the same
       set on three sides: the extra records Air.zig declares a body length for (upstream
       derived, read through the liveness arms and the helpers they call), the tags whose
@@ -67,15 +55,11 @@ Six checks:
       the `z_call` site's own payload (a member-range pair, not an upstream body length) and
       the emitter lays it down from the cancel arm, so that pair is pinned directly -- the
       tree tables a `.cleanup_body` from the site payload and `emitCancelGuard` splices it.
-  skip_zero_ref: a skip arm must walk nothing and upstream must read nothing
-      for the tag (no operands, no Ref extra). A skip arm is one that calls no
-      walker method and returns the constant result that says so; the else arm
-      is one that returns the constant that says the operands are unmodeled.
-      Tags the walk does not model (its else) must be exactly the acknowledged
-      unsupported set: deliberate refusals plus upstream-empty stragglers.
-      Anything else is a new tag or a drift. The unsupported wording
-      (`walkUnsupportedWording`) must name exactly that set, so covering a tag or
-      leaving a new one unmodeled is one decision, not two.
+  skip_zero_ref: a skipped form walks nothing and upstream must read nothing for the tags
+      carrying it. A skipped form is one whose arm calls no walker method and returns the
+      constant result that says so. No tag is refused: every `Air.Inst.Tag` has a schema form,
+      so the walk has no tag directory, and the `visit` entry is pinned to decode through both
+      form tables instead.
 """
 
 import sys
@@ -98,13 +82,13 @@ ROOT = REPO_ROOT
 AIR_ZIG = ROOT / "src" / "Air.zig"
 Z_LOWER_ZIG = ROOT / "src" / "z_lowering.zig"
 LIVENESS_ZIG = ROOT / "src" / "Air/Liveness.zig"
+SEMA_ZIG = ROOT / "src" / "Sema.zig"
 
 # Pinned shape of the parsed sources: a changed upstream or a broken parse has to
 # fail loudly instead of reporting a clean sweep over an empty set.
 MIN_TAGS = 200
-MIN_VISIT_TAGS = 200
 MIN_LIVE_TAGS = 200
-MIN_EXTRA_ROWS = 8
+MIN_EXTRA_FORMS = 18
 MIN_BODY_TAGS = 8
 
 # Non-reference extra-struct field types: anything else in a pinned struct is a
@@ -115,8 +99,15 @@ KNOWN_SCALAR_TYPES = {"u32", "InternPool.Index", "Flags", "BranchHints"}
 # no live counterparty by construction (resolved before liveness ever runs).
 VACUOUS_SKIP = {"inferred_alloc", "inferred_alloc_comptime"}
 
-# The receiver every visit arm indexes, and the member a payload read hangs off.
-VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
+# The function whose arms state which operand slots a Data member holds, and the local those
+# arms index (`&data.<member>`). The walk reaches the member through the form the schema names,
+# so the arm's own member read is what this gate compares with liveness.
+WALK_DATA_FUNCTION = "visitDataHalf"
+DATA_RECEIVER = "data"
+# The function that decodes the extra half, one arm per payload form, and the switch in `visit`
+# that refuses the unmodeled tags before either form decode runs.
+WALK_EXTRA_FUNCTION = "visitExtraHalf"
+WALK_REFUSAL_FUNCTION = "visit"
 # Receivers upstream's liveness reader indexes a Data member through, in the spellings its
 # arms use. A member read is only comparable when both sides read the same receiver.
 LIVE_RECEIVERS = ("instructions.items(.data)", "inst_datas", "inst_data", "inst.data")
@@ -129,7 +120,7 @@ REF_VISIT_HELPER = "visitRefs"
 # an arm that names the wrong record shows up as an offset mismatch against the row.
 FIXED_RECORD_HELPER = "visitFixedRefs"
 # The walker methods a covering arm calls. A skip arm calls none of them.
-WALKER_METHODS = ("visitMemberOperands", "visitExtra", "visitOperand", REF_VISIT_HELPER,
+WALKER_METHODS = ("visitMemberOperands", "visitOperand", REF_VISIT_HELPER,
                   FIXED_RECORD_HELPER, "visitCallArgs", "writableRef", "writableExtra")
 # Upstream helpers whose body the arm's meaning depends on: an arm that calls one of these
 # reads whatever the helper reads, so the gate follows the call into the helper body.
@@ -138,56 +129,44 @@ HELPER_PREFIXES = ("analyzeInst", "unwrapShuffle", "unwrapSwitch")
 OPERAND_CALLS = ("analyzeOperands", "analyzeFuncEnd")
 NONE_TRIPLE = ".{.none,.none,.none}"
 
-# Tags the walk does not model and the pass acknowledges as unsupported in a zfn body (its else
-# arm refuses the function, the safe direction). They read nothing upstream, so leaving them
-# unmodeled is harmless. A tag outside this set in the unmodeled partition is a new tag or a
-# drift: fail.
-ACK_UNSUPPORTED = {
-    "wasm_memory_size": "upstream reads nothing; uncovered-safe",
-    "work_group_id": "upstream reads nothing; uncovered-safe",
-    "work_group_size": "upstream reads nothing; uncovered-safe",
-    "work_item_id": "upstream reads nothing; uncovered-safe",
+# Tags whose liveness arm reads no Data member at all, with the Sema function that emits them.
+# The writer leaves the `pl_op` operand slot `.none` (the payload word carries the index or
+# dimension), so the walk reflecting that member reads a vacant slot: the gate requires the
+# writer's `.none` instead of a citation, because only the writer says the slot is empty. An
+# over-read like this keeps a value live longer, which is the safe direction; the dangerous one
+# (the walk skipping a slot liveness reads) is what `member_agreement` catches.
+LIVENESS_SILENT = {
+    "wasm_memory_size": "zirWasmMemorySize",
+    "work_item_id": "zirWorkItem",
+    "work_group_size": "zirWorkItem",
+    "work_group_id": "zirWorkItem",
 }
 
-# Extra arms decoding references. Fixed structs pin their Ref offsets, parsed out
-# of Air.zig on both sides; the call-args trailing convention stays registered
-# with the writer citation that owns its shape. Location matters: "visitExtra" rows
-# must match a visitExtra() arm, "visit" rows a visit() custom arm (their trailing
-# tables are walked by hand there), "fork" rows fork-owned tags with no
-# upstream counterparty (their liveness arm must stay unreachable).
+# The extra half, per payload form: the record the arm must name (None for a window-only
+# convention), the Ref offsets Air.zig declares for that record, and the trailing convention
+# (None for a fixed record). The offsets are this gate's own claim about the declaration and are
+# checked against Air.zig, while the arm proves its window from the same declaration through
+# visitFixedRefs, so a row that lies is caught on both sides.
 EXTRA_TABLE = {
-    "Bin": ({"slice", "slice_elem_ptr", "ptr_elem_ptr", "ptr_add", "ptr_sub",
-              "add_with_overflow", "sub_with_overflow", "mul_with_overflow",
-              "shl_with_overflow", "select", "mul_add", "vector_store_elem"},
-            {0, 1}, None, "visitExtra"),
-    "VectorCmp": ({"cmp_vector", "cmp_vector_optimized"}, {0, 1}, None, "visitExtra"),
-    "StructField": ({"struct_field_ptr", "struct_field_val"}, {0}, None, "visitExtra"),
-    "UnionInit": ({"union_init"}, {1}, None, "visitExtra"),
-    "TryPtr": ({"try_ptr", "try_ptr_cold"}, {0}, None, "visitExtra"),
-    "FieldParentPtr": ({"field_parent_ptr"}, {0}, None, "visitExtra"),
-    "Cmpxchg": ({"cmpxchg_weak", "cmpxchg_strong"}, {0, 1, 2}, None, "visitExtra"),
-    "AtomicRmw": ({"atomic_rmw"}, {0}, None, "visitExtra"),
-    "Call": ({"call", "call_always_tail", "call_never_tail", "call_never_inline"},
-             set(), "trailing Ref table: Air.Call documents one Ref per args_len", "visitExtra"),
-    "ZSpawn": ({"z_spawn"}, {0, 1, 2, 3, 4}, "trailing Ref table: Air.ZSpawn declares "
-               "init_args_len after its five Refs, and the front end writes the init "
-               "arguments as Refs after the record", "visitExtra"),
-    "aggregate": ({"aggregate_init"}, set(), "trailing Ref table: liveness reads "
-                  "items[payload..][0..len] as Refs, length from the aggregate type", "visit"),
-    "assembly": ({"assembly"}, set(), "trailing Ref table: liveness reads outputs "
-                 "then inputs as Refs at extra.end", "visit"),
-    "shuffle": ({"shuffle_one", "shuffle_two"}, set(), "trailing mask plus operands: "
-                "Air.unwrapShuffleOne/Two read the same words", "visit"),
-    "fork": ({"z_resume", "z_cancel"}, set(), "fork-owned TyPlBin group; no upstream reader", "fork"),
-}
-
-# Tags whose liveness arm names no extra struct while our visitExtra() skips them: the
-# payload is not an extra record at all (a variable-name string), so there is no
-# struct to pin - the citation is the registration itself.
-EXTRA_SKIP_CITED = {
-    "dbg_var_ptr": "payload is a variable-name string; the value rides the member",
-    "dbg_var_val": "payload is a variable-name string; the value rides the member",
-    "dbg_arg_inline": "payload is an inline-argument record; the value rides the member",
+    "bin": ({"ty_pl_bin", "pl_op_bin", "vector_store_elem_bin"}, "Bin", {0, 1}, None),
+    "vector_cmp": ({"ty_pl_vector_cmp"}, "VectorCmp", {0, 1}, None),
+    "struct_field": ({"ty_pl_struct_field"}, "StructField", {0}, None),
+    "union_init": ({"ty_pl_union_init"}, "UnionInit", {1}, None),
+    "try_ptr": ({"ty_pl_try_ptr"}, "TryPtr", {0}, None),
+    "field_parent_ptr": ({"ty_pl_field_parent_ptr"}, "FieldParentPtr", {0}, None),
+    "cmpxchg": ({"ty_pl_cmpxchg"}, "Cmpxchg", {0, 1, 2}, None),
+    "atomic_rmw": ({"pl_op_atomic_rmw"}, "AtomicRmw", {0}, None),
+    "call": ({"pl_op_call_args"}, "Call", set(),
+             "trailing Ref table: Air.Call documents one Ref per args_len"),
+    "z_spawn": ({"ty_pl_z_spawn"}, "ZSpawn", {0, 1, 2, 3, 4}, "trailing Ref table: Air.ZSpawn "
+                "declares init_args_len after its five Refs, and the front end writes the init "
+                "arguments as Refs after the record"),
+    "aggregate": ({"ty_pl_aggregate"}, None, set(), "trailing Ref table: liveness reads "
+                  "items[payload..][0..len] as Refs, length from the aggregate type"),
+    "assembly": ({"ty_pl_asm"}, None, set(), "trailing Ref table: liveness reads outputs "
+                 "then inputs as Refs at extra.end"),
+    "shuffle": ({"ty_pl_shuffle_one", "ty_pl_shuffle_two"}, None, set(), "trailing mask plus "
+                "operands: Air.unwrapShuffleOne/Two read the same words"),
 }
 
 
@@ -203,22 +182,22 @@ EXTRA_SKIP_CITED = {
 # is the tag. A tag of None scopes the whole function body, which is how Air.zig's unwrap
 # helpers (no switch) are read.
 TRAILING_TABLE = {
-    "ZSpawn": {
+    "z_spawn": {
         "citation": "the front end writes init_args_len as the sixth word and the init arguments "
                     "as Refs after the ZSpawn record (Sema.zirZSpawn); the walk reads the five "
                     "declared Ref fields, the count word and then that table. Liveness never "
                     "reaches a fork tag, so this row has no upstream reader to pin against, and "
                     "the layout walk needs the table before the spawn expansion consumes it",
-        "ours": ("visitExtra", "z_spawn",
+        "ours": (WALK_EXTRA_FUNCTION, "ty_pl_z_spawn",
                  ["visitRefs(spawn_extra.end,init_args_len)"],
                  ("init_args_len",), ()),
         "theirs": [],
     },
-    "Call": {
+    "call": {
         "citation": "Air.Call declares one args_len word; the walk decodes that header and hands "
                     "its extra.end window to visitRefs, and both liveness readers slice extra.end "
                     "for args_len words",
-        "ours": ("visitExtra", "call",
+        "ours": (WALK_EXTRA_FUNCTION, "pl_op_call_args",
                  ["visitRefs(call_extra.end,args_len)"], ("args_len",), ()),
         "theirs": [("categorizeOperand", "call", ["extra.end.."], ("extra.data.args_len",), ()),
                    ("analyzeInst", "call", ["extra.end.."], ("extra.data.args_len",), ())],
@@ -228,7 +207,7 @@ TRAILING_TABLE = {
         "citation": "liveness reads items[payload..][0..len] and the walk hands the window at "
                     "ty_pl.payload to visitRefs, both with len from the aggregate type's array "
                     "length",
-        "ours": ("visit", "aggregate_init", ["visitRefs(ty_pl.payload,elem_count)"],
+        "ours": (WALK_EXTRA_FUNCTION, "ty_pl_aggregate", ["visitRefs(ty_pl.payload,elem_count)"],
                  (), ("arrayLen",)),
         "theirs": [("categorizeOperand", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",)),
                    ("analyzeInst", "aggregate_init", ["ty_pl.payload.."], (), ("arrayLenIp",))],
@@ -238,7 +217,7 @@ TRAILING_TABLE = {
         "citation": "the walk hands one window of outputs_len + inputs_len refs from extra.end "
                     "to visitRefs; liveness reads outputs_len refs from extra.end, then "
                     "inputs_len more",
-        "ours": ("visit", "assembly", ["visitRefs(asm_extra.end,ref_count)"],
+        "ours": (WALK_EXTRA_FUNCTION, "ty_pl_asm", ["visitRefs(asm_extra.end,ref_count)"],
                  ("outputs_len", "inputs_len"), ()),
         "theirs": [("categorizeOperand", "assembly", [], (), ()),
                    ("analyzeInst", "assembly", ["extra_i..", "extra_i.."],
@@ -249,7 +228,7 @@ TRAILING_TABLE = {
         "row": "shuffle",
         "citation": "Air.unwrapShuffleOne and the walk both read the operand after the mask, "
                     "with the mask length from the result type's vector length",
-        "ours": ("visit", "shuffle_one", ["start+mask_len"], (), ("vectorLen",)),
+        "ours": (WALK_EXTRA_FUNCTION, "ty_pl_shuffle_one", ["start+mask_len"], (), ("vectorLen",)),
         "theirs": [("unwrapShuffleOne", None, ["extra_idx+mask_len", "extra_idx.."], (), ("vectorLen",))],
         "shared": ("mask_len",),
     },
@@ -257,7 +236,7 @@ TRAILING_TABLE = {
         "row": "shuffle",
         "citation": "Air.unwrapShuffleTwo and the walk both read two operands after the mask, "
                     "at + 0 and + 1, with the mask length from the result type's vector length",
-        "ours": ("visit", "shuffle_two", ["start+mask_len", "start+mask_len+1"],
+        "ours": (WALK_EXTRA_FUNCTION, "ty_pl_shuffle_two", ["start+mask_len", "start+mask_len+1"],
                  (), ("vectorLen",)),
         "theirs": [("unwrapShuffleTwo", None,
                     ["extra_idx+mask_len+0", "extra_idx+mask_len+1", "extra_idx.."], (), ("vectorLen",))],
@@ -268,28 +247,8 @@ TRAILING_TABLE = {
 SCHEMA_ROWS = "const rows = "
 SCHEMA_ENTRIES = "const data_entries: [TagSets.count]DataForm"
 
-# The payload form each fixed extra record requires for each Data member. The schema itself
-# enforces the same pairing at compile time; this gate compares it with the operand walk's own
-# extra table, so a tag whose fixed record is missing from the schema, or whose schema form names a
-# different record, fails before a consumer can read the wrong words.
-PAYLOAD_FORM_FOR_RECORD = {
-    "Bin": {
-        "ty_pl": "ty_pl_bin",
-        "pl_op": "pl_op_bin",
-        "vector_store_elem": "vector_store_elem_bin",
-    },
-    "VectorCmp": {"ty_pl": "ty_pl_vector_cmp"},
-    "StructField": {"ty_pl": "ty_pl_struct_field"},
-    "UnionInit": {"ty_pl": "ty_pl_union_init"},
-    "TryPtr": {"ty_pl": "ty_pl_try_ptr"},
-    "FieldParentPtr": {"ty_pl": "ty_pl_field_parent_ptr"},
-    "Cmpxchg": {"ty_pl": "ty_pl_cmpxchg"},
-    "AtomicRmw": {"pl_op": "pl_op_atomic_rmw"},
-    "fork": {"ty_pl": "ty_pl_bin"},
-}
-
-# Trailing Ref/mask windows named by a row's payload form. These rows have no fixed `Air` struct to
-# key through, and shuffle_one/shuffle_two share the walk's `shuffle` row while carrying different
+# Trailing Ref/mask windows named by a row's payload form. These rows have no fixed `Air` struct
+# to key through, and shuffle_one/shuffle_two share the walk's `shuffle` row while carrying different
 # window shapes, so they are keyed by tag. The schema and the walk must agree on every one; a row
 # left as `.data` is a missing window, not a neutral default.
 PAYLOAD_FORM_FOR_TRAILING = {
@@ -518,18 +477,23 @@ def cleanup_host_pins(lower_file):
     return tables_it, splices_it
 
 
-def unsupported_wording_tags(lower_file):
-    """Return the tags the unsupported wording declares, from the wording switch's labels.
+def vacant_operand_slot(sema_file, function_name):
+    """Return whether the writer leaves the `pl_op` operand slot `.none`.
 
-    The labels are the decision record for the walk's unmodeled set: a tag that leaves that set
-    has to leave this switch too, and one that joins it has to be worded first, so wording and
-    coverage cannot drift apart silently.
+    The writer is the only source that says a member's reference slot is vacant: liveness can be
+    silent because it never looks, while the walk reflects the member and has to know that reading
+    it finds nothing. The evidence is the struct literal the writer builds, so a writer that starts
+    filling the slot stops this gate rather than silently making the acknowledgement stale.
     """
-    tags = set()
-    for prong_tags, _span, is_else in indexed_prongs(lower_file, "walkUnsupportedWording"):
-        if not is_else:
-            tags.update(prong_tags)
-    return tags
+    source, span = scoped_span([sema_file], function_name, None)
+    for fact in source.expr.of_kind(span, "struct_literal"):
+        fields = dict(zip(
+            source.expr.names(fact["parts"]),
+            [source.expr.text(value) for value in fact["values"]],
+        ))
+        if fields.get("operand") == ".none":
+            return True
+    return False
 
 
 def declared_tag_list(source, declaration):
@@ -754,6 +718,63 @@ def fixed_record_named(source, span):
     return arguments[2][len("Air."):]
 
 
+def data_half_forms(lower_file):
+    """Return (reflected, skipped) forms from the walk's `DataForm` switch.
+
+    A reflected form is one whose arm hands `&data.<member>` to the reflection helper; a skipped
+    form's arm calls no walker method and returns the constant result that says so. The member an
+    arm reads must be the form's own name, because the schema names each `DataForm` after the
+    `Air.Inst.Data` member it selects.
+    """
+    reflected = {}
+    skipped = set()
+    for forms, span, is_else in indexed_prongs(lower_file, WALK_DATA_FUNCTION):
+        if is_else:
+            sys.exit(f"FAIL: {WALK_DATA_FUNCTION} falls through an else; every DataForm must be named")
+        reads = lower_file.expr.members_on(span, DATA_RECEIVER)
+        names = sorted(set(lower_file.expr.names([read["name"] for read in reads])))
+        if len(names) > 1:
+            sys.exit(f"FAIL: one {WALK_DATA_FUNCTION} prong reads several members: "
+                     f"{', '.join(names)}")
+        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
+        for form in forms:
+            if form in reflected or form in skipped:
+                sys.exit(f"FAIL: form {form} appears in multiple {WALK_DATA_FUNCTION} prongs")
+            if names:
+                if skip:
+                    sys.exit(f"FAIL: {form} reads {names[0]} but its arm is a skip arm")
+                reflected[form] = names[0]
+            else:
+                if not skip:
+                    sys.exit(f"FAIL: {form} reads no member and is not a skip arm")
+                skipped.add(form)
+    return reflected, skipped
+
+
+def extra_half_arms(lower_file, air_file):
+    """Return {payload form: arm facts} from the walk's payload-form switch.
+
+    `offsets` is what the arm walks: fixed `items[payload + n]` reads plus, when the arm names a
+    record, that record's leading Ref fields. `unpinned` names every read rooted at `payload` with
+    no fixed offset, which a trailing convention has to account for instead. `skip` is the arm
+    that calls no walker method and says it walked nothing.
+    """
+    arms = {}
+    for forms, span, is_else in indexed_prongs(lower_file, WALK_EXTRA_FUNCTION):
+        if is_else:
+            sys.exit(f"FAIL: {WALK_EXTRA_FUNCTION} falls through an else; every PayloadForm must be named")
+        offsets, unpinned = extra_offsets(lower_file, span)
+        record = fixed_record_named(lower_file, span)
+        if record is not None:
+            offsets |= leading_ref_offsets(air_struct_fields(air_file.record, record))
+        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
+        for form in forms:
+            if form in arms:
+                sys.exit(f"FAIL: form {form} appears in multiple {WALK_EXTRA_FUNCTION} prongs")
+            arms[form] = {"offsets": offsets, "unpinned": unpinned, "skip": skip, "record": record}
+    return arms
+
+
 def helper_bodies(sources):
     """Map each upstream helper name to the file and span of its body."""
     bodies = {}
@@ -816,15 +837,17 @@ def main(argv: list[str]) -> int:
     lower_path = Path(parser_paths[0]) if len(parser_paths) > 0 else Z_LOWER_ZIG
     air_path = Path(parser_paths[1]) if len(parser_paths) > 1 else AIR_ZIG
     live_path = Path(parser_paths[2]) if len(parser_paths) > 2 else LIVENESS_ZIG
+    sema_path = Path(parser_paths[3]) if len(parser_paths) > 3 else SEMA_ZIG
     try:
         source_set = lowering_sources.load(lower_path)
-        records = load_files([air_path, live_path])
+        records = load_files([air_path, live_path, sema_path])
         docs = air_tag_docs(records[str(air_path)])
     except SourceAstError as error:
         sys.exit(f"FAIL: {error}")
     lower_file = SourceFile(lower_path, source_set.record, source_set.source)
     air_file = SourceFile(air_path, records[str(air_path)])
     live_file = SourceFile(live_path, records[str(live_path)])
+    sema_file = SourceFile(sema_path, records[str(sema_path)])
 
     problems = []
 
@@ -834,38 +857,18 @@ def main(argv: list[str]) -> int:
 
     helpers = helper_bodies([live_file, air_file])
 
-    visit_prongs = indexed_prongs(lower_file, "visit")
-    extra_prongs = indexed_prongs(lower_file, "visitExtra")
+    # The walk's decode: one switch per schema form table. It has no tag directory left, so the
+    # entry is pinned to decode through both halves rather than to a list of tags.
+    reflected, skipped_forms = data_half_forms(lower_file)
+    visit_source, visit_span = scoped_span([lower_file], WALK_REFUSAL_FUNCTION, None)
+    for helper in (WALK_DATA_FUNCTION, WALK_EXTRA_FUNCTION):
+        if not visit_source.expr.calls_named(visit_span, helper):
+            problems.append(f"{WALK_REFUSAL_FUNCTION}: does not decode through {helper}()")
+    if declares_result(visit_source.expr, visit_span, "false", found_value="false"):
+        problems.append(f"{WALK_REFUSAL_FUNCTION}: refuses a tag; every tag has a schema form")
+    extra_arms = extra_half_arms(lower_file, air_file)
+    extra_skip_forms = {form for form, arm in extra_arms.items() if arm["skip"]}
     live_prongs = indexed_prongs(live_file, "analyzeInst")
-
-    # Our visit() coverage per tag.
-    visit = {}
-    for tags, span, is_else in visit_prongs:
-        if is_else:
-            continue
-        direct = lower_file.expr.members_on(span, VISIT_RECEIVER)
-        names = lower_file.expr.names([read["name"] for read in direct])
-        member = names[0] if names else None
-        # A payload read is `datas[...].<member>.payload`: the designator of the member read
-        # that another member read hangs off.
-        payload_reads = {
-            lower_file.expr.text(fact["base"])
-            for fact in lower_file.expr.of_kind(span, "member")
-            if lower_file.expr.text(fact["name"]) == "payload"
-            and lower_file.expr.text(fact["base"]).startswith("datas[")
-        }
-        payload_member = next(
-            (name for fact, name in zip(direct, names)
-             if lower_file.expr.text(fact["span"]) in payload_reads),
-            None,
-        )
-        datas_reads = set(names)
-        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
-        for tag in tags:
-            visit.setdefault(tag, {"member": member, "payload": payload_member,
-                                   "datas": datas_reads, "skip": skip, "span": span})
-    if len(visit) < MIN_VISIT_TAGS:
-        sys.exit(f"FAIL: visit covers {len(visit)} tags, expected at least {MIN_VISIT_TAGS}")
 
     # Upstream liveness coverage per tag.
     live = {}
@@ -880,108 +883,159 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
 
-    fork_owned = {tag for tag in visit if tag.startswith("z_")}
-
-    # member_agreement: every member our visit reads must be the member liveness
-    # reads; fork-owned z instructions must stay unreachable upstream. Member identity is
-    # sufficient (no per-field table): visitMemberOperands reflects over every
-    # Ref field of the member, so it covers a superset of whatever liveness reads
-    # from the same member; the only known over-read is type slots (ty_*), which
-    # decode to null through the toIndex guard.
-    for tag, cov in sorted(visit.items()):
-        live_member, _, live_unreach, _ = live.get(tag, (None, False, False, []))
-        if tag in fork_owned:
-            if not live_unreach:
-                problems.append(f"{tag}: fork-owned z instruction must stay unreachable in liveness")
-            continue
-        if live_unreach:
-            if tag not in VACUOUS_SKIP:
-                problems.append(f"{tag}: visit covers a tag liveness calls unreachable")
-            continue
-        read_members = set()
-        if cov["member"]:
-            read_members.add(cov["member"])
-        if cov["payload"]:
-            read_members.add(cov["payload"])
-        read_members |= cov["datas"]
-        if not read_members:
-            if not cov["skip"]:
-                problems.append(f"{tag}: visit arm reads no member and is not a skip")
-            continue
-        if live_member is None or live_member.startswith("UNRESOLVED"):
-            problems.append(f"{tag}: liveness member {live_member}")
-            continue
-        for read in read_members:
-            if read != live_member:
-                problems.append(f"{tag}: visit reads {read}, liveness reads {live_member}")
-
-    # extra_agreement: fixed structs pin Ref offsets on both sides; trailing
-    # conventions stay registered; rows and arms match in both directions.
-    extra_arms = {}
-    for tags, span, is_else in extra_prongs:
-        if is_else:
-            if not declares_result(lower_file.expr, span, "false", found_value="false"):
-                problems.append("extra else arm must conservatively report the operands unmodeled")
-            continue
-        offsets, unpinned = extra_offsets(lower_file, span)
-        record = fixed_record_named(lower_file, span)
-        if record is not None:
-            offsets |= leading_ref_offsets(air_struct_fields(air_file.record, record))
-        skip = not calls_walker(lower_file.expr, span) and declares_result(lower_file.expr, span, "true")
-        for tag in tags:
-            extra_arms.setdefault(tag, {"offsets": offsets, "unpinned": unpinned,
-                                        "skip": skip, "span": span, "record": record})
-    row_tags = {}
-    for struct, (tags, offsets, trailing, where) in EXTRA_TABLE.items():
-        if where == "visitExtra":
-            fields = air_struct_fields(air_file.record, struct)
-            got = ref_offsets(fields)
-            if got != offsets:
-                problems.append(f"{struct}: Air.zig Ref offsets {sorted(got)}, table says {sorted(offsets)}")
-            scalars = {typ for _, typ in fields if "Ref" not in typ}
-            unknown = scalars - KNOWN_SCALAR_TYPES
-            if unknown:
-                problems.append(f"{struct}: unreviewed non-Ref field types {sorted(unknown)}")
-        elif trailing is None:
-            problems.append(f"{struct}: registered row without a citation")
-        for tag in tags:
-            if tag in row_tags:
-                problems.append(f"{tag}: claimed by two extra rows")
-            row_tags[tag] = (struct, offsets, trailing, where)
-
-    # schema_payload_agreement: every fixed extra record the walk decodes has a payload row naming
-    # the same record, and a row that names one is not a trailing/body window this cut does not
-    # model yet. The row's Data form comes from the same schema, so a tag whose Data and extra forms
-    # disagree is caught on both sides.
+    # The schema's own statement of the two forms, read once: the walk's switches have to cover
+    # exactly this set, and every tag comparison below is keyed by it.
     schema_rows = schema_payload_rows(lower_file)
     if len(schema_rows) < MIN_TAGS:
         sys.exit(f"FAIL: parsed {len(schema_rows)} schema rows, expected at least {MIN_TAGS}")
-    for tag, (data_form, payload_form) in sorted(schema_rows.items()):
-        row = row_tags.get(tag)
-        if row is None:
-            expected = PAYLOAD_FORM_FOR_BODY.get(tag)
-            if expected is None:
-                expected = PAYLOAD_FORM_FOR_COMPOSITE.get(tag)
-            if expected is None:
-                if payload_form != "data":
-                    problems.append(f"{tag}: schema names payload {payload_form} with no extra row")
-            elif payload_form != expected:
-                problems.append(f"{tag}: schema payload {payload_form}, decoder requires {expected}")
+    schema_data = {tag: data_form for tag, (data_form, _payload) in schema_rows.items()}
+    schema_payload = {tag: payload_form for tag, (_data, payload_form) in schema_rows.items()}
+    for tag in sorted(set(schema_data) ^ universe):
+        problems.append(f"{tag}: InstSchema rows and Air.zig tags disagree")
+    if set(schema_data.values()) != set(reflected) | skipped_forms:
+        problems.append(
+            f"the walk's DataForm switch covers {sorted(set(reflected) | skipped_forms)}, "
+            f"the schema assigns {sorted(set(schema_data.values()))}"
+        )
+    if set(schema_payload.values()) != set(extra_arms):
+        problems.append(
+            f"the walk's PayloadForm switch covers {sorted(extra_arms)}, "
+            f"the schema assigns {sorted(set(schema_payload.values()))}"
+        )
+    if len(extra_arms) < MIN_EXTRA_FORMS:
+        sys.exit(f"FAIL: the walk decodes {len(extra_arms)} payload forms, expected at least "
+                 f"{MIN_EXTRA_FORMS}")
+
+    fork_owned = {tag for tag in universe if tag.startswith("z_")}
+
+    # The vacant-slot acknowledgement: liveness reads no member, so the walk's reflection of it is
+    # an over-read, and the writer is what proves there is nothing in the slot to over-read.
+    for tag, writer in sorted(LIVENESS_SILENT.items()):
+        if tag not in universe:
+            problems.append(f"{tag}: vacant-slot row names a tag Air.zig does not declare")
             continue
-        struct, _, _, _ = row
+        if schema_data.get(tag) not in reflected:
+            problems.append(f"{tag}: vacant-slot row, but form {schema_data.get(tag)} is not "
+                            "reflected, so the walk reads no slot")
+        member, empty, unreachable, _structs = live.get(tag, (None, False, False, []))
+        if member is not None or not empty or unreachable:
+            problems.append(f"{tag}: vacant-slot row, but liveness reads member {member} "
+                            f"(operands empty: {empty}, unreachable: {unreachable})")
+        if not vacant_operand_slot(sema_file, writer):
+            problems.append(f"{tag}: {writer} no longer leaves the operand slot `.none`")
+
+    # member_agreement: the form the schema assigns is the member liveness reads, and the walk
+    # reflects that form (a skipped form must read no operand at all). The reflection covers a
+    # superset of whatever liveness reads from the same member; the only known over-read is type
+    # slots, which decode to null through the toIndex guard.
+    for tag in sorted(universe):
+        form = schema_data.get(tag)
+        if form is None:
+            continue  # reported with the tag-set comparison above
+        member, empty, unreachable, structs = live.get(tag, (None, False, False, []))
+        if tag in fork_owned:
+            if not unreachable:
+                problems.append(f"{tag}: fork-owned z instruction must stay unreachable in liveness")
+            continue
+        if unreachable:
+            if tag not in VACUOUS_SKIP:
+                problems.append(f"{tag}: the walk covers a tag liveness calls unreachable")
+            continue
+        if form in reflected:
+            if member is None:
+                if tag not in LIVENESS_SILENT:
+                    problems.append(f"{tag}: schema form {form}, liveness reads no member")
+            elif member != form:
+                problems.append(f"{tag}: schema form {form}, liveness reads {member}")
+            continue
+        # The Data half does not read this member, so the tag's operands can only come from
+        # the extra half; a tag both halves skip has to read nothing upstream.
+        extra_form = schema_payload.get(tag)
+        if extra_form not in extra_skip_forms:
+            continue
+        if not empty:
+            problems.append(f"{tag}: the walk skips form {form} and payload form {extra_form} "
+                            "but liveness reads operands")
+        for struct in structs:
+            if ref_offsets(air_struct_fields(air_file.record, struct)):
+                problems.append(f"{tag}: the walk skips form {form} but liveness extra "
+                                f"{struct} holds Refs")
+
+    # extra_agreement: the fixed forms pin their Ref offsets on both sides, and the arm has to
+    # name the record whose leading Ref fields it walks. Each row also has to have an arm, and
+    # every decoding arm a row.
+    for name, (forms, record, offsets, trailing) in EXTRA_TABLE.items():
+        if record is None:
+            # A window-only convention: the trailing pin below is its whole arithmetic claim.
+            assert trailing is not None, name
+            for form in forms:
+                arm = extra_arms.get(form)
+                if arm is None:
+                    problems.append(f"{form}: extra row {name} has no arm in {WALK_EXTRA_FUNCTION}()")
+                elif arm["skip"]:
+                    problems.append(f"{form}: extra row {name} but the arm skips")
+            continue
+        fields = air_struct_fields(air_file.record, record)
+        pinned = ref_offsets(fields)
+        if pinned != offsets:
+            problems.append(f"{record}: Air.zig Ref offsets {sorted(pinned)}, table says "
+                            f"{sorted(offsets)}")
+        scalars = {typ for _, typ in fields if "Ref" not in typ}
+        unknown = scalars - KNOWN_SCALAR_TYPES
+        if unknown:
+            problems.append(f"{record}: unreviewed non-Ref field types {sorted(unknown)}")
+        expected_record = record if leading_ref_offsets(fields) == pinned else None
+        for form in sorted(forms):
+            arm = extra_arms.get(form)
+            if arm is None:
+                problems.append(f"{form}: extra row {name} has no arm in {WALK_EXTRA_FUNCTION}()")
+                continue
+            if arm["skip"]:
+                problems.append(f"{form}: extra row {name} but the arm skips")
+                continue
+            if trailing is not None:
+                continue
+            if arm["offsets"] != offsets:
+                problems.append(f"{form}: extra arm walks {sorted(arm['offsets'])}, "
+                                f"{record} pins {sorted(offsets)}")
+            for read in arm["unpinned"]:
+                problems.append(f"{form}: extra arm reads items[{read}], which no pinned "
+                                f"offset of {record} describes")
+            if arm["record"] != expected_record:
+                problems.append(f"{form}: extra arm names {arm['record'] or 'no record'}, "
+                                f"{record} requires "
+                                f"{expected_record or 'the offsets spelled in the arm'}")
+    claimed_forms = {form for forms, _record, _offsets, _trailing in EXTRA_TABLE.values()
+                     for form in forms}
+    for form in sorted(extra_arms):
+        if form not in claimed_forms and not extra_arms[form]["skip"]:
+            problems.append(f"{form}: extra arm decodes references without a table row")
+
+    # schema_payload_agreement: a tag's row names the form its decoder needs, and a fixed-record
+    # form names the record liveness reads for that tag.
+    fixed_record = {
+        form: record
+        for forms, record, _offsets, trailing in EXTRA_TABLE.values()
+        if trailing is None
+        for form in forms
+    }
+    for tag, payload_form in sorted(schema_payload.items()):
         expected = PAYLOAD_FORM_FOR_TRAILING.get(tag)
         if expected is None:
             expected = PAYLOAD_FORM_FOR_BODY.get(tag)
         if expected is None:
             expected = PAYLOAD_FORM_FOR_COMPOSITE.get(tag)
-        if expected is None:
-            expected = PAYLOAD_FORM_FOR_RECORD.get(struct, {}).get(data_form)
-        if expected is None:
-            if payload_form != "data":
-                problems.append(f"{tag}: schema payload {payload_form} has no expected form for {struct}")
+        if expected is not None and payload_form != expected:
+            problems.append(f"{tag}: schema payload {payload_form}, decoder requires {expected}")
+        struct = fixed_record.get(payload_form)
+        if struct is None or tag in fork_owned:
             continue
-        if payload_form != expected:
-            problems.append(f"{tag}: schema payload {payload_form}, {struct} requires {expected}")
+        _member, _empty, unreachable, structs = live.get(tag, (None, False, False, []))
+        if unreachable:
+            continue
+        if struct not in structs:
+            problems.append(f"{tag}: schema payload {payload_form} decodes {struct}, "
+                            f"liveness reads {structs or 'no extra record'}")
     body_tags = set()
     for labels, _, _ in indexed_prongs(lower_file, "childrenOf"):
         body_tags.update(labels)
@@ -994,101 +1048,33 @@ def main(argv: list[str]) -> int:
     for form in sorted(set(PAYLOAD_FORM_FOR_COMPOSITE.values())):
         if form not in payload_forms:
             problems.append(f"switch payload {form} has no InstView.payload arm")
-    for tag, (struct, offsets, trailing, where) in sorted(row_tags.items()):
-        if where == "fork":
-            _, _, live_unreach, _ = live.get(tag, (None, False, False, []))
-            if not live_unreach:
-                problems.append(f"{tag}: fork row but liveness reaches it")
-            arm = extra_arms.get(tag)
-            if arm is None or arm["skip"]:
-                problems.append(f"{tag}: fork row without a decoding extra arm")
-            continue
-        if where == "visit":
-            cov = visit.get(tag)
-            reads_operands = cov is not None and (
-                lower_file.expr.calls_named(cov["span"], "visitOperand")
-                or lower_file.expr.calls_named(cov["span"], "visitRefs")
-            )
-            if not reads_operands:
-                problems.append(f"{tag}: {struct} row without a decoding visit arm")
-            continue
-        arm = extra_arms.get(tag)
-        if arm is None:
-            problems.append(f"{tag}: extra row {struct} has no arm in visitExtra()")
-            continue
-        if arm["skip"]:
-            problems.append(f"{tag}: extra row {struct} but the arm skips")
-            continue
-        if trailing is None:
-            if arm["offsets"] != offsets:
-                problems.append(f"{tag}: extra arm walks {sorted(arm['offsets'])}, "
-                                f"{struct} pins {sorted(offsets)}")
-            for read in arm["unpinned"]:
-                problems.append(f"{tag}: extra arm reads items[{read}], which no pinned "
-                                f"offset of {struct} describes")
-            # A record every Refs of which lead the struct is exactly what visitFixedRefs
-            # walks, so the arm has to name it. A record that interleaves a scalar cannot be
-            # walked that way; its arm spells the offsets and names no record.
-            fields = air_struct_fields(air_file.record, struct)
-            expected = struct if leading_ref_offsets(fields) == ref_offsets(fields) else None
-            if arm["record"] != expected:
-                problems.append(f"{tag}: extra arm names {arm['record'] or 'no record'}, "
-                                f"{struct} requires {expected or 'the offsets spelled in the arm'}")
-    for tag, arm in sorted(extra_arms.items()):
-        if tag not in row_tags and not arm["skip"]:
-            problems.append(f"{tag}: extra arm decodes references without a table row")
-    if len(row_tags) < MIN_EXTRA_ROWS:
-        sys.exit(f"FAIL: extra table covers {len(row_tags)} tags, expected at least {MIN_EXTRA_ROWS}")
 
-    # skip_zero_ref: skip arms walk nothing and upstream reads nothing; unmodeled
-    # tags are exactly the acknowledged set.
-    for tag, cov in sorted(visit.items()):
-        if not cov["skip"]:
+    # skip_zero_ref: a skipped form walks nothing, so upstream must read nothing for every tag
+    # that carries it.
+    for tag, payload_form in sorted(schema_payload.items()):
+        if payload_form not in extra_skip_forms:
             continue
-        live_member, live_empty, live_unreach, live_structs = live.get(tag, (None, False, False, []))
-        if live_unreach:
+        if schema_data.get(tag) in reflected:
+            # The member carries this tag's operands; skipping the extra half is correct.
             continue
-        if not live_empty:
-            problems.append(f"{tag}: visit skips but liveness reads operands")
-        for struct in live_structs:
-            if ref_offsets(air_struct_fields(air_file.record, struct)):
-                problems.append(f"{tag}: visit skips but liveness extra {struct} holds Refs")
-    for tag, arm in sorted(extra_arms.items()):
-        if not arm["skip"]:
+        _member, empty, unreachable, structs = live.get(tag, (None, False, False, []))
+        if unreachable:
+            if tag not in VACUOUS_SKIP and tag not in fork_owned:
+                problems.append(f"{tag}: extra form {payload_form} skips but liveness is "
+                                "unreachable (stale row?)")
             continue
-        live_member, live_empty, live_unreach, live_structs = live.get(tag, (None, False, False, []))
-        if live_unreach:
-            problems.append(f"{tag}: extra skips but liveness is unreachable (stale row?)")
-            continue
-        struct_hit = False
-        for struct in live_structs:
-            struct_hit = True
+        if not empty:
+            problems.append(f"{tag}: extra form {payload_form} skips but liveness reads operands")
+        for struct in structs:
             if ref_offsets(air_struct_fields(air_file.record, struct)):
                 problems.append(f"{tag}: extra skips but liveness extra {struct} holds Refs")
-        if not struct_hit and tag not in EXTRA_SKIP_CITED:
-            problems.append(f"{tag}: extra skips with no struct evidence and no cited reason")
-    unmodeled = sorted(universe - set(visit))
-    for tag in unmodeled:
-        if tag not in ACK_UNSUPPORTED:
-            problems.append(f"{tag}: walk leaves operands unmodeled without an acknowledged reason")
-    for tag in ACK_UNSUPPORTED:
-        if tag in visit:
-            problems.append(f"{tag}: acknowledged unsupported tag is now covered (retire the row)")
-    wording = unsupported_wording_tags(lower_file)
-    for tag in sorted(wording - set(ACK_UNSUPPORTED)):
-        problems.append(f"{tag}: unsupported wording without an acknowledged unsupported tag "
-                        "(retire the wording)")
-    for tag in sorted(set(ACK_UNSUPPORTED) - wording):
-        problems.append(f"{tag}: acknowledged unsupported tag without unsupported wording")
-
     # trailing_agreement: the four trailing conventions, pinned as the chains both sides
     # read. The extra table above registers each one with its writer citation; this is the
     # arithmetic behind those citations, and a row without a pin (or a pin without a row)
     # is a convention nobody checked.
     # The fork row cites why it has no upstream counterparty; the rest cite a trailing
     # convention, and that is what the pins below check.
-    trailing_rows = {name for name, row in EXTRA_TABLE.items()
-                     if row[2] is not None and row[3] != "fork"}
+    trailing_rows = {name for name, row in EXTRA_TABLE.items() if row[3] is not None}
     pinned_rows = {pin.get("row", name) for name, pin in TRAILING_TABLE.items()}
     for name in sorted(trailing_rows - pinned_rows):
         problems.append(f"{name}: trailing row without an arithmetic pin")
@@ -1200,8 +1186,9 @@ def main(argv: list[str]) -> int:
             print(f"  {problem}")
         return 1
     print(
-        f"walk lockstep OK: tags={len(universe)} visit={len(visit)} live={len(live)} "
-        f"extra_rows={len(row_tags)} schema={len(schema_rows)} unmodeled={len(unmodeled)}"
+        f"walk lockstep OK: tags={len(universe)} data_forms={len(set(reflected) | skipped_forms)} "
+        f"extra_forms={len(extra_arms)} extra_rows={len(claimed_forms)} "
+        f"schema={len(schema_rows)} vacant={len(LIVENESS_SILENT)}"
     )
     return 0
 

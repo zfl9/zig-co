@@ -346,7 +346,7 @@ promotion / spill / placement"五行就是这张表。
 #### `FailureChannel.zig`（556 行，13 pub，4 test）
 - **职责**：失败类型（`Failure`/`Error`/`FailureSink`）、断言原语（`abortCompilation`/`alwaysAssert`/
   `requirePresent`/`debugAssert`）、日志 scope（`log`）、六个 origin helper（`decodeAirFailure`/`decodeAirFailureFmt`/`decodeCalleeFailure`/
-  `instructionFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
+  `operandWalkFailure`/`decodeDriveFailure`/`emittedBodyFailure`）与 `logLoweredAirViolation`（只写日志、
   把值原样返回）。
   `spawnRefusal` 不在这里——它是 `TaskSpawn` 的 inline helper，拥有自己的 `spawn-refusal:` 事件。
 - **上游**：`Air.zig`、`Zcu.zig`。
@@ -393,9 +393,10 @@ promotion / spill / placement"五行就是这张表。
 ### 读取层
 
 #### `Operands.zig`（1060 行，7 pub，4 test；行数为 2026-11-23 水线）
-- **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitExtra` / `visitFixedRefs` /
-  `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、`scanMissedRefs`、
-  `findRefPayloadOffset`。还包括发射后的定义可见性判据（`DefinitionVisibility`）。
+- **职责**：操作数走查的唯一实现（`OperandWalker.visit` / `visitDataHalf` / `visitExtraHalf` /
+  `visitFixedRefs` / `visitMemberOperands`）、`walk`（四种上下文 find/replace/check/collect）、
+  `scanMissedRefs`、`findRefPayloadOffset`。还包括发射后的定义可见性判据
+  （`DefinitionVisibility`）。
 - **API 边界**：`walk` 是完整走查入口，会补上 `z_call` 内层 call 的参数表；`visitOwnPayload` 只回答
   单条指令自己的 payload，供已扫完整份 AIR 或只检查已发射体的调用点使用。单目标窗口探针是
   `findRefPayloadOffset`，多目标一次扫完同一个窗口的是 `findPayloadRefIn`（`LoweredTry.lower` 的重指用它）。两个实例由工厂
@@ -403,14 +404,17 @@ promotion / spill / placement"五行就是这张表。
   `WritableWalker`），**唯一**的写入口是 `writableRef`/`writableExtra`——`*const Sema`
   并不阻止写（`MultiArrayList.items` 按值取 header、`ArrayListUnmanaged.items` 是 `[]T` 字段），
   所以绕过这两个 supplier 的写不在类型检查之内。
-- **走查单元**：固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/`Air.ZSpawn`…）由
-  `visitFixedRefs` 按"记录的前置 `Ref` 字段"走，窗口与计数都取自声明（`leadingRefCount`）；
-  `Air.UnionInit` 的 `Ref` 不在前置位，单独写臂。尾随表（call 实参、spawn init 实参、aggregate、
-  assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
+- **走查单元**：tag 目录已退役——`visit` 只读一次 tag 做 `InstSchema.dataForm`/`payloadForm` 两次
+  查询，Data 半边（`visitDataHalf`）与 extra 半边（`visitExtraHalf`）各按 form 一臂，新增 tag 是
+  schema 行而不是 walker 编辑。固定版式的 extra 记录（`Air.Bin`/`Air.Cmpxchg`/`Air.StructField`/
+  `Air.ZSpawn`…）由 `visitFixedRefs` 按"记录的前置 `Ref` 字段"走，窗口与计数都取自声明
+  （`leadingRefCount`）；`Air.UnionInit` 的 `Ref` 不在前置位，单独写臂。尾随表（call 实参、spawn
+  init 实参、aggregate、assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
 - **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
 - **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。
-- **第一处**：`visit` 是一个 338 行 / 266 code / 226 标签行 / 25 个 arm 的 tag 目录，**按 arm 读**，不要顺序读。
+- **第一处**：`visit` 只剩两次 form 查询；要看"哪个 tag 走哪半"读 `InstSchema.rows`，不要
+expect 这里出现 tag。
 
 #### `BodyTree.zig`（609 行，11 pub，2 test）
 - **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）、`yield_sites`、
@@ -642,8 +646,9 @@ promotion / spill / placement"五行就是这张表。
 - **第一处**：`assertLowered` 的 doc——写"为什么每模式都跑"。回滚由 `BodyPipeline` 的 `AirSnapshot` 拥有。
 
 #### `Diagnostics.zig`（245 行，3 pub，2 test）
-- **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）、
-  `walkUnsupportedWording`（四个 tag 的封闭集，由 `walk` 门守）。
+- **职责**：`reportFailure`（shape 与 internal 两族措辞永不共用）、`scanUnlowered`（计数与命名同源）。
+  `internal.check.operand_walk` 的 ICE note 点名走查覆盖不到 tag：每个 tag 都有 schema form，所以它
+  只能由走查自己的自检产生。
 - **不做**：分类（`Failure` 已在别处成形）。
 - **第一处**：`reportFailure` 的 doc——"recorded failure 胜于 unlowered 指令"。
 
@@ -721,7 +726,7 @@ promotion / spill / placement"五行就是这张表。
 | `Operands.zig` | `visit` 按 arm 读；窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
 | `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `BodyPipeline`） |
-| `Diagnostics.zig` | `reportFailure` ＋ `walkUnsupportedWording` 的四个 tag | 给新 tag 随手加一句措辞 |
+| `Diagnostics.zig` | `reportFailure` 的两族措辞 ＋ `operand_walk` 的 ICE note | 给新 tag 随手加一句措辞（tag 目录已退役，没有可加的措辞） |
 | `FailureChannel.zig` | `Failure` 的 doc ＋ 六个 origin helper ＋ `logLoweredAirViolation` | 把 `spawnRefusal` 拆成按 payload（它不在本文件） |
 | `AirView.zig` | `of` 与 `BodyRef` | 以为 `BodyRef.get()` 可以绑定后跨 append |
 | `AirWriter.zig` | `appendSwitchBr` ＋ `setBlockBody`／`setMainBody` 与三个 switch 单测 | 以为 `AirView` 也能原地写 AIR |

@@ -535,7 +535,7 @@ fn redirectSaveReaders(
         const outcome = try Operands.walk(&walker, reader, .{
             .replace = .{ .old = inst, .new = payload_load.toRef() },
         });
-        if (!outcome.ok) return self.failures.refuse(FailureChannel.instructionFailure(
+        if (!outcome.ok) return self.failures.refuse(FailureChannel.operandWalkFailure(
             "operand-walk",
             AirView.tagOf(self.sema, reader),
         ));

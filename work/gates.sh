@@ -516,9 +516,11 @@ gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # agreement with the operand walk and with the writer citations that adjudicate the tags Air.zig
 # leaves undocumented (work/tools/gates/check-air-data-lockstep.py).
 gate air-data python3 "$G/check-air-data-lockstep.py"
-# Operand walk lockstep: our visit()/extra() must read the same members and extra words
-# upstream liveness reads, skips must be empty on both sides, and unmodeled tags exactly listed.
-# Faults on any side fail loudly (work/tools/gates/check-walk-lockstep.py).
+# Operand walk lockstep: the `InstSchema` form tables the walk decodes through must agree with
+# upstream liveness (Data member per tag), with the extra records Air.zig declares (per payload
+# form), and with the trailing conventions; a skipped form must read nothing upstream, and the one
+# acknowledged over-read (a builtin whose writer leaves the operand slot `.none`) is read out of
+# Sema.zig rather than cited (work/tools/gates/check-walk-lockstep.py).
 gate walk python3 "$G/check-walk-lockstep.py"
 # Body container lockstep: `assertChildren` (what the order check walks into) and `emitBody` (what
 # the emitter expands) enumerate the same set from two ends five thousand lines apart, and their
@@ -544,8 +546,8 @@ gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
 # present there and absent from `useRole`/`Flow.classify` falls through to `.escape`: the local is
 # promoted into the frame, the program still passes, and nothing moves except a placement count nobody
 # diffs per tag. The gate reconciles the gap with `role-coverage-allowlist.txt` in both directions, so
-# a new tag is red until it is taught a role or listed with a reason, and a line whose gap closed is
-# red until it leaves. The gate also compares `useRole`'s `null` arm directly with `Flow.classify`'s
+# every upstream tag is a gap until it is taught a role or listed with a reason (the walk decodes
+# all of them through the schema forms), and a line whose gap closed is red until it leaves. The gate also compares `useRole`'s `null` arm directly with `Flow.classify`'s
 # arms, so a deleted detail arm is red before a corpus reaches the ICE
 # (work/tools/gates/check-role-coverage.py).
 gate role-coverage python3 "$G/check-role-coverage.py"

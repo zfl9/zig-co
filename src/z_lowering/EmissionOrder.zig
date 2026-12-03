@@ -789,7 +789,7 @@ fn buildUsersIndex(
         const outcome = try Operands.walk(&walker, user, .{ .collect = &collected });
         if (!outcome.ok) {
             log.debug("walk-unmodeled: use_inst={d}", .{inst_idx});
-            return sink.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(sema, user)));
+            return sink.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(sema, user)));
         }
         // A user reads a definition once whatever its operand list says: the placement passes lay
         // down one load per user, not per mention, so a repeated operand must not become a repeated

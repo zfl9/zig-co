@@ -9,8 +9,9 @@ statements about the same mapping can drift apart, so this gate re-derives all o
 and requires agreement:
 
   * Air.zig's per-tag documentation (upstream) - "Uses the `X` field.";
-  * the operand walk's arm (this fork) - an arm reading a member the writer does not fill means the
-    pass is looking at the wrong bytes;
+  * the operand walk's form decode (this fork) - the walk reflects a member off the form the
+    schema names, so a form arm reading another member means the pass is looking at the wrong
+    bytes;
   * the writer site, for the tags Air.zig leaves undocumented.
 
 Disagreement is a red gate, never a quiet default.
@@ -18,12 +19,14 @@ Disagreement is a red gate, never a quiet default.
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
 Three checks:
-  tag_shape: the tag set parsed from Air.zig, `InstSchema.rows` and the walk must each answer the
-      pinned shape (a failing parse must be loud, not a clean sweep over an empty set);
+  tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
+      the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
+      sweep over an empty set);
   schema_agreement: every `Air.Inst.Tag` has exactly one row, its `DataForm` agrees with Air.zig's
-      doc and with the operand walk's first member read, and a row's optional `PayloadForm` names
-      the form its `DataForm` can carry. The row is what consumers decode through, so a drift here
-      is the silent wrong-member read the other checks exist to prevent.
+      doc, the operand walk's form decode reads each reflected form's own member, and a row's
+      optional `PayloadForm` names the form its `DataForm` can carry. The row is what consumers
+      decode through, so a drift here is the silent wrong-member read the other checks exist to
+      prevent.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -58,11 +61,13 @@ NARROW_MEMBERS = {"no_op": 0, "un_op": 4, "ty": 4, "repeat": 4}
 # Pinned shape of the parsed sources: a changed upstream or a broken parse has to fail loudly
 # instead of reporting a clean sweep over an empty set.
 MIN_TAGS = 200
-MIN_MAPPED_TAGS = 100
+MIN_REFLECT_FORMS = 8
 
-# The receiver every visit arm indexes: the walk reads the active Data member off the
-# instruction's data union, never off a copy of it.
-VISIT_RECEIVER = "datas[@intFromEnum(idx)]"
+# The decode the walk derives from the schema: one arm per `DataForm`, each reflecting the
+# member the form names. `DATA_RECEIVER` is the local the arm indexes (`&data.<member>`), so the
+# member a form arm reads is read from the arm's own span rather than from a tag directory.
+WALK_DATA_FUNCTION = "visitDataHalf"
+DATA_RECEIVER = "data"
 SCHEMA_ROWS = "const rows = "
 SCHEMA_ENTRIES = "const data_entries: [TagSets.count]DataForm"
 WRITER_CITATION = "// writer:"
@@ -157,42 +162,45 @@ def parse_schema(expressions, span, source):
     return forms, payloads, cited
 
 
-def parse_walk_members(record, source):
-    """Return {tag: member} from the AST-bounded visit() switch.
+def parse_walk_forms(record, source):
+    """Return {form: member} from the AST-bounded `visitDataHalf` switch.
 
-    An arm's member is a member read off the instruction's data union, which the expression
-    facts carry as a span. A prong reading two different members of that union is a shape
-    this mapping cannot express, so it fails instead of quietly taking the first.
+    Each arm of that switch decodes one `DataForm` and hands the member it names to the
+    reflection helper (`&data.<member>`), so the member a form reads is the arm's own statement.
+    A prong reading no member is a skip arm and is not part of the mapping; a prong reading two
+    different members is a shape this mapping cannot express, so it fails instead of quietly
+    taking the first.
     """
     expressions = Expressions(record, source)
-    functions = [function for function in record["functions"] if function["name"] == "visit"]
+    functions = [function for function in record["functions"] if function["name"] == WALK_DATA_FUNCTION]
     if len(functions) != 1:
-        sys.exit(f"FAIL: expected one visit function, found {len(functions)}")
+        sys.exit(f"FAIL: expected one {WALK_DATA_FUNCTION} function, found {len(functions)}")
 
-    visit_id = functions[0]["id"]
-    switches = [switch for switch in record["switches"] if switch["function"] == visit_id]
+    half_id = functions[0]["id"]
+    switches = [switch for switch in record["switches"] if switch["function"] == half_id]
     if not switches:
-        sys.exit("FAIL: visit function has no indexed switch")
+        sys.exit(f"FAIL: {WALK_DATA_FUNCTION} has no indexed switch")
 
     def label_count(switch):
         return sum(len(case["labels"]) for case in switch["cases"])
 
     switch = max(switches, key=label_count)
-    members = {}
+    forms = {}
     for case in switch["cases"]:
         target = case["target_span"]
-        reads = expressions.members_on(target, VISIT_RECEIVER)
+        reads = expressions.members_on(target, DATA_RECEIVER)
         names = sorted(set(expressions.names([read["name"] for read in reads])))
         if not names:
             continue
         if len(names) > 1:
-            sys.exit(f"FAIL: one visit prong reads several members: {', '.join(names)}")
+            sys.exit(f"FAIL: one {WALK_DATA_FUNCTION} prong reads several members: "
+                     f"{', '.join(names)}")
         for label in case["labels"]:
-            tag = normalize_tag(label)
-            if tag in members:
-                sys.exit(f"FAIL: tag {tag} appears in multiple visit prongs")
-            members[tag] = names[0]
-    return members
+            form = normalize_tag(label)
+            if form in forms:
+                sys.exit(f"FAIL: form {form} appears in multiple {WALK_DATA_FUNCTION} prongs")
+            forms[form] = names[0]
+    return forms
 
 
 def main(argv: list[str]) -> int:
@@ -218,15 +226,15 @@ def main(argv: list[str]) -> int:
     schema, schema_payloads, schema_cited = parse_schema(
         expressions, schema_span(lower_text), lower_text
     )
-    arms = parse_walk_members(source_record, lower_text)
+    walk_forms = parse_walk_forms(source_record, lower_text)
 
     if len(docs) < MIN_TAGS:
         print(f"FAIL: parsed {len(docs)} tags from Air.zig, expected at least {MIN_TAGS}",
               file=sys.stderr)
         return 1
-    if len(arms) < MIN_MAPPED_TAGS:
-        print(f"FAIL: resolved {len(arms)} tag to member mappings, expected at least "
-              f"{MIN_MAPPED_TAGS}", file=sys.stderr)
+    if len(walk_forms) < MIN_REFLECT_FORMS:
+        print(f"FAIL: resolved {len(walk_forms)} form to member mappings, expected at least "
+              f"{MIN_REFLECT_FORMS}", file=sys.stderr)
         return 1
     if len(schema) < MIN_TAGS:
         print(f"FAIL: parsed {len(schema)} tags from InstSchema, expected at least {MIN_TAGS}",
@@ -234,8 +242,12 @@ def main(argv: list[str]) -> int:
         return 1
 
     problems = []
-    for tag in sorted(set(arms) - set(docs)):
-        problems.append(f"{tag}: operand walk parsed a key that is not an Air.Inst.Tag")
+    schema_forms = set(schema.values())
+    for form in sorted(set(walk_forms) - schema_forms):
+        problems.append(f"{form}: operand walk decodes a form InstSchema never assigns")
+    for form, member in sorted(walk_forms.items()):
+        if member != form:
+            problems.append(f"{form}: operand walk reads {member}, the form names that member")
     for tag in sorted(set(docs) - set(schema)):
         problems.append(f"{tag}: Air.zig declares this tag, InstSchema has no row")
     for tag in sorted(set(schema) - set(docs)):
@@ -244,9 +256,6 @@ def main(argv: list[str]) -> int:
         documented = docs.get(tag)
         if documented is not None and documented != member:
             problems.append(f"{tag}: InstSchema says {member}, Air.zig documents {documented}")
-        walked = arms.get(tag)
-        if walked is not None and walked != member:
-            problems.append(f"{tag}: InstSchema says {member}, operand walk reads {walked}")
         narrow = member in NARROW_MEMBERS
         if documented is None and narrow and not schema_cited[tag]:
             problems.append(f"{tag}: undocumented tag with narrow member {member} carries no "
@@ -275,7 +284,7 @@ def main(argv: list[str]) -> int:
         f"air data lockstep OK: tags={len(docs)} narrow={narrow_rows} "
         f"cited={sum(1 for cited in schema_cited.values() if cited)} schema={len(schema)} "
         f"payloads={sum(1 for payload in schema_payloads.values() if payload != 'data')} "
-        f"arms={len(arms)}"
+        f"forms={len(walk_forms)}"
     )
     return 0
 

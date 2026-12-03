@@ -695,7 +695,7 @@ fn explainInvisibleOperand(
         });
     }
     // No operand explains it, so the tag itself is what the walk cannot decode.
-    return FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, inst));
+    return FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, inst));
 }
 
 /// Check one emitted flat body before the pass commits it: every instruction lands exactly once,

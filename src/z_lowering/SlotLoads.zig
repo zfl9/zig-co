@@ -1330,7 +1330,7 @@ fn redirectRead(
     replacement: Air.Inst.Ref,
 ) FailureChannel.Error!void {
     const outcome = try Operands.walk(walker, user, .{ .replace = .{ .old = def, .new = replacement } });
-    if (!outcome.ok) return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
+    if (!outcome.ok) return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
     alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
     if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
     return;

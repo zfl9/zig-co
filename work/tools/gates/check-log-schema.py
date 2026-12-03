@@ -15,7 +15,7 @@ event header or the field spelling changes per author, so this gate pins the lex
 The gate reads the format-string literals through the AST bridge, including the `fmt` argument of the
 failure and self-check helpers (`decodeAirFailureFmt`, `decodeDriveFailure`, `emittedBodyFailure`,
 `logLoweredAirViolation`). A key that appears only in a helper's own body is checked there
-(`instructionFailure` writes `tag=`). Both directions are checked: a declared event or key must still
+(`operandWalkFailure` writes `tag=`). Both directions are checked: a declared event or key must still
 be printed, and `docs/failure-handling.md` must name exactly the events in `EVENTS`.
 
 The call's own `span` is what bounds the read, not a window of following lines. Reading a window

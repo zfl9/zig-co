@@ -45,7 +45,7 @@ FAILURE_HELPERS = {
     "decodeAirFailure": "internal.decode.air, a read of the body did not hold",
     "decodeAirFailureFmt": "internal.decode.air, log carries fields of this origin",
     "decodeCalleeFailure": "internal.decode.callee, the callee a zcall names could not be read",
-    "instructionFailure": "shape.instruction, with the tag the message names",
+    "operandWalkFailure": "internal.check.operand_walk, with the tag the message names",
     "decodeDriveFailure": "internal.decode.drive, the @resume/@cancel family",
     "emittedBodyFailure": "internal.check.emitted_body, an emitted-body verification failure",
 }

@@ -174,9 +174,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `rawData()`/`rawExtra()` 只留给 schema/审计/gate；所有 consumer 按 form 读，tag 目录只留在
   `View.decode`。
 - **可增强**：漏参考审计已从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
-  窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），
-  `leadingRefCount`/`visitExtra` 待退役；`AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc`
-  的载荷解码可逐步收口。
+  窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），operand walk 的
+  tag 目录也已退役（两半都按 form 读，见下）；`AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/
+  `InstLoc` 的载荷解码可逐步收口。
 - **边界**：不改上游存储模型，不把 `extra` 改成 per-instruction slice，不盲扫整个共享 `extra` 池；
   视图只保证 consumer 层类型安全，schema 与 writer 的对账仍靠 gate/生成器；Ref 支配、类型、body
   范围等 IR 语义仍由现有检查负责。
@@ -198,14 +198,24 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   收窄到成员的 2 字节），extra 窗口仍由 schema 枚举，日志带 `payload_kind=data|extra` 与 `u32` word
   offset。`PayloadWindow` 的 narrow/code_cited 两表已退役：窗口宽度从 schema 行推导，8 条未文档化
   窄成员行的 writer citation 随行迁入 `InstSchema.rows`；`air-data` 现在对账上游文档、schema 行、
-  walker arm 与 citation 四项（原窗口表的 doc/cited 两表检查随之退役），牙齿改为 doctored schema
-  行与缺失 citation 两例。
+  walker 的 form 解码与 citation 四项（原窗口表的 doc/cited 两表检查随之退役），牙齿改为 doctored
+  schema 行、缺失 citation 与错成员 form arm 三例。
+  `Operands.visit` 的 tag 目录也已退役：Data 半边按 `InstSchema.dataForm` 的 18 个 form 各一臂
+  （9 个 reflect、9 个 skip，`ty_pl` 不读——预留 block 槽的 `Data` 还是 `undefined`），extra 半边按
+  `PayloadForm` 的 22 个 form 各一臂；tag 只在 `visit` 里读一次做两次 schema 查询，新增 tag 是
+  schema 行而不是 walker 编辑。`visitExtra`/`leadingRefCount` 的 tag 表随之消失（`visitRefs`/
+  `visitFixedRefs` 仍是窗口的唯一索引点）。四个上游 builtin（`wasm_memory_size`、`work_item_id`、
+  `work_group_size`、`work_group_id`）原先被走查拒绝，现在按 schema 照常解码：Sema 给它们写
+  `operand = .none`，liveness 也不读该成员，走查多读一个空槽是安全方向（多读只会让值活得更久），
+  `walk` 门用 `LIVENESS_SILENT` 从 `Sema.zig` 的 writer 证明槽为空。`Shape.instruction` 因此失去
+  唯一由程序形状产生的来源，改归 `internal.check.operand_walk`（走查覆盖自检的 ICE note）。
   验证（2026-12-03，build 指纹
-  `a0e9b9c98fc1a8447ce6c212de245a8fcd4486b0658fc01a82bded2ba7753eb2`）：全量 `run-tests`
-  773/773、`run-reject` 124/124；`run-unit` 142/142（`z_lowering` 过滤 93/93，较上一切减 2 加 1）；
-  `gates` pass=54 red=0 skip=0；牙齿 164/164。待收尾：`Operands` 的
-  `leadingRefCount`/`visitFixedRefs`/`visitExtra` 退役（改读 `InstView.payload()`）；写路径的
-  `InstWriter` 只是记录项，未决定。同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
+  `7ef55301214629a153a997150268275d89d89bca7c89abf159ce5ec4e8c1c2d7`）：全量 `run-tests`
+  773/773、`run-reject` 124/124；`run-unit` 143/143（`z_lowering` 过滤 94/94；新增的 1 例是
+  “空操作数槽的 builtin 按 modeled 走”）；`gates` pass=54 red=0 skip=0；牙齿 166/166；
+  `run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含 `@wasmMemorySize`）。
+  待收尾：写路径的 `InstWriter` 只是记录项，未决定；`InstView.payload()` 仍只有审计与探针在读，
+  等 consumer 迁移时再收口。同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
 
 ### SuspensionGraph 查询接口的表示边界
 

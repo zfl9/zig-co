@@ -453,7 +453,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
         });
         if (!outcome.ok) {
             log.debug("rewrite-unmodeled: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
-            return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
+            return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
             Operands.reportMissedRef(self.sema, user, old, location);
@@ -482,7 +482,7 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
         if (!self.emission_order.pos_of.contains(user) or !engine.isEmittedRead(old, user)) continue;
         const outcome = try Operands.walk(&walker, user, .{ .find = old });
         if (!outcome.ok) {
-            return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
+            return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
         if (outcome.found) {
             return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d} target_inst={d}", .{

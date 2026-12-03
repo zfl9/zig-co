@@ -9,7 +9,8 @@
 > `schema_payload_agreement` 已按 schema 对账。漏参考审计的只读窗口枚举与
 > `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 的 Data/extra 窗口扫描已落，
 > 日志带 `payload_kind` 与统一 word offset；`PayloadWindow` 已退役（Data 窗口由
-> `InstSchema.rows` 推导），`Operands` 的 `leadingRefCount`/`visitExtra` 退役仍待收尾。
+> `InstSchema.rows` 推导），`Operands` 的 tag 目录也已退役（Data/extra 两半都按 form 读，
+> `visitExtra`/`leadingRefCount` 的 tag 表消失）；写路径的 `InstWriter` 仍未决定。
 > **性质**：讨论档，供设计与实施参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
 > `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
 > **关联**：`docs/open-issues.md` 的同名条目；`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4
@@ -322,10 +323,10 @@ fork z tag 的行一起对账；能生成就生成，生成文件必须可复现
 
 | 现有逻辑 | 现在 | 接入视图后 |
 |---|---|---|
-| `Operands.visit` / `visitExtra` / `visitFixedRefs` / `leadingRefCount` | 按 tag 的 arm 目录；固定记录只走开头连续 Ref；`UnionInit` 手写偏置 | 按 form 读；固定记录头由 `Payload` 的窗口给出，Ref 字段由 schema 标注；tag 目录只留在 `InstSchema` |
+| `Operands.visit` / `visitDataHalf` / `visitExtraHalf` / `visitFixedRefs` / `leadingRefCount` | 已落：Data 半边按 `DataForm`、extra 半边按 `PayloadForm` 各一臂；tag 只做两次 schema 查询 | 按 form 读；固定记录头由 `visitFixedRefs` 从声明证明，Ref 字段由 schema 标注；tag 目录只留在 `InstSchema` |
 | `Operands.PayloadWindow`（已退役） | 独立的 narrow/code_cited 表，与 walker arm 对账 | 窗口由 `InstSchema.rows` 的 `DataForm` 成员类型推导（`InstView.dataMemberBytes`）；writer citation 随行迁入 schema |
 | `check-air-data-lockstep.py` | tag 文档 vs schema 行 vs walker 第一个 Data 成员 ＋ 窄成员行 citation | 已落：窗口表检查退役，`InstView.dataMemberBytes` 的宽度取自 schema 行 |
-| `check-walk-lockstep.py` | walker 的 `visit`/`visitExtra` vs 上游 liveness/Air.zig | schema vs 上游 liveness/Air.zig；trailing 表由 schema 的窗口角色表达 |
+| `check-walk-lockstep.py` | 已落：schema 的 form vs 上游 liveness/Air.zig（walker 不再有 tag 目录可读）；trailing 表由 schema 的窗口角色表达 | schema vs 上游 liveness/Air.zig；读 Sema 证明空槽 |
 | `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 与 extra 窗口都由 schema 声明；日志带 `payload_kind` 与 `u32` word offset | 已落：Data 窗口由 `dataMemberBytes` 定界、extra operand/trailing 窗口由 schema 枚举；见 §6 与 §9 |
 | `AirChecks.checkLowered` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk` | 消费同一视图审计；拒绝点与日志 origin 不变 |
 | `AllocStorage.useRole` / `Flow.classify` | 语义角色表，操作数位置按 tag 读 | 角色表保留；操作数解码改走 `InstView`，不再重复 Data/extra 布局 |
@@ -427,9 +428,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 | 语义分类被误当成载荷形状 | `TagSets`/`AllocStorage.useRole` 保留；视图只解码操作数，不回答 role/container/suspend |
 | 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；实施后按 `perf-baseline` 与 `run-shape` 取读数 |
 | 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状；把 `Air.Inst.Ref` slice、`Window.get` anchor 与可选 `WindowCursor` 扩进现有规则，不新写第二套门 |
-| 迁移期两套路径漂移 | Data 窗口已由 `InstSchema.rows` 推导（`PayloadWindow` 已退役）；`Operands` 的 arm 仍自行解码 extra，切换时不能两套都写 |
+| 迁移期两套路径漂移 | 已收口：Data 窗口与 extra 半边都从 schema 推导（`PayloadWindow` 与 walker 的 tag 目录均退役），不再有第二套路径 |
 | 生成文件与源码不同步 | 生成文件带 freshness 检查；CI/gate 失败；生成器本身在 `work/tools/source-ast` 上运行 |
-| 只覆盖 Upstream tag，漏 fork z tag | z tag 的行必须手写或显式生成；`check-walk-lockstep` 的 `ACK_UNSUPPORTED`/`VACUOUS_SKIP`/fork rows 仍要维护 |
+| 只覆盖 Upstream tag，漏 fork z tag | z tag 的行必须手写或显式生成；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约仍要维护 |
 
 ## 8. 验收与钉子（实施时）
 
@@ -438,7 +439,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 2. **窗口形状**：每个固定记录窗口的 `Header` 与 `Air.zig` 声明一致；trailing 窗口的 count/顺序
    与 writer 一致；`Window` 越界走 `AirView.assertExtraWindowFits`。
 3. **审计负例**：
-   - 在一个固定记录中把 Ref 放到 scalar 之后：`leadingRefCount` 不覆盖，但 schema 窗口审计应报 miss；
+   - 在一个固定记录中把 Ref 放到 scalar 之后：`visitFixedRefs` 的前缀停在 scalar，arm 必须自己拼偏置（`UnionInit` 的形状），窗口审计应报 miss；
    - `try_ptr` 的 extra `ptr` 不报告：审计应报 miss；
    - `Call`/`ZSpawn` 的 trailing args 漏一个：审计应报 miss；
    - `switch_br` 的 comptime items 不应被误报为 operand miss；
@@ -477,8 +478,10 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 待收尾：
 
-- `Operands` 的 `leadingRefCount`/`visitFixedRefs`/`visitExtra` 退役（改走 `InstView.payload()`），
-  walker 的 tag 目录随之收口。写路径的 `InstWriter` 只是记录项，未决定。
+- 写路径的 `InstWriter` 只是记录项，未决定；`InstView.payload()` 目前只有审计与探针在读，
+  consumer 迁移（`AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc` 的载荷解码）时再收口。
+- `Operands` 的 tag 目录已退役：`visit` 只读一次 tag 做 `dataForm`/`payloadForm` 两次查询，
+  `visitDataHalf`/`visitExtraHalf` 各 18/22 个 form 臂；`visitExtra` 不复存在。
 
 开放问题（实施前需要裁定）：
 
@@ -510,9 +513,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 - `src/Air.zig`：`Inst`/`Tag`/`Data`/`Index`/`Ref`、`extraData`、`extra`、`Block`/`Call`/`CondBr`/
   `SwitchBr`/`TryPtr`/`StructField`/`Bin`/`FieldParentPtr`/`UnionInit`/`Asm`/`Shuffle*`/`Z*`。
-- `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/`visitExtra`/
-  `visitFixedRefs`/`leadingRefCount`、`scanMissedRefs`、`findRefPayloadOffset`、
-  `findPayloadRefIn`、`reportMissedRef`。
+- `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/
+  `visitDataHalf`/`visitExtraHalf`/`visitFixedRefs`/`leadingRefCount`、`scanMissedRefs`、
+  `findRefPayloadOffset`、`findPayloadRefIn`、`reportMissedRef`。
 - `src/z_lowering/AirView.zig`：`of`/`tagOf`/`dataOf`/`windowFits`/`headerOf`/`assertExtraWindowFits`/
   `switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/`BodyRef`/`BodyCursor`/`borrowBody`/
   `mainBodyRef`/`childrenOf`。

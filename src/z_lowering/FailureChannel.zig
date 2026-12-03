@@ -85,7 +85,7 @@ const debugAssert = std.debug.assert;
 ///
 /// `reportFailure` owns the wording, and both reports switch exhaustively over their union,
 /// so a member that cannot be worded cannot be added. A shape names the construct the user wrote
-/// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap, an instruction tag); an
+/// (`this @spawn`, `this function`, `this zfn` for the zfn-only nesting cap); an
 /// internal failure opens with the compiler-failed wording and keeps its step name in a note,
 /// because that token is the only stable name the refusal has. An unlowered z instruction in a
 /// ordinary function is reported from `unlowered_tag`, not part of the terminal first failure, so it
@@ -98,12 +98,6 @@ pub const Failure = union(enum) {
     pub const Shape = union(enum) {
         /// The body-tree walk stopped at the control-flow nesting cap.
         nesting_limit,
-        /// An instruction the operand walk does not model and the pass acknowledges as unsupported
-        /// in a zfn body, worded by `walkUnsupportedWording`. The unsupported set is the four builtins
-        /// only (`check-walk-lockstep.py` holds the wording table equal to the acknowledged set), so
-        /// a tag without a wording is a walk-coverage miss and fails loudly in that function rather
-        /// than reaching a user as a shape.
-        instruction: Air.Inst.Tag,
         /// A `@spawn` whose allocation does not fit the task head's shape fields: the size in
         /// `alloc_size` (u32) or the alignment in `alloc_align` (u16). This is the only spawn
         /// refusal a program can avoid: every other refusal means the parts Sema emitted do not
@@ -164,6 +158,10 @@ pub const Failure = union(enum) {
             /// A body-tree check of the pass's own tables. The body tree owns the verdict; its
             /// token travels here so the fault channel stays independent of that module.
             body_tree_audit: []const u8,
+            /// The operand walk could not model an instruction's payload. Every `Air.Inst.Tag` has
+            /// a schema form, so no program shape reaches this: it is the walk's own coverage
+            /// check failing, and the tag names the instruction whose payload no arm read.
+            operand_walk: Air.Inst.Tag,
 
             /// The emission-stage checks, one member per refusal of the body being built. `duplicate`,
             /// `dominance` and `slot_align` are the commit gate's; `missed_ref` is the operand walk's
@@ -242,6 +240,7 @@ pub const Failure = union(enum) {
                     .lowered_air => |violation| violation.token(),
                     .plan_audit => |reason| reason,
                     .body_tree_audit => |token| token,
+                    .operand_walk => |tag| @tagName(tag),
                 };
             }
         };
@@ -294,7 +293,6 @@ pub const Failure = union(enum) {
         return switch (self) {
             .shape => |shape| switch (shape) {
                 .nesting_limit => "nesting-limit",
-                .instruction => |tag| @tagName(tag),
                 .spawn => |limit| switch (limit) {
                     .frame_too_large => "frame-too-large",
                     .alignment_too_large => "alignment-too-large",
@@ -362,7 +360,7 @@ pub const FailureSink = struct {
 
 /// Record that a step could not read the body it was handed. Every `failure:` line in this file is
 /// written by one of the failure helpers (`decodeAirFailure`, `decodeAirFailureFmt`,
-/// `decodeCalleeFailure`, `instructionFailure`, `decodeDriveFailure`, `emittedBodyFailure`): the log
+/// `decodeCalleeFailure`, `operandWalkFailure`, `decodeDriveFailure`, `emittedBodyFailure`): the log
 /// keeps the origin for the debug transcript, the failure carries it as debug detail while `Failure`
 /// chooses the wording, and one writer per channel keeps the two from drifting apart
 /// (`check-failure-origins.py` checks that shape).
@@ -391,11 +389,12 @@ pub fn decodeCalleeFailure(comptime origin: []const u8) Failure {
     return .{ .internal = .{ .decode = .{ .callee = origin } } };
 }
 
-/// Record an instruction failure: the tag travels into the failure so the diagnostic can name the
-/// instruction instead of the origin.
-pub fn instructionFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
+/// Record that the operand walk could not model an instruction: the tag travels into the failure so
+/// the note can name the instruction instead of the origin. Every tag has a schema form, so this is
+/// the walk's coverage check failing -- `internal.check`, not a shape a program could avoid.
+pub fn operandWalkFailure(comptime origin: []const u8, tag: Air.Inst.Tag) Failure {
     log.debug("failure: {s} tag={s}", .{ origin, @tagName(tag) });
-    return .{ .shape = .{ .instruction = tag } };
+    return .{ .internal = .{ .check = .{ .operand_walk = tag } } };
 }
 
 /// Record that a `@resume`/`@cancel` step could not read the parts Sema emitted for the drive. The
@@ -450,7 +449,6 @@ test "requirePresent answers the payload it was handed" {
 test "the failure model keeps shapes and internal failures on their own side" {
     const shapes = [_]Failure{
         .{ .shape = .nesting_limit },
-        .{ .shape = .{ .instruction = .wasm_memory_size } },
         .{ .shape = .{ .spawn = .{ .frame_too_large = .{ .allocation_size = 8, .frame_size = 4, .max_size = std.math.maxInt(u32) } } } },
         .{ .shape = .{ .spawn = .{ .alignment_too_large = .{ .alignment = 65536, .max_alignment = 32768 } } } },
     };
@@ -463,6 +461,7 @@ test "the failure model keeps shapes and internal failures on their own side" {
         .{ .internal = .{ .check = .{ .lowered_air = .unlowered_z_inst } } },
         .{ .internal = .{ .check = .{ .plan_audit = "plan audit" } } },
         .{ .internal = .{ .check = .{ .body_tree_audit = "body-tree-yield-table" } } },
+        .{ .internal = .{ .check = .{ .operand_walk = .wasm_memory_size } } },
         .{ .internal = .{ .decode = .{ .air = "body-walk-br-join" } } },
         .{ .internal = .{ .decode = .{ .callee = "callee-analysis" } } },
         .{ .internal = .{ .decode = .{ .spawn = "first-call-not-a-call" } } },

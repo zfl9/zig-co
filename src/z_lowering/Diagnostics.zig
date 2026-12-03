@@ -65,11 +65,6 @@ fn reportShapeFailure(
             "z lowering pass could not lower this zfn: control-flow nesting deeper than {d} levels is not supported",
             .{BodyTree.max_body_nesting},
         ),
-        .instruction => |tag| sema.errMsg(
-            fn_src,
-            "z lowering pass could not lower this function: {s}",
-            .{walkUnsupportedWording(tag)},
-        ),
         .spawn => |limit| switch (limit) {
             .frame_too_large => |info| sema.errMsg(
                 fn_src,
@@ -122,6 +117,14 @@ fn reportInternalFailure(
                 msg,
                 "the body tree audit failed `{s}`",
                 .{token},
+            ),
+            // Every tag has a schema form, so an unmodeled instruction is the walk's own
+            // coverage check failing, not a construct the program wrote.
+            .operand_walk => |tag| try sema.errNote(
+                fn_src,
+                msg,
+                "the operand walk could not model `{s}`",
+                .{@tagName(tag)},
             ),
         },
         // A failed read names what it could not read; the token alone is a place in the pass.
@@ -185,26 +188,6 @@ pub fn scanUnlowered(tags: []const Air.Inst.Tag) UnloweredScan {
         }
     }
     return .{ .count = count, .subject_tag = subject_tag orelse task_only };
-}
-
-/// Wording for a tag the operand walk does not model and the pass acknowledges as unsupported in a
-/// zfn body, for the refusal the rewrite walks report. The labels below are the decision record: the
-/// walk lockstep gate requires them to equal its acknowledged unsupported set, so covering one of
-/// these tags later, or leaving a new one unmodeled, stops the gate until the wording is revisited.
-/// Every other tag reaching this function is a coverage miss in the walk, not a shape a program
-/// wrote, so it fails loudly here instead of inventing wording; the body-walk refusals that can name
-/// an unlowered tag are `.decode.air`. The text is the whole primary message for a `shape.instruction`
-/// refusal, not a secondary `errNote`.
-fn walkUnsupportedWording(tag: Air.Inst.Tag) []const u8 {
-    // The target is not the constraint: Sema admits these instructions only on the target that owns
-    // them, and the body walk then refuses them anyway, because a zfn body is emitted by this pass
-    // and the pass has no lowering for them. Saying "only available on the wasm target" here would
-    // name a target the compilation is already using, so the note names the body instead.
-    return switch (tag) {
-        .wasm_memory_size => "a zfn body cannot use `@wasmMemorySize`",
-        .work_group_id, .work_group_size, .work_item_id => "a zfn body cannot use a work-group builtin (`@workGroupId`, `@workGroupSize` or `@workItemId`)",
-        else => abortCompilation("operand walk has no arm for {s} and no unsupported-tag wording", .{@tagName(tag)}),
-    };
 }
 
 // The reporter has to see what the success-path assert rejects: `z_task` is value-shaped and

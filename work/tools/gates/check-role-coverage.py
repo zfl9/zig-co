@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Require every tag the operand walker handles to be classified for alloc storage.
 
-`OperandWalker.visit` is the pass's own operand walk. The `walk` gate keeps it in step with
-upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same change. Two tables
-then answer what the walk means for an address tracked from an `.alloc`: `AllocStorage.useRole`
-answers the role when the tag alone decides it, and `Flow.classify` answers the site-dependent half
-(a `load`, a `store`, a call). A tag in neither table falls through `useRole`'s `else => .escape`.
+`OperandWalker.visit` is the pass's own operand walk. It decodes every `Air.Inst.Tag` through the
+`InstSchema` form tables, so its coverage is the upstream tag set; the `walk` gate keeps those
+forms in step with upstream's `Air/Liveness.zig`, so a tag upstream adds shows up there in the same
+change. Two tables then answer what the walk means for an address tracked from an `.alloc`:
+`AllocStorage.useRole` answers the role when the tag alone decides it, and `Flow.classify` answers
+the site-dependent half (a `load`, a `store`, a call). A tag in neither table falls through
+`useRole`'s `else => .escape`.
 
 That fallthrough is the fail-closed direction on purpose -- the alloc's storage is promoted into the
 frame even though nothing escaped it -- so a miss costs frame bytes and never a wrong load. It is
@@ -16,10 +18,11 @@ and nothing says the decision was never made.
 
 So the gate reconciles the gap against a reviewed allowlist and refuses both directions:
 
-  * a tag `visit` covers while neither table names it is red, unless it is listed with a reason --
-    the moment to decide whether the tag can carry an address derived from an alloc at all;
+  * a tag no form arm classifies while neither table names it is red, unless it is listed with a
+    reason -- the moment to decide whether the tag can carry an address derived from an alloc at
+    all;
   * an allowlisted tag that the gap no longer contains is red, because the baseline only shrinks: a
-    tag taught a role, or removed from `visit`, leaves a line that reads as a live decision.
+    tag taught a role leaves a line that reads as a live decision.
 
 The reason codes are the only vocabulary the file accepts, so an entry cannot become a shrug:
 
@@ -64,11 +67,9 @@ from zig_source_ast_client import (  # noqa: E402
 
 DEFAULT_ALLOWLIST = pathlib.Path(__file__).resolve().parent / "role-coverage-allowlist.txt"
 
-# The walker whose tags define the reference set, and the two tables that classify them. The
-# container is part of the identity, not decoration: a later bare `classify` helper would
-# otherwise be read as the site-dependent table. `None` means the declaration sits outside every
-# container, which is how the generic walker's methods are indexed.
-REFERENCE = ("visit", None)
+# The two tables that classify the tags. The container is part of the identity, not decoration: a
+# later bare `classify` helper would otherwise be read as the site-dependent table. `None` means the
+# declaration sits outside every container, which is how the generic walker's methods are indexed.
 TABLES = (("useRole", None), ("classify", "Flow"))
 CONDITION = "tag"
 
@@ -171,7 +172,9 @@ def main() -> int:
         record = source_set.record
         source = source_set.source
         all_tags = set(air_tag_docs(load_file(args.air)))
-        reference = tag_set(record, source, *REFERENCE, all_tags)
+        # The walk decodes every tag through the schema forms, so its coverage is the whole
+        # upstream set; the `walk` gate is what holds the forms and liveness together.
+        reference = all_tags
         classified = set()
         for table in TABLES:
             classified |= tag_set(record, source, *table, all_tags)

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const ZContext = struct {
     pub const Result = u32;
@@ -12,6 +13,11 @@ fn sum_ordinary(a: u32, b: u32) u32 {
 }
 
 zfn worker(limit: u32) u32 {
+    // The pass has to lower a builtin whose only reference slot is vacant: Sema emits
+    // `wasm_memory_size` with `operand = .none`, so the walk reads the slot and finds nothing.
+    if (comptime builtin.cpu.arch.isWasm()) {
+        if (@wasmMemorySize(0) == 0) return 9;
+    }
     var i: u32 = 0;
     var acc: u32 = 0;
     while (i < limit) : (i += 1) {
