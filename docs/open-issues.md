@@ -279,9 +279,67 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   “空操作数槽的 builtin 按 modeled 走”和 `z_call` 清理窗口的空/非空解码）；`gates` pass=54
   red=0 skip=0；牙齿 168/168；`run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含
   `@wasmMemorySize`）。
-  待收尾：写路径的 `InstWriter` 只是记录项，未决定（`InstLoc.writeSwitchBody`/`writeCleanupBody`
-  仍按 raw 记录重序列化；`writeCondArmBody` 与 `writeValueContainerBody` 已改读视图）。
+  读侧收口：Data 表覆盖全部 221 个 tag，`PayloadForm` 覆盖全部带操作数/窗口的 extra，消费者
+  只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。仍未建模的两类
+  分别单列：三个只带 id 的 z 头（见下方同名条目）与 `Data` 成员标量读（83 处，按 tag 臂直接读
+  `ty_op.ty`/`bin_op.lhs` 这类叶子；它们是类型检查过的字段读，风险不同于读错窗口，暂不设门，
+  设计档 §4.4 记录）。
   同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
+
+### 三个只带 id 的 z 头：是否进 `PayloadForm`
+
+- **现状**：`z_label`/`z_br`/`z_cond_br` 在 `InstSchema` 的 Data 表里（分别 `.ty_pl`/`.ty_pl`/
+  `.pl_op`，221/221 无遗漏），缺的只是 `PayloadForm`：`Air.ZLabel{id}`（`ZBr` 是它的别名）与
+  `Air.ZCondBr{then_label, else_label, branch_hints}` 没有 Ref、没有窗口，而 `PayloadForm` 的
+  语义一直是“操作数词 + 尾随表 + body/switch 窗口”，walker 与漏参考审计对它们无事可做。因此
+  `EmittedBody` 的 4 处（`z_br.id`、`z_cond_br` 两个 label 与提示、`z_label.id` ×2）仍用
+  `AirView.headerOf`，`air-data` 的 `payload_readers` 因此保留“记录未建模即可 raw 读”的口子。
+- **裁定（用户 2026-12-04）**：建模。收益是**均匀性**而非新增安全（字段名本来就由 Zig 检查，
+  纯标量 form 不增加窗口防护）：边界规则从“除这三个记录外不得 raw 读”变成无例外，schema 对
+  “每个 tag 的完整载荷形状”不再需要 caveat。
+- **成本**：3 个 `PayloadForm` 成员 + 3 行 schema 改动（`payload_form`）+ 3 个 `Payload` variant
+  + 3 个 `payload()` 臂 + `visitExtraHalf` 3 个 skip 臂 + `hasExtraOperandRef`/`forEachAuditWindow`/
+  comptime `expected` 映射/`PAYLOAD_DATA_FORMS` 各加一项；walk 门不加行（skip 臂无 Ref，
+  `EXTRA_TABLE` 只约束解码记录的形状）。运行时零成本（按需解码）。
+- **验收**：`EmittedBody` 四处改读 `payloadAs`；`check-walk-lockstep.py`、`check-air-data-lockstep.py`
+  仍绿（`modeled` 计数 +3）；`air-data` 的白名单缩到 raw 层与 `BodyTree.walkBody`，docstring 里
+  那条“未建模记录”的例外删除；`run-tests` 773、`run-unit`、牙齿全绿。
+
+### AIR 写路径：`InstWriter` 的重开判据与风险面
+
+- **现状（谁在写）**：
+  - `AirWriter`：`appendInst` 与类型化 appender（`appendZCondBr`/`appendSwitchBr`/`appendZLabel`/
+    `appendZBr`/`appendCall`…）追加新指令；`setTag`/`setPayload`/`setBlockBody`/`setMainBody`/
+    `dataPtrOf` 原地改 tag、payload 指针与 body 指针。
+  - `Operands.RefRewriter`（`writableRef`/`writableExtra`）：原地改 Ref 字段，是 `walk` replace
+    模式的唯一写入口。
+  - `InstLoc`：`writeBodyAt`/`spliceAtLoc` 拼装，加 4 个重序列化（`writeValueContainerBody`/
+    `writeCondArmBody`/`writeSwitchBody`/`writeCleanupBody`），加 `replaceZWithNoOp`
+    （`dataPtrOf(...).* = .{ .no_op = {} }`）与 `Air.setZCallCleanupRange`。
+  - `BodyPipeline`：z_task→形参改写（`dataPtrOf(...).* = .{ .ty_op = ... }`）与 `setTag`。
+  - 触发者：spawn 展开（`TaskSpawn`）、drive 展开（`TaskDrive`）、try 下降（`LoweredTry`）、
+    挂起点拼接（`SuspensionGraph`/`EmissionOrder`/`InstLoc`）、cleanup 重指（`BodyTree`）、
+    emitter 发射与追加（`Emitter`）、形参 store/load 插入（`BodyPrologue`）。
+- **风险面**：字段级已经类型化（`appendInst(.{ .tag, .data = .{ .ty_op = … } })`、
+  `addExtraAssumeCapacity(Air.SwitchBr.Case{…})` 都是编译期检查），静默类是**长度与他偏移算术**：
+  `writeSwitchBody` 的 `rebuilt_words` 账、`ensureUnusedCapacity` 的预留量、`alloc_call_args + 1/2`、
+  `setPayload` 的重指。兜底是 `assertLowered`（每 build mode）、body tree 的窗口审计、漏参考审计、
+  `EmittedBody.assertGraphEdges` 与 773 条语料。未被完全覆盖的是“长度错但恰好仍在表内”的重排：
+  读侧会把邻居记录当自己的，只有 Ref 窗口重叠时才被审计看见。
+- **集中点**：`InstLoc.writeSwitchBody` 的编码器与 `InstView.Switch` 的解码器是同一 layout 的两份
+  实现（`Air.SwitchBr.hintBagCount` 与 case start 的算术各写一遍）。这是 `InstWriter` 唯一真正
+  必要的地方。
+- **计划（用户 2026-12-04 认可的顺序）**：
+  1. 先做上一条（三个 id 头的 `PayloadForm`），读侧规则无例外；
+  2. 写侧**不**现在做 `InstWriter`：它补的是“让下一次写对形状更容易”，不是“字段写错”的安全
+     （那已由类型检查覆盖）。重开判据：下一次动 `writeSwitchBody`／新增一种写形态时，先做
+     “把 case 表编码器挪进 `InstView`（与解码器同处）”，若那次仍不够再引 `InstWriter`；
+  3. 之后进 zfn 调试信息。
+- **边界**：`InstWriter` 若做，只覆盖“由 schema 派生的 append/re-point 原语”，不改
+  `Air.Inst.Data`/`air_extra` 的存储模型，不接管 `Operands` 的 transient 字段指针（`replace`
+  仍需要地址），不把写路径变成每指令复制。
+- **验收（重开时）**：switch 编解码只有一处 layout 算术；`check-borrow-lifetimes.py` 的借用规则
+  覆盖新句柄；`assertLowered` 与 body tree 审计不变；`run-tests` 773、`gates` 54、牙齿全绿。
 
 ### SuspensionGraph 查询接口的表示边界
 

@@ -524,6 +524,12 @@ const RefWindow = Window(Air.Inst.Ref);
 /// The words of one decoded payload window. The window's own readers stay private to this file's
 /// decode; a consumer that needs the table copies it here, in the statement that asked for it,
 /// because the slice is borrowed from the live `air_extra` and an append would move it.
+///
+/// NOTE: these two readers are file-root functions rather than methods on `Window` because the
+/// `pub` surface audit cannot attribute a method call on a container a private generic factory
+/// returns: the return type is a builtin-derived expression, the audit reads the container as
+/// unreachable, and would delete the `pub` a caller needs. The hoist is that audit's blind spot
+/// worked around, not a design conclusion; it can move back once the audit follows the escape.
 pub fn windowWords(comptime T: type, window: Window(T)) []const T {
     return window.get();
 }
