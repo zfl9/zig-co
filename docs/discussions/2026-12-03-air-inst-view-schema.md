@@ -58,9 +58,10 @@ extra: std.ArrayListUnmanaged(u32),
 - 一个权威的 **tag → payload 形状** 表：`DataForm`、`ExtraForm`、trailing 窗口与角色。
 - 一个 `InstView`：所有需要读操作数/载荷的 pass 代码都通过它，而不是自己 `switch (tag)` 读
   `Data` 或 `air_extra`。
-- Data 与 extra 的 Ref 位置都有类型：
-  - `DataView` 是 `union(enum)`，消费者不能读错成员；
-  - `ExtraView` 是 `union(enum)`，固定记录、尾随 Ref 表、body 索引表、shuffle mask 各自有类型；
+- Data 与 extra 的 Ref 位置都有类型，且对外尽量只暴露一个 typed `Payload`：
+  - `Payload` 是 `union(enum)`，把 `Data` 成员与 extra 记录/窗口合并；消费者不会忘记 `extra`；
+  - `DataView`/`ExtraView` 保留为内部拆分或低层 accessor，固定记录、尾随 Ref 表、body 索引表、
+    shuffle mask 各自有类型；
   - `RefWindow` / `IndexWindow` 分开，避免把 body 索引当值引用走查。
 - 漏参考审计可以覆盖 **Data 的有效 payload 窗口 + schema 声明的 extra 窗口**，而不是只覆盖
   `Data`，也不是盲扫整个 `air_extra`。
@@ -126,8 +127,10 @@ pub const View = struct {
     sema: *const Sema,
     inst: Air.Inst.Index,
 
-    pub fn data(self: View) DataView;
-    pub fn extra(self: View) ExtraView;
+    pub fn tag(self: View) Air.Inst.Tag;
+    pub fn payload(self: View) Payload;      // 上层只读这个
+    pub fn rawData(self: View) DataView;     // schema/审计/gate
+    pub fn rawExtra(self: View) ExtraView;   // schema/审计/gate
 };
 
 pub const DataView = union(enum) {
@@ -192,24 +195,44 @@ pub const IndexWindow = Window(Air.Inst.Index);
   使用旧切片。
 - 这些改动只扩展现有 `check-borrow-lifetimes.py` 的规则/anchor，不新写第二套借用门。
 
-### 3.3 consumer 的形状
+### 3.3 对外单一 `Payload`，低层保留 raw
 
-`Operands` 不再按 tag 写两套目录，而是按 form 走：
+建议上层消费者只看到一个 `Payload`，而不是让每个读者先 `data()` 再 `extra()`：
 
 ```zig
-switch (view.data()) {
+pub const Payload = union(enum) {
+    none,
+    un_op: Air.Inst.Ref,
+    bin_op: Air.Bin,
+    ty_op: @FieldType(Air.Inst.Data, "ty_op"),
+    ty_pl_bin: struct { ty: Air.Inst.Ref, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref },
+    struct_field_ptr: struct { ty: Air.Inst.Ref, base: Air.Inst.Ref, field: u32 },
+    try_ptr: struct { ty: Air.Inst.Ref, ptr: Air.Inst.Ref, body: IndexWindow },
+    call: struct { callee: Air.Inst.Ref, args: RefWindow },
+    switch_br: struct { operand: Air.Inst.Ref, cases: SwitchView },
+    // ...
+};
+```
+
+- 这是按 **form** 分组的 union，不是 221 个 per-tag variant；精确的 `Air.Inst.Tag` 仍由
+  `View.tag()` 回答（`AllocStorage.useRole` 等语义表需要它）。
+- 一个 variant 可以同时携带 `Data` 字段与 extra 窗口，例如 `try_ptr` 的 `ty` + `ptr` + `body`。
+- `DataView`/`ExtraView` 仍是内部实现或低层 accessor；正常 pass 代码只 `switch (view.payload())`，
+  不再出现“忘了读 extra”的第二段 switch。
+- **命名**：不要把这个合并视图叫 `data()`。`data` 已经指 `Air.Inst.Data`，而合并视图还包含
+  `air_extra`；建议 `payload()`（或 `decoded()`），低层保留 `rawData()` / `rawExtra()`。
+
+### 3.4 consumer 的形状
+
+```zig
+switch (view.payload()) {
     .none => {},
     .un_op => |r| try visit(r),
     .bin_op => |b| { try visit(b.lhs); try visit(b.rhs); },
     .ty_op => |m| { try visit(m.ty); try visit(m.operand); },
-    // ...
-}
-
-switch (view.extra()) {
-    .none => {},
-    .bin => |b| { try visit(b.lhs); try visit(b.rhs); },
-    .struct_field => |f| try visit(f.struct_operand),
-    .try_ptr => |t| try visit(t.ptr),
+    .ty_pl_bin => |m| { try visit(m.ty); try visit(m.lhs); try visit(m.rhs); },
+    .struct_field_ptr => |m| { try visit(m.ty); try visit(m.base); },
+    .try_ptr => |t| { try visit(t.ty); try visit(t.ptr); },
     .call => |c| { try visit(c.callee); try visitRefs(c.args); },
     // ...
 }
@@ -218,7 +241,7 @@ switch (view.extra()) {
 `walk` 的四种上下文（find/replace/check/collect）保持不变；`visitOperand` 的
 `writableRef`/`writableExtra` supplier 仍然存在，只是地址由 `View` 的字段游标给出。
 
-### 3.4 写路径
+### 3.5 写路径
 
 - `View` 是只读投影；写已有指令仍走 `Operands.RefRewriter` 的 transient 字段指针。
 - `AirWriter` 的 append 原语继续是 pass 自己写 AIR 的唯一归口；可以新增从 schema form 派生的
@@ -234,7 +257,7 @@ switch (view.extra()) {
 所有需要解码 AIR 载荷的 pass 代码只面对两个东西：
 
 1. `InstSchema.entries`：tag → DataForm/ExtraForm/窗口角色；
-2. `InstView.data()` / `extra()`：把表变成 `DataView`/`ExtraView`。
+2. `InstView.payload()`：把表变成合并的 `Payload`；`rawData()`/`rawExtra()` 只留给 schema、审计与 gate。
 
 `Operands`、`AirChecks`、`EmissionOrder.buildUsersIndex`、`AllocStorage`、`BodyPrologue`、
 `Delivery`、`TaskSpawn`、`InstLoc` 等不再各自维护 tag→payload 的 switch。于是“读错成员”“漏一个
@@ -242,8 +265,8 @@ extra 字段”的检查点从多个文件收敛到 `InstSchema` 与 `View.decod
 
 ### 4.2 编译期能保证什么
 
-- `DataView`/`ExtraView` 是 `union(enum)`；consumer 一旦进入某个 variant，只能读该 variant 的字段。
-- `View.data()`/`extra()` 的 `switch (tag)` 可以没有 `else`：新增 `Air.Inst.Tag` 会让 switch 编译失败。
+- `Payload` 是 `union(enum)`；consumer 一旦进入某个 variant，只能读该 variant 的字段。
+- `View.payload()` 的 `switch (tag)` 可以没有 `else`：新增 `Air.Inst.Tag` 会让 switch 编译失败。
   （过渡期仍可用 `TagSets.count` 的 pin；最终两者可以并存，`TagSets` 继续管语义集合。）
 - `RefWindow`/`IndexWindow` 由类型区分；把 body 索引当 Ref 传会编译失败。
 - `ExtraView` 的固定记录字段直接引用 `Air.Bin`/`Air.StructField` 等结构，字段名与类型由 Zig 检查。
@@ -404,10 +427,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 建议顺序：
 
-1. 只读 `InstSchema` + `InstView`，先覆盖 `DataView`/`ExtraView`；`Operands` 暂不切换。
-2. `Operands` 的 Data 走查切换为 `View.data()`；extra 先保留旧 arm 做对照。
-3. extra 切换为 `View.extra()`；`try_ptr`、`UnionInit`、`Call`、`ZSpawn`、`Asm`、`Shuffle` 作为
-   首批形状。
+1. 只读 `InstSchema` + `InstView`，先实现 `rawData()`/`rawExtra()` 与 `Window`；`Operands` 暂不切换。
+2. 增加合并的 `payload()`，先让 `Operands` 的 Data 部分走它；extra 先用旧 arm 做对照。
+3. `payload()` 覆盖 extra；`try_ptr`、`UnionInit`、`Call`、`ZSpawn`、`Asm`、`Shuffle` 作为首批形状。
 4. 审计扩展到 schema 窗口；更新日志字段与门。
 5. `PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；`check-air-data-lockstep` 改为 schema 对账。
 6. 生成 schema 或保持手写 + gate；决定后把生成物纳入构建/CI。
@@ -416,6 +438,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 - schema 手写还是由 `Air.zig`/`Air/Liveness.zig` 生成？fork 的 z tag 是手写行还是生成后的补丁？
 - `InstSchema`/`InstView` 的文件边界：一个模块还是 `InstSchema` + `InstView` 两个？
+- 对外 API 是否确定只暴露 `payload()`；`Payload` 按 form 分组的粒度与 union 最大尺寸是否可接受？
 - 审计是否在默认构建常开（与今天 `scanMissedRefs` 一样），还是只在 Debug/CI？成本要测量。
 - `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？审计只查标注完整性还是也扫？
 - `payload_kind`/offset 的日志字段与 `failure-handling.md` 的更新范围。

@@ -167,8 +167,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `try_ptr` 这类“操作数只在 extra 里”的形状，若 walker arm 读错或漏读，`scanMissedRefs` /
   `findRefPayloadOffset` 只扫 `Data` 看不出残留。
 - **方向**：在 pass 内加只读 `InstSchema` + `InstView` 投影，不改 `Air.zig`：schema 是唯一的
-  tag→payload 表，`View` 返回 typed `DataView`/`ExtraView` 与 `RefWindow`/`IndexWindow`；所有
-  consumer 按 form 读，tag 目录只留在 `View.decode`。
+  tag→payload 表，`View.payload()` 返回合并的 typed `Payload`（含 `Data` 与 extra 窗口），
+  `rawData()`/`rawExtra()` 只留给 schema/审计/gate；所有 consumer 按 form 读，tag 目录只留在
+  `View.decode`。
 - **可增强**：漏参考审计可从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
   窗口”，并带 region 区分；`PayloadWindow`/`leadingRefCount`/`visitExtra` 的重复表可被 schema 吸收；
   `AllocStorage`/`EmissionOrder`/`Delivery`/`TaskSpawn`/`InstLoc` 的载荷解码可逐步收口。
