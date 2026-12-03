@@ -17,6 +17,10 @@ const InstView = @This();
 sema: *const Sema,
 inst: Air.Inst.Index,
 
+fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
+    return .{ .sema = sema, .inst = inst };
+}
+
 fn tag(self: InstView) Air.Inst.Tag {
     return AirView.tagOf(self.sema, self.inst);
 }
@@ -690,10 +694,6 @@ fn dataOf(inst_tag: Air.Inst.Tag, data_value: Air.Inst.Data) Data {
         .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data_value.inferred_alloc_comptime },
         .inferred_alloc => .{ .inferred_alloc = data_value.inferred_alloc },
     };
-}
-
-fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
-    return .{ .sema = sema, .inst = inst };
 }
 
 test "data decodes the member the schema names" {
