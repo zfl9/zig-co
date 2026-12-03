@@ -13,7 +13,9 @@ The manifest is tab-separated:
     source-file<TAB>target-file<TAB>lines:START:END
 
 Paths are repository-relative. `unwrap:Name` turns a moved `const Name = struct { ... };` into
-`pub const Name = @This();` so the file itself is the type, as the layout convention requires.
+`const Name = @This();` so the file itself is the type, as the layout convention requires. The
+self-reference stays private even under `--pub-declarations`: `@import("Name.zig")` already exposes
+the type, and a `pub` alias only adds a duplicate export (`pub-visibility` rejects it).
 `preamble:PATH` prepends an import block when the target file is created; it is refused for an
 existing file. `--apply` writes only after the byte proof passes.
 
@@ -257,7 +259,7 @@ def transform_block(block: bytes, move: Move, pub_declarations: bool) -> bytes:
     )
     if closing is None:
         raise ValueError(f"{move.target}: no closing brace for {move.unwrap}")
-    lines[statement] = f"pub const {move.unwrap} = @This();\n".encode()
+    lines[statement] = f"const {move.unwrap} = @This();\n".encode()
     del lines[closing]
     result = b"".join(lines)
     return apply_public_names(result, move.public_names)
