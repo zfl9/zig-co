@@ -291,6 +291,24 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   剪前者目录、要么按锁口径 rc=2 退出；`work-tree` 门仍绿；复现至少覆盖一次 `--quick` 或
   `--only` 与默认并发。
 
+### Emitter 发射相位的调用契约
+
+- **现状**：`emitBody(0, null)` 后必须调用 `emitExitTail()`。分开是对的：per-site yield edge 要等
+  body walk 结束才能 flush；但两步的先后没有静态保证。漏调会被 `EmittedBody.checkExitPair` 以
+  body-boundary failure 抓住，不会静默到后端。
+- **现状**：文件内没有 `test` 块。tag 与控制流边界靠 `tag-placement`、`body-containers`、
+  `terminator-arms`、`zcall-*` 与语料覆盖；新增 tag 或边形状时只加单测碰不到发射目录。
+- **方向**：用一个 `finish` wrapper 把 emit body 与 exit tail 绑成一次调用（优先级低）；把“新 tag／
+  边形状要同步发射面门或语料”写进入口文档或 `maintenance.md`。
+- **边界**：不拆 `emitBody` 与 `emitChildCall`，判词见 `closed-issues.md` 的“拆分 lowering pass 的
+  长函数与深层嵌套”。`emitBody` fallback 里重复调用 `AirView.tagOf` 是 `check-tag-placement.py`
+  的精确文本锚点，不当冗余清掉；不与 `BodyPrologue` 合并，理由见
+  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。
+- **验收**：`tag-placement`、`body-containers`、`terminator-arms`、`zcall-frame-transfer`、
+  `zcall-pc-store`、`zcall-tail-cancel`、`release-lowering`、`failure-origins` 与 `log-schema`
+  保持绿；新增 tag 时相应门或语料先变红再恢复。本轮因 `gates.sh` 并发竞态未复跑这些门，不作为
+  本轮通过结论。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
