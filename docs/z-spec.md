@@ -210,7 +210,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   **附带消除** `frame_off ≤ u32` 约束（不再存它），`alloc_size: u32` 的长度上限仍在
 - **用户可见性**：`alloc_align` 是头保留字段（用户禁写）；`tests/spawn-align-request.zig` 改读它并现算偏移
   （该测试钉的正是帧对齐不变式，改造后继续有效）；须另立测试钉上述恒等式
-- 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling` 只读可见性待定
+- 用户可见字段：`t.state`（switch 探测）；`t.ctx`（TCB 字段）；`t.canceling`（只读；读全部合法，写禁见 §5.2）
 - `entry`：lowered zfn 入口（擦除签名）。源码类型恒为三参
   `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`；开启 error tracing 时，机器原型在
   最前面多一个 trace 指针（Debug 默认；`-fno-error-tracing` 与 ReleaseFast/Small 没有），两种形状
