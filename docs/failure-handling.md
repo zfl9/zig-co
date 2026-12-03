@@ -337,8 +337,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 常开的失败信号（`log.err`，绝不靠环境变量）：
 
-- `operand-walk-miss: use_inst=... use_tag=... target_inst=... payload_offset=...` —— 操作数走查漏掉一个
-  引用。命中即内部不变量破坏，调用方同时采取保守动作。**不要**在没有门盯着的情况下加 `log.err` 行。
+- `operand-walk-miss: use_inst=... use_tag=... target_inst=... payload_kind=data|extra payload_offset=...` ——
+  操作数走查漏掉一个引用。`payload_kind` 说明该词在 Data 成员还是共享 extra 表中；`payload_offset`
+  是来源内的 `u32` word index，不是字节偏移。命中即内部不变量破坏，调用方同时采取保守动作。
+  **不要**在没有门盯着的情况下加 `log.err` 行。
 
 已退役：`operand audit: ...` 随 `ZIG_CO_AUDIT_AIR_OPERANDS` 一起删除；`zverifier` 门随
 `ZIG_CO_ZVERIFY_MUTATE` 一起删除。操作数走查的静态覆盖仍由 `check-walk-lockstep.py` 与

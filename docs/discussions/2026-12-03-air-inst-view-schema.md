@@ -11,7 +11,9 @@
 > `ShuffleOne/Two` mask+operand）。第四刀已落：`Payload` 的简单 body `Index` 窗口
 > （`block`/`loop`、`dbg_inline_block`、`cond_br`、`try`、`try_ptr`）。第五刀已落：
 > `Switch`/`SwitchCase` 覆盖 `switch_br`/`loop_switch_br` 的 items/ranges/body 与 else body；
-> items/ranges 标为非操作数 Ref。
+> items/ranges 标为非操作数 Ref。视图已拆为 `AirView` raw 层与 `InstView` typed 层；审计窗口枚举与
+> `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 的 extra 覆盖已落，日志带
+> `payload_kind` 与统一 word offset；`Operands` 的 Data 窄表切换仍待收尾。
 > **性质**：讨论档，供设计与实施参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
 > `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
 > **关联**：`docs/open-issues.md` 的同名条目；`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4
@@ -319,14 +321,14 @@ fork z tag 的行一起对账；能生成就生成，生成文件必须可复现
 | `Operands.PayloadWindow` | 独立的 narrow/code_cited 表，与 walker arm 对账 | 由 `DataForm` 的成员类型推导窗口大小；旧表删除或降为过渡期 gate 的输入 |
 | `check-air-data-lockstep.py` | tag 文档 vs 窗口表 vs walker 第一个 Data 成员 | schema vs `Air.zig` 文档/struct；walk 已无独立 Data 成员表 |
 | `check-walk-lockstep.py` | walker 的 `visit`/`visitExtra` vs 上游 liveness/Air.zig | schema vs 上游 liveness/Air.zig；trailing 表由 schema 的窗口角色表达 |
-| `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | 只扫 `Data` 的 active payload 窗口；extra 靠 arm；offset 是 `u8` | `View` 暴露 Data 窗口与 extra 头/trailing 窗口；扫描覆盖二者，带 region 与更宽的 offset；见 §6 |
+| `scanMissedRefs` / `findRefPayloadOffset` / `findPayloadRefIn` | Data 仍走旧窄表；extra operand/trailing 窗口由 schema 枚举；日志带 `payload_kind` 与 `u32` word offset | Data 窄表也切到 schema 窗口，删除 `PayloadWindow`；见 §6 与 §9 第 5 步 |
 | `AirChecks.checkLowered` / `EmissionOrder.buildUsersIndex` / `EmittedBody.check` | 消费 `missed_refs` 标志与 `Operands.walk` | 消费同一视图审计；拒绝点与日志 origin 不变 |
 | `AllocStorage.useRole` / `Flow.classify` | 语义角色表，操作数位置按 tag 读 | 角色表保留；操作数解码改走 `View`，不再重复 Data/extra 布局 |
 | `EmissionOrder` / `BodyTree` / `SuspensionGraph` / `InstLoc` | body 窗口来自 `Air.Block`/`CondBr`/`SwitchBr`/`TryPtr`/`ZCall` 的手工解码 | schema 提供 `IndexWindow`/body 窗口；语义容器集合仍由 `TagSets` 决定 |
 | `CallSite` / `TaskSpawn` / `TaskDrive` / `Delivery` | 各自 `headerOf` 解 `Air.ZCall`/`Air.ZSpawn`、`Call`/`field_ptr` 等 | 读侧共用 `ExtraView`；写侧仍走 `AirWriter`／投递步骤 |
 | `AirWriter` | 已有 `appendStructFieldPtr`、`appendPtrAdd`、`appendSliceElemPtr` 等构造器 | 增加由 schema form 派生的 typed 构造器；pass 自己的写入不再手拼 payload |
 | `TagSets` | 语义集合 + `count` pin | 语义集合保留；`count` pin 可与无 `else` 的 `View.decode` 并存，作为过渡期双保险 |
-| `failure-handling.md` / `log-schema` | `operand-walk-miss` 的 `payload_offset` 是 Data 字节偏移 | 若审计覆盖 extra，需要新增 `payload_kind=data\|extra` 与统一的 offset 单位；先改 gate/文档，再改代码 |
+| `failure-handling.md` / `log-schema` | `operand-walk-miss` 带 `payload_kind=data\|extra` 与 `payload_offset=<u32 word index>`；`FIELD_KEYS` 已收 `payload_kind` | 审计 extra 已完成；后续只剩 Data 窗口与旧窄表的退役 |
 | `docs/maintenance.md` §1.0 / §1.2.3 / §1.2.4 | 新增 tag/操作数时同步 `Operands`、窗口表、walk 门 | 同步 `InstSchema`/`InstView` 与新的 lockstep gate；旧表进入退役路径 |
 
 注意：`TagSets` 的 `body_container`/`suspend_point`/`non_register` 与 `AllocStorage.useRole`
@@ -334,15 +336,18 @@ fork z tag 的行一起对账；能生成就生成，生成文件必须可复现
 
 ## 6. 漏参考审计：从 Data-only 到 schema 窗口
 
-### 6.1 现状
+### 6.1 当前实现
 
-- `scanMissedRefs`：逐指令读 `Air.Inst.Data` 的 active payload 窗口，按 `@alignOf(Air.Inst.Ref)`
-  扫 u32，解码为 live `Ref`；再用 `walk(.find)` 问 walker 是否报告；未报告就置
-  `missed_refs[inst]` 并写 `operand-walk-miss`。`EmissionOrder.buildUsersIndex` 见到 flag 就拒绝。
-- `findRefPayloadOffset`：同样的 Data 窗口扫描，返回 `?u8` 字节偏移；`redirectUses` 在结构化替换后
-  用它确认没有残留。
-- `findPayloadRefIn`：多目标版本，仍只看 Data；`LoweredTry` 的重指使用它。
-- extra 里的 Ref 完全依赖 `Operands.visitExtra` 的逐 tag arm；没有兜底扫描。
+- `scanMissedRefs`：逐指令先扫 `Air.Inst.Data` 的 active payload 窄窗口（`PayloadWindow`），再通过
+  `InstView.forEachExtraOperandRef` 扫 schema 声明的 extra operand 窗口；每个候选 u32 解码为 live
+  `Ref` 后，用 `walk(.find)` 问 walker 是否报告。未报告就置 `missed_refs[inst]`，并按
+  `payload_kind`/`payload_offset` 写 `operand-walk-miss`；`EmissionOrder.buildUsersIndex` 见到 flag
+  就拒绝。
+- `findRefPayloadOffset`：同样的 Data + extra operand 窗口扫描，返回
+  `!?InstView.PayloadLocation`；`redirectUses` 在结构化替换后用它确认没有残留。
+- `findPayloadRefIn`：多目标版本，Data + extra 一次扫完；`LoweredTry` 的重指使用它。
+- 非操作数窗口（switch items/ranges）只标为 `non_operand_ref`，不报 miss；body index 与 shuffle
+  mask 直接跳过。Data 仍走旧窄表，这一半在 `Operands` 切换时收口。
 
 ### 6.2 可以扩展成什么
 
@@ -351,7 +356,7 @@ fork z tag 的行一起对账；能生成就生成，生成文件必须可复现
 - Data：`Data` 对应的 active 成员窗口（与今天相同，但窗口从 form 推导）；
 - extra：`ExtraView` 的固定记录头窗口（`headerWordCount(Header)`）与每一条 trailing 窗口；
 - 窗口角色：`operand_ref` / `non_operand_ref`（例如 `switch_br` 的 comptime items/ranges）/
-  `index`（body 索引）/ `scalar` / `mask`（shuffle mask）。
+  `index`（body 索引）/ `mask`（shuffle mask）。
 
 审计对每个 `operand_ref` 窗口做今天对 Data 做的事：扫描符合 `Ref` 编码、且目标在 live 指令范围内的
 word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只检查“是否被 schema 明确标注”，
@@ -370,6 +375,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 - **整个窗口缺失**：如果 schema 根本不知道某条 trailing 表存在、没有把它的长度/位置写进
   `ExtraView`，审计没有窗口可扫。只有 schema/gate 能发现“应该有一个窗口”。
+- **未填充的 body slot**：Sema 会先以 `tag = .block`、`data = undefined` 预留无标签块的槽位，
+  稍后才写入载荷。`scanMissedRefs` 会走到这些槽位，所以 extra 审计在类型化解码前先按 payload form
+  排除没有 operand 窗口的 body/switch 形式；Data 旧窄表仍按字节扫，不读 union 成员。
 - **record 类型选错且窗口里没有 old Ref**：例如把 `Air.TryPtr` 当成 `Air.Bin`，而目标 Ref 不在被扫的
   那几个 word；需要 schema 对账。
 - **writer 侧**：Sema 写错形状，视图只能拒绝；不能证明 writer 正确。
@@ -388,17 +396,17 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 那么在 schema 窗口正确的前提下，可以覆盖。审计的完整性因此从“Data 全量 + extra 靠 arm”变成
 “Data 全量 + extra 按 schema 窗口”，剩下的缺口是 schema 本身的漏窗口，由 gate/生成器守。
 
-### 6.5 日志与接口要一起改
+### 6.5 日志与接口
 
-如果审计真的覆盖 extra：
+审计覆盖 extra 后，日志字段与类型已经同批改完：
 
-- `reportMissedRef` / `operand-walk-miss` 需要 `payload_kind=data|extra`（或等价枚举）与明确的
-  offset 单位；`payload_offset` 不能再默认是 Data 字节偏移。
-- `findRefPayloadOffset` 的 `?u8` 要改成能容纳 extra word offset 的类型；`PayloadHit.offset` 同样。
-- `failure-handling.md` 的日志表、`check-log-schema.py` 的 `FIELD_KEYS`、所有读该行的脚本与文档
-  要在同一批改。
-- 是否把 `non_operand_ref`（例如 switch items）也报告成 miss，还是只做“schema 标注完整性”检查，
-  需要先定判据；不要用一个字段兼表两种问题。
+- `operand-walk-miss` 带 `payload_kind=data|extra` 与 `payload_offset=<u32 word index>`；offset 从
+  Data 成员或 `air_extra` 起点按 word 计，不再是 Data 字节偏移。
+- `PayloadLocation` 是 `{ source: data|extra, offset: u32 }`；`findRefPayloadOffset` 与
+  `findPayloadRefIn` 返回它（后者在 `PayloadHit.location`），调用方原样传给 `reportMissedRef`。
+- `failure-handling.md` 与 `check-log-schema.py` 的 `FIELD_KEYS` 已同步；旧 `?u8` 字节偏移不再存在。
+- `non_operand_ref`（switch items/ranges）只做 schema 标注完整性检查，不报 miss；角色在
+  `InstView.AuditWindow` 上区分，不用一个字段兼表两种问题。
 
 ## 7. 风险与边界
 
@@ -451,9 +459,10 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
    `AggregateInit`；已落简单 body `Index` 窗口：`block`/`loop`、`dbg_inline_block`、`cond_br`、
    `try`、`try_ptr`；已落 `switch_br`/`loop_switch_br` 的 items/ranges/case/else 复合窗口。
 4. 已落 6a：`InstView` 只读审计窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；
-   单测覆盖）；6b 待把 `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 接上，更新
-   `payload_kind`/offset 日志字段与门。
-5. `PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；`check-air-data-lockstep` 改为 schema 对账。
+   单测覆盖）。已落 6b：`scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 扫描 extra
+   operand 窗口，日志带 `payload_kind`/`u32` word offset；Data 仍走旧窄表。
+5. 待落 6c：`PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；Data 扫描切到 schema 窗口；
+   `check-air-data-lockstep` 改为 schema 对账。
 6. 生成 schema 或保持手写 + gate；决定后把生成物纳入构建/CI。
 
 开放问题（实施前需要裁定）：
@@ -462,8 +471,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `InstSchema`/`InstView` 的文件边界：已定为 `InstSchema` 叶、`AirView` raw、`InstView` typed 三层。
 - 对外 API 是否确定只暴露 `payload()`；`Payload` 按 form 分组的粒度与 union 最大尺寸是否可接受？
 - 审计是否在默认构建常开（与今天 `scanMissedRefs` 一样），还是只在 Debug/CI？成本要测量。
-- `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？审计只查标注完整性还是也扫？
-- `payload_kind`/offset 的日志字段与 `failure-handling.md` 的更新范围。
+- `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？已定：标 `non_operand_ref`，
+  审计只查 schema 标注完整性，不报 miss。
+- `payload_kind`/offset 的日志字段与 `failure-handling.md` 的更新范围：已定并已落，见 §6.5。
 - 是否允许 `AirView`/`AirWriter` 之外直接读 `Data`/`air_extra`；如何写 lint/gate。
 - 写路径是否引入 `InstWriter`（与 `AirWriter` 对仗、由 schema 派生的写视图）？用户 2026-12-03
   提出，待评估；当前 `replace` 仍走 `Operands` 的 transient 字段指针，`InstView` 只读。

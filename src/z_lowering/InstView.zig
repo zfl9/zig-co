@@ -291,6 +291,84 @@ fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem"
     };
 }
 
+/// Call `visit(ctx, target, location)` for every live instruction reference in the schema-declared
+/// extra operand windows, and for no other word. This is the extra-table half of the missed-ref
+/// audit: Data still comes from `Operands.payloadRefs` until the operand switch retires its narrow
+/// table, so the two halves can be rolled in separately. Switch case items/ranges, body indexes and
+/// shuffle masks are not operand references and are skipped by role.
+pub fn forEachExtraOperandRef(
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    live_count: u32,
+    ctx: anytype,
+    comptime visit: anytype,
+) !void {
+    if (!hasExtraOperandRef(InstSchema.payloadForm(AirView.tagOf(sema, user)))) return;
+    var visitor: ExtraRefVisitor(@TypeOf(ctx), visit) = .{
+        .sema = sema,
+        .live_count = live_count,
+        .ctx = ctx,
+    };
+    try instView(sema, user).forEachAuditWindow(&visitor, @TypeOf(visitor).onWindow);
+}
+
+/// Forms whose extra windows hold operand references. Body/switch forms are excluded before the
+/// typed decode: Sema reserves an unlabeled block's slot with `tag = .block` and `data = undefined`
+/// before the block is filled, and `scanMissedRefs` walks every slot, so decoding those forms would
+/// read an uninitialized `Data` union. Their extra windows are index/non-operand regions the audit
+/// does not scan anyway.
+fn hasExtraOperandRef(form: anytype) bool {
+    return switch (form) {
+        .data,
+        .ty_pl_block,
+        .ty_pl_dbg_inline_block,
+        .pl_op_cond_br,
+        .pl_op_try,
+        .pl_op_switch,
+        => false,
+        .ty_pl_bin,
+        .pl_op_bin,
+        .ty_pl_vector_cmp,
+        .ty_pl_struct_field,
+        .ty_pl_try_ptr,
+        .ty_pl_field_parent_ptr,
+        .ty_pl_cmpxchg,
+        .pl_op_atomic_rmw,
+        .ty_pl_union_init,
+        .vector_store_elem_bin,
+        .pl_op_call_args,
+        .ty_pl_z_spawn,
+        .ty_pl_aggregate,
+        .ty_pl_asm,
+        .ty_pl_shuffle_one,
+        .ty_pl_shuffle_two,
+        => true,
+    };
+}
+
+fn ExtraRefVisitor(comptime Ctx: type, comptime visit: anytype) type {
+    return struct {
+        sema: *const Sema,
+        live_count: u32,
+        ctx: Ctx,
+
+        fn onWindow(self: *@This(), audit_window: AuditWindow) !void {
+            if (audit_window.source != .extra or audit_window.role != .operand_ref) return;
+            var word_idx: u32 = 0;
+            while (word_idx < audit_window.len) : (word_idx += 1) {
+                const raw = self.sema.air_extra.items[@as(usize, audit_window.off) + word_idx];
+                const candidate = @as(Air.Inst.Ref, @enumFromInt(raw));
+                const target = candidate.toIndexAllowNone() orelse continue;
+                if (@intFromEnum(target) >= self.live_count) continue;
+                try visit(self.ctx, target, .{
+                    .source = .extra,
+                    .offset = audit_window.off + word_idx,
+                });
+            }
+        }
+    };
+}
+
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
 /// (the base rides in the operand, the index is implied), while `struct_field_ptr` carries both in an
@@ -657,6 +735,14 @@ const Payload = union(enum) {
     },
 };
 
+/// Where one decoded payload reference sits. `offset` is a `u32` word index from the start of the
+/// named source, not a byte offset: `air_extra` is a `[]u32`, and using one unit keeps the Data
+/// member and the shared extra table comparable in the missed-ref log.
+pub const PayloadLocation = struct {
+    source: enum { data, extra },
+    offset: u32,
+};
+
 const AuditWindowSource = enum { data, extra };
 
 const AuditWindowRole = enum { operand_ref, non_operand_ref, index, mask };
@@ -685,6 +771,8 @@ const AuditCollect = struct {
 /// item/range/body regions. The walk stops at these windows; it never scans the whole shared extra
 /// pool. A callback keeps the enumeration allocation-free and lets the audit stop on its own error.
 fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !void {
+    // Decode first: `payload()` validates every extra window before the callback may read one.
+    const decoded_payload = self.payload();
     const data_len = self.dataWordCount();
     if (data_len != 0) try visit(ctx, .{
         .source = .data,
@@ -693,7 +781,7 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
         .role = .operand_ref,
     });
     if (self.fixedHeader()) |header| try visit(ctx, header);
-    switch (self.payload()) {
+    switch (decoded_payload) {
         .data,
         .ty_pl_bin,
         .pl_op_bin,

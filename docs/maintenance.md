@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、switch 校验、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口）、typed windows 与 `fieldPtrOf`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、switch 校验、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口）、typed windows、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
@@ -277,6 +277,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `alloc-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
 - 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 walker 与 `check-air-data-lockstep.py`；
+  漏参考审计的 extra 扫描只对 `InstView` 标为 operand 的 payload form 做类型化解码；无标签块的
+  `data = undefined` 预留槽位不能进入 `Data` 联合体读取。
   否则 `classify` 看到的是别的字节。tag 的 `Data` 成员变化时同步 `InstSchema.rows`；固定
   extra 记录、trailing Ref/mask、简单 body index 或 switch case 窗口变化时同时同步该行的
   `payload` 形式（`walk` 门对账 walker/`childrenOf`/`InstView.payload`）；

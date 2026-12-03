@@ -455,8 +455,8 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             log.debug("rewrite-unmodeled: context={s} use_inst={d}", .{ context.token(), @intFromEnum(user) });
             return self.failures.refuse(FailureChannel.instructionFailure("operand-walk", AirView.tagOf(self.sema, user)));
         }
-        if (Operands.findRefPayloadOffset(self.sema, user, old)) |word| {
-            Operands.reportMissedRef(self.sema, user, old, word);
+        if (try Operands.findRefPayloadOffset(self.sema, user, old)) |location| {
+            Operands.reportMissedRef(self.sema, user, old, location);
             return self.failures.refuse(FailureChannel.emittedBodyFailure(.missed_ref, "use_tag={s} use_inst={d}", .{
                 @tagName(AirView.tagOf(self.sema, user)), @intFromEnum(user),
             }));

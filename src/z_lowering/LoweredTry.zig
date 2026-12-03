@@ -127,8 +127,8 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         // re-scan the same payload once per try, and the scan skips the targets the walk did report:
         // those are rewritten above, so a hit that survives the filter is the walk's blind spot and
         // the body is refused instead of shipping a use of an instruction nothing lays down.
-        const hit = Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items) orelse continue;
-        Operands.reportMissedRef(sema, user, hit.target, hit.offset);
+        const hit = (try Operands.findPayloadRefIn(sema, user, &plan.lowered_try_of, collected.items)) orelse continue;
+        Operands.reportMissedRef(sema, user, hit.target, hit.location);
         return session.failures.refuse(FailureChannel.decodeAirFailure("try-lower"));
     }
 }

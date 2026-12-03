@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const TagSets = @import("./TagSets.zig");
@@ -936,11 +937,11 @@ comptime {
     }
 }
 
-/// One naturally aligned payload word that decodes as a live instruction reference. Both the
-/// target-specific probe and the whole-body scan read through this iterator, so the window bound,
-/// the alignment rule and the live-index filter cannot drift apart between them.
+/// One naturally aligned word that decodes as a live instruction reference. Both the
+/// target-specific probes and the whole-body scan read through one location vocabulary, so the
+/// Data window and the schema's extra windows cannot disagree about what `payload_offset` means.
 const PayloadRef = struct {
-    offset: u8,
+    location: InstView.PayloadLocation,
     target: Air.Inst.Index,
 };
 
@@ -960,15 +961,18 @@ const PayloadRefIterator = struct {
             const raw = std.mem.bytesToValue(u32, iterator.bytes[at..][0..@sizeOf(Air.Inst.Ref)]);
             const target = @as(Air.Inst.Ref, @enumFromInt(raw)).toIndexAllowNone() orelse continue;
             if (@intFromEnum(target) >= iterator.live_count) continue;
-            return .{ .offset = @intCast(at), .target = target };
+            return .{
+                .location = .{ .source = .data, .offset = @intCast(at / @sizeOf(u32)) },
+                .target = target,
+            };
         }
         return null;
     }
 };
 
-/// Words of `user`'s payload that decode as references to live instructions. The window is the one
-/// `PayloadWindow.of` allows for the tag, so the scan never reaches padding, a safety tag or a byte
-/// the active member does not write.
+/// Words of `user`'s Data member that decode as references to live instructions. The window is the
+/// one `PayloadWindow.of` allows for the tag, so the scan never reaches padding, a safety tag or a
+/// byte the active member does not write. The extra half is `InstView.forEachExtraOperandRef`.
 fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) PayloadRefIterator {
     const data = &sema.air_instructions.items(.data)[@intFromEnum(user)];
     const bytes: []const u8 = std.mem.asBytes(data);
@@ -978,36 +982,71 @@ fn payloadRefs(sema: *const Sema, user: Air.Inst.Index, live_count: u32) Payload
     };
 }
 
-/// Locate the payload word whose `Ref` encoding names `target`, and answer that word's byte offset
-/// from the start of the payload (the number `reportMissedRef` prints), or null when the payload
-/// names no live instruction equal to `target`. A hit means the word decodes as such a reference; it
-/// does not prove that the word is an operand field the walk enumerates. Callers therefore use it
-/// only after a walk miss and take their conservative action there (keep the local in the frame,
-/// refuse the body), so a hit never admits a placement.
+/// Locate the payload word whose `Ref` encoding names `target`, and answer its source and word
+/// offset (the values `reportMissedRef` prints), or null when the payload names no live instruction
+/// equal to `target`. A hit means the word decodes as such a reference; it does not prove that the
+/// word is an operand field the walk enumerates. Callers therefore use it only after a walk miss and
+/// take their conservative action there (keep the local in the frame, refuse the body), so a hit
+/// never admits a placement.
 ///
 /// Reachability: the whole-body counterpart is `scanMissedRefs`, which records flags and refuses
 /// every flagged instruction inside a walked body. Callers check the flag first because this probe
 /// is target-specific and can reach flagged material outside the walked bodies.
-pub fn findRefPayloadOffset(sema: *const Sema, user: Air.Inst.Index, target: Air.Inst.Index) ?u8 {
-    var refs = payloadRefs(sema, user, @intCast(sema.air_instructions.len));
+pub fn findRefPayloadOffset(
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    target: Air.Inst.Index,
+) !?InstView.PayloadLocation {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    var refs = payloadRefs(sema, user, live_count);
     while (refs.next()) |candidate| {
-        if (candidate.target == target) return candidate.offset;
+        if (candidate.target == target) return candidate.location;
     }
-    return null;
+    var finder: FindRefContext = .{ .target = target };
+    try InstView.forEachExtraOperandRef(sema, user, live_count, &finder, FindRefContext.record);
+    return finder.found;
 }
 
+const FindRefContext = struct {
+    target: Air.Inst.Index,
+    found: ?InstView.PayloadLocation = null,
+
+    fn record(self: *FindRefContext, target: Air.Inst.Index, location: InstView.PayloadLocation) !void {
+        if (self.found == null and target == self.target) self.found = location;
+    }
+};
+
 /// One payload word that names a target from a caller's set. Private because every caller takes it
-/// from `findPayloadRefIn`'s return value and reads the two fields; naming the type adds an export
+/// from `findPayloadRefIn`'s return value and reads the fields; naming the type adds an export
 /// with no external user.
 const PayloadHit = struct {
     target: Air.Inst.Index,
-    /// Byte offset of the word from the start of the payload, as `reportMissedRef` prints it.
-    offset: u8,
+    /// Source and word offset from the start of that source, as `reportMissedRef` prints them.
+    location: InstView.PayloadLocation,
 };
 
+fn FindPayloadRefInContext(comptime Targets: type) type {
+    return struct {
+        targets: Targets,
+        reported: []const Air.Inst.Index,
+        found: ?PayloadHit = null,
+
+        fn record(
+            self: *@This(),
+            target: Air.Inst.Index,
+            location: InstView.PayloadLocation,
+        ) !void {
+            if (self.found != null) return;
+            if (!self.targets.contains(target)) return;
+            if (std.mem.indexOfScalar(Air.Inst.Index, self.reported, target) != null) return;
+            self.found = .{ .target = target, .location = location };
+        }
+    };
+}
+
 /// The first payload word of `user` that decodes as a reference to a live instruction in `targets`.
-/// One payload scan answers the whole set, which is what a rewrite over several replaced instructions
-/// needs: probing per target re-scans the same window once per target. `findRefPayloadOffset` is the
+/// One scan answers the whole set, which is what a rewrite over several replaced instructions needs:
+/// probing per target re-scans the same windows once per target. `findRefPayloadOffset` is the
 /// single-target form and `scanMissedRefs` the whole-body one. `targets` is anything that answers
 /// `contains(Air.Inst.Index) bool` for the sets the pass already keeps (a hash map keyed by target).
 ///
@@ -1024,14 +1063,18 @@ pub fn findPayloadRefIn(
     user: Air.Inst.Index,
     targets: anytype,
     reported: []const Air.Inst.Index,
-) ?PayloadHit {
-    var refs = payloadRefs(sema, user, @intCast(sema.air_instructions.len));
+) !?PayloadHit {
+    const live_count: u32 = @intCast(sema.air_instructions.len);
+    var refs = payloadRefs(sema, user, live_count);
     while (refs.next()) |candidate| {
         if (!targets.contains(candidate.target)) continue;
         if (std.mem.indexOfScalar(Air.Inst.Index, reported, candidate.target) != null) continue;
-        return .{ .target = candidate.target, .offset = candidate.offset };
+        return .{ .target = candidate.target, .location = candidate.location };
     }
-    return null;
+    const Context = FindPayloadRefInContext(@TypeOf(targets));
+    var finder: Context = .{ .targets = targets, .reported = reported };
+    try InstView.forEachExtraOperandRef(sema, user, live_count, &finder, Context.record);
+    return finder.found;
 }
 
 /// Report a reference the operand walk did not enumerate. The walk's answer is what the promotion,
@@ -1043,19 +1086,51 @@ pub fn reportMissedRef(
     sema: *const Sema,
     user: Air.Inst.Index,
     target: Air.Inst.Index,
-    payload_offset: u8,
+    location: InstView.PayloadLocation,
 ) void {
-    log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_offset={d}", .{
-        @intFromEnum(user), @tagName(AirView.tagOf(sema, user)), @intFromEnum(target), payload_offset,
+    log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_kind={s} payload_offset={d}", .{
+        @intFromEnum(user),
+        @tagName(AirView.tagOf(sema, user)),
+        @intFromEnum(target),
+        @tagName(location.source),
+        location.offset,
     });
 }
 
+const MissedRefScan = struct {
+    sema: *const Sema,
+    user: Air.Inst.Index,
+    walker: *ReadOnlyWalker,
+    flags: []bool,
+    inst_idx: usize,
+
+    fn record(
+        self: *MissedRefScan,
+        user: Air.Inst.Index,
+        target: Air.Inst.Index,
+        location: InstView.PayloadLocation,
+    ) Zcu.SemaError!void {
+        const found = try walk(self.walker, user, .{ .find = target });
+        if (!found.ok or found.found) return;
+        self.flags[self.inst_idx] = true;
+        reportMissedRef(self.sema, user, target, location);
+    }
+
+    fn recordExtra(
+        self: *MissedRefScan,
+        target: Air.Inst.Index,
+        location: InstView.PayloadLocation,
+    ) Zcu.SemaError!void {
+        try self.record(self.user, target, location);
+    }
+};
+
 /// One read-only pass over the instructions, flagging the ones whose payload names a reference the
-/// operand walk does not report. `payloadRefs` supplies only words inside the tag's active member
-/// that decode as live instruction references; asking the walk about each candidate is what marks a
-/// real miss, since an interned type or constant never reaches the iterator. The two checking
-/// families read the walk's answer as a check, so a flagged instruction makes that check unsound and
-/// they refuse instead of trusting it.
+/// operand walk does not report. The Data member and the schema's extra operand windows supply only
+/// words that decode as live instruction references; asking the walk about each candidate is what
+/// marks a real miss, since an interned type, a switch item or a body index never reaches the
+/// candidate filter. The two checking families read the walk's answer as a check, so a flagged
+/// instruction makes that check unsound and they refuse instead of trusting it.
 pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![]bool {
     const live_count: u32 = @intCast(sema.air_instructions.len);
     const missed_ref_flags = try gpa.alloc(bool, live_count);
@@ -1064,13 +1139,18 @@ pub fn scanMissedRefs(sema: *const Sema, gpa: std.mem.Allocator) Zcu.SemaError![
     var walker: ReadOnlyWalker = .{ .sema = sema };
     for (0..live_count) |inst_idx| {
         const user: Air.Inst.Index = @enumFromInt(inst_idx);
+        var scan: MissedRefScan = .{
+            .sema = sema,
+            .user = user,
+            .walker = &walker,
+            .flags = missed_ref_flags,
+            .inst_idx = inst_idx,
+        };
         var refs = payloadRefs(sema, user, live_count);
         while (refs.next()) |candidate| {
-            const found = try walk(&walker, user, .{ .find = candidate.target });
-            if (!found.ok or found.found) continue;
-            missed_ref_flags[inst_idx] = true;
-            reportMissedRef(sema, user, candidate.target, candidate.offset);
+            try scan.record(user, candidate.target, candidate.location);
         }
+        try InstView.forEachExtraOperandRef(sema, user, live_count, &scan, MissedRefScan.recordExtra);
     }
     return missed_ref_flags;
 }
@@ -1154,6 +1234,55 @@ test "the reference scan window follows the tag's own payload member" {
     try std.testing.expectEqual(@as(usize, 4), PayloadWindow.of(.sqrt, PayloadWindow.bytes));
     try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.br, PayloadWindow.bytes));
     try std.testing.expectEqual(@as(usize, 8), PayloadWindow.of(.add, PayloadWindow.bytes));
+}
+
+test "the reference probe reads schema extra windows" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    const target: Air.Inst.Index = @enumFromInt(0);
+    const encoded_ref: u32 = (1 << 31) | @intFromEnum(target);
+    // TryPtr { ptr = target, body_len = 0 }: the only reference is in extra, so a Data-only
+    // probe would answer null and the caller would miss the leftover.
+    try sema.air_extra.appendSlice(gpa, &.{ encoded_ref, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(5),
+        .payload = 0,
+    } } });
+
+    try std.testing.expectEqual(
+        InstView.PayloadLocation{ .source = .extra, .offset = 0 },
+        (try findRefPayloadOffset(&sema, target, target)).?,
+    );
+
+    var targets: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty;
+    defer targets.deinit(gpa);
+    try targets.put(gpa, target, {});
+    const hit = (try findPayloadRefIn(&sema, target, &targets, &.{})).?;
+    try std.testing.expectEqual(target, hit.target);
+    try std.testing.expectEqual(InstView.PayloadLocation{ .source = .extra, .offset = 0 }, hit.location);
+}
+
+test "the extra audit skips uninitialized body slots" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // Sema reserves an unlabeled block before its payload exists. `scanMissedRefs` walks the slot,
+    // and the typed extra decode must not read the uninitialized Data union merely to discover the
+    // block has no operand windows.
+    try sema.air_instructions.append(gpa, .{ .tag = .block, .data = undefined });
+    const flags = try scanMissedRefs(&sema, gpa);
+    defer gpa.free(flags);
+    try std.testing.expectEqual(@as(usize, 1), flags.len);
+    try std.testing.expect(!flags[0]);
 }
 
 test "the narrow window table names each tag once and stays inside the payload" {

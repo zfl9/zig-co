@@ -1272,6 +1272,19 @@ PY
 expect_red log_schema_promotion 'promotion reason .sweep_extra. is declared' python3 "$TOOLS/check-log-schema.py" \
     --file "$T/log_schema_promotion/z_lowering.zig"
 
+# 25e. log schema operand location: the scanner's location field must stay in the closed
+# vocabulary. A renamed field still has `key=value` syntax, so only the allowlist catches it.
+clone_lowering log_schema_operand_kind
+python3 - "$T/log_schema_operand_kind/z_lowering/Operands.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = 'payload_kind={s} payload_offset={d}'
+assert t.count(old) == 1
+p.write_text(t.replace(old, 'payload_region={s} payload_offset={d}', 1))
+PY
+expect_red log_schema_operand_kind 'unknown field key' python3 "$TOOLS/check-log-schema.py" \
+    --file "$T/log_schema_operand_kind/z_lowering.zig"
+
 # 26. guard coverage pins: an allowlist entry whose pin names a case that is not there. The entry
 # still silences its guard, so only the pin check separates a live justification from a memory of
 # one; a reader who trusts the allowlist would read a coverage hole as covered.
