@@ -200,9 +200,11 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计已落
   只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView` 单测覆盖），
   并接入 `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn`：Data 暂走旧窄表，extra
-  operand 窗口按 schema 扫描；日志带 `payload_kind=data|extra` 与 `u32` word offset。Data 窗口
-  切换与 `PayloadWindow` 退役仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
-  `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
+  operand 窗口按 schema 扫描；日志带 `payload_kind=data|extra` 与 `u32` word offset。6b 验证
+  （2026-12-03）：build 指纹 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`；
+  `run-unit z_lowering` 94/94；全量 `run-tests` 773/773、`run-reject` 124/124；`gates --quick`
+  36/36。Data 窗口切换与 `PayloadWindow` 退役仍待后续切片；写路径的 `InstWriter` 只是记录项，
+  未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
 ### SuspensionGraph 查询接口的表示边界
 
