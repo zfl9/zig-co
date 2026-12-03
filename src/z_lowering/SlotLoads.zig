@@ -51,6 +51,10 @@ const SlotWrite = union(enum) {
     /// The slot is written where `inst` is emitted: an only store, or the per-drive save or
     /// delivery point. A preheader is legal only when this point stands before the container.
     at: Air.Inst.Index,
+    /// The slot has several static write points (a value container's deliveries). Only the
+    /// cleanup-entry proof reads this arm; the preheader, branch and delivery steps require the
+    /// one write point they name.
+    deliveries: []const Air.Inst.Index,
 };
 
 /// What a source proves about a cleanup body's entry. `none` keeps the readers in their own body
@@ -66,6 +70,13 @@ const CleanupProof = enum {
     /// store sits in a conditional arm the site may skip, or after the site, fails the proof and
     /// keeps its readers on their own loads.
     write_dominates_site,
+    /// Every delivery into the slot stands outside cleanup bodies, so the slot cannot change
+    /// between a cleanup body's entry and any reader in that body: the cancel arm enters the body
+    /// at most once and a cleanup body has no suspension. A delivery inside a cleanup body would
+    /// stand after the entry load and before the reader it serves, so that shape keeps its own
+    /// loads. The writes come from `SlotWrite.deliveries`; the write list is an over-approximation,
+    /// so a refusal here can only lose sharing, never read a changed slot.
+    deliveries_outside_cleanup,
 };
 
 const SlotAvailability = struct {
@@ -606,6 +617,9 @@ fn cleanupEntryAdmissible(
                 // names that write, and none rewrites the slot.
                 .before_body => return true,
                 .at => |inst| inst,
+                // This proof is the single-write one; a multi-write source must use
+                // `deliveries_outside_cleanup`.
+                .deliveries => return false,
             };
             const site = self.emission_order.cleanupSite(body.body_id);
             const pos_of = &self.emission_order.pos_of;
@@ -615,6 +629,24 @@ fn cleanupEntryAdmissible(
                 abortCompilation("a cleanup site is not in the emission order: inst={d}", .{@intFromEnum(site)});
             if (inst_node >= site_node) return false;
             return self.emission_order.anchorDominatesReader(inst, site);
+        },
+        .deliveries_outside_cleanup => {
+            const writes = switch (write) {
+                .deliveries => |writes| writes,
+                .before_body, .at => return false,
+            };
+            for (writes) |inst| {
+                switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(inst))) {
+                    .not_cleanup => {},
+                    // The cancel arm runs cleanup bodies in an order the emission order does not
+                    // model, so any delivery in any cleanup body refuses the entry load. The
+                    // reader's own body is the common case; a sibling cleanup body could have run
+                    // first and changed the slot, which the entry load would then read instead of
+                    // the value the per-reader loads see.
+                    .body => return false,
+                }
+            }
+            return true;
         },
     }
 }
@@ -866,6 +898,9 @@ fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool 
     const inst = switch (write) {
         .before_body => return true,
         .at => |inst| inst,
+        // A multi-write source has no one write point to dominate the anchor; it never reaches
+        // the preheader, branch or delivery steps.
+        .deliveries => return false,
     };
     const pos_of = &self.emission_order.pos_of;
     const inst_node = pos_of.get(inst) orelse
@@ -1067,6 +1102,8 @@ fn mergeDeliveryGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite)
     const site = switch (write) {
         .before_body => return,
         .at => |inst| inst,
+        // The delivery point is named by a suspend site; a multi-write container has none.
+        .deliveries => return,
     };
     if (!TagSets.isSuspendPoint(AirView.tagOf(self.sema, site))) return;
     const point = self.deliveryPoint(site) orelse return;
@@ -1186,6 +1223,9 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
         .before_body => false,
         .at => |inst| (pos_of.get(inst) orelse
             abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= cycle_container_node,
+        // A preheader needs one write point to place the load behind; a multi-write container
+        // keeps its cleanup readers on the cleanup proof instead.
+        .deliveries => return .ineligible,
     };
     if (write_after_container) return .ineligible;
     for (group.members.items) |member| {
@@ -1409,6 +1449,85 @@ fn fallbackSlotReads(
     } };
 }
 
+/// Group a value container's ordinary readers under the narrow common anchor: every reader in one
+/// ordinary body and every delivery before the earliest reader. A shape this cannot prove keeps one
+/// load per reader; `serveSlotReads` adds the cleanup-entry group separately.
+fn appendValueContainerOrdinaryGroups(
+    self: SlotLoads,
+    readers: []Air.Inst.Index,
+    writes: []const Air.Inst.Index,
+    groups: *ReaderGroups,
+) FailureChannel.Error!void {
+    if (readers.len == 0) return;
+    if (readers.len == 1) {
+        try self.appendOneReaderGroup(groups, readers[0]);
+        return;
+    }
+    const pos_of = &self.emission_order.pos_of;
+    const body = self.emission_order.bodyOfInst(readers[0]);
+    var anchor_node = pos_of.get(readers[0]) orelse abortCompilation(
+        "a reader is not in the emission order: inst={d}",
+        .{@intFromEnum(readers[0])},
+    );
+    var same_body = true;
+    for (readers[1..]) |reader| {
+        if (self.emission_order.bodyOfInst(reader) != body) {
+            same_body = false;
+            break;
+        }
+        const node = pos_of.get(reader) orelse abortCompilation(
+            "a reader is not in the emission order: inst={d}",
+            .{@intFromEnum(reader)},
+        );
+        if (node < anchor_node) anchor_node = node;
+    }
+    if (same_body) {
+        for (writes) |write| {
+            const node = pos_of.get(write) orelse abortCompilation(
+                "a slot write is not in the emission order: inst={d}",
+                .{@intFromEnum(write)},
+            );
+            if (node >= anchor_node) {
+                same_body = false;
+                break;
+            }
+        }
+    }
+    if (same_body) {
+        // Every reader is in the anchor's body and every write is behind the anchor, so the body
+        // grouping has exactly one covering group; a second group would mean a reader the anchor
+        // does not dominate, which the same-body test above should already have excluded.
+        var body_groups = try self.groupByBody(readers, .body_first, null);
+        defer body_groups.deinit(self.gpa);
+        if (body_groups.groups.items.len == 1 and body_groups.groups.items[0].members.items.len == readers.len) {
+            const group = &body_groups.groups.items[0];
+            try groups.groups.append(self.gpa, group.*);
+            group.members = .empty;
+            return;
+        }
+    }
+    for (readers) |reader| try self.appendOneReaderGroup(groups, reader);
+}
+
+/// One group that lays its load at the reader, the shape the whole definition would take when no
+/// common anchor or cleanup entry can serve it.
+fn appendOneReaderGroup(self: SlotLoads, groups: *ReaderGroups, reader: Air.Inst.Index) FailureChannel.Error!void {
+    var members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    errdefer members.deinit(self.gpa);
+    try members.append(self.gpa, reader);
+    try groups.groups.append(self.gpa, .{
+        .anchor = .{ .inst = reader },
+        .kind = .def_reader,
+        .members = members,
+    });
+}
+
+/// Insert one value container's reads. The slot has one write per delivery, so the ordinary readers
+/// keep the narrow common-anchor rule. Readers in a cleanup body cannot share that anchor (the cancel
+/// arm is a drive of its own), but they need no delivery proof: a cleanup body has no suspension and
+/// a delivery inside it is the only write that could change the slot between its entry and a reader,
+/// so `CleanupProof.deliveries_outside_cleanup` places one entry load exactly when every delivery
+/// stands outside cleanup bodies. A shape neither proof covers keeps one load per reader.
 pub fn serveSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1425,42 +1544,23 @@ pub fn serveSlotReads(
         try readers.append(self.gpa, user);
     }
     if (readers.items.len == 0 or writes.len == 0) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
-    if (readers.items.len < 2) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
 
-    const pos_of = &self.emission_order.pos_of;
-    const body = self.emission_order.bodyOfInst(readers.items[0]);
-    switch (self.emission_order.cleanupOwner(body)) {
-        .not_cleanup => {},
-        .body => return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items),
+    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer ordinary.deinit(self.gpa);
+    var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
+    defer {
+        for (cleanup.items) |*body| body.readers.deinit(self.gpa);
+        cleanup.deinit(self.gpa);
     }
-    var anchor_node = pos_of.get(readers.items[0]) orelse abortCompilation(
-        "a reader is not in the emission order: inst={d}",
-        .{@intFromEnum(readers.items[0])},
-    );
-    for (readers.items) |reader| {
-        if (self.emission_order.bodyOfInst(reader) != body) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
-        const node = pos_of.get(reader) orelse abortCompilation(
-            "a reader is not in the emission order: inst={d}",
-            .{@intFromEnum(reader)},
-        );
-        if (node < anchor_node) anchor_node = node;
-    }
-    for (writes) |write| {
-        const node = pos_of.get(write) orelse abortCompilation(
-            "a slot write is not in the emission order: inst={d}",
-            .{@intFromEnum(write)},
-        );
-        if (node >= anchor_node) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
-    }
+    try self.partitionReaders(readers.items, &ordinary, &cleanup);
 
-    // Every reader is in the anchor's body and every write is behind the anchor, so the body
-    // grouping has exactly one covering group; a second group would mean a reader the anchor does
-    // not dominate, which the same-body test above should already have excluded.
-    var groups = try self.groupByBody(readers.items, .body_first, null);
+    var groups: ReaderGroups = .{};
     defer groups.deinit(self.gpa);
-    if (groups.groups.items.len != 1) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
-    const group = &groups.groups.items[0];
-    if (group.members.items.len != readers.items.len) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
+    try self.appendValueContainerOrdinaryGroups(ordinary.items, writes, &groups);
+    for (cleanup.items) |*body| {
+        _ = try self.appendCleanupGroup(.{ .deliveries = writes }, .deliveries_outside_cleanup, body, &groups, .def_reader);
+    }
+
     const load = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
     return .{ .load = load };
 }

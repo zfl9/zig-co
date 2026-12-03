@@ -1,0 +1,58 @@
+// A value container defined inside the cleanup body: its deliveries stand after the cleanup entry,
+// so the entry load would read the slot before the block produced its result. The two arm readers
+// therefore keep one load each, and the runtime values still pin the cleanup semantics.
+const std = @import("std");
+const Heap = @import("lib/Heap.zig");
+
+pub const ZContext = struct {
+    pub const Result = u32;
+    pub const ResumeArg = void;
+};
+
+var g_first: u32 = 0;
+var g_second: u32 = 0;
+
+zfn leaf() u32 {
+    @yield();
+    return 7;
+}
+
+zfn worker(k: u32) u32 {
+    defer {
+        const v = blk: {
+            if (k == 0) break :blk @as(u32, 1);
+            break :blk @as(u32, 2);
+        };
+        if (k == 0) {
+            g_first +%= v;
+        } else {
+            g_second +%= v *% 3;
+        }
+    }
+    _ = zcall leaf();
+    return 0;
+}
+
+fn run(k: u32, want: u32) !void {
+    g_first = 0;
+    g_second = 0;
+    var heap: Heap = .{};
+    defer heap.deinit();
+    const alloc = heap.allocator();
+    const t = try @spawn(alloc, worker, .{k});
+    defer t.free(alloc);
+    if (t.state != .yielded) @panic("worker did not park at the zcall");
+    @cancel(t, {});
+    while (t.state == .yielded) @resume(t, {});
+    if (t.state != .canceled) @panic("worker did not cancel");
+    if (k == 0) {
+        if (g_first != want or g_second != 0) @panic("cleanup read the wrong block result");
+    } else {
+        if (g_first != 0 or g_second != want *% 3) @panic("cleanup read the wrong block result");
+    }
+}
+
+pub fn main() !void {
+    try run(0, 1);
+    try run(1, 2);
+}
