@@ -11,7 +11,7 @@
 边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
-AIR 类型安全视图（前五刀已落地：只读 `InstSchema` + `DataView`，Data + fixed extra 的合并
+AIR 类型安全视图（前五刀已落地：只读 `InstSchema` + `Data`，Data + fixed extra 的合并
 `Payload`，trailing Ref/mask 窗口，简单 body index 窗口，以及 switch case 窗口；后续按设计档
 顺序推进），收口后
 进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
@@ -185,7 +185,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
   单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
 - **状态**：open，实施中（用户裁定 2026-12-03 先落地）。第一刀已落：只读 `InstSchema`（tag →
-  `Air.Inst.Data` 成员的唯一表）＋ `InstView.DataView`，`InstView.fieldPtrOf` 已切到该投影；
+  `Air.Inst.Data` 成员的唯一表）＋ `InstView.Data`，`InstView.fieldPtrOf` 已切到该投影；
   `check-air-data-lockstep.py` 增加 `Air.zig` 文档 vs `InstSchema.rows` vs walker 的三方对账。
   第二刀已落：`InstSchema.PayloadForm` 与 `InstView.Payload` 覆盖 Data + 固定 extra（`Bin`、
   `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
@@ -194,7 +194,7 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `Call` 参数表、`ZSpawn` 的 init 参数、`AggregateInit` 元素表、`Asm` 的 Ref 表、`ShuffleOne/Two`
   的 mask+operand；`walk` 门同时要求这些行不能停在 `.data`。第四刀已落：`Payload` 的简单
   body index 窗口，覆盖 `block`/`loop`、`dbg_inline_block`、`cond_br`、`try`/`try_cold` 与
-  `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`SwitchView`/
+  `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`Switch`/
   `SwitchCase` 与 `switch_br`/`loop_switch_br` 的 case items/ranges/body 及 else body；items/
   ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。视图层已拆为
   `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计、

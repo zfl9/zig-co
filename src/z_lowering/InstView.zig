@@ -25,8 +25,8 @@ fn rawData(self: InstView) Air.Inst.Data {
     return AirView.dataOf(self.sema, self.inst);
 }
 
-fn data(self: InstView) DataView {
-    return dataViewOf(self.tag(), self.rawData());
+fn data(self: InstView) Data {
+    return dataOf(self.tag(), self.rawData());
 }
 
 /// The merged read-only payload: the `Data` member alone for tags without a modeled extra,
@@ -279,10 +279,12 @@ pub const FieldPtr = struct {
 
 /// Typed projection of the `Air.Inst.Data` member a tag activates. `InstSchema` owns the tag ->
 /// member table; this union spells each member with its declared type, so a consumer that enters a
-/// variant can read only that member's fields. `dataViewOf` switches on the form, never on the tag:
+/// variant can read only that member's fields. `dataOf` switches on the form, never on the tag:
 /// adding a tag that reuses an existing form is a schema-row change, while adding a form stops the
-/// build until its decode arm exists.
-const DataView = union(InstSchema.DataForm) {
+/// build until its decode arm exists. The tag is the named `InstSchema.DataForm` rather than an
+/// inferred `union(enum)` tag: the schema is a leaf and cannot import this file, yet its rows must
+/// name the same key; sharing the enum keeps the table and the decoder on one tag identity.
+const Data = union(InstSchema.DataForm) {
     no_op: @FieldType(Air.Inst.Data, "no_op"),
     un_op: @FieldType(Air.Inst.Data, "un_op"),
     bin_op: @FieldType(Air.Inst.Data, "bin_op"),
@@ -305,16 +307,16 @@ const DataView = union(InstSchema.DataForm) {
 
 comptime {
     const data_fields = @typeInfo(Air.Inst.Data).@"union".fields;
-    const view_fields = @typeInfo(DataView).@"union".fields;
+    const view_fields = @typeInfo(Data).@"union".fields;
     if (data_fields.len != view_fields.len) {
-        @compileError("DataView does not cover every Air.Inst.Data member");
+        @compileError("Data does not cover every Air.Inst.Data member");
     }
     for (data_fields) |field| {
-        if (!@hasField(DataView, field.name)) {
-            @compileError("DataView is missing Air.Inst.Data member: " ++ field.name);
+        if (!@hasField(Data, field.name)) {
+            @compileError("Data is missing Air.Inst.Data member: " ++ field.name);
         }
-        if (@FieldType(DataView, field.name) != field.type) {
-            @compileError("DataView member type differs from Air.Inst.Data: " ++ field.name);
+        if (@FieldType(Data, field.name) != field.type) {
+            @compileError("Data member type differs from Air.Inst.Data: " ++ field.name);
         }
     }
 }
@@ -428,7 +430,7 @@ const SwitchCase = struct {
 /// `air_extra`; the whole payload was checked by `switchPayloadFits` when this handle was made, and
 /// `assertLive` trips if a rollback shortened the table afterwards. This is a handle, not a
 /// snapshot: do not bind slices from it across an append.
-const SwitchView = struct {
+const Switch = struct {
     sema: *const Sema,
     inst: Air.Inst.Index,
     off: u32,
@@ -436,7 +438,7 @@ const SwitchView = struct {
     else_body_len: u32,
     extra_len: usize,
 
-    fn assertLive(self: SwitchView) void {
+    fn assertLive(self: Switch) void {
         const live = self.sema.air_extra.items.len;
         if (live < self.extra_len)
             abortCompilation("stale switch view (off={d} cases={d} taken={d} live={d})", .{
@@ -444,7 +446,7 @@ const SwitchView = struct {
             });
     }
 
-    fn caseStart(self: SwitchView) usize {
+    fn caseStart(self: Switch) usize {
         return @as(usize, self.off) + AirView.headerWordCount(Air.SwitchBr) +
             Air.SwitchBr.hintBagCount(self.cases_len);
     }
@@ -455,7 +457,7 @@ const SwitchView = struct {
         return @as(usize, ranges_len) * 2;
     }
 
-    fn readCase(self: SwitchView, cursor: usize) SwitchCaseRecord {
+    fn readCase(self: Switch, cursor: usize) SwitchCaseRecord {
         const case_words = AirView.headerWordCount(Air.SwitchBr.Case);
         AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
         const case_extra = AirView.of(self.sema).extraData(Air.SwitchBr.Case, cursor);
@@ -467,7 +469,7 @@ const SwitchView = struct {
         };
     }
 
-    fn advanceCase(self: SwitchView, cursor: usize) usize {
+    fn advanceCase(self: Switch, cursor: usize) usize {
         const case = self.readCase(cursor);
         return case.end + @as(usize, case.items_len) +
             rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
@@ -475,7 +477,7 @@ const SwitchView = struct {
 
     /// The selected case's windows. `caseAt` re-reads the header and each shifted case before it
     /// builds the handles, so a table that no longer holds the saved offsets fails loud.
-    fn caseAt(self: SwitchView, index: u32) SwitchCase {
+    fn caseAt(self: Switch, index: u32) SwitchCase {
         self.assertLive();
         if (index >= self.cases_len)
             abortCompilation("switch case index outside payload: index={d} cases={d}", .{ index, self.cases_len });
@@ -493,7 +495,7 @@ const SwitchView = struct {
         return .{ .items = items, .ranges = ranges, .body = body };
     }
 
-    fn elseBody(self: SwitchView) IndexWindow {
+    fn elseBody(self: Switch) IndexWindow {
         self.assertLive();
         var cursor = self.caseStart();
         var case_idx: u32 = 0;
@@ -514,7 +516,7 @@ const SwitchCaseRecord = struct {
 /// windows together, so a consumer cannot read the header and forget the table. The cancellation
 /// cleanup still remains `.data`; its reader keeps its own decoder.
 const Payload = union(enum) {
-    data: DataView,
+    data: Data,
     ty_pl_bin: struct {
         ty: Air.Inst.Ref,
         lhs: Air.Inst.Ref,
@@ -589,7 +591,7 @@ const Payload = union(enum) {
     },
     pl_op_switch: struct {
         operand: Air.Inst.Ref,
-        cases: SwitchView,
+        cases: Switch,
     },
     pl_op_call_args: struct {
         operand: Air.Inst.Ref,
@@ -667,7 +669,7 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
 /// Decode one instruction's data union through the schema. The switch is exhaustive over
 /// `DataForm`: a new form fails the build here, and a new tag that reuses a form needs only its
 /// schema row.
-fn dataViewOf(inst_tag: Air.Inst.Tag, data_value: Air.Inst.Data) DataView {
+fn dataOf(inst_tag: Air.Inst.Tag, data_value: Air.Inst.Data) Data {
     return switch (InstSchema.dataForm(inst_tag)) {
         .no_op => .{ .no_op = data_value.no_op },
         .un_op => .{ .un_op = data_value.un_op },
@@ -694,12 +696,12 @@ fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
     return .{ .sema = sema, .inst = inst };
 }
 
-test "data view decodes the member the schema names" {
+test "data decodes the member the schema names" {
     const bin_data: Air.Inst.Data = .{ .bin_op = .{
         .lhs = @enumFromInt(3),
         .rhs = @enumFromInt(4),
     } };
-    switch (dataViewOf(.add, bin_data)) {
+    switch (dataOf(.add, bin_data)) {
         .bin_op => |bin| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), bin.lhs);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), bin.rhs);
@@ -711,7 +713,7 @@ test "data view decodes the member the schema names" {
         .ty = @enumFromInt(5),
         .payload = 9,
     } };
-    switch (dataViewOf(.try_ptr, try_ptr_data)) {
+    switch (dataOf(.try_ptr, try_ptr_data)) {
         .ty_pl => |ty_pl| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), ty_pl.ty);
             try std.testing.expectEqual(@as(u32, 9), ty_pl.payload);
@@ -723,7 +725,7 @@ test "data view decodes the member the schema names" {
         .operand = @enumFromInt(6),
         .payload = 11,
     } };
-    switch (dataViewOf(.switch_br, switch_data)) {
+    switch (dataOf(.switch_br, switch_data)) {
         .pl_op => |pl_op| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), pl_op.operand);
             try std.testing.expectEqual(@as(u32, 11), pl_op.payload);
@@ -731,7 +733,7 @@ test "data view decodes the member the schema names" {
         else => return error.TestUnexpectedResult,
     }
 
-    switch (dataViewOf(.trap, .{ .no_op = {} })) {
+    switch (dataOf(.trap, .{ .no_op = {} })) {
         .no_op => {},
         else => return error.TestUnexpectedResult,
     }

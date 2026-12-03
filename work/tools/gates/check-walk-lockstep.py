@@ -43,7 +43,7 @@ Six checks:
       either a move into visitExtra() or a check here that reads it in place.
   schema_payload_agreement: every fixed extra record, trailing Ref/mask window,
       simple body-index window and composite switch payload the walk,
-      `childrenOf` or `SwitchView` decodes has an `InstSchema` payload row
+      `childrenOf` or `Switch` decodes has an `InstSchema` payload row
       naming the same form for that tag's Data member; a record or window with
       no schema row is a missing consumer view, and a row left on `.data` is a
       missing window rather than a neutral default. The expected form comes from
@@ -319,7 +319,7 @@ PAYLOAD_FORM_FOR_BODY = {
 }
 
 # Composite switch payloads. Their items/ranges are explicitly non-operand refs and their bodies
-# are index windows, so they are not a `childrenOf` arm; `SwitchView` decodes them. The schema row
+# are index windows, so they are not a `childrenOf` arm; `Switch` decodes them. The schema row
 # and the exhaustive `Payload` switch are the pair this gate keeps together.
 PAYLOAD_FORM_FOR_COMPOSITE = {
     "switch_br": "pl_op_switch",

@@ -7,12 +7,16 @@
 //! exactly one `DataForm`, the comptime audits below turn a missing or duplicate assignment into a
 //! build error, and `dataForm` is the only query consumers use.
 //!
-//! `DataForm` members are named exactly after the `Air.Inst.Data` members: `InstView.DataView`
+//! `DataForm` members are named exactly after the `Air.Inst.Data` members: `InstView.Data`
 //! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
 //! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
 //! covers the `Data` half of the payload plus the fixed extra records, trailing Ref/mask windows,
 //! the simple body-index windows and the switch case tables the pass decodes. Cancellation cleanup
 //! still keeps its own shape; that reader has not moved onto this table.
+//!
+//! This file is a leaf: it imports `Air.zig` and `TagSets.zig`, never `Sema`, `AirView` or
+//! `InstView`. The typed decoder in `InstView.zig` consumes the table; keeping the table type-free
+//! lets the gates audit it as data and keeps the raw AIR reader independent of the typed view.
 //!
 //! A row is one tag, not a group: the tags that share a form mean different things, and a shared
 //! group would make the gate parse a nested array instead of two enum literals. The form sections
