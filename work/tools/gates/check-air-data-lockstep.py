@@ -29,8 +29,9 @@ Five checks:
       present walker arm must agree;
   schema_agreement: the single tag -> Data-member table (`InstSchema.rows`) must name every
       tag, and its form must agree with Air.zig's doc, the operand walk's arm and the cited rows.
-      This is the table consumers decode through, so a drift here is the silent wrong-member read
-      the other checks exist to prevent.
+      A row's optional payload form must be the form its Data member can carry. This is the table
+      consumers decode through, so a drift here is the silent wrong-member read the other checks
+      exist to prevent.
 """
 
 import re
@@ -75,6 +76,22 @@ CITED_TABLE = "const code_cited = "
 WINDOW_TABLES_END = "const table = "
 SCHEMA_ROWS = "const rows = "
 SCHEMA_ENTRIES = "const entries: [TagSets.count]DataForm"
+
+# The Data member each fixed payload form decodes through. The schema's own audit enforces the same
+# pairing at compile time; this copy makes a row whose two forms disagree a gate failure even if the
+# compiler's error is not the first thing a reader sees.
+PAYLOAD_DATA_FORMS = {
+    "ty_pl_bin": "ty_pl",
+    "pl_op_bin": "pl_op",
+    "ty_pl_vector_cmp": "ty_pl",
+    "ty_pl_struct_field": "ty_pl",
+    "ty_pl_try_ptr": "ty_pl",
+    "ty_pl_field_parent_ptr": "ty_pl",
+    "ty_pl_cmpxchg": "ty_pl",
+    "pl_op_atomic_rmw": "pl_op",
+    "ty_pl_union_init": "ty_pl",
+    "vector_store_elem_bin": "vector_store_elem",
+}
 
 
 def split_tables(source):
@@ -122,28 +139,33 @@ def schema_span(source):
 
 
 def parse_schema(expressions, span):
-    """Return {tag: member} from `InstSchema.rows`.
+    """Return ({tag: data form}, {tag: payload form}) from `InstSchema.rows`.
 
-    A row is a struct literal with `tag` and `form`; both are enum literals. The form's enum member
-    name is the `Air.Inst.Data` member name, so it is compared with the doc/walk members as-is.
-    Duplicate tags fail here: the compile-time audit also rejects them, but a gate that silently
-    kept the last row would hide the drift.
+    A row is a struct literal with `tag` and `form`; a fixed extra record adds `payload`, while a
+    row whose payload is the `Data` member alone leaves it defaulted. The form names are the
+    `Air.Inst.Data`/`InstSchema.PayloadForm` members, so they compare with the doc/walk members
+    as-is. Duplicate tags fail here: the compile-time audit also rejects them, but a gate that
+    silently kept the last row would hide the drift.
     """
-    members = {}
+    forms = {}
+    payloads = {}
     for fact in expressions.of_kind(span, "struct_literal"):
         value_spans = dict(zip(expressions.names(fact["parts"]), fact["values"]))
-        if set(value_spans) != {"tag", "form"}:
-            sys.exit(f"FAIL: schema row designs {sorted(value_spans)}, expected tag and form")
+        fields = set(value_spans)
+        if fields not in ({"tag", "form"}, {"tag", "form", "payload"}):
+            sys.exit(f"FAIL: schema row designs {sorted(fields)}, expected tag, form and optional payload")
         tag = normalize_tag(expressions.text(value_spans["tag"]))
         form = normalize_tag(expressions.text(value_spans["form"]))
         if not tag:
             sys.exit("FAIL: schema row names no tag")
         if not form:
             sys.exit(f"FAIL: schema row for {tag} names no form")
-        if tag in members:
+        if tag in forms:
             sys.exit(f"FAIL: tag {tag} appears in more than one schema row")
-        members[tag] = form
-    return members
+        forms[tag] = form
+        payloads[tag] = (normalize_tag(expressions.text(value_spans["payload"]))
+                         if "payload" in fields else "data")
+    return forms, payloads
 
 
 def parse_overrides(expressions, span):
@@ -233,7 +255,7 @@ def main(argv: list[str]) -> int:
     doc_span, cited_span = split_tables(lower_text)
     overrides = parse_overrides(expressions, doc_span)
     cited = parse_overrides(expressions, cited_span)
-    schema = parse_schema(expressions, schema_span(lower_text))
+    schema, schema_payloads = parse_schema(expressions, schema_span(lower_text))
     arms = parse_walk_members(source_record, lower_text)
 
     if len(docs) < MIN_TAGS:
@@ -292,6 +314,15 @@ def main(argv: list[str]) -> int:
         cited_member = cited.get(tag)
         if cited_member is not None and cited_member != member:
             problems.append(f"{tag}: InstSchema says {member}, cited row says {cited_member}")
+    for tag, payload in schema_payloads.items():
+        if payload == "data":
+            continue
+        expected = PAYLOAD_DATA_FORMS.get(payload)
+        if expected is None:
+            problems.append(f"{tag}: InstSchema names unknown payload form {payload}")
+        elif schema[tag] != expected:
+            problems.append(f"{tag}: payload form {payload} needs data form {expected}, "
+                            f"InstSchema says {schema[tag]}")
     # A writer-site citation is a trailing comment, so it stays a line check, but the rows
     # it belongs to come from the table: every row must carry one, and the counts say so.
     cited_text = lower_text.slice(cited_span)
@@ -307,7 +338,8 @@ def main(argv: list[str]) -> int:
         return 1
     print(
         f"air data lockstep OK: tags={len(docs)} narrow={len(expected)} overrides={len(overrides)} "
-        f"cited={len(cited)} schema={len(schema)} arms={len(arms)}"
+        f"cited={len(cited)} schema={len(schema)} payloads="
+        f"{sum(1 for payload in schema_payloads.values() if payload != 'data')} arms={len(arms)}"
     )
     return 0
 

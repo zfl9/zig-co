@@ -47,6 +47,27 @@ pub const DataForm = enum {
     inferred_alloc,
 };
 
+/// The semantic payload shape of one tag. `data` means the `Data` member is the whole payload (the
+/// normal case); the other members name a fixed extra record whose references, together with the
+/// `Data` fields, form the payload. Trailing tables (call arguments, spawn init arguments, assembly
+/// references, shuffle operands, aggregate elements) and body-index windows are not represented yet;
+/// their tags stay `.data` until the window table lands, and their existing readers keep decoding
+/// them in the meantime. `payloadForm` is the only query consumers use; the comptime audit below
+/// ties each non-`data` form to the `DataForm` that can carry it.
+const PayloadForm = enum {
+    data,
+    ty_pl_bin,
+    pl_op_bin,
+    ty_pl_vector_cmp,
+    ty_pl_struct_field,
+    ty_pl_try_ptr,
+    ty_pl_field_parent_ptr,
+    ty_pl_cmpxchg,
+    pl_op_atomic_rmw,
+    ty_pl_union_init,
+    vector_store_elem_bin,
+};
+
 comptime {
     if (@typeInfo(Air.Inst.Tag).@"enum".fields.len != TagSets.count) {
         @compileError("Air.Inst.Tag count and TagSets.count disagree");
@@ -71,6 +92,7 @@ comptime {
 const Row = struct {
     tag: Air.Inst.Tag,
     form: DataForm,
+    payload: PayloadForm = .data,
 };
 
 /// Every `Air.Inst.Tag`, with the `Air.Inst.Data` member its writer fills.
@@ -243,37 +265,37 @@ const rows = [_]Row{
     .{ .tag = .z_task, .form = .ty_op },
 
     // ty_pl
-    .{ .tag = .ptr_add, .form = .ty_pl },
-    .{ .tag = .ptr_sub, .form = .ty_pl },
-    .{ .tag = .add_with_overflow, .form = .ty_pl },
-    .{ .tag = .sub_with_overflow, .form = .ty_pl },
-    .{ .tag = .mul_with_overflow, .form = .ty_pl },
-    .{ .tag = .shl_with_overflow, .form = .ty_pl },
+    .{ .tag = .ptr_add, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .ptr_sub, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .add_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .sub_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .mul_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .shl_with_overflow, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .assembly, .form = .ty_pl },
     .{ .tag = .block, .form = .ty_pl },
     .{ .tag = .loop, .form = .ty_pl },
-    .{ .tag = .cmp_vector, .form = .ty_pl },
-    .{ .tag = .cmp_vector_optimized, .form = .ty_pl },
-    .{ .tag = .try_ptr, .form = .ty_pl },
-    .{ .tag = .try_ptr_cold, .form = .ty_pl },
+    .{ .tag = .cmp_vector, .form = .ty_pl, .payload = .ty_pl_vector_cmp },
+    .{ .tag = .cmp_vector_optimized, .form = .ty_pl, .payload = .ty_pl_vector_cmp },
+    .{ .tag = .try_ptr, .form = .ty_pl, .payload = .ty_pl_try_ptr },
+    .{ .tag = .try_ptr_cold, .form = .ty_pl, .payload = .ty_pl_try_ptr },
     .{ .tag = .dbg_inline_block, .form = .ty_pl },
-    .{ .tag = .struct_field_ptr, .form = .ty_pl },
-    .{ .tag = .struct_field_val, .form = .ty_pl },
-    .{ .tag = .slice, .form = .ty_pl },
-    .{ .tag = .slice_elem_ptr, .form = .ty_pl },
-    .{ .tag = .ptr_elem_ptr, .form = .ty_pl },
+    .{ .tag = .struct_field_ptr, .form = .ty_pl, .payload = .ty_pl_struct_field },
+    .{ .tag = .struct_field_val, .form = .ty_pl, .payload = .ty_pl_struct_field },
+    .{ .tag = .slice, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .slice_elem_ptr, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .ptr_elem_ptr, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .shuffle_one, .form = .ty_pl },
     .{ .tag = .shuffle_two, .form = .ty_pl },
-    .{ .tag = .cmpxchg_weak, .form = .ty_pl },
-    .{ .tag = .cmpxchg_strong, .form = .ty_pl },
+    .{ .tag = .cmpxchg_weak, .form = .ty_pl, .payload = .ty_pl_cmpxchg },
+    .{ .tag = .cmpxchg_strong, .form = .ty_pl, .payload = .ty_pl_cmpxchg },
     .{ .tag = .aggregate_init, .form = .ty_pl },
-    .{ .tag = .union_init, .form = .ty_pl },
-    .{ .tag = .field_parent_ptr, .form = .ty_pl },
+    .{ .tag = .union_init, .form = .ty_pl, .payload = .ty_pl_union_init },
+    .{ .tag = .field_parent_ptr, .form = .ty_pl, .payload = .ty_pl_field_parent_ptr },
     .{ .tag = .save_err_return_trace_index, .form = .ty_pl },
     .{ .tag = .z_call, .form = .ty_pl },
     .{ .tag = .z_spawn, .form = .ty_pl },
-    .{ .tag = .z_resume, .form = .ty_pl },
-    .{ .tag = .z_cancel, .form = .ty_pl },
+    .{ .tag = .z_resume, .form = .ty_pl, .payload = .ty_pl_bin },
+    .{ .tag = .z_cancel, .form = .ty_pl, .payload = .ty_pl_bin },
     .{ .tag = .z_label, .form = .ty_pl },
     .{ .tag = .z_br, .form = .ty_pl },
 
@@ -297,9 +319,9 @@ const rows = [_]Row{
     .{ .tag = .dbg_var_ptr, .form = .pl_op },
     .{ .tag = .dbg_var_val, .form = .pl_op },
     .{ .tag = .dbg_arg_inline, .form = .pl_op },
-    .{ .tag = .select, .form = .pl_op },
-    .{ .tag = .atomic_rmw, .form = .pl_op },
-    .{ .tag = .mul_add, .form = .pl_op },
+    .{ .tag = .select, .form = .pl_op, .payload = .pl_op_bin },
+    .{ .tag = .atomic_rmw, .form = .pl_op, .payload = .pl_op_atomic_rmw },
+    .{ .tag = .mul_add, .form = .pl_op, .payload = .pl_op_bin },
     .{ .tag = .wasm_memory_size, .form = .pl_op },
     .{ .tag = .wasm_memory_grow, .form = .pl_op },
     .{ .tag = .work_item_id, .form = .pl_op },
@@ -321,7 +343,7 @@ const rows = [_]Row{
     .{ .tag = .reduce_optimized, .form = .reduce },
 
     // vector_store_elem
-    .{ .tag = .vector_store_elem, .form = .vector_store_elem },
+    .{ .tag = .vector_store_elem, .form = .vector_store_elem, .payload = .vector_store_elem_bin },
 
     // ty_nav
     .{ .tag = .runtime_nav_ptr, .form = .ty_nav },
@@ -366,9 +388,72 @@ comptime {
     }
 }
 
+/// Tag-indexed payload-form table, derived from the same rows as `entries`. A row's `payload`
+/// defaults to `.data`, so a tag that only carries `Data` needs no third field; a fixed extra record
+/// names its form explicitly.
+const payload_entries: [TagSets.count]PayloadForm = blk: {
+    var table: [TagSets.count]PayloadForm = @splat(.data);
+    for (rows) |row| table[@intFromEnum(row.tag)] = row.payload;
+    break :blk table;
+};
+
+comptime {
+    for (rows) |row| {
+        const expected: ?DataForm = switch (row.payload) {
+            .data => null,
+            .ty_pl_bin,
+            .ty_pl_vector_cmp,
+            .ty_pl_struct_field,
+            .ty_pl_try_ptr,
+            .ty_pl_field_parent_ptr,
+            .ty_pl_cmpxchg,
+            .ty_pl_union_init,
+            => .ty_pl,
+            .pl_op_bin, .pl_op_atomic_rmw => .pl_op,
+            .vector_store_elem_bin => .vector_store_elem,
+        };
+        if (expected) |form| {
+            if (row.form != form) {
+                @compileError("payload form " ++ @tagName(row.payload) ++
+                    " needs DataForm " ++ @tagName(form) ++ ": " ++ @tagName(row.tag));
+            }
+        }
+    }
+    var used: [@typeInfo(PayloadForm).@"enum".fields.len]bool = @splat(false);
+    for (rows) |row| used[@intFromEnum(row.payload)] = true;
+    for (used, 0..) |is_used, idx| {
+        if (!is_used) {
+            @compileError("PayloadForm has no tag row: " ++
+                @tagName(@as(PayloadForm, @enumFromInt(idx))));
+        }
+    }
+}
+
 /// The `Air.Inst.Data` member `tag` activates.
 pub fn dataForm(tag: Air.Inst.Tag) DataForm {
     return entries[@intFromEnum(tag)];
+}
+
+/// The payload shape `tag` carries: the `Data` member alone, or that member plus a fixed extra
+/// record. Trailing tables and body-index windows are still `.data` in this table; their readers
+/// keep their own decoders until the window table lands.
+pub fn payloadForm(tag: Air.Inst.Tag) PayloadForm {
+    return payload_entries[@intFromEnum(tag)];
+}
+
+test "payload forms name the fixed extra records the walk decodes" {
+    try std.testing.expectEqual(PayloadForm.ty_pl_try_ptr, payloadForm(.try_ptr));
+    try std.testing.expectEqual(PayloadForm.ty_pl_struct_field, payloadForm(.struct_field_ptr));
+    try std.testing.expectEqual(PayloadForm.ty_pl_struct_field, payloadForm(.struct_field_val));
+    try std.testing.expectEqual(PayloadForm.ty_pl_field_parent_ptr, payloadForm(.field_parent_ptr));
+    try std.testing.expectEqual(PayloadForm.ty_pl_cmpxchg, payloadForm(.cmpxchg_weak));
+    try std.testing.expectEqual(PayloadForm.pl_op_atomic_rmw, payloadForm(.atomic_rmw));
+    try std.testing.expectEqual(PayloadForm.ty_pl_union_init, payloadForm(.union_init));
+    try std.testing.expectEqual(PayloadForm.ty_pl_bin, payloadForm(.slice));
+    try std.testing.expectEqual(PayloadForm.pl_op_bin, payloadForm(.select));
+    try std.testing.expectEqual(PayloadForm.vector_store_elem_bin, payloadForm(.vector_store_elem));
+    try std.testing.expectEqual(PayloadForm.data, payloadForm(.add));
+    try std.testing.expectEqual(PayloadForm.data, payloadForm(.call));
 }
 
 test "every tag has a data form and every form has a tag" {

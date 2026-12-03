@@ -11,7 +11,8 @@
 边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
-AIR 类型安全视图（第一刀：只读 `InstSchema` + `DataView` 已落地；后续按设计档顺序推进），收口后
+AIR 类型安全视图（第一、二刀已落地：只读 `InstSchema` + `DataView`，以及 Data + fixed extra 的合并
+`Payload`；后续按设计档顺序推进），收口后
 进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
@@ -185,9 +186,12 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **状态**：open，实施中（用户裁定 2026-12-03 先落地）。第一刀已落：只读 `InstSchema`（tag →
   `Air.Inst.Data` 成员的唯一表）＋ `AirView.DataView`，`fieldPtrOf` 已切到该投影；
   `check-air-data-lockstep.py` 增加 `Air.zig` 文档 vs `InstSchema.rows` vs walker 的三方对账。
-  `InstView.payload()`、extra 窗口、漏参考审计与 `Operands` 切换仍待后续切片；写路径的
-  `InstWriter` 只是记录项，未决定。落地时同步 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与
-  相关 gate/日志文档。
+  第二刀已落：`InstSchema.PayloadForm` 与 `AirView.Payload` 覆盖 Data + 固定 extra（`Bin`、
+  `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
+  `fieldPtrOf` 已消费 `payload()`；`walk` 门把固定 extra 的 schema 行与 walker 的 extra 表逐 tag
+  对账。trailing 窗口（`Call`/`ZSpawn`/`Asm`/`Shuffle`/`AggregateInit`）与 body `Index` 窗口、
+  漏参考审计、`Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
+  `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
 ## 2. 当前水线（唯一基准）
 

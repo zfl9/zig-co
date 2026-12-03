@@ -23,22 +23,29 @@ pub const FieldPtr = struct {
 pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     const view = instView(sema, inst);
     const tag = view.tag();
-    return switch (view.data()) {
-        .ty_pl => |ty_pl| blk: {
-            if (tag != .struct_field_ptr) break :blk null;
-            const struct_field = headerOf(sema, Air.StructField, inst, ty_pl.payload).data;
-            break :blk .{
-                .base = struct_field.struct_operand,
-                .field_idx = struct_field.field_index,
-                .ptr_ty = ty_pl.ty,
-            };
+    return switch (tag) {
+        .struct_field_ptr => switch (view.payload()) {
+            .ty_pl_struct_field => |field| .{
+                .base = field.struct_operand,
+                .field_idx = field.field_index,
+                .ptr_ty = field.ty,
+            },
+            else => null,
         },
-        .ty_op => |ty_op| blk: {
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => blk: {
             const field_idx: u32 = switch (tag) {
                 .struct_field_ptr_index_0 => 0,
                 .struct_field_ptr_index_1 => 1,
                 .struct_field_ptr_index_2 => 2,
                 .struct_field_ptr_index_3 => 3,
+                else => abortCompilation("field index tag expected, found {s}", .{@tagName(tag)}),
+            };
+            const ty_op = switch (view.data()) {
+                .ty_op => |ty_op| ty_op,
                 else => break :blk null,
             };
             break :blk .{ .base = ty_op.operand, .field_idx = field_idx, .ptr_ty = ty_op.ty };
@@ -150,6 +157,190 @@ const InstView = struct {
     fn data(self: InstView) DataView {
         return dataViewOf(self.tag(), self.rawData());
     }
+
+    /// The merged read-only payload: the `Data` member alone for tags without a modeled extra
+    /// record, or the `Data` fields plus the fixed extra record's references. Trailing tables and
+    /// body windows stay with their existing readers (`childrenOf`, `CallSite`, ...) until the
+    /// window table lands. `payload()` switches on the schema's payload form, so a new form stops
+    /// the build here.
+    fn payload(self: InstView) Payload {
+        return switch (InstSchema.payloadForm(self.tag())) {
+            .data => .{ .data = self.data() },
+            .ty_pl_bin => blk: {
+                const ty_pl = self.tyPl();
+                const bin = headerOf(self.sema, Air.Bin, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_bin = .{ .ty = ty_pl.ty, .lhs = bin.lhs, .rhs = bin.rhs } };
+            },
+            .pl_op_bin => blk: {
+                const pl_op = self.plOp();
+                const bin = headerOf(self.sema, Air.Bin, self.inst, pl_op.payload).data;
+                break :blk .{ .pl_op_bin = .{ .operand = pl_op.operand, .lhs = bin.lhs, .rhs = bin.rhs } };
+            },
+            .ty_pl_vector_cmp => blk: {
+                const ty_pl = self.tyPl();
+                const vector_cmp = headerOf(self.sema, Air.VectorCmp, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_vector_cmp = .{
+                    .ty = ty_pl.ty,
+                    .lhs = vector_cmp.lhs,
+                    .rhs = vector_cmp.rhs,
+                    .op = vector_cmp.op,
+                } };
+            },
+            .ty_pl_struct_field => blk: {
+                const ty_pl = self.tyPl();
+                const field = headerOf(self.sema, Air.StructField, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_struct_field = .{
+                    .ty = ty_pl.ty,
+                    .struct_operand = field.struct_operand,
+                    .field_index = field.field_index,
+                } };
+            },
+            .ty_pl_try_ptr => blk: {
+                const ty_pl = self.tyPl();
+                const try_ptr = headerOf(self.sema, Air.TryPtr, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_try_ptr = .{
+                    .ty = ty_pl.ty,
+                    .ptr = try_ptr.ptr,
+                    .body_len = try_ptr.body_len,
+                } };
+            },
+            .ty_pl_field_parent_ptr => blk: {
+                const ty_pl = self.tyPl();
+                const field = headerOf(self.sema, Air.FieldParentPtr, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_field_parent_ptr = .{
+                    .ty = ty_pl.ty,
+                    .field_ptr = field.field_ptr,
+                    .field_index = field.field_index,
+                } };
+            },
+            .ty_pl_cmpxchg => blk: {
+                const ty_pl = self.tyPl();
+                const cmpxchg = headerOf(self.sema, Air.Cmpxchg, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_cmpxchg = .{
+                    .ty = ty_pl.ty,
+                    .ptr = cmpxchg.ptr,
+                    .expected_value = cmpxchg.expected_value,
+                    .new_value = cmpxchg.new_value,
+                    .flags = cmpxchg.flags,
+                } };
+            },
+            .pl_op_atomic_rmw => blk: {
+                const pl_op = self.plOp();
+                const atomic_rmw = headerOf(self.sema, Air.AtomicRmw, self.inst, pl_op.payload).data;
+                break :blk .{ .pl_op_atomic_rmw = .{
+                    .ptr = pl_op.operand,
+                    .operand = atomic_rmw.operand,
+                    .flags = atomic_rmw.flags,
+                } };
+            },
+            .ty_pl_union_init => blk: {
+                const ty_pl = self.tyPl();
+                const union_init = headerOf(self.sema, Air.UnionInit, self.inst, ty_pl.payload).data;
+                break :blk .{ .ty_pl_union_init = .{
+                    .ty = ty_pl.ty,
+                    .field_index = union_init.field_index,
+                    .init = union_init.init,
+                } };
+            },
+            .vector_store_elem_bin => blk: {
+                const member = self.vectorStoreElem();
+                const bin = headerOf(self.sema, Air.Bin, self.inst, member.payload).data;
+                break :blk .{ .vector_store_elem_bin = .{
+                    .vector_ptr = member.vector_ptr,
+                    .lhs = bin.lhs,
+                    .rhs = bin.rhs,
+                } };
+            },
+        };
+    }
+
+    fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
+        return switch (self.data()) {
+            .ty_pl => |ty_pl| ty_pl,
+            else => abortCompilation("tag {s} expects ty_pl data: inst={d}", .{
+                @tagName(self.tag()), @intFromEnum(self.inst),
+            }),
+        };
+    }
+
+    fn plOp(self: InstView) @FieldType(Air.Inst.Data, "pl_op") {
+        return switch (self.data()) {
+            .pl_op => |pl_op| pl_op,
+            else => abortCompilation("tag {s} expects pl_op data: inst={d}", .{
+                @tagName(self.tag()), @intFromEnum(self.inst),
+            }),
+        };
+    }
+
+    fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem") {
+        return switch (self.data()) {
+            .vector_store_elem => |member| member,
+            else => abortCompilation("tag {s} expects vector_store_elem data: inst={d}", .{
+                @tagName(self.tag()), @intFromEnum(self.inst),
+            }),
+        };
+    }
+};
+
+/// The merged payload view. Fixed extra records only: a tag whose record has a trailing table or a
+/// body window remains `.data` until the window table lands, so no consumer reads a partial shape
+/// as complete. `ty_pl_try_ptr.body_len` is the header's scalar; the body index list itself stays
+/// with `childrenOf` until `IndexWindow` lands.
+const Payload = union(enum) {
+    data: DataView,
+    ty_pl_bin: struct {
+        ty: Air.Inst.Ref,
+        lhs: Air.Inst.Ref,
+        rhs: Air.Inst.Ref,
+    },
+    pl_op_bin: struct {
+        operand: Air.Inst.Ref,
+        lhs: Air.Inst.Ref,
+        rhs: Air.Inst.Ref,
+    },
+    ty_pl_vector_cmp: struct {
+        ty: Air.Inst.Ref,
+        lhs: Air.Inst.Ref,
+        rhs: Air.Inst.Ref,
+        op: u32,
+    },
+    ty_pl_struct_field: struct {
+        ty: Air.Inst.Ref,
+        struct_operand: Air.Inst.Ref,
+        field_index: u32,
+    },
+    ty_pl_try_ptr: struct {
+        ty: Air.Inst.Ref,
+        ptr: Air.Inst.Ref,
+        body_len: u32,
+    },
+    ty_pl_field_parent_ptr: struct {
+        ty: Air.Inst.Ref,
+        field_ptr: Air.Inst.Ref,
+        field_index: u32,
+    },
+    ty_pl_cmpxchg: struct {
+        ty: Air.Inst.Ref,
+        ptr: Air.Inst.Ref,
+        expected_value: Air.Inst.Ref,
+        new_value: Air.Inst.Ref,
+        flags: u32,
+    },
+    pl_op_atomic_rmw: struct {
+        ptr: Air.Inst.Ref,
+        operand: Air.Inst.Ref,
+        flags: u32,
+    },
+    ty_pl_union_init: struct {
+        ty: Air.Inst.Ref,
+        field_index: u32,
+        init: Air.Inst.Ref,
+    },
+    vector_store_elem_bin: struct {
+        vector_ptr: Air.Inst.Ref,
+        lhs: Air.Inst.Ref,
+        rhs: Air.Inst.Ref,
+    },
 };
 
 fn instView(sema: *const Sema, inst: Air.Inst.Index) InstView {
@@ -574,6 +765,105 @@ test "data view decodes the member the schema names" {
 
     switch (dataViewOf(.trap, .{ .no_op = {} })) {
         .no_op => {},
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "payload decodes fixed extra records" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // try_ptr: ty_pl {ty, payload=0} + TryPtr {ptr, body_len}.
+    try sema.air_extra.appendSlice(gpa, &.{ 7, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(5),
+        .payload = 0,
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).payload()) {
+        .ty_pl_try_ptr => |try_ptr| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), try_ptr.ty);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(7)), try_ptr.ptr);
+            try std.testing.expectEqual(@as(u32, 0), try_ptr.body_len);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // struct_field_ptr/struct_field_val: ty_pl {ty, payload=2} + StructField.
+    try sema.air_extra.appendSlice(gpa, &.{ 8, 3 });
+    try sema.air_instructions.append(gpa, .{ .tag = .struct_field_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(9),
+        .payload = 2,
+    } } });
+    try sema.air_instructions.append(gpa, .{ .tag = .struct_field_val, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(9),
+        .payload = 2,
+    } } });
+    const field_ptr = fieldPtrOf(&sema, @enumFromInt(1)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(8)), field_ptr.base);
+    try std.testing.expectEqual(@as(u32, 3), field_ptr.field_idx);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(9)), field_ptr.ptr_ty);
+    try std.testing.expect(fieldPtrOf(&sema, @enumFromInt(2)) == null);
+
+    // select: pl_op {operand, payload=4} + Bin {lhs, rhs}.
+    try sema.air_extra.appendSlice(gpa, &.{ 11, 12 });
+    try sema.air_instructions.append(gpa, .{ .tag = .select, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(10),
+        .payload = 4,
+    } } });
+    switch (instView(&sema, @enumFromInt(3)).payload()) {
+        .pl_op_bin => |bin| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), bin.operand);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(11)), bin.lhs);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(12)), bin.rhs);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // atomic_rmw: pl_op {ptr, payload=6} + AtomicRmw {operand, flags}.
+    try sema.air_extra.appendSlice(gpa, &.{ 13, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .atomic_rmw, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(14),
+        .payload = 6,
+    } } });
+    switch (instView(&sema, @enumFromInt(4)).payload()) {
+        .pl_op_atomic_rmw => |atomic_rmw| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(14)), atomic_rmw.ptr);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(13)), atomic_rmw.operand);
+            try std.testing.expectEqual(@as(u32, 0), atomic_rmw.flags);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // vector_store_elem: member {vector_ptr, payload=8} + Bin {lhs, rhs}.
+    try sema.air_extra.appendSlice(gpa, &.{ 15, 16 });
+    try sema.air_instructions.append(gpa, .{ .tag = .vector_store_elem, .data = .{
+        .vector_store_elem = .{ .vector_ptr = @enumFromInt(17), .payload = 8 },
+    } });
+    switch (instView(&sema, @enumFromInt(5)).payload()) {
+        .vector_store_elem_bin => |bin| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(17)), bin.vector_ptr);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(15)), bin.lhs);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(16)), bin.rhs);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // union_init: ty_pl {ty, payload=10} + UnionInit {field_index, init}.
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 18 });
+    try sema.air_instructions.append(gpa, .{ .tag = .union_init, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(19),
+        .payload = 10,
+    } } });
+    switch (instView(&sema, @enumFromInt(6)).payload()) {
+        .ty_pl_union_init => |union_init| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(19)), union_init.ty);
+            try std.testing.expectEqual(@as(u32, 2), union_init.field_index);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(18)), union_init.init);
+        },
         else => return error.TestUnexpectedResult,
     }
 }

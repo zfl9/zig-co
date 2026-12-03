@@ -16,7 +16,7 @@ fails loudly instead of joining the uncovered set quietly.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Four checks:
+Six checks:
   member_agreement: for every tag our visit() reads through a Data member, the
       liveness reader must read the same member. The walk's
       visitMemberOperands reflects over every Ref field of the member, so same
@@ -41,6 +41,12 @@ Four checks:
       would hold its shape; the one such arm (the `.z_spawn` slots) decodes
       through visitExtra() and carries a row. A new hand decode therefore needs
       either a move into visitExtra() or a check here that reads it in place.
+  schema_payload_agreement: every fixed extra record the walk decodes through
+      visitExtra() has an `InstSchema` payload row naming the same form for that
+      tag's Data member; a fixed record with no schema row is a missing consumer
+      view, and a schema row that names a trailing table or body window this cut
+      does not model yet is a half-migrated shape. The expected form comes from
+      the walk's own extra table, not a second tag list.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
       aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
       each side reads: the walk's arm, every upstream reader of the same
@@ -255,6 +261,62 @@ TRAILING_TABLE = {
         "shared": ("mask_len", "1"),
     },
 }
+
+SCHEMA_ROWS = "const rows = "
+SCHEMA_ENTRIES = "const entries: [TagSets.count]DataForm"
+
+# The payload form each fixed extra record requires for each Data member. The schema itself
+# enforces the same pairing at compile time; this gate compares it with the operand walk's own
+# extra table, so a tag whose fixed record is missing from the schema, or whose schema form names a
+# different record, fails before a consumer can read the wrong words. Trailing conventions stay
+# `.data` until the window table lands; a non-data form on one of those rows is a half-migrated
+# shape and fails here.
+PAYLOAD_FORM_FOR_RECORD = {
+    "Bin": {
+        "ty_pl": "ty_pl_bin",
+        "pl_op": "pl_op_bin",
+        "vector_store_elem": "vector_store_elem_bin",
+    },
+    "VectorCmp": {"ty_pl": "ty_pl_vector_cmp"},
+    "StructField": {"ty_pl": "ty_pl_struct_field"},
+    "UnionInit": {"ty_pl": "ty_pl_union_init"},
+    "TryPtr": {"ty_pl": "ty_pl_try_ptr"},
+    "FieldParentPtr": {"ty_pl": "ty_pl_field_parent_ptr"},
+    "Cmpxchg": {"ty_pl": "ty_pl_cmpxchg"},
+    "AtomicRmw": {"pl_op": "pl_op_atomic_rmw"},
+    "fork": {"ty_pl": "ty_pl_bin"},
+}
+
+
+def schema_payload_rows(source_file):
+    """Return {tag: (data form, payload form)} from InstSchema.rows.
+
+    The rows are struct literals; `payload` is optional and defaults to `data`. The span stops at
+    the derived `entries` table, so comments and the fill loop are not read as rows.
+    """
+    start = source_file.text.index(SCHEMA_ROWS)
+    end = source_file.text.index(SCHEMA_ENTRIES, start)
+    if end <= start:
+        sys.exit(f"FAIL: {SCHEMA_ROWS} does not precede {SCHEMA_ENTRIES}")
+    span = {"start": start, "end": end}
+    rows = {}
+    for fact in source_file.expr.of_kind(span, "struct_literal"):
+        values = dict(zip(
+            source_file.expr.names(fact["parts"]),
+            [source_file.expr.text(value) for value in fact["values"]],
+        ))
+        fields = set(values)
+        if fields not in ({"tag", "form"}, {"tag", "form", "payload"}):
+            sys.exit(f"FAIL: schema row designs {sorted(fields)}, expected tag, form and optional payload")
+        tag = norm_tag(values["tag"])
+        if tag in rows:
+            sys.exit(f"FAIL: schema row for {tag} appears twice")
+        rows[tag] = (
+            norm_tag(values["form"]),
+            norm_tag(values["payload"]) if "payload" in fields else "data",
+        )
+    return rows
+
 
 def norm_tag(token):
     token = token.strip()
@@ -844,6 +906,39 @@ def main(argv: list[str]) -> int:
             if tag in row_tags:
                 problems.append(f"{tag}: claimed by two extra rows")
             row_tags[tag] = (struct, offsets, trailing, where)
+
+    # schema_payload_agreement: every fixed extra record the walk decodes has a payload row naming
+    # the same record, and a row that names one is not a trailing/body window this cut does not
+    # model yet. The row's Data form comes from the same schema, so a tag whose Data and extra forms
+    # disagree is caught on both sides.
+    schema_rows = schema_payload_rows(lower_file)
+    if len(schema_rows) < MIN_TAGS:
+        sys.exit(f"FAIL: parsed {len(schema_rows)} schema rows, expected at least {MIN_TAGS}")
+    for tag, (data_form, payload_form) in sorted(schema_rows.items()):
+        row = row_tags.get(tag)
+        if payload_form == "data":
+            if row is None:
+                continue
+            struct, _, trailing, where = row
+            if where == "visit" or (where == "visitExtra" and trailing is not None):
+                continue
+            expected = PAYLOAD_FORM_FOR_RECORD.get(struct, {}).get(data_form)
+            if expected is not None:
+                problems.append(f"{tag}: schema payload is data, {struct} requires {expected}")
+            continue
+        if row is None:
+            problems.append(f"{tag}: schema names payload {payload_form} with no extra row")
+            continue
+        struct, _, trailing, where = row
+        if where == "visit" or (where == "visitExtra" and trailing is not None):
+            problems.append(f"{tag}: schema names payload {payload_form}, but {struct} windows "
+                            "are not modeled yet")
+            continue
+        expected = PAYLOAD_FORM_FOR_RECORD.get(struct, {}).get(data_form)
+        if expected is None:
+            problems.append(f"{tag}: schema payload {payload_form} has no expected form for {struct}")
+        elif payload_form != expected:
+            problems.append(f"{tag}: schema payload {payload_form}, {struct} requires {expected}")
     for tag, (struct, offsets, trailing, where) in sorted(row_tags.items()):
         if where == "fork":
             _, _, live_unreach, _ = live.get(tag, (None, False, False, []))
@@ -1051,7 +1146,7 @@ def main(argv: list[str]) -> int:
         return 1
     print(
         f"walk lockstep OK: tags={len(universe)} visit={len(visit)} live={len(live)} "
-        f"extra_rows={len(row_tags)} unmodeled={len(unmodeled)}"
+        f"extra_rows={len(row_tags)} schema={len(schema_rows)} unmodeled={len(unmodeled)}"
     )
     return 0
 
