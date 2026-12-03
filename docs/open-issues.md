@@ -358,6 +358,21 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。本轮未跑，不作为通过
   结论。
 
+### AllocStorage 两半角色表的覆盖契约
+
+- **现状**：一个 tag 的放置角色由 `useRole` 的 tag-only fail-closed 表和 `Flow.classify` 的
+  state-dependent 细化表共同决定；两张表是同一判据的两半，`role-coverage` 门对账它们。
+- **现状**：`classify` 的注释要求新 arm 配“同段 pin + 跨段 pin”：只读错操作数会把方向倒置，
+  而语料和 reason 计数仍可能全绿。新 tag 只进其中一半时，要么门红，要么在 post-emission 断言
+  里走 fail-closed `escape`。
+- **方向**：把“新 tag 同时改两表 + 配两种 pin”写进入口文档或 `maintenance.md`，并以
+  `role-coverage` 先红再恢复为新增 tag 的门槛。
+- **边界**：不拆 `useRole` 与 `Flow.classify`——两张大表是同一个论证，判词见 `closed-issues.md`
+  与 `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`；不把 spawn first-drive 的
+  站点判据搬进 tag 表。
+- **验收**：`role-coverage`、`alloc-storage-reach` 与 `alloc-load` 保持绿；新增 tag 时先看
+  `role-coverage` 红，再补同段/跨段用例恢复。本轮未跑，不作为通过结论。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
