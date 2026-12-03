@@ -450,7 +450,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
    `AtomicRmw`、`UnionInit`；已落 trailing 窗口：`Call`、`ZSpawn`、`Asm`、`ShuffleOne/Two`、
    `AggregateInit`；已落简单 body `Index` 窗口：`block`/`loop`、`dbg_inline_block`、`cond_br`、
    `try`、`try_ptr`；已落 `switch_br`/`loop_switch_br` 的 items/ranges/case/else 复合窗口。
-4. 审计扩展到 schema 窗口；更新日志字段与门。
+4. 已落 6a：`InstView` 只读审计窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；
+   单测覆盖）；6b 待把 `scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 接上，更新
+   `payload_kind`/offset 日志字段与门。
 5. `PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；`check-air-data-lockstep` 改为 schema 对账。
 6. 生成 schema 或保持手写 + gate；决定后把生成物纳入构建/CI。
 

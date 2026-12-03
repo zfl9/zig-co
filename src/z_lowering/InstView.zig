@@ -657,6 +657,166 @@ const Payload = union(enum) {
     },
 };
 
+const AuditWindowSource = enum { data, extra };
+
+const AuditWindowRole = enum { operand_ref, non_operand_ref, index, mask };
+
+/// One schema-declared region the missed-ref audit may scan. Offsets and lengths are `u32` words
+/// from the start of the named source, so the Data member and the shared extra table use one unit;
+/// the source tag keeps a reader from treating an extra word index as a Data byte offset.
+const AuditWindow = struct {
+    source: AuditWindowSource,
+    off: u32,
+    len: u32,
+    role: AuditWindowRole,
+};
+
+const AuditCollect = struct {
+    gpa: std.mem.Allocator,
+    windows: *std.ArrayListUnmanaged(AuditWindow),
+
+    fn add(self: *AuditCollect, window: AuditWindow) !void {
+        try self.windows.append(self.gpa, window);
+    }
+};
+
+/// Enumerate the windows the schema declares for one instruction: the active Data member, the fixed
+/// extra header when it contains refs, the trailing Ref/mask/body tables, and a switch's per-case
+/// item/range/body regions. The walk stops at these windows; it never scans the whole shared extra
+/// pool. A callback keeps the enumeration allocation-free and lets the audit stop on its own error.
+fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !void {
+    const data_len = self.dataWordCount();
+    if (data_len != 0) try visit(ctx, .{
+        .source = .data,
+        .off = 0,
+        .len = data_len,
+        .role = .operand_ref,
+    });
+    if (self.fixedHeader()) |header| try visit(ctx, header);
+    switch (self.payload()) {
+        .data,
+        .ty_pl_bin,
+        .pl_op_bin,
+        .ty_pl_vector_cmp,
+        .ty_pl_struct_field,
+        .ty_pl_field_parent_ptr,
+        .ty_pl_cmpxchg,
+        .pl_op_atomic_rmw,
+        .ty_pl_union_init,
+        .vector_store_elem_bin,
+        => {},
+        .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .ty_pl_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .ty_pl_dbg_inline_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .pl_op_cond_br => |decoded| {
+            try visit(ctx, indexWindow(decoded.then_body));
+            try visit(ctx, indexWindow(decoded.else_body));
+        },
+        .pl_op_try => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .pl_op_switch => |decoded| {
+            var case_idx: u32 = 0;
+            while (case_idx < decoded.cases.cases_len) : (case_idx += 1) {
+                const case = decoded.cases.caseAt(case_idx);
+                try visit(ctx, refWindow(case.items, .non_operand_ref));
+                try visit(ctx, refWindow(case.ranges, .non_operand_ref));
+                try visit(ctx, indexWindow(case.body));
+            }
+            try visit(ctx, indexWindow(decoded.cases.elseBody()));
+        },
+        .pl_op_call_args => |decoded| try visit(ctx, refWindow(decoded.args, .operand_ref)),
+        .ty_pl_z_spawn => |decoded| try visit(ctx, refWindow(decoded.init_args, .operand_ref)),
+        .ty_pl_aggregate => |decoded| try visit(ctx, refWindow(decoded.elements, .operand_ref)),
+        .ty_pl_asm => |decoded| try visit(ctx, refWindow(decoded.refs, .operand_ref)),
+        .ty_pl_shuffle_one => |decoded| {
+            try visit(ctx, maskWindow(decoded.mask));
+            try visit(ctx, .{
+                .source = .extra,
+                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
+                .len = 1,
+                .role = .operand_ref,
+            });
+        },
+        .ty_pl_shuffle_two => |decoded| {
+            try visit(ctx, maskWindow(decoded.mask));
+            try visit(ctx, .{
+                .source = .extra,
+                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
+                .len = 2,
+                .role = .operand_ref,
+            });
+        },
+    }
+}
+
+/// The active `Air.Inst.Data` member's word count. `DataForm` names the same member the schema
+/// selects, so this replaces the hand-maintained narrow table in `Operands.PayloadWindow`.
+fn dataWordCount(self: InstView) u32 {
+    return switch (InstSchema.dataForm(self.tag())) {
+        inline else => |form| @intCast(
+            (@sizeOf(@FieldType(Air.Inst.Data, @tagName(form))) + @sizeOf(u32) - 1) / @sizeOf(u32),
+        ),
+    };
+}
+
+/// A fixed extra header is a candidate only when it contains at least one `Air.Inst.Ref`; headers
+/// made only of counts, flags and interned indices are not ref windows.
+fn fixedHeader(self: InstView) ?AuditWindow {
+    return switch (InstSchema.payloadForm(self.tag())) {
+        .data,
+        .pl_op_call_args,
+        .ty_pl_aggregate,
+        .ty_pl_asm,
+        .ty_pl_shuffle_one,
+        .ty_pl_shuffle_two,
+        .ty_pl_block,
+        .ty_pl_dbg_inline_block,
+        .pl_op_cond_br,
+        .pl_op_try,
+        .pl_op_switch,
+        => null,
+        .ty_pl_bin => headerWindow(self.tyPl().payload, Air.Bin),
+        .pl_op_bin => headerWindow(self.plOp().payload, Air.Bin),
+        .ty_pl_vector_cmp => headerWindow(self.tyPl().payload, Air.VectorCmp),
+        .ty_pl_struct_field => headerWindow(self.tyPl().payload, Air.StructField),
+        .ty_pl_try_ptr => headerWindow(self.tyPl().payload, Air.TryPtr),
+        .ty_pl_field_parent_ptr => headerWindow(self.tyPl().payload, Air.FieldParentPtr),
+        .ty_pl_cmpxchg => headerWindow(self.tyPl().payload, Air.Cmpxchg),
+        .pl_op_atomic_rmw => headerWindow(self.plOp().payload, Air.AtomicRmw),
+        .ty_pl_union_init => headerWindow(self.tyPl().payload, Air.UnionInit),
+        .vector_store_elem_bin => headerWindow(self.vectorStoreElem().payload, Air.Bin),
+        .ty_pl_z_spawn => headerWindow(self.tyPl().payload, Air.ZSpawn),
+    };
+}
+
+fn headerWindow(off: u32, comptime Header: type) ?AuditWindow {
+    if (comptime !headerHasRef(Header)) return null;
+    return .{
+        .source = .extra,
+        .off = off,
+        .len = @intCast(AirView.headerWordCount(Header)),
+        .role = .operand_ref,
+    };
+}
+
+fn headerHasRef(comptime Header: type) bool {
+    for (@typeInfo(Header).@"struct".fields) |field| {
+        if (field.type == Air.Inst.Ref) return true;
+    }
+    return false;
+}
+
+fn refWindow(window: anytype, comptime role: AuditWindowRole) AuditWindow {
+    return .{ .source = .extra, .off = window.off, .len = window.len, .role = role };
+}
+
+fn indexWindow(window: IndexWindow) AuditWindow {
+    return .{ .source = .extra, .off = window.off, .len = window.len, .role = .index };
+}
+
+fn maskWindow(window: anytype) AuditWindow {
+    return .{ .source = .extra, .off = window.off, .len = window.len, .role = .mask };
+}
+
 pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     const view = instView(sema, inst);
     const inst_tag = view.tag();
@@ -740,6 +900,101 @@ test "data decodes the member the schema names" {
         .no_op => {},
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "audit windows cover data, fixed records and bodies" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // TryPtr { ptr=7, body_len=1 } followed by one body member.
+    try sema.air_extra.appendSlice(gpa, &.{ 7, 1, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(5),
+        .payload = 0,
+    } } });
+
+    var windows: std.ArrayListUnmanaged(AuditWindow) = .empty;
+    defer windows.deinit(gpa);
+    var collect: AuditCollect = .{ .gpa = gpa, .windows = &windows };
+    try instView(&sema, @enumFromInt(0)).forEachAuditWindow(&collect, AuditCollect.add);
+
+    try std.testing.expectEqualSlices(AuditWindow, &.{
+        .{ .source = .data, .off = 0, .len = 2, .role = .operand_ref },
+        .{ .source = .extra, .off = 0, .len = 2, .role = .operand_ref },
+        .{ .source = .extra, .off = 2, .len = 1, .role = .index },
+    }, windows.items);
+}
+
+test "audit windows cover trailing reference tables" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // Call { args_len=2 } followed by two argument refs.
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 10, 11 });
+    try sema.air_instructions.append(gpa, .{ .tag = .call, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(12),
+        .payload = 0,
+    } } });
+
+    var windows: std.ArrayListUnmanaged(AuditWindow) = .empty;
+    defer windows.deinit(gpa);
+    var collect: AuditCollect = .{ .gpa = gpa, .windows = &windows };
+    try instView(&sema, @enumFromInt(0)).forEachAuditWindow(&collect, AuditCollect.add);
+
+    try std.testing.expectEqualSlices(AuditWindow, &.{
+        .{ .source = .data, .off = 0, .len = 2, .role = .operand_ref },
+        .{ .source = .extra, .off = 1, .len = 2, .role = .operand_ref },
+    }, windows.items);
+}
+
+test "audit windows cover switch prongs" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // Same layout as the switch payload test: two cases and an else body.
+    try sema.air_extra.appendSlice(gpa, &.{
+        2, 1, // SwitchBr {cases_len=2, else_body_len=1}
+        0, // hint bag
+        1, 1, 2, // case 0 header
+        3, // item
+        4, 5, // range
+        6, 7, // body
+        0, 0, 1, // case 1 header
+        8, // body
+        9, // else body
+    });
+    try sema.air_instructions.append(gpa, .{ .tag = .switch_br, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(10),
+        .payload = 0,
+    } } });
+
+    var windows: std.ArrayListUnmanaged(AuditWindow) = .empty;
+    defer windows.deinit(gpa);
+    var collect: AuditCollect = .{ .gpa = gpa, .windows = &windows };
+    try instView(&sema, @enumFromInt(0)).forEachAuditWindow(&collect, AuditCollect.add);
+
+    try std.testing.expectEqualSlices(AuditWindow, &.{
+        .{ .source = .data, .off = 0, .len = 2, .role = .operand_ref },
+        .{ .source = .extra, .off = 6, .len = 1, .role = .non_operand_ref },
+        .{ .source = .extra, .off = 7, .len = 2, .role = .non_operand_ref },
+        .{ .source = .extra, .off = 9, .len = 2, .role = .index },
+        .{ .source = .extra, .off = 14, .len = 0, .role = .non_operand_ref },
+        .{ .source = .extra, .off = 14, .len = 0, .role = .non_operand_ref },
+        .{ .source = .extra, .off = 14, .len = 1, .role = .index },
+        .{ .source = .extra, .off = 15, .len = 1, .role = .index },
+    }, windows.items);
 }
 
 test "payload decodes fixed extra records" {

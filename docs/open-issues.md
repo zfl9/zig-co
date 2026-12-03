@@ -197,8 +197,10 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`Switch`/
   `SwitchCase` 与 `switch_br`/`loop_switch_br` 的 case items/ranges/body 及 else body；items/
   ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。视图层已拆为
-  `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计、
-  `Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
+  `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计已落
+  只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView` 单测覆盖），
+  尚未接入 `scanMissedRefs`；`Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，
+  未决定。落地时同步
   `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
 ### SuspensionGraph 查询接口的表示边界
