@@ -10,10 +10,12 @@
 本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
 运行时调试信息一条在 load 条目之后单列。
 
-**当前处理顺序（用户裁定 2026-12-01）**：zfn 调试信息。计数口径的只读仪器、preheader 之后的二次
-收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组、`alloc` 的同段单 store load 转发、通用
-`cleanup_entry` 锚点（单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、
-交付恢复点的 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+**当前处理顺序（用户裁定 2026-12-01；2026-12-03 调整为 load 主线收口后进入 zfn 调试）**：
+`value_container` 的 cleanup reader 共享（load 主线收口）→ zfn 调试信息。计数口径的只读仪器、
+preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组、`alloc` 的同段单
+store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 owning zcall 证明）与非 reader 锚点
+（条件分支的 `branch`、交付恢复点的 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为
+后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
@@ -27,9 +29,9 @@
   不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
   range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
-- `param-load` 现在覆盖参数的全部 reader（含 cleanup），值容器的读回 load 与 `alloc` 的用户
-  load 不在事件口径内；两者的 load 数由 pre-opt IR 门钉住（`value-container-load`／`alloc-load`），
-  事件化仍单独记在最后一节。
+- `param-load` 现在覆盖参数的全部 reader（含 cleanup）；值容器的读回 load 与 `alloc` 的用户
+  load 也已事件化（`value-container-load` 报 `(readers, loads, anchor_kind)`，`alloc-load` 报
+  `(readers, loads)`），两个门同时读 pre-opt IR 与事件：IR 钉住槽上的 load 条数与使用者。
 
 ### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
 
@@ -53,6 +55,8 @@
   `value-container-load` 现有形状只覆盖普通 body，新增 cleanup 形状时要按 cancel target 块定位。
   语义钉子已转正：`tests/cancel-cleanup-value-container-read.zig`（运行时值），load 数钉待实现时补。
 - **边界**：形 cleanup 行已并入 `param-load` 的 `anchor_kind=cleanup_entry`；`resume_value` 的 cleanup reader 不可构造。
+- **顺序**：本项是 load 主线收口的最后一项，完成后才进入 zfn 运行时调试信息；`alloc` 多 store
+  不在本项内（判词与重开判据在 `closed-issues.md`）。
 
 ### cancel cleanup 去特殊化：作为常规 body 前移
 
