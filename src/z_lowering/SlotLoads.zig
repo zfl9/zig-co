@@ -309,7 +309,7 @@ const LoadSummary = struct {
     use_count: u32,
     load_count: u32,
     /// The entry load this insertion laid down, when one exists. The parameter source sweeps the
-    /// body's remaining use_count into it; every other source has no entry anchor and leaves it null.
+    /// body's remaining readers into it; every other source has no entry anchor and leaves it null.
     entry_load: ?Air.Inst.Index = null,
 };
 
@@ -499,7 +499,7 @@ pub fn insertSlotLoads(
     if (entry_members.items.len != 0) {
         // One entry load serves every ordinary group, including the ones whose preheader proof
         // succeeded: the load is one instruction in the prologue material, before the entry
-        // dispatch, and the source proved the spec already holds this drive's value. A group that
+        // dispatch, and the source proved the slot already holds this drive's value. A group that
         // keeps its own load beside it pays a second read of the same value. Ownership of each
         // member list moves into the entry group, and an absorbed group lays nothing down.
         for (groups.groups.items) |*group| {

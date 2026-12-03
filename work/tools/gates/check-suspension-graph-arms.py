@@ -29,7 +29,7 @@ never hands to Liveness -- the fork's own `z_*` tags and the two `inferred_alloc
 
 Three equivalences then close the loop:
 
-  * the derived container set must equal `TagSets.body_container_tags`, the table the emitter also walks, so a
+  * the derived container set must equal `TagSets.body_container`, the table the emitter also walks, so a
     tag added to one side only fails;
   * the graph's outer `switch (tag)` must carry exactly
     `(container - lowered try) + branch + terminator + {z_yield, z_call}` arms;
@@ -39,7 +39,7 @@ Three equivalences then close the loop:
 The four lowered-try containers are excluded from the graph's arm set on purpose: a lowered try is
 laid down as a flag/payload stand-in pair, and the constructor gives the pair its edges from
 `lowered_try_of` before the tag switch. The exclusion is checked the other way (each must still be a
-`TagSets.body_container_tags` member and a Liveness container), so a tag dropped from the table without being
+`TagSets.body_container` member and a Liveness container), so a tag dropped from the table without being
 dropped here fails.
 
 Usage:
@@ -68,7 +68,7 @@ from zig_source_ast_client import (  # noqa: E402
     load_file,
 )
 
-CONTAINER_LIST = "body_container_tags"
+CONTAINER_LIST = "body_container"
 # The pass's suspend-point table; the graph's arm switch must name exactly these tags.
 SUSPEND_LIST = "suspend_point"
 
@@ -306,9 +306,9 @@ def main() -> int:
     if containers != declared:
         only_table = sorted(containers - declared)
         only_liveness = sorted(declared - containers)
-        print("TagSets.body_container_tags and upstream's container arms disagree: %d vs %d" % (len(containers), len(declared)))
+        print("TagSets.body_container and upstream's container arms disagree: %d vs %d" % (len(containers), len(declared)))
         if only_table:
-            print("  only in TagSets.body_container_tags: %s" % ", ".join(only_table))
+            print("  only in TagSets.body_container: %s" % ", ".join(only_table))
         if only_liveness:
             print("  only in upstream's container arms: %s" % ", ".join(only_liveness))
         print("a container the graph does not know drops its whole body from the graph")

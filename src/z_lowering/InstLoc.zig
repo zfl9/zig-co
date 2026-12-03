@@ -1,11 +1,11 @@
 //! Instruction location and write-back in the lowering pass.
 //!
-//! The locatable body set is `(TagSets.body_container_tags - {try, try_cold, try_ptr, try_ptr_cold})
+//! The locatable body set is `(TagSets.body_container - {try, try_cold, try_ptr, try_ptr_cold})
 //! ∪ {z_call}`: a try body is not a located instruction body -- its members belong to a path the
 //! emitter lays down from the try payload, and a write-back that guessed its header shape would
 //! rewrite a body nobody located -- and a cancel cleanup is hosted by the `z_call` site whose
 //! cancel arm enters it, not by a value container. Both walkers must reach exactly this set, which
-//! `check-body-container-lockstep.py` derives from `TagSets.body_container_tags` rather than from a list an
+//! `check-body-container-lockstep.py` derives from `TagSets.body_container` rather than from a list an
 //! author maintains.
 //!
 //! Read-only up to `writeBodyAt`: locating hands out `InstLoc` values (plain offsets and enums),

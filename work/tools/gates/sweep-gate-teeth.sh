@@ -828,7 +828,7 @@ old = "    .switch_br, .loop_switch_br, .dbg_inline_block,\n};"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,\n};", 1))
 PY
-expect_red body 'TagSets.body_container_tags is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
+expect_red body 'TagSets.body_container is missing' python3 "$TOOLS/check-body-container-lockstep.py" \
     --file "$T/body/z_lowering.zig"
 
 # 4b. body containers: both InstLoc locators drop the cleanup-host arm. The compiler cannot catch
@@ -1528,7 +1528,7 @@ PY
 expect_red graph_arm_helper 'cannot classify: analyzeInstFence' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --liveness "$T/graph_arm_helper/Liveness.zig"
 
-# 34e. suspension-graph arms: `TagSets.body_container_tags` drifting from upstream's container arms. The table
+# 34e. suspension-graph arms: `TagSets.body_container` drifting from upstream's container arms. The table
 # is the emitter's own list; a container only it knows drops a body from the graph, and a container
 # only Liveness knows is laid down as if it had no body.
 clone_lowering graph_arm_table
@@ -1539,7 +1539,7 @@ old = "    .switch_br, .loop_switch_br, .dbg_inline_block,"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "    .switch_br, .loop_switch_br,", 1))
 PY
-expect_red graph_arm_table 'TagSets.body_container_tags and upstream' \
+expect_red graph_arm_table 'TagSets.body_container and upstream' \
     python3 "$TOOLS/check-suspension-graph-arms.py" --file "$T/graph_arm_table/z_lowering.zig"
 
 # 35. role coverage: a classified tag removed from `useRole`. The walker still covers it, and the

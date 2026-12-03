@@ -533,7 +533,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # four families from upstream itself: `Liveness.analyzeInst`'s arms already say which instruction owns
 # a body, which names a non-child target and which does not continue, and an `analyzeInst` helper the
 # gate does not know is red instead of ignored. The derived container set must equal
-# `TagSets.body_container_tags`, every tag must appear in exactly one arm, and the graph's arms must be exactly
+# `TagSets.body_container`, every tag must appear in exactly one arm, and the graph's arms must be exactly
 # (container - lowered try) + branch + terminator + the two suspend tags
 # (work/tools/gates/check-suspension-graph-arms.py).
 gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"

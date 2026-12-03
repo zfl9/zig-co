@@ -307,7 +307,7 @@ promotion / spill / placement"五行就是这张表。
 
 | 漂移面 | 门 | 判定口径 |
 |---|---|---|
-| 容器枚举三处（`TagSets.body_container_tags` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
+| 容器枚举三处（`TagSets.body_container` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
 | 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | arm 与 `payload` 逐 tag 对表 |
 | AIR 载荷窗口表（`PayloadWindow`）漂移 | `air-data` | doc 表 ＋ walker arm ＋ writer site 三方 |
 | 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
@@ -373,7 +373,7 @@ promotion / spill / placement"五行就是这张表。
 - **第一处**：`singleValueRef` 的 doc——它把"零位"与"一值"两条路的差别写清了。
 
 #### `TagSets.zig`（181 行，6 pub）
-- **职责**：五个 tag 集合（`body_container_tags`、`non_register`、`emits_nothing`、`reads_nothing`、`kept_void`）
+- **职责**：五个 tag 集合（`body_container`、`non_register`、`emits_nothing`、`reads_nothing`、`kept_void`）
   ＋ 编译期审计（`assertSubset`/`assertDisjoint`）。`count = 221` 让上游新增 tag 时 build 失败。
 - **不做**：判据本身。集合是**问题的名字**，回答在 emitter/prologue 里。
 - **牵动**：`tag-placement`、`role-coverage`、`body-containers`。
@@ -629,7 +629,7 @@ promotion / spill / placement"五行就是这张表。
 - **不做**：判据。它回答"在哪、怎么原位改写"，不回答"该不该改写某条指令"。
 - **牵动**：`body-containers`（`locateNextExpansionRec`/`locateInstRec` 必须到达同一组 body-hosting tag，
   并且都委托 `singleBodyWindow`）。
-- **第一处**：模块 doc 的 `(TagSets.body_container_tags − {try*}) ∪ {z_call}` 那条集合算术，以及 `InstLoc` 字段里的
+- **第一处**：模块 doc 的 `(TagSets.body_container − {try*}) ∪ {z_call}` 那条集合算术，以及 `InstLoc` 字段里的
   `key: BodyKey`——第二标识与 `BodyTree.BodyInfo` 同编码，所以定位器与体树不会把同一个 arm 编成两个号。
 - **易误判**：两个 walker 的遍历契约相同（都是"进入一个体、比较它的成员"，宿主字段沿递归下传），
   `locateBody` 因此不需要先单独扫一遍 main body；`findNextExpansion` 的旧名与它"只返回指令、位置靠
@@ -653,7 +653,7 @@ promotion / spill / placement"五行就是这张表。
 
 这一节回答"同一类缺陷会出现在哪些文件"。它们都是**跨文件对表**才能发现的形状：
 
-1. **tag 集合的四个副本**：`TagSets.body_container_tags` / `AirView.childrenOf` / `Emitter.emitBody` /
+1. **tag 集合的四个副本**：`TagSets.body_container` / `AirView.childrenOf` / `Emitter.emitBody` /
    `EmissionOrder.recordBody`。漏一处，后果按 `check-body-container-lockstep.py` 的 doc 分四档，
    最安静的一档是把 container 当叶子透传给后端。
 2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `AllocStorage.useRole`

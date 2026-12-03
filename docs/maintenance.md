@@ -132,10 +132,10 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `TagSets.body_container_tags`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
+- `TagSets.body_container`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
-  `(TagSets.body_container_tags - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
+  `(TagSets.body_container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
   InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
@@ -143,7 +143,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `SuspensionGraph.build`：为 tag 写后继边（body 首位、`join_label_of`、`repeat` 回边、`switch_dispatch`
   回 head 等）。没有边的 tag 会静默终止路径，而不是报错。`check-suspension-graph-arms.py` 从上游
   `Air/Liveness.zig` 的 `analyzeInst` 臂派生控制流集合（container/branch/terminator 三类 helper）：
-  未知 helper 直接红，派生 body container 集必须等于 `TagSets.body_container_tags`，图的臂必须恰好是
+  未知 helper 直接红，派生 body container 集必须等于 `TagSets.body_container`，图的臂必须恰好是
   （container − lowered try）+ branch + terminator + 两个挂起点，且每个 tag 只能被一条臂回答。
 - 新增携带 Ref 操作数的 tag 时再看两张角色表：`AllocStorage.useRole` 与 `Flow.classify`。两表都不
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`

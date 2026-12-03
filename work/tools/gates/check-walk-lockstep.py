@@ -1026,7 +1026,7 @@ def main(argv: list[str]) -> int:
               f"{MIN_BODY_TAGS}", file=sys.stderr)
         return 1
     body_tree = body_tree_tags(lower_file)
-    emitter_body = declared_tag_list(lower_file, "const body_container_tags = ")
+    emitter_body = declared_tag_list(lower_file, "const body_container = ")
     for name, tags in (("body tree", body_tree), ("emitter", emitter_body)):
         missing = sorted(upstream_body - tags)
         extra = sorted(tags - upstream_body)

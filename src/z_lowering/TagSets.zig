@@ -15,7 +15,7 @@ pub const count: usize = 221;
 const tag_slot_count = @typeInfo(Air.Inst.Tag).@"enum".fields.len;
 
 /// Tags that own a child body and a join position.
-const body_container_tags = [_]Air.Inst.Tag{
+const body_container = [_]Air.Inst.Tag{
     .block,     .loop,           .cond_br,          .@"try", .try_cold, .try_ptr, .try_ptr_cold,
     .switch_br, .loop_switch_br, .dbg_inline_block,
 };
@@ -146,9 +146,9 @@ comptime {
     // The sets answer different questions, so their relationships are the claim: containers are
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
-    assertUnique("body_container_tags", &body_container_tags);
+    assertUnique("body_container", &body_container);
     assertUnique("non_register", &non_register);
-    assertDisjoint("body_container_tags", &body_container_tags, "non_register", &non_register);
+    assertDisjoint("body_container", &body_container, "non_register", &non_register);
     assertSubset("suspend_point", &suspend_point, "non_register", &non_register);
     assertSubset("reads_nothing", &reads_nothing, "emits_nothing", &emits_nothing);
     assertSubset("emits_nothing", &emits_nothing, "non_register", &non_register);
@@ -187,7 +187,7 @@ comptime {
 /// True for the tags that own a child body and a join position. Mirrors BodyTree's walk
 /// registration, so a container the body tree tabled always gets a join label.
 pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
-    return contains(&body_container_tags, tag);
+    return contains(&body_container, tag);
 }
 
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside
