@@ -481,6 +481,65 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 - **验收**：`role-coverage`、`alloc-storage-reach` 与 `alloc-load` 保持绿；新增 tag 时先看
   `role-coverage` 红，再补同段/跨段用例恢复。本轮未跑，不作为通过结论。
 
+### 类型查询 builtin 的值操作数：调研完成，暂不实施
+
+- **裁定（用户裁定 2026-12-04）**：先调研记档，后续再处理；本条不改变文首的当前处理顺序。动机是去掉
+  `@sizeOf(@TypeOf(x))`、`@typeInfo(@TypeOf(x))` 这类只说明“问的是哪个类型”的嵌套，像 C/C++ 的
+  `sizeof expr` 一样直接按值提问。
+- **现状（2026-12-04 探针，stage3 指纹 `cd57de9a726134fa27a3736c2cc94e104953e0ff8e881e22f6e0910a1f7cd754`）**：
+  `lib/std/zig/BuiltinFn.zig` 只登记 builtin 名字与参数个数，不记“参数必须是 type”。限制来自
+  `lib/std/zig/AstGen.zig` 的 `builtinCall`：`simpleUnOpType`、`hasDeclOrField`、`offsetOf` 和 `.FieldType`
+  臂调 `typeExpr`，后者经 `coerced_type_ri` 把实参强制成 `type_type`，因此非 type 值在 AstGen 就被拒
+  （`@sizeOf(value)` 实测报 `expected type 'type', found 'u32'`）。`@typeName` 是例外：它走 `simpleUnOp`
+  的 `.rl = .none`，实参原样进 ZIR，由 `src/Sema.zig` 的 `zirTypeName` 用 `resolveType` 拒绝。
+  其余九个 handler 同样以 `resolveType` 取操作数。`@field(lhs: anytype, ...)` 已经接受值（实测编译通过），
+  是本改动的现成先例。
+- **纳入范围（10 个纯查询）**：
+
+  | builtin | 当前 AstGen 入口 | 当前 Sema handler | 值操作数的等价写法 |
+  |---|---|---|---|
+  | `@typeInfo` | `simpleUnOpType` → `typeExpr` | `zirTypeInfo` | `@typeInfo(@TypeOf(x))` |
+  | `@sizeOf` | `simpleUnOpType` → `typeExpr` | `zirSizeOf` | `@sizeOf(@TypeOf(x))` |
+  | `@bitSizeOf` | `simpleUnOpType` → `typeExpr` | `zirBitSizeOf` | `@bitSizeOf(@TypeOf(x))` |
+  | `@alignOf` | `simpleUnOpType` → `typeExpr` | `zirAlignOf` | `@alignOf(@TypeOf(x))` |
+  | `@typeName` | `simpleUnOp`（已是原样操作数） | `zirTypeName` | `@typeName(@TypeOf(x))` |
+  | `@FieldType` | `.FieldType` 臂 → `typeExpr` | `zirFieldTypeRef` | `@FieldType(@TypeOf(x), "f")` |
+  | `@hasField` | `hasDeclOrField` → `typeExpr` | `zirHasField` | `@hasField(@TypeOf(x), "f")` |
+  | `@hasDecl` | `hasDeclOrField` → `typeExpr` | `zirHasDecl` | `@hasDecl(@TypeOf(x), "f")` |
+  | `@offsetOf` | `offsetOf` → `typeExpr` | `zirOffsetOf` | `@offsetOf(@TypeOf(x), "f")` |
+  | `@bitOffsetOf` | `offsetOf` → `typeExpr` | `zirBitOffsetOf` | `@bitOffsetOf(@TypeOf(x), "f")` |
+
+  后五个的第二参数仍是 comptime 字段名，形状与参数个数都不变。
+- **统一判词**：操作数是 type 值时保持现有语义（`const T: type = u32; @sizeOf(T)` 仍是 4，而不是问
+  `@sizeOf(type)`）；否则取该值的静态类型（`sema.typeOf`），等价于在调用点手写 `@TypeOf(value)`。
+  不做解引用、peer type coercion、optional/error-union 拆包：指针值问到的就是指针类型；`anytype`
+  实例化带来的 generic poison 要走现有诊断，不得变成 unwrap panic。这条规则只放宽上述 10 个 builtin
+  的操作数，不放宽普通 `comptime T: type` 形参，也不改全局 `typeExpr`——
+  `test/cases/compile_errors/struct_init_passed_to_type_param.zig` 钉住的“结构体值不能进 type 形参”仍在。
+- **不纳入**：`@TypeOf` 本身已是 value→type；`@field` 已接受值；`@Type`／`@This`／`@Frame` 不是“对类型提问”
+  （`@Frame` 收的是函数值）。`@as`、cast/`@bitCast`／`@ptrCast` 族、`@Vector`、`@atomicLoad`／
+  `@atomicStore`／`@atomicRmw`、`@cmpxchg*`、`@select`、`@shuffle`、`@mulAdd`、`@cVaArg`、`@extern`、
+  `@unionInit`、`@splat`、`@fieldParentPtr`、`@errorCast` 的 type 参数决定结果类型、实参 coercion 或 ABI；
+  在那里放一个值会产生“它是操作数还是只用来提供类型”的第二套约定。想少写那些类型是“推断/省略参数”的
+  另一个议题，不借本次人体工学夹带。
+- **候选实现（未实施）**：
+  1. AstGen：把 `simpleUnOpType`（四个消费者）、`hasDeclOrField`（两个）、`offsetOf`（两个）和 `.FieldType`
+     臂的 `typeExpr` 改成 `.rl = .none` 的 `expr`；`@typeName` 无需改 AstGen。保留实参诊断位置，尤其
+     `zirTypeInfo` 当前用调用节点，要改用 `builtinCallArgSrc(inst_data.src_node, 0)` 指向第一个实参。
+  2. Sema：加一个共享 resolver（实现时定名），先 `resolveInst`；静态类型是 `type` 时走现有 `analyzeAsType`
+     路径，否则返回 `sema.typeOf(inst)`；generic poison 复用 `resolveDestType` 的 `genericPoisonReason`
+     说明。十个 handler 统一用它取代各自的 `resolveType`。
+  3. ZIR/AIR 不新增 tag 或 payload，只放宽这十个操作数的含义；`zir-lockstep` 与 `air-data` 应保持绿。
+- **文档与账同步（实现时）**：`doc/langref.html.in` 的十个签名要从 `type` 改成值或类型的描述；
+  `docs/fork-divergence.md` 按非 z 语言面差异的口径新增一行（与 `for` 迭代器协议同域），
+  `docs/port-checklist.md` 同步上游合并检查点；用户向描述若需要，进 `z-guide.md`。
+- **验收（实现时）**：每个 builtin 都有值形式与现有 `@TypeOf` 包裹形式的等价断言，并覆盖运行期值（静态类型
+  已知）、编译期容器、`const T: type` 的旧语义、指针值不解引用、`anytype` generic poison 的良构拒绝；
+  诊断指到第一个实参。`run-tests`、`run-reject`、`run-unit`、`gates.sh` 与 `zir-lockstep` 保持绿；
+  上游 `test/cases/compile_errors` 里钉“类型位置不是 type”的 fixture 逐条复核，只有经确认的新语义才同步
+  钉子，禁止为让实现变绿而改测试期望（测试纪律见 `conventions.md` §3）。本条只有调研，未跑全量，不构成
+  新水线。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
