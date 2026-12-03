@@ -451,7 +451,7 @@ load（`PlanTables.CallResultTarget`），不在本节射程内；值容器的�
 - **信号 5**（同 body crossing user 大多成对跨挂起点）：语料里同段共享 23 组、跨挂起点必须拆开的
   两组（两条 `*_between` 钉子），所以规则 A 的收益不是零。
 
-## 12. cleanup body 的帧槽 reader：单写槽已接入，`value_container` 仍 open
+## 12. cleanup body 的帧槽 reader：单写槽与 `value_container` 都已接入
 
 cleanup body 由 cancel arm 进入，不在共享图的射程内：现有图没有 cancel 边，`anchorDominatesReader`
 对 cleanup reader 按不同域拒绝，所以“把 cleanup 读并入写点所在的组”永远不成立——两条插入路径改成
@@ -466,9 +466,14 @@ reader 不可构造）。读数：`cancel-cleanup-spill-arm-reads` 与 `cancel-c
 的 `loads` 各 4→3（一个 body 的两条臂共读首成员一条），`cancel-cleanup-call-result-inner-loop` 静态
 不变、但 cleanup 那条 load 从环体移到 entry（每次任务 4 次执行变 1 次）。
 
-仍 open 的是 `value_container`：它的“每路径单写、多个静态投递点”模型要按投递点证明
-“所有投递都在 cleanup 站点之前”，比单写点的支配查询多一层；`alloc` 的多 store 形状同样不在这个枚举
-里。判词与验收在 `open-issues.md` 的“cleanup body 的帧槽 reader 共享”条（已缩到这两个来源）。
+`value_container` 的槽是“每路径单写、多个静态投递点”，不能套单写点的支配查询：cleanup body
+没有挂起点，且每 task 至多进入一次，只要 `SlotWrite.deliveries` 里没有任何投递落在 cleanup body
+内，槽从 entry 到每个 reader 之间就不会改变，一条 entry load 即可服务两臂与 body 内环
+（`CleanupProof.deliveries_outside_cleanup`）。cleanup 体内有投递时 proof 拒绝，退回 body 分组。
+读数：`cancel-cleanup-value-container-two-reads` 的 cleanup 两臂 `(4,3)`，反例
+`cancel-cleanup-value-container-inner-delivery` 的 cancel/normal clone 各 `(2,2)`。规则在
+`maintenance.md` §1.2.9 与源码注释；读数在 `perf-baseline.md` §2.57；`alloc` 多 store 的判词仍在
+`closed-issues.md`。
 
 ## 13. 与 `open-issues.md` 的关系
 

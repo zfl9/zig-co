@@ -7,15 +7,14 @@
 
 ## 1. 当前 open 条目
 
-本节记录当前 open 事项。load 放置评估留下的事项待逐条讨论判据与处理顺序，共同背景如下；
-运行时调试信息一条在 load 条目之后单列。
+本节记录当前 open 事项。load 放置评估留下的事项已收口；运行时调试信息一条单列，通用 load 引擎的
+边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 调整为 load 主线收口后进入 zfn 调试）**：
-`value_container` 的 cleanup reader 共享（load 主线收口）→ zfn 调试信息。计数口径的只读仪器、
-preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame` 共同锚点分组、`alloc` 的同段单
-store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 owning zcall 证明）与非 reader 锚点
-（条件分支的 `branch`、交付恢复点的 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为
-后续重开方向。
+zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
+共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
+（单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
+`delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
@@ -23,40 +22,16 @@ store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   `SlotWrite`／`SlotAvailability` 模型，body／cycle_container／entry／cleanup_entry／branch 五个锚点）。
   两条路径共用 `partitionReaders`、`appendCleanupGroup` 与两个合成锚点的判据：
   cleanup body 的 reader 不与域外 reader 共组，可用性由来源的 `CleanupProof` 给出（形参
-  `unconditional`、单写点来源 `write_dominates_site`、resume value `none`）。`value_container` 的同
-  body 共同锚点走 `serveSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；它的 cleanup
-  reader 仍 per-reader。`alloc` 的用户 load 走 `BodyPrologue.forwardAllocLoads` 的窄 store-load 转发，
-  不经过组表。
+  `unconditional`、单写点来源 `write_dominates_site`、`value_container` 的
+  `deliveries_outside_cleanup`、resume value `none`）。`value_container` 的同 body 共同锚点走
+  `serveSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；cleanup reader 在投递都在
+  cleanup body 之外时共读 cleanup entry 一条 load。`alloc` 的用户 load 走
+  `BodyPrologue.forwardAllocLoads` 的窄 store-load 转发，不经过组表。
 - 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
-  range 换动态次数的例外。下面的“候选修法”按这个目标写，是否采纳仍待逐条讨论。
+  range 换动态次数的例外。
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup）；值容器的读回 load 与 `alloc` 的用户
   load 也已事件化（`value-container-load` 报 `(readers, loads, anchor_kind)`，`alloc-load` 报
   `(readers, loads)`），两个门同时读 pre-opt IR 与事件：IR 钉住槽上的 load 条数与使用者。
-
-### cleanup body 的帧槽 reader 共享：`value_container` 与多 store `alloc`
-
-- **现状**：单写槽的 cleanup 读已落地：`register_value` 与 `call_result` 的 `.stack`／`.frame` 挡位
-  在“写点支配 owning zcall”成立时，整个 cleanup body 的 reader（含 `if` 两臂与 body 内循环）共读
-  首成员的一条 `cleanup_entry` load；形参仍走 `unconditional` 与 entry load 复用。**仍 open 的是**
-  `value_container`：它的 cleanup reader 继续 per-reader（`serveSlotReads` 只接受“全部 reader 在同一个
-  普通 body、全部投递在最早 reader 之前”），`alloc` 的多 store 形状也不在这个枚举里（单 store alloc
-  走 `forwardAllocLoads` 的同段转发，cleanup 体内不在其判据内）。
-- **机理**：`value_container` 的槽是“每路径单写、多个静态投递点”，cleanup 的可用性因此不是一条写点
-  支配查询，而是“每个能到达投递点的路径都在 owning zcall 之前投递过，且 cleanup 体内没有第二次
-  投递”。cancel arm 不在共享图里（`SuspensionGraph` 故意没有 cancel 边），现有 `serveSlotReads` 的
-  段证明无法覆盖跨域的组合；`alloc` 多 store 需要 reaching-definition 分析，判断 cleanup entry 时
-  哪一次 store 的值仍在槽里。
-- **候选修法**：沿用已落地的 `partitionReaders` + `appendCleanupGroup`，只把 `CleanupProof` 扩成
-  `value_container` 的投递证明（例如“最早读者所在的普通 body 的每个驱动前驱都经过一次投递，且
-  owning zcall 支配该 body 的入口”），不新建 overlay 图。`alloc` 多 store 先不纳入，除非出现成对
-  读数说明值得做 reaching-definition。
-- **验收与钉子**：正例：`const c = ...` 投递在 defer 之前、cleanup 读 `c` 两次 → cleanup entry 一条
-  load；反例：cleanup 体内投递（写点在入口之后）仍 per-reader。门要同时读 pre-opt IR 与 load 事件；
-  `value-container-load` 现有形状只覆盖普通 body，新增 cleanup 形状时要按 cancel target 块定位。
-  语义钉子已转正：`tests/cancel-cleanup-value-container-read.zig`（运行时值），load 数钉待实现时补。
-- **边界**：形 cleanup 行已并入 `param-load` 的 `anchor_kind=cleanup_entry`；`resume_value` 的 cleanup reader 不可构造。
-- **顺序**：本项是 load 主线收口的最后一项，完成后才进入 zfn 运行时调试信息；`alloc` 多 store
-  不在本项内（判词与重开判据在 `closed-issues.md`）。
 
 ### cancel cleanup 去特殊化：作为常规 body 前移
 
@@ -70,8 +45,8 @@ store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
   cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
 - **状态**：只记录方向，待逐条分析；不是已决定方案。
-- **裁定（用户裁定 2026-12-01）**：暂不实施；先按窄查询推进通用 `entry`／`cleanup_entry` 与 cleanup
-  reader 共享。重开时按上面的待分析项逐条举证。
+- **裁定（用户裁定 2026-12-01）**：暂不实施；通用 `entry`／`cleanup_entry` 与 cleanup reader 共享已
+  按窄查询收口。重开时按上面的待分析项逐条举证。
 
 ### 通用 load 引擎：单写槽的边界
 
@@ -91,15 +66,16 @@ store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
   | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 是（早于 defer 的已完成调用；写点支配 owning zcall） |
   | call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
-  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 否（仍 per-reader；见上一条） |
+  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 是（投递都在 cleanup body 之外时；`deliveries_outside_cleanup`） |
   | alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
   | alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（多 store；cleanup 体内 store 也不可） |
   | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
 
-- **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；
-  `call_result` 的 `.direct` loop-switch 槽在环内被重写，不能提到环前；`alloc` 的单 store 形状已由
-  `forwardAllocLoads` 做同段 load 转发，多 store 仍需要 reaching-definition／别名分析；loop-switch operand
-  的 head load 是多写槽的当前值，不是单写槽的共享 load。
+- **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；它的
+  cleanup reader 走独立的 `deliveries_outside_cleanup` 证明，不套单写引擎。`call_result` 的 `.direct`
+  loop-switch 槽在环内被重写，不能提到环前；`alloc` 的单 store 形状已由 `forwardAllocLoads` 做同段
+  load 转发，多 store 仍需要 reaching-definition／别名分析；loop-switch operand 的 head load 是多写槽
+  的当前值，不是单写槽的共享 load。
 - **其他 load**：`TaskDrive`／`TaskHead` 的 state／entry／alloc_align／cancel load 是可变外部字段，
   每 drive 或每检查一次，不进这个引擎；delivery 目的地的 param 重读属于 param 源，只有 entry/prologue
   load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
@@ -112,16 +88,18 @@ store load 转发、通用 `cleanup_entry` 锚点（单写槽的写点支配 own
   （`groupsReadTwice`）；没有路径读到两组的形状仍各留一条（兄弟臂判词）。
   只有 preheader 是主动的频率例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
 - **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
-  value_container 是“每路径单写”的扩展；`alloc` 的单 store 形状另走一条不共享、只前向替换的窄规则；
-  其余来源先要有新的写点模型，不能按单一 def 硬套。
+  value_container 是“每路径单写”的扩展（同 body 共同锚点 + cleanup entry 投递证明）；`alloc` 的单
+  store 形状另走一条不共享、只前向替换的窄规则；其余来源先要有新的写点模型，不能按单一 def 硬套。
 
 已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
 reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
-在动态次数上已经最优。cleanup body 的帧槽 reader 共享已从 `closed-issues.md` 移入本节，见对应条目。
+在动态次数上已经最优。cleanup body 的帧槽 reader 共享已收口：单写槽用 `write_dominates_site`，
+`value_container` 用 `deliveries_outside_cleanup`；规则在 `maintenance.md` §1.2.9 与源码注释，
+`alloc` 多 store 的判词仍在 `closed-issues.md`。
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
-- **顺序（用户裁定 2026-12-01）**：最后做；先完成 load 主线。
+- **顺序（用户裁定 2026-12-01）**：load 主线收口后做；load 主线已收口，本项是当前下一项。
 - **现状（控制流）**：lowered zfn 的 DWARF 有 `DW_TAG_subprogram` 与完整行表，`b <zfn>`、
   `b file:line`、跨 `@yield` 的续点断点都能命中；一次 drive 内的 `bt` 是正常正向链
   （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
@@ -207,16 +185,16 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `f54feaf322007b19132737cc43a39a4e9f9fcb4f4b0103bb1099fa8587afb7a7`
+指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
 （`cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 
 本水线的读数（2026-12-03）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **771/771 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
+全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本指纹起 load 事件的 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
-本指纹起 preheader 锚点的日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
+**160/160**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
+本水线的 preheader 锚点日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
 load 事件覆盖 `param-load`（含 `cleanup_entry` 行）、`register-value-load`、`call-result-load`、
 `resume-value-load`、`value-container-load` 与 `alloc-load`；`.direct` call result 没有 pass load，
 不报 load 事件。`param-cleanup-load` 已并入 `param-load`。
@@ -243,7 +221,8 @@ resume 门同时管 frame 与 direct 两个 gear（含 `@yield` 后接 `switch` 
 entry／body／cycle_container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
 由沿属主链找到的 branch 收口），call-result 门管前向收口一例（`two_loops`）、两个合成锚点各一例
 （`two-loops-skippable` 的 branch 与 `labeled-block-break` 的 delivery）与 cleanup 两例，
-container 门管 `.stack`／`.frame` 同 body 的共同锚点，alloc 门管单 store 同段直接 access 的转发；
+container 门管 `.stack`／`.frame` 同 body 的共同锚点与 cleanup entry／refusal，alloc 门管单 store
+同段直接 access 的转发；
 `release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
