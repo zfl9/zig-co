@@ -7,6 +7,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
@@ -578,7 +579,7 @@ fn assertWrittenFieldType(
             prologue_kind, slot,
         });
     };
-    const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse {
+    const field_ptr = InstView.fieldPtrOf(sema, store_target_inst) orelse {
         abortCompilation("{s} prologue wrote frame parameter slot {d} through a non-field pointer", .{
             prologue_kind, slot,
         });
@@ -608,7 +609,7 @@ pub fn findPrologueStoreTarget(
             else => continue,
         };
         const store_target_inst = store_target.toIndex() orelse continue;
-        const field_ptr = AirView.fieldPtrOf(sema, store_target_inst) orelse continue;
+        const field_ptr = InstView.fieldPtrOf(sema, store_target_inst) orelse continue;
         if (field_ptr.base.toIndex() != base.toIndex()) continue;
         if (field_ptr.field_idx == field) return store_target;
     }

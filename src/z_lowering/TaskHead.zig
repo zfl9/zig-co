@@ -6,7 +6,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
@@ -528,7 +528,7 @@ fn appendTerminalHook(
 /// Base operand of a field-pointer instruction (see `fieldPtrOf`). The caller has already
 /// classified the tag as one of the field-pointer forms, so a miss is a caller bug.
 fn fieldPtrBase(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Ref {
-    const field_ptr: AirView.FieldPtr = AirView.fieldPtrOf(sema, inst) orelse
+    const field_ptr: InstView.FieldPtr = InstView.fieldPtrOf(sema, inst) orelse
         abortCompilation("field-pointer tag expected", .{});
     return field_ptr.base;
 }

@@ -10,6 +10,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 
 /// A delivery destination compiled into the steps the emitter replays. The admission builds it from
@@ -111,7 +112,7 @@ pub fn compileDeliveryPlace(
         if (!internedLocationSurvivesResume(&sema.pt.zcu.intern_pool, interned_idx)) return null;
         return DeliveryRoot{ .constant_or_abi_arg = ref };
     };
-    if (AirView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
+    if (InstView.fieldPtrOf(sema, dest_inst)) |field_ptr| {
         const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, field_ptr.base) orelse return null;
         try steps.append(sema.gpa, .{ .field_ptr = .{
             .ptr_ty = field_ptr.ptr_ty,

@@ -7,7 +7,7 @@
 //! exactly one `DataForm`, the comptime audits below turn a missing or duplicate assignment into a
 //! build error, and `dataForm` is the only query consumers use.
 //!
-//! `DataForm` members are named exactly after the `Air.Inst.Data` members: `AirView.DataView`
+//! `DataForm` members are named exactly after the `Air.Inst.Data` members: `InstView.DataView`
 //! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
 //! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
 //! covers the `Data` half of the payload plus the fixed extra records, trailing Ref/mask windows,

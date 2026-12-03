@@ -185,9 +185,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 - **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
   单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
 - **状态**：open，实施中（用户裁定 2026-12-03 先落地）。第一刀已落：只读 `InstSchema`（tag →
-  `Air.Inst.Data` 成员的唯一表）＋ `AirView.DataView`，`fieldPtrOf` 已切到该投影；
+  `Air.Inst.Data` 成员的唯一表）＋ `InstView.DataView`，`InstView.fieldPtrOf` 已切到该投影；
   `check-air-data-lockstep.py` 增加 `Air.zig` 文档 vs `InstSchema.rows` vs walker 的三方对账。
-  第二刀已落：`InstSchema.PayloadForm` 与 `AirView.Payload` 覆盖 Data + 固定 extra（`Bin`、
+  第二刀已落：`InstSchema.PayloadForm` 与 `InstView.Payload` 覆盖 Data + 固定 extra（`Bin`、
   `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
   `fieldPtrOf` 已消费 `payload()`；`walk` 门把固定 extra 的 schema 行与 walker 的 extra 表逐 tag
   对账。第三刀已落：`Window`/`RefWindow`/`WindowCursor` 与 `Payload` 的 trailing 窗口，覆盖
@@ -196,8 +196,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   body index 窗口，覆盖 `block`/`loop`、`dbg_inline_block`、`cond_br`、`try`/`try_cold` 与
   `try_ptr`/`try_ptr_cold`；`walk` 门同时对账 `childrenOf` 的 arm。第五刀已落：`SwitchView`/
   `SwitchCase` 与 `switch_br`/`loop_switch_br` 的 case items/ranges/body 及 else body；items/
-  ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。漏参考
-  审计、`Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
+  ranges 明确标为非操作数 Ref，`walk` 门要求对应 schema 行与 `InstView.payload` arm。视图层已拆为
+  `AirView.zig` raw 读取与 `InstView.zig` typed 投影（文件根类型 `InstView`）。漏参考审计、
+  `Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
   `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
 ## 2. 当前水线（唯一基准）

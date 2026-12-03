@@ -2,7 +2,7 @@
 
 > **记录日期**：2026-12-03。
 > **状态**：设计提案（open，实施中）。用户裁定 2026-12-03 先落地；第一刀已落：只读
-> `InstSchema`（tag → `Air.Inst.Data` 成员）＋ `AirView.DataView`，`fieldPtrOf` 已切换，
+> `InstSchema`（tag → `Air.Inst.Data` 成员）＋ `InstView.DataView`，`fieldPtrOf` 已切换，
 > `check-air-data-lockstep.py` 已增加 `Air.zig` 文档、`InstSchema.rows` 与 walker 的三方对账。
 > 第二刀已落：`PayloadForm` + `InstView.payload()` 覆盖 Data + 固定 extra 记录（`Bin`、
 > `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
@@ -453,7 +453,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 开放问题（实施前需要裁定）：
 
 - schema 手写还是由 `Air.zig`/`Air/Liveness.zig` 生成？fork 的 z tag 是手写行还是生成后的补丁？
-- `InstSchema`/`InstView` 的文件边界：一个模块还是 `InstSchema` + `InstView` 两个？
+- `InstSchema`/`InstView` 的文件边界：已定为 `InstSchema` 叶、`AirView` raw、`InstView` typed 三层。
 - 对外 API 是否确定只暴露 `payload()`；`Payload` 按 form 分组的粒度与 union 最大尺寸是否可接受？
 - 审计是否在默认构建常开（与今天 `scanMissedRefs` 一样），还是只在 Debug/CI？成本要测量。
 - `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？审计只查标注完整性还是也扫？
@@ -466,8 +466,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 **已定（用户裁定 2026-12-03）**：
 
 - schema 手写 + gate 对账，不引入生成器；`DataForm` 成员名与 `Air.Inst.Data` 成员名相同。
-- 文件边界：`InstSchema.zig` 是叶；`InstView`／`DataView` 先放 `AirView.zig`，复用现有
-  `headerOf`／`windowFits`；extra 窗口切片时再评估是否拆分或下沉窗口原语。
+- 文件边界：`InstSchema.zig` 是叶；`AirView.zig` 只做 raw extra/body/header/switch 读取；
+  `InstView.zig` 是 typed 视图（`DataView`/`Payload`/typed windows/`fieldPtrOf`），用文件根类型
+  `const InstView = @This();`，不写 `pub`。
 - `InstView` 只读；`replace` 继续走 `Operands` 的 transient 字段指针；`InstWriter` 只记录，
   不决定。
 - 漏参考审计维持默认常开；`switch_br` 的 items/ranges 在 extra 切片中按 `non_operand_ref`
@@ -480,9 +481,11 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `src/z_lowering/Operands.zig`：`OperandWalker`、`RefReader`/`RefRewriter`、`visit`/`visitExtra`/
   `visitFixedRefs`/`leadingRefCount`、`PayloadWindow`、`scanMissedRefs`、`findRefPayloadOffset`、
   `findPayloadRefIn`、`reportMissedRef`。
-- `src/z_lowering/AirView.zig`：`tagOf`/`dataOf`/`InstView`/`DataView`/`dataViewOf`/`payload`/
-  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`SwitchView`/`SwitchCase`/
-  `headerOf`/`assertExtraWindowFits`/`childrenOf`/`fieldPtrOf`。
+- `src/z_lowering/AirView.zig`：`of`/`tagOf`/`dataOf`/`windowFits`/`headerOf`/`assertExtraWindowFits`/
+  `switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/`BodyRef`/`BodyCursor`/`borrowBody`/
+  `mainBodyRef`/`childrenOf`。
+- `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`DataView`/`dataViewOf`/`InstView`/
+  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`SwitchView`/`SwitchCase`。
 - `src/z_lowering/InstSchema.zig`：`DataForm`、`PayloadForm`、`rows`、`entries`、`payload_entries`、
   `dataForm`、`payloadForm`（tag → Data/Payload 形式的唯一表）。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。
