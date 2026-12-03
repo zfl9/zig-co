@@ -120,14 +120,23 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `cleanup_entry`。源码注释已写明这是位置选择而非频率测量；它只证明槽在该入口持有本 drive 的值，
   没有证明入口是动态次数或 live range 最优的锚点。单 reader、互斥两臂各读一次、arm + join 等
   形状可以把 load 放到 reader／臂内／分支点，动态次数不增而 live range 更短。
-  待核实的前提：cleanup body 是 pass 为某个 zcall site 插入的 cancel arm，只在 `canceling` 时
-  进入；每个 zcall site 的该 cleanup body 在任务中至多进入一次，进入后任务终止；cleanup body
-  内不可能有挂起点（`z-spec.md` 的窄拒绝及 `rej-*` 钉子）。若这些前提成立，cleanup body 内的
-  循环与分支应按常规 body 的策略在**同一 cleanup 域内**选 `groupByBody`／`preheaderFor`／
-  `mergeBranchGroups` 锚点，包括 `cycle_container` 与 `branch`，不必无条件提到 cleanup entry；
-  只有重复读者或同路径多组确实因入口合并而减少动态次数时才保留 entry。仍需保留的特殊性是
-  域边界：cancel arm 没有接进主 `SuspensionGraph`，跨域支配不能成立；cleanup 域内的写点证明
-  需要经 `cleanupSite` 把 owning zcall 作为代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
+  **已核实的前提**：cleanup body 由 pass 从 Sema 记录的 `z_defer_cleanup` 片段表为独立 body
+  （`src/z_lowering/BodyTree.zig`），`Emitter.emitCancelGuard` 的 cancel 分支是唯一入口，
+  `EmittedBody.cancelArmEnters` 的 always-on 断言把“cancel arm 之外没有进入边”钉在发射后图上；
+  join 是 `done_label`，跑完逐级退、不回 zcall 站点（`z-spec.md` §5.5「取消切断边界」）。
+  每个 zcall site 的该 cleanup body 在任务中至多进入一次，进入后任务终结；三个站点只跑被取消
+  站点的 live set、`post-call defer` 不跑由 `tests/cancel-cleanup-two-sites.zig` 钉住。cleanup
+  body 内不可能有挂起点：`lib/std/zig/AstGen.zig` 的 `z_defer_depth` 拒绝 defer／errdefer 内的
+  `@yield`／`zcall`／`zfor`，`tests-reject/rej-defer-suspend.zig`、
+  `tests-reject/rej-defer-zcall.zig`、`tests-reject/rej-zfor-in-defer.zig` 等是复核钉。
+  因此 cleanup body 内的循环与分支应按常规 body 的策略在**同一 cleanup 域内**选
+  `groupByBody`／`preheaderFor`／`mergeBranchGroups` 锚点，包括 `cycle_container` 与 `branch`，
+  不必无条件提到 cleanup entry；只有重复读者或同路径多组确实因入口合并而减少动态次数时才保留
+  entry。仍需改造的是查询入口而不是语义：`SuspensionGraph` 故意没有 cancel arm 边，cleanup
+  body 没有常规 drive root（`fallOffBody` 对它返回 `no_node`），`anchorDominatesReader` 按 cleanup
+  域拒绝跨域支配。cleanup 域内的 preheader 证明要把 drive root 换成该 body 的首成员，并让
+  `cycleContainer` 停在 cleanup 边界而不是 abort；单写来源的 `writeReaches` 需经 `cleanupSite`
+  的 owning zcall 代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
   现有 `cancel-cleanup-*` 与 `zfn-param-cleanup-outside` 钉子需要同步，门不能只数静态 load。
 - **alloc 单 store 跨 body 与 preheader**：`BodyPrologue.allocForwardShape` 要求所有 load 与唯一
   store 在同一 ordinary body；store 在父体、直接 load 在无挂起循环体内时被整体拒绝，回到
