@@ -138,13 +138,12 @@ pub fn compileDeliveryPlace(
         // stays for a frontend that names the slice place without that cell (see
         // `DeliveryStep.slice_elem_ptr`).
         .slice_elem_ptr => blk: {
-            const elem = AirView.dataOf(sema, dest_inst).ty_pl;
-            const bin = AirView.headerOf(sema, Air.Bin, dest_inst, elem.payload).data;
-            if (bin.rhs.toInternedAllowNone() == null) return null;
-            const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, bin.lhs) orelse return null;
+            const elem = InstView.payloadAs(sema, dest_inst, .ty_pl_bin);
+            if (elem.rhs.toInternedAllowNone() == null) return null;
+            const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, elem.lhs) orelse return null;
             try steps.append(sema.gpa, .{ .slice_elem_ptr = .{
                 .ptr_ty = elem.ty,
-                .index = bin.rhs,
+                .index = elem.rhs,
             } });
             break :blk base;
         },

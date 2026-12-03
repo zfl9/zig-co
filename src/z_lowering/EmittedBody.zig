@@ -12,6 +12,7 @@ const OriginMarks = @import("./OriginMarks.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
 const AllocStorage = @import("./AllocStorage.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
@@ -883,7 +884,7 @@ fn checkSlotAlign(self: *const EmittedBody) FailureChannel.Error!void {
     for (self.body) |inst| {
         const from_frame = switch (AirView.tagOf(sema, inst)) {
             .struct_field_ptr => blk: {
-                const field = AirView.headerOf(sema, Air.StructField, inst, AirView.dataOf(sema, inst).ty_pl.payload).data;
+                const field = InstView.payloadAs(sema, inst, .ty_pl_struct_field);
                 const base = field.struct_operand.toIndexAllowNone() orelse break :blk false;
                 break :blk base == self.frame_base_inst;
             },

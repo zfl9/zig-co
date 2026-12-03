@@ -13,6 +13,7 @@ const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstLoc = @import("./InstLoc.zig");
+const InstView = @import("./InstView.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const CallArg = CallSite.CallArg;
@@ -206,32 +207,30 @@ const SpawnSite = struct {
         const z_inst_ty = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(sink, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
-        const spawn_extra = AirView.headerOf(sema, Air.ZSpawn, z_inst, AirView.dataOf(sema, z_inst).ty_pl.payload);
-        const first_call = spawn_extra.data.first_call;
-        const alloc_ref = spawn_extra.data.allocation;
-        const ctx_ref = spawn_extra.data.ctx_value;
-        const init_fn_ref = spawn_extra.data.init_fn;
-        const init_args_len: usize = @intCast(spawn_extra.data.init_args_len);
+        // The decode proves the init-argument window fits; its length is the header's count.
+        const spawn = InstView.payloadAs(sema, z_inst, .ty_pl_z_spawn);
+        const first_call = spawn.first_call;
+        const alloc_ref = spawn.allocation;
+        const ctx_ref = spawn.ctx_value;
+        const init_fn_ref = spawn.init_fn;
+        const init_args_len: usize = spawn.init_args.len;
         if (init_fn_ref == .none and init_args_len != 0) return spawnRefusal(sink, "init-args-without-init", null);
-        AirView.assertExtraWindowFits(sema, z_inst, spawn_extra.end, init_args_len);
         // The first call's own `ty_pl`: it is the `.call` Sema left in the block flow, not a
         // wrapper z instruction; its callee and user arguments are the site's argument table.
         const inner_call_inst = first_call.toIndexAllowNone() orelse
             return spawnRefusal(sink, "first-call-ref-not-an-index", null);
         // inner .call: callee + user args (trailing 3 hidden slots backfilled later).
         if (AirView.tagOf(sema, inner_call_inst) != .call) return spawnRefusal(sink, "first-call-not-a-call", null);
-        const inner_call_op = AirView.dataOf(sema, inner_call_inst).pl_op;
-        const inner_call_extra = AirView.headerOf(sema, Air.Call, inner_call_inst, inner_call_op.payload);
-        const arg_count: usize = inner_call_extra.data.args_len;
+        const inner_call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
+        const arg_count: usize = inner_call.args.len;
         if (arg_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "hidden-args-missing", null);
-        AirView.assertExtraWindowFits(sema, inner_call_inst, inner_call_extra.end, arg_count);
         const user_arg_len = arg_count - TaskHead.z_hidden_param_count;
         // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
         // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
         // this pass runs on the runtime body, and every way into a z body refuses a comptime block
         // before the callee is analyzed (`TypeFacts.singleValueRef` states the same premise), so the
         // message names the broken invariant instead of inventing a refusal.
-        const callee_value = (sema.resolveValue(inner_call_op.operand) catch |err| switch (err) {
+        const callee_value = (sema.resolveValue(inner_call.operand) catch |err| switch (err) {
             error.AnalysisFail => return spawnRefusal(sink, "callee-unresolved", null),
             error.OutOfMemory => return error.OutOfMemory,
             error.ComptimeReturn, error.ComptimeBreak => abortCompilation(
@@ -251,11 +250,9 @@ const SpawnSite = struct {
         if (declared_param_count < TaskHead.z_hidden_param_count) return spawnRefusal(sink, "callee-param-count", null);
         if (declared_param_count - TaskHead.z_hidden_param_count != user_arg_len) return spawnRefusal(sink, "user-arg-count", null);
         const frame_ty = try resolveRootFrameType(pt, callee_value.toIntern(), sink);
-        // The callee analysis above is the last re-entry into Sema; the two argument tables are
-        // taken here, from the offsets the payload holds, and read by the loops below.
-        const init_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[spawn_extra.end..][0..init_args_len]);
-        const inner_call_args: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[inner_call_extra.end..][0..arg_count]);
-        const user_arg_refs = inner_call_args[0..user_arg_len];
+        // The callee analysis above is the last re-entry into Sema; both argument tables are read
+        // word by word below, each window re-deriving its base, so no slice outlives the calls in
+        // between.
         // The callee's user return type is registered by its body analysis, which the frame
         // resolution above has just ensured; read it after that ensure, under the registry's own
         // lock. Sema checked the same value against the spawn Result when it built the site, so a
@@ -318,13 +315,11 @@ const SpawnSite = struct {
         const alloc_call_ref = AirView.dataOf(sema, alloc_unwrap_inst).ty_op.operand;
         const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-call-ref-not-an-index", null);
         if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(sink, "alloc-call-not-a-call", null);
-        const alloc_call_payload = AirView.dataOf(sema, alloc_call_inst).pl_op.payload;
-        const alloc_call_extra = AirView.headerOf(sema, Air.Call, alloc_call_inst, alloc_call_payload);
-        if (alloc_call_extra.data.args_len != 3) return spawnRefusal(sink, "alloc-call-arg-count", null);
+        const alloc_call = InstView.payloadAs(sema, alloc_call_inst, .pl_op_call_args);
+        if (alloc_call.args.len != 3) return spawnRefusal(sink, "alloc-call-arg-count", null);
         // The expansion fills the size and alignment arguments in place below, so the whole
-        // header-plus-args window, not just the count word, has to fit.
-        AirView.assertExtraWindowFits(sema, alloc_call_inst, alloc_call_extra.end, 3);
-        const alloc_call_args: u32 = @intCast(alloc_call_extra.end);
+        // header-plus-args window, not just the count word, has to fit; the decode proved it.
+        const alloc_call_args: u32 = alloc_call.args.off;
         // try success values must not be error unions (helper signature fixed at EU![]u8,
         // success values always []u8).
         if (AirView.of(sema).typeOf(alloc_ref, ip).zigTypeTag(zcu) == .error_union) return spawnRefusal(sink, "alloc-type-still-error-union", null);
@@ -351,7 +346,8 @@ const SpawnSite = struct {
         // constrain the position (an operand of the inner call is by construction defined in the
         // same body or an enclosing one).
         var task_init_pos = alloc_pos;
-        for (user_arg_refs) |user_arg| {
+        var position_cursor = inner_call.args.range(0, user_arg_len);
+        while (position_cursor.next()) |user_arg| {
             const user_arg_inst = user_arg.toIndexAllowNone() orelse continue; // comptime ref: no position
             const user_arg_loc = InstLoc.locateBody(sema, user_arg_inst) orelse return spawnRefusal(sink, "user-arg-not-located", null);
             if (!InstLoc.sameBody(user_arg_loc, inst_loc)) continue;
@@ -380,8 +376,8 @@ const SpawnSite = struct {
             .first_call_pos = first_call_pos,
         };
         errdefer site.deinit(zcu.gpa);
-        try site.init_args.appendSlice(zcu.gpa, init_args);
-        try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_refs.len));
+        try site.init_args.appendSlice(zcu.gpa, spawn.init_args.get());
+        try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_len));
         // The declared parameter slice is fetched here, after the last intern-pool growth above: it
         // points into the pool's extra array, so it must not be held across the calls in between.
         // The same read succeeded before the copies above; a miss now is still a failed read of the
@@ -390,7 +386,12 @@ const SpawnSite = struct {
         const callee_func = zcu.typeToFunc(callee_func_ty) orelse
             return spawnRefusal(sink, "callee-func-type-unavailable", null);
         const declared_params = callee_func.param_types.get(ip);
-        for (user_arg_refs, declared_params[0..user_arg_refs.len]) |user_arg, param_ty| {
+        var arg_cursor = inner_call.args.range(0, user_arg_len);
+        for (declared_params[0..user_arg_len]) |param_ty| {
+            const user_arg = arg_cursor.next() orelse abortCompilation(
+                "spawn argument window shorter than the callee's parameters: z_inst={d} args={d} params={d}",
+                .{ @intFromEnum(z_inst), arg_count, user_arg_len },
+            );
             site.user_args.appendAssumeCapacity(.{ .ref = user_arg, .param_ty = Type.fromInterned(param_ty) });
         }
         return site;

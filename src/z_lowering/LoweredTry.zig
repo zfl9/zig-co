@@ -11,6 +11,7 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const PlanSession = @import("./PlanSession.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -67,11 +68,10 @@ pub fn lower(session: *PlanSession, tables: *PlanTables) FailureChannel.Error!vo
         // The appends below move the AIR arrays, so the instruction and its type are read
         // through a view taken for this try. A view captured before the loop would still point
         // at the old arrays once the first pair of stand-ins grew them (use_after_growth).
-        const data = AirView.dataOf(sema, inst);
         const operand: Air.Inst.Ref = if (pointer_operand)
-            AirView.headerOf(sema, Air.TryPtr, inst, data.ty_pl.payload).data.ptr
+            InstView.payloadAs(sema, inst, .ty_pl_try_ptr).ptr
         else
-            data.pl_op.operand;
+            InstView.payloadAs(sema, inst, .pl_op_try).operand;
         const result_ty = AirView.of(sema).typeOfIndex(inst, ip);
         const flag = try writer.appendInst(.{
             // Pointer operands read through is_non_err_ptr (same boolean contract as

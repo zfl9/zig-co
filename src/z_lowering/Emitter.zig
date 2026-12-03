@@ -13,6 +13,7 @@ const Delivery = @import("./Delivery.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FlatPlan = @import("./FlatPlan.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const OriginMarks = @import("./OriginMarks.zig");
 const PlanTables = @import("./PlanTables.zig");
@@ -1067,7 +1068,7 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-then-body"));
     const else_id = self.body_tree.childBodyId(inst, .else_body, .none) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-else-body"));
-    const source = AirView.dataOf(self.sema, inst).pl_op;
+    const source = InstView.payloadAs(self.sema, inst, .pl_op_cond_br);
     const cond = source.operand;
     if (cond.toIndexAllowNone()) |cond_inst| {
         // A cross-suspend value would need a load this walk cannot place.
@@ -1076,7 +1077,7 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
         }
     }
     // The prong hints travel as values: a view may not be held across the append below.
-    const source_hints = AirView.headerOf(self.sema, Air.CondBr, inst, source.payload).data.branch_hints;
+    const source_hints = source.branch_hints;
     const branch = try self.writer.appendZCondBr(
         cond,
         self.bodyLabel(then_id),

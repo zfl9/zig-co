@@ -15,6 +15,7 @@ const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
 const ReadOnlyWalker = Operands.ReadOnlyWalker;
@@ -540,7 +541,7 @@ const Flow = struct {
             },
 
             .ptr_add, .ptr_sub, .ptr_elem_ptr, .slice_elem_ptr, .slice => {
-                const bin = AirView.headerOf(self.sema, Air.Bin, user, AirView.dataOf(self.sema, user).ty_pl.payload).data;
+                const bin = InstView.payloadAs(self.sema, user, .ty_pl_bin);
                 if (refIs(bin.lhs, tracked)) {
                     if (tag == .slice) {
                         if (tracked_state == .cell_address or tracked_state == .cell_carrier) {
@@ -554,12 +555,7 @@ const Flow = struct {
                 return .silent;
             },
             .struct_field_ptr, .struct_field_val => {
-                const field = AirView.headerOf(
-                    self.sema,
-                    Air.StructField,
-                    user,
-                    AirView.dataOf(self.sema, user).ty_pl.payload,
-                ).data;
+                const field = InstView.payloadAs(self.sema, user, .ty_pl_struct_field);
                 if (refIs(field.struct_operand, tracked)) {
                     return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
                 }
@@ -574,12 +570,7 @@ const Flow = struct {
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .field_parent_ptr => {
-                const field = AirView.headerOf(
-                    self.sema,
-                    Air.FieldParentPtr,
-                    user,
-                    AirView.dataOf(self.sema, user).ty_pl.payload,
-                ).data;
+                const field = InstView.payloadAs(self.sema, user, .ty_pl_field_parent_ptr);
                 if (refIs(field.field_ptr, tracked)) {
                     return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
                 }

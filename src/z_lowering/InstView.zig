@@ -264,6 +264,27 @@ fn payload(self: InstView) Payload {
     };
 }
 
+/// Decode the merged payload of one instruction, asserted to be `form`'s variant. A consumer that
+/// already knows the tag's shape names the form instead of restating the `Data` member and the
+/// extra record: the payload form carries both, so the record and its windows cannot be decoded
+/// from the wrong member. A tag whose row names another form is our own decode bug, so the
+/// mismatch fails loud here rather than reading a neighbouring record.
+pub fn payloadAs(
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    comptime form: InstSchema.PayloadForm,
+) @FieldType(Payload, @tagName(form)) {
+    const decoded = instView(sema, inst).payload();
+    const actual = std.meta.activeTag(decoded);
+    if (actual != form) {
+        abortCompilation("tag {s} decodes payload {s}, expected {s}: inst={d}", .{
+            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
+            @intFromEnum(inst),
+        });
+    }
+    return @field(decoded, @tagName(form));
+}
+
 fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
     return switch (self.data()) {
         .ty_pl => |ty_pl| ty_pl,
@@ -440,7 +461,9 @@ fn Window(comptime T: type) type {
         len: u32,
         extra_len: usize,
 
-        fn get(self: @This()) []const T {
+        /// Read the window's words off the live table. The result is borrowed for the statement
+        /// that asked for it, like `BodyRef.get`, so no caller may bind it to a name.
+        pub fn get(self: @This()) []const T {
             const items = self.sema.air_extra.items;
             const end: usize = @as(usize, self.off) + self.len;
             if (end > items.len or items.len < self.extra_len)
@@ -450,11 +473,11 @@ fn Window(comptime T: type) type {
             return @ptrCast(items[self.off..][0..self.len]);
         }
 
-        fn cursor(self: @This()) WindowCursor(T) {
+        pub fn cursor(self: @This()) WindowCursor(T) {
             return self.range(0, self.len);
         }
 
-        fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
+        pub fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
             const live_len = self.get().len;
             if (hi > live_len or lo > hi)
                 abortCompilation("extra window range [{d},{d}) over len {d}", .{ lo, hi, live_len });
@@ -470,7 +493,7 @@ fn WindowCursor(comptime T: type) type {
         pos: u32,
         end: u32,
 
-        fn next(self: *@This()) ?T {
+        pub fn next(self: *@This()) ?T {
             if (self.pos >= self.end) return null;
             const member = self.window.get()[self.pos];
             self.pos += 1;
@@ -549,7 +572,7 @@ const Switch = struct {
         cursor: usize,
         index: u32,
 
-        fn next(self: *CaseCursor) ?SwitchCase {
+        pub fn next(self: *@This()) ?SwitchCase {
             if (self.index >= self.cases.cases_len) return null;
             const case = self.cases.readCase(self.cursor);
             const windows = self.cases.caseWindows(case);
@@ -609,12 +632,12 @@ const Switch = struct {
             rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
     }
 
-    fn caseCursor(self: Switch) CaseCursor {
+    pub fn caseCursor(self: Switch) CaseCursor {
         self.assertLive();
         return .{ .cases = self, .cursor = self.caseStart(), .index = 0 };
     }
 
-    fn elseBody(self: Switch) IndexWindow {
+    pub fn elseBody(self: Switch) IndexWindow {
         self.assertLive();
         var cursor = self.caseStart();
         var case_idx: u32 = 0;
@@ -634,8 +657,10 @@ const SwitchCaseRecord = struct {
 /// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window, a simple
 /// body-index window or a switch case table gets a variant that names the references and the
 /// windows together, so a consumer cannot read the header and forget the table. The cancellation
-/// cleanup still remains `.data`; its reader keeps its own decoder.
-const Payload = union(enum) {
+/// cleanup still remains `.data`; its reader keeps its own decoder. The tag is the named
+/// `InstSchema.PayloadForm`, so `payloadAs` can demand one variant by the same key the schema rows
+/// use, and the union is checked against that enum at compile time.
+const Payload = union(InstSchema.PayloadForm) {
     data: Data,
     ty_pl_bin: struct {
         ty: Air.Inst.Ref,
@@ -690,29 +715,6 @@ const Payload = union(enum) {
         lhs: Air.Inst.Ref,
         rhs: Air.Inst.Ref,
     },
-    ty_pl_block: struct {
-        ty: Air.Inst.Ref,
-        body: IndexWindow,
-    },
-    ty_pl_dbg_inline_block: struct {
-        ty: Air.Inst.Ref,
-        func: @FieldType(Air.DbgInlineBlock, "func"),
-        body: IndexWindow,
-    },
-    pl_op_cond_br: struct {
-        operand: Air.Inst.Ref,
-        then_body: IndexWindow,
-        else_body: IndexWindow,
-        branch_hints: @FieldType(Air.CondBr, "branch_hints"),
-    },
-    pl_op_try: struct {
-        operand: Air.Inst.Ref,
-        body: IndexWindow,
-    },
-    pl_op_switch: struct {
-        operand: Air.Inst.Ref,
-        cases: Switch,
-    },
     pl_op_call_args: struct {
         operand: Air.Inst.Ref,
         args: RefWindow,
@@ -749,6 +751,29 @@ const Payload = union(enum) {
         a: Air.Inst.Ref,
         b: Air.Inst.Ref,
         mask: ShuffleTwoMaskWindow,
+    },
+    ty_pl_block: struct {
+        ty: Air.Inst.Ref,
+        body: IndexWindow,
+    },
+    ty_pl_dbg_inline_block: struct {
+        ty: Air.Inst.Ref,
+        func: @FieldType(Air.DbgInlineBlock, "func"),
+        body: IndexWindow,
+    },
+    pl_op_cond_br: struct {
+        operand: Air.Inst.Ref,
+        then_body: IndexWindow,
+        else_body: IndexWindow,
+        branch_hints: @FieldType(Air.CondBr, "branch_hints"),
+    },
+    pl_op_try: struct {
+        operand: Air.Inst.Ref,
+        body: IndexWindow,
+    },
+    pl_op_switch: struct {
+        operand: Air.Inst.Ref,
+        cases: Switch,
     },
 };
 

@@ -8,6 +8,7 @@ const AirView = @import("./AirView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstTable = @import("./InstTable.zig");
+const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const TagSets = @import("./TagSets.zig");
 const UsersIndex = @import("./UsersIndex.zig");
@@ -134,11 +135,9 @@ pub fn collectSpawnFirstCalls(self: *const EmissionOrder) Zcu.SemaError!SpawnFir
     var set: SpawnFirstCalls = .{};
     errdefer set.deinit(self.gpa);
     const tags = self.sema.air_instructions.items(.tag);
-    const datas = self.sema.air_instructions.items(.data);
     for (self.order.items) |inst| {
         if (tags[@intFromEnum(inst)] != .z_spawn) continue;
-        const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-        const first_call = AirView.headerOf(self.sema, Air.ZSpawn, inst, payload).data.first_call;
+        const first_call = InstView.payloadAs(self.sema, inst, .ty_pl_z_spawn).first_call;
         const call_inst = first_call.toIndexAllowNone() orelse continue;
         try set.calls.put(self.gpa, call_inst, {});
     }

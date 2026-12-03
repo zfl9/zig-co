@@ -9,6 +9,7 @@ const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
+const InstView = @import("./InstView.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const StoreContext = AirWriter.StoreContext;
@@ -60,25 +61,30 @@ pub fn decode(
     if (AirView.tagOf(sema, z_inst) != .z_call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    const z_inst_data = AirView.dataOf(sema, z_inst);
-    const callee_result_ty: Type = z_inst_data.ty_pl.ty.toType();
-    const z_call_payload = AirView.headerOf(sema, Air.ZCall, z_inst, z_inst_data.ty_pl.payload).data;
-    const inner_call_inst = z_call_payload.inner_call;
+    // The `z_call` header itself (inner `.call` index, argument count, cleanup range) holds no
+    // operand reference, so the schema does not model it as a payload form and the raw typed read
+    // stays here.
+    const inner_call_inst = AirView.headerOf(
+        sema,
+        Air.ZCall,
+        z_inst,
+        AirView.dataOf(sema, z_inst).ty_pl.payload,
+    ).data.inner_call;
+    const callee_result_ty: Type = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
     if (AirView.tagOf(sema, inner_call_inst) != .call) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    const call_op = AirView.dataOf(sema, inner_call_inst).pl_op;
-    const call_extra = AirView.headerOf(sema, Air.Call, inner_call_inst, call_op.payload);
-    const extra_idx: usize = call_extra.data.args_len;
+    // The window decode proves the argument table fits, so only its count needs a rule here.
+    const call = InstView.payloadAs(sema, inner_call_inst, .pl_op_call_args);
+    const extra_idx: usize = call.args.len;
     if (extra_idx < TaskHead.z_hidden_param_count) {
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     }
-    AirView.assertExtraWindowFits(sema, inner_call_inst, call_extra.end, extra_idx);
     // The argument table is read after the callee is brought up to date below, not here: that call
     // re-enters Sema (`ensureFuncBodyUpToDate`), and a slice of `air_extra` held across it would be
     // valid only because the callee owns its own tables -- a premise this file does not establish.
     const user_arg_len = extra_idx - TaskHead.z_hidden_param_count;
-    const callee_ref = call_op.operand;
+    const callee_ref = call.operand;
     // A failed resolveValue already left its diagnostic; that is a refusal of this read. OOM is
     // transport, never a refusal, so it keeps its own tag. A comptime exit cannot be raised here:
     // this pass runs on the runtime body, and every way into a z body refuses a comptime block
@@ -156,14 +162,19 @@ pub fn decode(
         return sink.refuse(FailureChannel.decodeAirFailure("decode"));
     };
     // The argument list is filled last because nothing before this point reads it; if a refusal or
-    // an allocation error follows, the `errdefer` above releases it. The slice is taken here, after
-    // the last Sema re-entry above. Only the user prefix is kept: the hidden trailing parameters are
-    // named by position in the ABI, not by the call site, so pairing each argument with its callee
-    // parameter type here makes the record exact.
-    const call_arg_refs: []const Air.Inst.Ref = @ptrCast(sema.air_extra.items[call_extra.end..][0..extra_idx]);
-    const user_arg_refs = call_arg_refs[0..user_arg_len];
+    // an allocation error follows, the `errdefer` above releases it. The cursor re-derives the table
+    // for each word, so no slice taken before the last Sema re-entry above outlives it. Only the
+    // user prefix is kept: the hidden trailing parameters are named by position in the ABI, not by
+    // the call site, so pairing each argument with its callee parameter type here makes the record
+    // exact.
     try site.user_args.ensureTotalCapacity(gpa, @intCast(user_arg_len));
-    for (user_arg_refs, callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count]) |arg_ref, param_ty| {
+    var arg_cursor = call.args.cursor();
+    const user_param_types = callee_info.param_types.get(ip)[0 .. callee_info.param_types.len - TaskHead.z_hidden_param_count];
+    for (user_param_types) |param_ty| {
+        const arg_ref = arg_cursor.next() orelse abortCompilation(
+            "call argument window shorter than the callee's parameters: z_inst={d} args={d} params={d}",
+            .{ @intFromEnum(z_inst), extra_idx, user_param_types.len },
+        );
         site.user_args.appendAssumeCapacity(.{ .ref = arg_ref, .param_ty = Type.fromInterned(param_ty) });
     }
     return site;
