@@ -223,6 +223,33 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `pub`；`run-unit.sh SuspensionGraph`、`suspension-graph-arms` 与 `live-across-suspend-reach`
   保持绿。缓存若改动，先给出交错查询的配对读数，再谈收益门槛。
 
+### SlotLoads 分组流水线的接口契约
+
+- **现状**：`insertSlotLoads` 与 `groupReaders` 各自跑同一串步骤：拆 cleanup 域、`groupByBody`、
+  `preheaderFor`、`mergeForwardGroups`、`mergeBranchGroups`、`mergeDeliveryGroups`、cleanup 组、
+  `installGroupedLoads`。差别是参数路径多了 entry fallback 和 summary reason。参数特例本身由
+  “通用 load 引擎：单写槽的边界”记录，不在这里重开；重复的是步骤顺序，新增合并步时要在两处
+  同步。
+- **现状**：`groupByBody` 对传入的 readers 切片原地排序，签名没有表现这个副作用。当前调用方传的
+  都是临时列表，因此没有踩到别名形状。
+- **现状**：`ReaderGroup.members` 的所有权在多处靠 `appendSlice` 后把源置 `.empty` 手工移交
+  （`appendCleanupGroup`、`appendValueContainerOrdinaryGroups`、`insertSlotLoads` 的 entry 组）。
+  逻辑正确，但新增路径漏一次移交就会 double-free 或 leak。
+- **现状**：公开入口用私有参数类型（`SlotWrite`、`CleanupProof`、`LoadAnchorKind`、`ReadSource`），
+  调用方靠推断字面量传入。目前只有 `BodyPrologue` 一个消费者，契约实际写在注释里。
+- **方向**：把两条路径的步骤顺序收进一个内部 pipeline，policy 只决定拒绝 preheader 后是否建
+  entry 组；把原地排序写进 `groupByBody` 的文档（或改为内部复制）；把成员移交收成一个 helper
+  或写成 `ReaderGroup.members` 的字段不变量；在模块 doc 加一张“入口 → 允许的字面量组合”表。
+- **边界**：不拆文件，不改判定或事件 token，不为假想的第二消费者提前公开私有类型；文件裁定见
+  `docs/discussions/2026-12-01-z-lowering-file-structure-review.md`。已关的合并方向见
+  `closed-issues.md` 的“同段兄弟 body 的帧槽 reader 互斥合并”“同一 frame 槽跨 segment 的容器
+  load 共享”与“在发射序阶段建指令级 dominator 树”。分组与合并的图查询成本沿用上一节的缓存
+  条目，不在这里另立性能事项。
+- **验收**：新增合并步骤只在共享 pipeline 中出现一次，两条路径的次序仍一致；`pub-visibility`
+  对本文件无多余 `pub`；`pub-visibility`、`placement-reach`、`alloc-storage-reach`、`param-load`、
+  `register-value-load`、`call-result-load`、`resume-value-load`、`value-container-load` 与
+  `live-across-suspend-reach` 保持绿。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
