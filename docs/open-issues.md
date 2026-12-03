@@ -201,6 +201,28 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   `Operands` 切换仍待后续切片；写路径的 `InstWriter` 只是记录项，未决定。落地时同步
   `docs/maintenance.md` §1.0/§1.2.3/§1.2.4 与相关 gate/日志文档。
 
+### SuspensionGraph 查询接口的表示边界
+
+- **现状**：查询入口分两个 ID 域。`hasCycleWithinDrive`、`driveRootsAtOrBefore`、`resumeOf` 收
+  emission node id，放置面查询收 `(Air.Inst.Index, *const InstTable)`；两者语义不同，名字没有标出
+  域。`liveAcrossSuspend` 是自由函数，因为事件 kind 是私有枚举，这也让它与其余方法不同形。
+- **现状**：除 `resumeOf` 外，逻辑上只读的查询都拿 `*SuspensionGraph`，会在 `cache`、`query_seen`、
+  `query_stack` 上做一次性工作。缓存键是当前 `(start, cut)`，不同 anchor 交错查询会重建 reach
+  行；`SlotLoads.mergeForwardGroups` 与 `SlotLoads.groupsReadTwice` 就是这种交错形状。判定与调用
+  顺序无关，性能与调用顺序有关。
+- **现状**：`EmittedBody.resumeNames` 直接读 `graph.suspend_bit[node]` 与 `graph.resume_of[node]`，
+  绕过模块已有的 `no_suspend_bit` 与 `resumeOf`。字段是公开的，表示层没有边界。
+- **方向**：给外部审计补 `const` 访问器（例如 `isSuspendPoint(node)` 与 `continuationOf(node)`，或直接
+  复用 `resumeOf`），让 `EmittedBody` 不再按下标读表；在文件头列出 node 域与 inst 域的入口表，
+  必要时用 `Node` 后缀标出前者；把查询使用可变缓存这件事写进 API 文档，避免调用方把它当纯函数。
+- **边界**：不因行数拆 `build`，不改挂起点的单节点表示，也不为缓存另造一张并行图；判词见
+  `closed-issues.md` 的“拆分 lowering pass 的长函数与深层嵌套”与“挂起点拆成挂起前／恢复后两个
+  节点”。缓存改造只有在同机配对读数显示交错查询成为编译时间热点时才做，选项是小 LRU 或由调用
+  方持有的 query session。
+- **验收**：`EmittedBody` 不再直接下标 `SuspensionGraph` 的表；`pub-visibility` 对该文件仍无多余
+  `pub`；`run-unit.sh SuspensionGraph`、`suspension-graph-arms` 与 `live-across-suspend-reach`
+  保持绿。缓存若改动，先给出交错查询的配对读数，再谈收益门槛。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
