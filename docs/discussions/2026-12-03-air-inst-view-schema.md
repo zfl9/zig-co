@@ -8,7 +8,8 @@
 > `VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、`AtomicRmw`、`UnionInit`），
 > `fieldPtrOf` 已消费合并视图。第三刀已落：`Window`/`RefWindow`/`WindowCursor` 与 trailing
 > Ref/mask 窗口（`Call` 参数、`ZSpawn` init 参数、`AggregateInit` 元素、`Asm` Ref 表、
-> `ShuffleOne/Two` mask+operand）；body `Index` 窗口仍待下一刀。
+> `ShuffleOne/Two` mask+operand）。第四刀已落：`Payload` 的简单 body `Index` 窗口
+> （`block`/`loop`、`dbg_inline_block`、`cond_br`、`try`、`try_ptr`）；switch 复合载荷仍待下一刀。
 > **性质**：讨论档，供设计与实施参考，**不作判据**。语义权威是 `docs/z-spec.md`，维护面契约是
 > `docs/maintenance.md` §1，纪律与命名是 `docs/conventions.md`，失败与日志是 `docs/failure-handling.md`。
 > **关联**：`docs/open-issues.md` 的同名条目；`docs/maintenance.md` §1.0（文件布局）与 §1.2.3／§1.2.4
@@ -181,8 +182,10 @@ pub fn Window(comptime T: type) type {
         }
     };
 }
-pub const RefWindow = Window(Air.Inst.Ref);
-pub const IndexWindow = Window(Air.Inst.Index);
+const RefWindow = Window(Air.Inst.Ref);
+// 实现里 IndexWindow 复用已有 BodyRef：它已经提供 get/cursor/rollback 绊线，
+// 不再为 body 索引复制第二套泛型句柄。
+const IndexWindow = BodyRef;
 ```
 
 `Window` 的价值不是省内存，而是生命周期：`air_extra` 追加会 realloc，`Window` 只在读取的瞬间
@@ -275,7 +278,8 @@ extra 字段”的检查点从多个文件收敛到 `InstSchema` 与 `View.decod
 - `Payload` 是 `union(enum)`；consumer 一旦进入某个 variant，只能读该 variant 的字段。
 - `View.payload()` 的 `switch (tag)` 可以没有 `else`：新增 `Air.Inst.Tag` 会让 switch 编译失败。
   （过渡期仍可用 `TagSets.count` 的 pin；最终两者可以并存，`TagSets` 继续管语义集合。）
-- `RefWindow`/`IndexWindow` 由类型区分；把 body 索引当 Ref 传会编译失败。
+- `RefWindow`/`IndexWindow` 由类型区分（`IndexWindow` 复用 `BodyRef`）；把 body 索引当
+  Ref 传会编译失败。
 - `ExtraView` 的固定记录字段直接引用 `Air.Bin`/`Air.StructField` 等结构，字段名与类型由 Zig 检查。
 
 ### 4.3 编译期不能保证什么
@@ -438,7 +442,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 2. 已落 Data 部分：合并的 `payload()`；`Operands` 的 Data 读取尚未切换。
 3. 已落固定 extra：`Bin`、`VectorCmp`、`StructField`、`TryPtr`、`FieldParentPtr`、`Cmpxchg`、
    `AtomicRmw`、`UnionInit`；已落 trailing 窗口：`Call`、`ZSpawn`、`Asm`、`ShuffleOne/Two`、
-   `AggregateInit`。body `Index` 窗口待下一刀。
+   `AggregateInit`；已落简单 body `Index` 窗口：`block`/`loop`、`dbg_inline_block`、`cond_br`、
+   `try`、`try_ptr`。`switch_br`/`loop_switch_br` 的 items/ranges/case/else 复合窗口待下一刀。
 4. 审计扩展到 schema 窗口；更新日志字段与门。
 5. `PayloadWindow`/`leadingRefCount`/`visitExtra` 退役；`check-air-data-lockstep` 改为 schema 对账。
 6. 生成 schema 或保持手写 + gate；决定后把生成物纳入构建/CI。
@@ -474,8 +479,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   `visitFixedRefs`/`leadingRefCount`、`PayloadWindow`、`scanMissedRefs`、`findRefPayloadOffset`、
   `findPayloadRefIn`、`reportMissedRef`。
 - `src/z_lowering/AirView.zig`：`tagOf`/`dataOf`/`InstView`/`DataView`/`dataViewOf`/`payload`/
-  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`headerOf`/`assertExtraWindowFits`/`childrenOf`/
-  `fieldPtrOf`。
+  `Payload`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`headerOf`/
+  `assertExtraWindowFits`/`childrenOf`/`fieldPtrOf`。
 - `src/z_lowering/InstSchema.zig`：`DataForm`、`PayloadForm`、`rows`、`entries`、`payload_entries`、
   `dataForm`、`payloadForm`（tag → Data/Payload 形式的唯一表）。
 - `src/z_lowering/EmissionOrder.zig`：`buildUsersIndex`、`missed_refs` 的拒绝。

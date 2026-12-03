@@ -97,6 +97,10 @@ PAYLOAD_DATA_FORMS = {
     "ty_pl_asm": "ty_pl",
     "ty_pl_shuffle_one": "ty_pl",
     "ty_pl_shuffle_two": "ty_pl",
+    "ty_pl_block": "ty_pl",
+    "ty_pl_dbg_inline_block": "ty_pl",
+    "pl_op_cond_br": "pl_op",
+    "pl_op_try": "pl_op",
 }
 
 

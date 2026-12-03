@@ -41,11 +41,12 @@ Six checks:
       would hold its shape; the one such arm (the `.z_spawn` slots) decodes
       through visitExtra() and carries a row. A new hand decode therefore needs
       either a move into visitExtra() or a check here that reads it in place.
-  schema_payload_agreement: every fixed extra record and trailing Ref/mask window
-      the walk decodes has an `InstSchema` payload row naming the same form for
-      that tag's Data member; a record or window with no schema row is a missing
-      consumer view, and a row left on `.data` is a missing window rather than a
-      neutral default. The expected form comes from the walk's own extra table,
+  schema_payload_agreement: every fixed extra record, trailing Ref/mask window
+      and simple body-index window the walk/`childrenOf` decodes has an
+      `InstSchema` payload row naming the same form for that tag's Data member;
+      a record or window with no schema row is a missing consumer view, and a
+      row left on `.data` is a missing window rather than a neutral default. The
+      expected form comes from the walk's own extra table or `childrenOf`'s arms,
       not a second tag list.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
       aggregate elements, assembly references, shuffle operands) are pinned as the operand chains
@@ -299,6 +300,20 @@ PAYLOAD_FORM_FOR_TRAILING = {
     "assembly": "ty_pl_asm",
     "shuffle_one": "ty_pl_shuffle_one",
     "shuffle_two": "ty_pl_shuffle_two",
+}
+
+# Body-index windows named by a row's payload form. `childrenOf` is the reader for these tags, so
+# the same gate checks that every schema row names a form and that the decoder has an arm for the
+# tag. The switch's item/ranges/body windows are composite and still use their own decoder.
+PAYLOAD_FORM_FOR_BODY = {
+    "block": "ty_pl_block",
+    "loop": "ty_pl_block",
+    "dbg_inline_block": "ty_pl_dbg_inline_block",
+    "cond_br": "pl_op_cond_br",
+    "try": "pl_op_try",
+    "try_cold": "pl_op_try",
+    "try_ptr": "ty_pl_try_ptr",
+    "try_ptr_cold": "ty_pl_try_ptr",
 }
 
 
@@ -931,11 +946,17 @@ def main(argv: list[str]) -> int:
     for tag, (data_form, payload_form) in sorted(schema_rows.items()):
         row = row_tags.get(tag)
         if row is None:
-            if payload_form != "data":
-                problems.append(f"{tag}: schema names payload {payload_form} with no extra row")
+            expected = PAYLOAD_FORM_FOR_BODY.get(tag)
+            if expected is None:
+                if payload_form != "data":
+                    problems.append(f"{tag}: schema names payload {payload_form} with no extra row")
+            elif payload_form != expected:
+                problems.append(f"{tag}: schema payload {payload_form}, body decoder requires {expected}")
             continue
         struct, _, _, _ = row
         expected = PAYLOAD_FORM_FOR_TRAILING.get(tag)
+        if expected is None:
+            expected = PAYLOAD_FORM_FOR_BODY.get(tag)
         if expected is None:
             expected = PAYLOAD_FORM_FOR_RECORD.get(struct, {}).get(data_form)
         if expected is None:
@@ -944,6 +965,12 @@ def main(argv: list[str]) -> int:
             continue
         if payload_form != expected:
             problems.append(f"{tag}: schema payload {payload_form}, {struct} requires {expected}")
+    body_tags = set()
+    for labels, _, _ in indexed_prongs(lower_file, "childrenOf"):
+        body_tags.update(labels)
+    for tag, form in sorted(PAYLOAD_FORM_FOR_BODY.items()):
+        if tag not in body_tags:
+            problems.append(f"{tag}: schema payload {form}, but childrenOf has no arm")
     for tag, (struct, offsets, trailing, where) in sorted(row_tags.items()):
         if where == "fork":
             _, _, live_unreach, _ = live.get(tag, (None, False, False, []))

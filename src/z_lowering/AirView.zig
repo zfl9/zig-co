@@ -197,11 +197,12 @@ const InstView = struct {
             },
             .ty_pl_try_ptr => blk: {
                 const ty_pl = self.tyPl();
-                const try_ptr = headerOf(self.sema, Air.TryPtr, self.inst, ty_pl.payload).data;
+                const try_ptr = headerOf(self.sema, Air.TryPtr, self.inst, ty_pl.payload);
+                const body = borrowBody(self.sema, try_ptr.end, try_ptr.data.body_len);
                 break :blk .{ .ty_pl_try_ptr = .{
                     .ty = ty_pl.ty,
-                    .ptr = try_ptr.ptr,
-                    .body_len = try_ptr.body_len,
+                    .ptr = try_ptr.data.ptr,
+                    .body = body,
                 } };
             },
             .ty_pl_field_parent_ptr => blk: {
@@ -250,6 +251,41 @@ const InstView = struct {
                     .lhs = bin.lhs,
                     .rhs = bin.rhs,
                 } };
+            },
+            .ty_pl_block => blk: {
+                const ty_pl = self.tyPl();
+                const block = headerOf(self.sema, Air.Block, self.inst, ty_pl.payload);
+                const body = borrowBody(self.sema, block.end, block.data.body_len);
+                break :blk .{ .ty_pl_block = .{ .ty = ty_pl.ty, .body = body } };
+            },
+            .ty_pl_dbg_inline_block => blk: {
+                const ty_pl = self.tyPl();
+                const inline_block = headerOf(self.sema, Air.DbgInlineBlock, self.inst, ty_pl.payload);
+                const body = borrowBody(self.sema, inline_block.end, inline_block.data.body_len);
+                break :blk .{ .ty_pl_dbg_inline_block = .{
+                    .ty = ty_pl.ty,
+                    .func = inline_block.data.func,
+                    .body = body,
+                } };
+            },
+            .pl_op_cond_br => blk: {
+                const pl_op = self.plOp();
+                const cond = headerOf(self.sema, Air.CondBr, self.inst, pl_op.payload);
+                const then_len: usize = cond.data.then_body_len;
+                const then_body = borrowBody(self.sema, cond.end, cond.data.then_body_len);
+                const else_body = borrowBody(self.sema, cond.end + then_len, cond.data.else_body_len);
+                break :blk .{ .pl_op_cond_br = .{
+                    .operand = pl_op.operand,
+                    .then_body = then_body,
+                    .else_body = else_body,
+                    .branch_hints = cond.data.branch_hints,
+                } };
+            },
+            .pl_op_try => blk: {
+                const pl_op = self.plOp();
+                const try_extra = headerOf(self.sema, Air.Try, self.inst, pl_op.payload);
+                const body = borrowBody(self.sema, try_extra.end, try_extra.data.body_len);
+                break :blk .{ .pl_op_try = .{ .operand = pl_op.operand, .body = body } };
             },
             .pl_op_call_args => blk: {
                 const pl_op = self.plOp();
@@ -339,11 +375,10 @@ const InstView = struct {
     }
 };
 
-/// The merged payload view. A tag with a fixed extra record or a trailing Ref/mask window gets a
-/// variant that names the references and the window together, so a consumer cannot read the
-/// header and forget the table. Body index windows still remain `.data` until `IndexWindow`
-/// lands; `ty_pl_try_ptr.body_len` is the header's scalar, and the body list itself stays with
-/// `childrenOf` in the meantime.
+/// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window or a
+/// simple body-index window gets a variant that names the references and the window together, so
+/// a consumer cannot read the header and forget the table. Switch payloads and the cancellation
+/// cleanup still remain `.data`; their readers keep their own decoders.
 const Payload = union(enum) {
     data: DataView,
     ty_pl_bin: struct {
@@ -370,7 +405,7 @@ const Payload = union(enum) {
     ty_pl_try_ptr: struct {
         ty: Air.Inst.Ref,
         ptr: Air.Inst.Ref,
-        body_len: u32,
+        body: IndexWindow,
     },
     ty_pl_field_parent_ptr: struct {
         ty: Air.Inst.Ref,
@@ -398,6 +433,25 @@ const Payload = union(enum) {
         vector_ptr: Air.Inst.Ref,
         lhs: Air.Inst.Ref,
         rhs: Air.Inst.Ref,
+    },
+    ty_pl_block: struct {
+        ty: Air.Inst.Ref,
+        body: IndexWindow,
+    },
+    ty_pl_dbg_inline_block: struct {
+        ty: Air.Inst.Ref,
+        func: @FieldType(Air.DbgInlineBlock, "func"),
+        body: IndexWindow,
+    },
+    pl_op_cond_br: struct {
+        operand: Air.Inst.Ref,
+        then_body: IndexWindow,
+        else_body: IndexWindow,
+        branch_hints: @FieldType(Air.CondBr, "branch_hints"),
+    },
+    pl_op_try: struct {
+        operand: Air.Inst.Ref,
+        body: IndexWindow,
     },
     pl_op_call_args: struct {
         operand: Air.Inst.Ref,
@@ -541,6 +595,11 @@ fn WindowCursor(comptime T: type) type {
 }
 
 const RefWindow = Window(Air.Inst.Ref);
+
+/// A body-index window is the existing `BodyRef` handle: it already carries the offset, length and
+/// rollback tripwire, and body readers already iterate it with `BodyCursor`. The alias names the
+/// role in `Payload` without introducing a second body-handle implementation.
+const IndexWindow = BodyRef;
 
 const ShuffleOneMaskWindow = Window(Air.ShuffleOneMask);
 
@@ -972,7 +1031,7 @@ test "payload decodes fixed extra records" {
         .ty_pl_try_ptr => |try_ptr| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), try_ptr.ty);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(7)), try_ptr.ptr);
-            try std.testing.expectEqual(@as(u32, 0), try_ptr.body_len);
+            try std.testing.expectEqual(@as(u32, 0), try_ptr.body.len);
         },
         else => return error.TestUnexpectedResult,
     }
@@ -1110,6 +1169,98 @@ test "payload decodes trailing Ref windows" {
             try std.testing.expectEqual(@as(u32, 4), assembly.source_len);
             try std.testing.expectEqual(@as(u32, 4), assembly.refs.len);
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(21)), assembly.refs.get()[3]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+}
+
+test "payload decodes body index windows" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // block: ty_pl {ty, payload=0} + Block {body_len=2} + [inst, inst].
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 1, 2 });
+    try sema.air_instructions.append(gpa, .{ .tag = .block, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(3),
+        .payload = 0,
+    } } });
+    switch (instView(&sema, @enumFromInt(0)).payload()) {
+        .ty_pl_block => |block| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), block.ty);
+            try std.testing.expectEqual(@as(u32, 2), block.body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(1)), block.body.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(2)), block.body.get()[1]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // dbg_inline_block: ty_pl {ty, payload=3} + DbgInlineBlock {func, body_len=1} + [inst].
+    try sema.air_extra.appendSlice(gpa, &.{ 4, 1, 5 });
+    try sema.air_instructions.append(gpa, .{ .tag = .dbg_inline_block, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(6),
+        .payload = 3,
+    } } });
+    switch (instView(&sema, @enumFromInt(1)).payload()) {
+        .ty_pl_dbg_inline_block => |inline_block| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), inline_block.ty);
+            try std.testing.expectEqual(@as(u32, 4), @intFromEnum(inline_block.func));
+            try std.testing.expectEqual(@as(u32, 1), inline_block.body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(5)), inline_block.body.get()[0]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // cond_br: pl_op {operand, payload=6} + CondBr {then=2, else=1, hints} + [2, 1] + [inst].
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 1, 0, 7, 8, 9 });
+    try sema.air_instructions.append(gpa, .{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(10),
+        .payload = 6,
+    } } });
+    switch (instView(&sema, @enumFromInt(2)).payload()) {
+        .pl_op_cond_br => |cond| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), cond.operand);
+            try std.testing.expectEqual(@as(u32, 2), cond.then_body.len);
+            try std.testing.expectEqual(@as(u32, 1), cond.else_body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), cond.then_body.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), cond.then_body.get()[1]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), cond.else_body.get()[0]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // try: pl_op {operand, payload=12} + Try {body_len=2} + [inst, inst].
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 11, 12 });
+    try sema.air_instructions.append(gpa, .{ .tag = .@"try", .data = .{ .pl_op = .{
+        .operand = @enumFromInt(13),
+        .payload = 12,
+    } } });
+    switch (instView(&sema, @enumFromInt(3)).payload()) {
+        .pl_op_try => |try_inst| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(13)), try_inst.operand);
+            try std.testing.expectEqual(@as(u32, 2), try_inst.body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), try_inst.body.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(12)), try_inst.body.get()[1]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // try_ptr: ty_pl {ty, payload=15} + TryPtr {ptr, body_len=2} + [inst, inst].
+    try sema.air_extra.appendSlice(gpa, &.{ 14, 2, 15, 16 });
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(17),
+        .payload = 15,
+    } } });
+    switch (instView(&sema, @enumFromInt(4)).payload()) {
+        .ty_pl_try_ptr => |try_ptr| {
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(17)), try_ptr.ty);
+            try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(14)), try_ptr.ptr);
+            try std.testing.expectEqual(@as(u32, 2), try_ptr.body.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(15)), try_ptr.body.get()[0]);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(16)), try_ptr.body.get()[1]);
         },
         else => return error.TestUnexpectedResult,
     }
