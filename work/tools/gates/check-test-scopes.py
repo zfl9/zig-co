@@ -29,6 +29,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "source-ast
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 from zig_source_ast_client import SourceAstError, SourceText, load_files  # noqa: E402
+from lowering_sources import pass_paths  # noqa: E402 (the one definition of the pass file set)
 
 DEFAULT_FACADE = REPO_ROOT / "src" / "z_lowering.zig"
 
@@ -41,21 +42,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def pass_paths(facade: pathlib.Path) -> list[pathlib.Path]:
-    internal_dir = facade.with_suffix("")
-    if not internal_dir.is_dir():
-        raise SourceAstError(f"{facade}: no internal directory at {internal_dir}")
-    paths = [facade, *sorted(internal_dir.glob("*.zig"))]
-    if len(paths) < 2:
-        raise SourceAstError(f"{internal_dir}: no internal modules")
-    return paths
-
-
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
     facade = pathlib.Path(args.facade).resolve()
     try:
-        paths = pass_paths(facade)
+        paths = pass_paths(facade, require_internal=True)
         records = load_files([str(path) for path in paths])
     except SourceAstError as error:
         print(f"test scopes: cannot run -- {error}", file=sys.stderr)

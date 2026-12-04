@@ -42,16 +42,24 @@ SCALAR_FIELDS = frozenset({"path", "parse_errors", "source_length"})
 ID_KEYS = ("id", "parent", "container_id", "function", "switch_id")
 
 
-def pass_paths(facade: pathlib.Path = FACADE) -> list[pathlib.Path]:
+def pass_paths(
+    facade: pathlib.Path = FACADE, *, require_internal: bool = False
+) -> list[pathlib.Path]:
     """Return the facade first, then the internal files in deterministic order.
 
     `--file` on a gate names the facade, so a teeth case can point at a copied pass tree.
+    `require_internal` is for gates whose question has no answer without internal modules.
     """
     facade = pathlib.Path(facade).resolve()
     if not facade.is_file():
         raise SourceAstError(f"lowering source set: missing facade {facade}")
     directory = facade.with_suffix("")
     children = sorted(directory.glob("*.zig")) if directory.is_dir() else []
+    if require_internal:
+        if not directory.is_dir():
+            raise SourceAstError(f"{facade}: no internal directory at {directory}")
+        if not children:
+            raise SourceAstError(f"{directory}: no internal modules")
     return [facade, *children]
 
 
