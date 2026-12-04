@@ -1,6 +1,7 @@
 // The framed gear of a zcall result: a second `zcall` stands between the first result and its only
-// reader, so the value takes a `call_result` frame slot -- still written by the callee before the
-// caller resumes, which is why one load could serve readers on the far side of that suspension too.
+// reader, so the value takes a `call_result` frame slot at the first call's continuation. The second
+// value stays in the stack gear; each has one reader and therefore one load
+// (`total=2 stack=1 frame=1`).
 const std = @import("std");
 
 pub const ZContext = struct {

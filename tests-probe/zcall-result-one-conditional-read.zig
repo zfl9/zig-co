@@ -1,5 +1,6 @@
-// One reader of a stack-gear call result, inside an `if` arm: the anchor rule picks the segment's
-// entry, so the load runs on every entry into the segment even when the arm does not.
+// One reader of a stack-gear call result, inside an `if` arm: a single reader is its own anchor, so
+// the load stays inside the arm and runs only where the value is read (`def_reader readers=1
+// loads=1`), not at the segment entry before the branch.
 const std = @import("std");
 
 pub const ZContext = struct {

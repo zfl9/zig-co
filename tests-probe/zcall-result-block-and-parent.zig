@@ -1,7 +1,6 @@
-// A `zcall` result read once inside a braced block and once after it. The block always executes and
-// holds no suspension, so both reads are in the segment the callee wrote and one load at the block's
-// reader could serve them; `groupByBody` keys on the innermost body, so the block reader and the
-// parent reader open two groups and each load stays with its own reader.
+// A `zcall` result read inside an anonymous `{ ... }` block and after it. The block always executes
+// and holds no suspension; it does not open a body for `groupByBody`, so both reads are one group
+// and one load at the earlier reader serves them (`body_first readers=2 loads=1`).
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

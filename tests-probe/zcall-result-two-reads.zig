@@ -1,7 +1,6 @@
-// Two readers of one zcall result in the same segment. The result's storage is written by the callee
-// before the caller resumes, so the readers cost one load per reader today
-// (`serveCallResultReads` -> `serveReads`); this probe measures that shape -- the pre-opt IR shows
-// one load per reader through the same slot.
+// Two readers of one zcall result in the same segment. The callee writes the result before the
+// caller resumes, so both reads use the same slot and one load at the earlier reader serves them
+// (`call-result-placement stack=1`; `call-result-load readers=2 loads=1 body_first`).
 const std = @import("std");
 
 pub const ZContext = struct {

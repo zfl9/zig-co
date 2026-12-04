@@ -1,6 +1,9 @@
-// A framed call result read in the two arms of an `if`: the reads are in different bodies, so the
-// grouping opens one group per arm and pays two loads. That is the per-arm trade `closed-issues.md`
-// records, and a stack result read the same way now takes the same shape.
+// A framed call result read in the two arms of an `if`: in Debug the arms are separate bodies, so
+// each keeps its own load (`continuation readers=2 loads=2`), and a stack result read the same way
+// takes the same per-arm shape (`def_reader readers=2 loads=2`). A parent reader before the branch
+// would cover both, as `tests/zfn-call-result-load-parent-arm.zig` pins. Under -OReleaseFast the
+// framed pair shares one load -- LLVM selects between the two computations -- so that saving is the
+// optimizer's, not the placement's.
 const std = @import("std");
 
 pub const ZContext = struct {

@@ -1,7 +1,6 @@
-// A parameter read several times in one block, behind a suspension so the reads go through the frame
-// slot: the parameter half of the placement gives each reader its own load, so the module carries one
-// load per use -- in `pre` and in `opt`, because LLVM's Debug pipeline does not merge them. The
-// frame-slot half groups same-body readers, which is the step this probe measures the absence of.
+// A parameter read several times in one block, behind a suspension so the reads go through the
+// frame slot. Same-body readers share one load at the first reader in both `pre` and `opt`
+// (`load i32` once): a per-use count would mean the body grouping stopped reaching this shape.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -1,7 +1,6 @@
-// A `zcall` result read once inside a labeled block and once after it. The block is entered
-// unconditionally and its reader stands before the only `break`, so one load at the block reader
-// would dominate both; the question for the census is whether the block is a separate body to
-// `bodyOfInst`, which would open two groups.
+// A `zcall` result read inside a labeled block whose reader stands before the only `break`: the
+// block reader's load dominates the parent read, so the two reads share one load
+// (`body_first readers=2 loads=1`). The reverse, with the `break` before the reader, keeps two.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

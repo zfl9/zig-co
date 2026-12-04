@@ -1,6 +1,7 @@
-// A spilled value read inside an `if` arm and again after the join: both readers are in the resumed
-// segment and the second is reachable from the first, so the grouping sees one group whose anchor is
-// the arm's reader. The join read would then name a load that only the taken path executed.
+// A resume value read inside an `if` arm and again after the join: the reads stand in separate arms
+// and neither arm's anchor reaches the other, so the refusal keeps two loads
+// (`resume-value-load continuation readers=2 loads=2`). A parent reader before the branch would be a
+// covering anchor; without one, hoisting either load would let a path read a load it never ran.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

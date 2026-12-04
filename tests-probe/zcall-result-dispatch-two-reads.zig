@@ -1,7 +1,8 @@
 // A `zcall` result used directly as a loop-switch dispatch operand and read once more before that
 // dispatch. Both reads stand in the segment the callee wrote, so the `.direct` gear places the
-// result in the loop-switch slot; the reader grouping there is `unsharedGroups`, one load per
-// reader, because no query rules out a re-entry rewriting the slot between the call and the reads.
+// result in the loop-switch slot and groups within the case body: one load at the earlier reader
+// serves both (`body_first readers=2 loads=1`). The load cannot move in front of the loop because a
+// re-entry rewrites the slot; a second suspension between the reads would split them.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
