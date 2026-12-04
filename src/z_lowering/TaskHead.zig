@@ -550,7 +550,6 @@ fn assertNoTaskAccessAfterHook(
     hook_field_ptr_inst: ?Air.Inst.Index,
 ) void {
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     for (arm[tail_start..]) |inst| {
         const tag = tags[@intFromEnum(inst)];
         const accessed_ref: Air.Inst.Ref = switch (tag) {
@@ -560,8 +559,8 @@ fn assertNoTaskAccessAfterHook(
             .struct_field_ptr_index_2,
             .struct_field_ptr_index_3,
             => fieldPtrBase(sema, inst),
-            .load => datas[@intFromEnum(inst)].ty_op.operand,
-            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
+            .load => InstView.dataAs(sema, inst, .ty_op).operand,
+            .store, .store_safe, .set_union_tag => InstView.dataAs(sema, inst, .bin_op).lhs,
             else => continue,
         };
         const through_alias = if (hook_field_ptr_inst) |alias| accessed_ref == alias.toRef() else false;

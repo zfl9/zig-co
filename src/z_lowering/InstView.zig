@@ -28,7 +28,10 @@ fn tag(self: InstView) Air.Inst.Tag {
 }
 
 fn rawData(self: InstView) Air.Inst.Data {
-    return AirView.dataOf(self.sema, self.inst);
+    // The one raw member read: the union is untagged, so it is meaningful only next to the form the
+    // schema derives from the tag, which `data()` switches on immediately. Keeping the take here
+    // rather than on `AirView` means the untyped member cannot be named above this file.
+    return self.sema.air_instructions.items(.data)[@intFromEnum(self.inst)];
 }
 
 fn data(self: InstView) Data {

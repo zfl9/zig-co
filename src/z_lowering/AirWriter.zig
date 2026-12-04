@@ -438,8 +438,8 @@ pub fn appendCondPayload(
     return payload;
 }
 
-/// Mutable handle to one instruction's data payload (write counterpart of `AirView.dataOf`; take it
-/// fresh per write - appends may reallocate the backing store).
+/// Mutable handle to one instruction's data payload (write counterpart of the typed view's member
+/// read, `InstView.rawData`; take it fresh per write - appends may reallocate the backing store).
 pub fn dataPtrOf(sema: *Sema, inst: Air.Inst.Index) *Air.Inst.Data {
     return &sema.air_instructions.items(.data)[@intFromEnum(inst)];
 }

@@ -17,11 +17,6 @@ pub fn tagOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Tag {
     return sema.air_instructions.items(.tag)[@intFromEnum(inst)];
 }
 
-/// Live-fetch one instruction data payload (see tagOf).
-pub fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
-    return sema.air_instructions.items(.data)[@intFromEnum(inst)];
-}
-
 /// Check a window against a live table length without overflowing the addition.
 ///
 /// The one bounds guard for `air_extra` windows: a payload range is arithmetic on the `u32` an

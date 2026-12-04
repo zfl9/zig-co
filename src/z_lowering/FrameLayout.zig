@@ -605,10 +605,9 @@ pub fn findPrologueStoreTarget(
     field: usize,
 ) ?Air.Inst.Ref {
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     for (prologue_insts) |inst| {
         const store_target: Air.Inst.Ref = switch (tags[@intFromEnum(inst)]) {
-            .store, .store_safe, .set_union_tag => datas[@intFromEnum(inst)].bin_op.lhs,
+            .store, .store_safe, .set_union_tag => InstView.dataAs(sema, inst, .bin_op).lhs,
             else => continue,
         };
         const store_target_inst = store_target.toIndex() orelse continue;

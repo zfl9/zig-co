@@ -14,6 +14,7 @@ const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
 const InstLoc = @import("./InstLoc.zig");
 const InstView = @import("./InstView.zig");
+const InstWriter = @import("./InstWriter.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const CallArg = CallSite.CallArg;
@@ -596,13 +597,12 @@ fn expandSpawnOne(
     try InstLoc.writeBodyAt(sema, site.spawn_inst_loc, new_body.items);
     {
         const live_tags = sema.air_instructions.items(.tag);
-        const live_datas = sema.air_instructions.items(.data);
         live_tags[@intFromEnum(z_inst)] = .wrap_errunion_payload;
         const spawn_eu_ty_ref = Air.internedToRef(site.error_union_ty.toIntern());
-        live_datas[@intFromEnum(z_inst)] = .{ .ty_op = .{
+        InstWriter.setData(sema, z_inst, .ty_op, .{
             .ty = spawn_eu_ty_ref,
             .operand = head.task_inst.toRef(),
-        } };
+        });
     }
 }
 
