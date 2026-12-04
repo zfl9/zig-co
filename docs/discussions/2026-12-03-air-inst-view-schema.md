@@ -153,7 +153,7 @@ fn rawData(self: InstView) Air.Inst.Data; // 唯一 raw 成员读，`data()` 的
 ```
 
 导出面是 `dataAs`/`payloadAs`、`fieldPtrOf`、`forEachExtraOperandRef`、
-`dataMemberBytes`、`windowWords`/`windowAt` 与 `Switch`/`SwitchCase`/`Window` 类型；
+`dataMemberBytes`、`windowAt` 与 `Switch`/`SwitchCase`/`Window` 类型；
 `data`/`payload`/`rawData` 是本文件内部的解码。`dataAs`/`payloadAs` 用 schema 的 form 校验 tag
 （`InstSchema.dataForm`/`payloadForm`），读错成员在此 `abortCompilation`，不落到字节上。
 `Data` 的每个字段用 `@FieldType` 取 `Air.Inst.Data` 的同名成员类型，tag 不另写：
@@ -217,9 +217,8 @@ const IndexWindow = BodyRef;
   `[]const Air.Inst.Ref`，否则 `Window.get()` 的返回值可以绕过 `slice_return`/`wrapper_slice`。
 - `Window.get()` 必须无参，才能命中现有 `bound_get` 的 `.get()` 文本；如果改成 `get(sema)`，
   要同步扩门，否则规则静默失效（门的 anchor check 不会替它发现）。
-- 如果 `Window` 要支持跨 append 的循环，应提供 `BodyCursor` 式的 `WindowCursor`，并让
-  `cursorless_loop` 认识它；否则 `for (window.get())` 在 impure scope 里仍可能在 append 后
-  使用旧切片。
+- `Window` 不提供游标：`get()` 的切片只在当时用，逐位读走 `windowAt`；在 impure scope 里绑
+  `get()` 的切片由 `bound_get` 拦下，`for (window.get())` 由 `cursorless_loop` 拦下。
 - 这些改动只扩展现有 `check-borrow-lifetimes.py` 的规则/anchor，不新写第二套借用门。
 
 ### 3.3 对外单一 `Payload`，低层保留 raw
@@ -511,7 +510,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 | 审计越过指令边界，误报别的 payload | 只扫 schema 声明的窗口；不盲扫整池；窗口归属由 `Payload` 决定 |
 | 语义分类被误当成载荷形状 | `TagSets`/`AllocStorage.useRole` 保留；视图只解码操作数，不回答 role/container/suspend |
 | 性能回退 | `InstView` 是 inline switch + offset；不新增 per-instruction 分配；收尾时按 `perf-baseline` 与 `run-shape` 取一次读数（尚未取） |
-| 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状；把 `Air.Inst.Ref` slice、`Window.get` anchor 与可选 `WindowCursor` 扩进现有规则，不新写第二套门 |
+| 借用纪律重复实现 | 复用 `check-borrow-lifetimes.py`：`Window` 采用 `BodyRef` 的 handle + `get()` 形状；把 `Air.Inst.Ref` slice 与 `Window.get` anchor 扩进现有规则，不新写第二套门 |
 | 迁移期两套路径漂移 | 已收口：Data 窗口与 extra 半边都从 schema 推导（`PayloadWindow` 与 walker 的 tag 目录均退役），不再有第二套路径 |
 | 手写 schema 与上游漂移 | 不引入生成器；`schema_agreement`/`schema_payload_agreement` 对账 `Air.zig` 文档、struct 与 liveness，牙齿用 doctored 行 |
 | 只覆盖 Upstream tag，漏 fork z tag | z tag 的行手写；`check-walk-lockstep` 的 `VACUOUS_SKIP`/`LIVENESS_SILENT` 与 fork 的 unreachable 契约仍要维护 |
@@ -534,7 +533,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
    - 共享池里别的指令的 old Ref 不应影响当前指令的审计。
 4. **生命周期**：`Window` 是 `BodyRef` 式 handle，绑过 growth 安全；`get()` 的结果不得绑名，
    不允许把 `[]Ref` 跨 append 持有；`check-borrow-lifetimes.py` 扩展 `Air.Inst.Ref` 类型与
-   `Window.get`/`WindowCursor` 规则后覆盖。
+   `Window.get` 规则后覆盖。
 5. **失败通道**：仅 schema 未知/窗口越界/审计命中走 `refuse`；`OutOfMemory` 与 `AnalysisFail` 原样传播；
    `failure-origins` 与 `log-schema` 同批更新。
 6. **语料**：现有 `run-tests`／`run-reject`／`run-unit`／`run-shape` 行为不变；新增的负例先在
@@ -658,9 +657,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   `BodyCursor`/`borrowBody`/`mainBodyRef`。`switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/
   `childrenOf` 已搬去 `InstView`（`childrenOf` 改名 `childBodies`）。
 - `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`data`/`dataAs`/`rawData`/`InstView`/
-  `Payload`/`payloadAs`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`Switch`/`SwitchCase`/
+  `Payload`/`payloadAs`/`Window`/`RefWindow`/`IndexWindow`/`Switch`/`SwitchCase`/
   `switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/`childBodies`/`dataMemberBytes`/
-  `dataForm`/`windowWords`/`windowAt`。
+  `dataForm`/`windowAt`。
 - `src/z_lowering/InstWriter.zig`（收尾新增）：`setData`/`setTag`、`replaceInlineBody`/
   `replaceCondArm`/`replaceSwitchArm`、`setZCallCleanup`。
 - `src/z_lowering/AirWriter.zig`：构造面（typed appender/`setBlockBody`/`setMainBody`）、storage

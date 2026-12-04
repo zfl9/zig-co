@@ -394,35 +394,6 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   剪前者目录、要么按锁口径 rc=2 退出；`work-tree` 门仍绿；复现至少覆盖一次 `--quick` 或
   `--only` 与默认并发。
 
-### pub 可见性门的盲区：逃逸出文件但不可命名的类型
-
-- **现象**：`src/z_lowering/InstView.zig` 的 `Window(comptime T: type) type` 是私有工厂，返回的
-  struct 里 `get`／`cursor`／`range`／`WindowCursor.next` 带 `pub`，消费者在别的文件里
-  `call.args.cursor()`、`arg_cursor.next()`、`switch_case.body.get()` 真实调用它们；
-  `check-pub-visibility.py` 仍判 “named by no other file”，`audit-pub-visibility.py --apply`
-  会把四个 `pub` 删掉并让构建失败。当前绕法是把读取入口提到文件根
-  （`windowWords`／`windowAt`），见 `InstView.zig` 的同名函数。
-- **根因**：门的既有规则是两条互相覆盖的判据。一条是“方法调用只凭名字保守保留”（首参是
-  `@This()` 时接收者类型不可推断）；另一条是“`pub` 属于一个没有任何公开声明能暴露的容器时，
-  无论裸名出现多少次都算多余”。这里第二条压过第一条：容器是一个**私有泛型工厂体**里的
-  `return struct`，并且它逃逸的方式是 `payloadAs` 的返回类型 `@FieldType(Payload, form)`
-  （私有 union 的字段类型）——门解析“公开签名／字段／根别名”时看不到这条逃逸路径，于是把容器
-  判成不可达。可实际可达：消费者不命名类型，只持有值。
-- **反向证据面**：门的文档声称“a red row is a real surplus”，这一行反例说明该断言对
-  “值可达、名字不可写”的类型不成立。`--apply` 是改写器，误判会直接破坏构建，而不是多留一个
-  `pub`。
-- **候选修法（未实施）**：把“容器是否离开文件”的判据放宽到“有公开声明返回它、或返回一个
-  含它作为字段的私有类型”，即解析 `@FieldType`／`@TypeOf` 这类内建派生返回类型并跟踪其字段；
-  另一条更保守、更小的修法是把“容器不可暴露”从“该删除”降级为“无证据”，此时方法的裸名规则
-  会把真实调用算作证据（这正是门文档里已经写下的第一条保守形状）。两条都需要先给出牙齿：
-  一个 `return struct` 私有工厂 + 跨文件方法调用必须绿，一个真正没有人调用的嵌套 `pub` 必须红。
-- **边界**：不改“方法裸名保守”与“`const`/`var` 类型不可解析时按名保留”两条既有保守规则；
-  不放宽“静态函数、容器、命名空间级 `const` 必须经命名空间选择”的严格面；不改
-  `--apply` 的改写范围。
-- **验收**：`InstView` 的窗口方法恢复成 `pub` 方法后门仍绿；一个把私有工厂返回值当接收者调用的
-  牙齿绿；一个无人调用的嵌套 `pub` 牙齿红；`check-pub-visibility.py` 与
-  `audit-pub-visibility.py --apply` 对同一棵树结论一致。
-
 ### Emitter 发射相位的调用契约
 
 - **现状**：`emitBody(0, null)` 后必须调用 `emitExitTail()`。分开是对的：per-site yield edge 要等
