@@ -31,6 +31,13 @@ fn rawData(self: InstView) Air.Inst.Data {
     return AirView.dataOf(self.sema, self.inst);
 }
 
+/// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
+/// Consumers that must prove a tag's shape before writing it (the writer's `setData`) use this
+/// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
+pub fn dataForm(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
+    return InstSchema.dataForm(AirView.tagOf(sema, inst));
+}
+
 fn data(self: InstView) Data {
     const inst_tag = self.tag();
     const data_value = self.rawData();
@@ -54,6 +61,30 @@ fn data(self: InstView) Data {
         .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data_value.inferred_alloc_comptime },
         .inferred_alloc => .{ .inferred_alloc = data_value.inferred_alloc },
     };
+}
+
+/// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
+/// that already knows the tag's shape names the form instead of restating the member; a tag whose
+/// row names another member is our own decode bug, so the mismatch fails loud here rather than
+/// reading a neighbouring member. This is the only Data-member read path above the raw layer: the
+/// member is selected by the schema, not by a tag arm, so a new tag cannot silently choose a wrong
+/// member.
+pub fn dataAs(
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    comptime form: InstSchema.DataForm,
+) @FieldType(Air.Inst.Data, @tagName(form)) {
+    // Check the row before `data()` touches the member: a caller that names the wrong form must
+    // fail on its own bug, not decode whatever member the tag happens to activate.
+    const actual = dataForm(sema, inst);
+    if (actual != form) {
+        abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
+            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
+            @intFromEnum(inst),
+        });
+    }
+    const decoded = instView(sema, inst).data();
+    return @field(decoded, @tagName(form));
 }
 
 /// The merged read-only payload: the `Data` member alone for tags without a modeled extra,
@@ -323,34 +354,6 @@ pub fn payloadAs(
         });
     }
     return @field(decoded, @tagName(form));
-}
-
-/// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
-/// Consumers that must prove a tag's shape before writing it (the writer's `setData`) use this
-/// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
-pub fn dataFormOf(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
-    return InstSchema.dataForm(AirView.tagOf(sema, inst));
-}
-
-/// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
-/// that already knows the tag's shape names the form instead of restating the member; a tag whose
-/// row names another member is our own decode bug, so the mismatch fails loud here rather than
-/// reading a neighbouring member. This is the only Data-member read path above the raw layer: the
-/// member is selected by the schema, not by a tag arm, so a new tag cannot silently choose a wrong
-/// member.
-pub fn dataAs(
-    sema: *const Sema,
-    inst: Air.Inst.Index,
-    comptime form: InstSchema.DataForm,
-) @FieldType(Air.Inst.Data, @tagName(form)) {
-    const inst_tag = AirView.tagOf(sema, inst);
-    const actual = dataFormOf(sema, inst);
-    if (actual != form) {
-        abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
-            @tagName(inst_tag), @tagName(actual), @tagName(form), @intFromEnum(inst),
-        });
-    }
-    return @field(AirView.dataOf(sema, inst), @tagName(form));
 }
 
 /// Which case a zero-width switch takes, or why its case list cannot be folded.
@@ -1228,7 +1231,7 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
 /// unwritten (Sema reserves an unlabeled block that way) and the reference scans can bound their
 /// window without reading the member.
 pub fn dataMemberBytes(sema: *const Sema, inst: Air.Inst.Index) u32 {
-    return switch (InstSchema.dataForm(AirView.tagOf(sema, inst))) {
+    return switch (dataForm(sema, inst)) {
         inline else => |form| @intCast(@sizeOf(@FieldType(Air.Inst.Data, @tagName(form)))),
     };
 }

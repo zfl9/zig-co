@@ -37,7 +37,7 @@ pub fn setData(
     comptime form: InstSchema.DataForm,
     value: @FieldType(Air.Inst.Data, @tagName(form)),
 ) void {
-    const actual = InstView.dataFormOf(sema, inst);
+    const actual = InstView.dataForm(sema, inst);
     if (actual != form) {
         abortCompilation("writes data {s}, tag's schema form is {s}: inst={d}", .{
             @tagName(form), @tagName(actual), @intFromEnum(inst),
