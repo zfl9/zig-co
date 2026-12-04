@@ -545,8 +545,7 @@ test "two locations share a body only with the same owner, kind and key" {
 test "a located switch arm names the case the write-back replaces" {
     // `switchCaseOf` is what turns the key back into the index `BodyTree.switchArmOf` matches and
     // `InstWriter.replaceSwitchArm` replaces; a case must answer its own index, the else prong
-    // must answer "no case" rather than case 0, and a non-switch body has no case at all. A case must answer its own index, the
-    // else prong must answer "no case" rather than case 0, and a non-switch body has no case at all.
+    // must answer "no case" rather than case 0, and a non-switch body has no case at all.
     const owner: Air.Inst.Index = @enumFromInt(3);
     try std.testing.expectEqual(@as(?u32, 5), switchCaseOf(.{ .owner = owner, .body_kind = .case_body, .key = .{ .case_idx = 5 }, .pos = 0 }));
     try std.testing.expectEqual(@as(?u32, null), switchCaseOf(.{ .owner = owner, .body_kind = .switch_else_body, .key = .none, .pos = 0 }));
