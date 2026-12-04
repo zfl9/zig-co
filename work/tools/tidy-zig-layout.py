@@ -30,6 +30,14 @@ indentation or counts braces. It makes three independent layout decisions:
     than `var layout = SlotLayout{};`. The type moves into the declaration's annotation, and a
     literal that already has an annotation drops its redundant copy.
 
+`--order MANIFEST` is a separate mode: it moves the named top-level declarations into the
+manifest's order using the index's exact spans, leaving imports, the root `@This()` reference and
+its fields as a fixed prefix and tests as a fixed suffix. It does not sort by kind or name; the
+manifest is the only statement of the intended order. Every declaration between the prefix and the
+tests must appear exactly once, so adding a declaration makes the next run fail until the manifest
+is updated. `--order-dump PATH` writes that manifest in the file's current order; edit the lines,
+then run `--order`. A missing or extra selector is an error, never a silent placement.
+
 Only whitespace-only gaps (optionally ending in the field comma or container semicolon that ends
 the preceding declaration) are rewritten. A gap holding a free-standing comment is left alone and
 reported, because deleting prose is not a layout decision.
@@ -57,6 +65,8 @@ not rewrite; `--apply` is ignored in this mode.
 Usage:
     python3 work/tools/tidy-zig-layout.py [--root DIR] [--apply] [--check] [--tests-to-end]
         [--blank-lines] [--literal-types] [--verbose] [--unused-decls] [--literal-check]
+    python3 work/tools/tidy-zig-layout.py --root FILE --order-dump PATH
+    python3 work/tools/tidy-zig-layout.py --order MANIFEST [--apply]
 
 `--literal-check` switches the literal rule to detection, the way `--unused-decls` does for
 declarations: it reports the declarations still spelled with a typed literal and exits 1. It reports
@@ -88,7 +98,7 @@ sys.path.insert(0, str(TOOL_DIR / "lib"))
 sys.path.insert(0, str(TOOL_DIR / "source-ast"))
 
 from lowering_sources import FACADE, pass_paths  # noqa: E402 (the pass's own file set)
-from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import REPO_ROOT, anchor  # noqa: E402 (sibling helper, located by its own marker)
 from strip_comments import strip_comments  # noqa: E402 (the one blanker of prose)
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
@@ -96,6 +106,7 @@ from zig_source_ast_client import (  # noqa: E402
     fields_for_container,
     initializers,
     innermost_container,
+    load_file,
     load_files,
     members_for_container,
 )
@@ -201,6 +212,19 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
             "prefer the anonymous literal: move a literal's type into the declaration's"
             " annotation and drop it from the initializer"
         ),
+    )
+    parser.add_argument(
+        "--order",
+        type=pathlib.Path,
+        default=None,
+        help="reorder one file from a manifest written by --order-dump",
+    )
+    parser.add_argument(
+        "--order-dump",
+        type=pathlib.Path,
+        default=None,
+        metavar="PATH",
+        help="write the current declaration order of --root FILE as an order manifest",
     )
     parser.add_argument(
         "-v",
@@ -455,6 +479,186 @@ def move_tests_to_end(
 # so `holder.field` joins only when `holder` is itself an import or an alias reached from one.
 DERIVED_ALIAS = re.compile(rb"^(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\.\w+)*\s*;?$")
 SELF_REF = re.compile(rb"^(?:pub\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*@This\(\)\s*;?$")
+
+
+
+ORDER_SELECTOR = re.compile(r"^(decl|anon):(.+)$")
+
+
+def declaration_end(raw: bytes, item: Declaration) -> int:
+    """Return the byte after a declaration, including the `;` a container leaves outside its span."""
+    end = item.end
+    if raw[end : end + 1] == b";":
+        end += 1
+    return end
+
+
+def order_selector_name(item: Declaration) -> str:
+    """Return the manifest spelling for one declaration."""
+    if item.name == "<anonymous>":
+        return f"anon:{item.kind}"
+    return f"decl:{item.name}"
+
+
+def parse_order_manifest(path: pathlib.Path) -> tuple[pathlib.Path, list[str]]:
+    """Read the target path and the ordered selectors from one manifest."""
+    lines = []
+    for number, raw_line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        lines.append((number, line))
+    if not lines:
+        raise SourceAstError(f"order: empty manifest {path}")
+    target = anchor(lines[0][1])
+    selectors = [line for _number, line in lines[1:]]
+    if not selectors:
+        raise SourceAstError(f"order: {path} names no declarations")
+    return target, selectors
+
+
+def resolve_order_selector(
+    declarations_list: list[Declaration], selector: str, manifest: pathlib.Path
+) -> Declaration:
+    """Resolve one `decl:Name` / `anon:kind` / `decl:@offset` selector exactly once."""
+    match = ORDER_SELECTOR.match(selector)
+    if match is None:
+        raise SourceAstError(
+            f"order: {manifest}: bad selector {selector!r}; expected decl:Name or anon:kind"
+        )
+    kind, token = match.groups()
+    if token.startswith("@"):
+        try:
+            offset = int(token[1:])
+        except ValueError as error:
+            raise SourceAstError(f"order: {manifest}: bad offset in {selector!r}") from error
+        matches = [item for item in declarations_list if item.start == offset]
+    elif kind == "anon":
+        matches = [item for item in declarations_list if item.kind == token]
+    else:
+        matches = [item for item in declarations_list if item.name == token]
+    if len(matches) != 1:
+        raise SourceAstError(
+            f"order: {manifest}: selector {selector!r} matches {len(matches)} declaration(s)"
+        )
+    item = matches[0]
+    if item.kind == "test":
+        raise SourceAstError(
+            f"order: {manifest}: {selector!r} is a test; tests stay in their trailing group"
+        )
+    return item
+
+
+def root_prefix_end(raw: bytes, record: dict[str, Any], declarations_list: list[Declaration]) -> int:
+    """Return the byte after the fixed root prefix: imports, the `@This()` alias and its fields."""
+    end = 0
+    for item in declarations_list:
+        if item.is_import:
+            end = max(end, declaration_end(raw, item))
+        elif SELF_REF.match(raw[item.start : item.end]):
+            end = max(end, declaration_end(raw, item))
+    for field in record.get("root_fields", ()):
+        end = max(end, field["span"]["end"])
+    return end
+
+
+def order_dump(args: argparse.Namespace) -> int:
+    if args.root is None or not args.root.resolve().is_file():
+        raise SourceAstError("order: --order-dump needs --root pointing at one .zig file")
+    path = args.root.resolve()
+    raw = path.read_bytes()
+    record = load_file(str(path))
+    declarations_list = declarations(record, raw)
+    prefix_end = root_prefix_end(raw, record, declarations_list)
+    selectors = [
+        order_selector_name(item)
+        for item in declarations_list
+        if item.kind != "test" and item.start >= prefix_end
+    ]
+    relative = display_path(path)
+    lines = [
+        "# tidy-zig-layout order manifest.",
+        "# Edit the selectors below into the intended order, then run:",
+        f"#   python3 work/tools/tidy-zig-layout.py --order {display_path(args.order_dump)} --apply",
+        f"# tests are kept in their trailing group; imports and the root @This() prefix are fixed.",
+        relative,
+        "",
+        *selectors,
+        "",
+    ]
+    text = "\n".join(lines)
+    if str(args.order_dump) == "-":
+        sys.stdout.write(text)
+    else:
+        args.order_dump.write_text(text, encoding="utf-8")
+        print(f"order: wrote {len(selectors)} selector(s) to {display_path(args.order_dump)}")
+    return 0
+
+
+def order_apply(args: argparse.Namespace) -> int:
+    target, selectors = parse_order_manifest(args.order)
+    raw = target.read_bytes()
+    record = load_file(str(target))
+    declarations_list = declarations(record, raw)
+    selected = [
+        resolve_order_selector(declarations_list, selector, args.order)
+        for selector in selectors
+    ]
+    if len({id(item) for item in selected}) != len(selected):
+        raise SourceAstError(f"order: {args.order} selects a declaration more than once")
+    prefix_end = selected[0].trivia_start
+    tests = [item for item in declarations_list if item.kind == "test"]
+    if tests:
+        suffix_start = min(item.trivia_start for item in tests)
+        if any(item.kind != "test" and item.start >= suffix_start for item in declarations_list):
+            raise SourceAstError(
+                "order: a declaration follows the trailing test group; move tests to the end first"
+            )
+    else:
+        suffix_start = len(raw)
+    selected_ids = {id(item) for item in selected}
+    for item in declarations_list:
+        if item.kind == "test":
+            continue
+        if item.start < prefix_end:
+            if id(item) in selected_ids:
+                raise SourceAstError(f"order: {item.name} is before the manifest's first selector")
+            continue
+        if item.start >= suffix_start:
+            raise SourceAstError(f"order: {item.name} is after the trailing test group")
+        if id(item) not in selected_ids:
+            raise SourceAstError(
+                f"order: {display_path(target)}: no selector for {order_selector_name(item)}"
+            )
+    if any(declaration_end(raw, item) > suffix_start for item in selected):
+        raise SourceAstError("order: a selected declaration crosses the trailing test group")
+
+    spans = [(prefix_end, prefix_end)]
+    spans.extend(sorted((item.trivia_start, declaration_end(raw, item)) for item in selected))
+    spans.append((suffix_start, suffix_start))
+    for (left_start, left_end), (right_start, _right_end) in zip(spans, spans[1:]):
+        gap = raw[left_end:right_start]
+        if gap.strip(b" \t\r\n"):
+            raise SourceAstError(
+                f"order: {display_path(target)}: a gap holds prose not attached to a declaration"
+            )
+
+    blocks = [raw[item.trivia_start : declaration_end(raw, item)].rstrip(b"\n") for item in selected]
+    chunks = [raw[:prefix_end].rstrip(b"\n"), *blocks, raw[suffix_start:].lstrip(b"\n").rstrip(b"\n")]
+    rewritten = b"\n\n".join(chunk for chunk in chunks if chunk) + b"\n"
+    print(
+        f"order: {display_path(target)}: {len(selected)} declaration(s), "
+        f"{len(raw)} -> {len(rewritten)} bytes"
+    )
+    if args.verbose:
+        for item in selected:
+            print(f"  {order_selector_name(item)}")
+    if not args.apply:
+        print("order: dry run; pass --apply to write")
+        return 0
+    write_file(target, rewritten)
+    print("order: written")
+    return 0
 
 
 def import_block_names(raw: bytes, declarations_list: list[Declaration]) -> set[str]:
@@ -1371,6 +1575,18 @@ def main(argv: list[str]) -> int:
     if args.check and args.apply:
         print("tidy-zig-layout: --check and --apply are exclusive", file=sys.stderr)
         return 2
+    if args.order is not None and args.order_dump is not None:
+        print("tidy-zig-layout: --order and --order-dump are exclusive", file=sys.stderr)
+        return 2
+    if args.order is not None or args.order_dump is not None:
+        if args.check:
+            print("tidy-zig-layout: --check is not an order mode", file=sys.stderr)
+            return 2
+        try:
+            return order_dump(args) if args.order_dump is not None else order_apply(args)
+        except SourceAstError as error:
+            print(f"tidy-zig-layout: {error}", file=sys.stderr)
+            return 2
     if args.unused_decls:
         try:
             paths = source_paths(args.root)
