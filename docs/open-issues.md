@@ -221,7 +221,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `findRefPayloadOffset` 只扫 `Data` 看不出残留。
 - **方向**：在 pass 内加只读 `InstSchema` + `InstView` 投影，不改 `Air.zig`：schema 是唯一的
   tag→payload 表，`payloadAs`/`dataAs` 返回合并的 typed `Payload` 或 schema 校验的 `Data` 成员，
-  `rawData()`/`rawExtra()` 只留给 schema/审计/gate；所有 consumer 按 form 读，tag 目录只留在
+  `rawData()` 是唯一的 raw 成员读（`InstView` 私有，`data()` 的输入），原始 extra 读仍走 `AirView`；
+  所有 consumer 按 form 读，tag 目录只留在
   `InstSchema`。四模块边界（`AirView`/`AirWriter`/`InstView`/`InstWriter`）见设计档 §3.6。
 - **可增强**：漏参考审计已从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
   窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），operand walk 的
@@ -300,7 +301,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   消费者只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。收尾
   （用户 2026-12-04）把 z 三头与 83 处 `Data` 成员标量读收口：z 三头进 `PayloadForm`；`Data`
   成员标量读迁 `InstView.dataAs` 并设门——`dataAs` 用 `InstSchema.dataForm` 校验 tag→成员，
-  错成员在此 ICE；上线后上层禁止 `AirView.dataOf`（`air-data` 的 `data_readers` 规则）。
+  错成员在此 ICE；`air-data` 的 `data_readers` 禁止上层取 `air_instructions` 的 `Data` 列（`AirView`
+  不再导出成员读，唯一 raw 成员读是 `InstView.rawData`）。
   设计档 §3.6 记录四模块边界，§9 记录收尾清单。
   同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
 

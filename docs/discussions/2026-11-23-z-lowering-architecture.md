@@ -356,14 +356,14 @@ promotion / spill / placement"五行就是这张表。
   布局 pin（`@sizeOf(Inst.Index)` 等）与 `@ptrCast` 站点同生共死。
 - **第一处**：`Failure` 的 doc——它写明"两类、内部分 check/decode"这一整套；再看 `FailureSink.first`。
 
-#### `AirView.zig`（15 pub，0 test）
-- **职责**：唯一 AIR 只读入口（`of`/`tagOf`/`dataOf`）、偏移句柄 `BodyRef`/`BodyCursor`、
+#### `AirView.zig`（14 pub，0 test）
+- **职责**：唯一 AIR 只读入口（`of`/`tagOf`）、偏移句柄 `BodyRef`/`BodyCursor`、
   `InstView.childBodies`、`fieldPtrOf`。原地写与 body 追加归 `AirWriter`。
 - **上游**：`FailureChannel`。
 - **下游**：24 个文件。
 - **不做**：判据。它只回答"这条指令长什么样"。
 - **牵动**：`body-containers`（`InstView.childBodies` 是四个枚举之一；`AirWriter.setPayload` 的 switch 是"本 pass 会重写
-  哪些容器"的名单）、`borrows`/`view-liveness`（跨 append 纪律）、`air-data`（`dataOf` 的成员选择）。
+  哪些容器"的名单）、`borrows`/`view-liveness`（跨 append 纪律）、`air-data`（`Data` 列的成员选择）。
 - **第一处**：`of` 与 `BodyRef` 的两段 doc——"每次重取"这条纪律的实体。
 
 #### `TypeFacts.zig`（96 行，5 pub）

@@ -120,7 +120,7 @@
 | assert* / check* / require* | `assert*` = 高层具名必真断言，失败经 `abortCompilation`（`assertBodyShape`、`assertMatches`）；原语是 `alwaysAssert`（always-on 语句位置，签名 `(ok, why, args)`，`args` 与 `abortCompilation` 同形）、`requirePresent`（always-on 值位置：查表想必命中的 optional 解包，是 `.?` 的**唯一**替代）与 `debugAssert`（`std.debug.assert` 别名）；`check*` = 判定，自身拥有失败时经 `refuse` 返回 `error.ZLoweringFail`，否则由调用方把 bool/原因转成 `Failure` 或回滚 | `alwaysAssert` 的 doc / `requirePresent` 的 doc |
 | arity | 参数个数/元数；只作为代码规则名保留（`checkZCallArity`），注释、测试文件名与用户报文用 `argument count` | `checkZCallArity` |
 | 快照回滚 | 非成功即 restore + 流水线丢弃 frame 键（孤儿不外泄） | `AirSnapshot` / `dropFrameKeys` |
-| live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `dataOf` / helpers 区 |
+| live-fetch | 读时现取纪律：appends 会重分配 extra，借用切片不跨 append；owned copy / 现取 | `tagOf` / `InstView.dataAs` / helpers 区 |
 | deliveness | 含 z tag 的 body 全量发射（不跑 `Air.Liveness`）+ LLVM DCE 兜底；无 z tag 的 body 走上游 liveness | `Air.hasZTag`（codegen 的 wantsLiveness 决策） |
 | InstLoc / splice | 定位 AIR 指令所在 body 并原位改写（写回整 body；也定位普通 alloc/call） | `locateBody` / `spliceAtLoc` |
 | WritableWalker | def→use 引用遍历器（spill 边收集 / 纯读检查） | `WritableWalker` |
