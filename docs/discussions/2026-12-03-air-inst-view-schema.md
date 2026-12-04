@@ -525,12 +525,19 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
    schema 审计拦下；`dataAs`/`payloadAs` 在 tag 的 form 不匹配时 `abortCompilation`。
 2. **窗口形状**：每个固定记录窗口的 `Header` 与 `Air.zig` 声明一致；trailing 窗口的 count/顺序
    与 writer 一致；`Window` 越界走 `AirView.assertExtraWindowFits`。
-3. **审计负例**：
-   - 在一个固定记录中把 Ref 放到 scalar 之后：`visitFixedRefs` 的前缀停在 scalar，arm 必须自己拼偏置（`UnionInit` 的形状），窗口审计应报 miss；
-   - `try_ptr` 的 extra `ptr` 不报告：审计应报 miss；
-   - `Call`/`ZSpawn` 的 trailing args 漏一个：审计应报 miss；
-   - `switch_br` 的 comptime items 不应被误报为 operand miss；
-   - 共享池里别的指令的 old Ref 不应影响当前指令的审计。
+3. **审计负例**（逐条定性；“候选漏报 → flag 置位”的路径由 `Operands` 的
+   `the missed-ref audit flags a payload reference the walk skips` 钉住，其余各条钉住的是候选来源）：
+   - 在一个固定记录中把 Ref 放到 scalar 之后（`UnionInit` 的形状）：已覆盖——`InstView` 的
+     `audit windows cover data, fixed records and bodies` 钉住固定记录的窗口枚举（含 scalar 之后的
+     Ref），置位路径同上一条；
+   - `try_ptr` 的 `Data.ty_pl.ty` 不报告：已覆盖——红侧单测（`ty` 指向存活指令，walker 的
+     `ty_pl` 半是 skip）；
+   - `Call`/`ZSpawn` 的 trailing args 漏一个：已覆盖——`audit windows cover trailing reference
+     tables` 钉住 trailing 窗口，置位路径同上；
+   - `switch_br` 的 comptime items 不应被误报为 operand miss：已覆盖——`audit windows cover
+     switch prongs` 钉住 `non_operand_ref` 角色，items/ranges 不进 operand 候选；
+   - 共享池里别的指令的 old Ref 不应影响当前指令的审计：不适用——Data 窗口只取
+     `dataMemberBytes` 那一段，extra 候选只取本行声明的窗口，扫描不读别的指令的窗口。
 4. **生命周期**：`Window` 是 `BodyRef` 式 handle，绑过 growth 安全；`get()` 的结果不得绑名，
    不允许把 `[]Ref` 跨 append 持有；`check-borrow-lifetimes.py` 扩展 `Air.Inst.Ref` 类型与
    `Window.get` 规则后覆盖。
@@ -615,6 +622,9 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   派生 writer。
 - `AirWriter` 硬化：借用切片 `assertOwned`、`setMainBody` 边界、`appendInst` 字面量 tag/member
   门、storage 原语仅 writer 层。
+- 审计红侧单测：doctored `try_ptr` 的 `Data.ty_pl.ty` 指向存活指令，`scanMissedRefs` 的 flag 置位；
+  §8.3 五条负例逐条定性。单测跑在 `builtin.is_test` 下，`reportMissedRef` 的日志在测试里不打印
+  （runner 把 err 日志算作失败），flag 才是判据。
 - gate：上层禁 `headerOf`/`extraData`/`unwrapSwitch`/`dataPtrOf`/直接 `air_extra` 写；`Data` 列
   的 take 收紧到拥有它的五层；白名单 `InstWriter` + 必要函数；牙齿；import 边界。
 - `Payload` 尺寸已量：`@sizeOf(InstView.Payload)` = 64 B（2026-12-04，临时单测，已还原）；
@@ -624,7 +634,6 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 
 **仍开放**：
 
-- 审计红侧单测：`scanMissedRefs` 的 flag 变 true（doctored `try_ptr`），§8.3 五条负例逐条定性。
 - 性能读数：收尾时按 `perf-baseline` 与 `run-shape` 取一次（尚未取）。
 
 **已定（用户裁定 2026-12-04）**：

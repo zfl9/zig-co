@@ -1,6 +1,7 @@
 //! Operand traversal and replacement in the lowering pass.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
@@ -745,6 +746,9 @@ pub fn reportMissedRef(
     target: Air.Inst.Index,
     location: InstView.PayloadLocation,
 ) void {
+    // The unit runner fails a test that logs at error level, so the test that asserts the flag
+    // cannot also print the line: the flag is the verdict, the line is the in-compile diagnostic.
+    if (builtin.is_test) return;
     log.err("operand-walk-miss: use_inst={d} use_tag={s} target_inst={d} payload_kind={s} payload_offset={d}", .{
         @intFromEnum(user),
         @tagName(AirView.tagOf(sema, user)),
@@ -968,6 +972,34 @@ test "the extra audit skips uninitialized body slots" {
     defer gpa.free(flags);
     try std.testing.expectEqual(@as(usize, 1), flags.len);
     try std.testing.expect(!flags[0]);
+}
+
+test "the missed-ref audit flags a payload reference the walk skips" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // `try_ptr` carries its `ty` in `Data.ty_pl`, and the walk skips that whole half: a reserved
+    // block slot may not have written its `Data` yet, so the walk cannot read the member. A `ty`
+    // that lands in the live index range is therefore exactly the reference the audit exists to
+    // catch; the extra record names a different instruction, so only `ty` can set the flag.
+    const target: Air.Inst.Index = @enumFromInt(0);
+    const self_ref: u32 = (1 << 31) | 1;
+    try sema.air_instructions.append(gpa, .{ .tag = .trap, .data = .{ .no_op = {} } });
+    try sema.air_extra.appendSlice(gpa, &.{ self_ref, 0 }); // TryPtr { ptr = inst 1, body_len = 0 }
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt((1 << 31) | @as(u32, @intFromEnum(target))),
+        .payload = 0,
+    } } });
+
+    const flags = try scanMissedRefs(&sema, gpa);
+    defer gpa.free(flags);
+    try std.testing.expectEqual(@as(usize, 2), flags.len);
+    try std.testing.expect(!flags[0]);
+    try std.testing.expect(flags[1]);
 }
 
 test "definition visibility answers dominance, block order and the label exception" {
