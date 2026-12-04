@@ -308,8 +308,8 @@ gate cache-lock "$G/check-cache-lock.sh"
 # Static check on the LLVM verifier, which is the only reader of the finished IR now that the
 # liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
 # the flag and its two `VerifierPass` sites are checked as source shape
-# (work/tools/gates/check-ir-verifier.sh).
-gate ir-verifier "$G/check-ir-verifier.sh"
+# (work/tools/gates/check-ir-verifier.py).
+gate ir-verifier python3 "$G/check-ir-verifier.py"
 # The fork's build-system stance, which no test can see: a stage3 built with every backend passes
 # the same suite as the slimmed one, and the mismatched option pair only surfaces in a hand
 # invocation (work/tools/gates/check-build-config.sh).
