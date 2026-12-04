@@ -66,11 +66,13 @@ const CheckScope = union(enum) {
 /// Design: layer-1 walks the `Air.Inst.Data` member the schema names and enumerates that member's
 /// `Ref` fields by reflection, so an operand field cannot be skipped or invented; layer-2 walks the
 /// extra words the schema's payload form names, each arm proving its window against the declaration
-/// it decodes; the four tags upstream reads nothing for return ok=false (callers skip the function,
-/// preserving the baseline). `ok=false` is a verdict about the program's shape and
-/// nothing else: the one failure here that is not a shape -- an allocation while collecting
-/// operands -- leaves on the error channel as `error.OutOfMemory`, so a caller worded for "this tag
-/// is unmodeled" never reports a memory failure as a construct it cannot read.
+/// it decodes. Both halves key on the schema, so no tag is refused: a builtin whose writer leaves
+/// the operand slot `.none` reads as nothing to visit (an over-read would only keep a value live
+/// longer), and a tag that reuses a form adds no arm here. `ok=false` is therefore the walk's own
+/// guard, not a construct the program can avoid: a dangling operand in the `check` context, or a
+/// `.replace` ctx handed to the read-only walker. A failed allocation while collecting operands
+/// belongs to the environment, so it leaves on the error channel as `error.OutOfMemory` rather than
+/// being reported as the program's shape.
 /// Constraints: no AIR-table appends inside visit (slice-stability assumption); Ref comparison
 /// always passes the toIndex guard (interned refs of types/consts auto-excluded,
 /// preventing crosstalk).
