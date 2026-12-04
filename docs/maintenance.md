@@ -139,7 +139,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 
 必须同步：
 
-- `TagSets.body_container`、`childrenOf` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
+- `TagSets.body_container`、`InstView.childBodies` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
   `(TagSets.body_container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
@@ -173,7 +173,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 有一条 `.z_call` 臂直接读这对词。
 它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
 （`cleanup_sites`）；`buildEmissionAnalysis` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
-补上同样的臂，而 `childrenOf`／`isBodyContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
+补上同样的臂，而 `InstView.childBodies`／`isBodyContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主。
 
 #### 1.2.3 新增 z 原语或隐藏操作数
 
@@ -233,7 +233,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   文档、`InstSchema` 的 Data 表与 walker 的 form 解码（每个 reflect 臂读的成员必须就是 form 的
   名字），`walk` 门再把 schema 的 form 与上游 liveness 逐 tag 对账，并覆盖固定 extra、
   trailing Ref/mask、简单 body index 与 switch case 窗口的 `PayloadForm` 行同
-  walker/`childrenOf`/`InstView.payload` 的关系。Air.zig 没有文档的 tag 若其成员比整个
+  walker/`InstView.childBodies`/`InstView.payload` 的关系。Air.zig 没有文档的 tag 若其成员比整个
   payload 窄（`no_op`/`un_op`/`ty`/`repeat`），`InstSchema` 的行尾必须带 `// writer:` 引用：
   这时行是窗口宽度的唯一声明，`air-data` 在缺引用时变红；有文档的行不允许再带引用。
   `walk` 门另有一条空槽例外：上游 liveness 不读成员、writer 又把它写成 `.none` 的 tag
@@ -294,7 +294,7 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   `data = undefined` 预留槽位不能进入 `Data` 联合体读取。
   否则 `classify` 看到的是别的字节。tag 的 `Data` 成员变化时同步 `InstSchema.rows`；固定
   extra 记录、trailing Ref/mask、简单 body index 或 switch case 窗口变化时同时同步该行的
-  `payload` 形式（`walk` 门对账 walker/`childrenOf`/`InstView.payload`）；
+  `payload` 形式（`walk` 门对账 walker/`InstView.childBodies`/`InstView.payload`）；
   `useRole`／`Flow.classify` 的逐 tag 表仍按语义角色维护，不由 schema 替代。
 
 #### 1.2.5 改 carrier / cell
@@ -722,7 +722,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | 漂移面 | 门 / 钉子 |
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
-| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`InstSchema.rows` vs `Air.zig` 文档；schema 的 `DataForm` vs 上游 liveness、`PayloadForm` vs walker 的 form 臂与 `childrenOf`/`InstView.payload`；`LIVENESS_SILENT` 从 `Sema.zig` 读 writer 的空槽） |
+| 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`InstSchema.rows` vs `Air.zig` 文档；schema 的 `DataForm` vs 上游 liveness、`PayloadForm` vs walker 的 form 臂与 `InstView.childBodies`/`InstView.payload`；`LIVENESS_SILENT` 从 `Sema.zig` 读 writer 的空槽） |
 | 消费者绕过载荷视图自解码 | `check-air-data-lockstep.py` 的 `payload_readers`（schema 建模的记录只经 `InstView.payloadAs` 读取；`air_extra` 的词表只在拥有它的层被取——视图、`AirWriter`、rollback 与两个解码表头的函数（两向对账：停止取表即红），直接 `len` 读不触及词故豁免，别名在“取表”处就红；保留位原地写经 `AirWriter.setExtraWord`） |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-storage-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |

@@ -896,15 +896,15 @@ PY
 expect_red airdata_switch 'reads switch cases with unwrapSwitch' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_switch/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2k. air-data lockstep, green side: the audit walk may keep (or add) its raw decode; the
-# allowlist is the function, not one blessed call site.
+# 2k. air-data lockstep, green side: the encoder may keep (or add) its raw decode; the allowlist
+# is the function, not one blessed call site.
 clone_lowering airdata_switch_raw
-python3 - "$T/airdata_switch_raw/z_lowering/BodyTree.zig" <<'PY'
+python3 - "$T/airdata_switch_raw/z_lowering/InstLoc.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "                const unwrapped_switch = view.unwrapSwitch(inst);"
+old = "    const unwrapped = view.unwrapSwitch(owner);"
 assert t.count(old) == 1
-new = old + "\n                const probe_switch = view.unwrapSwitch(inst);\n                _ = probe_switch;"
+new = old + "\n    const probe_switch = view.unwrapSwitch(owner);\n    _ = probe_switch;"
 p.write_text(t.replace(old, new, 1))
 PY
 expect_green airdata_switch_raw python3 "$TOOLS/check-air-data-lockstep.py" \

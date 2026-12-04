@@ -304,7 +304,7 @@ switch (AirView.tagOf(sema, inst)) {
 
 | 模块 | 知道什么 | 拥有的 API | 允许 import | 什么时候用 |
 |---|---|---|---|---|
-| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | `of`/`tagOf`/`dataOf`；`windowFits`/`assertHeaderFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`；`BodyRef`/`BodyCursor`/`borrowBody`/`bodyRefFromSlice`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `dataOf`/`headerOf`/`extraData` |
+| `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | `of`/`tagOf`/`dataOf`；`windowFits`/`assertHeaderFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `dataOf`/`headerOf`/`extraData` |
 | `InstView` | `InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`、`switchFold` | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView`（待定） |
 | `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身 |
 | `InstWriter` | `InstView` 解码出的旧载荷形状 | `setDataAs`/`setTagAs`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
@@ -638,11 +638,12 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   `findRefPayloadOffset`、`findPayloadRefIn`、`reportMissedRef`。
 - `src/z_lowering/AirView.zig`（收尾后的目标面）：`of`/`tagOf`/`dataOf`/`windowFits`/
   `assertHeaderFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`/`BodyRef`/`BodyCursor`/
-  `borrowBody`/`bodyRefFromSlice`/`mainBodyRef`。`switchPayloadFits`/`assertSwitchPayloadFits`/
-  `switchFold`/`childrenOf` 搬去 `InstView`。
+  `borrowBody`/`mainBodyRef`。`switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/
+  `childrenOf` 已搬去 `InstView`（`childrenOf` 改名 `childBodies`）。
 - `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`data`/`dataAs`/`InstView`/
   `Payload`/`payloadAs`/`Window`/`RefWindow`/`WindowCursor`/`IndexWindow`/`Switch`/`SwitchCase`/
-  `switchFold`/`childBodies`/`dataMemberBytes`/`dataType`/`payloadType`。
+  `switchPayloadFits`/`assertSwitchPayloadFits`/`switchFold`/`childBodies`/`dataMemberBytes`/
+  `dataType`/`payloadType`。
 - `src/z_lowering/InstWriter.zig`（收尾新增）：`setDataAs`/`setTagAs`、`replaceInlineBody`/
   `replaceCondArm`/`replaceSwitchArm`、`setZCallCleanup`。
 - `src/z_lowering/AirWriter.zig`：构造面（typed appender/`setBlockBody`/`setMainBody`）、storage

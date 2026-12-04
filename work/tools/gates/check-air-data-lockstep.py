@@ -41,10 +41,9 @@ Five checks:
       the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
       mapping beside the schema, so it goes red and names `InstView.dataAs`.
   switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`;
-      `Air.UnwrappedSwitch` stays in the two functions that must see the raw layout -- the audit
-      walk, which proves the window before decoding, and the encoder, which re-lays the records.
-      The function allowlist is reconciled both ways, so a converted function cannot leave a line
-      that reads as a live exception.
+      `Air.UnwrappedSwitch` stays only in the switch encoder, which re-lays the records. The
+      function allowlist is reconciled both ways, so a converted function cannot leave a line that
+      reads as a live exception.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -104,11 +103,9 @@ DATA_READER_FILES = {
 }
 DATA_READER = "InstView.dataAs"
 
-# The raw switch decode stays where the caller must see the layout: the audit walk checks the
-# window before it decodes, and the encoder re-lays the records. Every other reader asks
-# `InstView.payloadAs(.pl_op_switch)`.
+# The raw switch decode stays where the caller must see the layout: the encoder re-lays the
+# records. Every other reader asks `InstView.payloadAs(.pl_op_switch)`.
 SWITCH_READER_FUNCTIONS = {
-    ("BodyTree.zig", "walkBody"),
     ("InstLoc.zig", "writeSwitchBody"),
 }
 

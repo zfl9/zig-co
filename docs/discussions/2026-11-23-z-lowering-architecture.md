@@ -307,7 +307,7 @@ promotion / spill / placement"五行就是这张表。
 
 | 漂移面 | 门 | 判定口径 |
 |---|---|---|
-| 容器枚举三处（`TagSets.body_container` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
+| 容器枚举三处（`TagSets.body_container` / `InstView.childBodies` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
 | 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | schema 的 form 表与上游 liveness／固定记录逐 tag 对表 |
 | AIR 载荷表（`InstSchema.rows`）漂移 | `air-data` | 上游 doc ＋ walker arm ＋ 窄成员行的 writer site 三方 |
 | 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
@@ -358,11 +358,11 @@ promotion / spill / placement"五行就是这张表。
 
 #### `AirView.zig`（15 pub，0 test）
 - **职责**：唯一 AIR 只读入口（`of`/`tagOf`/`dataOf`）、偏移句柄 `BodyRef`/`BodyCursor`、
-  `childrenOf`、`fieldPtrOf`。原地写与 body 追加归 `AirWriter`。
+  `InstView.childBodies`、`fieldPtrOf`。原地写与 body 追加归 `AirWriter`。
 - **上游**：`FailureChannel`。
 - **下游**：24 个文件。
 - **不做**：判据。它只回答"这条指令长什么样"。
-- **牵动**：`body-containers`（`childrenOf` 是四个枚举之一；`AirWriter.setPayload` 的 switch 是"本 pass 会重写
+- **牵动**：`body-containers`（`InstView.childBodies` 是四个枚举之一；`AirWriter.setPayload` 的 switch 是"本 pass 会重写
   哪些容器"的名单）、`borrows`/`view-liveness`（跨 append 纪律）、`air-data`（`dataOf` 的成员选择）。
 - **第一处**：`of` 与 `BodyRef` 的两段 doc——"每次重取"这条纪律的实体。
 
@@ -657,7 +657,7 @@ promotion / spill / placement"五行就是这张表。
 
 这一节回答"同一类缺陷会出现在哪些文件"。它们都是**跨文件对表**才能发现的形状：
 
-1. **tag 集合的四个副本**：`TagSets.body_container` / `AirView.childrenOf` / `Emitter.emitBody` /
+1. **tag 集合的四个副本**：`TagSets.body_container` / `InstView.childBodies` / `Emitter.emitBody` /
    `EmissionOrder.recordBody`。漏一处，后果按 `check-body-container-lockstep.py` 的 doc 分四档，
    最安静的一档是把 container 当叶子透传给后端。
 2. **tag 角色的三个副本**：`TagSets.non_register`（emitter 不保寄存器）/ `AllocStorage.useRole`

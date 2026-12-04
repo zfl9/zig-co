@@ -603,7 +603,7 @@ ReleaseSafe）＋ ReleaseFast **662/663**（`resume-after-done-panics` safety-on
   `EmissionOrder.recordBody` 的 `suspend_points`，`SuspensionGraph` 的 `resume_of` / `suspend_bit` /
   `suspend_nodes` / `classifyCrossing` / `crossesSuspend` / `liveAcrossSuspend`，emitter 的续点与
   dispatch 表，以及回边形状的测试。
-- 新增 body container / control-flow tag：`TagSets.body_container`、`childrenOf`、`emitBody` 的下降臂，
+- 新增 body container / control-flow tag：`TagSets.body_container`、`InstView.childBodies`、`emitBody` 的下降臂，
   `EmissionOrder` 的成员链，`SuspensionGraph.build` 的边规则，以及锁步门与终止符门。
 - 新增 z 原语或隐藏操作数：`UsersIndex` 或专用扫描（`Air.ZSpawn.first_call` 的实参走
   users 索引，`EmissionOrder.SpawnFirstCalls` 只把首驱 `.call` 认成 borrow）、`Air.Call` / `Air.ZSpawn`

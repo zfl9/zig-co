@@ -50,7 +50,7 @@ const log = FailureChannel.log;
 /// reads, and a tag the recording does not reach is a path no later fallback can recover. A new
 /// suspend point is recorded in `order` and `suspend_points` here and given its continuation by the
 /// plan; the graph numbers it from those two tables. The container gate reads this switch's arms
-/// together with `childrenOf`, `emitBody` and `TagSets.body_container`, and the operand-walk gate checks
+/// together with `childBodies`, `emitBody` and `TagSets.body_container`, and the operand-walk gate checks
 /// the user index this order builds; neither infers the descent from this comment.
 ///
 /// The spawn first-call set is derived from this order as well: a spawn's arguments are operands

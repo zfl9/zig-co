@@ -23,10 +23,10 @@ const log = FailureChannel.log;
 /// `complete` goes false only for the three conditions this walk can name: nesting past
 /// `max_body_nesting`, an AIR extra range that does not fit, or a flat `z_yield` the walk failed to
 /// table. A container tag missing from this walk is caught by the walk/emit lockstep check, not by
-/// `complete`. OOM propagates upward. Body ranges are hand-guarded with `fits`; switch internals use
-/// AIR's `unwrapSwitch`/`CaseIterator`, whose payload windows are shared with the AIR reader; a
-/// trailing `cond_br` is read as the `[]Index` Sema actually emits. The flat yield audit at the end
-/// turns a walker blind spot into a downgrade rather than a silent plan.
+/// `complete`. OOM propagates upward. Fixed container bodies decode through
+/// `InstView.childBodies`, which checks every window before it borrows and names the failing tag;
+/// switches use the typed payload after `InstView.switchPayloadFits`. The flat yield audit at the
+/// end turns a walker blind spot into a downgrade rather than a silent plan.
 const BodyTree = @This();
 
 bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
@@ -150,6 +150,26 @@ fn downgradeShape(self: *BodyTree, reason: Reason) void {
 fn downgradeAudit(self: *BodyTree, audit: Audit) void {
     if (self.audit == .none) self.audit = audit;
     self.complete = false;
+}
+
+/// The audit reason for a fixed container whose window failed. `childBodies` only answers
+/// `malformed` for the tags in the walk's container arm, so the final arm is a decode bug.
+fn childAudit(tag: Air.Inst.Tag) Audit {
+    return switch (tag) {
+        .block, .loop => .air_table_block,
+        .cond_br => .air_table_cond,
+        .@"try", .try_cold => .air_table_try,
+        .try_ptr, .try_ptr_cold => .air_table_try_ptr,
+        .dbg_inline_block => .air_table_inline,
+        else => abortCompilation("childAudit got non-container {s}", .{@tagName(tag)}),
+    };
+}
+
+/// One decoded child slot, named rather than unwrapped with `.?`: a shape that decoded without its
+/// slot is the view and the walk disagreeing, which must fail loud. The handle is returned so the
+/// borrow gate sees the caller's `.get()` at the `addBody` call, not a slice handed across.
+fn bodySlot(bodies: [2]?AirView.BodyRef, index: usize) AirView.BodyRef {
+    return bodies[index] orelse abortCompilation("decoded child body {d} is absent", .{index});
 }
 
 /// Start a fresh walk on this tree. The allocation is reused in place because `PlanSession` owns
@@ -298,7 +318,6 @@ fn walkBody(
     }
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     const extra = sema.air_extra.items;
     const view = AirView.of(sema);
     for (body) |inst| {
@@ -309,103 +328,40 @@ fn walkBody(
             .body = body_id,
         });
         switch (tag) {
-            .block, .loop => {
-                const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.Block))) {
-                    self.downgradeAudit(.air_table_block);
-                    continue;
+            .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .dbg_inline_block => {
+                switch (InstView.childBodies(sema, inst)) {
+                    .none => {},
+                    .malformed => |bad_tag| self.downgradeAudit(childAudit(bad_tag)),
+                    .decoded => |decoded| switch (decoded.shape) {
+                        .block => try self.addBody(sema, inst, .block_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
+                        .loop => try self.addBody(sema, inst, .loop_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
+                        .cond_br => {
+                            try self.addBody(sema, inst, .then_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth);
+                            try self.addBody(sema, inst, .else_body, .none, bodySlot(decoded.bodies, 1).get(), nest_depth);
+                        },
+                        .try_body, .try_ptr => try self.addBody(sema, inst, .try_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
+                        .inline_block => try self.addBody(sema, inst, .inline_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
+                    },
                 }
-                const block_extra = view.extraData(Air.Block, payload);
-                if (!AirView.windowFits(extra.len, block_extra.end, block_extra.data.body_len)) {
-                    self.downgradeAudit(.air_table_block);
-                    continue;
-                }
-                const child_body = AirView.borrowBody(sema, block_extra.end, block_extra.data.body_len);
-                const body_kind: BodyKind = if (tag == .loop) .loop_body else .block_body;
-                try self.addBody(sema, inst, body_kind, .none, child_body.get(), nest_depth);
-            },
-            .cond_br => {
-                const payload = datas[@intFromEnum(inst)].pl_op.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.CondBr))) {
-                    self.downgradeAudit(.air_table_cond);
-                    continue;
-                }
-                const cond_extra = view.extraData(Air.CondBr, payload);
-                const then_len = cond_extra.data.then_body_len;
-                const else_len = cond_extra.data.else_body_len;
-                if (!AirView.windowFits(extra.len, cond_extra.end, then_len) or
-                    !AirView.windowFits(extra.len, @as(usize, cond_extra.end) + then_len, else_len))
-                {
-                    self.downgradeAudit(.air_table_cond);
-                    continue;
-                }
-                // trailing confirmed via emission as an Index table (not Ref); read
-                // directly through a validated handle.
-                const then_arm = AirView.borrowBody(sema, cond_extra.end, then_len);
-                const else_arm = AirView.borrowBody(sema, cond_extra.end + then_len, else_len);
-                try self.addBody(sema, inst, .then_body, .none, then_arm.get(), nest_depth);
-                try self.addBody(sema, inst, .else_body, .none, else_arm.get(), nest_depth);
-            },
-            .@"try", .try_cold => {
-                const payload = datas[@intFromEnum(inst)].pl_op.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.Try))) {
-                    self.downgradeAudit(.air_table_try);
-                    continue;
-                }
-                const try_extra = view.extraData(Air.Try, payload);
-                if (!AirView.windowFits(extra.len, try_extra.end, try_extra.data.body_len)) {
-                    self.downgradeAudit(.air_table_try);
-                    continue;
-                }
-                const child_body = AirView.borrowBody(sema, try_extra.end, try_extra.data.body_len);
-                try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
-            },
-            .try_ptr, .try_ptr_cold => {
-                const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.TryPtr))) {
-                    self.downgradeAudit(.air_table_try_ptr);
-                    continue;
-                }
-                const try_ptr_extra = view.extraData(Air.TryPtr, payload);
-                if (!AirView.windowFits(extra.len, try_ptr_extra.end, try_ptr_extra.data.body_len)) {
-                    self.downgradeAudit(.air_table_try_ptr);
-                    continue;
-                }
-                const child_body = AirView.borrowBody(sema, try_ptr_extra.end, try_ptr_extra.data.body_len);
-                try self.addBody(sema, inst, .try_body, .none, child_body.get(), nest_depth);
             },
             .switch_br, .loop_switch_br => {
-                const payload = datas[@intFromEnum(inst)].pl_op.payload;
-                if (!AirView.switchPayloadFits(view, payload)) {
+                const payload = InstView.dataAs(sema, inst, .pl_op).payload;
+                if (!InstView.switchPayloadFits(sema, payload)) {
                     self.downgradeAudit(.air_table_switch);
                     continue;
                 }
-                const unwrapped_switch = view.unwrapSwitch(inst);
-                var case_iter = unwrapped_switch.iterateCases();
+                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+                var case_iter = switch_payload.cases.caseCursor();
                 while (case_iter.next()) |switch_case| {
-                    try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.idx }, AirView.bodyRefFromSlice(sema, switch_case.body).get(), nest_depth);
+                    try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.index }, switch_case.body.get(), nest_depth);
                 }
-                try self.addBody(sema, inst, .switch_else_body, .none, AirView.bodyRefFromSlice(sema, case_iter.elseBody()).get(), nest_depth);
-            },
-            .dbg_inline_block => {
-                const payload = datas[@intFromEnum(inst)].ty_pl.payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.DbgInlineBlock))) {
-                    self.downgradeAudit(.air_table_inline);
-                    continue;
-                }
-                const inline_extra = view.extraData(Air.DbgInlineBlock, payload);
-                if (!AirView.windowFits(extra.len, inline_extra.end, inline_extra.data.body_len)) {
-                    self.downgradeAudit(.air_table_inline);
-                    continue;
-                }
-                const child_body = AirView.borrowBody(sema, inline_extra.end, inline_extra.data.body_len);
-                try self.addBody(sema, inst, .inline_body, .none, child_body.get(), nest_depth);
+                try self.addBody(sema, inst, .switch_else_body, .none, switch_payload.cases.elseBody().get(), nest_depth);
             },
             // The site's payload names the cancel cleanup's members. A range past the table is
             // a written-wrong payload (Sema's), so it audits instead of reading out of bounds;
             // the body itself is tabled after the entry body's walk, so the ids stay put.
             .z_call => {
-                const payload = datas[@intFromEnum(inst)].ty_pl.payload;
+                const payload = InstView.dataAs(sema, inst, .ty_pl).payload;
                 if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.ZCall))) {
                     self.downgradeAudit(.air_table_cleanup);
                     continue;

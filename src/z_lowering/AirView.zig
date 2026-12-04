@@ -27,10 +27,9 @@ pub fn dataOf(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {
 /// The one bounds guard for `air_extra` windows: a payload range is arithmetic on the `u32` an
 /// instruction names, and the addition that reaches its end is done in `usize` so a bad offset
 /// cannot wrap into a valid-looking range in a safety-off build. `BodyTree.walkBody` audits the
-/// bodies it registers with it, `childrenOf` and `bodyRefFromSlice` check before they borrow,
-/// `headerOf` checks a payload header before it is decoded, `assertExtraWindowFits` checks the
-/// trailing array a header length names, and `switchPayloadFits` checks a whole switch payload
-/// before `unwrapSwitch`/`CaseIterator` walk it.
+/// bodies it registers with it, `headerOf` checks a payload header before it is decoded,
+/// `assertExtraWindowFits` checks the trailing array a header length names, and
+/// `InstView.childBodies` uses it for the same soft decode.
 pub fn windowFits(total: usize, start: usize, len: usize) bool {
     return start <= total and len <= total - start;
 }
@@ -67,7 +66,7 @@ pub fn assertExtraWindowFits(sema: *const Sema, inst: Air.Inst.Index, start: usi
 }
 
 /// The word count one extra payload header occupies. `Air.SwitchBr` counts its two header words
-/// here; the hint bags and case records behind them are sized by `switchPayloadFits`.
+/// here; the hint bags and case records behind them are sized by `InstView.switchPayloadFits`.
 pub fn headerWordCount(comptime T: type) usize {
     return @typeInfo(T).@"struct".fields.len;
 }
@@ -85,60 +84,6 @@ pub fn headerOf(
 ) @TypeOf(Air.extraData(undefined, T, payload)) {
     assertHeaderFits(sema, inst, payload, headerWordCount(T));
     return of(sema).extraData(T, payload);
-}
-
-/// Whether one switch payload's header, hint bags, every case record (header, items, ranges,
-/// body) and the else body all lie inside `air.extra`.
-///
-/// `Air.unwrapSwitch` and `Air.UnwrappedSwitch.CaseIterator` decode this layout without window
-/// checks, so a caller validates the whole payload here before it lets either read. The walk
-/// follows `Air.SwitchBr`'s stated layout: two header words, `hintBagCount` bag words, one
-/// `Air.SwitchBr.Case` plus its trailing words per case, then the else body.
-pub fn switchPayloadFits(air: Air, payload: u32) bool {
-    const live = air.extra.items.len;
-    if (!windowFits(live, payload, headerWordCount(Air.SwitchBr))) return false;
-    const switch_br = air.extraData(Air.SwitchBr, payload);
-    const cases_len: usize = switch_br.data.cases_len;
-    const bag_count: usize = Air.SwitchBr.hintBagCount(switch_br.data.cases_len);
-    var cursor: usize = switch_br.end;
-    if (!windowFits(live, cursor, bag_count)) return false;
-    cursor += bag_count;
-    const case_header_len = headerWordCount(Air.SwitchBr.Case);
-    for (0..cases_len) |_| {
-        if (!windowFits(live, cursor, case_header_len)) return false;
-        const case_header = air.extraData(Air.SwitchBr.Case, cursor);
-        cursor = case_header.end;
-        const items_len: usize = case_header.data.items_len;
-        if (!windowFits(live, cursor, items_len)) return false;
-        cursor += items_len;
-        // Divide before multiplying: on a 32-bit host a `ranges_len` near 2^31 would wrap the
-        // `usize` product back into a window that looks valid.
-        const ranges_len: usize = case_header.data.ranges_len;
-        if (ranges_len > (live - cursor) / 2) return false;
-        const ranges_word_count = ranges_len * 2;
-        cursor += ranges_word_count;
-        const body_len: usize = case_header.data.body_len;
-        if (!windowFits(live, cursor, body_len)) return false;
-        cursor += body_len;
-    }
-    return windowFits(live, cursor, switch_br.data.else_body_len);
-}
-
-/// Prove a complete switch payload fits before `unwrapSwitch`/`CaseIterator` read it. The tag is
-/// checked first: `pl_op` is the switch's own union member, and `unwrapSwitch`'s guard against a
-/// foreign tag is `unreachable`, which a release build removes.
-///
-/// Returns nothing on purpose: `Air.UnwrappedSwitch` stores a pointer to the `Air` it was called
-/// on, so callers keep the view in a local and call `view.unwrapSwitch` themselves.
-pub fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
-    const tag = tagOf(sema, inst);
-    if (tag != .switch_br and tag != .loop_switch_br)
-        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(tag), @intFromEnum(inst) });
-    const payload = dataOf(sema, inst).pl_op.payload;
-    if (!switchPayloadFits(of(sema), payload))
-        abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
-            @intFromEnum(inst), @tagName(tag), payload, sema.air_extra.items.len,
-        });
 }
 
 /// Offset-based body handle: the only sanctioned way to hold a body across statements.
@@ -236,30 +181,6 @@ pub fn borrowBody(sema: *const Sema, end: usize, len: u32) BodyRef {
     return .{ .sema = sema, .off = @intCast(end), .len = len, .extra_len = sema.air_extra.items.len };
 }
 
-/// Convert a just-borrowed body slice into an offset handle (see BodyRef). The slice must lie
-/// within the live backing store (true when no append happened since the borrow); otherwise
-/// fail loud instead of creating a handle to freed memory. Empty bodies carry no pointer, so
-/// they convert trivially (the rollback tripwire still applies on read).
-pub fn bodyRefFromSlice(sema: *const Sema, body: []const Air.Inst.Index) BodyRef {
-    const items = sema.air_extra.items;
-    if (body.len == 0) return .{ .sema = sema, .off = 0, .len = 0, .extra_len = items.len };
-    const base = @intFromPtr(items.ptr);
-    const start = @intFromPtr(body.ptr);
-    // Saturating: underflow must reach the abortCompilation below, not trap here.
-    const byte_off = start -| base;
-    const off = byte_off / @sizeOf(u32);
-    if (start < base or byte_off % @sizeOf(u32) != 0 or !windowFits(items.len, off, body.len))
-        abortCompilation("body slice outside live extra (len={d} live={d})", .{ body.len, items.len });
-    if (off > std.math.maxInt(u32) or body.len > std.math.maxInt(u32))
-        abortCompilation("body slice outside u32 range: off={d} len={d}", .{ off, body.len });
-    return .{
-        .sema = sema,
-        .off = @intCast(off),
-        .len = @intCast(body.len),
-        .extra_len = items.len,
-    };
-}
-
 /// The function body as an offset handle, checked against the live table first. The main body has
 /// no instruction to name it: the reserved `main_block` word holds the `Air.Block` payload offset.
 /// An absent or out-of-range header is the same layer disagreement as a container header, so it
@@ -279,106 +200,4 @@ pub fn mainBodyRef(sema: *const Sema) BodyRef {
             block.end, block.data.body_len, items.len,
         });
     return borrowBody(sema, block.end, block.data.body_len);
-}
-
-/// Nested-body decoding (read-only, zero mutation; null = out-of-bounds / bad shape). Only the
-/// container tags listed below have children here: a switch's case and else bodies are expanded by
-/// the callers, which walk each prong body and ask this function about the instructions inside it.
-///
-/// Each slot holds the pass's offset handle (`BodyRef`) instead of a count beside a fixed slice
-/// array: a block owns one body and a `cond_br` two, and an absent arm is `null` rather than a slot
-/// no reader may look at. Callers walk the pair, skip the absent side, and consume through `get()`
-/// at the walk, so the handle re-derives the live base instead of pinning a slice. `borrowBody`
-/// records only the offset and length; the ranges were bounds-checked above.
-///
-/// Payload arithmetic is done in `usize` before any `extra` read. The offset stored in an AIR
-/// instruction is `u32`, but the additions that locate a trailing body are not: doing them in
-/// `u32` could wrap in a safety-off build and turn a bad shape into a valid-looking window.
-const ChildBodies = struct { bodies: [2]?BodyRef = .{ null, null } };
-
-pub fn childrenOf(sema: *const Sema, inst: Air.Inst.Index) ?ChildBodies {
-    const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
-    const extra_items = sema.air_extra.items;
-    const extra_len = extra_items.len;
-    const inst_idx = @intFromEnum(inst);
-    var children: ChildBodies = .{};
-    switch (tags[inst_idx]) {
-        .block, .loop => {
-            const payload: usize = datas[inst_idx].ty_pl.payload;
-            if (!windowFits(extra_len, payload, 1)) return null;
-            const body_len: u32 = extra_items[payload];
-            const body_start = payload + 1;
-            if (!windowFits(extra_len, body_start, body_len)) return null;
-            children.bodies[0] = borrowBody(sema, body_start, body_len);
-        },
-        .dbg_inline_block => {
-            const payload: usize = datas[inst_idx].ty_pl.payload;
-            if (!windowFits(extra_len, payload, 2)) return null;
-            const body_len: u32 = extra_items[payload + 1]; // {func, body_len}
-            const body_start = payload + 2;
-            if (!windowFits(extra_len, body_start, body_len)) return null;
-            children.bodies[0] = borrowBody(sema, body_start, body_len);
-        },
-        .cond_br => {
-            const payload: usize = datas[inst_idx].pl_op.payload;
-            const header_len: usize = @typeInfo(Air.CondBr).@"struct".fields.len;
-            if (!windowFits(extra_len, payload, header_len)) return null;
-            const cond_extra = of(sema).extraData(Air.CondBr, payload);
-            const then_len: usize = cond_extra.data.then_body_len;
-            const else_len: usize = cond_extra.data.else_body_len;
-            const body_start = cond_extra.end;
-            if (!windowFits(extra_len, body_start, then_len)) return null;
-            if (!windowFits(extra_len, body_start + then_len, else_len)) return null;
-            children.bodies[0] = borrowBody(sema, body_start, @intCast(then_len));
-            children.bodies[1] = borrowBody(sema, body_start + then_len, @intCast(else_len));
-        },
-        .@"try", .try_cold => {
-            const payload: usize = datas[inst_idx].pl_op.payload;
-            if (!windowFits(extra_len, payload, 1)) return null;
-            const body_len: u32 = extra_items[payload]; // Try{body_len}
-            const body_start = payload + 1;
-            if (!windowFits(extra_len, body_start, body_len)) return null;
-            children.bodies[0] = borrowBody(sema, body_start, body_len);
-        },
-        .try_ptr, .try_ptr_cold => {
-            const payload: usize = datas[inst_idx].ty_pl.payload;
-            if (!windowFits(extra_len, payload, 2)) return null;
-            const body_len: u32 = extra_items[payload + 1]; // TryPtr{ptr, body_len}
-            const body_start = payload + 2;
-            if (!windowFits(extra_len, body_start, body_len)) return null;
-            children.bodies[0] = borrowBody(sema, body_start, body_len);
-        },
-        else => {},
-    }
-    return children;
-}
-
-test "switch payload validation covers the header, hint bags, cases, and else body" {
-    const gpa = std.testing.allocator;
-    var extra: std.ArrayListUnmanaged(u32) = .empty;
-    defer extra.deinit(gpa);
-    // cases_len=2, else_body_len=1, one hint bag, then two case records and the else body.
-    try extra.appendSlice(gpa, &.{
-        2, 1, // SwitchBr
-        0, // hint bag for cases_len=2
-        1, 1, 2, 0, 0, 0, 0, 0, // case 0: items_len=1, ranges_len=1, body_len=2
-        0, 0, 1, 0, // case 1: items_len=0, ranges_len=0, body_len=1
-        0, // else body
-    });
-    const valid: Air = .{ .instructions = undefined, .extra = extra };
-    try std.testing.expect(switchPayloadFits(valid, 0));
-
-    // Every proper prefix cuts a window the payload declares, so none may pass.
-    var cut: usize = 0;
-    while (cut < extra.items.len) : (cut += 1) {
-        const shorter: Air = .{ .instructions = undefined, .extra = .{ .items = extra.items[0..cut] } };
-        try std.testing.expect(!switchPayloadFits(shorter, 0));
-    }
-
-    var header_only: std.ArrayListUnmanaged(u32) = .empty;
-    defer header_only.deinit(gpa);
-    try header_only.appendSlice(gpa, &.{ std.math.maxInt(u32), 0 });
-    const huge: Air = .{ .instructions = undefined, .extra = header_only };
-    try std.testing.expect(!switchPayloadFits(huge, 0));
 }

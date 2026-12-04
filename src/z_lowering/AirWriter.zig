@@ -421,8 +421,7 @@ pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// owners that point an instruction (or the main-block entry) at the result.
 ///
 /// `members` must not point into `air_extra`: the header append may move that store before the
-/// slice is read. Every caller passes an owned list (a caller-built body or a stack literal);
-/// `AirView.bodyRefFromSlice` states the same rule for the replacement bodies callers re-point.
+/// slice is read. Every caller passes an owned list (a caller-built body or a stack literal).
 fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaError!u32 {
     const gpa = sema.gpa;
     // Reserve the header and its members together: a second growth would move a slice a caller

@@ -192,7 +192,7 @@ fn payload(self: InstView) Payload {
         },
         .pl_op_switch => blk: {
             const pl_op = self.plOp();
-            AirView.assertSwitchPayloadFits(self.sema, self.inst);
+            assertSwitchPayloadFits(self.sema, self.inst);
             const switch_extra = AirView.headerOf(self.sema, Air.SwitchBr, self.inst, pl_op.payload);
             break :blk .{ .pl_op_switch = .{
                 .operand = pl_op.operand,
@@ -370,6 +370,151 @@ pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
         return if (first_carrying) |case_idx| .{ .case_idx = case_idx } else .none;
     }
     return if (first_carrying != null) .refuse_valueless else .none;
+}
+
+/// Whether one switch payload's header, hint bags, every case record (header, items, ranges,
+/// body) and the else body all lie inside `air_extra`.
+///
+/// The typed `Switch` re-parses the case table from the live store, so the complete payload is
+/// proven here before the handle is made. The walk follows `Air.SwitchBr`'s stated layout: two
+/// header words, `hintBagCount` bag words, one `Air.SwitchBr.Case` plus its trailing words per
+/// case, then the else body.
+pub fn switchPayloadFits(sema: *const Sema, payload_off: u32) bool {
+    const air = AirView.of(sema);
+    const live = air.extra.items.len;
+    if (!AirView.windowFits(live, payload_off, AirView.headerWordCount(Air.SwitchBr))) return false;
+    const switch_br = air.extraData(Air.SwitchBr, payload_off);
+    const cases_len: usize = switch_br.data.cases_len;
+    const bag_count: usize = Air.SwitchBr.hintBagCount(switch_br.data.cases_len);
+    var cursor: usize = switch_br.end;
+    if (!AirView.windowFits(live, cursor, bag_count)) return false;
+    cursor += bag_count;
+    const case_header_len = AirView.headerWordCount(Air.SwitchBr.Case);
+    for (0..cases_len) |_| {
+        if (!AirView.windowFits(live, cursor, case_header_len)) return false;
+        const case_header = air.extraData(Air.SwitchBr.Case, cursor);
+        cursor = case_header.end;
+        const items_len: usize = case_header.data.items_len;
+        if (!AirView.windowFits(live, cursor, items_len)) return false;
+        cursor += items_len;
+        // Divide before multiplying: on a 32-bit host a `ranges_len` near 2^31 would wrap the
+        // `usize` product back into a window that looks valid.
+        const ranges_len: usize = case_header.data.ranges_len;
+        if (ranges_len > (live - cursor) / 2) return false;
+        const ranges_word_count = ranges_len * 2;
+        cursor += ranges_word_count;
+        const body_len: usize = case_header.data.body_len;
+        if (!AirView.windowFits(live, cursor, body_len)) return false;
+        cursor += body_len;
+    }
+    return AirView.windowFits(live, cursor, switch_br.data.else_body_len);
+}
+
+/// Prove a complete switch payload fits before the typed `Switch` reads it. The tag is checked
+/// first: `pl_op` is the switch's own union member, and a foreign tag is a decode bug.
+pub fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
+    const inst_tag = AirView.tagOf(sema, inst);
+    if (inst_tag != .switch_br and inst_tag != .loop_switch_br)
+        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
+    const payload_off = dataAs(sema, inst, .pl_op).payload;
+    if (!switchPayloadFits(sema, payload_off))
+        abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
+            @intFromEnum(inst), @tagName(inst_tag), payload_off, sema.air_extra.items.len,
+        });
+}
+
+/// The fixed child-body shapes `childBodies` decodes. A switch is not one: its case count is
+/// variable and it decodes through `payloadAs(.pl_op_switch)`.
+const ChildShape = enum { block, loop, cond_br, try_body, try_ptr, inline_block };
+
+/// One fixed container's child bodies. `malformed` names the tag whose window failed, so the
+/// audit can downgrade to its own reason instead of aborting inside the view; `none` is the
+/// non-container answer. Slots are the shape's roles: block/loop/try/try_ptr/inline use the
+/// first, `cond_br` uses both (then, else).
+const ChildBodies = union(enum) {
+    none,
+    decoded: struct {
+        shape: ChildShape,
+        bodies: [2]?IndexWindow,
+    },
+    malformed: Air.Inst.Tag,
+};
+
+/// Decode one fixed container's child bodies without aborting on a bad window. The header is
+/// bounds-checked before `headerOf`, and each trailing body before `borrowBody`; the caller maps
+/// `malformed` to its audit, so a payload Sema wrote wrong stays a named downgrade.
+pub fn childBodies(sema: *const Sema, inst: Air.Inst.Index) ChildBodies {
+    const inst_tag = AirView.tagOf(sema, inst);
+    const extra_len = sema.air_extra.items.len;
+    return switch (inst_tag) {
+        .block, .loop => blk: {
+            const payload_off = dataAs(sema, inst, .ty_pl).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.Block)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.Block, inst, payload_off);
+            if (!AirView.windowFits(extra_len, header.end, header.data.body_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = if (inst_tag == .loop) .loop else .block,
+                .bodies = .{ AirView.borrowBody(sema, header.end, header.data.body_len), null },
+            } };
+        },
+        .cond_br => blk: {
+            const payload_off = dataAs(sema, inst, .pl_op).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.CondBr)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.CondBr, inst, payload_off);
+            const then_len: usize = header.data.then_body_len;
+            const else_len: usize = header.data.else_body_len;
+            if (!AirView.windowFits(extra_len, header.end, then_len) or
+                !AirView.windowFits(extra_len, header.end + then_len, else_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = .cond_br,
+                .bodies = .{
+                    AirView.borrowBody(sema, header.end, header.data.then_body_len),
+                    AirView.borrowBody(sema, header.end + then_len, header.data.else_body_len),
+                },
+            } };
+        },
+        .@"try", .try_cold => blk: {
+            const payload_off = dataAs(sema, inst, .pl_op).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.Try)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.Try, inst, payload_off);
+            if (!AirView.windowFits(extra_len, header.end, header.data.body_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = .try_body,
+                .bodies = .{ AirView.borrowBody(sema, header.end, header.data.body_len), null },
+            } };
+        },
+        .try_ptr, .try_ptr_cold => blk: {
+            const payload_off = dataAs(sema, inst, .ty_pl).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.TryPtr)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.TryPtr, inst, payload_off);
+            if (!AirView.windowFits(extra_len, header.end, header.data.body_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = .try_ptr,
+                .bodies = .{ AirView.borrowBody(sema, header.end, header.data.body_len), null },
+            } };
+        },
+        .dbg_inline_block => blk: {
+            const payload_off = dataAs(sema, inst, .ty_pl).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.DbgInlineBlock)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.DbgInlineBlock, inst, payload_off);
+            if (!AirView.windowFits(extra_len, header.end, header.data.body_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = .inline_block,
+                .bodies = .{ AirView.borrowBody(sema, header.end, header.data.body_len), null },
+            } };
+        },
+        else => .none,
+    };
 }
 
 fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
@@ -1683,4 +1828,38 @@ test "payload decodes switch cases and the else body" {
         },
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "switch payload validation covers the header, hint bags, cases, and else body" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_extra.deinit(gpa);
+    // cases_len=2, else_body_len=1, one hint bag, then two case records and the else body.
+    try sema.air_extra.appendSlice(gpa, &.{
+        2, 1, // SwitchBr
+        0, // hint bag for cases_len=2
+        1, 1, 2, 0, 0, 0, 0, 0, // case 0: items_len=1, ranges_len=1, body_len=2
+        0, 0, 1, 0, // case 1: items_len=0, ranges_len=0, body_len=1
+        0, // else body
+    });
+    try std.testing.expect(switchPayloadFits(&sema, 0));
+
+    // Every proper prefix cuts a window the payload declares, so none may pass.
+    var cut: usize = 0;
+    while (cut < sema.air_extra.items.len) : (cut += 1) {
+        var shorter: Sema = undefined;
+        shorter.air_instructions = sema.air_instructions;
+        shorter.air_extra = .{ .items = sema.air_extra.items[0..cut] };
+        try std.testing.expect(!switchPayloadFits(&shorter, 0));
+    }
+
+    var header_only: std.ArrayListUnmanaged(u32) = .empty;
+    defer header_only.deinit(gpa);
+    try header_only.appendSlice(gpa, &.{ std.math.maxInt(u32), 0 });
+    var huge: Sema = undefined;
+    huge.air_instructions = sema.air_instructions;
+    huge.air_extra = header_only;
+    try std.testing.expect(!switchPayloadFits(&huge, 0));
 }

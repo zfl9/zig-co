@@ -48,7 +48,7 @@ fn enqueueBody(
 
 /// Queue every body a switch owns at one level below the switch: the case bodies in case order,
 /// then the else body. A switch stores variable-width case records instead of fixed slots, so it
-/// cannot go through `childrenOf` and asks the payload check before borrowing an arm.
+/// cannot go through `childBodies` and asks the payload check before borrowing an arm.
 fn enqueueSwitchArms(
     sema: *const Sema,
     gpa: std.mem.Allocator,
@@ -133,20 +133,23 @@ pub fn checkLowered(sema: *Sema) Zcu.SemaError!?Failure.Internal.Check.LoweredAi
                 return FailureChannel.logLoweredAirViolation(.dangling_inst, "inst={d} air_len={d}", .{ @intFromEnum(inst), tags.len });
             }
             // Expand switch arms (the switch's extra data holds each arm as a separate body;
-            // `childrenOf`'s fixed slots cannot hold multiple arms).
+            // `childBodies`' fixed slots cannot hold multiple arms).
             const inst_tag = tags[@intFromEnum(inst)];
             if (inst_tag == .switch_br or inst_tag == .loop_switch_br) {
                 if (try enqueueSwitchArms(sema, gpa, &bodies, inst, queued.depth + 1)) |violation| return violation;
                 continue;
             }
-            const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
-                .nested_body_unreadable,
-                "tag={s} inst={d}",
-                .{ @tagName(inst_tag), @intFromEnum(inst) },
-            );
-            for (children.bodies) |maybe_child| {
-                const child = maybe_child orelse continue;
-                if (try enqueueBody(gpa, &bodies, child.get(), queued.depth + 1)) |violation| return violation;
+            switch (InstView.childBodies(sema, inst)) {
+                .none => {},
+                .malformed => |bad_tag| return FailureChannel.logLoweredAirViolation(
+                    .nested_body_unreadable,
+                    "tag={s} inst={d}",
+                    .{ @tagName(bad_tag), @intFromEnum(inst) },
+                ),
+                .decoded => |decoded| for (decoded.bodies) |maybe_child| {
+                    const child = maybe_child orelse continue;
+                    if (try enqueueBody(gpa, &bodies, child.get(), queued.depth + 1)) |violation| return violation;
+                },
             }
         }
     }
@@ -235,7 +238,7 @@ fn checkEmitOrder(
         }
         try seen.put(sema.gpa, inst, {});
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
-        // `childrenOf`'s fixed slots cannot hold multiple arms).
+        // `childBodies`' fixed slots cannot hold multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
@@ -249,16 +252,19 @@ fn checkEmitOrder(
             }
             continue;
         }
-        const children = AirView.childrenOf(sema, inst) orelse return FailureChannel.logLoweredAirViolation(
-            .nested_body_unreadable,
-            "tag={s} inst={d}",
-            .{ @tagName(tag), inst_idx },
-        );
-        for (children.bodies) |maybe_child| {
-            const child = maybe_child orelse continue;
-            if (try checkEmitOrder(sema, child.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
-                return violation;
-            }
+        switch (InstView.childBodies(sema, inst)) {
+            .none => {},
+            .malformed => |bad_tag| return FailureChannel.logLoweredAirViolation(
+                .nested_body_unreadable,
+                "tag={s} inst={d}",
+                .{ @tagName(bad_tag), inst_idx },
+            ),
+            .decoded => |decoded| for (decoded.bodies) |maybe_child| {
+                const child = maybe_child orelse continue;
+                if (try checkEmitOrder(sema, child.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+                    return violation;
+                }
+            },
         }
     }
     return null;
@@ -288,9 +294,9 @@ pub fn assertLowered(sema: *const Sema) void {
 }
 
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
-/// AIR table actually holds and that every container decodes through `childrenOf` -- the same
-/// helper the success-path asserts use, so this tripwire and those asserts cannot drift apart. A
-/// switch stores variable-width case records instead of fixed slots, so it expands through the
+/// AIR table actually holds and that every fixed container decodes through `childBodies` -- the
+/// same helper the success-path asserts use, so this tripwire and those asserts cannot drift apart.
+/// A switch stores variable-width case records instead of fixed slots, so it expands through the
 /// typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. `depth` is the
 /// recursion budget:
 /// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
@@ -334,11 +340,16 @@ fn assertBodyShape(
             }
             continue;
         }
-        const children = AirView.childrenOf(sema, inst) orelse
-            abortCompilation("container {s} {d} does not decode", .{ @tagName(tag), idx });
-        for (children.bodies) |maybe_child| {
-            const child = maybe_child orelse continue;
-            assertBodyShape(sema, child.get(), depth + 1);
+        switch (InstView.childBodies(sema, inst)) {
+            .none => {},
+            .malformed => |bad_tag| abortCompilation(
+                "container {s} {d} does not decode",
+                .{ @tagName(bad_tag), idx },
+            ),
+            .decoded => |decoded| for (decoded.bodies) |maybe_child| {
+                const child = maybe_child orelse continue;
+                assertBodyShape(sema, child.get(), depth + 1);
+            },
         }
     }
 }

@@ -296,7 +296,7 @@ fn condArmOf(sema: *const Sema, owner: Air.Inst.Index, body_kind: BodyKind) Body
 /// `Block{body_len}` - one word more. A switch is a multi-body container whose arms are read one
 /// case at a time (`BodyTree.switchArmOf`), so it stays out of this helper.
 ///
-/// `AirView.childrenOf` answers the same "which bodies does this container own" for the same three
+/// `InstView.childBodies` answers the same "which bodies does this container own" for the same three
 /// tags, and `BodyTree.bodyRefById` answers it for every host it tabled. This helper exists because
 /// it is the one that also names the kind, and because it runs on ordinary function bodies, before any
 /// body tree exists; the switch and cleanup arms delegate to `BodyTree` because those reads depend
@@ -464,7 +464,7 @@ fn writeSwitchBody(
     assertOwnerTag(sema, owner, &.{ .switch_br, .loop_switch_br }, body_kind);
     // The complete payload is proven once, before the sizing walk. The writing walk below reads
     // the same records after the reservation, but the table only grows, so the proof stands.
-    AirView.assertSwitchPayloadFits(sema, owner);
+    InstView.assertSwitchPayloadFits(sema, owner);
     // The view copies the extra table's pointer and length, so it is only good until something can
     // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
     // after the reservation. Every append after that is AssumeCapacity, so the store stays put.

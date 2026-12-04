@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 """Keep the body-container enumerations and the InstLoc locators in step.
 
-`childrenOf` says which instructions carry a body, `emitBody` says which ones it lays a body
+`InstView.childBodies` says which instructions carry a body, `emitBody` says which ones it lays a body
 down for, `EmissionOrder.recordBody` says which ones the emission order descends into, and
 `TagSets.body_container` is the list the emitter's fallback arm reads to refuse a container it did not
 lay down. They are the same set seen from four ends, and the failures are not symmetric. Adding a
 container to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
 `recordBody` alone gives the graph emission nodes and positions for a body the emitter never emits.
-Adding one to `childrenOf` alone makes the emitter treat a container as a leaf, which drops the
+Adding one to `childBodies` alone makes the emitter treat a container as a leaf, which drops the
 body's instructions and fails the emitted-body walk loudly. Adding one to `TagSets.body_container` alone
 is the quietest: the fallback arm is what refuses a container the switch above did not name, so a
 container missing from the list gets passed through to the backend as if it were a leaf instruction.
 
-So the rule is one set in four places: `TagSets.body_container`, `childrenOf`'s arms plus the two switch
+So the rule is one set in four places: `TagSets.body_container`, `childBodies`' arms plus the two switch
 tags its callers expand specially, the tags whose `emitBody` arm expands a body, and the tags whose
 `recordBody` arm recurses into a child. An `emitBody` arm counts as body-expanding when it calls
 `emitChild`, `emitBody` or `emitSwitch`, or hands the work to a helper that does. A `recordBody` arm
@@ -56,9 +56,9 @@ CONTAINER_LIST = "body_container"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
 # The walks that expand a switch's arms one at a time. Each must special-case both switch tags,
-# because a switch holds one body per case and `childrenOf`'s two slots cannot.
+# because a switch holds one body per case and `childBodies`' two slots cannot.
 SWITCH_WALKS = ("checkLowered", "checkEmitOrder")
-# The order-recording walk whose switch arms are read alongside `childrenOf` and `emitBody`.
+# The order-recording walk whose switch arms are read alongside `childBodies` and `emitBody`.
 RECORD_WALK = "recordBody"
 # The two InstLoc walks that locate bodies before the plan exists. They descend Air.Inst.Tag with
 # if/else chains rather than a switch, so the compiler cannot catch a new container for them.
@@ -225,10 +225,10 @@ def main() -> int:
 
     listed = tag_list(record, source, CONTAINER_LIST)
     checks: set[str] = set()
-    for tags, _body in arms_for(record, source, "childrenOf", "tags[inst_idx]"):
+    for tags, _body in arms_for(record, source, "childBodies", "inst_tag"):
         checks |= tags
     # The callers expand a switch's arms one by one, because a switch holds one body per case and
-    # `childrenOf`'s two slots cannot. Both walks have to do it, or one of them skips the arms.
+    # `childBodies`' two slots cannot. Both walks have to do it, or one of them skips the arms.
     special = set()
     for name in SWITCH_WALKS:
         body = source.slice(one_function(record, source, name)["body_span"])
@@ -253,9 +253,9 @@ def main() -> int:
     only_emits = sorted(emits - checks)
     if only_checks or only_emits:
         if only_checks:
-            print("childrenOf checks bodies emitBody never expands: %s" % ", ".join(only_checks))
+            print("childBodies checks bodies emitBody never expands: %s" % ", ".join(only_checks))
         if only_emits:
-            print("emitBody expands bodies childrenOf never walks into: %s" % ", ".join(only_emits))
+            print("emitBody expands bodies childBodies never walks into: %s" % ", ".join(only_emits))
         return 1
     only_unrecorded = sorted(checks - recorded)
     only_recorded = sorted(recorded - checks)
@@ -263,7 +263,7 @@ def main() -> int:
         if only_unrecorded:
             print("recordBody does not descend into: %s" % ", ".join(only_unrecorded))
         if only_recorded:
-            print("recordBody descends into tags childrenOf never walks into: %s" % ", ".join(only_recorded))
+            print("recordBody descends into tags childBodies never walks into: %s" % ", ".join(only_recorded))
         return 1
     absent = sorted(checks - listed)
     extra = sorted(listed - checks)

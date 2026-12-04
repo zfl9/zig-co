@@ -36,7 +36,7 @@ Six checks:
       form for that tag's Data member; a record or window with no schema row is a missing
       consumer view, and a row left on `.data` is a missing window rather than a neutral
       default. The expected form comes from the walk's form arms and the gate's trailing/body/
-      switch rows; body rows are checked against `childrenOf`'s arms and composite forms against
+      switch rows; body rows are checked against `childBodies`' arms and composite forms against
       the `InstView.payload` decoder. Fixed-record forms are also checked against the record
       liveness names for the same tag, the reader that would decode the wrong words.
   trailing_agreement: the trailing conventions (call args, spawn init arguments,
@@ -263,7 +263,7 @@ PAYLOAD_FORM_FOR_TRAILING = {
     "shuffle_two": "ty_pl_shuffle_two",
 }
 
-# Body-index windows named by a row's payload form. `childrenOf` is the reader for these tags, so
+# Body-index windows named by a row's payload form. `childBodies` is the reader for these tags, so
 # the same gate checks that every schema row names a form and that the decoder has an arm for the
 # tag. The switch's item/ranges/body windows are composite and still use their own decoder.
 PAYLOAD_FORM_FOR_BODY = {
@@ -278,7 +278,7 @@ PAYLOAD_FORM_FOR_BODY = {
 }
 
 # Composite switch payloads. Their items/ranges are explicitly non-operand refs and their bodies
-# are index windows, so they are not a `childrenOf` arm; `Switch` decodes them. The schema row
+# are index windows, so they are not a `childBodies` arm; `Switch` decodes them. The schema row
 # and the exhaustive `Payload` switch are the pair this gate keeps together.
 PAYLOAD_FORM_FOR_COMPOSITE = {
     "switch_br": "pl_op_switch",
@@ -1037,11 +1037,11 @@ def main(argv: list[str]) -> int:
             problems.append(f"{tag}: schema payload {payload_form} decodes {struct}, "
                             f"liveness reads {structs or 'no extra record'}")
     body_tags = set()
-    for labels, _, _ in indexed_prongs(lower_file, "childrenOf"):
+    for labels, _, _ in indexed_prongs(lower_file, "childBodies"):
         body_tags.update(labels)
     for tag, form in sorted(PAYLOAD_FORM_FOR_BODY.items()):
         if tag not in body_tags:
-            problems.append(f"{tag}: schema payload {form}, but childrenOf has no arm")
+            problems.append(f"{tag}: schema payload {form}, but childBodies has no arm")
     payload_forms = set()
     for labels, _, _ in indexed_prongs(lower_file, "payload"):
         payload_forms.update(labels)
