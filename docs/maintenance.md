@@ -37,7 +37,7 @@
 不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
 `InstView.zig` 以 struct 为主角，文件顶层写 `const InstView = @This();`（不写 `pub`），typed 声明是它的成员。
 
-依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig`、`TypeFacts.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
+依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
 `Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
@@ -51,8 +51,6 @@
 归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`
 依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
 `FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
-`InstView` 收尾后已因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；
-`InstSchema` 仍是叶）。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
 `Delivery.zig` 与 `PlanTables.zig` 单向分层：`PlanTables` 拥有投递表、目标类型与 store 准入，
 `Delivery` 只把目的地编译成可重放的 place 步骤（`DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`）。
