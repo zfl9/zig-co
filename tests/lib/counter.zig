@@ -1,4 +1,4 @@
-// Imported by cross-file.zig: a pub iterator type whose `next` is also pub, so
+// Imported by iterator-cross-file.zig: a pub iterator type whose `next` is also pub, so
 // the loop in the importing file may call it.
 pub const Counter = struct {
     end: u32,

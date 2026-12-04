@@ -1,6 +1,6 @@
 const std = @import("std");
 
-/// Panic-based assertion for the side suites. `std.debug.assert` lowers to
+/// Panic-based assertion for corpus cases. `std.debug.assert` lowers to
 /// `unreachable`, which ReleaseFast treats as an assumption and removes, so a
 /// three-mode run would stop checking values in that mode. A panic keeps the
 /// assertion and its source location in every mode.
