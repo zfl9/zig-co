@@ -129,11 +129,15 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `cycleContainer` 停在 cleanup 边界而不是 abort；单写来源的 `writeReaches` 需经 `cleanupSite`
   的 owning zcall 代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
   现有 `cancel-cleanup-*` 与 `zfn-param-cleanup-outside` 钉子需要同步，门不能只数静态 load。
-- **param entry 拆分**：`insertSlotLoads` 的 entry 吸收通常保证动态次数最少，且
-  `PlanTables.param_entry_load` 让 store-delivery 的 param 根复用同一条 load。若某参数没有
-  `DeliveryRoot.param`／delivery-root 消费者，且普通 reader 只形成一个组，可以保留普通 body
-  load，并让 cleanup reader 使用自己的 `cleanup_entry`：普通路径与 cancel 路径仍各一条 load，
-  live range 更短。存在 delivery-root 时必须保留 entry，否则续点会重新读槽，第一指标反而变差。
+- **param entry 拆分的评估结论：按动态次数判据不成立**。拆分只在 entry load 已经存在时才有
+  意义，而 entry load 恰是某个重复组 `preheaderFor` 被拒后的 fallback；该组留在 body 就是每迭代
+  一条 load（`zfn-param-sparse-read` 的环跑 8 次，body 会是 8 条；entry load 每 drive 执行一次，
+  该任务 3 次 drive 即 3 条，静态 1 条不代表动态 1 次）。cleanup 侧单独拆出
+  也不省：entry load 仍在每个 drive 的 `Entry` 执行一次，`cleanup_entry` 只在 cancel 路径再加
+  一条，动态次数 +1。没有 entry load 时现状已经是目标形态——普通组按 body 分组、cleanup reader
+  拿自己的 `cleanup_entry`（`zfn-param-cleanup-outside` 的 `def_reader` 与 `cleanup_entry` 两行）。
+  因此本项按原描述不落地；若要继续，另立方向（例如把 entry fallback 推迟到
+  `mergeForwardGroups`／`mergeBranchGroups` 之后，让被拒组先并入更早的合成锚点）并重新裁定。
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
