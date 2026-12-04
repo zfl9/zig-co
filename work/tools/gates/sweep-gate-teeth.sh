@@ -910,7 +910,7 @@ PY
 expect_red airdata_extra_stale 'no longer takes air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_extra_stale/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2j. air-data lockstep: an upper layer reads the switch case table through the raw unwrap. The
+# 2h. air-data lockstep: an upper layer reads the switch case table through the raw unwrap. The
 # typed payload proves the whole table first, so only the gate can see the second decode path.
 clone_lowering airdata_switch
 python3 - "$T/airdata_switch/z_lowering/Emitter.zig" <<'PY'
@@ -924,7 +924,7 @@ PY
 expect_red airdata_switch 'reads switch cases with unwrapSwitch' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_switch/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2h. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
+# 2i. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
 # form. The read is type-checked (the member exists), so only the gate can see that the member came
 # from a tag arm rather than from the schema row.
 clone_lowering airdata_data
@@ -939,7 +939,7 @@ PY
 expect_red airdata_data 'reads Air.Inst.Data with dataOf' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_data/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2i. air-data lockstep, green side: the raw view may add its own call; the allowlist is the two
+# 2j. air-data lockstep, green side: the raw view may add its own call; the allowlist is the two
 # decode files, not one blessed call site.
 clone_lowering airdata_data_raw
 python3 - "$T/airdata_data_raw/z_lowering/AirView.zig" <<'PY'
