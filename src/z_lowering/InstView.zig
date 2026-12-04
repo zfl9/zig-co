@@ -305,30 +305,15 @@ fn payload(self: InstView) Payload {
 }
 
 fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
-    return switch (self.data()) {
-        .ty_pl => |ty_pl| ty_pl,
-        else => abortCompilation("tag {s} expects ty_pl data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
+    return dataAs(self.sema, self.inst, .ty_pl);
 }
 
 fn plOp(self: InstView) @FieldType(Air.Inst.Data, "pl_op") {
-    return switch (self.data()) {
-        .pl_op => |pl_op| pl_op,
-        else => abortCompilation("tag {s} expects pl_op data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
+    return dataAs(self.sema, self.inst, .pl_op);
 }
 
 fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem") {
-    return switch (self.data()) {
-        .vector_store_elem => |member| member,
-        else => abortCompilation("tag {s} expects vector_store_elem data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
+    return dataAs(self.sema, self.inst, .vector_store_elem);
 }
 
 /// The active `Air.Inst.Data` member's word count, which is the unit `AuditWindow.len` uses. The
