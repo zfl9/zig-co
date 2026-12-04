@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[3]
-WRAPPER = ROOT / "work" / "tools" / "source-ast" / "run.sh"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+
+WRAPPER = REPO_ROOT / "work" / "tools" / "source-ast" / "run.sh"
 SCHEMA_VERSION = 15
 TOOL_NAME = "zig-source-ast"
 MAX_DIAGNOSTIC_CHARS = 4096
@@ -107,7 +111,7 @@ def load_files(paths: Iterable[str | Path]) -> dict[str, dict[str, Any]]:
 
     completed = subprocess.run(
         [str(WRAPPER), *path_list],
-        cwd=ROOT,
+        cwd=REPO_ROOT,
         capture_output=True,
         text=True,
         errors="replace",
