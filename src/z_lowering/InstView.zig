@@ -692,21 +692,8 @@ pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
     };
 }
 
-/// The words of one decoded payload window. The window's own readers stay private to this file's
-/// decode; a consumer that needs the table copies it here, in the statement that asked for it,
-/// because the slice is borrowed from the live `air_extra` and an append would move it.
-///
-/// NOTE: these two readers are file-root functions rather than methods on `Window` because the
-/// `pub` surface audit cannot attribute a method call on a container a private generic factory
-/// returns: the return type is a builtin-derived expression, the audit reads the container as
-/// unreachable, and would delete the `pub` a caller needs. The hoist is that audit's blind spot
-/// worked around, not a design conclusion; it can move back once the audit follows the escape.
-pub fn windowWords(comptime T: type, window: Window(T)) []const T {
-    return window.get();
-}
-
 /// One word of a decoded payload window by position. Payload tables are read positionally at every
-/// consumer, so this names the read without handing out a slice to hold.
+/// consumer, so this names the read without handing out a slice to hold across an append.
 pub fn windowAt(comptime T: type, window: Window(T), pos: u32) T {
     if (pos >= window.len)
         abortCompilation("window position {d} outside {d} words at off={d}", .{ pos, window.len, window.off });
@@ -824,7 +811,9 @@ fn Window(comptime T: type) type {
         len: u32,
         extra_len: usize,
 
-        fn get(self: @This()) []const T {
+        /// The window's words, borrowed from the live `air_extra`: use the slice in the statement
+        /// that asked for it, because an append reallocates the table under it.
+        pub fn get(self: @This()) []const T {
             const items = self.sema.air_extra.items;
             const end: usize = @as(usize, self.off) + self.len;
             if (end > items.len or items.len < self.extra_len)
@@ -834,32 +823,6 @@ fn Window(comptime T: type) type {
             return @ptrCast(items[self.off..][0..self.len]);
         }
 
-        fn cursor(self: @This()) WindowCursor(T) {
-            return self.range(0, self.len);
-        }
-
-        fn range(self: @This(), lo: usize, hi: usize) WindowCursor(T) {
-            const live_len = self.get().len;
-            if (hi > live_len or lo > hi)
-                abortCompilation("extra window range [{d},{d}) over len {d}", .{ lo, hi, live_len });
-            return .{ .window = self, .pos = @intCast(lo), .end = @intCast(hi) };
-        }
-    };
-}
-
-/// Per-iteration offset cursor over a `Window`; the loop form of one, matching `BodyCursor`.
-fn WindowCursor(comptime T: type) type {
-    return struct {
-        window: Window(T),
-        pos: u32,
-        end: u32,
-
-        fn next(self: *@This()) ?T {
-            if (self.pos >= self.end) return null;
-            const member = self.window.get()[self.pos];
-            self.pos += 1;
-            return member;
-        }
     };
 }
 

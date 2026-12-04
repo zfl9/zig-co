@@ -377,7 +377,7 @@ const SpawnSite = struct {
             .first_call_pos = first_call_pos,
         };
         errdefer site.deinit(zcu.gpa);
-        try site.init_args.appendSlice(zcu.gpa, InstView.windowWords(Air.Inst.Ref, spawn.init_args));
+        try site.init_args.appendSlice(zcu.gpa, spawn.init_args.get());
         try site.user_args.ensureTotalCapacity(zcu.gpa, @intCast(user_arg_len));
         // The declared parameter slice is fetched here, after the last intern-pool growth above: it
         // points into the pool's extra array, so it must not be held across the calls in between.

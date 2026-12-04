@@ -833,8 +833,8 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
     };
     errdefer plan.deinit(self.gpa);
     // The typed handle re-reads the case table on every read, so the collection may append to the
-    // plan's own lists without invalidating it; `windowWords` copies each window before the
-    // emitting walk appends to `air_extra`.
+    // plan's own lists without invalidating it; `get` copies each window before the emitting walk
+    // appends to `air_extra`.
     const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);
     var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {
@@ -848,7 +848,7 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
             .range_start = @intCast(plan.case_ranges.items.len),
             .range_count = @intCast(switch_case.ranges.len / 2),
         });
-        try plan.case_items.appendSlice(self.gpa, InstView.windowWords(Air.Inst.Ref, switch_case.items));
+        try plan.case_items.appendSlice(self.gpa, switch_case.items.get());
         // The typed case stores ranges as a flat Ref window; the plan keeps `(lo, hi)` pairs.
         var range_pos: u32 = 0;
         while (range_pos < switch_case.ranges.len) : (range_pos += 2) {

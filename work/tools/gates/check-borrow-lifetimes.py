@@ -328,7 +328,6 @@ def main() -> int:
         ("borrowBody(", 1),
         ("BodyCursor", 1),
         ("Window(", 1),
-        ("WindowCursor", 1),
         (".get()", 1),
         ("air_extra.items", 1),
         ("air_extra.items[", 1),

@@ -107,7 +107,7 @@ pub fn replaceSwitchArm(
     var plan_idx: usize = 0;
     var replaced_arm = false;
     while (cursor.next()) |case| : (plan_idx += 1) {
-        const items = try alloc.dupe(Air.Inst.Ref, InstView.windowWords(Air.Inst.Ref, case.items));
+        const items = try alloc.dupe(Air.Inst.Ref, case.items.get());
         const range_count = case.ranges.len / 2;
         const ranges = try alloc.alloc([2]Air.Inst.Ref, range_count);
         for (ranges, 0..) |*pair, range_idx| pair.* = .{

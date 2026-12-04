@@ -859,7 +859,7 @@ clone_lowering airdata_extra
 python3 - "$T/airdata_extra/z_lowering/TaskSpawn.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "        try site.init_args.appendSlice(zcu.gpa, InstView.windowWords(Air.Inst.Ref, spawn.init_args));"
+old = "        try site.init_args.appendSlice(zcu.gpa, spawn.init_args.get());"
 assert t.count(old) == 1
 new = "        try site.init_args.appendSlice(zcu.gpa, @as([]const Air.Inst.Ref, @ptrCast(sema.air_extra.items[spawn.init_args.off..][0..init_args_len])));"
 p.write_text(t.replace(old, new, 1))
