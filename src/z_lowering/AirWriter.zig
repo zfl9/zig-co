@@ -452,8 +452,11 @@ pub fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
 /// Overwrite one `air_extra` word in place, for a slot a decode proved and the pass fills after the
 /// fact: the front end reserves the placeholder, the expansion writes the value it measured. `off`
 /// is a field position inside a window the decode proved, never a guess; the write goes by index
-/// because an append would move every offset the caller still holds.
+/// because an append would move every offset the caller still holds. The bound is checked here
+/// rather than left to the slice, because a safety-off build indexes without one.
 pub fn setExtraWord(sema: *Sema, off: u32, word: u32) void {
+    if (off >= sema.air_extra.items.len)
+        abortCompilation("extra word outside the table: off={d} live={d}", .{ off, sema.air_extra.items.len });
     sema.air_extra.items[off] = word;
 }
 
@@ -621,4 +624,17 @@ test "the owned-slice guard sees air_extra and only air_extra" {
     const owned = [_]Air.Inst.Index{ @enumFromInt(1), @enumFromInt(2) };
     try std.testing.expect(!overlapsExtra(Air.Inst.Index, &sema, &owned));
     try std.testing.expect(!overlapsExtra(Air.Inst.Index, &sema, &.{}));
+}
+
+test "the in-place extra write lands on the named word" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_extra = .empty;
+    defer sema.air_extra.deinit(gpa);
+    try sema.air_extra.appendSlice(gpa, &.{ 1, 2, 3 });
+
+    setExtraWord(&sema, 1, 9);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 9, 3 }, sema.air_extra.items);
+    setExtraWord(&sema, 2, 7);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 9, 7 }, sema.air_extra.items);
 }
