@@ -39,13 +39,18 @@
 
 依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig`、`TypeFacts.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
-`Operands.zig` 只向 `AirView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
-`BodyTree.zig` 只向 `AirView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
+`Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
+`BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
 因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
 `EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig`／`UsersIndex.zig` 取依赖。
 `InstTable.zig` 的两个查看方是 `SuspensionGraph.zig`（`pos_of` 的节点位置）与 `EmittedBody.zig`（提交门的定义可见性），
 两者都只读不建表，所以它们不因此获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
+
+读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
+归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`
+尚未落地；落地后本节补它的文件职责、依赖（`InstView` + `AirWriter`）与 gate 白名单。`InstView` 收尾
+后会因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；`InstSchema` 仍是叶）。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
 `Delivery.zig` 与 `PlanTables.zig` 单向分层：`PlanTables` 拥有投递表、目标类型与 store 准入，
 `Delivery` 只把目的地编译成可重放的 place 步骤（`DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`）。
