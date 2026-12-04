@@ -227,8 +227,16 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），operand walk 的
   tag 目录也已退役（两半都按 form 读，见下）；载荷消费者已全部迁 `payloadAs`（清单见下）。
   收尾（用户 2026-12-04）已落地：`Data` 成员读迁 `dataAs`、switch 全 typed、z 三头进
-  `PayloadForm`、软解码搬 `InstView`、最小 `InstWriter`、`AirWriter` 硬化。剩余是审计红侧单测
-  与水线。
+  `PayloadForm`、软解码搬 `InstView`、最小 `InstWriter`、`AirWriter` 硬化。剩余收尾：
+
+  - 审计红侧单测：doctored `try_ptr`（`Data.ty_pl.ty` 指向存活指令、walker 的 `ty_pl` 半是
+    skip），断言 `scanMissedRefs` 的 flag 变 true；设计档 §8.3 的五条负例逐条标“已覆盖/不适用”。
+  - 全量迭代与形状：`run-iterator.sh` 19、`run-iterator-reject.sh` 18、`run-shape.sh` 156，
+    以及 `shape-matrix.py metrics` 记入 `perf-baseline.md` §2.0。
+  - 水线与台账：以最终 build 指纹替换本文件 §2 水线；主条目按 `closed-issues.md` 的移除规则
+    删除（已落地实现不进入该文件）；`open-issues` 只留当前 open 事项。
+  - 尚未决：`tagOf`/`typeOf` 是否包成 `InstView.tagOf`/`typeOf`（设计档 §9 仍开放），关闭本条
+    前需裁定。
 - **边界**：不改上游存储模型，不把 `extra` 改成 per-instruction slice，不盲扫整个共享 `extra` 池；
   视图只保证 consumer 层类型安全，schema 与 writer 的对账靠 gate（不引入生成器）；Ref 支配、类型、
   body 范围等 IR 语义仍由现有检查负责。
