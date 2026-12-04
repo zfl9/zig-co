@@ -106,14 +106,6 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 受影响门的同步。register value、resume value、call result 三个来源未发现动态次数层面的明显缺口；
 register value 的余量只有 cleanup entry 落点偏早，并入下面的 cleanup 讨论项。
 
-- **value container 缺 preheader／branch 合并**：`SlotLoads.serveSlotReads` 的普通 reader 目前只走
-  “同一 body 且所有投递在最早 reader 之前”的窄规则，其余形状退回 per-reader；它既不问
-  `preheaderFor`，也不调 `mergeBranchGroups`／`mergeForwardGroups`，`SlotWrite.deliveries` 在
-  `preheaderFor` 与 `writeReaches` 中直接被拒。于是投递在循环前、reader 在无挂起循环体内的形状
-  每迭代付一条 load，arm + join 的两个 reader 也不能共享分支前的 load。讨论方向是在同段、
-  投递不落在候选锚点之后的形状上补“投递覆盖”证明：每条到达锚点的路径都经过某个投递，且
-  锚点到组员之间没有后一次投递；然后让 value container 复用 `cycle_container` 与 `branch`
-  锚点。跨 segment 多投递、投递在环内、环内有挂起点仍按现有判词不共享。
 - **cleanup entry 从“可用即前置”改为“按收益落点”**：`appendCleanupGroup` 当前只要
   `cleanupEntryAdmissible` 成立，就把该 cleanup body 的全部 reader 并到首成员的一条
   `cleanup_entry`。源码注释已写明这是位置选择而非频率测量；它只证明槽在该入口持有本 drive 的值，

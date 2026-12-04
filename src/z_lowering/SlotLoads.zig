@@ -2,9 +2,10 @@
 //!
 //! The loads that read one frame slot: which users are readers, where each load is inserted, and
 //! how many readers one load serves. The engine is source-agnostic -- a caller supplies the slot's
-//! write point and availability, and the engine owns grouping, preheader promotion, entry fallback
-//! and cleanup insertion. It reads the emission order, the suspension graph and the plan tables;
-//! it never asks which frame-slot source the value came from.
+//! write model (one point, or a container's deliveries) and availability, and the engine owns
+//! grouping, preheader promotion, entry fallback and cleanup insertion. It reads the emission
+//! order, the suspension graph and the plan tables; it never asks which frame-slot source the
+//! value came from.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -42,6 +43,15 @@ emission_order: *const EmissionOrder,
 graph: *SuspensionGraph,
 loads_before: *LoadsBefore,
 
+/// One value container's write model: the container whose result the slot holds, and every
+/// instruction that can deliver into it. The write list is an over-approximation of the stores the
+/// emitter lays: a `br` whose operand a call or yield delivers leaves the store to the callee or
+/// driver, and the call site is the write that matters there.
+const ValueContainerDeliveries = struct {
+    container: Air.Inst.Index,
+    writes: []const Air.Inst.Index,
+};
+
 /// How one source's slot holds the value a drive reads. The insertion decision reads this and the
 /// readers only; it never asks which source the slot came from. A source that cannot name one
 /// write point (`alloc` with arbitrary user stores) has no value for `write` and stays out of this
@@ -52,10 +62,13 @@ const SlotWrite = union(enum) {
     /// The slot is written where `inst` is emitted: an only store, or the per-drive save or
     /// delivery point. A preheader is legal only when this point stands before the container.
     at: Air.Inst.Index,
-    /// The slot has several static write points (a value container's deliveries). Only the
-    /// cleanup-entry proof reads this arm; the preheader, branch and delivery steps require the
-    /// one write point they name.
-    deliveries: []const Air.Inst.Index,
+    /// The slot has several static write points: a value container's deliveries. The container is
+    /// part of the model because the proof for a later anchor is "the container ran", not "one of
+    /// these writes dominates": a typed container delivers on every path that leaves its body, so
+    /// the container's own dominance places a delivery on every path to the anchor
+    /// (`valueContainerReaches`). The delivery point of a suspend site is still the one-point arm;
+    /// a container has no single resume instruction to name.
+    deliveries: ValueContainerDeliveries,
 };
 
 /// What a source proves about a cleanup body's entry. `none` keeps the readers in their own body
@@ -192,10 +205,11 @@ const SlotReadSummary = struct {
 /// resume value or a framed call result is filled at the continuation the reader follows, so its
 /// unshared load names that read. `body_first` is an anchor at the earliest reader of a body that
 /// dominates the rest of its group (the group may include readers in a child or parent body); every
-/// source that gets this far produces it. `cycle_container` is the preheader of a cycle container, which
-/// only a source that can prove the slot is not rewritten by a re-entry takes: the frame-slot and
-/// resume-value sources do, while the call-result `.direct` gear keeps its loads inside the body
-/// because a re-entry writes the dispatch slot again.
+/// source that gets this far produces it. `cycle_container` is the preheader of a cycle container,
+/// which only a source that can prove a re-entry does not rewrite the slot behind it takes: the
+/// frame-slot and resume-value sources prove it with their one write point, the value-container
+/// source proves it by the container's own dominance (`valueContainerReaches`), and the call-result
+/// `.direct` gear keeps its loads inside the body because a re-entry writes the dispatch slot again.
 ///
 /// `entry` is the prologue material before the entry dispatch, where one load runs on every drive and
 /// may serve readers in several segments; only the parameter source produces it, because it is also
@@ -209,7 +223,8 @@ const SlotReadSummary = struct {
 /// instructions (`mergeBranchGroups` / `mergeDeliveryGroups`), so `LoadAnchor.inst` carries them.
 /// `branch` is the conditional branch that opens the arms a group's readers stand in: the one anchor
 /// an arm reader and a reader behind the join share, which the body grouping cannot name (an arm
-/// body is not single-entry, so its reader does not dominate the join). `delivery` is the
+/// body is not single-entry, so its reader does not dominate the join). A value container reaches
+/// this anchor through the same container-dominance proof the preheader uses. `delivery` is the
 /// instruction a suspend point resumes at: where a delivered value (`zcall` result, `@yield` resume
 /// value) first holds in its storage, and where a load runs on every drive that resumes at the
 /// point. Either token appears only when the load it names replaces at least two loads.
@@ -633,7 +648,7 @@ fn cleanupEntryAdmissible(
         },
         .deliveries_outside_cleanup => {
             const writes = switch (write) {
-                .deliveries => |writes| writes,
+                .deliveries => |deliveries| deliveries.writes,
                 .before_body, .at => return false,
             };
             for (writes) |inst| {
@@ -689,10 +704,12 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// `write` names the point whose storage write has to precede a preheader -- a spilled value's
 /// store, a resume value's save, or the `@yield`/`zcall` whose storage the driver or the callee
 /// fills behind it. A parameter has no body write (`before_body`), so the guard does not apply to
-/// it.
+/// it. A value container has one write per delivery (`deliveries`); its proof asks the container
+/// instead (`valueContainerReaches`), and the same answer serves the branch merge.
 ///
-/// Every frame-slot source takes this wrapper, and it owns the cleanup split: readers in a cleanup
-/// body cannot share a load with readers outside it (the cancel arm is a drive of its own), so each
+/// Every frame-slot source and the value-container source take this wrapper, and it owns the
+/// cleanup split: readers in a cleanup body cannot share a load with readers outside it (the cancel
+/// arm is a drive of its own), so each
 /// body is answered separately (`appendCleanupGroup`) while the ordinary readers take the grouping
 /// and the preheader. The parameter source drives `groupByBody` and `preheaderFor` itself instead,
 /// because a repeating group that loses the preheader falls back to the entry load there
@@ -899,9 +916,9 @@ fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool 
     const inst = switch (write) {
         .before_body => return true,
         .at => |inst| inst,
-        // A multi-write source has no one write point to dominate the anchor; it never reaches
-        // the preheader, branch or delivery steps.
-        .deliveries => return false,
+        // A multi-write source has no one write point to dominate the anchor; its proof is the
+        // container's own dominance (`valueContainerReaches`).
+        .deliveries => |deliveries| return self.valueContainerReaches(deliveries, anchor),
     };
     const pos_of = &self.emission_order.pos_of;
     const inst_node = pos_of.get(inst) orelse
@@ -910,6 +927,47 @@ fn writeReaches(self: SlotLoads, write: SlotWrite, anchor: Air.Inst.Index) bool 
         abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
     if (inst_node >= anchor_node) return false;
     return self.emission_order.anchorDominatesReader(inst, anchor);
+}
+
+/// Whether a load at `anchor` reads the value a value container delivered.
+///
+/// No single write dominates an anchor behind several deliveries, so the proof asks the container
+/// instead. A value container delivers on every path that leaves its body -- Sema refuses a
+/// fall-through result (`incompatible types: 'T' and 'void'`) -- which makes "the container ran"
+/// and "some delivery wrote the slot" the same fact. Three checks follow:
+///
+///   * the container stands before the anchor and every delivery stands before the anchor too, so
+///     nothing rewrites the slot between the load and its readers;
+///   * the container dominates the anchor, so every path to the anchor passed through the body and
+///     left it through a delivery;
+///   * the anchor stands outside the container's own body, where the container has run but no
+///     delivery can have.
+///
+/// The write list is an over-approximation (a `br` whose operand a call or yield delivers leaves the
+/// store to the callee or driver), so the position test can only refuse a safe shape, never accept a
+/// stale read.
+fn valueContainerReaches(self: SlotLoads, deliveries: ValueContainerDeliveries, anchor: Air.Inst.Index) bool {
+    const pos_of = &self.emission_order.pos_of;
+    const container_node = pos_of.get(deliveries.container) orelse
+        abortCompilation("a value container is not in the emission order: inst={d}", .{
+            @intFromEnum(deliveries.container),
+        });
+    const anchor_node = pos_of.get(anchor) orelse
+        abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
+    if (container_node >= anchor_node) return false;
+    for (deliveries.writes) |write| {
+        const node = pos_of.get(write) orelse
+            abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(write)});
+        if (node >= anchor_node) return false;
+    }
+    if (!self.emission_order.anchorDominatesReader(deliveries.container, anchor)) return false;
+    var body = self.emission_order.bodyOfInst(anchor);
+    while (true) {
+        if (self.emission_order.ownerOf(body)) |owner| {
+            if (owner == deliveries.container) return false;
+        }
+        body = self.emission_order.parentBody(body) orelse return true;
+    }
 }
 
 /// Whether one path can read the slot through two of the groups a synthetic anchor would absorb,
@@ -1187,7 +1245,8 @@ fn preheaderAdmissible(
 ///
 /// `refused` names an admissibility proof that failed; it is the reason an entry fallback reports.
 /// `ineligible` covers the answers no fallback depends on: a cleanup member, a member that does not
-/// repeat, two containers, or a write point at or after the container.
+/// repeat, two containers, a write point at or after the container, or a delivery set whose
+/// container does not reach the preheader.
 ///
 /// The frequency argument is positional, not measured: the anchor is the container and the members
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
@@ -1224,9 +1283,9 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
         .before_body => false,
         .at => |inst| (pos_of.get(inst) orelse
             abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)})) >= cycle_container_node,
-        // A preheader needs one write point to place the load behind; a multi-write container
-        // keeps its cleanup readers on the cleanup proof instead.
-        .deliveries => return .ineligible,
+        // A multi-write container proves the same answer through its own dominance: the deliveries
+        // all stand before the anchor, and the container dominates it (`valueContainerReaches`).
+        .deliveries => |deliveries| !self.valueContainerReaches(deliveries, found),
     };
     if (write_after_container) return .ineligible;
     for (group.members.items) |member| {
@@ -1399,9 +1458,8 @@ pub fn serveReads(
 }
 
 /// Lay down one load per reader when the slot has no groupable definition: no collected write
-/// point, so no delivery proof exists. The value-container shapes that do have a proof are answered
-/// by `appendValueContainerOrdinaryGroups` (ordinary readers) and `appendCleanupGroup` (cleanup
-/// bodies); this is the conservative answer for the shapes neither proof describes.
+/// point, so no delivery proof exists. `serveSlotReads` answers the shapes that do have a proof
+/// through the shared grouping pipeline; this is the conservative answer for the rest.
 fn fallbackSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1435,97 +1493,22 @@ fn fallbackSlotReads(
     } };
 }
 
-/// Group a value container's ordinary readers under the narrow common anchor: every reader in one
-/// ordinary body and every delivery before the earliest reader, so the load at that reader runs
-/// after a delivery on every path that reaches the group. The all-writes-before-anchor test is what
-/// keeps a later delivery from being served by an earlier load: the write list is an
-/// over-approximation (a `br` whose operand a call or yield delivers writes no container store), so
-/// a rejected shape may have been safe, while an accepted one never reads a stale value. The anchor
-/// is the earliest reader, not the delivery: a delivery sits inside a child body and is not a place
-/// the emitter can hang a load on.
+/// Insert one value container's reads through the shared grouping pipeline.
+///
+/// The slot has one static write per delivery, so the single-write preheader guard does not apply;
+/// `SlotWrite.deliveries` carries the container instead, and `valueContainerReaches` answers the
+/// three anchors that read one (the body grouping's own anchor, a cycle container's preheader, and
+/// a conditional branch) by asking whether the container dominates the point. Readers in a cleanup
+/// body cannot share an ordinary anchor (the cancel arm is a drive of its own), but they need no
+/// per-write dominance proof: a cleanup body has no suspension and a delivery inside it is the only
+/// write that could change the slot between its entry and a reader, so
+/// `CleanupProof.deliveries_outside_cleanup` places one entry load exactly when every delivery
+/// stands outside cleanup bodies. A shape no proof covers keeps one load per reader.
 ///
 /// The gear that chose the slot pointer does not enter the proof: a stack slot only has to last one
 /// segment and a frame slot holds the delivered value across suspends, so the same positional
-/// answer serves both, and `groupByBody` rejects any reader separated from the anchor by a
-/// suspension. A shape this cannot prove keeps one load per reader; `serveSlotReads` adds the
-/// cleanup-entry group separately.
-fn appendValueContainerOrdinaryGroups(
-    self: SlotLoads,
-    readers: []Air.Inst.Index,
-    writes: []const Air.Inst.Index,
-    groups: *ReaderGroups,
-) FailureChannel.Error!void {
-    if (readers.len == 0) return;
-    if (readers.len == 1) {
-        try self.appendOneReaderGroup(groups, readers[0]);
-        return;
-    }
-    const pos_of = &self.emission_order.pos_of;
-    const body = self.emission_order.bodyOfInst(readers[0]);
-    var anchor_node = pos_of.get(readers[0]) orelse abortCompilation(
-        "a reader is not in the emission order: inst={d}",
-        .{@intFromEnum(readers[0])},
-    );
-    var same_body = true;
-    for (readers[1..]) |reader| {
-        if (self.emission_order.bodyOfInst(reader) != body) {
-            same_body = false;
-            break;
-        }
-        const node = pos_of.get(reader) orelse abortCompilation(
-            "a reader is not in the emission order: inst={d}",
-            .{@intFromEnum(reader)},
-        );
-        if (node < anchor_node) anchor_node = node;
-    }
-    if (same_body) {
-        for (writes) |write| {
-            const node = pos_of.get(write) orelse abortCompilation(
-                "a slot write is not in the emission order: inst={d}",
-                .{@intFromEnum(write)},
-            );
-            if (node >= anchor_node) {
-                same_body = false;
-                break;
-            }
-        }
-    }
-    if (same_body) {
-        // Every reader is in the anchor's body and every write is behind the anchor, so the body
-        // grouping has exactly one covering group; a second group would mean a reader the anchor
-        // does not dominate, which the same-body test above should already have excluded.
-        var body_groups = try self.groupByBody(readers, .body_first, null);
-        defer body_groups.deinit(self.gpa);
-        if (body_groups.groups.items.len == 1 and body_groups.groups.items[0].members.items.len == readers.len) {
-            const group = &body_groups.groups.items[0];
-            try groups.groups.append(self.gpa, group.*);
-            group.members = .empty;
-            return;
-        }
-    }
-    for (readers) |reader| try self.appendOneReaderGroup(groups, reader);
-}
-
-/// One group that lays its load at the reader, the shape the whole definition would take when no
-/// common anchor or cleanup entry can serve it.
-fn appendOneReaderGroup(self: SlotLoads, groups: *ReaderGroups, reader: Air.Inst.Index) FailureChannel.Error!void {
-    var members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    errdefer members.deinit(self.gpa);
-    try members.append(self.gpa, reader);
-    try groups.groups.append(self.gpa, .{
-        .anchor = .{ .inst = reader },
-        .kind = .def_reader,
-        .members = members,
-    });
-}
-
-/// Insert one value container's reads. The slot has one write per delivery, so the ordinary readers
-/// keep the narrow common-anchor rule. Readers in a cleanup body cannot share that anchor (the
-/// cancel arm is a drive of its own), but they need no per-write dominance proof: a cleanup body
-/// has no suspension and a delivery inside it is the only write that could change the slot between
-/// its entry and a reader, so `CleanupProof.deliveries_outside_cleanup` places one entry load
-/// exactly when every delivery stands outside cleanup bodies. A shape neither proof covers keeps one
-/// load per reader.
+/// answer serves both, and the graph queries reject any reader separated from the anchor by a
+/// suspension.
 pub fn serveSlotReads(
     self: SlotLoads,
     def: Air.Inst.Index,
@@ -1543,22 +1526,11 @@ pub fn serveSlotReads(
     }
     if (readers.items.len == 0 or writes.len == 0) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
 
-    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer ordinary.deinit(self.gpa);
-    var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
-    defer {
-        for (cleanup.items) |*body| body.readers.deinit(self.gpa);
-        cleanup.deinit(self.gpa);
-    }
-    try self.partitionReaders(readers.items, &ordinary, &cleanup);
-
-    var groups: ReaderGroups = .{};
+    const entry_root = self.emission_order.bodyEntry(0) orelse
+        return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
+    const write: SlotWrite = .{ .deliveries = .{ .container = def, .writes = writes } };
+    var groups = try self.groupReaders(write, .deliveries_outside_cleanup, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
-    try self.appendValueContainerOrdinaryGroups(ordinary.items, writes, &groups);
-    for (cleanup.items) |*body| {
-        _ = try self.appendCleanupGroup(.{ .deliveries = writes }, .deliveries_outside_cleanup, body, &groups, .def_reader);
-    }
-
     const load = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
     return .{ .load = load };
 }

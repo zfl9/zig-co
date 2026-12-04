@@ -483,8 +483,8 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
 该容器的 branch 时也覆盖父 body；祖先 body 的 reader 覆盖其子 body 的 reader），drive 内重复且共享环容器的组改用容器
 preheader，证明不出来的组退回每 reader 一条。改动范围是 `FrameSlotSource.register_value`（`BodyPrologue.emitSpills`）、
 `resume_value`（`BodyPrologue.serveGroupedYieldReads` 与 `serveDirectYieldReads`）与 `call_result`
-（`BodyPrologue.serveCallResultReads`）；`value_container` 另走一条窄的共同锚点规则（见下），
-`.stack` 与 `.frame` 两个挡位共用它；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
+（`BodyPrologue.serveCallResultReads`）；`value_container` 走同一套分组，写模型是投递集合，
+`.stack` 与 `.frame` 两个挡位共用判据（见下）；`alloc` 的用户 load 另走一条窄的 store-load 转发（见下）。
 改这条规则时同步：
 
 - `SuspensionGraph.anchorReachesInSegment`：单向判据（`classifyReadToRead(pos_of, anchor, reader)
@@ -539,8 +539,9 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   的 pin 报 `delivery`）。判据仍是 `groupByBody` 对 reader 问的那两条：`anchorCoversGroup`
   （先比发射序，再 `anchorDominatesReader` + `anchorReachesInSegment`）对每个被并组员成立，外加
   候选早于每个被并组的锚点（否则是把 load 往后移）、写点支配候选（`writeReaches`：load 在候选处读槽，
-  写点不在候选之前就会读到未写的槽）、以及交付点特有的“站点支配恢复点”（`fallOffBody` 让块末尾的
-  挂起点落到 join 或环头，那条路不经过站点）。`anchorReachesInSegment` 同时是 drive-root 证明：续点
+  写点不在候选之前就会读到未写的槽；多投递容器的写模型走 `valueContainerReaches`，不套单写点）、
+  以及交付点特有的“站点支配恢复点”（`fallOffBody` 让块末尾的挂起点落到 join 或环头，那条路不经过
+  站点）。`anchorReachesInSegment` 同时是 drive-root 证明：续点
   站在候选与组员之间就意味着有一个挂起点在候选到组员的路径上，查询会拒。
   **两条都要求“某条路径读到两个组的读者”**（`groupsReadTwice`，同组的两条读者只算一条 load）。
   没有这一条，两臂互斥的形状也满足支配证明：每次进 `if` 本来就只执行一条 load，合并后仍是 1 条，
@@ -553,7 +554,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 - `SlotLoads.preheaderFor`：这几条证明同时在手才允许把组锚点换成容器——每个组员
   `hasCycleWithinDrive`（清理体先按 `cleanupOwner` 排除，`cycleContainer` 会拒绝该链）、所有组员
   `cycleContainer` 相同（最外层环）、写点在容器指令之前（`SlotWrite.at` 的 node <
-  `container_node`；`before_body` 直接通过，容器体内的 def 因此被拒）、
+  `container_node`；`before_body` 直接通过；多投递容器的 `valueContainerReaches` 要求容器支配
+  容器指令、投递都在它之前且锚点不在容器 body 内，容器体内的 def 因此被拒）、
   `driveRootsAtOrBefore(entry_root, container_node)`（每个能到达容器的 drive 入口都站在容器之前），
   以及 `anchorReachesInSegment(container, member)` 对每个非容器自身组员成立。
   `loop_switch_br` 自己是容器时该组员跳过这两条查询：head 也是它自己的 reader（`switch (n)` 在
@@ -601,25 +603,36 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   三个直投形状不进这里：它们没有我们铺的 load（`PlanTables.CallResultTarget`），容器的读者归
   `serveValueContainerReads`。
 - `value_container`（`BodyPrologue.serveValueContainerReads` → `SlotLoads.serveSlotReads`）：
-  容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以不能套
-  `groupReaders` 的 preheader 规则。`serveSlotReads` 先把 reader 按 cleanup 域拆分
-  （`partitionReaders`）：
-  - 普通 reader：窄规则只接受“所有 reader 在同一个普通 body、所有投递都在最早 reader 之前”的形状。
-    这样 load 挂在最早 reader 前，每条到达该 body 的路径都已经过某个投递，且 load 与任何 reader 之间
-    没有后一次投递；共同锚点因此是 reader，不是投递本身（投递在子 body 里，不是可挂 load 的指令）。
-    只要有一个投递在锚点之后或 reader 跨 body，就退回每 reader 一条。
-  - cleanup reader：走 `appendCleanupGroup` 与 `CleanupProof.deliveries_outside_cleanup`。cleanup body
-    没有挂起点，且每 task 至多进入一次；`SlotWrite.deliveries` 里只要没有任何投递落在 cleanup body
-    内，槽从 cleanup entry 到每个 reader 之间就不会改变，一条 load 挂在首成员即可服务两臂与 body
-    内环。cleanup 体内有投递（例如容器本身在 cleanup 内定义）时 proof 拒绝，退回 cleanup 域内的
-    `groupByBody`：同 body 的 reader 仍可共享，跨臂各留一条。
+  容器的槽不是单写点——每个投递 `br` 都写它，直接投递进容器的调用结果由 callee 写——所以单写点的
+  `writeReaches` 不适用。写模型是 `SlotWrite.deliveries`（容器 + 投递表），证明由
+  `valueContainerReaches` 给出：类型化容器的每条离开 body 的路径都经过一个投递（Sema 拒绝
+  `incompatible types: 'T' and 'void'` 的 fall-through 结果），所以“容器跑过”就是“某个投递写过槽”。
+  判据三条：容器与全部投递都在锚点之前（load 与 reader 之间没有后一次投递）、容器支配锚点、锚点不在
+  容器自己的 body 里（在容器体内时容器已跑但还没有投递）。投递表是过近似（`br` 的操作数由 call／yield
+  交付时，store 在 callee／driver 那边），所以位置测试只会多拒绝、不会读到旧值。
+  因此 `serveSlotReads` 直接把 reader 交给共享的 `groupReaders`（不再有单独的窄规则），锚点集合是：
+  同 body／跨单入口 body 的 `groupByBody` 锚点（`body_first`／`def_reader`）、drive 内重复组的环容器
+  preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`），以及 cleanup 域内的
+  `appendCleanupGroup`。分支锚点仍要求 `groupsReadTwice`：互斥两臂、join 不读的形状保持两臂各一条。
+  拒绝形状：容器定义在环体内（投递在 preheader 之后，`valueContainerReaches` 的位置测试失败，组留在
+  环体内 `body_first`）；容器定义在条件臂内（容器不支配分支，分支合并拒绝）；cleanup 体内有投递时
+  `deliveries_outside_cleanup` 拒绝，退回 cleanup 域内的 `groupByBody`（同 body 的 reader 仍可共享，
+  跨臂各留一条）。cleanup body 没有挂起点、每 task 至多进入一次，这部分判据不变。
   挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone alloca（`.stack`），跨挂起的槽
   是帧字段（`.frame`）。容器读回 load 报 `value-container-load`（`def`／`anchor`／`anchor_kind`／
   `readers`／`loads`，`.stack` 与 `.frame` 两挡共用），`work/tools/gates/check-value-container-load.py`
-  拿事件计数与按挡位读到的 alloca／帧字段 load 对账，并与 `value-container-placement` 的 `stack`／
-  `frame` 计数一起钉住；cleanup 正例/反例按 cancel guard 的 target 块定位。
-  `.frame` 跨 body／segment 的普通 reader 形状（每个 reader 只能由它之前最近一次投递服务）仍按
-  per-reader 不共享（`closed-issues.md`）。
+  拿事件计数、`anchor_kind` 与按挡位读到的 alloca／帧字段 load 对账，并与
+  `value-container-placement` 的 `stack`／`frame` 计数一起钉住；cleanup 正例/反例按 cancel guard 的
+  target 块定位。
+  钉子：`zfn-value-container-two-reads`（同 body 共享）、`zfn-value-container-frame-two-reads`（跨挂起
+  同 body）、新 `zfn-value-container-loop`（投递在环前、reader 在环内与环后，`cycle_container`，
+  `readers=3 loads=1`）、`zfn-value-container-branch` 与 `zfn-value-container-branch-frame`（两臂 +
+  join，`branch`，`3/1`，后者 `.frame` 挡）、反例 `zfn-value-container-loop-inner`（投递在环内，
+  仍是环体内 `body_first`，`2/1`）与 `zfn-value-container-sibling-arms`（互斥两臂无 join reader，
+  仍 `2/2`、`def_reader`）；cleanup 两侧是 `cancel-cleanup-value-container-two-reads` 与
+  `cancel-cleanup-value-container-inner-delivery`。门在 `case-names.txt` 里多两条牙齿
+  （`value_container_load_preheader`／`value_container_load_branch_refusal`），把事件里的
+  `anchor_kind` 改错必须变红。
 - `alloc` 的用户 load（`BodyPrologue.forwardAllocLoads`，在 `rewriteStorage` 把 alloc 的 uses
   改到帧槽之前运行）：用户的 load 不是 pass 铺的读回，组表不适用，窄规则只做同段内的 store-load
   转发。准入同时要求：

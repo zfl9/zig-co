@@ -433,6 +433,41 @@ def value_container_load_ir_frame(ctx: Fixtures):
 
 
 @case
+def value_container_load_preheader(ctx: Fixtures):
+    root = _copy_run(ctx, "value-container-load")
+    _replace_log(
+        root / "t_zfn-value-container-loop.c.log",
+        "anchor_kind=cycle_container",
+        "anchor_kind=body_first",
+    )
+    return ExpectRed(
+        "anchor_kind=body_first, expected cycle_container",
+        ctx.gate("check-value-container-load.py", root),
+    )
+
+
+@case
+def value_container_load_branch_refusal(ctx: Fixtures):
+    root = _copy_run(ctx, "value-container-load")
+    path = root / "t_zfn-value-container-sibling-arms.c.log"
+    lines = path.read_text(errors="replace").splitlines(True)
+    for index, line in enumerate(lines):
+        if "value-container-load:" not in line:
+            continue
+        if "anchor_kind=def_reader" not in line:
+            raise RuntimeError(f"{path}: the value-container event no longer reports def_reader")
+        lines[index] = line.replace("anchor_kind=def_reader", "anchor_kind=branch")
+        path.write_text("".join(lines))
+        break
+    else:
+        raise RuntimeError(f"{path}: no value-container-load event")
+    return ExpectRed(
+        "anchor_kind=branch, expected def_reader",
+        ctx.gate("check-value-container-load.py", root),
+    )
+
+
+@case
 def value_container_load_cleanup(ctx: Fixtures):
     root = _copy_run(ctx, "value-container-load")
     facts = _load_ir_facts(ctx)

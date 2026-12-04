@@ -25,6 +25,8 @@ param_load_branch
 param_load_two_loops_branch
 value_container_load_ir
 value_container_load_ir_frame
+value_container_load_preheader
+value_container_load_branch_refusal
 value_container_load_cleanup
 value_container_load_cleanup_refused
 alloc_load_ir

@@ -573,9 +573,12 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 /// A value-carrying container delivers its result into its own frame slot, or into the alloca
 /// that stands in for one when the read stays in the same segment. The gear decides where the slot
 /// lives, not how its readers are served: a framed slot is issued and appended here, an alloca came
-/// from the planner, and both take the same common-anchor rule (`serveSlotReads`). A container whose
-/// value has no runtime bits has no slot (`SlotLayout` skipped it) and no store (`carriesValue`
-/// refuses it): its readers name the type's one value instead.
+/// from the planner, and both take the shared grouping pipeline (`serveSlotReads`): the body
+/// grouping's own anchor, a cycle container's preheader, a conditional branch, and the cleanup
+/// entry. The container's deliveries are the write model that pipeline reads
+/// (`SlotWrite.deliveries`); a container whose value has no runtime bits has no slot
+/// (`SlotLayout` skipped it) and no store (`carriesValue` refuses it), so its readers name the
+/// type's one value instead.
 pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     for (self.tables.value_containers.items) |block_inst| {
