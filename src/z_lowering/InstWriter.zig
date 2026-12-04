@@ -22,16 +22,16 @@ const InstView = @import("./InstView.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
-/// Store one instruction tag. Paired with `setDataAs` when a tag and its active member both
+/// Store one instruction tag. Paired with `setData` when a tag and its active member both
 /// change; the pair is the typed spelling of `AirWriter.setTag` plus a `Data` write.
-pub fn setTagAs(sema: *Sema, inst: Air.Inst.Index, new_tag: Air.Inst.Tag) void {
+pub fn setTag(sema: *Sema, inst: Air.Inst.Index, new_tag: Air.Inst.Tag) void {
     AirWriter.setTag(sema, inst, new_tag);
 }
 
 /// Store one `Air.Inst.Data` member, asserted to be the member the current tag's schema row
 /// names. The form is checked without reading the old member: a caller may fill a slot whose
 /// previous contents were never decoded.
-pub fn setDataAs(
+pub fn setData(
     sema: *Sema,
     inst: Air.Inst.Index,
     comptime form: InstSchema.DataForm,

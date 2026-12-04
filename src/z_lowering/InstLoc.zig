@@ -502,8 +502,8 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 /// The tag and its payload word are written through `AirView`, the single write point for both
 /// tables: a direct write here would be the one mutation the borrow and view gates cannot see.
 pub fn replaceZWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
-    InstWriter.setTagAs(sema, z_inst, .dbg_empty_stmt);
-    InstWriter.setDataAs(sema, z_inst, .no_op, {});
+    InstWriter.setTag(sema, z_inst, .dbg_empty_stmt);
+    InstWriter.setData(sema, z_inst, .no_op, {});
 }
 
 test "an expansion kind names one z instruction family" {

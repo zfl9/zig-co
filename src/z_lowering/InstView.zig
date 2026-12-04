@@ -326,7 +326,7 @@ pub fn payloadAs(
 }
 
 /// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
-/// Consumers that must prove a tag's shape before writing it (the writer's `setDataAs`) use this
+/// Consumers that must prove a tag's shape before writing it (the writer's `setData`) use this
 /// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
 pub fn dataFormOf(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
     return InstSchema.dataForm(AirView.tagOf(sema, inst));

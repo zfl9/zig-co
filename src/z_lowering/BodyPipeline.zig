@@ -201,8 +201,8 @@ fn lowerZTaskInst(
     try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
     for (task_insts.items) |inst| {
         const ty = InstView.dataAs(sema, inst, .ty_op).ty;
-        InstWriter.setTagAs(sema, inst, .bitcast);
-        InstWriter.setDataAs(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
+        InstWriter.setTag(sema, inst, .bitcast);
+        InstWriter.setData(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
     }
 }
 
