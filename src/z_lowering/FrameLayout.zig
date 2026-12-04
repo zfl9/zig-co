@@ -6,7 +6,6 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
-const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -416,7 +415,7 @@ pub fn emitParamFieldPtr(
     arg_inst: Air.Inst.Index,
     field: u32,
 ) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = AirView.dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
     const arg_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(pt, arg_ty)).toIntern());
     return writer.appendStructFieldPtr(arg_ptr_ty_ref, frame_ptr_inst.toRef(), field);
 }
@@ -426,7 +425,7 @@ pub fn emitParamFieldPtr(
 /// prologue, a cleanup entry, a container preheader, a reader, and the delivery that re-reads a
 /// parameter's destination after a continuation label.
 pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
-    const arg_ty = AirView.dataOf(writer.sema, arg_inst).arg.ty.toType();
+    const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
     return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());
 }
 

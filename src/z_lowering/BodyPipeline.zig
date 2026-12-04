@@ -8,6 +8,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirChecks = @import("./AirChecks.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
@@ -170,7 +171,7 @@ fn assertParamSlotSequence(
                 @intFromEnum(func_index), slot_pos,
             });
         }
-        const arg_ty = AirView.dataOf(sema, arg_insts[slot_pos]).arg.ty.toType();
+        const arg_ty = InstView.dataAs(sema, arg_insts[slot_pos], .arg).ty.toType();
         if (arg_ty.toIntern() != param_ty) {
             abortCompilation("zfn body {d} parameter slot {d} holds type {d}, declared {d}", .{
                 @intFromEnum(func_index), slot_pos, @intFromEnum(arg_ty.toIntern()), @intFromEnum(param_ty),
@@ -198,7 +199,7 @@ fn lowerZTaskInst(
     defer task_insts.deinit(gpa);
     try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
     for (task_insts.items) |inst| {
-        const ty = AirView.dataOf(sema, inst).ty_op.ty;
+        const ty = InstView.dataAs(sema, inst, .ty_op).ty;
         AirWriter.setTag(sema, inst, .bitcast);
         AirWriter.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
     }

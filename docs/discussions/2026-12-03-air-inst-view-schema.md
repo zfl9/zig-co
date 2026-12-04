@@ -387,7 +387,7 @@ gate 与 doctored 行的牙齿，不存在“生成文件 freshness”这一层�
   “为什么必须 raw”的注释。
 - 收尾（用户 2026-12-04 裁定）：`Air.Inst.Data` 的**成员**读（`ty_op.ty`、`bin_op.lhs` 这类标量
   叶子）也设门，83 处迁 `InstView.dataAs`；`dataAs` 用 schema 的 `DataForm` 校验 tag→成员，
-  错成员在此 ICE。上层禁止 `AirView.dataOf`。
+  错成员在此 ICE。上层禁止 `AirView.dataOf`（`air-data` 的 `data_readers` 规则）。
 - switch 全迁 typed：`payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody`；`EmissionOrder`、
   `EmittedBody`、`InstLoc` 不再用 raw `unwrapSwitch`；编码只在 `AirWriter.appendSwitchPayload`
   一份。

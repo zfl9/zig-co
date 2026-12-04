@@ -12,6 +12,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const CallSite = @import("./CallSite.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const FrameLayout = @import("./FrameLayout.zig");
@@ -178,7 +179,7 @@ fn alloc(
     var alloc_counts: Placed = .{ .frame = frame.alloc };
     var alloc_frame_bytes: u64 = 0;
     for (tables.alloc_insts.items) |inst| {
-        const slot_bytes = try AirView.dataOf(sema, inst).ty.childType(pt.zcu).abiSizeSema(pt);
+        const slot_bytes = try InstView.dataAs(sema, inst, .ty).childType(pt.zcu).abiSizeSema(pt);
         if (layout.alloc_stack.contains(inst)) {
             const tally = alloc_counts.tallyPtr(.stack);
             tally.count += 1;
@@ -294,7 +295,7 @@ fn resumeValue(
     var resume_value: Placed = .{ .frame = frame.resume_value };
     var requested_bytes: u64 = 0;
     for (tables.yield_frame_requests.items) |inst| {
-        const value_bytes = try AirView.dataOf(sema, inst).ty_op.ty.toType().abiSizeSema(pt);
+        const value_bytes = try InstView.dataAs(sema, inst, .ty_op).ty.toType().abiSizeSema(pt);
         requested_bytes += value_bytes;
         if (!layout.yield_direct.contains(inst)) continue;
         const tally = resume_value.tallyPtr(.direct);
@@ -340,7 +341,7 @@ fn valueContainer(
     var requested: usize = 0;
     var requested_bytes: u64 = 0;
     for (tables.value_containers.items) |inst| {
-        const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType();
+        const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType();
         if (!try container_ty.hasRuntimeBitsSema(pt)) continue;
         const container_bytes = try container_ty.abiSizeSema(pt);
         requested += 1;
@@ -389,7 +390,7 @@ fn loopSwitch(
     var loop_switch: Placed = .{};
     var loop_switch_it = layout.loop_switch_stack.iterator();
     while (loop_switch_it.next()) |entry| {
-        const operand_ty = AirView.of(sema).typeOf(AirView.dataOf(sema, entry.key_ptr.*).pl_op.operand, &pt.zcu.intern_pool);
+        const operand_ty = AirView.of(sema).typeOf(InstView.dataAs(sema, entry.key_ptr.*, .pl_op).operand, &pt.zcu.intern_pool);
         const tally = loop_switch.tallyPtr(.stack);
         tally.count += 1;
         tally.bytes += try operand_ty.abiSizeSema(pt);

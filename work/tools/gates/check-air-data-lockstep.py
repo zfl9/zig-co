@@ -18,7 +18,7 @@ Disagreement is a red gate, never a quiet default.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Four checks:
+Five checks:
   tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
       the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
       sweep over an empty set);
@@ -37,6 +37,9 @@ Four checks:
       A take whose only reader is `len` cannot reach a word and is exempt; everything else counts,
       including an alias, because the take is where the alias is made; a function that stops taking
       the table must leave the allowlist.
+  data_readers: `AirView.dataOf` is the raw member read; only the raw view that declares it and
+      the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
+      mapping beside the schema, so it goes red and names `InstView.dataAs`.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -87,6 +90,14 @@ WRITER_CITATION = "// writer:"
 # is the mistake this table exists to make impossible.
 DECODER = "payloadAs"
 RAW_HELPERS = ("headerOf", "extraData")
+
+# `AirView.dataOf` is the raw member read; the raw view declares it and the typed view wraps it.
+# Any other caller would restate the tag-to-member mapping the schema owns.
+DATA_READER_FILES = {
+    "AirView.zig",  # declares the raw read and uses it for its own switch header
+    "InstView.zig", # the typed decode: `rawData` and `dataAs`
+}
+DATA_READER = "InstView.dataAs"
 
 # Reads that legitimately stay raw, and why. The modeled record set is derived from the decoder's
 # own arms, so a new payload form never needs an edit here.
@@ -353,6 +364,28 @@ def air_extra_problems(source_set, expressions, whole):
     return problems
 
 
+def data_reader_problems(source_set):
+    """Report `AirView.dataOf` calls outside the two decode files.
+
+    The member is already stated by the schema row, and `InstView.dataAs` asserts the caller's form
+    against it; a tag arm that reads the member itself skips that assertion and restates the table.
+    """
+    expressions = Expressions(source_set.record, source_set.source)
+    whole = source_set.source.whole()
+    problems = []
+    for fact in expressions.calls_named(whole, "dataOf"):
+        path, line = source_set.origin(fact["span"]["start"])
+        if path.name in DATA_READER_FILES:
+            continue
+        function = enclosing_function(source_set.record, fact["span"]["start"])
+        function_name = function["name"] if function else "<file>"
+        problems.append(
+            f"{path.name}:{line}: {function_name}() reads Air.Inst.Data with dataOf, "
+            f"the schema names the member: use {DATA_READER}"
+        )
+    return problems
+
+
 def payload_reader_problems(source_set, modeled):
     """Report raw reads of a modeled payload and raw takes of `air_extra`.
 
@@ -426,7 +459,8 @@ def main(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
 
-    problems = payload_reader_problems(source_set, modeled)
+    problems = data_reader_problems(source_set)
+    problems.extend(payload_reader_problems(source_set, modeled))
     schema_forms = set(schema.values())
     for form in sorted(set(walk_forms) - schema_forms):
         problems.append(f"{form}: operand walk decodes a form InstSchema never assigns")

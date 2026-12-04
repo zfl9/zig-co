@@ -7,6 +7,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -111,7 +112,7 @@ fn rewriteParamReaders(
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
-    const arg_ty = AirView.dataOf(self.sema, arg_inst).arg.ty.toType();
+    const arg_ty = InstView.dataAs(self.sema, arg_inst, .arg).ty.toType();
     const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
         .ty = arg_ty,
@@ -193,7 +194,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         const slot_ptr = try self.writer.appendStructFieldPtr(
             Air.internedToRef((try TypeFacts.naturalPtrType(
                 self.pt,
-                AirView.dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu),
+                InstView.dataAs(self.sema, alloc_inst, .ty).childType(self.pt.zcu),
             )).toIntern()),
             self.frame_ptr_inst.toRef(),
             requirePresent(
@@ -217,7 +218,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
         }
     } else {
         for (self.tables.ret_ptr_insts.items) |ret_ptr_inst| {
-            const scratch = try self.writer.appendAlloc(AirView.dataOf(self.sema, ret_ptr_inst).ty);
+            const scratch = try self.writer.appendAlloc(InstView.dataAs(self.sema, ret_ptr_inst, .ty));
             try self.emitted_body.append(self.gpa, scratch);
             try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
         }
@@ -316,12 +317,12 @@ fn collectDirectAllocUses(
         if (user == alloc_inst) continue;
         switch (AirView.tagOf(self.sema, user)) {
             .load => {
-                const operand = AirView.dataOf(self.sema, user).ty_op.operand.toIndexAllowNone() orelse return false;
+                const operand = InstView.dataAs(self.sema, user, .ty_op).operand.toIndexAllowNone() orelse return false;
                 if (operand != alloc_inst) return false;
                 try loads.append(self.gpa, user);
             },
             .store, .store_safe => {
-                const dest = AirView.dataOf(self.sema, user).bin_op.lhs.toIndexAllowNone() orelse return false;
+                const dest = InstView.dataAs(self.sema, user, .bin_op).lhs.toIndexAllowNone() orelse return false;
                 if (dest != alloc_inst) return false;
                 try stores.append(self.gpa, user);
             },
@@ -377,7 +378,7 @@ fn allocForwardShape(
         const inst = self.emission_order.order.items[node];
         switch (AirView.tagOf(self.sema, inst)) {
             .store, .store_safe => {
-                const dest = AirView.dataOf(self.sema, inst).bin_op.lhs.toIndexAllowNone() orelse continue;
+                const dest = InstView.dataAs(self.sema, inst, .bin_op).lhs.toIndexAllowNone() orelse continue;
                 // The direct-use filter admitted exactly one store (the one at `store_node`, behind
                 // the interval), so a second one here means the users index missed a use. Keep the
                 // conservative answer for that disagreement rather than trusting the count.
@@ -578,7 +579,7 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
     const engine = self.slotLoads();
     for (self.tables.value_containers.items) |block_inst| {
-        const container_ty = AirView.dataOf(self.sema, block_inst).ty_pl.ty.toType();
+        const container_ty = InstView.dataAs(self.sema, block_inst, .ty_pl).ty.toType();
         if (!container_ty.hasRuntimeBits(self.pt.zcu)) {
             try engine.serveReads(block_inst, container_ty, .{ .single = .value_container });
             continue;
@@ -680,7 +681,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // The switch's slot is issued with the entry zone, before the frame access, so the
             // read needs no pointer of its own: the alloca already says where the value is.
             if (self.tables.loop_switch_delivery.get(z_inst)) |loop_switch_inst| {
-                const switch_inst = AirView.dataOf(self.sema, loop_switch_inst).br.block_inst;
+                const switch_inst = InstView.dataAs(self.sema, loop_switch_inst, .br).block_inst;
                 break :blk self.layout.loop_switch_stack.get(switch_inst) orelse
                     abortCompilation("dispatch delivery without a loop-switch slot", .{});
             }
@@ -765,7 +766,7 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     for (self.tables.yield_frame_requests.items) |inst| {
-        const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
+        const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
         const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
         const storage_ptr: Air.Inst.Index = if (self.layout.yield_direct.contains(inst)) payload_slot: {
             // The access pointer was issued only when some yield reads straight from the payload;

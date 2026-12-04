@@ -291,7 +291,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   消费者只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。收尾
   （用户 2026-12-04）把最后两类也收口：三个 z 头进 `PayloadForm`（见下方条目）；83 处 `Data`
   成员标量读迁 `InstView.dataAs` 并设门——`dataAs` 用 `InstSchema.dataForm` 校验 tag→成员，
-  错成员在此 ICE；上线后上层禁止 `AirView.dataOf`。设计档 §3.6 记录四模块边界，§9 记录收尾清单。
+  错成员在此 ICE；上线后上层禁止 `AirView.dataOf`（`air-data` 的 `data_readers` 规则）。
+  设计档 §3.6 记录四模块边界，§9 记录收尾清单。
   同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
 
 ### 三个只带 id 的 z 头：是否进 `PayloadForm`

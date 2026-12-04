@@ -237,7 +237,7 @@ fn flushYieldEdges(self: *Emitter) Zcu.SemaError!void {
 /// nothing, and a type with no runtime bits has one possible value that every reader names
 /// without any storage at all.
 fn carriesValue(self: *Emitter, inst: Air.Inst.Index) bool {
-    return AirView.dataOf(self.sema, inst).ty_pl.ty.toType().hasRuntimeBits(self.pt.zcu);
+    return InstView.dataAs(self.sema, inst, .ty_pl).ty.toType().hasRuntimeBits(self.pt.zcu);
 }
 
 /// A slot access: where its pointer instruction stands and whether the caller must lay it down.
@@ -255,7 +255,7 @@ const SlotAccess = struct { ptr_inst: Air.Inst.Index, needs_append: bool };
 fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaError!SlotAccess {
     if (self.layout.value_container_stack.get(container_inst)) |alloc_inst| return .{ .ptr_inst = alloc_inst, .needs_append = false };
     const slot = self.tables.value_container_frame.get(container_inst) orelse abortCompilation("container slot in neither the stack nor the frame list", .{});
-    const container_ty = AirView.dataOf(self.sema, container_inst).ty_pl.ty.toType();
+    const container_ty = InstView.dataAs(self.sema, container_inst, .ty_pl).ty.toType();
     const ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, container_ty)).toIntern());
     const field_ptr = try self.writer.appendStructFieldPtr(ptr_ty_ref, self.frame_access.frame_ptr_inst.toRef(), slot);
     return .{ .ptr_inst = field_ptr, .needs_append = true };
@@ -265,7 +265,7 @@ fn valueContainerPtr(self: *Emitter, container_inst: Air.Inst.Index) Zcu.SemaErr
 /// that re-enters it. A dispatch-fed call result only exists when the switch's operand type
 /// carries the result's type with runtime bits, so the slot is there; a miss is a plan bug.
 fn loopSwitchSlot(self: *Emitter, loop_switch_inst: Air.Inst.Index) Air.Inst.Index {
-    const switch_inst = AirView.dataOf(self.sema, loop_switch_inst).br.block_inst;
+    const switch_inst = InstView.dataAs(self.sema, loop_switch_inst, .br).block_inst;
     return self.layout.loop_switch_stack.get(switch_inst) orelse
         abortCompilation("dispatch delivery without a loop-switch slot", .{});
 }
@@ -323,7 +323,7 @@ fn callResultLocation(self: *Emitter, z_inst: Air.Inst.Index) Zcu.SemaError!?Air
             // The prologue redirected the operand at a slot pointer it emits above every
             // continuation. The read is this drive's, and the material is already in the body,
             // so no step has to be replayed.
-            .operand => AirView.dataOf(self.sema, delivery.store_inst).bin_op.lhs,
+            .operand => InstView.dataAs(self.sema, delivery.store_inst, .bin_op).lhs,
             // The destination is derived again from the steps the admission compiled before the
             // prologue rewrote the source's operands, so the callee receives this drive's address
             // instead of the one the first drive parked (see `DeliveryPlace`).
@@ -389,7 +389,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         .local => |alloc_inst| blk: {
             const slot = self.tables.alloc_frame.get(alloc_inst) orelse
                 abortCompilation("a promoted local has no frame slot: inst={d}", .{@intFromEnum(alloc_inst)});
-            const alloc_value_ty = AirView.dataOf(self.sema, alloc_inst).ty.childType(self.pt.zcu);
+            const alloc_value_ty = InstView.dataAs(self.sema, alloc_inst, .ty).childType(self.pt.zcu);
             const slot_ptr = try self.writer.appendStructFieldPtr(
                 Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, alloc_value_ty)).toIntern()),
                 self.frame_access.frame_ptr_inst.toRef(),
@@ -424,7 +424,7 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
         .nav => |nav_inst| blk: {
             const copy = try self.writer.appendInst(.{
                 .tag = .runtime_nav_ptr,
-                .data = AirView.dataOf(self.sema, nav_inst),
+                .data = .{ .ty_nav = InstView.dataAs(self.sema, nav_inst, .ty_nav) },
             });
             try self.emitted_body.append(self.gpa, copy);
             break :blk copy.toRef();
@@ -504,7 +504,7 @@ fn emitYieldResumeSave(
     inst: Air.Inst.Index,
     slot: u32,
 ) FailureChannel.Error!void {
-    const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
+    const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
     const access = try TaskHead.emitStateAccess(self.pt, &self.writer, task_ty, self.task_arg_ref);
     const yield_ptr_ty_ref = Air.internedToRef((try TypeFacts.naturalPtrType(self.pt, yield_ty)).toIntern());
     const payload_ptr = try TaskHead.emitResumingPayloadPtr(&self.writer, access.state_ptr_inst, yield_ptr_ty_ref);
@@ -734,7 +734,7 @@ const SwitchPlan = struct {
 fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
     var switch_plan = try self.collectSwitchPlan(inst);
     defer switch_plan.deinit(self.gpa);
-    var switch_operand = AirView.dataOf(self.sema, inst).pl_op.operand;
+    var switch_operand = InstView.dataAs(self.sema, inst, .pl_op).operand;
     if (switch_operand.toIndexAllowNone()) |operand_inst| {
         // A call result has no register to compare against: it would need a
         // delivery location of its own first. Everything else arrives as a real
@@ -1183,7 +1183,7 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Close a loop body by branching back to the body it repeats.
 fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const loop_inst = AirView.dataOf(self.sema, inst).repeat.loop_inst;
+    const loop_inst = InstView.dataAs(self.sema, inst, .repeat).loop_inst;
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-repeat"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id)));
@@ -1192,7 +1192,7 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 
 /// Branch to a block, copying the carried value into the block's slot first when it has one.
 fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const br_data = AirView.dataOf(self.sema, inst).br;
+    const br_data = InstView.dataAs(self.sema, inst, .br);
     const target_block = br_data.block_inst;
     if (self.carriesValue(target_block)) {
         // A call site writes the block's slot itself; every other source is a value in hand, so it
@@ -1226,7 +1226,7 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
 /// every reader names the type's one value.
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const operand = AirView.dataOf(self.sema, inst).un_op;
+    const operand = InstView.dataAs(self.sema, inst, .un_op);
     // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
     // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
     // value is already in place. A `void` or zero-width result has no bytes: the driver reads
@@ -1260,7 +1260,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// `block_inst` names the switch (an index, so the operand is the only word to carry) and the
 /// instruction is a terminator, so what follows this case is dead.
 fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
-    const br = AirView.dataOf(self.sema, inst).br;
+    const br = InstView.dataAs(self.sema, inst, .br);
     const head_label = self.loop_switch_head.get(br.block_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-dispatch-head"));
     if (self.tables.store_filled.contains(inst)) {

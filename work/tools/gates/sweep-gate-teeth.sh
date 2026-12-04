@@ -882,6 +882,37 @@ PY
 expect_red airdata_extra_stale 'no longer takes air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_extra_stale/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
+# 2h. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
+# form. The read is type-checked (the member exists), so only the gate can see that the member came
+# from a tag arm rather than from the schema row.
+clone_lowering airdata_data
+python3 - "$T/airdata_data/z_lowering/PlanTables.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();"
+assert t.count(old) == 1
+new = "const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_data 'reads Air.Inst.Data with dataOf' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_data/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2i. air-data lockstep, green side: the raw view may add its own call; the allowlist is the two
+# decode files, not one blessed call site.
+clone_lowering airdata_data_raw
+python3 - "$T/airdata_data_raw/z_lowering/AirView.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "/// Live-fetch one instruction data payload (see tagOf)."
+assert t.count(old) == 1
+new = ("fn dataProbe(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {\n"
+       "    return dataOf(sema, inst);\n}\n\n"
+       "/// Live-fetch one instruction data payload (see tagOf).")
+p.write_text(t.replace(old, new, 1))
+PY
+expect_green airdata_data_raw python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_data_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
 # 3. walk lockstep: a form whose member holds operands is skipped by the data half. The form switch
 # stays exhaustive either way, so only the liveness comparison sees that the tags behind it stopped
 # being walked.

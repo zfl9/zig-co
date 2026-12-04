@@ -90,14 +90,15 @@ fn collectBodyTargets(
     fallthrough_block: ?u32,
 ) !void {
     for (members) |inst| {
-        const data = AirView.dataOf(sema, inst);
         switch (AirView.tagOf(sema, inst)) {
             .z_br => {
-                const id = AirView.headerOf(sema, Air.ZBr, inst, data.ty_pl.payload).data.id;
+                const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
+                const id = AirView.headerOf(sema, Air.ZBr, inst, ty_pl.payload).data.id;
                 return appendBranchTarget(label_block, id, gpa, out);
             },
             .z_cond_br => {
-                const extra = AirView.headerOf(sema, Air.ZCondBr, inst, data.pl_op.payload).data;
+                const pl_op = InstView.dataAs(sema, inst, .pl_op);
+                const extra = AirView.headerOf(sema, Air.ZCondBr, inst, pl_op.payload).data;
                 try appendBranchTarget(label_block, extra.then_label, gpa, out);
                 return appendBranchTarget(label_block, extra.else_label, gpa, out);
             },
@@ -490,7 +491,7 @@ fn scanBlocks(sema: *const Sema, body: []const Air.Inst.Index, gpa: std.mem.Allo
         const block: u32 = @intCast(blocks.starts.items.len - 1);
         blocks.block_of_pos[pos] = block;
         if (tag != .z_label) continue;
-        const id = AirView.headerOf(sema, Air.ZLabel, inst, AirView.dataOf(sema, inst).ty_pl.payload).data.id;
+        const id = AirView.headerOf(sema, Air.ZLabel, inst, InstView.dataAs(sema, inst, .ty_pl).payload).data.id;
         const entry = try blocks.label_block.getOrPut(gpa, id);
         if (entry.found_existing) return .{ .blocks = blocks, .duplicate_label = id };
         entry.value_ptr.* = block;
@@ -528,7 +529,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
                 ));
             },
             .z_label => {
-                const id = AirView.headerOf(self.sema, Air.ZLabel, inst, AirView.dataOf(self.sema, inst).ty_pl.payload).data.id;
+                const id = AirView.headerOf(self.sema, Air.ZLabel, inst, InstView.dataAs(self.sema, inst, .ty_pl).payload).data.id;
                 if (id == self.done_label) done_pos = pos;
                 if (id == self.yield_label) yield_pos = pos;
             },
@@ -668,7 +669,7 @@ fn explainInvisibleOperand(
         // redirect ran.
         switch (AirView.tagOf(self.sema, inst)) {
             .store, .store_safe => {
-                const bin = AirView.dataOf(self.sema, inst).bin_op;
+                const bin = InstView.dataAs(self.sema, inst, .bin_op);
                 log.debug("verify-store: inst={d} air_len={d} ptr_tag={s} value_tag={s}", .{
                     @intFromEnum(inst),
                     self.sema.air_instructions.len,
@@ -833,7 +834,7 @@ fn assertLaidDownStackUse(
 fn assertAppendedStackUse(sema: *const Sema, operand: Air.Inst.Index, user: Air.Inst.Index) void {
     switch (AirView.tagOf(sema, user)) {
         .store, .store_safe => {
-            const bin = AirView.dataOf(sema, user).bin_op;
+            const bin = InstView.dataAs(sema, user, .bin_op);
             // The appended stores the pass builds write the address *value* into a slot; a
             // store whose destination is the stack local itself would be an access this
             // check cannot classify (it has no graph node), so it is refused here too.
@@ -935,7 +936,7 @@ pub fn assertHiddenRegionsStayTyped(
     for (body) |inst| {
         const tag = AirView.tagOf(sema, inst);
         const dest: Air.Inst.Ref = switch (tag) {
-            .store, .store_safe => AirView.dataOf(sema, inst).bin_op.lhs,
+            .store, .store_safe => InstView.dataAs(sema, inst, .bin_op).lhs,
             else => continue,
         };
         const dest_ty = view.typeOf(dest, ip);
@@ -950,8 +951,8 @@ pub fn assertHiddenRegionsStayTyped(
             abortCompilation("z lowering wrote the task state union as a whole (use_tag={s} inst={d} lhs_tag={s} value_tag={s})", .{
                 @tagName(tag),
                 @intFromEnum(inst),
-                if (AirView.dataOf(sema, inst).bin_op.lhs.toIndexAllowNone()) |lhs| @tagName(AirView.tagOf(sema, lhs)) else "const",
-                if (AirView.dataOf(sema, inst).bin_op.rhs.toIndexAllowNone()) |rhs| @tagName(AirView.tagOf(sema, rhs)) else "const",
+                if (InstView.dataAs(sema, inst, .bin_op).lhs.toIndexAllowNone()) |lhs| @tagName(AirView.tagOf(sema, lhs)) else "const",
+                if (InstView.dataAs(sema, inst, .bin_op).rhs.toIndexAllowNone()) |rhs| @tagName(AirView.tagOf(sema, rhs)) else "const",
             });
         }
         if (hits_task) {

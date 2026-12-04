@@ -5,6 +5,7 @@ const InternPool = @import("../InternPool.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -255,11 +256,11 @@ fn checkPlan(session: *const PlanSession) ?[]const u8 {
         for (members) |inst| {
             switch (tags[@intFromEnum(inst)]) {
                 .br => {
-                    const target = AirView.dataOf(sema, inst).br.block_inst;
+                    const target = InstView.dataAs(sema, inst, .br).block_inst;
                     if (!plan.join_label_of.contains(target)) return "break without a join label";
                 },
                 .repeat => {
-                    const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;
+                    const loop_inst = InstView.dataAs(sema, inst, .repeat).loop_inst;
                     if (!plan.loop_body_of.contains(loop_inst)) return "continue without a loop body";
                 },
                 else => {},

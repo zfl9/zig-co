@@ -473,7 +473,7 @@ const Flow = struct {
             // reads of that result are classified like any other. Writing the block's result slot is
             // not a memory access here -- the slot is how the value moves, not where the local lives.
             .br => {
-                const branch = AirView.dataOf(self.sema, user).br;
+                const branch = InstView.dataAs(self.sema, user, .br);
                 if (!refIs(branch.operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = tracked_state, .target = branch.block_inst } };
             },
@@ -487,7 +487,7 @@ const Flow = struct {
                 };
             },
             .ptr_elem_val, .slice_elem_val => {
-                const bin = AirView.dataOf(self.sema, user).bin_op;
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
                 if (refIs(bin.lhs, tracked)) {
                     return switch (tracked_state) {
                         .cell_address => .{ .derive = .{ .state = .address } },
@@ -499,7 +499,7 @@ const Flow = struct {
                 return .silent;
             },
             .store, .store_safe => {
-                const bin = AirView.dataOf(self.sema, user).bin_op;
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (!refIs(bin.rhs, tracked)) return .silent;
                 const dest = bin.lhs.toIndexAllowNone() orelse return .escape;
@@ -509,7 +509,7 @@ const Flow = struct {
                 return .{ .derive = .{ .state = content, .target = dest } };
             },
             .memset, .memset_safe, .memcpy, .memmove => {
-                const bin = AirView.dataOf(self.sema, user).bin_op;
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
                 if (refIs(bin.lhs, tracked) or refIs(bin.rhs, tracked)) {
                     // `classify` runs once per tracked operand, so both operands of a copy get the
                     // same question: a byte copy reads or writes the storage each pointer names,
@@ -529,12 +529,12 @@ const Flow = struct {
                 return .silent;
             },
             .vector_store_elem => {
-                const vector_ptr = AirView.dataOf(self.sema, user).vector_store_elem.vector_ptr;
+                const vector_ptr = InstView.dataAs(self.sema, user, .vector_store_elem).vector_ptr;
                 if (refIs(vector_ptr, tracked)) return .access;
                 return .escape;
             },
             .set_union_tag => {
-                const bin = AirView.dataOf(self.sema, user).bin_op;
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
                 if (refIs(bin.lhs, tracked)) return .access;
                 if (refIs(bin.rhs, tracked)) return .escape;
                 return .silent;
@@ -566,7 +566,7 @@ const Flow = struct {
             .struct_field_ptr_index_2,
             .struct_field_ptr_index_3,
             => {
-                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .field_parent_ptr => {
@@ -588,24 +588,24 @@ const Flow = struct {
             .ptr_slice_len_ptr,
             .slice_ptr,
             => {
-                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
                 // The two payload setters also write the tag, which is a storage access; the
                 // segment question is the one an access asks, and a derivation asks it too, so the
                 // single `derive` verdict covers both and the write needs no second answer.
                 return .{ .derive = .{ .state = derivedPointer(tracked_state) } };
             },
             .wrap_optional, .wrap_errunion_payload, .wrap_errunion_err => {
-                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
                 if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_to_slice => {
-                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
                 if (tracked_state == .cell_address or tracked_state == .cell_carrier) return .escape;
                 return .{ .derive = .{ .state = .carrier } };
             },
             .bitcast, .addrspace_cast => {
-                if (!refIs(AirView.dataOf(self.sema, user).ty_op.operand, tracked)) return .silent;
+                if (!refIs(InstView.dataAs(self.sema, user, .ty_op).operand, tracked)) return .silent;
                 return .{ .derive = .{ .state = tracked_state } };
             },
             .aggregate_init, .union_init => {
@@ -614,7 +614,7 @@ const Flow = struct {
                 return .{ .derive = .{ .state = .carrier } };
             },
             .array_elem_val => {
-                const bin = AirView.dataOf(self.sema, user).bin_op;
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
                 if (refIs(bin.lhs, tracked)) return .{ .derive = .{ .state = .address } };
                 if (refIs(bin.rhs, tracked)) return .escape;
                 return .silent;

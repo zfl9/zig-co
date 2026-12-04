@@ -303,6 +303,27 @@ pub fn payloadAs(
     return @field(decoded, @tagName(form));
 }
 
+/// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
+/// that already knows the tag's shape names the form instead of restating the member; a tag whose
+/// row names another member is our own decode bug, so the mismatch fails loud here rather than
+/// reading a neighbouring member. This is the only Data-member read path above the raw layer: the
+/// member is selected by the schema, not by a tag arm, so a new tag cannot silently choose a wrong
+/// member.
+pub fn dataAs(
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    comptime form: InstSchema.DataForm,
+) @FieldType(Air.Inst.Data, @tagName(form)) {
+    const inst_tag = AirView.tagOf(sema, inst);
+    const actual = InstSchema.dataForm(inst_tag);
+    if (actual != form) {
+        abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
+            @tagName(inst_tag), @tagName(actual), @tagName(form), @intFromEnum(inst),
+        });
+    }
+    return @field(AirView.dataOf(sema, inst), @tagName(form));
+}
+
 fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
     return switch (self.data()) {
         .ty_pl => |ty_pl| ty_pl,
@@ -1093,6 +1114,31 @@ test "data decodes the member the schema names" {
         .no_op => {},
         else => return error.TestUnexpectedResult,
     }
+}
+
+test "dataAs returns the member the schema names" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    try sema.air_instructions.append(gpa, .{ .tag = .add, .data = .{ .bin_op = .{
+        .lhs = @enumFromInt(3),
+        .rhs = @enumFromInt(4),
+    } } });
+    const bin = dataAs(&sema, @enumFromInt(0), .bin_op);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), bin.lhs);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), bin.rhs);
+
+    try sema.air_instructions.append(gpa, .{ .tag = .try_ptr, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(5),
+        .payload = 9,
+    } } });
+    const ty_pl = dataAs(&sema, @enumFromInt(1), .ty_pl);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), ty_pl.ty);
+    try std.testing.expectEqual(@as(u32, 9), ty_pl.payload);
 }
 
 test "the data payload window is the member the schema names" {

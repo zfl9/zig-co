@@ -204,7 +204,7 @@ const SpawnSite = struct {
         // through `ensureFuncBodyUpToDate`, and the validity of a borrowed operand table must not
         // depend on the callee owning its own tables. Sizes are values; the tables are re-taken at
         // the point they are read.
-        const z_inst_ty = AirView.dataOf(sema, z_inst).ty_pl.ty.toType();
+        const z_inst_ty = InstView.dataAs(sema, z_inst, .ty_pl).ty.toType();
         if (z_inst_ty.zigTypeTag(zcu) != .error_union) return spawnRefusal(sink, "z-inst-not-error-union", null);
         const task_ty = z_inst_ty.errorUnionPayload(zcu).childType(zcu);
         // The decode proves the init-argument window fits; its length is the header's count.
@@ -312,7 +312,7 @@ const SpawnSite = struct {
         // arm; the pass consumes only the success value.
         const alloc_unwrap_inst = alloc_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-ref-not-an-index", null);
         if (AirView.tagOf(sema, alloc_unwrap_inst) != .unwrap_errunion_payload) return spawnRefusal(sink, "alloc-not-unwrapped", null);
-        const alloc_call_ref = AirView.dataOf(sema, alloc_unwrap_inst).ty_op.operand;
+        const alloc_call_ref = InstView.dataAs(sema, alloc_unwrap_inst, .ty_op).operand;
         const alloc_call_inst = alloc_call_ref.toIndexAllowNone() orelse return spawnRefusal(sink, "alloc-call-ref-not-an-index", null);
         if (AirView.tagOf(sema, alloc_call_inst) != .call) return spawnRefusal(sink, "alloc-call-not-a-call", null);
         const alloc_call = InstView.payloadAs(sema, alloc_call_inst, .pl_op_call_args);
@@ -671,7 +671,7 @@ fn emitSpawnHead(
     );
     const entry_val_inst = try writer.appendBitcast(
         Air.internedToRef(entry_ty.toIntern()),
-        AirView.dataOf(sema, site.inner_call_inst).pl_op.operand,
+        InstView.dataAs(sema, site.inner_call_inst, .pl_op).operand,
     );
     const entry_store_inst = try writer.appendStore(entry_ptr_inst.toRef(), entry_val_inst.toRef());
     try out.appendSlice(gpa, &.{ entry_ptr_inst, entry_val_inst, entry_store_inst });
@@ -892,7 +892,7 @@ pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {
         => true,
         // The expansion's own control-flow containers are void: a value-carrying one would take a
         // frame slot, which is exactly the class this check exists to keep out.
-        .block => AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern() == .void_type,
+        .block => InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern() == .void_type,
         else => false,
     };
 }

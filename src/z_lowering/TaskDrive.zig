@@ -101,7 +101,7 @@ fn decodeInputs(
     const zcu = pt.zcu;
     const ip = &zcu.intern_pool;
     const view = AirView.of(sema);
-    // Decode reads stay live per use (AirView.tagOf/AirView.dataOf re-derive the slice; no bound
+    // Decode reads stay live per use (AirView.tagOf/InstView.dataAs re-derive the slice; no bound
     // slice spans statements here - use_after_growth).
 
     // -- decode time (read-only, no appends) --

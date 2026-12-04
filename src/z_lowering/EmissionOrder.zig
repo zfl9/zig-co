@@ -574,7 +574,7 @@ fn record(self: *EmissionOrder, inst: Air.Inst.Index) Zcu.SemaError!void {
     self.pos_of.setOnce(inst, @intCast(self.order.items.len), "pos_of");
     try self.order.append(self.gpa, inst);
     if (AirView.tagOf(self.sema, inst) == .br) {
-        const target = AirView.dataOf(self.sema, inst).br.block_inst;
+        const target = InstView.dataAs(self.sema, inst, .br).block_inst;
         if (TagSets.isBodyContainer(AirView.tagOf(self.sema, target))) {
             const entry = try self.branches_of.getOrPut(self.gpa, target);
             if (!entry.found_existing) entry.value_ptr.* = .empty;

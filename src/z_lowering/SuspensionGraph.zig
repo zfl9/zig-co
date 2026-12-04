@@ -5,6 +5,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -1141,13 +1142,13 @@ pub fn build(
             // A `br` leaves for the join of the block it names, which is the member that follows that block
             // in the block's own body.
             .br => {
-                const join = bodyContainerContinuation(sema, body_tree, emission_order, AirView.dataOf(sema, inst).br.block_inst) orelse
+                const join = bodyContainerContinuation(sema, body_tree, emission_order, InstView.dataAs(sema, inst, .br).block_inst) orelse
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-br", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, join);
             },
             // A `repeat` re-enters the loop head: the back edge the loop-carried rule needed a clause for.
             .repeat => {
-                const loop_inst = AirView.dataOf(sema, inst).repeat.loop_inst;
+                const loop_inst = InstView.dataAs(sema, inst, .repeat).loop_inst;
                 // The back edge is the whole point of this arm: a `repeat` that cannot name the first
                 // node of its loop body would drop it, and a read the loop carries back past a suspension
                 // would then look like a same-segment read.
@@ -1164,7 +1165,7 @@ pub fn build(
             // The head's own read is a read of the slot, which every entry into the loop body has
             // already written.
             .switch_dispatch => {
-                const head = emission_order.pos_of.get(AirView.dataOf(sema, inst).br.block_inst) orelse
+                const head = emission_order.pos_of.get(InstView.dataAs(sema, inst, .br).block_inst) orelse
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-dispatch", "inst={d}", .{@intFromEnum(inst)}));
                 try appendEdge(&edges, gpa, head);
             },

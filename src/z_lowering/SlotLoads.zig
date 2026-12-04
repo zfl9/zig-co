@@ -11,6 +11,7 @@ const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const FailureChannel = @import("./FailureChannel.zig");
@@ -1578,6 +1579,6 @@ pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index)
     const use_tag = AirView.tagOf(self.sema, user);
     if (TagSets.emitsNothing(use_tag)) return false;
     if (self.tables.store_filled.contains(user)) return false;
-    if (use_tag == .br and AirView.dataOf(self.sema, user).br.block_inst == def) return false;
+    if (use_tag == .br and InstView.dataAs(self.sema, user, .br).block_inst == def) return false;
     return true;
 }

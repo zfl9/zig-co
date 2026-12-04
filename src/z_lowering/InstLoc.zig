@@ -421,7 +421,7 @@ fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air
     assertOwnerTag(sema, owner, &.{.z_call}, .cleanup_body);
     // The pair below is written in place, so an offset outside the table would corrupt the words
     // after it instead of failing at a read. Prove the four header words before the write.
-    const payload = AirView.dataOf(sema, owner).ty_pl.payload;
+    const payload = InstView.dataAs(sema, owner, .ty_pl).payload;
     AirView.assertHeaderFits(sema, owner, payload, AirView.headerWordCount(Air.ZCall));
     // The offset is a value, so it can be taken before the append that may move the store.
     const off: u32 = @intCast(sema.air_extra.items.len);

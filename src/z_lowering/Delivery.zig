@@ -125,7 +125,7 @@ pub fn compileDeliveryPlace(
         // thread, that runs the step.
         .runtime_nav_ptr => DeliveryRoot{ .nav = dest_inst },
         .bitcast => blk: {
-            const bitcast = AirView.dataOf(sema, dest_inst).ty_op;
+            const bitcast = InstView.dataAs(sema, dest_inst, .ty_op);
             const base = try compileDeliveryPlace(sema, steps, alloc_frame, user_param_insts, bitcast.operand) orelse
                 return null;
             try steps.append(sema.gpa, .{ .bitcast = bitcast.ty });

@@ -7,6 +7,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -153,7 +154,7 @@ const LayoutBuild = struct {
         // layout slot is storage and never a query.
         try self.layout.frame.appendPcSlot(gpa, self.session.plan.pc_ty.toIntern());
         for (user_param_insts) |arg_inst| {
-            try self.layout.frame.appendParamSlot(gpa, AirView.dataOf(self.sema, arg_inst).arg.ty.toType().toIntern());
+            try self.layout.frame.appendParamSlot(gpa, InstView.dataAs(self.sema, arg_inst, .arg).ty.toType().toIntern());
         }
     }
 
@@ -175,7 +176,7 @@ const LayoutBuild = struct {
         // `emitSwitch` folds the case list with, so an operand that gets no slot here is exactly
         // one whose dispatch has no value to compare.
         for (loop_switch_insts) |inst| {
-            const operand_ty = AirView.of(self.sema).typeOf(AirView.dataOf(self.sema, inst).pl_op.operand, &zcu.intern_pool);
+            const operand_ty = AirView.of(self.sema).typeOf(InstView.dataAs(self.sema, inst, .pl_op).operand, &zcu.intern_pool);
             if (!operand_ty.hasRuntimeBits(zcu)) continue;
             self.layout.loop_switch_operand_count += 1;
             self.layout.loop_switch_bytes += try operand_ty.abiSizeSema(pt);
@@ -195,7 +196,7 @@ const LayoutBuild = struct {
         // share one segment need no frame space, so the slot becomes an entry-zone alloca instead.
         // The alloca is issued here and appended once, and the reader below takes it as it is.
         for (self.tables.value_containers.items) |inst| {
-            const container_ty = AirView.dataOf(self.sema, inst).ty_pl.ty.toType();
+            const container_ty = InstView.dataAs(self.sema, inst, .ty_pl).ty.toType();
             // A container whose value has no runtime bits stores and delivers nothing: its
             // readers name the type's one value (see `serveValueContainerReads`), so it owns no slot
             // here -- and `valueContainerPtr` then reports a missed reader by name instead of
@@ -242,7 +243,7 @@ const LayoutBuild = struct {
                 .stack => try self.layout.alloc_stack.put(gpa, inst, {}),
                 .frame => |reason| {
                     log.debug("alloc-promotion: reason={s}", .{@tagName(reason)});
-                    const alloc_ty = AirView.dataOf(self.sema, inst).ty;
+                    const alloc_ty = InstView.dataAs(self.sema, inst, .ty);
                     const alloc_value_ty = alloc_ty.childType(zcu);
                     // A zero-width local keeps its slot even though no value is ever written through it: the
                     // address is what the code asked for (`@intFromPtr(&x)` must stay stable across a
@@ -325,7 +326,7 @@ const LayoutBuild = struct {
         // all: there the payload is the slot. A read that crosses a further suspension reads a slot
         // in the frame that the resume value save fills, because only a save outlives the payload.
         for (self.tables.yield_frame_requests.items) |inst| {
-            const yield_ty = AirView.dataOf(self.sema, inst).ty_op.ty.toType();
+            const yield_ty = InstView.dataAs(self.sema, inst, .ty_op).ty.toType();
             switch (Placement.resumeValue(self.session, inst)) {
                 .direct => try self.layout.yield_direct.put(gpa, inst, {}),
                 .frame => |source| {
@@ -550,9 +551,10 @@ const Placement = union(enum) {
     /// The comparison core, split from the Sema accessor so a unit test can pin the rule on its own: the
     /// check is an exact comparison rather than a scan of the instruction words, because an unrelated
     /// instruction holding the same integer would otherwise cost the container its stack placement.
-    fn brNamesValueContainer(tag: Air.Inst.Tag, data: Air.Inst.Data, block_inst: Air.Inst.Index) bool {
-        if (tag != .br) return false;
-        const br_data = data.br;
+    fn brNamesValueContainer(
+        br_data: @FieldType(Air.Inst.Data, "br"),
+        block_inst: Air.Inst.Index,
+    ) bool {
         if (br_data.block_inst == block_inst) return true;
         const operand_inst = br_data.operand.toIndexAllowNone() orelse return false;
         return operand_inst == block_inst;
@@ -599,11 +601,12 @@ const Placement = union(enum) {
             for (brs.items) |br| {
                 // A branch that also carries the container's value is a read the index above already
                 // holds; only the target-only shape is a delivery.
-                if (AirView.dataOf(sema, br).br.operand.toIndexAllowNone()) |operand_inst| {
+                const br_data = InstView.dataAs(sema, br, .br);
+                if (br_data.operand.toIndexAllowNone()) |operand_inst| {
                     if (operand_inst == container_inst) continue;
                 }
                 alwaysAssert(
-                    brNamesValueContainer(.br, AirView.dataOf(sema, br), container_inst),
+                    brNamesValueContainer(br_data, container_inst),
                     "value container target index entry does not name the value container",
                     .{},
                 );
@@ -650,32 +653,22 @@ test "a br names a value container through its target or its operand, and nothin
     const other: Air.Inst.Index = @enumFromInt(9);
     // The delivery: the branch targets the container, so it writes the container's slot.
     try std.testing.expect(Placement.brNamesValueContainer(
-        .br,
-        .{ .br = .{ .block_inst = container, .operand = other.toRef() } },
+        .{ .block_inst = container, .operand = other.toRef() },
         container,
     ));
     // A branch carrying the container's value reads it.
     try std.testing.expect(Placement.brNamesValueContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = container.toRef() } },
+        .{ .block_inst = other, .operand = container.toRef() },
         container,
     ));
     // An unrelated branch must not count: counting it would promote the slot into the frame.
     try std.testing.expect(!Placement.brNamesValueContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = other.toRef() } },
+        .{ .block_inst = other, .operand = other.toRef() },
         container,
     ));
     // A comptime operand carries no index to compare.
     try std.testing.expect(!Placement.brNamesValueContainer(
-        .br,
-        .{ .br = .{ .block_inst = other, .operand = .none } },
-        container,
-    ));
-    // Only branches are considered at all.
-    try std.testing.expect(!Placement.brNamesValueContainer(
-        .block,
-        .{ .br = .{ .block_inst = container, .operand = .none } },
+        .{ .block_inst = other, .operand = .none },
         container,
     ));
 }

@@ -6,6 +6,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const InstView = @import("./InstView.zig");
 const BodyTree = @import("./BodyTree.zig");
 const CallSite = @import("./CallSite.zig");
 const Delivery = @import("./Delivery.zig");
@@ -196,7 +197,7 @@ fn collectValueContainers(
                 .block, .loop, .dbg_inline_block => {},
                 else => continue,
             }
-            const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();
+            const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();
             if (container_ty == .void_type or container_ty == .noreturn_type) continue;
             try self.value_containers.append(gpa, inst);
         }
@@ -345,15 +346,15 @@ pub fn collectCallResults(
             const operand_ref: Air.Inst.Ref = switch (reader_kind) {
                 // Only the stored value counts: a result used as the address of a store
                 // names no destination to deliver into.
-                .store => AirView.dataOf(sema, user).bin_op.rhs,
-                .value_container, .loop_switch => AirView.dataOf(sema, user).br.operand,
-                .ret => AirView.dataOf(sema, user).un_op,
+                .store => InstView.dataAs(sema, user, .bin_op).rhs,
+                .value_container, .loop_switch => InstView.dataAs(sema, user, .br).operand,
+                .ret => InstView.dataAs(sema, user, .un_op),
             };
             const operand_inst = operand_ref.toIndexAllowNone() orelse continue;
             if (operand_inst != z_inst.*) continue;
             delivery_reader_count += 1;
             last_delivery_shape = switch (reader_kind) {
-                .value_container => .{ .target = .{ .value_container = AirView.dataOf(sema, user).br.block_inst } },
+                .value_container => .{ .target = .{ .value_container = InstView.dataAs(sema, user, .br).block_inst } },
                 .ret => .{ .target = .result },
                 // The destination's origin is settled once the frame is laid out; this records
                 // only which store the callee fills.
@@ -472,7 +473,7 @@ fn callContinuationIsPureReturn(
                     // The return must name the site itself, including a zero-width result: a return
                     // of some other value would deliver that value on the skipped path instead of
                     // running the site's pure exit, which is a tail the guard still has to cut.
-                    const operand = AirView.dataOf(sema, member).un_op;
+                    const operand = InstView.dataAs(sema, member, .un_op);
                     const operand_inst = operand.toIndexAllowNone() orelse return false;
                     return operand_inst == site;
                 },
@@ -548,7 +549,7 @@ fn collectStorage(
                 .alloc => try self.alloc_insts.append(gpa, inst),
                 .ret_ptr => try self.ret_ptr_insts.append(gpa, inst),
                 .z_yield => {
-                    if (AirView.dataOf(sema, inst).ty_op.ty.toType().hasRuntimeBits(zcu)) {
+                    if (InstView.dataAs(sema, inst, .ty_op).ty.toType().hasRuntimeBits(zcu)) {
                         try self.yield_frame_requests.append(gpa, inst);
                     } else {
                         try self.zero_width_yields.put(gpa, inst, {});
@@ -733,7 +734,7 @@ fn compileStoreDestination(
     user_param_insts: []const Air.Inst.Index,
     store_inst: Air.Inst.Index,
 ) Zcu.SemaError!?StoreDestinationOrigin {
-    const dest_ref = AirView.dataOf(sema, store_inst).bin_op.lhs;
+    const dest_ref = InstView.dataAs(sema, store_inst, .bin_op).lhs;
     if (dest_ref.toIndexAllowNone()) |dest_inst| {
         switch (AirView.tagOf(sema, dest_inst)) {
             // The prologue's own derivation: the store's operand is the slot pointer the entry zone
@@ -786,7 +787,7 @@ fn compileStoreDestination(
 fn storeAcceptsCalleeResult(pt: Zcu.PerThread, sema: *const Sema, store_inst: Air.Inst.Index, callee_result_ty: Type) bool {
     const zcu = pt.zcu;
     const air = AirView.of(sema);
-    const dest_ty = air.typeOf(AirView.dataOf(sema, store_inst).bin_op.lhs, &zcu.intern_pool);
+    const dest_ty = air.typeOf(InstView.dataAs(sema, store_inst, .bin_op).lhs, &zcu.intern_pool);
     if (dest_ty.zigTypeTag(zcu) != .pointer) return false;
     const ptr_info = dest_ty.ptrInfo(zcu);
     if (ptr_info.flags.is_volatile) return false;
@@ -812,7 +813,7 @@ fn targetAcceptsCalleeResult(
 ) bool {
     return switch (target) {
         .result => result_ty.toIntern() == callee_result_ty.toIntern(),
-        .value_container => |container_inst| AirView.dataOf(sema, container_inst).ty_pl.ty.toType().toIntern() ==
+        .value_container => |container_inst| InstView.dataAs(sema, container_inst, .ty_pl).ty.toType().toIntern() ==
             callee_result_ty.toIntern(),
         .store => |delivery| storeAcceptsCalleeResult(pt, sema, delivery.store_inst, callee_result_ty),
     };
@@ -828,8 +829,8 @@ fn loopSwitchAcceptsCalleeResult(
     loop_switch_inst: Air.Inst.Index,
     callee_result_ty: Type,
 ) bool {
-    const switch_inst = AirView.dataOf(sema, loop_switch_inst).br.block_inst;
-    const operand = AirView.dataOf(sema, switch_inst).pl_op.operand;
+    const switch_inst = InstView.dataAs(sema, loop_switch_inst, .br).block_inst;
+    const operand = InstView.dataAs(sema, switch_inst, .pl_op).operand;
     const operand_ty = AirView.of(sema).typeOf(operand, &pt.zcu.intern_pool);
     return operand_ty.toIntern() == callee_result_ty.toIntern();
 }
