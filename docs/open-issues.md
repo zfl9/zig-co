@@ -372,10 +372,10 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑
 都会前进它），下一次全量套件运行替换本节。
 
-本水线的读数（2026-12-04）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+本水线的读数（2026-12-04，普通 `for` 语料当时仍在产线外套件）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
-`./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
+普通 `for` **19/19 PASS**、**18/18 REJECT**（现为 `tests/iterator-*.zig` 与
+`tests-reject/rej-for-*.zig`，共用上面两个入口）；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep.sh`
 **178/178**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**（同一指纹上的
 `shape-matrix.py metrics`：`frame_bytes` **7272**、`zfn_insts` **10498**、`zfn_blocks` **4321**，
@@ -412,8 +412,8 @@ container 门管 `.stack`／`.frame` 同 body 的共同锚点与 cleanup entry�
 `release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
 `teeth` 与两条 IR 钉
 （`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
-`source-set-rebase` 在集合内。`annot` 与 `dup` 同时读主拒绝语料和 iterator 拒绝语料两份
-transcript，缺后者即红。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
+`source-set-rebase` 在集合内。`annot` 与 `dup` 读拒绝语料 transcript；普通 `for` 的反例也在
+`tests-reject/`，不另读第二份。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
 自己那条水线；门集合变了就整套重测后重写本段，不拿旧读数加新增项去算一个总数。
 
 十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
