@@ -77,7 +77,17 @@ type-only 分析可能不在源码顺序上：`var x: [len]u8 align(A)` 的 `ali
 操作数首 token（`rewindSourceCursor` 反向扫描重算 line/column），分析后 `restoreSourceCursor`
 还原；这样操作数内部（包括其中声明的函数体）的行号归属正常，外层继续用原来的游标。
 
-### 2.4 没有放宽的边界
+### 2.4 分析不是执行
+
+`@TypeOf` 的 type-only 块只保证“不生成运行期代码”，不保证“不分析被引用的声明”。操作数是
+`f()` 时，Sema 必须分析该调用（解析 callee、检查实参、取返回类型），因此 `f` 的 body 会被分析：
+body 里的 `@compileError` 在 `@sizeOf(f())` 与 `@sizeOf(@TypeOf(f()))` 下同样触发（baseline
+`build/zig2` 对后者也如此），但调用指令不落地、运行期不执行。把这一条写清楚，是因为“未被求值”
+容易被读成“body 不被分析”；`@sizeOf(&f)` 连取函数值都会触发 body 分析，这属于 Zig 的函数引用
+语义，不是本次新路径。类型操作数是另一回事：它必须 comptime 求值到它表示的类型，
+`@sizeOf(getType())` 因此是 4，而 `@sizeOf(@TypeOf(getType()))` 是 `@sizeOf(type)`（当前为 0）。
+
+### 2.5 没有放宽的边界
 
 - 不解引用：指针值问的是指针类型，`@sizeOf(p)` 不是 `@sizeOf(p.*)`。
 - 不做 peer type coercion / optional / error union 拆包：`@hasField(?S, "f")` 与
@@ -99,11 +109,13 @@ type-only 分析可能不在源码顺序上：`var x: [len]u8 align(A)` 的 `ali
 `tests/type-query-value-operand.zig` 覆盖：
 
 - 十个值形式与 `@TypeOf` 包裹形式逐项对拍；
-- 类型操作数的旧语义（`const T: type = u32; @sizeOf(T) == 4`，不是 `@sizeOf(type)`）；
+- 类型操作数的旧语义：`const T: type = u32; @sizeOf(T) == 4`，不是 `@sizeOf(type)`；
+- comptime 计算出的类型操作数：`@sizeOf(getType()) == 4`，而 `@sizeOf(@TypeOf(getType())) == @sizeOf(type)`；
 - 指针、enum 值、enum literal 不被转换；
 - comptime 容器（tuple）问的是容器类型；
 - comptime 上下文里的运行期值（`[ @sizeOf(value) ]u8`）；
-- 操作数不被求值（`@sizeOf(touch())` 不增加计数）；
+- 操作数不被求值（`@sizeOf(touch())` 不增加计数），调用实参也不被求值（`@sizeOf(wrap(touch()))`）；
+- 未初始化的值不被读取（`const v: u32 = undefined; @sizeOf(v)`）；
 - 两个签名依赖形状：`comptime v: @FieldType(value, "v")` 与返回类型 `@FieldType(value, "v")`。
 
 门：`zir-lockstep`、`air-data`（不动 AIR）、`pub-visibility`、`unused-decls`、`test-scope`、

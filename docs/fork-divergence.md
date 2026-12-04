@@ -204,7 +204,12 @@ enum literal 问到的就是 `enum_literal`，`const`、`var`、形参、调用�
 type-only 子块不作为运行期求值：操作数可以是运行期值、不要求 comptime，也不会被执行。这正是
 `[ @sizeOf(x) ]u8`（comptime 上下文 + 运行期值）与 `fn f(x: anytype, comptime v: @FieldType(x, "v"))`、
 `fn f(x: anytype) @FieldType(x, "v")`（签名依赖）能成立的原因：普通值求值会在这两处被
-“unable to evaluate comptime expression”拒绝，而 `@TypeOf` 不会。该分析可能不在源码顺序上
+“unable to evaluate comptime expression”拒绝，而 `@TypeOf` 不会。分析不等于执行：调用操作的
+callee body 会被分析（`@sizeOf(f())` 与 `@sizeOf(@TypeOf(f()))` 一样会把 `f` 的 body 纳入分析，
+body 里的 `@compileError` 会触发），但调用不生成、运行期不执行；操作数里的运行期值同样不被读取
+（`const v: u32 = undefined; @sizeOf(v)` 合法）。类型操作数仍要 comptime 求值到它表示的类型
+（旧 `typeExpr` 语义）：`@sizeOf(getType())` 问 `u32`，即 4，而不是
+`@sizeOf(@TypeOf(getType()))` 的 0（问 `type`）。该分析可能不在源码顺序上
 （声明的 `align` 表达式先于类型分析），所以 `AstGen.typeOnlyOperand` 把源码游标定位到操作数首
 token 后分析、结束再还原；`AstGen.rewindSourceCursor` 是这次回退的实现。
 
@@ -220,8 +225,9 @@ token 后分析、结束再还原；`AstGen.rewindSourceCursor` 是这次回退�
 `test/cases/compile_errors` 里没有钉住“这些 builtin 的操作数必须是 type”的 fixture，逐条复核后
 未同步任何期望（`struct_init_passed_to_type_param.zig` 钉的是普通 `comptime T: type` 形参，仍拒）。
 
-钉子：`tests/type-query-value-operand.zig`（十个值形式与 `@TypeOf` 形式对拍、类型操作数旧语义、
-指针与 enum literal 不转换、comptime 上下文里的运行期值、操作数不被求值、两个签名依赖形状）；
+钉子：`tests/type-query-value-operand.zig`（十个值形式与 `@TypeOf` 形式对拍、类型操作数旧语义
+（含 comptime 计算出的类型）、指针与 enum literal 不转换、comptime 上下文里的运行期值、
+操作数与调用实参均不被求值、未初始化值不被读取、两个签名依赖形状）；
 `tests-reject/rej-type-query-generic-poison.zig`（generic poison 走诊断，verdict 是 REJECT 而不是
 CRASH）。门：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibility`、`unused-decls`、
 `test-scope`、`test-registration` 保持绿。
