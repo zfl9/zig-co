@@ -33,12 +33,19 @@ class ExpectGreen:
 
 
 @dataclasses.dataclass(frozen=True)
+class ExpectOutput:
+    pattern: str
+    command: Command
+    expected_rc: int = 0
+
+
+@dataclasses.dataclass(frozen=True)
 class ExpectCheck:
     label: str
     check: Callable[[], bool]
 
 
-Expectation = ExpectRed | ExpectGreen | ExpectCheck
+Expectation = ExpectRed | ExpectGreen | ExpectOutput | ExpectCheck
 
 
 class Skip(Exception):
@@ -72,7 +79,7 @@ def _evidence(output: str) -> str:
     return "".join("    " + line for line in output.splitlines(True)[:4])
 
 
-def _run_command(expectation: Command, repo: pathlib.Path) -> tuple[int, str]:
+def run_command(expectation: Command, repo: pathlib.Path) -> tuple[int, str]:
     env = os.environ.copy()
     env.update(expectation.env)
     completed = subprocess.run(
@@ -101,6 +108,10 @@ def run(selected: list[Case], ctx: Fixtures) -> int:
             print(f"SWEEP SKIP {entry.name}: {reason}")
             skipped += 1
             continue
+        except Exception as error:
+            print(f"SWEEP FAIL {entry.name}: {type(error).__name__}: {error}")
+            failed += 1
+            continue
 
         log = ctx.scratch / f"{entry.name}.out"
         if isinstance(expectation, ExpectCheck):
@@ -119,9 +130,21 @@ def run(selected: list[Case], ctx: Fixtures) -> int:
                 failed += 1
             continue
 
-        rc, output = _run_command(expectation.command, ctx.repo)
+        rc, output = run_command(expectation.command, ctx.repo)
         log.write_text(output)
-        if isinstance(expectation, ExpectRed):
+        if isinstance(expectation, ExpectOutput):
+            if rc != expectation.expected_rc:
+                print(f"SWEEP FAIL {entry.name}: exited {rc}, expected {expectation.expected_rc}")
+                print(_evidence(output), end="")
+                failed += 1
+            elif not re.search(expectation.pattern, output):
+                print(f"SWEEP FAIL {entry.name}: output did not name /{expectation.pattern}/")
+                print(_evidence(output), end="")
+                failed += 1
+            else:
+                print(f"SWEEP PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
+                passed += 1
+        elif isinstance(expectation, ExpectRed):
             if rc == 0:
                 print(f"SWEEP FAIL {entry.name}: exited 0, expected red")
                 failed += 1

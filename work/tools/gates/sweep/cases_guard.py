@@ -6,13 +6,24 @@ import importlib.util
 import pathlib
 
 from fixtures import Fixtures
-from runner import ExpectCheck, case
+from runner import ExpectCheck, ExpectOutput, ExpectRed, case
 
-ANCHOR = 'fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {'
-WRAPPER = (
+ANCHOR_ASTGEN = 'fn noteZYield(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {'
+WRAPPER_ASTGEN = (
     'fn sweepScopeOrFail(astgen: *AstGen, node: Ast.Node.Index, comptime msg: []const u8) InnerError!*ZFnScope {\n'
     '    const top = astgen.zFnScopeTop() orelse return astgen.failNode(node, msg, .{});\n'
     '    return top;\n'
+    '}\n\n'
+)
+ANCHOR_SEMA = 'pub fn errMsg('
+HOP_WRAPPER = (
+    'fn sweepHopOne(sema: *Sema, block: *Block, src: LazySrcLoc, comptime msg: []const u8) CompileError!void {\n'
+    '    return sema.failIfComptime(block, src, msg);\n'
+    '}\n\n'
+)
+ERRMSG_GUARD = (
+    'fn sweepErrMsgGuard(sema: *Sema, src: LazySrcLoc) Allocator.Error!*Zcu.ErrorMsg {\n'
+    '    return sema.errMsg(src, "zfn sweep guard", .{});\n'
     '}\n\n'
 )
 
@@ -24,18 +35,74 @@ def _load_gate_module(path: pathlib.Path):
     return module
 
 
-def _forwarder_derived(path: pathlib.Path, tools: pathlib.Path) -> bool:
-    gate = _load_gate_module(tools / "check-guard-coverage.py")
-    record = gate.load_files([path])[str(path)]
-    source = gate.SourceText(path, record)
-    return "sweepScopeOrFail" in gate.forwarding_helpers(str(path), record, source)
+def _gate(path: pathlib.Path, tools: pathlib.Path):
+    module = _load_gate_module(tools / "check-guard-coverage.py")
+    record = module.load_files([path])[str(path)]
+    source = module.SourceText(path, record)
+    return module, record, source
 
 
 @case
+def guard_concat(ctx: Fixtures):
+    return ExpectOutput(
+        r"the allocation size in a u32 \(maximum \{d\}\)",
+        ctx.gate("check-guard-coverage.py", "-v"),
+    )
+
+
+@case
+def guard_pins(ctx: Fixtures):
+    path = ctx.copy(ctx.tools / "guard-coverage-allowlist.txt", "allowlist.txt")
+    text = path.read_text()
+    old = "pin: tests-reject/rej-spawn-not-zfn.zig"
+    if old not in text:
+        raise RuntimeError(f"{path}: the allowlist lost its zfn-callee pin")
+    path.write_text(text.replace(old, "pin: tests-reject/rej-spawn-absent.zig", 1))
+    return ExpectRed("allowlist pin: FAIL",
+                     ctx.gate("check-guard-coverage.py", "--allowlist", path))
+
+
+@case(name="guard_forwarder")
 def guard_forwarder(ctx: Fixtures):
     path = ctx.copy_repo("lib/std/zig/AstGen.zig")
-    ctx.replace_once(path, ANCHOR, WRAPPER + ANCHOR)
-    return ExpectCheck(
-        "a message-forwarding wrapper is derived from its shape",
-        lambda: _forwarder_derived(path, ctx.tools),
-    )
+    ctx.replace_once(path, ANCHOR_ASTGEN, WRAPPER_ASTGEN + ANCHOR_ASTGEN)
+
+    def derived() -> bool:
+        gate, record, source = _gate(path, ctx.tools)
+        return "sweepScopeOrFail" in gate.forwarding_helpers(str(path), record, source)
+
+    return ExpectCheck("a message-forwarding wrapper is derived from its shape", derived)
+
+
+@case
+def guard_forwarder_chain(ctx: Fixtures):
+    path = ctx.copy_repo("src/Sema.zig")
+    ctx.replace_once(path, ANCHOR_SEMA, HOP_WRAPPER + ANCHOR_SEMA)
+
+    def derived() -> bool:
+        gate, record, source = _gate(path, ctx.tools)
+        found = gate.forwarding_helpers(str(path), record, source)
+        return {"failIfComptime", "sweepHopOne"} <= set(found)
+
+    return ExpectCheck("a wrapper above a discovered hop is derived", derived)
+
+
+@case
+def guard_errmsg(ctx: Fixtures):
+    path = ctx.copy_repo("src/Sema.zig")
+    ctx.replace_once(path, ANCHOR_SEMA, ERRMSG_GUARD + ANCHOR_SEMA)
+
+    def inventoried() -> bool:
+        gate, record, source = _gate(path, ctx.tools)
+        inventory, _ = gate.guard_inventory({str(path): record}, {str(path): source})
+        return any(message == "zfn sweep guard" for _, message in inventory)
+
+    return ExpectCheck("a message built by errMsg enters the inventory", inventoried)
+
+
+@case
+def guard_stale(ctx: Fixtures):
+    path = ctx.copy(ctx.tools / "guard-coverage-allowlist.txt", "allowlist.txt")
+    ctx.append(path, "a guard message no source produces any more # stale on purpose\n")
+    return ExpectRed("allowlist stale: FAIL",
+                     ctx.gate("check-guard-coverage.py", "--allowlist", path))
