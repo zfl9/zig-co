@@ -480,8 +480,6 @@ def move_tests_to_end(
 DERIVED_ALIAS = re.compile(rb"^(?:pub\s+)?const\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)(?:\.\w+)*\s*;?$")
 SELF_REF = re.compile(rb"^(?:pub\s+)?const\s+[A-Za-z_][A-Za-z0-9_]*\s*=\s*@This\(\)\s*;?$")
 
-
-
 ORDER_SELECTOR = re.compile(r"^(decl|anon):(.+)$")
 
 
