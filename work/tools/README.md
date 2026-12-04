@@ -85,7 +85,7 @@ The following tools are kept as on-demand checks and are not in the default gate
 
 | tool | what it checks |
 |---|---|
-| `sweep-gate-teeth.sh` | source-reading gates still go red on doctored inputs, with their own wording; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
+| `sweep.sh` | source-reading gates still go red on doctored inputs, with their own wording; the case registry and runner live in `gates/sweep/`; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
 | `check-zfn-hidden-debug.py` | a lowered zfn's hidden triple carries no debug intrinsic or debug record in Debug or ReleaseSafe, while a named parameter in the same module keeps one |
 | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers in the pre-optimization IR |
 | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0`, and distinct spellings keep distinct object cache keys; run it after an upstream merge |

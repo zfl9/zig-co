@@ -455,7 +455,7 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
 **18/18 REJECT**；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
-`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
+`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep.sh`
 **178/178**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**（同一指纹上的
 `shape-matrix.py metrics`：`frame_bytes` **7272**、`zfn_insts` **10498**、`zfn_blocks` **4321**，
 逐例读数不在此复述，见 `perf-baseline.md` §2.0）。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。

@@ -589,7 +589,7 @@ gate source-ast "$G/check-source-ast-bridge.sh"
 # (work/tools/gates/check-source-parsing.py, docs/conventions.md section 2.2).
 gate source-parsing python3 "$G/check-source-parsing.py"
 # The teeth sweep is an on-demand tool, not a default gate: it doctors one input per source-reading
-# gate and requires the specific red wording (work/tools/gates/sweep-gate-teeth.sh).
+# gate and requires the specific red wording (work/tools/gates/sweep.sh).
 
 wait
 

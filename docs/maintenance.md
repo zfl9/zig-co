@@ -460,7 +460,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   `call-result-load.anchor` 是同一个 id）与 `zfn-param-loop-switch-zcall`（head 形状报
   `anchor_kind=cycle_container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
   reader 的 root 判据仍由 `register-value-load` 门的
-  `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep-gate-teeth.sh` 的 `param_load_pair`
+  `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep.sh` 的 `param_load_pair`
   （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`param_load_reason`
   （把 head 的 `reason=admissible` 换成 `root-not-before`）、`param_load_two_loops`
   （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与

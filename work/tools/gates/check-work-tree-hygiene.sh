@@ -281,7 +281,7 @@ while IFS= read -r hit; do
         "pair work/cache/{local,global} is for hand-run commands"
 done < <(
     grep -nE "cache/local|zig_co_(use_)?cache[[:space:]]+[\"']?local[\"']?([^A-Za-z0-9_/]|$)" "${scripts[@]}" 2>/dev/null |
-        grep -vE '^[^:]*/tools/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep-gate-teeth\.sh:'
+        grep -vE '^[^:]*/tools/lib/dir\.sh:|^[^:]*/gates/check-work-tree-hygiene\.sh:|^[^:]*/gates/sweep\.sh:'
 )
 
 if [ "$bad" -ne 0 ]; then

@@ -315,7 +315,7 @@ per-reader 回退）／`body_first`（规则 A）／`cycle_container`（规则 B
 `register-value-load`），形状照 `check-param-load.py`：读七个 pin 的 pre-opt IR ＋
 `register-value-load` 计数行，保留它踩出来的两条要求（每条 frame-slot load 的结果必须被读；静态 load 数与计数行精确
 相等），再加“`anchor` 在 `def` 之后”（位置判据，两个字段都是指令号，所以这条就是 `anchor > def`）
-与每个 pin 的 `(uses, loads, anchor_kind)` 与落点（reader／preheader）。`sweep-gate-teeth.sh` 有两条
+与每个 pin 的 `(uses, loads, anchor_kind)` 与落点（reader／preheader）。`sweep.sh` 有两条
 red-path 案例：删掉计数行，以及给 IR 里该槽补一条 load。
 
 **钉子**（正反成对，文件名 `tests/zfn-register-value-load-*`）：
