@@ -1,19 +1,17 @@
 #!/usr/bin/env python3
 """Verify that every `// error:` and `// note:` annotation of a reject case is produced.
 
-Usage: ./work/gates.sh invokes this with both reject transcripts; manual use is
-  ./work/tools/gates/check-reject-annotations.py [-v|--verbose] [reject-dir [iterator-reject-dir]]
-  The first directory defaults to work/log/run-reject (the symlink the main matrix keeps
-  pointing at its newest run), the second to work/log/run-iterator-reject. Each falls back to
-  the newest matching run-* directory. Passing one directory checks only that directory against
-  tests-reject/, which keeps single-transcript callers (including the gate-teeth sweep) working.
-  Iteration is driven by the per-case logs actually present, so a keyword-filtered matrix run
-  checks exactly the subset it ran. -v also lists the error lines no annotation covers.
+Usage: ./work/gates.sh invokes this with the reject transcript; manual use is
+  ./work/tools/gates/check-reject-annotations.py [-v|--verbose] [reject-dir]
+  The directory defaults to work/log/run-reject (the symlink the matrix keeps pointing at its
+  newest run), falling back to the newest run-reject-* directory. Passing one explicitly keeps
+  single-transcript callers (including the gate-teeth sweep) working. Iteration is driven by the
+  per-case logs actually present, so a keyword-filtered matrix run checks exactly the subset it
+  ran. -v also lists the error lines no annotation covers.
 
-Corpora: tests-reject/ is the z acceptance corpus and run-reject/ is its transcript;
-tests-probe/iterator-reject/ is the ordinary-for iterator corpus and run-iterator-reject/ is
-its transcript. Both are expected rejections, and both annotate their pinned diagnostics in
-the same grammar, so the gate reads both rather than leaving the second corpus's prose unchecked.
+Corpus: tests-reject/ holds every expected rejection, from z-dialect guards to the ordinary-for
+iterator protocol; work/log/run-reject is its transcript. All cases pin their diagnostics in the
+same annotation grammar, so one sweep checks the whole corpus.
 
 Annotation grammar: any number of column-0 lines `// error: <text>` (required) and
 `// note: <text>` (optional), in any order -- the matrix prints the first error, files usually
@@ -68,11 +66,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
-# (label, case directory, run directory suite name). The order is the one gates.sh passes.
-CORPORA = (
-    ("tests-reject", REPO_ROOT / "tests-reject", "reject"),
-    ("tests-probe/iterator-reject", REPO_ROOT / "tests-probe" / "iterator-reject", "iterator-reject"),
-)
+CASE_DIR = REPO_ROOT / "tests-reject"
+SUITE = "reject"
 
 # A diagnostic line starts with the `file:line:col: ` prefix, which is stripped; the `kind:` that
 # follows stays in the message. The prefix is required, not just stripped: without it any column-0
@@ -195,7 +190,7 @@ def fresh_stats() -> dict[str, int]:
 
 
 def check_corpus(log_dir: pathlib.Path, case_dir: pathlib.Path, label: str, verbose: bool) -> dict[str, int]:
-    """Check one reject corpus against its transcript and return this corpus's counters."""
+    """Check the reject corpus against its transcript and return the counters."""
     stats = fresh_stats()
     if verbose:
         print(f"--- {label} (logs: {log_dir}) ---")
@@ -249,51 +244,27 @@ def check_corpus(log_dir: pathlib.Path, case_dir: pathlib.Path, label: str, verb
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("-v", "--verbose", action="store_true", help="list OK cases and uncovered lines")
-    parser.add_argument("log_dirs", nargs="*", help="reject log dir, then optional iterator-reject log dir")
+    parser.add_argument("log_dir", nargs="?", help="reject log dir")
     args = parser.parse_args(argv)
-    if len(args.log_dirs) > len(CORPORA):
-        print("too many log directories; expected reject and optional iterator-reject", file=sys.stderr)
+
+    log_dir = resolve_log_dir(args.log_dir, SUITE)
+    if log_dir is None:
+        print("no reject log directory found; run ./work/run-reject.sh first", file=sys.stderr)
         return 2
 
-    if args.log_dirs:
-        specs = tuple(
-            (label, case_dir, explicit)
-            for (label, case_dir, _), explicit in zip(CORPORA, args.log_dirs)
-        )
-    else:
-        specs = tuple(
-            (label, case_dir, None)
-            for label, case_dir, suite in CORPORA
-        )
-
-    resolved: list[tuple[str, pathlib.Path, pathlib.Path]] = []
-    for (label, case_dir, explicit), (_, _, suite) in zip(specs, CORPORA):
-        log_dir = resolve_log_dir(explicit, suite)
-        if log_dir is None:
-            runner = "./work/run-reject.sh" if suite == "reject" else "./work/suites/run-iterator-reject.sh"
-            print(f"no {suite} log directory found; run {runner} first", file=sys.stderr)
-            return 2
-        resolved.append((label, case_dir, log_dir))
-
     if args.verbose:
-        print(f"=== reject annotation check (corpora={len(resolved)}) ===")
+        print("=== reject annotation check ===")
 
-    totals = fresh_stats()
-    for label, case_dir, log_dir in resolved:
-        stats = check_corpus(log_dir, case_dir, label, args.verbose)
-        for key, value in stats.items():
-            totals[key] += value
+    totals = check_corpus(log_dir, CASE_DIR, "tests-reject", args.verbose)
 
     failed = any(totals[key] for key in ("mismatch", "noann", "nofile"))
     verdict = "FAIL" if failed else "OK"
-    labels = ",".join(label for label, _, _ in resolved)
     print(
-        f"annotation check: {verdict}  corpora={len(resolved)} cases={totals['cases']}"
+        f"annotation check: {verdict}  cases={totals['cases']}"
         f" errors={totals['matched_errors']}/{totals['errors']}"
         f" notes={totals['matched_notes']}/{totals['notes']}"
         f" uncovered={totals['uncovered']}"
         f" mismatch={totals['mismatch']} noann={totals['noann']} nofile={totals['nofile']}"
-        f" ({labels})"
     )
     return 1 if failed else 0
 

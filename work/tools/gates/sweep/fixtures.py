@@ -98,16 +98,10 @@ class Fixtures:
             return self.command("bash", path, *args, env=env)
         return self.command(path, *args, env=env)
 
-    def live_reject_log(self, corpus: str) -> pathlib.Path:
+    def live_reject_log(self) -> pathlib.Path:
         """Find a reject log whose case file still exists, or skip the tooth."""
-        if corpus == "tests-reject":
-            log_root = self.repo / "work/log/run-reject"
-            case_root = self.repo / "tests-reject"
-        elif corpus == "tests-probe/iterator-reject":
-            log_root = self.repo / "work/log/run-iterator-reject"
-            case_root = self.repo / "tests-probe/iterator-reject"
-        else:
-            raise ValueError(f"unknown reject corpus: {corpus}")
+        log_root = self.repo / "work/log/run-reject"
+        case_root = self.repo / "tests-reject"
         for log in sorted(log_root.glob("t_*.c.log")):
             case = log.name[len("t_"):-len(".c.log")]
             if (case_root / f"{case}.zig").is_file():

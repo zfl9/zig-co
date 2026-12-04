@@ -30,8 +30,6 @@ value_container_load_cleanup_refused
 alloc_load_ir
 annot
 dup
-annot_side
-dup_side
 borrow
 borrow_slice
 borrow_view

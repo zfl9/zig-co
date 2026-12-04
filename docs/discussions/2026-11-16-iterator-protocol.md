@@ -497,23 +497,23 @@ compositor，不需要放宽任何分类门。
 
 ## 6. 语料与门
 
-两批语料分开，因为两件事的语言归属不同：
+两批语料都在产线，按文件名分域，共用两个入口：
 
 | 语料 | 内容 | 入口 | 绿集 |
 |---|---|---|---|
-| `tests-probe/iterator/`、`tests-probe/iterator-reject/` | 普通 `for`：19 / 18 例 | `work/suites/run-iterator{,-reject}.sh` | PASS / REJECT |
-| `tests/zfor-*.zig`、`tests-reject/rej-*.zig` | `zfor` 与普通 `for` 的 z 侧交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
+| `tests/iterator-*.zig`、`tests-reject/rej-for-*.zig` | 普通 `for` 的 `next` 协议与编译期拒绝 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
+| `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` | `zfor` 与普通 `for` 的 z 侧交互 | `./work/run-tests.sh`、`./work/run-reject.sh` | PASS / REJECT |
 
-普通 `for` 的语料留在 `tests-probe/` 的产线外套件里，不并入 `tests/`：那批用例的批量根按
-`ZContext` 契约分单元，与这个语言特性无关。`zfor` 是 z 关键字，语料按 z 语料命名（§6 的域规则见
-`docs/conventions.md` §3）。
+普通 `for` 的用例不依赖 z 方言，但测的是本 fork 的语言面，因此按与 z 语料相同的规则转正：正例
+必须带严格断言，反例必须优雅拒绝。批量根按 `ZContext` 契约分单元；没有 `ZContext` 的普通循环
+用例共享默认单元，而每例仍在自己的进程里运行，语义不变（域规则见 `docs/conventions.md` §3）。
 
-**断言风格。** `tests-probe/iterator/` 的值断言用 `tests-probe/iterator/lib/assert.zig` 的 panic
-断言（带 `@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，会被优化掉，不能用来证明
-三档读数一致。`tests/` 的用例按仓库常规断言。
+**断言风格。** `tests/iterator-*.zig` 的值断言用 `tests/lib/assert.zig` 的 panic 断言（带
+`@src()`）：`std.debug.assert` 在 ReleaseFast 下是 `unreachable`，会被优化掉，不能用来证明
+三档读数一致。
 
-**门。** `annot`／`dup` 同时读 `work/log/run-reject` 与 `work/log/run-iterator-reject` 两份
-transcript，反例的 `// error:`／`// note:` 注解由第二份对账，报文漂移是红门。`zir-lockstep` 覆盖三个
+**门。** `annot`／`dup` 读 `work/log/run-reject` 的 transcript，其中也包含普通 `for` 的反例，
+`// error:`／`// note:` 注解由它对账，报文漂移是红门。`zir-lockstep` 覆盖三个
 新 tag 落在既有 `pl_node` 上、不新增 `Data` 成员这一事实。`placement-reach` 用
 `tests/zfor-pointer-operand-cross-suspend.zig` 钉住「`zfor` 的指针操作数是跨挂起的 register 值，
 必须进帧」这一读数。

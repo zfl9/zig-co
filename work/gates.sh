@@ -48,7 +48,6 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 source "$SCRIPT_DIR/tools/lib/dir.sh"
 G="$SCRIPT_DIR/tools/gates"    # one directory per gate: the file name is the gate
 run_link="$LOG_ROOT/run-reject"
-iterator_run_link="$LOG_ROOT/run-iterator-reject"
 
 # The declared gates, in declaration order, read from this file: one source of truth for what runs,
 # what --list prints and what --only may name. A gate reached only through a branch that no longer
@@ -276,14 +275,13 @@ skip() {
 }
 
 if [ -n "$run_link" ]; then
-    # The annotation gate owns both expected-rejection corpora: the z corpus and the ordinary-for
-    # iterator side suite. Pass both transcripts explicitly; a missing side transcript is red,
-    # not a silent green over the main corpus alone.
-    gate annot python3 "$G/check-reject-annotations.py" "$run_link" "$iterator_run_link"
+    # The annotation gate reads the one expected-rejection corpus, which now covers both z guards
+    # and the ordinary-for iterator protocol.
+    gate annot python3 "$G/check-reject-annotations.py" "$run_link"
     # Every other gate here reads structure; this one reads the transcript for a shape that is
     # always a bug: the same error line twice, which means a validation was re-run instead of its
     # result being propagated (work/tools/gates/check-duplicate-diagnostics.py).
-    gate dup python3 "$G/check-duplicate-diagnostics.py" "$run_link" "$iterator_run_link"
+    gate dup python3 "$G/check-duplicate-diagnostics.py" "$run_link"
     # The annotation check tolerates error lines no annotation covers, because error recovery can
     # cascade after the first failure. That tolerance used to hide the backend z instruction
     # backstop firing when a body whose AIR still held a z instruction reached codegen. The pass
@@ -293,7 +291,6 @@ if [ -n "$run_link" ]; then
 else
     echo "SKIP annot dup z-unlowered: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
     echo "  run ./work/run-reject.sh first; these three read its per-case logs." >&2
-    echo "  run ./work/suites/run-iterator-reject.sh too: annot also pins the iterator corpus." >&2
     skip annot dup z-unlowered
 fi
 

@@ -16,14 +16,14 @@
 | 位置 | 性质 | 版本控制 |
 |---|---|---|
 | `docs/` | 文档（含索引与权威层级：`docs/README.md`） | ✅ git |
-| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放用例共享的 import 模块（`batch.zig` 是批量根、`Heap.zig` 是泄露检查堆、`task.zig` 是任务清理），不是用例 | ✅ git |
+| `tests/` | 转正正例（必须带严格断言：结果不对 `@panic`）；`tests/lib/` 只放用例共享的 import 模块（`batch.zig` 是批量根、`Heap.zig` 是泄露检查堆、`task.zig` 是任务清理、`assert.zig` 是 panic 断言、`counter.zig` 是跨文件迭代器 helper），不是用例 | ✅ git |
 | `tests-reject/` | 期望编译期拒绝组（优雅拒绝，不得崩溃）；`tests-reject/lib/` 只放 helper，不是用例 | ✅ git |
 | `tests-bug/` | 在账 bug 铁证（run-tests 不扫描；修复后转正并移除） | ✅ git |
-| `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`、`iterator{,-reject}/`），入口在 `work/suites/`；`lib` 是指向 `../tests/lib` 的 symlink，让 probe 在模块根内 import 同一组 helper | ✅ git |
+| `tests-probe/` | 探针暂存区；产线外长期套件也可按 `<suite>/` 保留语料（`cross-targets/`、`coroutine-cost/`），入口在 `work/suites/`；`lib` 是指向 `../tests/lib` 的 symlink，让 probe 在模块根内 import 同一组 helper | ✅ git |
 | `tests-shape/` | 形状矩阵（派生数据，生成器是 `work/tools/shape-matrix.py`，由 `run-shape.sh` 驱动） | ❌ gitignore |
 | `research/` | 研究材料：第三方源码摘录与文档快照（非文档、不作判据） | ✅ git |
 | `work/tools/` | 工具树：`gates/`（`gates.sh` 调的门，一门一文件）、`lib/`（被 source/import 的共享件，永不执行）、`source-ast/`（上游 AST 索引桥）、`instruments/`（只读仪器），根上是手跑工具（基线抓取、改名器、两个语料生成器）；清单见 `work/tools/README.md` | ✅ git |
-| `work/suites/` | 产线之外套件的**入口**（交叉矩阵、协程成本探针、for 迭代器协议），语料在 `tests-probe/<name>/`；与 `work/run-*.sh` 同属入口层，清单见 `work/suites/README.md` | ✅ git |
+| `work/suites/` | 产线之外套件的**入口**（交叉矩阵、协程成本探针），语料在 `tests-probe/<name>/`；与 `work/run-*.sh` 同属入口层，清单见 `work/suites/README.md` | ✅ git |
 | `work/tmp/` | 临时区：脚本与人工共用，顶层形状（`transient/`、`scratch/`、`locks/` 等）与保留规则见 §4.2 | ❌ gitignore |
 | `work/log/` | 构建日志与运行目录（脚本自治落盘与裁剪；目录形状、软链与保留规则见 §4.1） | ❌ gitignore（.gitkeep 保留） |
 | `work/cache/` | 编译器 cache 树：按**什么使它失效**分组；`{local,global}` 是手跑默认对，见 §1.1 | ❌ gitignore |
@@ -153,8 +153,7 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   否则报 `SUITE-ACCOUNTING-ERROR` 并 exit 1。
 - **结构门是另一条命令，另有自己的判决词**（`./work/gates.sh`）：`pass` 跑了并接受这棵树；
   `red` 跑了并拒绝（各门自己印原因，汇总行后列出名字）；`skip` 跑不了（只有读 reject transcript 的
-  `annot`／`dup`／`z-unlowered` 会：缺**主** transcript 时；`annot`／`dup` 另读 iterator transcript，
-  缺它判红而不是 skip）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
+  `annot`／`dup`／`z-unlowered` 会：缺 transcript 时）。退出码 **0 全绿 / 1 有 red / 2 无 red 但有 skip**（无法认证）。
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
   不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
   `./work/gates.sh --quick` 只跑低成本的源码形状档（成员由 `--list --quick` 给出，汇总多一行
@@ -217,9 +216,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 | tests/ 批量根生成/分类检查 | `python3 work/tools/gen-case-batches.py --check`（覆盖、去重、确定性；`--plan`/`--gc` 供手工排查） |
 | tests-reject/ 期望拒绝矩阵 | `./work/run-reject.sh [kw...]` |
 | 问发布档／剥离符号下的 lowering 是否仍过发射后自检（Debug 矩阵看不见的形状） | 门 `release-lowering`（`./work/tools/gates/check-release-lowering.sh`）：`-fstrip`（`Sema` 不发 `dbg_stmt`）与 `-OReleaseFast`（关安全检查，穷尽 switch 的 else 体为空）各编一遍钉住的形状；编译器指纹与源码不符即红 |
-| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺主 reject transcript 时退 2 并标 SKIP；`annot`／`dup` 另读 iterator transcript，缺它判红；`--list` 看全集） |
+| 结构门全跑（源码形状 / 文档锚点 / 锁步 / 构建配置 / workspace 树 / 跑用例的门） | `./work/gates.sh [logdir]`（缺 reject transcript 时退 2 并标 SKIP；`--list` 看全集） |
 | 守卫覆盖清点（“有守卫无钉子”） | `./work/tools/gates/check-guard-coverage.py [-v]` |
-| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，同时读 `work/log/run-reject` 与 `work/log/run-iterator-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
+| 拒绝注解与实际首错对账（`// error:`／`// note:` 漂移检测） | `./work/tools/gates/check-reject-annotations.py [-v] [logdir]`（`gates.sh` 自动附带调用，读 `work/log/run-reject`；transcript 里的用例已不存在（改名后未重跑）即 `NOFILE` 红，不再当“检查了 0 例也是绿”） |
 | 失败原点的日志与返回值同源（规则见 `failure-handling.md`） | `./work/tools/gates/check-failure-origins.py`（门 `failure-origins`） |
 | 日志事件/字段 schema（事件名 kebab-case、字段 snake_case、失败记录用 `failure:`/`spawn-refusal:`、无 `getenv`/`ZIG_CO_*` 调试开关） | `./work/tools/gates/check-log-schema.py`（门 `log-schema`） |
 | cache 组锁（互斥、释放后重取、嵌套只继承父锁） | `./work/tools/gates/check-cache-lock.sh`（门 `cache-lock`） |
@@ -293,8 +292,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 - 五个走引擎的入口统一由 `work/run.sh` 承载，默认并行是**半核（2..16）**（`ZIG_CO_RUN_JOBS` 可覆写）；
   `run-unit.sh` 的并行度属于 `zig build test-unit`。依赖单向：引擎不反向依赖任何薄壳。
   **读矩阵产物做判断的东西不进薄壳**——注解对账、重复诊断、z 指令残留三门随 `gates.sh` 跑
-  （前两门读 `work/log/run-reject` 与 `work/log/run-iterator-reject` 两份 transcript），所以 `run-*.sh`
-  只回答“这套语料过没过”。
+  （前两门读 `work/log/run-reject` 的 transcript），所以 `run-*.sh` 只回答“这套语料过没过”。
 - **例外（唯一允许手调 `./zig` 的场景）**：源码级诊断与单步取证——
   `./zig ast-check <file>`、`./zig build-exe -fllvm --verbose-air <file>`、
   `--debug-log <scope>`（如 `z_lowering`）、`--verbose-llvm-ir` 等，产物落
@@ -367,11 +365,10 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   活账本必须同步。
 - **循环用例的域**：`zfor` = z 方言循环；`iterator` = 普通 `for` 的 `next` 协议；
   `for`/`control`/`inline` = 普通循环形式与控制流（按既有 `control-*`、`inline*` 家族）。
-  `tests-probe/iterator/` 正例不重复目录名；`tests-probe/iterator-reject/` 是单域目录，
-  反例直接写 `rej-<subject>-<variant>.zig`；`tests-reject/` 跨域，反例保留 `zfor`/`for` 的
-  area。签名变体统一 `next-*`；接收者变体统一 `-receiver-value`/`-receiver-mut-pointer`/
-  `-receiver-const-pointer`。操作数语义按 value operand / pointer operand 描述，不再使用
-  语法 place/rvalue 分类命名。
+  两批语料都在产线：`tests/iterator-*` 是普通 `for` 的正例，`tests-reject/rej-for-*` 是它的反例；
+  `tests-reject/` 跨域，反例保留 `zfor`/`for` 的 area。签名变体统一 `next-*`；接收者变体按
+  `-receiver-value`/`-receiver-mut-pointer`/`-receiver-const-pointer` 描述。操作数语义按 value
+  operand / pointer operand 描述，不再使用语法 place/rvalue 分类命名。
 - **`tests-bug/` 不改名**：该目录的语义是“当前实现有 bug，待修”；**先 bugfix，修好实现后才能定性**，
   再分拣到 `tests/`（按覆盖点命名）或 `tests-reject/`（按上面的主题优先规则命名）。
 - **批量根是派生文件，不是用例**：`work/run-tests.sh` 先调用 `work/tools/gen-case-batches.py`，

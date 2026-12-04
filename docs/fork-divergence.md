@@ -176,9 +176,9 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 `zfor` 的条件就是既有 `.z_call` 站点，`for_cond` 的载荷因带 cleanup 范围而从 `MultiOp` 换成
 `ForCond{operands_len, cleanup_index, cleanup_len}`。两者都不新增 AIR tag，`src/z_lowering/` 不感知。
 
-语料分域：`for` 的验收语料在 `tests-probe/iterator/` 与 `tests-probe/iterator-reject/`，入口是
-`work/suites/run-iterator.sh` 与 `run-iterator-reject.sh`，不并入 z 语料（用户裁定，2026-11-16）；
-`zfor` 按 z 语料放在 `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与
+语料分域：`for` 的验收语料在 `tests/iterator-*.zig` 与 `tests-reject/rej-for-*`，和 z 语料共用
+`work/run-tests.sh` 与 `work/run-reject.sh` 入口，按文件名区分普通 `for` 与 `zfor`；
+`zfor` 的语料在 `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与
 `tests-reject/rej-for-next-zfn.zig`。
 
 ## 2B. 非 z 的语言面差异：类型查询 builtin 的值操作数

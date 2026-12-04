@@ -89,7 +89,7 @@ known_suites() {
         grep -rhoE 'zig_co_run_dir [A-Za-z0-9_-]+' "$PROJ_ROOT/work" --include='*.sh' 2>/dev/null |
             awk '{print $2}'
         # tests -> tests, tests-reject -> reject, tests-probe -> probe: the engine's rule.
-        # A nested corpus keeps its own component (tests-probe/iterator -> iterator).
+        # A nested corpus keeps its own component.
         grep -rhoE 'ZIG_CO_SUITE_DIR="[A-Za-z0-9_./-]+"' "$PROJ_ROOT/work" --include='*.sh' 2>/dev/null |
             sed -e 's/.*="//' -e 's/"$//' -e 's|.*/||' -e 's/^tests-//'
     } | sort -u

@@ -306,7 +306,7 @@ zig_co_run_dir() {
 # path rather than relied on to look newest, so a clock adjustment cannot make it a candidate.
 #
 # The pattern anchors the stamp's leading digits (`MMDD-HHMMSS`) instead of accepting any suffix:
-# suite names may be prefixes of one another (`iterator` and `iterator-reject`), and a bare
+# suite names may be prefixes of one another, and a bare
 # `run-<suite>-*` would let the shorter suite prune the longer suite's runs.
 zig_co_run_prune() {
     local suite="$1" log_root="${2:-$LOG_ROOT}" keep="${3:-${ZIG_CO_LOG_KEEP:-1}}" run_root

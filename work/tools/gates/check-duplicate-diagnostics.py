@@ -22,7 +22,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT, display  # noqa: E402 (sibling helper, located by its own marker)
 
 ERROR_LINE = re.compile(r"^[^ ].*:\d+:\d+: error: ")
-DEFAULT_DIRS = ("work/log/run-reject", "work/log/run-iterator-reject")
+DEFAULT_DIRS = ("work/log/run-reject",)
 
 
 def main(argv: list[str]) -> int:
@@ -38,8 +38,7 @@ def main(argv: list[str]) -> int:
     for directory in directories:
         if not directory.is_dir():
             print(
-                f"no log directory at {directory}; run ./work/run-reject.sh or "
-                "./work/suites/run-iterator-reject.sh first",
+                f"no log directory at {directory}; run ./work/run-reject.sh first",
                 file=sys.stderr,
             )
             return 2

@@ -163,14 +163,6 @@ run-probe runnable either: they are compiled for foreign triples, which is what
 `./work/suites/run-cross-targets.sh` does. On the host, `run-probe.sh` would only build them for
 the wrong target.
 
-`iterator/` and `iterator-reject/` hold the `for` iterator protocol acceptance cases and
-their expected compile-time rejections. The protocol is language behavior independent of the z
-dialect, so the corpora stay out of `tests/` and `tests-reject/`; they run through
-`./work/suites/run-iterator.sh` and `./work/suites/run-iterator-reject.sh`. The reject
-corpus states each pinned diagnostic with the same `// error:` / `// note:` annotations the
-annot gate reads in `tests-reject/`; both transcripts are gate input, so a wording change here
-is a red gate rather than stale prose.
-
 `multi-module-context/` is not run-probe runnable: the engine compiles one file per case, so the
 two-module control is run directly from the repository root:
 

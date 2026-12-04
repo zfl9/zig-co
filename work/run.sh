@@ -14,7 +14,7 @@
 #                      unset, each .zig file is its own unit (the original matrix contract).
 # Everything else derives from the directory name: the last path component,
 # with a leading "tests-" removed when the full suite path starts with it
-# (tests -> tests, tests-reject -> reject, tests-probe/iterator -> iterator).
+# (tests -> tests, tests-reject -> reject, tests-probe -> probe).
 # That becomes the log tag run-<short>, the banner "<short> matrix start", the
 # summary "==== <short> summary ====", and the per-run directory
 # work/log/run-<short>-<stamp>/ holding the transcript (matrix.log) plus the
@@ -91,7 +91,7 @@ source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
 
 DIR="$ZIG_CO_SUITE_DIR"
 # tests -> tests, tests-reject -> reject, tests-probe -> probe. A nested corpus
-# (tests-probe/iterator) is named by its last component, so its run directory
+# is named by its last component, so its run directory
 # and lock stay one flat name under work/log.
 SHORT="${DIR#tests-}"
 SHORT="${SHORT##*/}"
