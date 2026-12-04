@@ -28,11 +28,15 @@ Four checks:
       decode through, so a drift here is the silent wrong-member read the other checks exist to
       prevent.
   payload_readers: a consumer decodes a payload the schema models through `InstView.payloadAs`
-      and reads `air_extra` only through a window the decode proved, so the `Data` member and the
-      extra record always come from the same row. Three files stay on the raw layer (the decode,
-      the raw view below it, and the rewrite walker, which hands each Ref back out) and one
-      function does (the audit, which checks a window before decoding it); a record the schema
-      does not model has no payload form and keeps its raw read.
+      and takes `air_extra`'s word table only in the layers that own one, so the `Data` member and
+      the extra record always come from the same row. Three files stay on the raw layer (the
+      decode, the raw view below it, and the rewrite walker, which hands each Ref back out) plus
+      the writer and the rollback, and two functions do (the audit, which checks a window before
+      decoding it, and the lowered-body check, which decodes the main-body header the schema does
+      not model); a record the schema does not model has no payload form and keeps its raw read.
+      A take whose only reader is `len` cannot reach a word and is exempt; everything else counts,
+      including an alias, because the take is where the alias is made; a function that stops taking
+      the table must leave the allowlist.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -103,13 +107,25 @@ RAW_READER_FUNCTIONS = {
 }
 
 # `air_extra` is one append-only table shared by every instruction, so a word index only means
-# something against a window the decode proved. These files are the layers that own an index.
+# something against a window the decode proved. These files are the layers that own an index; the
+# writers' entry point is `AirWriter.setExtraWord`, so a consumer that fills a reserved slot names
+# the writer instead of taking the table.
 RAW_EXTRA_FILES = {
     "AirView.zig",        # the raw view: window bounds and the typed header read
     "InstView.zig",       # the decode: windows, trailing tables and the switch table
     "Operands.zig",       # the rewrite walker: transient field pointers into the same words
-    "AirWriter.zig",      # the writer: reservations and the records it appends
+    "AirWriter.zig",      # the writer: reservations, records and the in-place word write
     "BodyPipeline.zig",   # rollback: restores the snapshot it took
+}
+RAW_EXTRA_FUNCTIONS = {
+    # The audit takes the alias for the live length (`windowFits` measures every window against
+    # it); each record is then decoded through `AirView.extraData`, and a payload Sema wrote wrong
+    # downgrades into a named audit instead of panicking inside the view.
+    ("BodyTree.zig", "walkBody"),
+    # The lowered-body check decodes the AIR main-body header (`Air.ExtraIndex.main_block`) before
+    # walking any body. That header is the table's own index, not a payload record, so no schema
+    # form describes it.
+    ("AirChecks.zig", "checkLowered"),
 }
 
 # The Data member each fixed payload form decodes through. The schema's own audit enforces the same
@@ -279,13 +295,71 @@ def enclosing_function(record, at):
     return best
 
 
-def payload_reader_problems(source_set, modeled):
-    """Report raw reads of a modeled payload and raw indexes into `air_extra`.
+def air_extra_problems(source_set, expressions, whole):
+    """Report takes of `air_extra`'s word table outside the layers that own one.
 
-    Two shapes stay legitimate: a record the schema does not model (the label/jump id headers,
-    which carry no operand and no window) and the audit walk, which must test a window before it
-    decodes one. Everything else goes through `InstView.payloadAs`, so the member and the record
-    come from one row.
+    A word index only means something against a window the decode proved, and taking the table is
+    the step that makes such an index possible -- including through an alias, which is why this
+    check reads the take and not the index. A chain whose member on the table is `len` cannot
+    reach a word and is exempt; anything else counts, words and slices alike. The function
+    allowlist is reconciled both ways: a function that stops taking the table must leave it, or a
+    line reads as a live exception after the exception ended.
+    """
+    record = source_set.record
+    # A member fact's base span is exact, so `....items` and a `len` read on it pair up; a direct
+    # `sema.air_extra.items.len` is that pair and needs no entry.
+    length_bases = {
+        tuple(sorted(fact["base"].items()))
+        for fact in expressions.of_kind(whole, "member")
+        if expressions.text(fact["name"]) == "len"
+    }
+    # An index fact's base span is the take it indexes, so one lookup says whether the table is
+    # word-addressable at this take and whether the access is a single word or a slice.
+    accesses = {}
+    for fact in expressions.of_kind(whole, "index"):
+        accesses.setdefault(tuple(sorted(fact["base"].items())), []).append(fact["is_slice"])
+    takes = []
+    for fact in expressions.of_kind(whole, "member"):
+        if expressions.text(fact["name"]) != "items":
+            continue
+        if not expressions.text(fact["base"]).endswith("air_extra"):
+            continue
+        take = tuple(sorted(fact["span"].items()))
+        if take in length_bases:
+            continue
+        path, line = source_set.origin(fact["span"]["start"])
+        function = enclosing_function(record, fact["span"]["start"])
+        function_name = function["name"] if function else "<file>"
+        takes.append((fact, take, path, line, function_name))
+    problems = []
+    for _fact, take, path, line, function_name in takes:
+        if path.name in RAW_EXTRA_FILES:
+            continue
+        if (path.name, function_name) in RAW_EXTRA_FUNCTIONS:
+            continue
+        reads = accesses.get(take, [])
+        if any(is_slice for is_slice in reads):
+            what = "takes a slice of air_extra, no window proves it"
+        elif reads:
+            what = "reads a word of air_extra by offset, no window proves it"
+        else:
+            what = "takes air_extra's word table, no window proves it"
+        problems.append(f"{path.name}:{line}: {what}")
+    seen = {(path.name, function_name) for _fact, _take, path, _line, function_name in takes}
+    for path, function_name in sorted(set(RAW_EXTRA_FUNCTIONS) - seen):
+        problems.append(
+            f"{path}: allowlisted function {function_name} no longer takes air_extra's table"
+        )
+    return problems
+
+
+def payload_reader_problems(source_set, modeled):
+    """Report raw reads of a modeled payload and raw takes of `air_extra`.
+
+    Two shapes stay legitimate on the record side: a record the schema does not model (the
+    label/jump id headers, which carry no operand and no window) and the audit walk, which must
+    test a window before it decodes one. Everything else goes through `InstView.payloadAs`, so the
+    member and the record come from one row. The table side is `air_extra_problems`.
     """
     record = source_set.record
     text = source_set.source
@@ -309,15 +383,7 @@ def payload_reader_problems(source_set, modeled):
                 f"{path.name}:{line}: {function_name}() reads {name} with the raw helper, "
                 f"the schema models it: use {DECODER}"
             )
-    for fact in expressions.of_kind(whole, "index"):
-        if not expressions.text(fact["base"]).endswith("air_extra.items"):
-            continue
-        path, line = source_set.origin(fact["span"]["start"])
-        if path.name in RAW_EXTRA_FILES:
-            continue
-        problems.append(
-            f"{path.name}:{line}: reads a word of air_extra by offset, no window proves it"
-        )
+    problems.extend(air_extra_problems(source_set, expressions, whole))
     return problems
 
 

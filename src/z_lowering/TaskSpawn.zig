@@ -503,8 +503,10 @@ fn expandSpawnOne(
     // The result operand goes after the coverage check, which reads the prologue as the head, the
     // ctx field and the frame leave it.
     const result_ref = try emitSpawnResultOperand(&writer, pt, &site, head.state_ptr_inst, &task_init_insts);
-    // Fill `spawn_alloc`'s two placeholder arguments (write by index; extra reallocation never
-    // affects indices). The first argument is the allocator Sema resolved and stays as it is.
+    // Fill `spawn_alloc`'s two placeholder arguments in place. The first argument is the allocator
+    // Sema resolved and stays as it is; the other two are field positions in the call's decoded
+    // argument window, and the write goes through the writer: an append would move every offset
+    // the expansion still holds, so the table is indexed by the window's own start.
     {
         const size_arg = site.alloc_call_args + 1;
         const align_arg = site.alloc_call_args + 2;
@@ -513,12 +515,11 @@ fn expandSpawnOne(
             usize_ty,
             site.frame_start + site.frame_size,
         )).toIntern());
-        const extra_items = sema.air_extra.items;
-        extra_items[size_arg] = @intFromEnum(total_ref);
+        AirWriter.setExtraWord(sema, size_arg, @intFromEnum(total_ref));
         // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into
         // the Sema placeholder like the total.
         const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());
-        extra_items[align_arg] = @intFromEnum(alloc_align_ref);
+        AirWriter.setExtraWord(sema, align_arg, @intFromEnum(alloc_align_ref));
     }
     // The first drive is the erased entry call, not the carrier Sema left in the block flow: the
     // carrier only supplied the callee and the user arguments the frame stores above consumed. Its

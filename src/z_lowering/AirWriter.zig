@@ -392,6 +392,14 @@ pub fn setTag(sema: *Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) void {
     sema.air_instructions.items(.tag)[@intFromEnum(inst)] = tag;
 }
 
+/// Overwrite one `air_extra` word in place, for a slot a decode proved and the pass fills after the
+/// fact: the front end reserves the placeholder, the expansion writes the value it measured. `off`
+/// is a field position inside a window the decode proved, never a guess; the write goes by index
+/// because an append would move every offset the caller still holds.
+pub fn setExtraWord(sema: *Sema, off: u32, word: u32) void {
+    sema.air_extra.items[off] = word;
+}
+
 /// Store a fresh extra payload offset into a container inst. The payload field depends on the
 /// tag (ty_pl for block/loop/inlined bodies, pl_op for the operand/body tags) - one place encoding
 /// that mapping, so a container cannot be rewritable in one walk and unhandled in another. The

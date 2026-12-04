@@ -825,7 +825,7 @@ PY
 expect_red airdata_raw 'reads Bin with the raw helper' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2d. air-data lockstep: a consumer indexes the shared extra table by offset, which no window
+# 2d. air-data lockstep: a consumer takes a slice of the shared extra table, which no window
 # proved; the same words are reachable through the decoded handle.
 clone_lowering airdata_extra
 python3 - "$T/airdata_extra/z_lowering/TaskSpawn.zig" <<'PY'
@@ -836,8 +836,51 @@ assert t.count(old) == 1
 new = "        try site.init_args.appendSlice(zcu.gpa, @as([]const Air.Inst.Ref, @ptrCast(sema.air_extra.items[spawn.init_args.off..][0..init_args_len])));"
 p.write_text(t.replace(old, new, 1))
 PY
-expect_red airdata_extra 'reads a word of air_extra by offset' python3 "$TOOLS/check-air-data-lockstep.py" \
+expect_red airdata_extra 'takes a slice of air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_extra/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2e. air-data lockstep: an alias of the shared extra table. The alias hides the offset from the
+# index arm, so the check reads the take itself -- which is why an alias cannot launder a raw read.
+clone_lowering airdata_extra_alias
+python3 - "$T/airdata_extra_alias/z_lowering/TaskDrive.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);"
+assert t.count(old) == 1
+new = old + "\n    const leaked_words = sema.air_extra.items;\n    if (leaked_words.len != 0 and leaked_words[0] == 0) return error.OutOfMemory;"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_extra_alias 'takes air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_extra_alias/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2f. air-data lockstep, green side: a direct `len` read cannot reach a word, so a function that
+# only measures the table stays green. Without this boundary a take-shaped rule would flag every
+# length read and the allowlist would grow to hide the real ones.
+clone_lowering airdata_extra_length
+python3 - "$T/airdata_extra_length/z_lowering/TaskDrive.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);"
+assert t.count(old) == 1
+new = old + "\n    if (sema.air_extra.items.len == 0) return error.OutOfMemory;"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_green airdata_extra_length python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_extra_length/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2g. air-data lockstep: the function allowlist shrinks with the code. A function that stops taking
+# the table leaves a line that reads as a live exception after the exception ended.
+clone_lowering airdata_extra_stale
+python3 - "$T/airdata_extra_stale/z_lowering/AirChecks.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const extra_items = sema.air_extra.items;"
+assert t.count(old) == 1
+new = "    const extra_items: []const u32 = &.{};"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_extra_stale 'no longer takes air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_extra_stale/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
 # 3. walk lockstep: a form whose member holds operands is skipped by the data half. The form switch
 # stays exhaustive either way, so only the liveness comparison sees that the tags behind it stopped

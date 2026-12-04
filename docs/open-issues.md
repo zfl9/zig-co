@@ -267,9 +267,11 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   形式（5 处 cleanup 区间解码收口，空区间用 null 表达 `cleanup_len == 0` 的契约），
   `SwitchCase` 带 case 下标。`BodyTree.walkBody` 仍走 raw 层：它先对 live 表证明窗口再解码，
   这样 Sema 写坏的载荷是具名审计而不是视图内 panic。`air-data` 新增 `payload_readers`：schema
-  建模的记录只经 `payloadAs` 读取、`air_extra` 只在 decode 证明过的窗口上按下标读（白名单：
-  `InstView`/`AirView`/`Operands` 三个 raw 层文件与 `BodyTree.walkBody` 一个函数），牙齿 2 例
-  （raw `headerOf` 与裸 `air_extra` 下标）。
+  建模的记录只经 `payloadAs` 读取，`air_extra` 的词表只在拥有它的层被取（白名单：
+  `InstView`/`AirView`/`Operands` 三个 raw 层文件、`AirWriter` 与 rollback，以及 `BodyTree.walkBody`、
+  `AirChecks.checkLowered` 两个解码表头的函数）；直接 `len` 读不触及词故豁免，别名在“取表”
+  处就被拦下，保留位原地写走 `AirWriter.setExtraWord`。牙齿：raw `headerOf`、`air_extra` 切片、
+  `air_extra` 别名与白名单失效四例红，只有 `len` 读的绿侧钉住豁免边界。
   仍留 raw 读取的还有 switch 派发（`unwrapSwitch` 的 case 项/提示权重是语义比较，
   不是载荷窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模，`headerOf` 即其
   类型化读取）。
@@ -279,6 +281,10 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   “空操作数槽的 builtin 按 modeled 走”和 `z_call` 清理窗口的空/非空解码）；`gates` pass=54
   red=0 skip=0；牙齿 168/168；`run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含
   `@wasmMemorySize`）。
+  取表规则与 `AirWriter.setExtraWord` 落地后（build 指纹
+  `ccd6e190d1025ed79d9ee28ee1ab4cdac77f3aeb96e2dd3467bbb9cfdc26b499`）：`run-tests` 773/773、
+  `run-reject` 124/124、`run-unit` 144/144、`gates` pass=54 red=0 skip=0、牙齿 171/171、
+  `run-cross-targets --suite wasm` 16/16。
   读侧收口：Data 表覆盖全部 221 个 tag，`PayloadForm` 覆盖全部带操作数/窗口的 extra，消费者
   只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。仍未建模的两类
   分别单列：三个只带 id 的 z 头（见下方同名条目）与 `Data` 成员标量读（83 处，按 tag 臂直接读
