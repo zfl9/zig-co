@@ -30,7 +30,9 @@
 #   pass   the gate ran and accepted the tree
 #   red    the gate ran and rejected it (each prints its own reason above the summary)
 #   skip   the gate could not run: its input is missing (transcript only, today)
-# Exit codes: 0 all green; 1 at least one red; 2 no red but something was skipped.
+# Exit codes: 0 all green; 1 at least one red; 2 nothing red but no verdict either -- a gate was
+# skipped for want of its transcript, or the pool never started (another pool owns this run series, or
+# flock is missing).
 #
 # How many gates there are: the number of `gate ` invocation lines, nothing else. Sub-checks inside
 # one gate script are not gates. Quote the row count:
@@ -184,9 +186,18 @@ selected() {
 # directory (work/log/run-gates-<stamp>/, pruned like every other suite's), and the summary prints one
 # line per gate plus the full log of anything red: the logs stay readable in order, and a red gate
 # still arrives with its own explanation.
-mkdir -p "$LOG_ROOT"
-zig_co_run_dir gates "$LOG_ROOT"
-zig_co_run_prune gates "$LOG_ROOT"
+#
+# One pool at a time owns that run series, for the same reason one matrix owns its own: the prune
+# keeps the newest directory only, so a second pool starting while the first is still writing would
+# delete the run under it -- its gate logs and their .meta files -- and the first would report
+# missing files instead of verdicts. The lock lives in the run root rather than the log root because
+# a gate may start this script again under a private ZIG_CO_RUN_ROOT (cache-isolation runs a nested
+# single-gate pool): that pool writes its own series, so it must not refuse against the owner of the
+# shared one, and a pid file beside each series' directories is what keeps the two apart.
+RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_ROOT}"
+PID_FILE="$RUN_ROOT/run-gates.pid"
+zig_co_lock "$PID_FILE" "gates run"
+trap 'rm -f "$PID_FILE"' EXIT
 
 # Gates that spawn the compiler keep their caches under work/cache/ (one local per gate, the shared
 # stage3 global, and the pool's own inheritance floor). Every group is trimmed here, once, before any
@@ -196,7 +207,16 @@ zig_co_run_prune gates "$LOG_ROOT"
 # A failure here is an environment problem (another run owns the tree, or flock is missing) rather
 # than a red gate, and the pool must not start: carrying on would run every gate unserialized, which
 # is exactly the state the lock exists to prevent. rc 2 is the runner's own "could not start" code.
+#
+# The trim comes first, before this run's directory exists: waiting for a cache group held by another
+# suite can take minutes, and a pool that waits while already owning a run directory has repointed
+# run-gates at an empty one, pruned the last complete evidence, and leaves that empty directory behind
+# (which the work-tree gate refuses) when it is interrupted before the first gate writes a log.
 zig_co_trim_all || exit 2
+
+zig_co_run_dir gates "$LOG_ROOT"
+zig_co_run_prune gates "$LOG_ROOT"
+
 # Every gate inherits these two, so a gate that compiles without declaring a cache of its own (or a
 # tool it starts behind its back) still cannot reach ~/.cache/zig. A gate that needs its own local
 # directory overrides both with zig_co_use_cache; the inheritance is the floor, not the policy.

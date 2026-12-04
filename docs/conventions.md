@@ -432,6 +432,13 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `work/log`——门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时，同一个文件名会让它们互相拒绝。
   `run.sh` 的锁在 `$RUN_ROOT/run-<suite>.pid`（跨矩阵在 `work/log/run-cross-targets.pid`；后台轮询读
   `kill -0 $(cat …)`）；同一 suite 同时只允许一个矩阵：pid 指向存活进程则 rc=2 退出，否则接管覆盖。
+  `gates.sh` 的锁是 `$RUN_ROOT/run-gates.pid`，管的是同一个 gates 运行系列：保留数默认 1，第二个
+  池子开跑后的剪枝会把前一个**仍在写**的目录整删，它的门随后报 `No such file or directory`，
+  汇总读到空 meta 则死在 `ms: unbound variable`。嵌套池（`cache-isolation` 用私有根起一个只跑单门
+  的池子）因锁随运行根走而互不拒绝。
+  **建目录与剪枝都在 suite 锁之内**：`run.sh` 先锁再建；`gates.sh` 先锁、再 `zig_co_trim_all`、最后
+  建目录——等 cache 组锁可能要好几分钟，先建目录会先把 `run-gates` 指针指向一个空目录、剪掉上一份
+  完整证据，被打断时还留下一个空运行目录（`work-tree` 门判红）。
   目录名不带 pid，时间戳已足够；不同 suite 可各自启动，共享 `global` 的在 §1.1 的 cache 组锁上排队。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
   状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己
