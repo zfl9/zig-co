@@ -256,8 +256,8 @@ if [ -n "$run_link" ]; then
     gate annot python3 "$G/check-reject-annotations.py" "$run_link" "$iterator_run_link"
     # Every other gate here reads structure; this one reads the transcript for a shape that is
     # always a bug: the same error line twice, which means a validation was re-run instead of its
-    # result being propagated (work/tools/gates/check-duplicate-diagnostics.sh).
-    gate dup "$G/check-duplicate-diagnostics.sh" "$run_link" "$iterator_run_link"
+    # result being propagated (work/tools/gates/check-duplicate-diagnostics.py).
+    gate dup python3 "$G/check-duplicate-diagnostics.py" "$run_link" "$iterator_run_link"
     # The annotation check tolerates error lines no annotation covers, because error recovery can
     # cascade after the first failure. That tolerance used to hide the backend z instruction
     # backstop firing when a body whose AIR still held a z instruction reached codegen. The pass
