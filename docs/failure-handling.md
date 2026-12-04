@@ -538,7 +538,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ## 没有夹具的守卫：不可达与内部态
 
-`tests-reject/` 是拒绝的 specification，但有三类守卫不在语料里，入口理由要写下来，否则下一轮盘点会
+`tests-reject/` 是拒绝的 specification，但有四类守卫不在语料里，入口理由要写下来，否则下一轮盘点会
 把它们当成漏钉：
 
 - **库契约**（`std.ztask` 缺失、`std.ztask.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
@@ -558,11 +558,6 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   前两个由 `tests/zcall-result-{cond,switch-operand}.zig` 证明走查拿到的是寄存器值而不是 call site，
   第三个要 `hasRuntimeBits == false` 且 `singleValueRef == null` 还要有 case item，而这样的类型没有可写的
   item（Sema 拒掉任何 coerce 不进操作数类型的 item）——**三选一都不可达**，所以整族进 `.decode`。
-- **指令在目标上合法、在本 pass 里没有 lowering**：`@wasmMemorySize` 与 work-group 三个内建。
-  Sema 只在拥有它们的目标上放行，而 zfn 体由本 pass 发射，所以这些指令在 wasm/GPU 目标上仍然被拒；
-  报文说的是“zfn 体不能用它”而不是“它只在某目标可用”（那句话在唯一能触发的目标上是假话）。
-  主机 reject 语料造不出来，且矩阵只覆盖 linux/wasm/windows/macos/bpf，没有 GPU 目标，所以 GPU 两条
-  只能走 allowlist 的 `pin: source:`。
 - **pass 内部不变量**（`abortCompilation` 的 90 余条报文、`zfn callee must be …` 这类防御态、`BodyTree.Audit`
   的七个 `air_table_*` 表检查加 `yield_table` 平铺计数）。用户写什么都造不出来；它们由 `alwaysAssert`／`abortCompilation` 的常开断言守着，
   不靠语料。`BodyTree.Audit` 这八个**各有自己的 token**

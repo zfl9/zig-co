@@ -252,7 +252,7 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   schema 行、缺失 citation 与错成员 form arm 三例。
   `Operands.visit` 的 tag 目录也已退役：Data 半边按 `InstSchema.dataForm` 的 18 个 form 各一臂
   （9 个 reflect、9 个 skip，`ty_pl` 不读——预留 block 槽的 `Data` 还是 `undefined`），extra 半边按
-  `PayloadForm` 的 22 个 form 各一臂；tag 只在 `visit` 里读一次做两次 schema 查询，新增 tag 是
+  `PayloadForm` 的 23 个 form 各一臂；tag 只在 `visit` 里读一次做两次 schema 查询，新增 tag 是
   schema 行而不是 walker 编辑。`visitExtra`/`leadingRefCount` 的 tag 表随之消失（`visitRefs`/
   `visitFixedRefs` 仍是窗口的唯一索引点）。四个上游 builtin（`wasm_memory_size`、`work_item_id`、
   `work_group_size`、`work_group_id`）原先被走查拒绝，现在按 schema 照常解码：Sema 给它们写

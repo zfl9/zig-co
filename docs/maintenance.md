@@ -149,8 +149,8 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   （container − lowered try）+ branch + terminator + 两个挂起点，且每个 tag 只能被一条臂回答。
 - 新增携带 Ref 操作数的 tag 时再看两张角色表：`AllocStorage.useRole` 与 `Flow.classify`。两表都不
   命中的 tag 落到 `useRole` 的 `else => .escape`：局部进帧，只是多费帧字节。`check-role-coverage.py`
-  把“`OperandWalker.visit` 覆盖而两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账，
-  新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
+  把“上游 tag 集里两表都不命名”的差额与 `role-coverage-allowlist.txt` 双向对账（走查按 schema form
+  解码全部 tag，所以参考集就是上游 tag 集），新 tag 必须被分类或带理由进 allowlist；基线只缩不增。
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
   `check-terminator-arms.py` 管 no-return 臂是否补了 follower label。

@@ -4,10 +4,10 @@
 The walk may only read the references the writer put where it looks. Which member
 holds a tag's references, and which extra words are references, is upstream's own
 statement: Air/Liveness.zig reads them to compute liveness, and Air.zig declares
-the extra structs. This gate re-derives both sides from source - our visit() and
-visitExtra() switches on one side, analyzeInst() and the struct declarations on the
-other - and requires them to agree. Every read goes through the source index's
-expression facts (member reads, extra-table reads, calls, struct literals) scoped
+the extra structs. This gate re-derives both sides from source - our
+`visitDataHalf`/`visitExtraHalf` form arms on one side, analyzeInst() and the
+struct declarations on the other - and requires them to agree. Every read goes
+through the source index's expression facts (member reads, extra-table reads, calls, struct literals) scoped
 to a switch arm's own span, so a comment that looks like code is prose and a row
 that is not shaped like a row is not read as one. A tag the walk covers wrongly is the try_ptr
 class of miss (silent in release builds); a tag neither side covers must be
@@ -660,7 +660,7 @@ def operands_empty(source, span):
 
 
 def extra_offsets(source, span):
-    """Return the extra-table offsets one visitExtra() arm decodes, and any read it does not pin.
+    """Return the extra-table offsets one visitExtraHalf() arm decodes, and any read it does not pin.
 
     A pinned read is `items[payload]` or `items[payload + n]`: one word of the record, at a
     fixed place. A read rooted at `payload` with a loop variable in the chain belongs to a

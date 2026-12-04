@@ -308,7 +308,7 @@ promotion / spill / placement"五行就是这张表。
 | 漂移面 | 门 | 判定口径 |
 |---|---|---|
 | 容器枚举三处（`TagSets.body_container` / `childrenOf` / `emitBody` / `recordBody`）不同步 | `body-containers` | 三个枚举必须同集合 |
-| 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | arm 与 `payload` 逐 tag 对表 |
+| 操作数走查与上游 `Air/Liveness.zig` 不一致 | `walk` | schema 的 form 表与上游 liveness／固定记录逐 tag 对表 |
 | AIR 载荷表（`InstSchema.rows`）漂移 | `air-data` | 上游 doc ＋ walker arm ＋ 窄成员行的 writer site 三方 |
 | 新 tag 在两个角色表都没登记 | `role-coverage` | 与 `role-coverage-allowlist.txt` 双向对账，基线只缩不增；`useRole` 的 `null` 臂与 `Flow.classify` 的臂集合也必须相等 |
 | emitter 把不认识的 tag 当叶子透传 | `tag-placement` / `terminator-arms` | 集合内每个 tag 要么有臂、要么在拒降名单 |
@@ -412,9 +412,8 @@ promotion / spill / placement"五行就是这张表。
   init 实参、aggregate、assembly、shuffle）仍逐个写在臂里，因为它们的长度来自记录里的计数词或类型。
 - **上游**：`AirView`/`InstTable`/`TagSets`。
 - **不做**：决定一个 use 意味着什么（那是 `AllocStorage`）。
-- **牵动**：`walk`（与上游 liveness 逐 arm 对表）、`air-data`、`role-coverage`。
-- **第一处**：`visit` 只剩两次 form 查询；要看"哪个 tag 走哪半"读 `InstSchema.rows`，不要
-expect 这里出现 tag。
+- **牵动**：`walk`（schema 的 form 表与上游 liveness 逐 tag 对表）、`air-data`、`role-coverage`。
+- **第一处**：`visit` 只剩两次 form 查询；要知道某个 tag 走哪半，读 `InstSchema.rows`，这里不会出现 tag。
 
 #### `BodyTree.zig`（609 行，11 pub，2 test）
 - **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）、`yield_sites`、
@@ -723,7 +722,7 @@ expect 这里出现 tag。
 | `SlotLoads.zig` | `groupReaders` 的分组规则 ＋ `insertSlotLoads`／`installGroupedLoads` 的锚点与发射 | 以为 `serve*Reads` 自己铺 load |
 | `OriginMarks.zig` | `resolve` 把 emitter 写的 mark 变成按发射位置的归属表 | 以为 `assertGraphEdges` 能凭发射序猜出 AIR 指令 |
 | `BodyTree.zig` | `walkBody` 的 8 个臂 ＋ `downgradeShape`/`downgradeAudit` | 把"降级"当失败 |
-| `Operands.zig` | `visit` 按 arm 读；窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
+| `Operands.zig` | `visit` 只做两次 form 查询；form 臂在 `visitDataHalf`/`visitExtraHalf`，窗口由 `InstSchema.rows` 推导 | 顺序读到字符串里的 `{` |
 | `InstLoc.zig` | 模块 doc 的集合算术 ＋ `InstLoc.key` | 以为 `try_body` 会被定位/写回；以为两个 walker 的遍历契约不同（一个比较自己、一个只比较孩子） |
 | `AirChecks.zig` | `assertLowered` | 以为 restore 也恢复 `zfn_frame_types`（restore 现在在 `BodyPipeline`） |
 | `Diagnostics.zig` | `reportFailure` 的两族措辞 ＋ `operand_walk` 的 ICE note | 给新 tag 随手加一句措辞（tag 目录已退役，没有可加的措辞） |

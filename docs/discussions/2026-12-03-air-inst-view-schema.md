@@ -477,33 +477,28 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - 窗口对账：`PayloadWindow` 的 narrow/code_cited 两表退役，宽度改从 `InstSchema.rows` 推导；
   未文档化窄成员行的 writer citation 迁入 schema 行，`air-data` 现在对账上游文档、schema 行、
   walker arm 与 citation 四项。
-
-待收尾：
-
-- consumer 已按视图读取：`payloadAs` 覆盖 `LoweredTry`/`Delivery`/`TaskDrive`/`EmissionOrder`/
+- consumer 按视图读取：`payloadAs` 覆盖 `LoweredTry`/`Delivery`/`TaskDrive`/`EmissionOrder`/
   `Emitter`/`EmittedBody`/`AllocStorage`/`CallSite`/`TaskSpawn`/`InstLoc`/`BodyTree` 的载荷解码，
   `z_call` 头成为 `ty_pl_z_call` 形式。`BodyTree.walkBody` 是唯一有意留在 raw 层的读点（先证明
   窗口再解码，写坏的载荷降级为具名审计而非视图内 panic），`air-data` 的 `payload_readers` 把这条
-  边界钉住。
+  边界钉住：`air_extra` 的词表只在拥有它的层被取，别名也在“取表”处就被拦下，保留位原地写走
+  `AirWriter.setExtraWord`。
 - 仍走 raw 读取的两类：switch 派发（`unwrapSwitch` 的 case 项与提示权重是语义比较，不是载荷
   窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模）。
 - `Operands` 的 tag 目录已退役：`visit` 只读一次 tag 做 `dataForm`/`payloadForm` 两次查询，
-  `visitDataHalf`/`visitExtraHalf` 各 18/22 个 form 臂；`visitExtra` 不复存在。
+  `visitDataHalf`/`visitExtraHalf` 各 18/23 个 form 臂；`visitExtra` 不复存在。
 
 开放问题（实施前需要裁定）：
 
 - schema 手写还是由 `Air.zig`/`Air/Liveness.zig` 生成？fork 的 z tag 是手写行还是生成后的补丁？
-- `InstSchema`/`InstView` 的文件边界：已定为 `InstSchema` 叶、`AirView` raw、`InstView` typed 三层。
-- 对外 API 是否确定只暴露 `payload()`；`Payload` 按 form 分组的粒度与 union 最大尺寸是否可接受？
+- `Payload` 按值返回的 union 最大尺寸（拷贝成本）是否可接受？
 - 审计是否在默认构建常开（与今天 `scanMissedRefs` 一样），还是只在 Debug/CI？成本要测量。
 - `switch_br` items/ranges 这类 `Ref` 但非 operand 的窗口如何标注？已定：标 `non_operand_ref`，
   审计只查 schema 标注完整性，不报 miss。
-- `payload_kind`/offset 的日志字段与 `failure-handling.md` 的更新范围：已定并已落，见 §6.5。
-- 是否允许 `AirView`/`AirWriter` 之外直接读 `Data`/`air_extra`；如何写 lint/gate。
+- `Data` 成员标量读（按 tag 臂直读 `ty_op.ty`/`bin_op.lhs` 这类叶子）是否也设门；`air_extra`
+  的取表边界已由 `payload_readers` 钉住。
 - 写路径是否引入 `InstWriter`（与 `AirWriter` 对仗、由 schema 派生的写视图）？用户 2026-12-03
   提出，待评估；当前 `replace` 仍走 `Operands` 的 transient 字段指针，`InstView` 只读。
-- 迁移期两套表的并存期限：Data 窗口已收口（`PayloadWindow` 与 `air-data` 的窗口表检查已删除）；
-  `Operands` 的 extra arm 与 `InstView.payload()` 并存到 walker 切换为止。
 
 **已定（用户裁定 2026-12-03）**：
 
