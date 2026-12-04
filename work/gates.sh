@@ -194,6 +194,12 @@ selected() {
 # a gate may start this script again under a private ZIG_CO_RUN_ROOT (cache-isolation runs a nested
 # single-gate pool): that pool writes its own series, so it must not refuse against the owner of the
 # shared one, and a pid file beside each series' directories is what keeps the two apart.
+#
+# The lock freezes the second pool; it is not a proof that nothing is writing. A pool signalled
+# through this pid alone (one `kill <pid>`, rather than the whole process group) leaves its gates
+# running, and SIGKILL cannot be caught at all: those stragglers keep writing into a run directory
+# the next pool prunes and into their own local caches. Terminal signals (Ctrl-C, a closed terminal)
+# and timeout's default mode reach the process group, which is what takes a pool down as one tree.
 RUN_ROOT="${ZIG_CO_RUN_ROOT:-$LOG_ROOT}"
 PID_FILE="$RUN_ROOT/run-gates.pid"
 zig_co_lock "$PID_FILE" "gates run"

@@ -439,6 +439,10 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   **建目录与剪枝都在 suite 锁之内**：`run.sh` 先锁再建；`gates.sh` 先锁、再 `zig_co_trim_all`、最后
   建目录——等 cache 组锁可能要好几分钟，先建目录会先把 `run-gates` 指针指向一个空目录、剪掉上一份
   完整证据，被打断时还留下一个空运行目录（`work-tree` 门判红）。
+  **锁冻结的是同系列的第二个入口，不是“目录里没有活写者”的证明**：只打 owner 的 pid（一条
+  `kill <pid>`，而不是整个进程组）时，门子进程会留在原地，继续写下一次要剪的运行目录与它自己的
+  local cache；`SIGKILL` 抓不到，pid 文件还躺着，下一次按上面的规则接管。要停一个池子就发进程组
+  （`kill -- -<pgid>`，或 GNU `timeout` 的默认模式——终端产生的信号本来就落在前台进程组上）。
   目录名不带 pid，时间戳已足够；不同 suite 可各自启动，共享 `global` 的在 §1.1 的 cache 组锁上排队。
 - **`work/log/` 顶层只允许这几类**：`run-<suite>-<stamp>/` 目录、`run-<suite>` 软链、
   状态戳（`.test-cache-stamp`、`.cross-target-cache-stamp`）、`*.pid`、`.gitkeep`、`build.log`（＋它自己
