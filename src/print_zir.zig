@@ -439,6 +439,7 @@ const Writer = struct {
             .loop,
             .c_import,
             .typeof_builtin,
+            .type_query,
             => try self.writeBlock(stream, inst),
 
             .block_comptime => try self.writeBlockComptime(stream, inst),

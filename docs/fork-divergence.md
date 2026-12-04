@@ -181,6 +181,55 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 `zfor` 按 z 语料放在 `tests/zfor-*.zig`、`tests-reject/rej-zfor-*.zig` 与
 `tests-reject/rej-for-next-zfn.zig`。
 
+## 2B. 非 z 的语言面差异：类型查询 builtin 的值操作数
+
+十个纯查询 builtin 的第一个操作数可以是值，而不只是类型：`@typeInfo`、`@sizeOf`、`@bitSizeOf`、
+`@alignOf`、`@typeName`、`@FieldType`、`@hasField`、`@hasDecl`、`@offsetOf`、`@bitOffsetOf`。
+统一判词：操作数是 type 值时保持现有语义（`const T: type = u32; @sizeOf(T)` 仍是 4，不是
+`@sizeOf(type)`）；否则查询该值的静态类型，等价于在调用点手写 `@TypeOf(value)`。
+**不解引用、不做 peer type coercion、不拆 optional／error union**：指针值问到的就是指针类型，
+enum literal 问到的就是 `enum_literal`，`const`、`var`、形参、调用结果一视同仁。普通
+`comptime T: type` 形参不因此放宽（`test/cases/compile_errors/struct_init_passed_to_type_param.zig`
+仍拒）。
+
+实现分两层，原因是操作数必须**只被分析、不被求值**：
+
+- AstGen 把操作数放进一个 `type_query` ZIR 块（与 `typeof_builtin` 同形：`pl_node` payload 是
+  `Block`，体内只有操作数表达式与一个 `break_inline`）。
+- `Sema.zirTypeQuery` 在 type-only 子块里分析该体，再按 `sema.typeOf(operand)` 分派：静态类型是
+  `type` 时走 `analyzeAsType`（取它表示的类型），否则取静态类型本身；结果以 type 值返回。
+- 十个 handler 经 `Sema.resolveTypeQueryOperand` 取这个类型；generic poison 在那里报
+  `operand of @x has an unknown type`，而不是走 `resolveType` 的 `.?` unwrap。
+
+type-only 子块不作为运行期求值：操作数可以是运行期值、不要求 comptime，也不会被执行。这正是
+`[ @sizeOf(x) ]u8`（comptime 上下文 + 运行期值）与 `fn f(x: anytype, comptime v: @FieldType(x, "v"))`、
+`fn f(x: anytype) @FieldType(x, "v")`（签名依赖）能成立的原因：普通值求值会在这两处被
+“unable to evaluate comptime expression”拒绝，而 `@TypeOf` 不会。该分析可能不在源码顺序上
+（声明的 `align` 表达式先于类型分析），所以 `AstGen.typeOnlyOperand` 把源码游标定位到操作数首
+token 后分析、结束再还原；`AstGen.rewindSourceCursor` 是这次回退的实现。
+
+| 文件 | 改动面 |
+|---|---|
+| `lib/std/zig/Zir.zig` | 新 tag `type_query`（`pl_node`，payload `Block`）；`data_tags`、`isNoReturn`、`isAlwaysVoid`、`findTrackableBody` 同步 |
+| `lib/std/zig/AstGen.zig` | `typeQueryOperand`／`typeOnlyOperand`／`rewindSourceCursor`／`simpleTypeQuery`；四个 `simpleUnOpType` 消费者、`hasDeclOrField`、`offsetOf`、`.FieldType` 改走它 |
+| `src/Sema.zig` | `zirTypeQuery`／`resolveTypeQueryOperand`；十个 handler 改走 resolver |
+| `src/print_zir.zig` | 新 tag 的块打印 |
+| `doc/langref.html.in` | 十个签名加值形式与判词 |
+
+契约：这个差异与 `for` 迭代器协议同域（非 z 语言面），不登记 `z-spec.md`／`z-guide.md`；
+`test/cases/compile_errors` 里没有钉住“这些 builtin 的操作数必须是 type”的 fixture，逐条复核后
+未同步任何期望（`struct_init_passed_to_type_param.zig` 钉的是普通 `comptime T: type` 形参，仍拒）。
+
+钉子：`tests/type-query-value-operand.zig`（十个值形式与 `@TypeOf` 形式对拍、类型操作数旧语义、
+指针与 enum literal 不转换、comptime 上下文里的运行期值、操作数不被求值、两个签名依赖形状）；
+`tests-reject/rej-type-query-generic-poison.zig`（generic poison 走诊断，verdict 是 REJECT 而不是
+CRASH）。门：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibility`、`unused-decls`、
+`test-scope`、`test-registration` 保持绿。
+
+不采用更简方案（在调用者块里按 `.rl = .none` 求值、Sema 取 `typeOf`）：它把操作数当运行期表达式
+求值（`@sizeOf(f())` 会调用 `f`，与 `@TypeOf` 等价性不成立），且在签名依赖与
+`[ @sizeOf(x) ]u8` 这类 comptime 上下文中直接拒绝运行期操作数。
+
 ## 3. 六处需要人脑逐行审的改写点
 
 删除的 196 行里，绝大多数是机械的（enum 成员表、注册表项、`+#` 计数、版本串拼接）。

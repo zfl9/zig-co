@@ -4295,7 +4295,13 @@ pub fn print(self: *Writer, arg0: []const u8, arg1: i32) !void {
 
       {#header_close#}
       {#header_open|@alignOf#}
-      <pre>{#syntax#}@alignOf(comptime T: type) comptime_int{#endsyntax#}</pre>
+      <pre>{#syntax#}@alignOf(comptime T: type) comptime_int
+@alignOf(value: anytype) comptime_int{#endsyntax#}</pre>
+      <p>
+      The operand may be a type or a value. A value queries its static type, exactly as if the call
+      were written as {#syntax#}@alignOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and the type is used as-is (no dereference, coercion, or unwrapping).
+      </p>
       <p>
       This function returns the number of bytes that this type should be aligned to
       for the current target to match the C ABI. When the child type of a pointer has
@@ -4386,7 +4392,14 @@ comptime {
       {#header_close#}
 
       {#header_open|@bitOffsetOf#}
-      <pre>{#syntax#}@bitOffsetOf(comptime T: type, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
+      <pre>{#syntax#}@bitOffsetOf(comptime T: type, comptime field_name: []const u8) comptime_int
+@bitOffsetOf(value: anytype, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
+      <p>
+      The first operand may be a type or a value. A value queries its static type, exactly as if
+      the call were written as {#syntax#}@bitOffsetOf(@TypeOf(value), field_name){#endsyntax#};
+      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
+      unwrapping).
+      </p>
       <p>
       Returns the bit offset of a field relative to its containing struct.
       </p>
@@ -4399,7 +4412,13 @@ comptime {
       {#header_close#}
 
       {#header_open|@bitSizeOf#}
-      <pre>{#syntax#}@bitSizeOf(comptime T: type) comptime_int{#endsyntax#}</pre>
+      <pre>{#syntax#}@bitSizeOf(comptime T: type) comptime_int
+@bitSizeOf(value: anytype) comptime_int{#endsyntax#}</pre>
+      <p>
+      The operand may be a type or a value. A value queries its static type, exactly as if the call
+      were written as {#syntax#}@bitSizeOf(@TypeOf(value)){#endsyntax#}; the value is not
+      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      </p>
       <p>
       This function returns the number of bits it takes to store {#syntax#}T{#endsyntax#} in memory if the type
       were a field in a packed struct/union.
@@ -4474,7 +4493,13 @@ comptime {
       {#header_close#}
 
       {#header_open|@offsetOf#}
-      <pre>{#syntax#}@offsetOf(comptime T: type, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
+      <pre>{#syntax#}@offsetOf(comptime T: type, comptime field_name: []const u8) comptime_int
+@offsetOf(value: anytype, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
+      <p>
+      The first operand may be a type or a value. A value queries its static type, exactly as if
+      the call were written as {#syntax#}@offsetOf(@TypeOf(value), field_name){#endsyntax#}; the
+      value is not evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      </p>
       <p>
       Returns the byte offset of a field relative to its containing struct.
       </p>
@@ -4898,9 +4923,17 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       {#header_close#}
 
       {#header_open|@FieldType#}
-      <pre>{#syntax#}@FieldType(comptime Type: type, comptime field_name: []const u8) type{#endsyntax#}</pre>
+      <pre>{#syntax#}@FieldType(comptime Type: type, comptime field_name: []const u8) type
+@FieldType(value: anytype, comptime field_name: []const u8) type{#endsyntax#}</pre>
       <p>
       Given a type and the name of one of its fields, returns the type of that field.
+      </p>
+      <p>
+      The first operand may be a value instead of a type. A value queries its static type, exactly
+      as if the call were written as {#syntax#}@FieldType(@TypeOf(value), field_name){#endsyntax#};
+      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
+      unwrapping). This is what makes a dependent type such as
+      {#syntax#}fn f(x: anytype) @FieldType(x, "v"){#endsyntax#} work.
       </p>
       {#header_close#}
 
@@ -4937,10 +4970,17 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       {#header_close#}
 
       {#header_open|@hasDecl#}
-      <pre>{#syntax#}@hasDecl(comptime Container: type, comptime name: []const u8) bool{#endsyntax#}</pre>
+      <pre>{#syntax#}@hasDecl(comptime Container: type, comptime name: []const u8) bool
+@hasDecl(container: anytype, comptime name: []const u8) bool{#endsyntax#}</pre>
       <p>
       Returns whether or not a {#link|container|Containers#} has a declaration
       matching {#syntax#}name{#endsyntax#}.
+      </p>
+      <p>
+      The first operand may be a value instead of a type. A value queries its static type, exactly
+      as if the call were written as {#syntax#}@hasDecl(@TypeOf(container), name){#endsyntax#}; the
+      value is not evaluated, and the type is used as-is (no dereference, coercion, or
+      unwrapping).
       </p>
       {#code|test_hasDecl_builtin.zig#}
 
@@ -4948,8 +4988,15 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       {#header_close#}
 
       {#header_open|@hasField#}
-      <pre>{#syntax#}@hasField(comptime Container: type, comptime name: []const u8) bool{#endsyntax#}</pre>
+      <pre>{#syntax#}@hasField(comptime Container: type, comptime name: []const u8) bool
+@hasField(container: anytype, comptime name: []const u8) bool{#endsyntax#}</pre>
       <p>Returns whether the field name of a struct, union, or enum exists.</p>
+      <p>
+      The first operand may be a value instead of a type. A value queries its static type, exactly
+      as if the call were written as {#syntax#}@hasField(@TypeOf(container), name){#endsyntax#};
+      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
+      unwrapping).
+      </p>
       <p>
       The result is a compile time constant.
       </p>
@@ -5465,7 +5512,13 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       {#header_close#}
 
       {#header_open|@sizeOf#}
-      <pre>{#syntax#}@sizeOf(comptime T: type) comptime_int{#endsyntax#}</pre>
+      <pre>{#syntax#}@sizeOf(comptime T: type) comptime_int
+@sizeOf(value: anytype) comptime_int{#endsyntax#}</pre>
+      <p>
+      The operand may be a type or a value. A value queries its static type, exactly as if the call
+      were written as {#syntax#}@sizeOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and the type is used as-is (no dereference, coercion, or unwrapping).
+      </p>
       <p>
       This function returns the number of bytes it takes to store {#syntax#}T{#endsyntax#} in memory.
       The result is a target-specific compile time constant.
@@ -5783,9 +5836,15 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       </ul>
       {#header_close#}
       {#header_open|@typeInfo#}
-      <pre>{#syntax#}@typeInfo(comptime T: type) std.builtin.Type{#endsyntax#}</pre>
+      <pre>{#syntax#}@typeInfo(comptime T: type) std.builtin.Type
+@typeInfo(value: anytype) std.builtin.Type{#endsyntax#}</pre>
       <p>
       Provides type reflection.
+      </p>
+      <p>
+      The operand may be a value instead of a type. A value queries its static type, exactly as if
+      the call were written as {#syntax#}@typeInfo(@TypeOf(value)){#endsyntax#}; the value is not
+      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       Type information of {#link|structs|struct#}, {#link|unions|union#}, {#link|enums|enum#}, and
@@ -5800,12 +5859,18 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       {#header_close#}
 
       {#header_open|@typeName#}
-      <pre>{#syntax#}@typeName(T: type) *const [N:0]u8{#endsyntax#}</pre>
+      <pre>{#syntax#}@typeName(T: type) *const [N:0]u8
+@typeName(value: anytype) *const [N:0]u8{#endsyntax#}</pre>
       <p>
       This function returns the string representation of a type, as
       an array. It is equivalent to a string literal of the type name.
       The returned type name is fully qualified with the parent namespace included
       as part of the type name with a series of dots.
+      </p>
+      <p>
+      The operand may be a value instead of a type. A value queries its static type, exactly as if
+      the call were written as {#syntax#}@typeName(@TypeOf(value)){#endsyntax#}; the value is not
+      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       {#header_close#}
 

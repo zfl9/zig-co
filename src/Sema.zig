@@ -1303,6 +1303,7 @@ fn analyzeBodyInner(
             .bit_size_of                  => try sema.zirBitSizeOf(block, inst),
             .typeof                       => try sema.zirTypeof(block, inst),
             .typeof_builtin               => try sema.zirTypeofBuiltin(block, inst),
+            .type_query                   => try sema.zirTypeQuery(block, inst),
             .typeof_log2_int_type         => try sema.zirTypeofLog2IntType(block, inst),
             .xor                          => try sema.zirBitwise(block, inst, .xor),
             .struct_init_empty            => try sema.zirStructInitEmpty(block, inst),
@@ -2248,6 +2249,23 @@ fn analyzeAsType(
     const coerced_inst = try sema.coerce(block, wanted_type, air_inst, src);
     const val = try sema.resolveConstDefinedValue(block, src, coerced_inst, .{ .simple = .type });
     return val.toType();
+}
+
+/// Resolve the operand of a type query builtin (`@typeInfo`, `@sizeOf`, `@bitSizeOf`, `@alignOf`,
+/// `@typeName`, `@FieldType`, `@hasField`, `@hasDecl`, `@offsetOf`, `@bitOffsetOf`). AstGen wraps
+/// every such operand in a `.type_query` block, so the ref already names the queried type; the only
+/// remaining failure is generic poison, which must be reported as a diagnostic rather than reaching
+/// `resolveType`'s unwrap.
+fn resolveTypeQueryOperand(
+    sema: *Sema,
+    block: *Block,
+    src: LazySrcLoc,
+    zir_ref: Zir.Inst.Ref,
+    builtin_name: []const u8,
+) CompileError!Type {
+    const ty = try sema.resolveTypeOrPoison(block, src, zir_ref) orelse
+        return sema.fail(block, src, "operand of {s} has an unknown type", .{builtin_name});
+    return ty;
 }
 
 pub fn setupErrorReturnTrace(sema: *Sema, block: *Block, last_arg_index: usize) !void {
@@ -16210,7 +16228,7 @@ fn zirHasField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const ty_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const name_src = block.builtinCallArgSrc(inst_data.src_node, 1);
-    const ty = try sema.resolveType(block, ty_src, extra.lhs);
+    const ty = try sema.resolveTypeQueryOperand(block, ty_src, extra.lhs, "@hasField");
     const field_name = try sema.resolveConstStringIntern(block, name_src, extra.rhs, .{ .simple = .field_name });
     try ty.resolveFields(pt);
     const ip = &zcu.intern_pool;
@@ -16256,7 +16274,7 @@ fn zirHasDecl(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
     const lhs_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const rhs_src = block.builtinCallArgSrc(inst_data.src_node, 1);
-    const container_type = try sema.resolveType(block, lhs_src, extra.lhs);
+    const container_type = try sema.resolveTypeQueryOperand(block, lhs_src, extra.lhs, "@hasDecl");
     const decl_name = try sema.resolveConstStringIntern(block, rhs_src, extra.rhs, .{ .simple = .decl_name });
 
     try sema.checkNamespaceType(block, lhs_src, container_type);
@@ -19257,7 +19275,7 @@ fn zirSizeOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     const pt = sema.pt;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const operand_src = block.builtinCallArgSrc(inst_data.src_node, 0);
-    const ty = try sema.resolveType(block, operand_src, inst_data.operand);
+    const ty = try sema.resolveTypeQueryOperand(block, operand_src, inst_data.operand, "@sizeOf");
     switch (ty.zigTypeTag(pt.zcu)) {
         .@"fn",
         .noreturn,
@@ -19298,7 +19316,7 @@ fn zirBitSizeOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!A
     const zcu = pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const operand_src = block.builtinCallArgSrc(inst_data.src_node, 0);
-    const operand_ty = try sema.resolveType(block, operand_src, inst_data.operand);
+    const operand_ty = try sema.resolveTypeQueryOperand(block, operand_src, inst_data.operand, "@bitSizeOf");
     switch (operand_ty.zigTypeTag(zcu)) {
         .@"fn",
         .noreturn,
@@ -19593,7 +19611,8 @@ fn zirTypeInfo(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
     const ip = &zcu.intern_pool;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const src = block.nodeOffset(inst_data.src_node);
-    const ty = try sema.resolveType(block, src, inst_data.operand);
+    const operand_src = block.builtinCallArgSrc(inst_data.src_node, 0);
+    const ty = try sema.resolveTypeQueryOperand(block, operand_src, inst_data.operand, "@typeInfo");
     const type_info_ty = try sema.getBuiltinType(src, .Type);
     const type_info_tag_ty = type_info_ty.unionTagType(zcu).?;
 
@@ -20484,6 +20503,43 @@ fn zirTypeofBuiltin(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErr
 
     const operand = try sema.resolveInlineBody(&child_block, body, inst);
     return Air.internedToRef(sema.typeOf(operand).toIntern());
+}
+
+/// Resolve a `.type_query` block to the type the query asks about. A type value asks about itself;
+/// any other value asks about its static type, which is the `@TypeOf(value)` reading. The operand is
+/// analyzed in a type-only block, so a runtime operand is neither evaluated nor required to be
+/// comptime-known, and the enclosing comptime context does not reach it. A generic poison operand
+/// returns poison; the builtin handler reports it with the builtin's name instead of letting
+/// `resolveType`'s unwrap panic.
+fn zirTypeQuery(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
+    const pl_node = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
+    const extra = sema.code.extraData(Zir.Inst.Block, pl_node.payload_index);
+    const body = sema.code.bodySlice(extra.end, extra.data.body_len);
+
+    var type_query_block: Block = .{
+        .parent = block,
+        .sema = sema,
+        .namespace = block.namespace,
+        .instructions = .{},
+        .inlining = block.inlining,
+        .comptime_reason = null,
+        .is_typeof = true,
+        .want_safety = false,
+        .error_return_trace_index = block.error_return_trace_index,
+        .src_base_inst = block.src_base_inst,
+        .type_name_ctx = block.type_name_ctx,
+    };
+    defer type_query_block.instructions.deinit(sema.gpa);
+
+    const operand = try sema.resolveInlineBody(&type_query_block, body, inst);
+    const operand_ty = sema.typeOf(operand);
+    if (operand_ty.isGenericPoison()) return Air.internedToRef(.generic_poison_type);
+    if (operand_ty.zigTypeTag(sema.pt.zcu) == .type) {
+        const operand_src = block.builtinCallArgSrc(pl_node.src_node, 0);
+        const queried_ty = try sema.analyzeAsType(&type_query_block, operand_src, operand);
+        return Air.internedToRef(queried_ty.toIntern());
+    }
+    return Air.internedToRef(operand_ty.toIntern());
 }
 
 fn zirTypeofLog2IntType(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -22638,7 +22694,7 @@ fn zirFieldTypeRef(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileErro
     const extra = sema.code.extraData(Zir.Inst.FieldTypeRef, inst_data.payload_index).data;
     const ty_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const field_src = block.builtinCallArgSrc(inst_data.src_node, 1);
-    const aggregate_ty = try sema.resolveType(block, ty_src, extra.container_type);
+    const aggregate_ty = try sema.resolveTypeQueryOperand(block, ty_src, extra.container_type, "@FieldType");
     const field_name = try sema.resolveConstStringIntern(block, field_src, extra.field_name, .{ .simple = .field_name });
     return sema.fieldType(block, aggregate_ty, field_name, field_src, ty_src);
 }
@@ -22751,7 +22807,7 @@ fn zirAlignOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air
     const zcu = sema.pt.zcu;
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const operand_src = block.builtinCallArgSrc(inst_data.src_node, 0);
-    const ty = try sema.resolveType(block, operand_src, inst_data.operand);
+    const ty = try sema.resolveTypeQueryOperand(block, operand_src, inst_data.operand, "@alignOf");
     if (ty.isNoReturn(zcu)) {
         return sema.fail(block, operand_src, "no align available for type '{f}'", .{ty.fmt(sema.pt)});
     }
@@ -24299,7 +24355,7 @@ fn zirTypeName(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Ai
 
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].un_node;
     const ty_src = block.builtinCallArgSrc(inst_data.src_node, 0);
-    const ty = try sema.resolveType(block, ty_src, inst_data.operand);
+    const ty = try sema.resolveTypeQueryOperand(block, ty_src, inst_data.operand, "@typeName");
 
     const type_name = try ip.getOrPutStringFmt(sema.gpa, pt.tid, "{f}", .{ty.fmt(pt)}, .no_embedded_nulls);
     return sema.addNullTerminatedStrLit(type_name);
@@ -25526,24 +25582,24 @@ fn zirBitReverse(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!
 }
 
 fn zirBitOffsetOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const offset = try sema.bitOffsetOf(block, inst);
+    const offset = try sema.bitOffsetOf(block, inst, "@bitOffsetOf");
     return sema.pt.intRef(.comptime_int, offset);
 }
 
 fn zirOffsetOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
-    const offset = try sema.bitOffsetOf(block, inst);
+    const offset = try sema.bitOffsetOf(block, inst, "@offsetOf");
     // TODO reminder to make this a compile error for packed structs
     return sema.pt.intRef(.comptime_int, offset / 8);
 }
 
-fn bitOffsetOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!u64 {
+fn bitOffsetOf(sema: *Sema, block: *Block, inst: Zir.Inst.Index, builtin_name: []const u8) CompileError!u64 {
     const inst_data = sema.code.instructions.items(.data)[@intFromEnum(inst)].pl_node;
     const src = block.src(.{ .node_offset_bin_op = inst_data.src_node });
     const ty_src = block.builtinCallArgSrc(inst_data.src_node, 0);
     const field_name_src = block.builtinCallArgSrc(inst_data.src_node, 1);
     const extra = sema.code.extraData(Zir.Inst.Bin, inst_data.payload_index).data;
 
-    const ty = try sema.resolveType(block, ty_src, extra.lhs);
+    const ty = try sema.resolveTypeQueryOperand(block, ty_src, extra.lhs, builtin_name);
     const field_name = try sema.resolveConstStringIntern(block, field_name_src, extra.rhs, .{ .simple = .field_name });
 
     const pt = sema.pt;

@@ -2796,6 +2796,7 @@ fn addEnsureResult(gz: *GenZir, maybe_unused_result: Zir.Inst.Ref, statement: As
             .negate_wrap,
             .typeof,
             .typeof_builtin,
+            .type_query,
             .xor,
             .optional_type,
             .optional_payload_safe,
@@ -9331,7 +9332,7 @@ fn typeOf(
         typeof_scope.c_import = false;
         defer typeof_scope.unstack();
 
-        const ty_expr = try reachableExpr(&typeof_scope, &typeof_scope.base, .{ .rl = .none }, args[0], node);
+        const ty_expr = try typeOnlyOperand(&typeof_scope, args[0], node);
         if (!gz.refIsNoReturn(ty_expr)) {
             _ = try typeof_scope.addBreak(.break_inline, typeof_inst, ty_expr);
         }
@@ -9598,10 +9599,10 @@ fn builtinCall(
             return rvalue(gz, ri, result, node);
         },
         .FieldType => {
-            const ty_inst = try typeExpr(gz, scope, params[0]);
+            const container_operand = try typeQueryOperand(gz, scope, node, params[0]);
             const name_inst = try comptimeExpr(gz, scope, .{ .rl = .{ .coerced_ty = .slice_const_u8_type } }, params[1], .field_name);
             const result = try gz.addPlNode(.field_type_ref, node, Zir.Inst.FieldTypeRef{
-                .container_type = ty_inst,
+                .container_type = container_operand,
                 .field_name = name_inst,
             });
             return rvalue(gz, ri, result, node);
@@ -9676,10 +9677,10 @@ fn builtinCall(
         .disable_instrumentation => return rvalue(gz, ri, try gz.addNodeExtended(.disable_instrumentation, node), node),
         .disable_intrinsics      => return rvalue(gz, ri, try gz.addNodeExtended(.disable_intrinsics,      node), node),
 
-        .type_info   => return simpleUnOpType(gz, scope, ri, node, params[0], .type_info),
-        .size_of     => return simpleUnOpType(gz, scope, ri, node, params[0], .size_of),
-        .bit_size_of => return simpleUnOpType(gz, scope, ri, node, params[0], .bit_size_of),
-        .align_of    => return simpleUnOpType(gz, scope, ri, node, params[0], .align_of),
+        .type_info   => return simpleTypeQuery(gz, scope, ri, node, params[0], .type_info),
+        .size_of     => return simpleTypeQuery(gz, scope, ri, node, params[0], .size_of),
+        .bit_size_of => return simpleTypeQuery(gz, scope, ri, node, params[0], .bit_size_of),
+        .align_of    => return simpleTypeQuery(gz, scope, ri, node, params[0], .align_of),
 
         .int_from_ptr          => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .int_from_ptr),
         .compile_error         => return simpleUnOp(gz, scope, ri, node, .{ .rl = .{ .coerced_ty = .slice_const_u8_type } },   params[0], .compile_error),
@@ -9704,7 +9705,7 @@ fn builtinCall(
         .trunc                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .trunc),
         .round                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .round),
         .tag_name              => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .tag_name),
-        .type_name             => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .type_name),
+        .type_name             => return simpleTypeQuery(gz, scope, ri, node, params[0], .type_name),
         .Frame                 => return simpleUnOp(gz, scope, ri, node, .{ .rl = .none },                                     params[0], .frame_type),
 
         .int_from_float => return typeCast(gz, scope, ri, node, params[0], .int_from_float, builtin_name),
@@ -10088,7 +10089,7 @@ fn hasDeclOrField(
     rhs_node: Ast.Node.Index,
     tag: Zir.Inst.Tag,
 ) InnerError!Zir.Inst.Ref {
-    const container_type = try typeExpr(gz, scope, lhs_node);
+    const container_operand = try typeQueryOperand(gz, scope, node, lhs_node);
     const name = try comptimeExpr(
         gz,
         scope,
@@ -10097,7 +10098,7 @@ fn hasDeclOrField(
         if (tag == .has_decl) .decl_name else .field_name,
     );
     const result = try gz.addPlNode(tag, node, Zir.Inst.Bin{
-        .lhs = container_type,
+        .lhs = container_operand,
         .rhs = name,
     });
     return rvalue(gz, ri, result, node);
@@ -10124,7 +10125,7 @@ fn typeCast(
     return rvalue(gz, ri, result, node);
 }
 
-fn simpleUnOpType(
+fn simpleTypeQuery(
     gz: *GenZir,
     scope: *Scope,
     ri: ResultInfo,
@@ -10132,9 +10133,55 @@ fn simpleUnOpType(
     operand_node: Ast.Node.Index,
     tag: Zir.Inst.Tag,
 ) InnerError!Zir.Inst.Ref {
-    const operand = try typeExpr(gz, scope, operand_node);
+    const operand = try typeQueryOperand(gz, scope, node, operand_node);
     const result = try gz.addUnNode(tag, operand, node);
     return rvalue(gz, ri, result, node);
+}
+
+/// Evaluate the operand of a type query builtin (`@typeInfo`, `@sizeOf`, `@bitSizeOf`, `@alignOf`,
+/// `@typeName`, `@FieldType`, `@hasField`, `@hasDecl`, `@offsetOf`, `@bitOffsetOf`) as a value and
+/// yield the type the query asks about: a type value asks about itself, any other value asks about
+/// its static type, the `@TypeOf(value)` reading. The body is analyzed in a type-only block, so a
+/// runtime operand is neither evaluated nor required to be comptime-known; `Sema.zirTypeQuery`
+/// resolves the two cases. Upstream requires these operands to be types; accepting a value here
+/// is a deliberate language-surface divergence.
+fn typeQueryOperand(
+    gz: *GenZir,
+    scope: *Scope,
+    builtin_node: Ast.Node.Index,
+    operand_node: Ast.Node.Index,
+) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const type_query_inst = try gz.makeBlockInst(.type_query, builtin_node);
+
+    var type_query_scope = gz.makeSubBlock(scope);
+    type_query_scope.is_comptime = false;
+    type_query_scope.is_typeof = true;
+    type_query_scope.c_import = false;
+    defer type_query_scope.unstack();
+
+    const operand = try typeOnlyOperand(&type_query_scope, operand_node, builtin_node);
+    if (!gz.refIsNoReturn(operand)) {
+        _ = try type_query_scope.addBreak(.break_inline, type_query_inst, operand);
+    }
+    try type_query_scope.setBlockBody(type_query_inst);
+
+    try gz.instructions.append(astgen.gpa, type_query_inst);
+    return type_query_inst.toRef();
+}
+
+/// Analyze `node` in a type-only scope: the instructions produced here are discarded (Sema keeps
+/// only the type), and the analysis may re-enter an earlier source position because AstGen analyzes
+/// some declaration parts out of source order (a declaration's `align` expression is analyzed before
+/// its type). Position the cursor at the operand's first token for the duration, then put it back,
+/// so the operand's own lines are attributed normally and the enclosing analysis keeps its cursor.
+fn typeOnlyOperand(gz: *GenZir, node: Ast.Node.Index, src_node: Ast.Node.Index) InnerError!Zir.Inst.Ref {
+    const astgen = gz.astgen;
+    const saved_cursor = astgen.saveSourceCursor();
+    defer astgen.restoreSourceCursor(saved_cursor);
+    const tree = astgen.tree;
+    astgen.rewindSourceCursor(tree.tokenStart(tree.firstToken(node)));
+    return reachableExpr(gz, &gz.base, .{ .rl = .none }, node, src_node);
 }
 
 fn simpleUnOp(
@@ -10267,10 +10314,10 @@ fn offsetOf(
     rhs_node: Ast.Node.Index,
     tag: Zir.Inst.Tag,
 ) InnerError!Zir.Inst.Ref {
-    const type_inst = try typeExpr(gz, scope, lhs_node);
+    const struct_operand = try typeQueryOperand(gz, scope, node, lhs_node);
     const field_name = try comptimeExpr(gz, scope, .{ .rl = .{ .coerced_ty = .slice_const_u8_type } }, rhs_node, .field_name);
     const result = try gz.addPlNode(tag, node, Zir.Inst.Bin{
-        .lhs = type_inst,
+        .lhs = struct_operand,
         .rhs = field_name,
     });
     return rvalue(gz, ri, result, node);
@@ -14171,6 +14218,30 @@ fn countBodyLenAfterFixupsExtraRefs(astgen: *AstGen, body: []const Zir.Inst.Inde
         }
     }
     return @intCast(count);
+}
+
+/// Moves the source cursor backwards to `end`, recomputing the line and column. Re-entrant analysis
+/// (a type-only operand below the declaration's `align` expression) needs this; normal lowering
+/// always moves forward and uses `advanceSourceCursor`.
+fn rewindSourceCursor(astgen: *AstGen, end: usize) void {
+    const from: usize = astgen.source_offset;
+    if (from <= end) return;
+    const source = astgen.tree.source;
+
+    var line = astgen.source_line;
+    var i = from;
+    while (i > end) {
+        i -= 1;
+        if (source[i] == '\n') line -= 1;
+    }
+
+    var column: u32 = 0;
+    i = end;
+    while (i > 0 and source[i - 1] != '\n') : (i -= 1) column += 1;
+
+    astgen.source_offset = @intCast(end);
+    astgen.source_line = line;
+    astgen.source_column = column;
 }
 
 fn emitDbgStmt(gz: *GenZir, lc: LineColumn) !void {

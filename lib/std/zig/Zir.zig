@@ -670,6 +670,13 @@ pub const Inst = struct {
         /// Implements `@TypeOf` for one operand.
         /// Uses the `pl_node` field. Payload is `Block`.
         typeof_builtin,
+        /// Resolves the operand of a type query builtin (`@typeInfo`, `@sizeOf`, `@bitSizeOf`,
+        /// `@alignOf`, `@typeName`, `@FieldType`, `@hasField`, `@hasDecl`, `@offsetOf`,
+        /// `@bitOffsetOf`) to the type the query asks about: a type value asks about itself, any
+        /// other value asks about its static type. The body is analyzed in a type-only block, so a
+        /// runtime operand is never evaluated.
+        /// Uses the `pl_node` field. Payload is `Block`.
+        type_query,
         /// Given a value, look at the type of it, which must be an integer type.
         /// Returns the integer type for the RHS of a shift operation.
         /// Uses the `un_node` field.
@@ -1252,6 +1259,7 @@ pub const Inst = struct {
                 .negate_wrap,
                 .typeof,
                 .typeof_builtin,
+                .type_query,
                 .xor,
                 .optional_type,
                 .optional_payload_safe,
@@ -1559,6 +1567,7 @@ pub const Inst = struct {
                 .negate_wrap,
                 .typeof,
                 .typeof_builtin,
+                .type_query,
                 .xor,
                 .optional_type,
                 .optional_payload_safe,
@@ -1920,6 +1929,7 @@ pub const Inst = struct {
                 .ptr_cast = .pl_node,
                 .truncate = .pl_node,
                 .typeof_builtin = .pl_node,
+                .type_query = .pl_node,
 
                 .has_decl = .pl_node,
                 .has_field = .pl_node,
@@ -4901,6 +4911,7 @@ fn findTrackableInner(
         .block_inline,
         .c_import,
         .typeof_builtin,
+        .type_query,
         .loop,
         => {
             const inst_data = datas[@intFromEnum(inst)].pl_node;
