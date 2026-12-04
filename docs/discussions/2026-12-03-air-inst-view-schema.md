@@ -281,9 +281,9 @@ switch (AirView.tagOf(sema, inst)) {
   tag→字段映射与 switch case 编码。它的 storage 原语（`dataPtrOf`/`setTag`/`setExtraWord`/
   `setPayload`/`appendSwitchPayload`）只给 `InstWriter` 与自身；上层只用构造面。
 - `InstWriter` 是 typed 写层：先经 `InstView.payloadAs` 读懂旧载荷，再决定新记录/新臂，自己
-  不碰 `sema.air_instructions`/`air_extra`。最小面：`setDataAs`、`setTagAs`（改 tag 与 Data
-  一起，校验新 tag 的 form）、`replaceInlineBody`、`replaceCondArm`、`replaceSwitchArm`、
-  `setZCallCleanup`。不做全量 schema 派生 writer。
+  不碰 `sema.air_instructions`/`air_extra`。最小面：`setTagAs`（只改 tag）、`setDataAs`（按
+  当前 tag 的 schema form 写 `Data`，不读旧成员）、`replaceInlineBody`、`replaceCondArm`、
+  `replaceSwitchArm`、`setZCallCleanup`。不做全量 schema 派生 writer。
 - switch 的编码只在 `AirWriter.appendSwitchPayload` 一份：`appendSwitchBr`（新建）与
   `replaceSwitchArm`（重写）共用它；`InstLoc.writeSwitchBody` 的本地编码消失。
 - 不构造长期存活 `[]*Air.Inst.Ref`：`MultiArrayList` 或 `air_extra` 的 append 都可能移动底层数组；
@@ -334,8 +334,9 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 5. **switch 编码** → `AirWriter.appendSwitchPayload`；`appendSwitchBr` 与 `replaceSwitchArm`
    共用，`InstView.Switch` 只解码。
 
-当前态与目标态的差（收尾清单见 §9）：`InstWriter`、`dataAs`、`appendSwitchPayload`、
-`childBodies`、`switchFold` 搬迁、`tagOf`/`typeOf` 包装、gate 与 `AirWriter` 硬化尚未落地。
+当前态：四模块、`dataAs`、`appendSwitchPayload`、`childBodies`/`switchFold` 搬迁、gate 与
+`AirWriter` 硬化均已落地；剩余收尾是审计红侧单测、性能水线与台账（见 §9）。`tagOf`/`typeOf`
+仍由 `AirView` 提供，未单独包一层。
 
 ## 4. 单点：把什么收敛，哪里仍然需要 gate
 
@@ -579,8 +580,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   边界钉住：`air_extra` 的词表只在拥有它的层被取，别名也在“取表”处就被拦下，保留位原地写走
   `AirWriter.setExtraWord`。固定容器的读点已改成 `InstView.childBodies` 的软解码；`z_call` 的
   cleanup 头仍在这里按窗口审计（坏载荷降级而非视图内 panic），是 `payload_readers` 的函数例外。
-- raw 读取只剩 switch 编码器一处：`InstLoc.writeSwitchBody` 的 `unwrapSwitch`（case 项与提示
-  权重是语义比较，不是载荷窗口）；switch 表编码抽到 `AirWriter.appendSwitchPayload` 后删除。
+- raw 读取已清零：switch 表编码抽到 `AirWriter.appendSwitchPayload`，`InstLoc.writeSwitchBody`
+  与其 `unwrapSwitch` 删除；改写走 `InstWriter.replaceSwitchArm` + typed payload。
 - z 三头已建模：`z_label`/`z_br`/`z_cond_br` 分别是 `ty_pl_z_label`/`ty_pl_z_br`/
   `pl_op_z_cond_br`（`Air.ZLabel`、别名 `ZBr`、`Air.ZCondBr`），`EmittedBody` 的 4 处
   `headerOf` 改 `payloadAs`；`air-data` 删除“未建模记录可 raw 读”的口子，未建模记录的 raw 读
@@ -598,7 +599,7 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   读/写轴）。
 - switch 全迁 typed：`payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody`；`switchFold` 搬
   `InstView`；编码抽 `AirWriter.appendSwitchPayload`，`appendSwitchBr` 与
-  `InstWriter.replaceSwitchArm` 共用；`InstLoc.writeSwitchBody` 消失。
+  `InstWriter.replaceSwitchArm` 共用；`InstLoc.writeSwitchBody` 已删除。
 - z 三头进 `PayloadForm`（`z_label`/`z_br`/`z_cond_br`）；`EmittedBody` 4 处 `headerOf` 改
   `payloadAs`；`air-data` 删除“未建模记录可 raw 读”的口子。
 - 软解码搬 `InstView`：`childrenOf` → `childBodies`（带 reason），`BodyTree.walkBody` 不再保留

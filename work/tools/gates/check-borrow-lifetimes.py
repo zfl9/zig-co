@@ -333,8 +333,6 @@ def main() -> int:
         ("air_extra.items", 1),
         ("air_extra.items[", 1),
         ("AirView.of(", 1),
-        (".unwrapSwitch(", 1),
-        (".iterateCases(", 1),
         (".valueIterator(", 1),
         (".items;", 1),
         ("addExtra(", 1),

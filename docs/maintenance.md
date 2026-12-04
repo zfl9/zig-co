@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（文件根 `windowWords`/`windowAt`）、switch 校验、`childBodies` 软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（文件根 `windowWords`/`windowAt`）、switch 校验、`childBodies` 软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTagAs`/`setDataAs`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
@@ -49,8 +49,10 @@
 
 读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
 归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`
-尚未落地；落地后本节补它的文件职责、依赖（`InstView` + `AirWriter`）与 gate 白名单。`InstView` 收尾
-后已因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；`InstSchema` 仍是叶）。
+依赖 `InstView`（旧载荷解码）、`AirWriter`（预留/追加/原地写）、`InstSchema`（Data 成员校验）与
+`FailureChannel`；`AirWriter` 仍不 import `InstView`/`InstSchema`，`AirView` 不 import 其余三个。
+`InstView` 收尾后已因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；
+`InstSchema` 仍是叶）。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
 `Delivery.zig` 与 `PlanTables.zig` 单向分层：`PlanTables` 拥有投递表、目标类型与 store 准入，
 `Delivery` 只把目的地编译成可重放的 place 步骤（`DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`）。
@@ -723,7 +725,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 |---|---|
 | 容器枚举三处不同步 | `check-body-container-lockstep.py` |
 | 操作数走查与上游 AIR 载荷不一致 | `check-walk-lockstep.py`、`check-air-data-lockstep.py`（`InstSchema.rows` vs `Air.zig` 文档；schema 的 `DataForm` vs 上游 liveness、`PayloadForm` vs walker 的 form 臂与 `InstView.childBodies`/`InstView.payload`；`LIVENESS_SILENT` 从 `Sema.zig` 读 writer 的空槽） |
-| 消费者绕过载荷视图自解码 | `check-air-data-lockstep.py` 的 `payload_readers`（schema 建模的记录只经 `InstView.payloadAs` 读取；`air_extra` 的词表只在拥有它的层被取——视图、`AirWriter`、rollback 与两个解码表头的函数（两向对账：停止取表即红），直接 `len` 读不触及词故豁免，别名在“取表”处就红；保留位原地写经 `AirWriter.setExtraWord`） |
+| 消费者绕过载荷视图自解码 | `check-air-data-lockstep.py` 的 `payload_readers`（schema 建模的记录只经 `InstView.payloadAs` 读取；未建模记录的 raw 读同样是红；`air_extra` 的词表只在拥有它的层被取——视图、`AirWriter`、rollback 与两个解码表头的函数（两向对账：停止取表即红），直接 `len` 读不触及词故豁免，别名在“取表”处就红；保留位原地写经 `AirWriter.setExtraWord`）、`switch_readers`（switch 只经 `payloadAs(.pl_op_switch)` 解码，重写走 `AirWriter.appendSwitchPayload`，不再有 `unwrapSwitch` 例外）、`append_inst_literals`（直接 `appendInst` 的字面 tag 与 Data 成员必须与 schema 行一致） |
 | emitter 把不认识的 tag 当叶子透传 | `check-tag-placement.py`、`check-terminator-arms.py` |
 | 新挂起点/边漏接 | `alloc-storage-reach`、`live-across-suspend-reach` 的精确计数；`alloc-*` 钉子 |
 | 地址分类方向写反 | `check-alloc-storage-reach.py` 的正反例与 `address_escape` 断言 |

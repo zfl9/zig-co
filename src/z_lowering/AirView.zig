@@ -40,7 +40,7 @@ pub fn windowFits(total: usize, start: usize, len: usize) bool {
 /// table is caught instead of decoding the neighbouring bytes as a length. A mismatch is not a
 /// program shape: Sema wrote the offset, so it means the two layers disagree about words, which
 /// `abortCompilation` reports with the instruction that named it.
-pub fn assertHeaderFits(
+fn assertHeaderFits(
     sema: *const Sema,
     inst: Air.Inst.Index,
     offset: u32,

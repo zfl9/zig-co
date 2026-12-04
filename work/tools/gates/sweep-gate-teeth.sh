@@ -839,6 +839,20 @@ PY
 expect_red airdata_unmodeled 'no payload form models it' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_unmodeled/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
+# air-data lockstep: a literal `appendInst` names a tag and a Data member side by side. The pair is
+# type-checked only as two fields, so a wrong member keeps compiling; the schema row is the ledger.
+clone_lowering airdata_append_literal
+python3 - "$T/airdata_append_literal/z_lowering/TaskDrive.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = """    const terminal_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .ty_pl = .{"""
+assert t.count(old) == 1
+new = """    const terminal_block_inst = try writer.appendInst(.{ .tag = .block, .data = .{ .pl_op = .{"""
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_append_literal 'appends block with data pl_op, schema names ty_pl' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_append_literal/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
 # 2d. air-data lockstep: a consumer takes a slice of the shared extra table, which no window
 # proved; the same words are reachable through the decoded handle.
 clone_lowering airdata_extra
@@ -909,20 +923,6 @@ p.write_text(t.replace(old, new, 1))
 PY
 expect_red airdata_switch 'reads switch cases with unwrapSwitch' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_switch/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
-
-# 2k. air-data lockstep, green side: the encoder may keep (or add) its raw decode; the allowlist
-# is the function, not one blessed call site.
-clone_lowering airdata_switch_raw
-python3 - "$T/airdata_switch_raw/z_lowering/InstLoc.zig" <<'PY'
-import sys, pathlib
-p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "    const unwrapped = view.unwrapSwitch(owner);"
-assert t.count(old) == 1
-new = old + "\n    const probe_switch = view.unwrapSwitch(owner);\n    _ = probe_switch;"
-p.write_text(t.replace(old, new, 1))
-PY
-expect_green airdata_switch_raw python3 "$TOOLS/check-air-data-lockstep.py" \
-    "$T/airdata_switch_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
 # 2h. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
 # form. The read is type-checked (the member exists), so only the gate can see that the member came

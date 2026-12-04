@@ -325,6 +325,13 @@ pub fn payloadAs(
     return @field(decoded, @tagName(form));
 }
 
+/// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
+/// Consumers that must prove a tag's shape before writing it (the writer's `setDataAs`) use this
+/// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
+pub fn dataFormOf(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
+    return InstSchema.dataForm(AirView.tagOf(sema, inst));
+}
+
 /// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
 /// that already knows the tag's shape names the form instead of restating the member; a tag whose
 /// row names another member is our own decode bug, so the mismatch fails loud here rather than
@@ -337,7 +344,7 @@ pub fn dataAs(
     comptime form: InstSchema.DataForm,
 ) @FieldType(Air.Inst.Data, @tagName(form)) {
     const inst_tag = AirView.tagOf(sema, inst);
-    const actual = InstSchema.dataForm(inst_tag);
+    const actual = dataFormOf(sema, inst);
     if (actual != form) {
         abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
             @tagName(inst_tag), @tagName(actual), @tagName(form), @intFromEnum(inst),
@@ -432,7 +439,7 @@ pub fn switchPayloadFits(sema: *const Sema, payload_off: u32) bool {
 
 /// Prove a complete switch payload fits before the typed `Switch` reads it. The tag is checked
 /// first: `pl_op` is the switch's own union member, and a foreign tag is a decode bug.
-pub fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
+fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
     const inst_tag = AirView.tagOf(sema, inst);
     if (inst_tag != .switch_br and inst_tag != .loop_switch_br)
         abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
@@ -935,6 +942,12 @@ const Switch = struct {
         return @enumFromInt(bits);
     }
 
+    /// Number of case records in this payload, without exposing the header fields.
+    pub fn casesLen(self: Switch) u32 {
+        self.assertLive();
+        return self.cases_len;
+    }
+
     pub fn caseCursor(self: Switch) CaseCursor {
         self.assertLive();
         return .{ .cases = self, .cursor = self.caseStart(), .index = 0 };
@@ -959,8 +972,8 @@ const SwitchCaseRecord = struct {
 
 /// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window, a simple
 /// body-index window or a switch case table gets a variant that names the references and the
-/// windows together, so a consumer cannot read the header and forget the table. The cancellation
-/// cleanup still remains `.data`; its reader keeps its own decoder. The tag is the named
+/// windows together, so a consumer cannot read the header and forget the table. Tags without a
+/// modeled shape keep `.data`. The tag is the named
 /// `InstSchema.PayloadForm`, so `payloadAs` can demand one variant by the same key the schema rows
 /// use, and the union is checked against that enum at compile time.
 const Payload = union(InstSchema.PayloadForm) {

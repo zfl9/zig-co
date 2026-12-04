@@ -17,6 +17,29 @@ const AirWriter = @This();
 
 sema: *Sema,
 
+/// Reject a slice that points into the live `air_extra` store. Every payload writer below
+/// reserves space before it reads a caller's list; a list borrowed from the same store would move
+/// with the reservation and be read as freed memory (debug fills it with 0xAA, an instruction
+/// index that names nothing). The test compares byte ranges, because the list element widths
+/// differ (`Ref`, `Index`, a range pair).
+fn overlapsExtra(comptime T: type, sema: *const Sema, values: []const T) bool {
+    if (values.len == 0) return false;
+    const items = sema.air_extra.items;
+    if (items.len == 0) return false;
+    const extra_start = @intFromPtr(items.ptr);
+    const extra_end = extra_start + items.len * @sizeOf(u32);
+    const start = @intFromPtr(values.ptr);
+    const end = start +| values.len * @sizeOf(T);
+    return start < extra_end and end > extra_start;
+}
+
+fn assertOwned(comptime T: type, sema: *const Sema, values: []const T) void {
+    if (overlapsExtra(T, sema, values))
+        abortCompilation("payload slice borrowed from air_extra (len={d} live={d})", .{
+            values.len, sema.air_extra.items.len,
+        });
+}
+
 pub fn appendInst(writer: *AirWriter, inst: Air.Inst) Zcu.SemaError!Air.Inst.Index {
     const sema = writer.sema;
     try sema.air_instructions.ensureUnusedCapacity(sema.gpa, 1);
@@ -103,6 +126,7 @@ pub fn appendCall(
     const sema = writer.sema;
     // Reserve the header and its trailing refs together: a second growth would move any slice a
     // caller took from `air_extra` before this call.
+    assertOwned(Air.Inst.Ref, sema, args);
     const payload_words = @typeInfo(Air.Call).@"struct".fields.len + args.len;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
     const call_payload = sema.addExtraAssumeCapacity(Air.Call{ .args_len = @intCast(args.len) });
@@ -228,14 +252,13 @@ pub fn appendZLabel(writer: *AirWriter, label: u32) Zcu.SemaError!Air.Inst.Index
     } } });
 }
 
-/// One case of a `switch_br` the pass lays down: the values that select it, the single-instruction
-/// body that hands control to the case's label (the caller builds the jump first), and the source
-/// prong's hint. The body is one instruction because every case here is a dispatch, not a body:
-/// the case's real instructions live under the label the jump names.
+/// One case of a `switch_br`: the values that select it, the arm's member list, and the source
+/// prong's hint. A newly built dispatch passes a one-jump body (the caller builds the jump first);
+/// a rewritten arm passes the replacement body, which may be longer.
 pub const SwitchCasePlan = struct {
     items: []const Air.Inst.Ref,
     ranges: []const [2]Air.Inst.Ref,
-    body: Air.Inst.Index,
+    body: []const Air.Inst.Index,
     hint: std.builtin.BranchHint,
 };
 
@@ -250,12 +273,12 @@ fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"stru
 
 /// Count every word the one-reservation switch payload writes. A lost range word would shift
 /// every later case, so the reservation and the writer share this one count.
-fn switchPayloadWordCount(cases: []const SwitchCasePlan) usize {
+fn switchPayloadWordCount(cases: []const SwitchCasePlan, else_body_len: usize) usize {
     const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
     const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
-    var words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + 1;
+    var words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + else_body_len;
     for (cases) |case| {
-        words += case_header_len + case.items.len + case.ranges.len * 2 + 1;
+        words += case_header_len + case.items.len + case.ranges.len * 2 + case.body.len;
     }
     return words;
 }
@@ -287,17 +310,40 @@ pub fn appendSwitchBr(
     writer: *AirWriter,
     operand: Air.Inst.Ref,
     cases: []const SwitchCasePlan,
-    else_body: Air.Inst.Index,
+    else_body: []const Air.Inst.Index,
     else_hint: std.builtin.BranchHint,
 ) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.appendSwitchPayload(cases, else_body, else_hint);
+    return writer.appendInst(.{ .tag = .switch_br, .data = .{ .pl_op = .{
+        .operand = operand,
+        .payload = payload,
+    } } });
+}
+
+/// Write one complete `Air.SwitchBr` payload and return its offset. New switches
+/// (`appendSwitchBr`) and rewritten arms (`InstWriter.replaceSwitchArm`) share this encoder, so a
+/// case header cannot be laid out by one caller and read by the other with a different width.
+/// Every list is caller-owned; the reservation below must not move the words it later copies.
+pub fn appendSwitchPayload(
+    writer: *AirWriter,
+    cases: []const SwitchCasePlan,
+    else_body: []const Air.Inst.Index,
+    else_hint: std.builtin.BranchHint,
+) Zcu.SemaError!u32 {
     const sema = writer.sema;
-    const payload_words = switchPayloadWordCount(cases);
+    for (cases) |case| {
+        assertOwned(Air.Inst.Ref, sema, case.items);
+        assertOwned([2]Air.Inst.Ref, sema, case.ranges);
+        assertOwned(Air.Inst.Index, sema, case.body);
+    }
+    assertOwned(Air.Inst.Index, sema, else_body);
+    const payload_words = switchPayloadWordCount(cases, else_body.len);
     const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
     const first_word = sema.air_extra.items.len;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
     const payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
         .cases_len = @intCast(cases.len),
-        .else_body_len = 1,
+        .else_body_len = @intCast(else_body.len),
     });
     sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
     const hint_words = sema.air_extra.items[sema.air_extra.items.len - hint_bags ..];
@@ -307,22 +353,19 @@ pub fn appendSwitchBr(
         sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(.{
             .items_len = @intCast(case.items.len),
             .ranges_len = @intCast(case.ranges.len),
-            .body_len = 1,
+            .body_len = @intCast(case.body.len),
         }));
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.items));
         sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.ranges));
-        sema.air_extra.appendAssumeCapacity(@intFromEnum(case.body));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.body));
     }
-    sema.air_extra.appendAssumeCapacity(@intFromEnum(else_body));
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
     // A payload is read back as consecutive words, so a gap in the middle of one is worse than
     // a wrong value: it silently hands the reader whatever the other writer parked there. The
     // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
     // stretch is measured here instead.
     alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap", .{});
-    return writer.appendInst(.{ .tag = .switch_br, .data = .{ .pl_op = .{
-        .operand = operand,
-        .payload = payload,
-    } } });
+    return payload;
 }
 
 // z-dialect: append z_br (static direct jump; void result; the label number lives in the
@@ -364,21 +407,35 @@ pub fn appendCondBr(
     then_body: []const Air.Inst.Index,
     else_body: []const Air.Inst.Index,
 ) Zcu.SemaError!Air.Inst.Index {
+    const payload = try writer.appendCondPayload(then_body, else_body, .{});
+    return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
+        .operand = cond,
+        .payload = payload,
+    } } });
+}
+
+/// Write one complete `Air.CondBr` payload and return its offset. `appendCondBr` and
+/// `InstWriter.replaceCondArm` share this encoding; both body lists must be caller-owned so the
+/// reservation cannot move the words the second append copies.
+pub fn appendCondPayload(
+    writer: *AirWriter,
+    then_body: []const Air.Inst.Index,
+    else_body: []const Air.Inst.Index,
+    branch_hints: Air.CondBr.BranchHints,
+) Zcu.SemaError!u32 {
     const sema = writer.sema;
-    // One reservation covers the header and both bodies for the same reason as `appendCall`.
+    assertOwned(Air.Inst.Index, sema, then_body);
+    assertOwned(Air.Inst.Index, sema, else_body);
     const payload_words = @typeInfo(Air.CondBr).@"struct".fields.len + then_body.len + else_body.len;
     try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
     const payload = sema.addExtraAssumeCapacity(Air.CondBr{
         .then_body_len = @intCast(then_body.len),
         .else_body_len = @intCast(else_body.len),
-        .branch_hints = .{},
+        .branch_hints = branch_hints,
     });
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_body));
     sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
-    return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
-        .operand = cond,
-        .payload = payload,
-    } } });
+    return payload;
 }
 
 /// Mutable handle to one instruction's data payload (write counterpart of `AirView.dataOf`; take it
@@ -424,6 +481,7 @@ pub fn setPayload(sema: *Sema, inst: Air.Inst.Index, payload: u32) void {
 /// slice is read. Every caller passes an owned list (a caller-built body or a stack literal).
 fn appendBodyWords(sema: *Sema, members: []const Air.Inst.Index) Zcu.SemaError!u32 {
     const gpa = sema.gpa;
+    assertOwned(Air.Inst.Index, sema, members);
     // Reserve the header and its members together: a second growth would move a slice a caller
     // took from `air_extra` before this call.
     const payload_words = @typeInfo(Air.Block).@"struct".fields.len + members.len;
@@ -440,10 +498,47 @@ pub fn setBlockBody(sema: *Sema, owner: Air.Inst.Index, members: []const Air.Ins
     setPayload(sema, owner, try appendBodyWords(sema, members));
 }
 
+pub fn setInlineBlockBody(
+    writer: *AirWriter,
+    owner: Air.Inst.Index,
+    func: @FieldType(Air.DbgInlineBlock, "func"),
+    members: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const sema = writer.sema;
+    assertOwned(Air.Inst.Index, sema, members);
+    const payload_words = AirView.headerWordCount(Air.DbgInlineBlock) + members.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.DbgInlineBlock{
+        .func = func,
+        .body_len = @intCast(members.len),
+    });
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(members));
+    setPayload(sema, owner, payload);
+}
+
 pub fn setMainBody(writer: *AirWriter, body: []const Air.Inst.Index) Zcu.SemaError!void {
     const sema = writer.sema;
+    const main_index = @intFromEnum(Air.ExtraIndex.main_block);
+    if (main_index >= sema.air_extra.items.len)
+        abortCompilation("main block slot absent: live={d}", .{sema.air_extra.items.len});
     const payload = try appendBodyWords(sema, body);
-    sema.air_extra.items[@intFromEnum(Air.ExtraIndex.main_block)] = payload;
+    sema.air_extra.items[main_index] = payload;
+}
+
+/// Re-point a `z_call`'s cleanup range after appending its replacement members. The caller proves
+/// the site's header (an `Air.ZCall` at `payload`) before this call; the range pair is written in
+/// place so a snapshot prefix restores it. The replacement must be caller-owned.
+pub fn setZCallCleanup(
+    writer: *AirWriter,
+    payload: u32,
+    replacement: []const Air.Inst.Index,
+) Zcu.SemaError!void {
+    const sema = writer.sema;
+    assertOwned(Air.Inst.Index, sema, replacement);
+    const off: u32 = @intCast(sema.air_extra.items.len);
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, replacement.len);
+    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
+    Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
 }
 
 /// Which rewrite handed an `alloc` address to a store. The set is closed so a new context is
@@ -478,14 +573,14 @@ pub fn logAllocStore(sema: *Sema, rhs: Air.Inst.Ref, context: StoreContext) void
 test "switch payload word count pins each case span" {
     const one_range = [_][2]Air.Inst.Ref{.{ .none, .none }};
     const two_ranges = [_][2]Air.Inst.Ref{ .{ .none, .none }, .{ .none, .none } };
-    const body: Air.Inst.Index = @enumFromInt(0);
+    const body = [_]Air.Inst.Index{@enumFromInt(0)};
     const cases = [_]SwitchCasePlan{
-        .{ .items = &.{}, .ranges = &.{}, .body = body, .hint = .none },
-        .{ .items = &.{.none}, .ranges = &one_range, .body = body, .hint = .none },
-        .{ .items = &.{ .none, .none }, .ranges = &two_ranges, .body = body, .hint = .none },
+        .{ .items = &.{}, .ranges = &.{}, .body = &body, .hint = .none },
+        .{ .items = &.{.none}, .ranges = &one_range, .body = &body, .hint = .none },
+        .{ .items = &.{ .none, .none }, .ranges = &two_ranges, .body = &body, .hint = .none },
     };
     // Header (2) + one hint bag + else body (1) + case words (4 + 7 + 10).
-    try std.testing.expectEqual(@as(usize, 25), switchPayloadWordCount(&cases));
+    try std.testing.expectEqual(@as(usize, 25), switchPayloadWordCount(&cases, 1));
 }
 
 test "switch hint bags include the else prong" {
@@ -494,10 +589,11 @@ test "switch hint bags include the else prong" {
     try std.testing.expectEqual(@as(u5, 0), switchHintShift(10));
     try std.testing.expectEqual(@as(u5, 0), switchHintShift(20));
     var cases: [20]SwitchCasePlan = undefined;
-    for (&cases) |*case| case.* = .{ .items = &.{}, .ranges = &.{}, .body = @enumFromInt(0), .hint = .none };
-    try std.testing.expectEqual(@as(usize, 40), switchPayloadWordCount(cases[0..9]));
-    try std.testing.expectEqual(@as(usize, 45), switchPayloadWordCount(cases[0..10]));
-    try std.testing.expectEqual(@as(usize, 86), switchPayloadWordCount(cases[0..20]));
+    const body = [_]Air.Inst.Index{@enumFromInt(0)};
+    for (&cases) |*case| case.* = .{ .items = &.{}, .ranges = &.{}, .body = &body, .hint = .none };
+    try std.testing.expectEqual(@as(usize, 40), switchPayloadWordCount(cases[0..9], 1));
+    try std.testing.expectEqual(@as(usize, 45), switchPayloadWordCount(cases[0..10], 1));
+    try std.testing.expectEqual(@as(usize, 86), switchPayloadWordCount(cases[0..20], 1));
 }
 
 // The hint bags are one layout rule shared by this writer, `Air.UnwrappedSwitch` and the front
@@ -510,4 +606,19 @@ test "AIR switch hint bags hold ten prongs and cover the else prong" {
     try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(10));
     try std.testing.expectEqual(@as(u32, 2), Air.SwitchBr.hintBagCount(19));
     try std.testing.expectEqual(@as(u32, 3), Air.SwitchBr.hintBagCount(20));
+}
+
+test "the owned-slice guard sees air_extra and only air_extra" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_extra = .empty;
+    defer sema.air_extra.deinit(gpa);
+    try sema.air_extra.appendSlice(gpa, &.{ 1, 2, 3, 4 });
+
+    const borrowed: []const Air.Inst.Index = @ptrCast(sema.air_extra.items[1..3]);
+    try std.testing.expect(overlapsExtra(Air.Inst.Index, &sema, borrowed));
+
+    const owned = [_]Air.Inst.Index{ @enumFromInt(1), @enumFromInt(2) };
+    try std.testing.expect(!overlapsExtra(Air.Inst.Index, &sema, &owned));
+    try std.testing.expect(!overlapsExtra(Air.Inst.Index, &sema, &.{}));
 }

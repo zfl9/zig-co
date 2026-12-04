@@ -487,17 +487,21 @@ pub fn emitEntryDispatch(
     defer sema.gpa.free(case_values);
     const cases = try sema.gpa.alloc(SwitchCasePlan, target_labels.len);
     defer sema.gpa.free(cases);
+    const case_bodies = try sema.gpa.alloc(Air.Inst.Index, target_labels.len);
+    defer sema.gpa.free(case_bodies);
     for (target_labels, 0..) |target_label, index| {
         const case_int = try sema.pt.intValue(pc_ty, index);
         case_values[index] = Air.internedToRef(case_int.toIntern());
+        case_bodies[index] = try writer.appendZBr(target_label);
         cases[index] = .{
             .items = case_values[index..][0..1],
             .ranges = &.{},
-            .body = try writer.appendZBr(target_label),
+            .body = case_bodies[index..][0..1],
             .hint = .none,
         };
     }
-    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, out_of_range, .none);
+    const else_body = [_]Air.Inst.Index{out_of_range};
+    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, &else_body, .none);
     return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
 }
 

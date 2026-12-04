@@ -10,6 +10,7 @@ const AirChecks = @import("./AirChecks.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const InstWriter = @import("./InstWriter.zig");
 const BodyPrologue = @import("./BodyPrologue.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmittedBody = @import("./EmittedBody.zig");
@@ -200,8 +201,8 @@ fn lowerZTaskInst(
     try BodyTree.collectTaggedMembers(sema, body_tree, .z_task, &task_insts, gpa);
     for (task_insts.items) |inst| {
         const ty = InstView.dataAs(sema, inst, .ty_op).ty;
-        AirWriter.setTag(sema, inst, .bitcast);
-        AirWriter.dataPtrOf(sema, inst).* = .{ .ty_op = .{ .ty = ty, .operand = task_arg.toRef() } };
+        InstWriter.setTagAs(sema, inst, .bitcast);
+        InstWriter.setDataAs(sema, inst, .ty_op, .{ .ty = ty, .operand = task_arg.toRef() });
     }
 }
 

@@ -798,18 +798,23 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         // switch re-execute, so a `continue` needs no second copy of the case plan.
         const plan_cases = try self.gpa.alloc(SwitchCasePlan, switch_plan.cases.items.len);
         defer self.gpa.free(plan_cases);
-        for (plan_cases, switch_plan.cases.items) |*plan_case, case| {
+        // The jumps are built before the switch payload: that payload is written in one reserved
+        // stretch. Each case body is one jump, so the body words are a one-element slice of this
+        // array.
+        const plan_bodies = try self.gpa.alloc(Air.Inst.Index, switch_plan.cases.items.len);
+        defer self.gpa.free(plan_bodies);
+        for (plan_cases, switch_plan.cases.items, 0..) |*plan_case, case, index| {
+            plan_bodies[index] = try self.writer.appendZBr(self.bodyLabel(case.body_id));
             plan_case.* = .{
                 .items = switch_plan.case_items.items[case.item_start..][0..case.item_count],
                 .ranges = switch_plan.case_ranges.items[case.range_start..][0..case.range_count],
-                // The jump is built here, before the switch payload: that payload is
-                // written in one reserved stretch.
-                .body = try self.writer.appendZBr(self.bodyLabel(case.body_id)),
+                .body = plan_bodies[index..][0..1],
                 .hint = case.hint,
             };
         }
         const else_jump = try self.writer.appendZBr(self.bodyLabel(switch_plan.else_body_id));
-        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, else_jump, switch_plan.else_hint));
+        const else_body = [_]Air.Inst.Index{else_jump};
+        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, &else_body, switch_plan.else_hint));
     }
     for (switch_plan.cases.items) |case| {
         try self.emitBody(case.body_id, join);

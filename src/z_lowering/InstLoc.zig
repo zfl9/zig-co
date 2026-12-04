@@ -18,6 +18,7 @@ const Sema = @import("../Sema.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const AirWriter = @import("./AirWriter.zig");
+const InstWriter = @import("./InstWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstView = @import("./InstView.zig");
@@ -327,26 +328,13 @@ fn valueContainerBody(sema: *const Sema, inst: Air.Inst.Index) BodyRef {
 }
 
 /// Write back the single body a container instruction owns (new payload re-pointed, old body
-/// orphaned). An inlined body's `func` travels with the rewrite: it names the function the body
-/// came from for debug info, so dropping it would silently change what the AIR says.
-///
-/// The `@intCast` into a `u32` body length is the AIR payload's own width (`Air.Block.payload` and
-/// `Air.DbgInlineBlock` both hold a `u32` offset), so a longer member list has no representation
-/// to truncate into: `air_extra` could not hold one past `maxInt(u32)`.
+/// orphaned). The inline form keeps its `func`: it names the function the body came from for debug
+/// info, and `InstWriter.replaceInlineBody` carries it into the new record. The block and loop forms
+/// share `AirWriter.setBlockBody`; both encoders assert that the replacement is caller-owned before
+/// the reservation can move it.
 fn writeValueContainerBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
-    const gpa = sema.gpa;
     if (AirView.tagOf(sema, owner) == .dbg_inline_block) {
-        const func = InstView.payloadAs(sema, owner, .ty_pl_dbg_inline_block).func;
-        // One reservation for the header and the members: a second growth would move the store
-        // between the two appends and leave the header describing a shorter body.
-        try sema.air_extra.ensureUnusedCapacity(gpa, AirView.headerWordCount(Air.DbgInlineBlock) + replacement.len);
-        const new_extra = sema.addExtraAssumeCapacity(Air.DbgInlineBlock{
-            .func = func,
-            .body_len = @intCast(replacement.len),
-        });
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-        AirWriter.setPayload(sema, owner, new_extra);
-        return;
+        return InstWriter.replaceInlineBody(sema, owner, replacement);
     }
     try AirWriter.setBlockBody(sema, owner, replacement);
 }
@@ -407,41 +395,19 @@ fn abortTryBodyNotLocatable() noreturn {
 }
 
 /// Re-point a cleanup at a replacement member list. The members are appended (the old ones stay
-/// behind, orphaned, exactly as a rewritten container body leaves its old payload behind) and the
-/// site's own payload is re-pointed at the new range. That write is an in-place word pair below any
-/// `AirSnapshot` extra length, so a rollback restores the previous range by restoring the prefix --
-/// which is why the pair belongs to the instruction instead of a table beside the AIR. The site
-/// itself is never turned into a no-op afterwards: `replaceZWithNoOp` only rewrites the drive z
-/// instructions, and every expansion runs before the emitter reads the payload.
-///
-/// The `@intCast`s into the pair are `Air.ZCall`'s own width (`cleanup_off`/`cleanup_len` are
-/// `u32`), so a longer range has no representation to truncate into.
+/// behind, orphaned) and the site's own payload is re-pointed at the new range; that write is an
+/// in-place pair below any `AirSnapshot` extra length, so a rollback restores the previous range by
+/// restoring the prefix. `InstWriter.setZCallCleanup` proves the site header before the write.
 fn writeCleanupBody(sema: *Sema, owner: Air.Inst.Index, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
-    const gpa = sema.gpa;
     assertOwnerTag(sema, owner, &.{.z_call}, .cleanup_body);
-    // The pair below is written in place, so an offset outside the table would corrupt the words
-    // after it instead of failing at a read. Prove the four header words before the write.
-    const payload = InstView.dataAs(sema, owner, .ty_pl).payload;
-    AirView.assertHeaderFits(sema, owner, payload, AirView.headerWordCount(Air.ZCall));
-    // The offset is a value, so it can be taken before the append that may move the store.
-    const off: u32 = @intCast(sema.air_extra.items.len);
-    try sema.air_extra.ensureUnusedCapacity(gpa, replacement.len);
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(replacement));
-    // After the append: the setter takes the live list, never a slice taken before it.
-    Air.setZCallCleanupRange(&sema.air_extra, payload, .{ .off = off, .len = @intCast(replacement.len) });
+    return InstWriter.setZCallCleanup(sema, owner, replacement);
 }
 
-/// Write back one arm of a switch: the whole payload is re-serialized (hint bags copied verbatim,
-/// every case's items and ranges, the replaced arm at its new length, the else body last), then the
-/// instruction's payload is re-pointed and the old payload left orphaned. A body sits inline in
-/// front of every arm that follows it, so a rewrite that changed one body's length cannot be
-/// patched in place. The reservation is taken before anything is borrowed, and every append after
-/// it is AssumeCapacity, so the source words stay put while the new payload is written.
-///
-/// `body_kind` must name a switch body (`.case_body` or `.switch_else_body`) and `case_idx` must be
-/// the arm that body names: `null` for the else prong, a case index for a case prong. Any other
-/// pairing is a caller bug and fails loud before the payload is touched. The `@intCast`s into the
-/// `u32` payload words are the AIR's own widths (`Air.SwitchBr` and `.Case` hold `u32` lengths).
+/// Write back one arm of a switch. `body_kind` must name a switch body (`.case_body` or
+/// `.switch_else_body`) and `case_idx` must be the arm that body names: `null` for the else prong, a
+/// case index for a case prong. Any other pairing is a caller bug and fails loud before the payload
+/// is touched; `InstWriter.replaceSwitchArm` then rebuilds the whole case table from the typed
+/// payload.
 fn writeSwitchBody(
     sema: *Sema,
     owner: Air.Inst.Index,
@@ -449,7 +415,6 @@ fn writeSwitchBody(
     case_idx: ?u32,
     replacement: []const Air.Inst.Index,
 ) Zcu.SemaError!void {
-    const gpa = sema.gpa;
     switch (body_kind) {
         .case_body => if (case_idx == null) abortCompilation(
             "a switch case body needs its case index: owner={d}",
@@ -462,64 +427,7 @@ fn writeSwitchBody(
         else => abortCompilation("switch body kind expected, found {s}", .{@tagName(body_kind)}),
     }
     assertOwnerTag(sema, owner, &.{ .switch_br, .loop_switch_br }, body_kind);
-    // The complete payload is proven once, before the sizing walk. The writing walk below reads
-    // the same records after the reservation, but the table only grows, so the proof stands.
-    InstView.assertSwitchPayloadFits(sema, owner);
-    // The view copies the extra table's pointer and length, so it is only good until something can
-    // move that store: the sizing walk below is read-only, and the writing walk re-derives the view
-    // after the reservation. Every append after that is AssumeCapacity, so the store stays put.
-    const view = AirView.of(sema);
-    const unwrapped = view.unwrapSwitch(owner);
-    // The bag count is `Air.SwitchBr`'s layout rule (ten prongs of three bits per word, the else
-    // prong last), shared with `Air.UnwrappedSwitch`, `Air.Legalize` and the front end's writer: a
-    // second copy here would drift the moment the packing changed.
-    const hint_bag_count: usize = Air.SwitchBr.hintBagCount(unwrapped.cases_len);
-    // One walk to size the reservation and find the arm being replaced, a second to write.
-    var rebuilt_words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len +
-        hint_bag_count + unwrapped.else_body_len;
-    var replaced_old_len: ?usize = null;
-    var case_iter = unwrapped.iterateCases();
-    while (case_iter.next()) |switch_case| {
-        rebuilt_words += @typeInfo(Air.SwitchBr.Case).@"struct".fields.len +
-            switch_case.items.len + switch_case.ranges.len * 2 + switch_case.body.len;
-        if (case_idx == switch_case.idx) replaced_old_len = switch_case.body.len;
-    }
-    if (body_kind == .switch_else_body) replaced_old_len = unwrapped.else_body_len;
-    const old_len = replaced_old_len orelse abortCompilation(
-        "the arm to rewrite is not an arm of its switch: owner={d} case_idx={?d}",
-        .{ @intFromEnum(owner), case_idx },
-    );
-    try sema.air_extra.ensureUnusedCapacity(gpa, rebuilt_words - old_len + replacement.len);
-    // Every append below is AssumeCapacity against that reservation, so none of them can move the
-    // store again; the view is still re-derived, because the reservation itself may have.
-    const rebuilt_view = AirView.of(sema);
-    // Same payload as above; the reservation grew the table, so every window still fits.
-    const rebuilt = rebuilt_view.unwrapSwitch(owner);
-    // The branch count does not change, so every packed weight still names the same edge.
-    const hints = rebuilt_view.extra.items[rebuilt.branch_hints_start..][0..hint_bag_count];
-    const new_payload = sema.addExtraAssumeCapacity(Air.SwitchBr{
-        .cases_len = rebuilt.cases_len,
-        .else_body_len = @intCast(if (body_kind == .switch_else_body) replacement.len else rebuilt.else_body_len),
-    });
-    for (hints) |bag| sema.air_extra.appendAssumeCapacity(bag);
-    var write_iter = rebuilt.iterateCases();
-    while (write_iter.next()) |switch_case| {
-        const body = if (case_idx == switch_case.idx) replacement else switch_case.body;
-        _ = sema.addExtraAssumeCapacity(Air.SwitchBr.Case{
-            .items_len = @intCast(switch_case.items.len),
-            .ranges_len = @intCast(switch_case.ranges.len),
-            .body_len = @intCast(body.len),
-        });
-        for (switch_case.items) |item| sema.air_extra.appendAssumeCapacity(@intFromEnum(item));
-        for (switch_case.ranges) |range| {
-            sema.air_extra.appendAssumeCapacity(@intFromEnum(range[0]));
-            sema.air_extra.appendAssumeCapacity(@intFromEnum(range[1]));
-        }
-        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(body));
-    }
-    const else_body = if (body_kind == .switch_else_body) replacement else write_iter.elseBody();
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_body));
-    AirWriter.setPayload(sema, owner, new_payload);
+    return InstWriter.replaceSwitchArm(sema, owner, case_idx, replacement);
 }
 
 /// Write back the owner body (new payload re-pointed, old body orphaned; cond arms
@@ -537,7 +445,7 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
         .block_body, .loop_body, .inline_body => {
             return writeValueContainerBody(sema, bodyOwner(location), replacement);
         },
-        .then_body, .else_body => return writeCondArmBody(sema, location, replacement),
+        .then_body, .else_body => return writeCondArmBody(sema, bodyOwner(location), location, replacement),
         .case_body, .switch_else_body => {
             return writeSwitchBody(sema, bodyOwner(location), location.body_kind, switchCaseOf(location), replacement);
         },
@@ -549,44 +457,12 @@ pub fn writeBodyAt(sema: *Sema, location: InstLoc, replacement: []const Air.Inst
     }
 }
 
-/// Write back one cond arm: both arms are re-serialized into a fresh payload (then before else,
-/// order unchanged) because the replaced one sits inline in front of the other, so a length change
-/// cannot be patched in place. `location.body_kind` is `.then_body` or `.else_body` -- the caller's
-/// switch arm has already excluded the rest.
-fn writeCondArmBody(sema: *Sema, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
-    const gpa = sema.gpa;
-    const owner = bodyOwner(location);
-    const in_then = location.body_kind == .then_body;
+/// Write back one cond arm. Both arms are re-serialized because the replaced one sits inline in
+/// front of the other; `InstWriter.replaceCondArm` copies the untouched arm out of the old payload
+/// before the reservation can move it.
+fn writeCondArmBody(sema: *Sema, owner: Air.Inst.Index, location: InstLoc, replacement: []const Air.Inst.Index) Zcu.SemaError!void {
     assertOwnerTag(sema, owner, &.{.cond_br}, location.body_kind);
-    // The decode hands the arms over as offset handles, and the hints as a value, so the
-    // reservation below needs no borrow: a slice taken before it would dangle once the array
-    // grows, and reading it back would splice freed memory into the body (debug fills freed memory
-    // with 0xAA, an instruction index that names nothing). Every append after the reservation is
-    // AssumeCapacity.
-    const cond = InstView.payloadAs(sema, owner, .pl_op_cond_br);
-    const hints = cond.branch_hints;
-    // One `usize` copy of each arm length: the member offsets below are `usize` arithmetic on a
-    // `u32` field, and the reservation needs the numbers before anything is borrowed.
-    const old_then_len: usize = cond.then_body.len;
-    const old_else_len: usize = cond.else_body.len;
-    try sema.air_extra.ensureUnusedCapacity(
-        gpa,
-        AirView.headerWordCount(Air.CondBr) + replacement.len + (if (in_then) old_else_len else old_then_len),
-    );
-    const other_arm: BodyRef = if (in_then) cond.else_body else cond.then_body;
-    // Derived after the last growth: no append below can move the store (they are all
-    // AssumeCapacity against the reservation above), so these immediates stay exact (see BodyRef
-    // held_slice).
-    const then_arm: []const Air.Inst.Index = if (in_then) replacement else other_arm.get();
-    const else_arm: []const Air.Inst.Index = if (in_then) other_arm.get() else replacement;
-    const new_cond_extra = sema.addExtraAssumeCapacity(Air.CondBr{
-        .then_body_len = @intCast(then_arm.len),
-        .else_body_len = @intCast(else_arm.len),
-        .branch_hints = hints,
-    });
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(then_arm));
-    sema.air_extra.appendSliceAssumeCapacity(@ptrCast(else_arm));
-    AirWriter.setPayload(sema, owner, new_cond_extra);
+    return InstWriter.replaceCondArm(sema, owner, location.body_kind == .then_body, replacement);
 }
 
 /// Splice the owner body (insert items after pos; main body, block/loop/inlined bodies, cond
@@ -626,8 +502,8 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 /// The tag and its payload word are written through `AirView`, the single write point for both
 /// tables: a direct write here would be the one mutation the borrow and view gates cannot see.
 pub fn replaceZWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
-    AirWriter.setTag(sema, z_inst, .dbg_empty_stmt);
-    AirWriter.dataPtrOf(sema, z_inst).* = .{ .no_op = {} };
+    InstWriter.setTagAs(sema, z_inst, .dbg_empty_stmt);
+    InstWriter.setDataAs(sema, z_inst, .no_op, {});
 }
 
 test "an expansion kind names one z instruction family" {
@@ -667,8 +543,9 @@ test "two locations share a body only with the same owner, kind and key" {
 }
 
 test "a located switch arm names the case the write-back replaces" {
-    // `switchCaseOf` is what turns the key back into the index `writeSwitchBody` compares against
-    // `SwitchBr.Case.idx` and `BodyTree.switchArmOf` matches. A case must answer its own index, the
+    // `switchCaseOf` is what turns the key back into the index `BodyTree.switchArmOf` matches and
+    // `InstWriter.replaceSwitchArm` replaces; a case must answer its own index, the else prong
+    // must answer "no case" rather than case 0, and a non-switch body has no case at all. A case must answer its own index, the
     // else prong must answer "no case" rather than case 0, and a non-switch body has no case at all.
     const owner: Air.Inst.Index = @enumFromInt(3);
     try std.testing.expectEqual(@as(?u32, 5), switchCaseOf(.{ .owner = owner, .body_kind = .case_body, .key = .{ .case_idx = 5 }, .pos = 0 }));

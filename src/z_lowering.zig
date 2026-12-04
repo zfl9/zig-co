@@ -29,6 +29,7 @@ test {
     _ = @import("z_lowering/InstLoc.zig");
     _ = @import("z_lowering/InstSchema.zig");
     _ = @import("z_lowering/InstView.zig");
+    _ = @import("z_lowering/InstWriter.zig");
     _ = @import("z_lowering/InstTable.zig");
     _ = @import("z_lowering/LoweredTry.zig");
     _ = @import("z_lowering/AllocStorage.zig");

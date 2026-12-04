@@ -18,7 +18,7 @@ Disagreement is a red gate, never a quiet default.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Five checks:
+Six checks:
   tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
       the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
       sweep over an empty set);
@@ -41,16 +41,20 @@ Five checks:
   data_readers: `AirView.dataOf` is the raw member read; only the raw view that declares it and
       the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
       mapping beside the schema, so it goes red and names `InstView.dataAs`.
-  switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`;
-      `Air.UnwrappedSwitch` stays only in the switch encoder, which re-lays the records. The
-      function allowlist is reconciled both ways, so a converted function cannot leave a line that
-      reads as a live exception.
+  switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`, and a
+      rewrite rebuilds it through the typed payload plus `AirWriter.appendSwitchPayload`; no
+      lowering function decodes `Air.UnwrappedSwitch` itself.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
       leftovers; a citation on a row Air.zig documents is a second ledger nobody reconciles.
+  append_inst_literals: a literal `appendInst(.{ .tag = .x, .data = .{ .y = ... } })` names the
+      member the schema row for `.x` activates. A typed appender is the preferred shape, but the
+      remaining direct literals still state a tag and a member side by side; a wrong pair keeps
+      compiling and reads the neighbouring bytes.
 """
 
+import re
 import sys
 from pathlib import Path
 
@@ -103,12 +107,6 @@ DATA_READER_FILES = {
     "InstView.zig", # the typed decode: `rawData` and `dataAs`
 }
 DATA_READER = "InstView.dataAs"
-
-# The raw switch decode stays where the caller must see the layout: the encoder re-lays the
-# records. Every other reader asks `InstView.payloadAs(.pl_op_switch)`.
-SWITCH_READER_FUNCTIONS = {
-    ("InstLoc.zig", "writeSwitchBody"),
-}
 
 # Reads that legitimately stay raw, and why. The modeled record set is derived from the decoder's
 # own arms, so a new payload form never needs an edit here.
@@ -401,28 +399,71 @@ def data_reader_problems(source_set):
 
 
 def switch_reader_problems(source_set):
-    """Report raw `Air.UnwrappedSwitch` reads outside the two allowlisted functions.
+    """Report raw `Air.UnwrappedSwitch` reads in the lowering pass.
 
-    The typed payload already proves the whole case table and hands out offset handles, so an
-    upper-layer raw decode restates the layout beside `InstView.Switch`.
+    The typed payload proves the whole case table and hands out offset handles; the rewrite path
+    rebuilds the table through `AirWriter.appendSwitchPayload`. A raw decode restates the layout
+    beside both, so no lowering function is exempt.
     """
     expressions = Expressions(source_set.record, source_set.source)
     whole = source_set.source.whole()
     problems = []
-    seen = set()
     for fact in expressions.calls_named(whole, "unwrapSwitch"):
         path, line = source_set.origin(fact["span"]["start"])
         function = enclosing_function(source_set.record, fact["span"]["start"])
         function_name = function["name"] if function else "<file>"
-        seen.add((path.name, function_name))
-        if (path.name, function_name) in SWITCH_READER_FUNCTIONS:
-            continue
         problems.append(
             f"{path.name}:{line}: {function_name}() reads switch cases with unwrapSwitch, "
             f"use payloadAs(.pl_op_switch)"
         )
-    for path, function_name in sorted(set(SWITCH_READER_FUNCTIONS) - seen):
-        problems.append(f"{path}: allowlisted function {function_name} no longer reads unwrapSwitch")
+    return problems
+
+
+APPEND_INST_LITERAL = re.compile(
+    r'^\.\{\.tag=\.(?P<tag>@?"[^"]+"|[A-Za-z_]\w*),'
+    r'\.data=\.\{(?P<member>\.?[A-Za-z_]\w*)'
+)
+
+
+def append_inst_problems(source_set, schema_data):
+    """Report a literal `appendInst` whose tag and `Data` member disagree.
+
+    Most instructions have a typed appender, but block placeholders, unreachable
+    terminators and a few debug/union-tag instructions are still appended from a literal. That
+    literal states the tag and the member side by side, and a wrong pair compiles: the operand
+    scans then read the member the tag does not activate. Only a literal struct with both fields
+    is checked; a computed `data` value has no pair to compare.
+    """
+    expressions = Expressions(source_set.record, source_set.source)
+    whole = source_set.source.whole()
+    problems = []
+    for fact in expressions.calls_named(whole, "appendInst"):
+        parts = expressions.parts(fact)
+        if len(parts) != 1 or not parts[0].startswith(".{"):
+            continue
+        match = APPEND_INST_LITERAL.match(parts[0])
+        if match is None:
+            continue
+        tag = normalize_tag(match.group("tag"))
+        member = match.group("member").lstrip(".")
+        expected = schema_data.get(tag)
+        if expected is None:
+            source_set.origin(fact["span"]["start"])
+            path, line = source_set.origin(fact["span"]["start"])
+            function = enclosing_function(source_set.record, fact["span"]["start"])
+            function_name = function["name"] if function else "<file>"
+            problems.append(
+                f"{path.name}:{line}: {function_name}() appends unknown tag {tag} with data {member}"
+            )
+            continue
+        if member != expected:
+            path, line = source_set.origin(fact["span"]["start"])
+            function = enclosing_function(source_set.record, fact["span"]["start"])
+            function_name = function["name"] if function else "<file>"
+            problems.append(
+                f"{path.name}:{line}: {function_name}() appends {tag} with data {member}, "
+                f"schema names {expected}"
+            )
     return problems
 
 
@@ -508,6 +549,7 @@ def main(argv: list[str]) -> int:
     problems = data_reader_problems(source_set)
     problems.extend(switch_reader_problems(source_set))
     problems.extend(payload_reader_problems(source_set, modeled))
+    problems.extend(append_inst_problems(source_set, schema))
     schema_forms = set(schema.values())
     for form in sorted(set(walk_forms) - schema_forms):
         problems.append(f"{form}: operand walk decodes a form InstSchema never assigns")
