@@ -882,6 +882,34 @@ PY
 expect_red airdata_extra_stale 'no longer takes air_extra' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_extra_stale/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
+# 2j. air-data lockstep: an upper layer reads the switch case table through the raw unwrap. The
+# typed payload proves the whole table first, so only the gate can see the second decode path.
+clone_lowering airdata_switch
+python3 - "$T/airdata_switch/z_lowering/Emitter.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);"
+assert t.count(old) == 1
+new = old + "\n    const raw_switch = AirView.of(self.sema).unwrapSwitch(inst);\n    _ = raw_switch;"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_switch 'reads switch cases with unwrapSwitch' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_switch/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
+# 2k. air-data lockstep, green side: the audit walk may keep (or add) its raw decode; the
+# allowlist is the function, not one blessed call site.
+clone_lowering airdata_switch_raw
+python3 - "$T/airdata_switch_raw/z_lowering/BodyTree.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "                const unwrapped_switch = view.unwrapSwitch(inst);"
+assert t.count(old) == 1
+new = old + "\n                const probe_switch = view.unwrapSwitch(inst);\n                _ = probe_switch;"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_green airdata_switch_raw python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_switch_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
 # 2h. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
 # form. The read is type-checked (the member exists), so only the gate can see that the member came
 # from a tag arm rather than from the schema row.

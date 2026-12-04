@@ -40,6 +40,11 @@ Five checks:
   data_readers: `AirView.dataOf` is the raw member read; only the raw view that declares it and
       the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
       mapping beside the schema, so it goes red and names `InstView.dataAs`.
+  switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`;
+      `Air.UnwrappedSwitch` stays in the two functions that must see the raw layout -- the audit
+      walk, which proves the window before decoding, and the encoder, which re-lays the records.
+      The function allowlist is reconciled both ways, so a converted function cannot leave a line
+      that reads as a live exception.
   writer_citations: a row whose member is narrower than the full payload carries a `// writer:`
       citation exactly when Air.zig documents nothing for that tag. For a narrow member the row is
       the only statement of the window's width, and a wrong row widens the scans into the slot's
@@ -98,6 +103,14 @@ DATA_READER_FILES = {
     "InstView.zig", # the typed decode: `rawData` and `dataAs`
 }
 DATA_READER = "InstView.dataAs"
+
+# The raw switch decode stays where the caller must see the layout: the audit walk checks the
+# window before it decodes, and the encoder re-lays the records. Every other reader asks
+# `InstView.payloadAs(.pl_op_switch)`.
+SWITCH_READER_FUNCTIONS = {
+    ("BodyTree.zig", "walkBody"),
+    ("InstLoc.zig", "writeSwitchBody"),
+}
 
 # Reads that legitimately stay raw, and why. The modeled record set is derived from the decoder's
 # own arms, so a new payload form never needs an edit here.
@@ -386,6 +399,32 @@ def data_reader_problems(source_set):
     return problems
 
 
+def switch_reader_problems(source_set):
+    """Report raw `Air.UnwrappedSwitch` reads outside the two allowlisted functions.
+
+    The typed payload already proves the whole case table and hands out offset handles, so an
+    upper-layer raw decode restates the layout beside `InstView.Switch`.
+    """
+    expressions = Expressions(source_set.record, source_set.source)
+    whole = source_set.source.whole()
+    problems = []
+    seen = set()
+    for fact in expressions.calls_named(whole, "unwrapSwitch"):
+        path, line = source_set.origin(fact["span"]["start"])
+        function = enclosing_function(source_set.record, fact["span"]["start"])
+        function_name = function["name"] if function else "<file>"
+        seen.add((path.name, function_name))
+        if (path.name, function_name) in SWITCH_READER_FUNCTIONS:
+            continue
+        problems.append(
+            f"{path.name}:{line}: {function_name}() reads switch cases with unwrapSwitch, "
+            f"use payloadAs(.pl_op_switch)"
+        )
+    for path, function_name in sorted(set(SWITCH_READER_FUNCTIONS) - seen):
+        problems.append(f"{path}: allowlisted function {function_name} no longer reads unwrapSwitch")
+    return problems
+
+
 def payload_reader_problems(source_set, modeled):
     """Report raw reads of a modeled payload and raw takes of `air_extra`.
 
@@ -460,6 +499,7 @@ def main(argv: list[str]) -> int:
         return 1
 
     problems = data_reader_problems(source_set)
+    problems.extend(switch_reader_problems(source_set))
     problems.extend(payload_reader_problems(source_set, modeled))
     schema_forms = set(schema.values())
     for form in sorted(set(walk_forms) - schema_forms):

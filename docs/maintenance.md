@@ -50,7 +50,7 @@
 读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
 归属、使用时机与依赖方向）见 `docs/discussions/2026-12-03-air-inst-view-schema.md` §3.6。`InstWriter.zig`
 尚未落地；落地后本节补它的文件职责、依赖（`InstView` + `AirWriter`）与 gate 白名单。`InstView` 收尾
-后会因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；`InstSchema` 仍是叶）。
+后已因 `switchFold` 增加对 `TypeFacts.zig` 的依赖（`childBodies` 不新增依赖；`InstSchema` 仍是叶）。
 `SpliceTables.zig` 是叶模块（`std`／`Air.zig`，断言原语取 `FailureChannel.zig`）：两张表的写侧（`LoadsBefore.add` 追加、`StoreByDef.set` 拒绝同一 def 的第二个 store）、查询（`get`）与释放（`deinit` 连同内层 list）归类型所有；`BodyEmission` 持有，prologue 写入，emitter 逐条铺下，`Emitter.assertSplicesLaid` 用登记总数对账已铺下的条数。
 `Delivery.zig` 与 `PlanTables.zig` 单向分层：`PlanTables` 拥有投递表、目标类型与 store 准入，
 `Delivery` 只把目的地编译成可重放的 place 步骤（`DeliveryPlace`／`DeliveryRoot`／`DeliveryStep`）。
@@ -93,7 +93,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   图若仍按 case 列表派生每条 prong 与 else 的边，就描述了没有 drive 会走的控制流，而关安全检查时 Sema
   的穷尽 switch 用的是**空 else 体**（`wantSafety()` 为假时 `else_body = &.{}`），`bodyContainerEntry` 把空体
   拼成 fall-through，那条派生边会落到可达的 join 上，“目标不可达即豁免”因此失去落点。判定只有
-  `AirView.switchFold` 一处，`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch 臂同读。
+  `InstView.switchFold` 一处，`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch 臂同读。
 - **豁免按“进入”判断，按压缩后的落点判断会漏。** 图故意没有 cancel 边，清理体的入口由发射出的 cancel
   guard 分支进入；`EmittedBody.cancelArmEnters` 因此问的是“这条转移是否进入 cleanup 子树”（从目标 body
   沿 owner 链找 cleanup 祖先，再从源 body 的祖先链确认源在子树外），而不是目标的 body kind。清理体

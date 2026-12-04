@@ -679,17 +679,11 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
                 if (try self.recordBody(else_id)) |failure| return failure;
             },
             .switch_br, .loop_switch_br => {
-                AirView.assertSwitchPayloadFits(self.sema, inst);
                 try self.recordMember(body_id, inst, &previous);
-                // Name the view: it copies the extra table's pointer and length, so the window it
-                // is good for ends at the next append (the trap `writeSwitchBody` documents).
-                // Recording appends nothing: it writes into this order's own lists, so the case
-                // slices stay borrowed from a store that does not move.
-                const view = AirView.of(self.sema);
-                const unwrapped = view.unwrapSwitch(inst);
-                var case_iter = unwrapped.iterateCases();
+                const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);
+                var case_iter = switch_payload.cases.caseCursor();
                 while (case_iter.next()) |switch_case| {
-                    const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse return .{
+                    const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse return .{
                         .body_id = body_id,
                         .inst = inst,
                         .reason = .child_body,

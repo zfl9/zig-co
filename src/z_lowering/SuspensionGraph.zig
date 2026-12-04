@@ -1101,30 +1101,25 @@ pub fn build(
                 try appendEdge(&edges, gpa, else_entry);
             },
             .switch_br, .loop_switch_br => {
-                // The case slices are borrowed from the extra table and this walk appends nothing, so the
-                // view stays valid for the whole loop (the trap `writeSwitchBody` documents). The view
-                // must be a named local: `UnwrappedSwitch` stores a pointer to it.
-                AirView.assertSwitchPayloadFits(sema, inst);
-                const view = AirView.of(sema);
-                const unwrapped = view.unwrapSwitch(inst);
                 // A zero-width operand takes exactly one case and the emitter branches straight to
-                // it (`AirView.switchFold`). Deriving the other prongs as well would describe control
+                // it (`InstView.switchFold`). Deriving the other prongs as well would describe control
                 // flow no drive performs, and the else body is then the wrong place to land: with
                 // runtime safety off it is empty, so `bodyContainerEntry` spells the edge as the
                 // container's fall-through and the emitted-body edge check reads it on the join.
-                const folded_case: ?u32 = switch (try AirView.switchFold(sema, inst)) {
+                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+                const folded_case: ?u32 = switch (try InstView.switchFold(sema, inst)) {
                     .case_idx => |case_idx| case_idx,
                     .none, .refuse_valueless => null,
                 };
-                var case_iter = unwrapped.iterateCases();
+                var case_iter = switch_payload.cases.caseCursor();
                 while (case_iter.next()) |switch_case| {
                     if (folded_case) |folded| {
-                        if (folded != switch_case.idx) continue;
+                        if (folded != switch_case.index) continue;
                     }
-                    const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
-                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }));
+                    const child = body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     const entry = bodyContainerEntry(sema, body_tree, emission_order, node, child) orelse
-                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.idx }));
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-switch-case", "inst={d} case_idx={d}", .{ @intFromEnum(inst), switch_case.index }));
                     try appendEdge(&edges, gpa, entry);
                 }
                 // A folded switch never enters its else arm. The `refuse_valueless` answer keeps the

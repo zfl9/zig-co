@@ -744,12 +744,12 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         }
     }
     // A zero-width operand has no dispatch to make: its case list folds to the one case the
-    // operand's single value selects (`AirView.switchFold`). The suspension graph derives the same
+    // operand's single value selects (`InstView.switchFold`). The suspension graph derives the same
     // single edge, so a folded case list cannot be dispatched on one side and branched on the
     // other.
     const operand_ty = AirView.of(self.sema).typeOf(switch_operand, &self.pt.zcu.intern_pool);
     var folded_case_body: ?u32 = null;
-    switch (try AirView.switchFold(self.sema, inst)) {
+    switch (try InstView.switchFold(self.sema, inst)) {
         .none => {},
         .refuse_valueless => return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-zero-width")),
         .case_idx => |case_idx| {
@@ -827,30 +827,35 @@ fn collectSwitchPlan(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!
         .else_hint = undefined,
     };
     errdefer plan.deinit(self.gpa);
-    // Named for the window's sake: the case slices are borrowed from this view, and the
-    // collection itself appends nothing (the emitting walk follows the reservation rule
-    // instead).
-    AirView.assertSwitchPayloadFits(self.sema, inst);
-    const view = AirView.of(self.sema);
-    const unwrapped = view.unwrapSwitch(inst);
-    var case_iter = unwrapped.iterateCases();
+    // The typed handle re-reads the case table on every read, so the collection may append to the
+    // plan's own lists without invalidating it; `windowWords` copies each window before the
+    // emitting walk appends to `air_extra`.
+    const switch_payload = InstView.payloadAs(self.sema, inst, .pl_op_switch);
+    var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {
-        const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.idx }) orelse
+        const case_body = self.body_tree.childBodyId(inst, .case_body, .{ .case_idx = switch_case.index }) orelse
             return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-case"));
         try plan.cases.append(self.gpa, .{
             .body_id = case_body,
-            .hint = unwrapped.getHint(switch_case.idx),
+            .hint = switch_payload.cases.hint(switch_case.index),
             .item_start = @intCast(plan.case_items.items.len),
             .item_count = @intCast(switch_case.items.len),
             .range_start = @intCast(plan.case_ranges.items.len),
-            .range_count = @intCast(switch_case.ranges.len),
+            .range_count = @intCast(switch_case.ranges.len / 2),
         });
-        try plan.case_items.appendSlice(self.gpa, switch_case.items);
-        try plan.case_ranges.appendSlice(self.gpa, switch_case.ranges);
+        try plan.case_items.appendSlice(self.gpa, InstView.windowWords(Air.Inst.Ref, switch_case.items));
+        // The typed case stores ranges as a flat Ref window; the plan keeps `(lo, hi)` pairs.
+        var range_pos: u32 = 0;
+        while (range_pos < switch_case.ranges.len) : (range_pos += 2) {
+            try plan.case_ranges.append(self.gpa, .{
+                InstView.windowAt(Air.Inst.Ref, switch_case.ranges, range_pos),
+                InstView.windowAt(Air.Inst.Ref, switch_case.ranges, range_pos + 1),
+            });
+        }
     }
     plan.else_body_id = self.body_tree.childBodyId(inst, .switch_else_body, .none) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-switch-else"));
-    plan.else_hint = unwrapped.getElseHint();
+    plan.else_hint = switch_payload.cases.elseHint();
     return plan;
 }
 

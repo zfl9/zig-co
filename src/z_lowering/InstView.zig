@@ -3,9 +3,11 @@
 const std = @import("std");
 const Air = @import("../Air.zig");
 const Sema = @import("../Sema.zig");
+const Zcu = @import("../Zcu.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const InstSchema = @import("./InstSchema.zig");
 const AirView = @import("./AirView.zig");
+const TypeFacts = @import("./TypeFacts.zig");
 const abortCompilation = FailureChannel.abortCompilation;
 
 /// One instruction's read-only view. Every field is re-read from the live tables, so a view is a
@@ -322,6 +324,52 @@ pub fn dataAs(
         });
     }
     return @field(AirView.dataOf(sema, inst), @tagName(form));
+}
+
+/// Which case a zero-width switch takes, or why its case list cannot be folded.
+///
+/// A zero-width operand leaves the dispatch nothing to compare, and a type with one possible value
+/// needs no comparison anyway: every item and range endpoint is coerced to the operand's type, so all
+/// of them equal the operand and the first case carrying one is the case the switch takes. A plain
+/// switch on a one-valued operand never reaches the pass (Sema resolves it itself); the loop switch
+/// survives because it re-enters its own dispatch.
+///
+/// Two consumers read this answer and must not decide it separately: `Emitter.emitSwitch` lays one
+/// branch to `case_idx` instead of a dispatch, and `SuspensionGraph` derives that one edge instead of
+/// one edge per prong. A graph that keeps the other prongs describes control flow no drive performs,
+/// and the emitted-body edge check (`EmittedBody.assertGraphEdges`) reports it under the modes whose
+/// AIR elides the else body (`else_body_len == 0` when runtime safety is off).
+///
+/// `refuse_valueless` names the shape Sema rejects: a valueless operand (`noreturn`, an empty enum)
+/// has no value to fold onto, so a case list that carries an item anyway means the front end changed.
+/// The graph keeps its normal edges for this answer because the emitter refuses the shape before any
+/// emitted body is checked.
+const SwitchFold = union(enum) {
+    none,
+    case_idx: u32,
+    refuse_valueless,
+};
+
+/// The fold `SwitchFold` describes. `inst` must be a `switch_br` or `loop_switch_br`; the typed
+/// decode proves the whole payload before it hands out the case cursor, so a truncated case list is
+/// an ICE here rather than a slice past the extra table.
+pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
+    const switch_payload = payloadAs(sema, inst, .pl_op_switch);
+    const view = AirView.of(sema);
+    const operand_ty = view.typeOf(switch_payload.operand, &sema.pt.zcu.intern_pool);
+    // A runtime operand with bits is a dispatch like any other; the fold is about the operand type,
+    // not about the case list.
+    if (operand_ty.hasRuntimeBits(sema.pt.zcu)) return .none;
+    var first_carrying: ?u32 = null;
+    var case_iter = switch_payload.cases.caseCursor();
+    while (case_iter.next()) |switch_case| {
+        if (switch_case.items.len == 0 and switch_case.ranges.len == 0) continue;
+        if (first_carrying == null) first_carrying = switch_case.index;
+    }
+    if ((try TypeFacts.singleValueRef(sema, operand_ty)) != null) {
+        return if (first_carrying) |case_idx| .{ .case_idx = case_idx } else .none;
+    }
+    return if (first_carrying != null) .refuse_valueless else .none;
 }
 
 fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
@@ -651,9 +699,12 @@ const Switch = struct {
             });
     }
 
+    fn hintsStart(self: Switch) usize {
+        return @as(usize, self.off) + AirView.headerWordCount(Air.SwitchBr);
+    }
+
     fn caseStart(self: Switch) usize {
-        return @as(usize, self.off) + AirView.headerWordCount(Air.SwitchBr) +
-            Air.SwitchBr.hintBagCount(self.cases_len);
+        return self.hintsStart() + Air.SwitchBr.hintBagCount(self.cases_len);
     }
 
     fn rangesWordCount(ranges_len: u32) usize {
@@ -691,6 +742,29 @@ const Switch = struct {
     fn nextCaseStart(case: SwitchCaseRecord) usize {
         return case.end + @as(usize, case.items_len) +
             rangesWordCount(case.ranges_len) + @as(usize, case.body_len);
+    }
+
+    /// The source prong's branch hint, in table order; `cases_len` is the else prong.
+    pub fn hint(self: Switch, case_idx: u32) std.builtin.BranchHint {
+        if (case_idx >= self.cases_len)
+            abortCompilation("switch hint {d} outside {d} cases at off={d}", .{
+                case_idx, self.cases_len, self.off,
+            });
+        return self.hintInner(case_idx);
+    }
+
+    pub fn elseHint(self: Switch) std.builtin.BranchHint {
+        return self.hintInner(self.cases_len);
+    }
+
+    fn hintInner(self: Switch, idx: u32) std.builtin.BranchHint {
+        self.assertLive();
+        const bag_off = self.hintsStart() + idx / Air.SwitchBr.hints_per_bag;
+        AirView.assertExtraWindowFits(self.sema, self.inst, bag_off, 1);
+        const bag = self.sema.air_extra.items[bag_off];
+        const shift: u5 = @intCast(Air.SwitchBr.hint_bits * (idx % Air.SwitchBr.hints_per_bag));
+        const bits: u3 = @truncate(bag >> shift);
+        return @enumFromInt(bits);
     }
 
     pub fn caseCursor(self: Switch) CaseCursor {
@@ -1565,7 +1639,7 @@ test "payload decodes switch cases and the else body" {
     // cases_len=2, else_body_len=1, one hint bag, two cases, then the else body.
     try sema.air_extra.appendSlice(gpa, &.{
         2, 1, // SwitchBr
-        0, // hint bag
+        81, // hint bag: case 0 likely (1), case 1 unlikely (2), else likely (1)
         1, 1, 2, // case 0: one item, one range, two body members
         3, // item
         4, 5, // range
@@ -1582,6 +1656,9 @@ test "payload decodes switch cases and the else body" {
         .pl_op_switch => |switch_inst| {
             try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), switch_inst.operand);
             try std.testing.expectEqual(@as(u32, 2), switch_inst.cases.cases_len);
+            try std.testing.expectEqual(std.builtin.BranchHint.likely, switch_inst.cases.hint(0));
+            try std.testing.expectEqual(std.builtin.BranchHint.unlikely, switch_inst.cases.hint(1));
+            try std.testing.expectEqual(std.builtin.BranchHint.likely, switch_inst.cases.elseHint());
 
             var cases = switch_inst.cases.caseCursor();
             const first = cases.next() orelse return error.TestUnexpectedResult;

@@ -68,7 +68,7 @@ fn collectBlockTargets(
     // No terminator: control runs into the block that follows. The last block runs off the end of
     // the function body, so it has no successor of its own.
     const fallthrough_block: ?u32 = if (block + 1 < starts.len) block + 1 else null;
-    return collectBodyTargets(sema, body[lo..hi], AirView.of(sema), label_block, gpa, out, fallthrough_block);
+    return collectBodyTargets(sema, body[lo..hi], label_block, gpa, out, fallthrough_block);
 }
 
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
@@ -83,7 +83,6 @@ fn collectBlockTargets(
 fn collectBodyTargets(
     sema: *const Sema,
     members: []const Air.Inst.Index,
-    view: Air,
     label_block: *const std.AutoHashMapUnmanaged(u32, u32),
     gpa: std.mem.Allocator,
     out: *std.ArrayListUnmanaged(u32),
@@ -107,13 +106,12 @@ fn collectBodyTargets(
             // cannot see the branches inside them: without this edge the case paths leave the
             // graph, and a definition a case can bypass passes as a dominator.
             .switch_br, .loop_switch_br => {
-                AirView.assertSwitchPayloadFits(sema, inst);
-                const unwrapped = view.unwrapSwitch(inst);
-                var case_it = unwrapped.iterateCases();
+                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+                var case_it = switch_payload.cases.caseCursor();
                 while (case_it.next()) |case| {
-                    try collectBodyTargets(sema, case.body, view, label_block, gpa, out, null);
+                    try collectBodyTargets(sema, case.body.get(), label_block, gpa, out, null);
                 }
-                return collectBodyTargets(sema, case_it.elseBody(), view, label_block, gpa, out, null);
+                return collectBodyTargets(sema, switch_payload.cases.elseBody().get(), label_block, gpa, out, null);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
             // The emitter rewrites every source branch: `br` and `repeat` become a `z_br`,

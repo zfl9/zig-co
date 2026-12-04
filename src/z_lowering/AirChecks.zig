@@ -56,14 +56,12 @@ fn enqueueSwitchArms(
     switch_inst: Air.Inst.Index,
     depth: u32,
 ) Zcu.SemaError!?Failure.Internal.Check.LoweredAirViolation {
-    AirView.assertSwitchPayloadFits(sema, switch_inst);
-    const switch_view = AirView.of(sema);
-    const unwrapped_switch = switch_view.unwrapSwitch(switch_inst);
-    var case_iter = unwrapped_switch.iterateCases();
+    const switch_payload = InstView.payloadAs(sema, switch_inst, .pl_op_switch);
+    var case_iter = switch_payload.cases.caseCursor();
     while (case_iter.next()) |switch_case| {
-        if (try enqueueBody(gpa, bodies, switch_case.body, depth)) |violation| return violation;
+        if (try enqueueBody(gpa, bodies, switch_case.body.get(), depth)) |violation| return violation;
     }
-    return enqueueBody(gpa, bodies, case_iter.elseBody(), depth);
+    return enqueueBody(gpa, bodies, switch_payload.cases.elseBody().get(), depth);
 }
 
 /// The `main_block` header decoded without trusting any of its words. Every offset is widened to
@@ -239,16 +237,14 @@ fn checkEmitOrder(
         // Expand switch arms (the switch's extra data holds each arm as a separate body;
         // `childrenOf`'s fixed slots cannot hold multiple arms).
         if (tag == .switch_br or tag == .loop_switch_br) {
-            AirView.assertSwitchPayloadFits(sema, inst);
-            const switch_view = AirView.of(sema);
-            const unwrapped_switch = switch_view.unwrapSwitch(inst);
-            var case_iter = unwrapped_switch.iterateCases();
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+            var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                if (try checkEmitOrder(sema, switch_case.body, body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+                if (try checkEmitOrder(sema, switch_case.body.get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
                     return violation;
                 }
             }
-            if (try checkEmitOrder(sema, case_iter.elseBody(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
+            if (try checkEmitOrder(sema, switch_payload.cases.elseBody().get(), body_members, seen, walker, missed_ref_flags, depth + 1)) |violation| {
                 return violation;
             }
             continue;
@@ -294,8 +290,9 @@ pub fn assertLowered(sema: *const Sema) void {
 /// Walk one laid-down body and its containers, checking that every member names an instruction the
 /// AIR table actually holds and that every container decodes through `childrenOf` -- the same
 /// helper the success-path asserts use, so this tripwire and those asserts cannot drift apart. A
-/// switch stores variable-width case records instead of fixed slots, so it expands through
-/// `unwrapSwitch` here exactly as that helper's own callers do. `depth` is the recursion budget:
+/// switch stores variable-width case records instead of fixed slots, so it expands through the
+/// typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. `depth` is the
+/// recursion budget:
 /// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
 /// a malformed body would otherwise recurse without bound.
 fn assertBodyShape(
@@ -320,14 +317,12 @@ fn assertBodyShape(
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
         // that helper expand it.
         if (tag == .switch_br or tag == .loop_switch_br) {
-            AirView.assertSwitchPayloadFits(sema, inst);
-            const view = AirView.of(sema);
-            const unwrapped_switch = view.unwrapSwitch(inst);
-            var case_iter = unwrapped_switch.iterateCases();
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
+            var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                assertBodyShape(sema, switch_case.body, depth + 1);
+                assertBodyShape(sema, switch_case.body.get(), depth + 1);
             }
-            assertBodyShape(sema, case_iter.elseBody(), depth + 1);
+            assertBodyShape(sema, switch_payload.cases.elseBody().get(), depth + 1);
             continue;
         }
         // A cancel cleanup is not a container body: its range lives in the site's payload and an
