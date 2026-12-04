@@ -31,13 +31,6 @@ fn rawData(self: InstView) Air.Inst.Data {
     return AirView.dataOf(self.sema, self.inst);
 }
 
-/// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
-/// Consumers that must prove a tag's shape before writing it (the writer's `setData`) use this
-/// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
-pub fn dataForm(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
-    return InstSchema.dataForm(AirView.tagOf(sema, inst));
-}
-
 fn data(self: InstView) Data {
     const inst_tag = self.tag();
     const data_value = self.rawData();
@@ -61,30 +54,6 @@ fn data(self: InstView) Data {
         .inferred_alloc_comptime => .{ .inferred_alloc_comptime = data_value.inferred_alloc_comptime },
         .inferred_alloc => .{ .inferred_alloc = data_value.inferred_alloc },
     };
-}
-
-/// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
-/// that already knows the tag's shape names the form instead of restating the member; a tag whose
-/// row names another member is our own decode bug, so the mismatch fails loud here rather than
-/// reading a neighbouring member. This is the only Data-member read path above the raw layer: the
-/// member is selected by the schema, not by a tag arm, so a new tag cannot silently choose a wrong
-/// member.
-pub fn dataAs(
-    sema: *const Sema,
-    inst: Air.Inst.Index,
-    comptime form: InstSchema.DataForm,
-) @FieldType(Air.Inst.Data, @tagName(form)) {
-    // Check the row before `data()` touches the member: a caller that names the wrong form must
-    // fail on its own bug, not decode whatever member the tag happens to activate.
-    const actual = dataForm(sema, inst);
-    if (actual != form) {
-        abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
-            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
-            @intFromEnum(inst),
-        });
-    }
-    const decoded = instView(sema, inst).data();
-    return @field(decoded, @tagName(form));
 }
 
 /// The merged read-only payload: the `Data` member alone for tags without a modeled extra,
@@ -335,6 +304,181 @@ fn payload(self: InstView) Payload {
     };
 }
 
+fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
+    return switch (self.data()) {
+        .ty_pl => |ty_pl| ty_pl,
+        else => abortCompilation("tag {s} expects ty_pl data: inst={d}", .{
+            @tagName(self.tag()), @intFromEnum(self.inst),
+        }),
+    };
+}
+
+fn plOp(self: InstView) @FieldType(Air.Inst.Data, "pl_op") {
+    return switch (self.data()) {
+        .pl_op => |pl_op| pl_op,
+        else => abortCompilation("tag {s} expects pl_op data: inst={d}", .{
+            @tagName(self.tag()), @intFromEnum(self.inst),
+        }),
+    };
+}
+
+fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem") {
+    return switch (self.data()) {
+        .vector_store_elem => |member| member,
+        else => abortCompilation("tag {s} expects vector_store_elem data: inst={d}", .{
+            @tagName(self.tag()), @intFromEnum(self.inst),
+        }),
+    };
+}
+
+/// The active `Air.Inst.Data` member's word count, which is the unit `AuditWindow.len` uses. The
+/// reference scan reads `dataMemberBytes` bytes instead: rounding a member narrower than a word up
+/// to whole words would read padding that can decode as a live reference.
+fn dataWordCount(self: InstView) u32 {
+    const member_bytes = dataMemberBytes(self.sema, self.inst);
+    return (member_bytes + @sizeOf(u32) - 1) / @sizeOf(u32);
+}
+
+/// A fixed extra header is a candidate only when it contains at least one `Air.Inst.Ref`; headers
+/// made only of counts, flags and interned indices are not ref windows.
+fn fixedHeader(self: InstView) ?AuditWindow {
+    return switch (InstSchema.payloadForm(self.tag())) {
+        .data,
+        .pl_op_call_args,
+        .ty_pl_z_call,
+        .ty_pl_z_label,
+        .ty_pl_z_br,
+        .pl_op_z_cond_br,
+        .ty_pl_aggregate,
+        .ty_pl_asm,
+        .ty_pl_shuffle_one,
+        .ty_pl_shuffle_two,
+        .ty_pl_block,
+        .ty_pl_dbg_inline_block,
+        .pl_op_cond_br,
+        .pl_op_try,
+        .pl_op_switch,
+        => null,
+        .ty_pl_bin => headerWindow(self.tyPl().payload, Air.Bin),
+        .pl_op_bin => headerWindow(self.plOp().payload, Air.Bin),
+        .ty_pl_vector_cmp => headerWindow(self.tyPl().payload, Air.VectorCmp),
+        .ty_pl_struct_field => headerWindow(self.tyPl().payload, Air.StructField),
+        .ty_pl_try_ptr => headerWindow(self.tyPl().payload, Air.TryPtr),
+        .ty_pl_field_parent_ptr => headerWindow(self.tyPl().payload, Air.FieldParentPtr),
+        .ty_pl_cmpxchg => headerWindow(self.tyPl().payload, Air.Cmpxchg),
+        .pl_op_atomic_rmw => headerWindow(self.plOp().payload, Air.AtomicRmw),
+        .ty_pl_union_init => headerWindow(self.tyPl().payload, Air.UnionInit),
+        .vector_store_elem_bin => headerWindow(self.vectorStoreElem().payload, Air.Bin),
+        .ty_pl_z_spawn => headerWindow(self.tyPl().payload, Air.ZSpawn),
+    };
+}
+
+/// Enumerate the windows the schema declares for one instruction: the active Data member, the fixed
+/// extra header when it contains refs, the trailing Ref/mask/body tables, and a switch's per-case
+/// item/range/body regions. The walk stops at these windows; it never scans the whole shared extra
+/// pool. A callback keeps the enumeration allocation-free and lets the audit stop on its own error.
+fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !void {
+    // Decode first: `payload()` validates every extra window before the callback may read one.
+    const decoded_payload = self.payload();
+    const data_len = self.dataWordCount();
+    if (data_len != 0) try visit(ctx, .{
+        .source = .data,
+        .off = 0,
+        .len = data_len,
+        .role = .operand_ref,
+    });
+    if (self.fixedHeader()) |header| try visit(ctx, header);
+    switch (decoded_payload) {
+        .data,
+        .ty_pl_bin,
+        .pl_op_bin,
+        .ty_pl_vector_cmp,
+        .ty_pl_struct_field,
+        .ty_pl_field_parent_ptr,
+        .ty_pl_cmpxchg,
+        .pl_op_atomic_rmw,
+        .ty_pl_union_init,
+        .vector_store_elem_bin,
+        .ty_pl_z_label,
+        .ty_pl_z_br,
+        .pl_op_z_cond_br,
+        => {},
+        .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .ty_pl_z_call => |decoded| {
+            if (decoded.cleanup) |cleanup| try visit(ctx, indexWindow(cleanup));
+        },
+        .ty_pl_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .ty_pl_dbg_inline_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .pl_op_cond_br => |decoded| {
+            try visit(ctx, indexWindow(decoded.then_body));
+            try visit(ctx, indexWindow(decoded.else_body));
+        },
+        .pl_op_try => |decoded| try visit(ctx, indexWindow(decoded.body)),
+        .pl_op_switch => |decoded| {
+            var cases = decoded.cases.caseCursor();
+            while (cases.next()) |case| {
+                try visit(ctx, refWindow(case.items, .non_operand_ref));
+                try visit(ctx, refWindow(case.ranges, .non_operand_ref));
+                try visit(ctx, indexWindow(case.body));
+            }
+            try visit(ctx, indexWindow(decoded.cases.elseBody()));
+        },
+        .pl_op_call_args => |decoded| try visit(ctx, refWindow(decoded.args, .operand_ref)),
+        .ty_pl_z_spawn => |decoded| try visit(ctx, refWindow(decoded.init_args, .operand_ref)),
+        .ty_pl_aggregate => |decoded| try visit(ctx, refWindow(decoded.elements, .operand_ref)),
+        .ty_pl_asm => |decoded| try visit(ctx, refWindow(decoded.refs, .operand_ref)),
+        .ty_pl_shuffle_one => |decoded| {
+            try visit(ctx, maskWindow(decoded.mask));
+            try visit(ctx, .{
+                .source = .extra,
+                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
+                .len = 1,
+                .role = .operand_ref,
+            });
+        },
+        .ty_pl_shuffle_two => |decoded| {
+            try visit(ctx, maskWindow(decoded.mask));
+            try visit(ctx, .{
+                .source = .extra,
+                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
+                .len = 2,
+                .role = .operand_ref,
+            });
+        },
+    }
+}
+
+/// The `Air.Inst.Data` member the schema names for `inst`, without reading the member itself.
+/// Consumers that must prove a tag's shape before writing it (the writer's `setData`) use this
+/// instead of a `dataAs` read, which would decode a slot the writer is about to fill.
+pub fn dataForm(sema: *const Sema, inst: Air.Inst.Index) InstSchema.DataForm {
+    return InstSchema.dataForm(AirView.tagOf(sema, inst));
+}
+
+/// Read the `Data` member the schema names for `inst`, asserted to be `form`'s member. A consumer
+/// that already knows the tag's shape names the form instead of restating the member; a tag whose
+/// row names another member is our own decode bug, so the mismatch fails loud here rather than
+/// reading a neighbouring member. This is the only Data-member read path above the raw layer: the
+/// member is selected by the schema, not by a tag arm, so a new tag cannot silently choose a wrong
+/// member.
+pub fn dataAs(
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    comptime form: InstSchema.DataForm,
+) @FieldType(Air.Inst.Data, @tagName(form)) {
+    // Check the row before `data()` touches the member: a caller that names the wrong form must
+    // fail on its own bug, not decode whatever member the tag happens to activate.
+    const actual = dataForm(sema, inst);
+    if (actual != form) {
+        abortCompilation("tag {s} decodes data {s}, expected {s}: inst={d}", .{
+            @tagName(AirView.tagOf(sema, inst)), @tagName(actual), @tagName(form),
+            @intFromEnum(inst),
+        });
+    }
+    const decoded = instView(sema, inst).data();
+    return @field(decoded, @tagName(form));
+}
+
 /// Decode the merged payload of one instruction, asserted to be `form`'s variant. A consumer that
 /// already knows the tag's shape names the form instead of restating the `Data` member and the
 /// extra record: the payload form carries both, so the record and its windows cannot be decoded
@@ -355,30 +499,6 @@ pub fn payloadAs(
     }
     return @field(decoded, @tagName(form));
 }
-
-/// Which case a zero-width switch takes, or why its case list cannot be folded.
-///
-/// A zero-width operand leaves the dispatch nothing to compare, and a type with one possible value
-/// needs no comparison anyway: every item and range endpoint is coerced to the operand's type, so all
-/// of them equal the operand and the first case carrying one is the case the switch takes. A plain
-/// switch on a one-valued operand never reaches the pass (Sema resolves it itself); the loop switch
-/// survives because it re-enters its own dispatch.
-///
-/// Two consumers read this answer and must not decide it separately: `Emitter.emitSwitch` lays one
-/// branch to `case_idx` instead of a dispatch, and `SuspensionGraph` derives that one edge instead of
-/// one edge per prong. A graph that keeps the other prongs describes control flow no drive performs,
-/// and the emitted-body edge check (`EmittedBody.assertGraphEdges`) reports it under the modes whose
-/// AIR elides the else body (`else_body_len == 0` when runtime safety is off).
-///
-/// `refuse_valueless` names the shape Sema rejects: a valueless operand (`noreturn`, an empty enum)
-/// has no value to fold onto, so a case list that carries an item anyway means the front end changed.
-/// The graph keeps its normal edges for this answer because the emitter refuses the shape before any
-/// emitted body is checked.
-const SwitchFold = union(enum) {
-    none,
-    case_idx: u32,
-    refuse_valueless,
-};
 
 /// The fold `SwitchFold` describes. `inst` must be a `switch_br` or `loop_switch_br`; the typed
 /// decode proves the whole payload before it hands out the case cursor, so a truncated case list is
@@ -439,36 +559,6 @@ pub fn switchPayloadFits(sema: *const Sema, payload_off: u32) bool {
     }
     return AirView.windowFits(live, cursor, switch_br.data.else_body_len);
 }
-
-/// Prove a complete switch payload fits before the typed `Switch` reads it. The tag is checked
-/// first: `pl_op` is the switch's own union member, and a foreign tag is a decode bug.
-fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
-    const inst_tag = AirView.tagOf(sema, inst);
-    if (inst_tag != .switch_br and inst_tag != .loop_switch_br)
-        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
-    const payload_off = dataAs(sema, inst, .pl_op).payload;
-    if (!switchPayloadFits(sema, payload_off))
-        abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
-            @intFromEnum(inst), @tagName(inst_tag), payload_off, sema.air_extra.items.len,
-        });
-}
-
-/// The fixed child-body shapes `childBodies` decodes. A switch is not one: its case count is
-/// variable and it decodes through `payloadAs(.pl_op_switch)`.
-const ChildShape = enum { block, loop, cond_br, try_body, try_ptr, inline_block };
-
-/// One fixed container's child bodies. `malformed` names the tag whose window failed, so the
-/// audit can downgrade to its own reason instead of aborting inside the view; `none` is the
-/// non-container answer. Slots are the shape's roles: block/loop/try/try_ptr/inline use the
-/// first, `cond_br` uses both (then, else).
-const ChildBodies = union(enum) {
-    none,
-    decoded: struct {
-        shape: ChildShape,
-        bodies: [2]?IndexWindow,
-    },
-    malformed: Air.Inst.Tag,
-};
 
 /// Decode one fixed container's child bodies without aborting on a bad window. The header is
 /// bounds-checked before `headerOf`, and each trailing body before `borrowBody`; the caller maps
@@ -547,33 +637,6 @@ pub fn childBodies(sema: *const Sema, inst: Air.Inst.Index) ChildBodies {
     };
 }
 
-fn tyPl(self: InstView) @FieldType(Air.Inst.Data, "ty_pl") {
-    return switch (self.data()) {
-        .ty_pl => |ty_pl| ty_pl,
-        else => abortCompilation("tag {s} expects ty_pl data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
-}
-
-fn plOp(self: InstView) @FieldType(Air.Inst.Data, "pl_op") {
-    return switch (self.data()) {
-        .pl_op => |pl_op| pl_op,
-        else => abortCompilation("tag {s} expects pl_op data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
-}
-
-fn vectorStoreElem(self: InstView) @FieldType(Air.Inst.Data, "vector_store_elem") {
-    return switch (self.data()) {
-        .vector_store_elem => |member| member,
-        else => abortCompilation("tag {s} expects vector_store_elem data: inst={d}", .{
-            @tagName(self.tag()), @intFromEnum(self.inst),
-        }),
-    };
-}
-
 /// Call `visit(ctx, target, location)` for every live instruction reference in the schema-declared
 /// extra operand windows, and for no other word. This is the extra-table half of the missed-ref
 /// audit; the Data half is `Operands.payloadRefs`, which bounds itself with `dataMemberBytes`. The
@@ -596,66 +659,112 @@ pub fn forEachExtraOperandRef(
     try instView(sema, user).forEachAuditWindow(&visitor, @TypeOf(visitor).onWindow);
 }
 
-/// Forms whose extra windows hold operand references. Body/switch forms are excluded before the
-/// typed decode: Sema reserves an unlabeled block's slot with `tag = .block` and `data = undefined`
-/// before the block is filled, and `scanMissedRefs` walks every slot, so decoding those forms would
-/// read an uninitialized `Data` union. Their extra windows are index/non-operand regions the audit
-/// does not scan anyway.
-fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
-    return switch (form) {
-        .data,
-        .ty_pl_z_call,
-        .ty_pl_z_label,
-        .ty_pl_z_br,
-        .pl_op_z_cond_br,
-        .ty_pl_block,
-        .ty_pl_dbg_inline_block,
-        .pl_op_cond_br,
-        .pl_op_try,
-        .pl_op_switch,
-        => false,
-        .ty_pl_bin,
-        .pl_op_bin,
-        .ty_pl_vector_cmp,
-        .ty_pl_struct_field,
-        .ty_pl_try_ptr,
-        .ty_pl_field_parent_ptr,
-        .ty_pl_cmpxchg,
-        .pl_op_atomic_rmw,
-        .ty_pl_union_init,
-        .vector_store_elem_bin,
-        .pl_op_call_args,
-        .ty_pl_z_spawn,
-        .ty_pl_aggregate,
-        .ty_pl_asm,
-        .ty_pl_shuffle_one,
-        .ty_pl_shuffle_two,
-        => true,
+/// Bytes of the `Air.Inst.Data` member the schema names for `inst`. The member's own size, not the
+/// union's: the bytes past it belong to whatever occupied the slot before, and a leftover there can
+/// decode as a live reference. Tag-only, so it answers for a slot whose `Data` union is still
+/// unwritten (Sema reserves an unlabeled block that way) and the reference scans can bound their
+/// window without reading the member.
+pub fn dataMemberBytes(sema: *const Sema, inst: Air.Inst.Index) u32 {
+    return switch (dataForm(sema, inst)) {
+        inline else => |form| @intCast(@sizeOf(@FieldType(Air.Inst.Data, @tagName(form)))),
     };
 }
 
-fn ExtraRefVisitor(comptime Ctx: type, comptime visit: anytype) type {
-    return struct {
-        sema: *const Sema,
-        live_count: u32,
-        ctx: Ctx,
-
-        fn onWindow(self: *@This(), audit_window: AuditWindow) !void {
-            if (audit_window.source != .extra or audit_window.role != .operand_ref) return;
-            var word_idx: u32 = 0;
-            while (word_idx < audit_window.len) : (word_idx += 1) {
-                const raw = self.sema.air_extra.items[@as(usize, audit_window.off) + word_idx];
-                const candidate = @as(Air.Inst.Ref, @enumFromInt(raw));
-                const target = candidate.toIndexAllowNone() orelse continue;
-                if (@intFromEnum(target) >= self.live_count) continue;
-                try visit(self.ctx, target, .{
-                    .source = .extra,
-                    .offset = audit_window.off + word_idx,
-                });
-            }
-        }
+pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
+    const view = instView(sema, inst);
+    const inst_tag = view.tag();
+    return switch (inst_tag) {
+        .struct_field_ptr => switch (view.payload()) {
+            .ty_pl_struct_field => |field| .{
+                .base = field.struct_operand,
+                .field_idx = field.field_index,
+                .ptr_ty = field.ty,
+            },
+            else => null,
+        },
+        .struct_field_ptr_index_0,
+        .struct_field_ptr_index_1,
+        .struct_field_ptr_index_2,
+        .struct_field_ptr_index_3,
+        => blk: {
+            const field_idx: u32 = switch (inst_tag) {
+                .struct_field_ptr_index_0 => 0,
+                .struct_field_ptr_index_1 => 1,
+                .struct_field_ptr_index_2 => 2,
+                .struct_field_ptr_index_3 => 3,
+                else => abortCompilation("field index tag expected, found {s}", .{@tagName(inst_tag)}),
+            };
+            const ty_op = switch (view.data()) {
+                .ty_op => |ty_op| ty_op,
+                else => break :blk null,
+            };
+            break :blk .{ .base = ty_op.operand, .field_idx = field_idx, .ptr_ty = ty_op.ty };
+        },
+        else => null,
     };
 }
+
+/// The words of one decoded payload window. The window's own readers stay private to this file's
+/// decode; a consumer that needs the table copies it here, in the statement that asked for it,
+/// because the slice is borrowed from the live `air_extra` and an append would move it.
+///
+/// NOTE: these two readers are file-root functions rather than methods on `Window` because the
+/// `pub` surface audit cannot attribute a method call on a container a private generic factory
+/// returns: the return type is a builtin-derived expression, the audit reads the container as
+/// unreachable, and would delete the `pub` a caller needs. The hoist is that audit's blind spot
+/// worked around, not a design conclusion; it can move back once the audit follows the escape.
+pub fn windowWords(comptime T: type, window: Window(T)) []const T {
+    return window.get();
+}
+
+/// One word of a decoded payload window by position. Payload tables are read positionally at every
+/// consumer, so this names the read without handing out a slice to hold.
+pub fn windowAt(comptime T: type, window: Window(T), pos: u32) T {
+    if (pos >= window.len)
+        abortCompilation("window position {d} outside {d} words at off={d}", .{ pos, window.len, window.off });
+    return window.get()[pos];
+}
+
+/// Which case a zero-width switch takes, or why its case list cannot be folded.
+///
+/// A zero-width operand leaves the dispatch nothing to compare, and a type with one possible value
+/// needs no comparison anyway: every item and range endpoint is coerced to the operand's type, so all
+/// of them equal the operand and the first case carrying one is the case the switch takes. A plain
+/// switch on a one-valued operand never reaches the pass (Sema resolves it itself); the loop switch
+/// survives because it re-enters its own dispatch.
+///
+/// Two consumers read this answer and must not decide it separately: `Emitter.emitSwitch` lays one
+/// branch to `case_idx` instead of a dispatch, and `SuspensionGraph` derives that one edge instead of
+/// one edge per prong. A graph that keeps the other prongs describes control flow no drive performs,
+/// and the emitted-body edge check (`EmittedBody.assertGraphEdges`) reports it under the modes whose
+/// AIR elides the else body (`else_body_len == 0` when runtime safety is off).
+///
+/// `refuse_valueless` names the shape Sema rejects: a valueless operand (`noreturn`, an empty enum)
+/// has no value to fold onto, so a case list that carries an item anyway means the front end changed.
+/// The graph keeps its normal edges for this answer because the emitter refuses the shape before any
+/// emitted body is checked.
+const SwitchFold = union(enum) {
+    none,
+    case_idx: u32,
+    refuse_valueless,
+};
+
+/// The fixed child-body shapes `childBodies` decodes. A switch is not one: its case count is
+/// variable and it decodes through `payloadAs(.pl_op_switch)`.
+const ChildShape = enum { block, loop, cond_br, try_body, try_ptr, inline_block };
+
+/// One fixed container's child bodies. `malformed` names the tag whose window failed, so the
+/// audit can downgrade to its own reason instead of aborting inside the view; `none` is the
+/// non-container answer. Slots are the shape's roles: block/loop/try/try_ptr/inline use the
+/// first, `cond_br` uses both (then, else).
+const ChildBodies = union(enum) {
+    none,
+    decoded: struct {
+        shape: ChildShape,
+        bodies: [2]?IndexWindow,
+    },
+    malformed: Air.Inst.Tag,
+};
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
 /// and the pointer type it claims for the field. The first four source indices are tags of their own
@@ -768,27 +877,6 @@ fn WindowCursor(comptime T: type) type {
 
 const RefWindow = Window(Air.Inst.Ref);
 
-/// The words of one decoded payload window. The window's own readers stay private to this file's
-/// decode; a consumer that needs the table copies it here, in the statement that asked for it,
-/// because the slice is borrowed from the live `air_extra` and an append would move it.
-///
-/// NOTE: these two readers are file-root functions rather than methods on `Window` because the
-/// `pub` surface audit cannot attribute a method call on a container a private generic factory
-/// returns: the return type is a builtin-derived expression, the audit reads the container as
-/// unreachable, and would delete the `pub` a caller needs. The hoist is that audit's blind spot
-/// worked around, not a design conclusion; it can move back once the audit follows the escape.
-pub fn windowWords(comptime T: type, window: Window(T)) []const T {
-    return window.get();
-}
-
-/// One word of a decoded payload window by position. Payload tables are read positionally at every
-/// consumer, so this names the read without handing out a slice to hold.
-pub fn windowAt(comptime T: type, window: Window(T), pos: u32) T {
-    if (pos >= window.len)
-        abortCompilation("window position {d} outside {d} words at off={d}", .{ pos, window.len, window.off });
-    return window.get()[pos];
-}
-
 /// A body-index window is the existing `BodyRef` handle: it already carries the offset, length and
 /// rollback tripwire, and body readers already iterate it with `BodyCursor`. The alias names the
 /// role in `Payload` without introducing a second body-handle implementation.
@@ -797,36 +885,6 @@ const IndexWindow = AirView.BodyRef;
 const ShuffleOneMaskWindow = Window(Air.ShuffleOneMask);
 
 const ShuffleTwoMaskWindow = Window(Air.ShuffleTwoMask);
-
-/// Prove a trailing window and return its offset handle. The `u32` conversion is checked before
-/// the bounds check so a table longer than the AIR offset space cannot silently truncate the
-/// window start; the handle's rollback tripwire is taken at this same moment.
-fn borrowWindow(
-    comptime T: type,
-    sema: *const Sema,
-    inst: Air.Inst.Index,
-    off: usize,
-    len: usize,
-) Window(T) {
-    if (off > std.math.maxInt(u32) or len > std.math.maxInt(u32))
-        abortCompilation("extra window outside u32 range: inst={d} tag={s} off={d} len={d}", .{
-            @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)), off, len,
-        });
-    AirView.assertExtraWindowFits(sema, inst, off, len);
-    return .{
-        .sema = sema,
-        .off = @intCast(off),
-        .len = @intCast(len),
-        .extra_len = sema.air_extra.items.len,
-    };
-}
-
-/// Read one `Ref` word from a window. The caller has already proven the window; this is the
-/// single-word spelling so shuffle operands do not each spell the enum conversion.
-fn extraRef(sema: *const Sema, inst: Air.Inst.Index, off: usize) Air.Inst.Ref {
-    AirView.assertExtraWindowFits(sema, inst, off, 1);
-    return @enumFromInt(sema.air_extra.items[off]);
-}
 
 /// One switch case's payload windows. `items` holds the comptime case items and `ranges` holds
 /// `(lo, hi)` pairs; both are `non_operand_ref` tables (the switch never reports them as operand
@@ -1150,132 +1208,108 @@ const AuditCollect = struct {
     }
 };
 
-/// Enumerate the windows the schema declares for one instruction: the active Data member, the fixed
-/// extra header when it contains refs, the trailing Ref/mask/body tables, and a switch's per-case
-/// item/range/body regions. The walk stops at these windows; it never scans the whole shared extra
-/// pool. A callback keeps the enumeration allocation-free and lets the audit stop on its own error.
-fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !void {
-    // Decode first: `payload()` validates every extra window before the callback may read one.
-    const decoded_payload = self.payload();
-    const data_len = self.dataWordCount();
-    if (data_len != 0) try visit(ctx, .{
-        .source = .data,
-        .off = 0,
-        .len = data_len,
-        .role = .operand_ref,
-    });
-    if (self.fixedHeader()) |header| try visit(ctx, header);
-    switch (decoded_payload) {
+/// Prove a complete switch payload fits before the typed `Switch` reads it. The tag is checked
+/// first: `pl_op` is the switch's own union member, and a foreign tag is a decode bug.
+fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
+    const inst_tag = AirView.tagOf(sema, inst);
+    if (inst_tag != .switch_br and inst_tag != .loop_switch_br)
+        abortCompilation("switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
+    const payload_off = dataAs(sema, inst, .pl_op).payload;
+    if (!switchPayloadFits(sema, payload_off))
+        abortCompilation("switch payload outside extra: inst={d} tag={s} off={d} live={d}", .{
+            @intFromEnum(inst), @tagName(inst_tag), payload_off, sema.air_extra.items.len,
+        });
+}
+
+/// Forms whose extra windows hold operand references. Body/switch forms are excluded before the
+/// typed decode: Sema reserves an unlabeled block's slot with `tag = .block` and `data = undefined`
+/// before the block is filled, and `scanMissedRefs` walks every slot, so decoding those forms would
+/// read an uninitialized `Data` union. Their extra windows are index/non-operand regions the audit
+/// does not scan anyway.
+fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
+    return switch (form) {
         .data,
-        .ty_pl_bin,
-        .pl_op_bin,
-        .ty_pl_vector_cmp,
-        .ty_pl_struct_field,
-        .ty_pl_field_parent_ptr,
-        .ty_pl_cmpxchg,
-        .pl_op_atomic_rmw,
-        .ty_pl_union_init,
-        .vector_store_elem_bin,
-        .ty_pl_z_label,
-        .ty_pl_z_br,
-        .pl_op_z_cond_br,
-        => {},
-        .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
-        .ty_pl_z_call => |decoded| {
-            if (decoded.cleanup) |cleanup| try visit(ctx, indexWindow(cleanup));
-        },
-        .ty_pl_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
-        .ty_pl_dbg_inline_block => |decoded| try visit(ctx, indexWindow(decoded.body)),
-        .pl_op_cond_br => |decoded| {
-            try visit(ctx, indexWindow(decoded.then_body));
-            try visit(ctx, indexWindow(decoded.else_body));
-        },
-        .pl_op_try => |decoded| try visit(ctx, indexWindow(decoded.body)),
-        .pl_op_switch => |decoded| {
-            var cases = decoded.cases.caseCursor();
-            while (cases.next()) |case| {
-                try visit(ctx, refWindow(case.items, .non_operand_ref));
-                try visit(ctx, refWindow(case.ranges, .non_operand_ref));
-                try visit(ctx, indexWindow(case.body));
-            }
-            try visit(ctx, indexWindow(decoded.cases.elseBody()));
-        },
-        .pl_op_call_args => |decoded| try visit(ctx, refWindow(decoded.args, .operand_ref)),
-        .ty_pl_z_spawn => |decoded| try visit(ctx, refWindow(decoded.init_args, .operand_ref)),
-        .ty_pl_aggregate => |decoded| try visit(ctx, refWindow(decoded.elements, .operand_ref)),
-        .ty_pl_asm => |decoded| try visit(ctx, refWindow(decoded.refs, .operand_ref)),
-        .ty_pl_shuffle_one => |decoded| {
-            try visit(ctx, maskWindow(decoded.mask));
-            try visit(ctx, .{
-                .source = .extra,
-                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
-                .len = 1,
-                .role = .operand_ref,
-            });
-        },
-        .ty_pl_shuffle_two => |decoded| {
-            try visit(ctx, maskWindow(decoded.mask));
-            try visit(ctx, .{
-                .source = .extra,
-                .off = @intCast(@as(usize, decoded.mask.off) + decoded.mask.len),
-                .len = 2,
-                .role = .operand_ref,
-            });
-        },
-    }
-}
-
-/// Bytes of the `Air.Inst.Data` member the schema names for `inst`. The member's own size, not the
-/// union's: the bytes past it belong to whatever occupied the slot before, and a leftover there can
-/// decode as a live reference. Tag-only, so it answers for a slot whose `Data` union is still
-/// unwritten (Sema reserves an unlabeled block that way) and the reference scans can bound their
-/// window without reading the member.
-pub fn dataMemberBytes(sema: *const Sema, inst: Air.Inst.Index) u32 {
-    return switch (dataForm(sema, inst)) {
-        inline else => |form| @intCast(@sizeOf(@FieldType(Air.Inst.Data, @tagName(form)))),
-    };
-}
-
-/// The active `Air.Inst.Data` member's word count, which is the unit `AuditWindow.len` uses. The
-/// reference scan reads `dataMemberBytes` bytes instead: rounding a member narrower than a word up
-/// to whole words would read padding that can decode as a live reference.
-fn dataWordCount(self: InstView) u32 {
-    const member_bytes = dataMemberBytes(self.sema, self.inst);
-    return (member_bytes + @sizeOf(u32) - 1) / @sizeOf(u32);
-}
-
-/// A fixed extra header is a candidate only when it contains at least one `Air.Inst.Ref`; headers
-/// made only of counts, flags and interned indices are not ref windows.
-fn fixedHeader(self: InstView) ?AuditWindow {
-    return switch (InstSchema.payloadForm(self.tag())) {
-        .data,
-        .pl_op_call_args,
         .ty_pl_z_call,
         .ty_pl_z_label,
         .ty_pl_z_br,
         .pl_op_z_cond_br,
-        .ty_pl_aggregate,
-        .ty_pl_asm,
-        .ty_pl_shuffle_one,
-        .ty_pl_shuffle_two,
         .ty_pl_block,
         .ty_pl_dbg_inline_block,
         .pl_op_cond_br,
         .pl_op_try,
         .pl_op_switch,
-        => null,
-        .ty_pl_bin => headerWindow(self.tyPl().payload, Air.Bin),
-        .pl_op_bin => headerWindow(self.plOp().payload, Air.Bin),
-        .ty_pl_vector_cmp => headerWindow(self.tyPl().payload, Air.VectorCmp),
-        .ty_pl_struct_field => headerWindow(self.tyPl().payload, Air.StructField),
-        .ty_pl_try_ptr => headerWindow(self.tyPl().payload, Air.TryPtr),
-        .ty_pl_field_parent_ptr => headerWindow(self.tyPl().payload, Air.FieldParentPtr),
-        .ty_pl_cmpxchg => headerWindow(self.tyPl().payload, Air.Cmpxchg),
-        .pl_op_atomic_rmw => headerWindow(self.plOp().payload, Air.AtomicRmw),
-        .ty_pl_union_init => headerWindow(self.tyPl().payload, Air.UnionInit),
-        .vector_store_elem_bin => headerWindow(self.vectorStoreElem().payload, Air.Bin),
-        .ty_pl_z_spawn => headerWindow(self.tyPl().payload, Air.ZSpawn),
+        => false,
+        .ty_pl_bin,
+        .pl_op_bin,
+        .ty_pl_vector_cmp,
+        .ty_pl_struct_field,
+        .ty_pl_try_ptr,
+        .ty_pl_field_parent_ptr,
+        .ty_pl_cmpxchg,
+        .pl_op_atomic_rmw,
+        .ty_pl_union_init,
+        .vector_store_elem_bin,
+        .pl_op_call_args,
+        .ty_pl_z_spawn,
+        .ty_pl_aggregate,
+        .ty_pl_asm,
+        .ty_pl_shuffle_one,
+        .ty_pl_shuffle_two,
+        => true,
     };
+}
+
+fn ExtraRefVisitor(comptime Ctx: type, comptime visit: anytype) type {
+    return struct {
+        sema: *const Sema,
+        live_count: u32,
+        ctx: Ctx,
+
+        fn onWindow(self: *@This(), audit_window: AuditWindow) !void {
+            if (audit_window.source != .extra or audit_window.role != .operand_ref) return;
+            var word_idx: u32 = 0;
+            while (word_idx < audit_window.len) : (word_idx += 1) {
+                const raw = self.sema.air_extra.items[@as(usize, audit_window.off) + word_idx];
+                const candidate = @as(Air.Inst.Ref, @enumFromInt(raw));
+                const target = candidate.toIndexAllowNone() orelse continue;
+                if (@intFromEnum(target) >= self.live_count) continue;
+                try visit(self.ctx, target, .{
+                    .source = .extra,
+                    .offset = audit_window.off + word_idx,
+                });
+            }
+        }
+    };
+}
+
+/// Prove a trailing window and return its offset handle. The `u32` conversion is checked before
+/// the bounds check so a table longer than the AIR offset space cannot silently truncate the
+/// window start; the handle's rollback tripwire is taken at this same moment.
+fn borrowWindow(
+    comptime T: type,
+    sema: *const Sema,
+    inst: Air.Inst.Index,
+    off: usize,
+    len: usize,
+) Window(T) {
+    if (off > std.math.maxInt(u32) or len > std.math.maxInt(u32))
+        abortCompilation("extra window outside u32 range: inst={d} tag={s} off={d} len={d}", .{
+            @intFromEnum(inst), @tagName(AirView.tagOf(sema, inst)), off, len,
+        });
+    AirView.assertExtraWindowFits(sema, inst, off, len);
+    return .{
+        .sema = sema,
+        .off = @intCast(off),
+        .len = @intCast(len),
+        .extra_len = sema.air_extra.items.len,
+    };
+}
+
+/// Read one `Ref` word from a window. The caller has already proven the window; this is the
+/// single-word spelling so shuffle operands do not each spell the enum conversion.
+fn extraRef(sema: *const Sema, inst: Air.Inst.Index, off: usize) Air.Inst.Ref {
+    AirView.assertExtraWindowFits(sema, inst, off, 1);
+    return @enumFromInt(sema.air_extra.items[off]);
 }
 
 fn headerWindow(off: u32, comptime Header: type) ?AuditWindow {
@@ -1305,40 +1339,6 @@ fn indexWindow(window: IndexWindow) AuditWindow {
 
 fn maskWindow(window: anytype) AuditWindow {
     return .{ .source = .extra, .off = window.off, .len = window.len, .role = .mask };
-}
-
-pub fn fieldPtrOf(sema: *const Sema, inst: Air.Inst.Index) ?FieldPtr {
-    const view = instView(sema, inst);
-    const inst_tag = view.tag();
-    return switch (inst_tag) {
-        .struct_field_ptr => switch (view.payload()) {
-            .ty_pl_struct_field => |field| .{
-                .base = field.struct_operand,
-                .field_idx = field.field_index,
-                .ptr_ty = field.ty,
-            },
-            else => null,
-        },
-        .struct_field_ptr_index_0,
-        .struct_field_ptr_index_1,
-        .struct_field_ptr_index_2,
-        .struct_field_ptr_index_3,
-        => blk: {
-            const field_idx: u32 = switch (inst_tag) {
-                .struct_field_ptr_index_0 => 0,
-                .struct_field_ptr_index_1 => 1,
-                .struct_field_ptr_index_2 => 2,
-                .struct_field_ptr_index_3 => 3,
-                else => abortCompilation("field index tag expected, found {s}", .{@tagName(inst_tag)}),
-            };
-            const ty_op = switch (view.data()) {
-                .ty_op => |ty_op| ty_op,
-                else => break :blk null,
-            };
-            break :blk .{ .base = ty_op.operand, .field_idx = field_idx, .ptr_ty = ty_op.ty };
-        },
-        else => null,
-    };
 }
 
 test "data decodes the member the schema names" {
