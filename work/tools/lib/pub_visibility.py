@@ -1035,9 +1035,12 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
     header span, so the closure follows declared types rather than guessing from bare names. A
     generic function that returns a type produces an anonymous container with no name in the index;
     a root `pub const WritableWalker = OperandWalker(*Sema)` exposes that function's whole body, so the
-    second result carries the spans of type builders named by root public declarations. Both sides
-    are over-approximated on purpose: a collision keeps a member public instead of hiding one an
-    importer can reach.
+    second result carries the spans of type builders named by root public declarations. A type text
+    that names a root alias (`const RefWindow = Window(Air.Inst.Ref)`) follows the alias to the
+    builder it calls, and an exposed builder's body is followed in turn: that is the only view of a
+    value whose type the index cannot name, and it is what makes a field of an exposed container
+    reachable. Both sides are over-approximated on purpose: a collision keeps a member public
+    instead of hiding one an importer can reach.
     """
     containers = {item["id"]: item for item in file.record["containers"]}
     names = {container_id: item["name"] for container_id, item in containers.items()}
@@ -1046,10 +1049,48 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
     exposed: set[str] = set()
     exposed_spans: list[tuple[int, int]] = []
 
+    def function_body(function: dict) -> str:
+        return file.source.slice({
+            "start": function["body_span"]["start"],
+            "end": function["span"]["end"],
+        })
+
+    # A type-building function's `return struct` has no declaration of its own, so exposing the
+    # builder's body is the only way to say its members can leave the file. Only functions that
+    # build a type qualify: a call to an ordinary function in a field's type text is not an escape.
+    builders = {
+        item["id"]: item
+        for item in functions
+        if (item.get("return_type_span") or {}).get("start", 0)
+        and file.source.slice(item["return_type_span"]) == "type"
+        or "return struct" in function_body(item)
+    }
+    # A root alias can bind a builder's result (`const RefWindow = Window(Air.Inst.Ref)`), and the
+    # type text that carries the escape usually names the alias, not the builder: `Payload`'s fields
+    # name `RefWindow`. Following the alias is what turns that field into the builder's exposure.
+    aliases = {}
+    for item in file.record["root_declarations"]:
+        if item["name"] is None or item["kind"] not in ("const", "var"):
+            continue
+        text = file.source.slice(item["span"])
+        aliases[item["name"]] = text.split("=", 1)[1] if "=" in text else ""
+    exposed_builders: set[int] = set()
+
+    def note_builders(text: str) -> None:
+        for builder_id, builder in builders.items():
+            if builder_id in exposed_builders:
+                continue
+            if re.search(rf"\b{re.escape(builder['name'])}\s*\(", text):
+                exposed_builders.add(builder_id)
+
     def note(text: str, exclude: frozenset[str] = frozenset()) -> None:
         for name in names.values():
             if name not in exclude and re.search(rf"\b{re.escape(name)}\b", text):
                 exposed.add(name)
+        for alias, initializer in aliases.items():
+            if re.search(rf"\b{re.escape(alias)}\b", text):
+                note_builders(initializer)
+        note_builders(text)
 
     def header(function: dict) -> str:
         return file.source.slice({
@@ -1094,6 +1135,17 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
 
     while True:
         before = len(exposed)
+        before_builders = len(exposed_builders)
+        for builder_id in sorted(exposed_builders):
+            builder = builders[builder_id]
+            note(
+                file.source.slice({
+                    "start": builder["span"]["start"],
+                    "end": builder["body_span"]["start"],
+                }),
+                frozenset(()),
+            )
+            note(function_body(builder))
         for container_id, container in containers.items():
             name = container["name"]
             if name in exposed:
@@ -1110,7 +1162,11 @@ def exposed_containers(file: FileSymbols) -> tuple[set[str], list[tuple[int, int
         for function in functions:
             if any(part in exposed for part in file.function_owners.get(function["id"], ())):
                 note(header(function))
-        if len(exposed) == before:
+        if len(exposed) == before and len(exposed_builders) == before_builders:
+            exposed_spans.extend(
+                (builders[builder_id]["span"]["start"], builders[builder_id]["span"]["end"])
+                for builder_id in sorted(exposed_builders)
+            )
             return exposed, exposed_spans
 
 

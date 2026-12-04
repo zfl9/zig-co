@@ -2780,6 +2780,98 @@ else
     pass=$((pass + 1))
 fi
 
+# A private generic factory's product escapes through a public function's builtin-derived return
+# type: `payloadAs` returns `@FieldType(Payload, form)`, `Payload`'s field names the private alias
+# `RefWindow`, and that alias binds the factory. The consumer never names the type, it holds the
+# value and calls the method, so the owner-exposure closure must follow alias -> factory or the
+# method reads as unreachable.
+prepare pub_visibility_builder_field_escape
+mkdir -p "$T/pub_visibility_builder_field_escape/src/foo"
+cat >"$T/pub_visibility_builder_field_escape/src/foo.zig" <<'ZIG'
+pub const payloadAs = @import("foo/internal.zig").payloadAs;
+ZIG
+cat >"$T/pub_visibility_builder_field_escape/src/foo/internal.zig" <<'ZIG'
+fn Window(comptime T: type) type {
+    return struct {
+        words: []const T,
+
+        pub fn get(self: @This()) []const T {
+            return self.words;
+        }
+    };
+}
+
+const RefWindow = Window(u32);
+
+const Payload = union(enum) {
+    window: RefWindow,
+};
+
+pub fn payloadAs(comptime form: u8) @FieldType(Payload, form) {
+    _ = form;
+    return undefined;
+}
+ZIG
+cat >"$T/pub_visibility_builder_field_escape/src/external.zig" <<'ZIG'
+const facade = @import("foo.zig");
+
+fn probe() void {
+    const payload = facade.payloadAs(0);
+    _ = payload.window.get();
+}
+ZIG
+expect_green pub_visibility_builder_field_escape python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder_field_escape/src/foo.zig" \
+    --refs "$T/pub_visibility_builder_field_escape/src"
+
+# The same factory with no escape: the alias is private and never named by a field, signature or
+# root declaration, and the cross-file `get()` call belongs to another struct whose local type
+# resolves. Exposure is not evidence, so the method inside the factory is a surplus `pub`.
+prepare pub_visibility_builder_field_hidden
+mkdir -p "$T/pub_visibility_builder_field_hidden/src/foo"
+cat >"$T/pub_visibility_builder_field_hidden/src/foo.zig" <<'ZIG'
+pub const named = @import("foo/internal.zig").named;
+ZIG
+cat >"$T/pub_visibility_builder_field_hidden/src/foo/internal.zig" <<'ZIG'
+fn Window(comptime T: type) type {
+    return struct {
+        words: []const T,
+
+        pub fn get(self: @This()) []const T {
+            return self.words;
+        }
+    };
+}
+
+const Unused = Window(u32);
+
+pub fn named() void {
+    _ = Unused;
+}
+ZIG
+cat >"$T/pub_visibility_builder_field_hidden/src/external.zig" <<'ZIG'
+const facade = @import("foo.zig");
+
+const Other = struct {
+    words: []const u32,
+
+    pub fn get(self: @This()) []const u32 {
+        return self.words;
+    }
+};
+
+fn probe() void {
+    _ = facade.named;
+    var other: Other = .{ .words = &.{} };
+    _ = other.get();
+}
+ZIG
+expect_red pub_visibility_builder_field_hidden \
+    'internal.zig:[0-9]+: pub fn .get. is named by no other file' \
+    python3 "$TOOLS/check-pub-visibility.py" \
+    --facade "$T/pub_visibility_builder_field_hidden/src/foo.zig" \
+    --refs "$T/pub_visibility_builder_field_hidden/src"
+
 # Register-value load placement: the count line is the gate's only statement of how many loads one
 # definition costs, and it is printed only when at least one load was laid, so a line that
 # disappears must read as a failure rather than as zero. The run directory is the gate's own, so

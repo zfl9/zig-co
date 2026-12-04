@@ -12,7 +12,8 @@ resolved, the member is kept by name, because the value may be an instance of th
 or a namespace alias. A static function, a container, or a namespace-level `const`/`var` needs a
 resolved namespace selector otherwise, so an unresolved receiver keeps a method public but not an
 unrelated root `alloc`. A nested `pub` needs both a qualifying use elsewhere and an owner container
-that a public declaration exposes; the member's own header cannot expose its owner. Functions,
+that a public declaration exposes; the member's own header cannot expose its owner, and the
+exposure follows a field's type text through a root alias to the factory that builds the type. Functions,
 containers, and root and nested `const`/`var` declarations are audited; the file-root `@This()`
 alias has its own check.
 `work/tools/gates/check-pub-visibility.py` runs the same analysis without the rewrite; this tool is

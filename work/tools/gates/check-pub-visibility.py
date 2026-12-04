@@ -35,7 +35,9 @@ declaration, read in the file that declares the value), the member is classified
 is additionally kept only when the owner container can leave the file through a public signature,
 field, or root alias; a member's own header cannot expose its owner, and a generic function
 returning a type exposes its body through a public alias even though the index cannot name that
-container. Nested `const`/`var` declarations are audited from the member facts, which publish their
+container. The closure follows a field's type text through a root alias to the type-building
+function that alias calls, so a private factory's `return struct`, reached as a field type of an
+exposed container, counts as reachable: a consumer can hold and call it without naming it. Nested `const`/`var` declarations are audited from the member facts, which publish their
 owner and span.
 `work/tools/audit-pub-visibility.py --apply` removes the reported tokens and re-audits.
 
