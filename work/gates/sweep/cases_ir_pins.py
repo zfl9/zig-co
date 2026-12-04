@@ -547,3 +547,45 @@ def alloc_load_ir(ctx: Fixtures):
     root = _copy_run(ctx, "alloc-load")
     _duplicate_local_load(root / "t_alloc-two-reads-same-segment.pre.ll", "alloc-two-reads-same-segment")
     return ExpectRed("carries 2 loads", ctx.gate("check-alloc-load.py", root))
+
+
+@case
+def alloc_load_preheader(ctx: Fixtures):
+    root = _copy_run(ctx, "alloc-load")
+    path = root / "t_alloc-two-reads-store-before-loop.pre.ll"
+    lines = path.read_text(errors="replace").splitlines(True)
+    start = _worker_start(lines, "alloc-two-reads-store-before-loop")
+    end = next((index for index in range(start + 1, len(lines)) if lines[index] == "}\n"), None)
+    if end is None:
+        raise RuntimeError("alloc-two-reads-store-before-loop: worker body never closes")
+    allocas = {
+        match.group(1) for line in lines[start + 1:end]
+        if (match := re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*alloca\b", line)) is not None
+    }
+    stores: dict[str, int] = {}
+    loads: dict[str, list[tuple[int, str]]] = {}
+    for index in range(start + 1, end):
+        store = re.match(r"^\s*store\b[^\n]*,\s*ptr\s+(%[-A-Za-z$._0-9]+)", lines[index])
+        if store is not None and store.group(1) in allocas:
+            stores[store.group(1)] = stores.get(store.group(1), 0) + 1
+            continue
+        load = re.match(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*load\b[^\n]*,\s*ptr\s+(%[-A-Za-z$._0-9]+)", lines[index])
+        if load is not None and load.group(2) in allocas:
+            loads.setdefault(load.group(2), []).append((index, load.group(1)))
+    target = next(
+        (name for name in allocas if stores.get(name) == 1 and len(loads.get(name, [])) == 1),
+        None,
+    )
+    if target is None:
+        raise RuntimeError("the preheader pin no longer has a one-store, one-load local")
+    load_index, result = loads[target][0]
+    use_index = next(
+        (index for index in range(load_index + 1, end) if result in lines[index]),
+        None,
+    )
+    if use_index is None:
+        raise RuntimeError("the preheader load is read by nothing")
+    moved = lines.pop(load_index)
+    lines.insert(use_index, moved)
+    path.write_text("".join(lines))
+    return ExpectRed("which is not a loop preheader", ctx.gate("check-alloc-load.py", root))

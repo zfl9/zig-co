@@ -30,6 +30,7 @@ value_container_load_branch_refusal
 value_container_load_cleanup
 value_container_load_cleanup_refused
 alloc_load_ir
+alloc_load_preheader
 annot
 dup
 borrow

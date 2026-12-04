@@ -129,12 +129,6 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `cycleContainer` 停在 cleanup 边界而不是 abort；单写来源的 `writeReaches` 需经 `cleanupSite`
   的 owning zcall 代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
   现有 `cancel-cleanup-*` 与 `zfn-param-cleanup-outside` 钉子需要同步，门不能只数静态 load。
-- **alloc 单 store 跨 body 与 preheader**：`BodyPrologue.allocForwardShape` 要求所有 load 与唯一
-  store 在同一 ordinary body；store 在父体、直接 load 在无挂起循环体内时被整体拒绝，回到
-  per-load。窄规则已有的别名与写干扰证明（地址不逃逸、store 支配首 load、首 load 支配后 load、
-  区间内无 call／未建模写／第二次 store）足以支持把同 body 限制放宽为跨 body 支配，并把存活的
-  首 load 在可证明时移到循环 `preheader`。这一改动要同时处理 `PlanTables.alloc_forwarded_loads`
-  与 emitter 的 moved-load 发射，并用“store 在环内”“环内有 call／原子写”等反例钉住边界。
 - **param entry 拆分**：`insertSlotLoads` 的 entry 吸收通常保证动态次数最少，且
   `PlanTables.param_entry_load` 让 store-delivery 的 param 根复用同一条 load。若某参数没有
   `DeliveryRoot.param`／delivery-root 消费者，且普通 reader 只形成一个组，可以保留普通 body

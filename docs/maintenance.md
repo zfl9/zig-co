@@ -635,25 +635,43 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `anchor_kind` 改错必须变红。
 - `alloc` 的用户 load（`BodyPrologue.forwardAllocLoads`，在 `rewriteStorage` 把 alloc 的 uses
   改到帧槽之前运行）：用户的 load 不是 pass 铺的读回，组表不适用，窄规则只做同段内的 store-load
-  转发。准入同时要求：
+  转发或 preheader 提升。准入同时要求：
   - alloc 的每个 use 都是直接的 `load` 或 `store`／`store_safe`（`dbg_var_ptr`／`dbg_var_val`／
     `dbg_arg_inline` 不发射，忽略；派生指针、切片、指针比较等任一 use 让整个 alloc 退回）；
-  - 恰好一条 store、至少两条 load，store 与全部 load 在同一普通 body；store 支配首 load，首 load
-    支配每条后 load，且 store→首、首→后都过 `SuspensionGraph.anchorReachesInSegment`（`.stack` 与
-    `.frame` 共用这一判据）；
+  - 恰好一条 store、至少两条 load；store 支配首 load，首 load 支配每条后 load，且 store→首、
+    首→后都过 `SuspensionGraph.anchorReachesInSegment`（`.stack` 与 `.frame` 共用这一判据）。
+    首 load 不必与 store 同 body：store 在一个祖先 body、`anchorDominatesReader` 能证明它支配
+    单入口子体（带花括号的 `if` 臂、`block` 子体）时也成立，存活 load 留在首 load 的位置；
   - store 与最后一条 load 之间只允许目标不是该 alloc 的 store（地址从未逃逸，别的 alloc／帧字段
     不能命名它）；call、inline asm、z 驱动原语、`memset`／`memcpy`／原子写等未建模写一律拒绝。
-  通过后把后 load 的每个 use 改到首 load，并把 key（被丢的 load）→首 load 记进
+  转发成立时把后 load 的每个 use 改到首 load，并把 key（被丢的 load）→首 load 记进
   `PlanTables.alloc_forwarded_loads`；`Emitter.emitBody` 的 `.load` 臂跳过被丢的 load，但仍为
   未被丢的 spill def 铺 `store_by_def`。被 spill 的 load 不转发：它的 `store_by_def` store 会命名
   一个不再发射的指令。`.frame` 档的正例通常要求某个 access 跨挂起，而同段条件会拒绝，因此现行
   pin 是 `.stack`；证据不足一律退回 per-load。
-- `alloc` 的测试与门：`tests/alloc-two-reads-same-segment.zig` 的 local alloca 由两条 load 降为
-  一条，load 结果服务两个 reader；`tests/alloc-two-reads-store-between.zig`（第二条 store 夹在
-  两读之间）与 `tests/alloc-two-reads-call-between.zig`（普通 call 夹在两读之间）必须保留两条。
-  `work/gates/check-alloc-load.py`（门 `alloc-load`）读三例的 pre-opt IR 与 `alloc-load`
-  事件，断言正例报 `readers=2 loads=1`、反例没有事件，并确认每例 `alloc-placement` 仍是
-  `total=1 stack=1 frame=0`。
+- `alloc` 的 preheader 提升（`BodyPrologue.allocPreheaderShape`）：循环体不是单入口，
+  `anchorDominatesReader` 无法让循环外的 store 支配循环内的首 load，因此这条形状先问 preheader。
+  准入要求所有 load 共享同一个 `cycleContainer`、每个 load `hasCycleWithinDrive`（环内有挂起点
+  时 drive 可从环内续点进入并跳过 preheader）、所有到达容器的 drive root 在容器处或更早
+  （`driveRootsAtOrBefore`）、store 支配容器且与容器同段、容器到每条 load 同段，并复用上面的
+  区间写检查。通过后把**存活的首 load 本身**登记进 `LoadsBefore`（容器指令之前发射），再把它的
+  节点加入 `alloc_forwarded_loads`（原地跳过）；后 load 的 use 改到首 load，同样记入
+  `alloc_forwarded_loads`。首 load 保留发射节点，`EmittedBody.assertAllocPlacements` 才能对
+  `.stack` 的地址问同段问题；pass 新插入的无节点 load 不能命名栈局部（该断言只允许它作为
+  地址值的 store 源）。一次循环入口一条 load 取代每次迭代每个 reader 一条。
+  store 在环体内（节点晚于容器）时提升被拒，存活 load 留在环体；区间内出现 call／未建模写时
+  转发与提升都拒绝。
+- `alloc` 的测试与门：`tests/alloc-two-reads-same-segment.zig`（同 body）的 local alloca 由两条
+  load 降为一条，load 结果服务两个 reader；`tests/alloc-two-reads-child-block.zig`（store 在
+  `block` 子体外、两读在子体内）同样一条；`tests/alloc-two-reads-store-before-loop.zig`（store 在
+  环前、两读在环内两次）把存活 load 移到 preheader；反例 `alloc-two-reads-store-between.zig`
+  （第二条 store 夹在两读之间）、`alloc-two-reads-call-between.zig` 与
+  `alloc-two-reads-loop-call.zig`（普通 call 夹在两读之间）、`alloc-two-reads-store-in-loop.zig`
+  （store 在环体内）必须保留保守形状。`work/gates/check-alloc-load.py`（门 `alloc-load`）读七例
+  的 pre-opt IR 与 `alloc-load` 事件，按 store 计数定位被测局部，断言正例报
+  `readers=2 loads=1`、反例没有事件（或保留两条 load），preheader 例的 load 块必须是回边目标、
+  环内 store 例的 load 块必须不是回边目标，并确认每例 `alloc-placement` 的
+  `(total, stack, frame)` 仍是表里的值。
 - 日志：`register-value-load` 逐寄存器值 def 一行（`def`/`anchor`/`anchor_kind`/`readers`/`loads`），
   只在至少一条 load 时打印；`resume-value-load` 同形，逐 `@yield` 一行，frame 与 direct 两种放置
   共用这个事件（同一个 `@yield` 只出现在其中一行）；`call-result-load` 同形，服务 `call_result`
@@ -748,4 +766,4 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝／恢复点（`delivery`）的共享；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.serveCallResultReads` 的三挡位分支与 `SlotLoads.groupReaders`／`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
-| 容器／`alloc` 的读回 load 落点漂移 | `value-container-load` 门读自身事件与两挡 IR；`alloc-load` 门读 `alloc-load` 与三例 IR；两者与 `value-container-placement`／`alloc-placement` 成对 |
+| 容器／`alloc` 的读回 load 落点漂移 | `value-container-load` 门读自身事件与两挡 IR；`alloc-load` 门读 `alloc-load` 与七例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例）；两者与 `value-container-placement`／`alloc-placement` 成对 |

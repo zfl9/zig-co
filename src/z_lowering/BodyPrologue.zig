@@ -186,7 +186,7 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
     }
     // z-dialect: fold a later user load into an earlier one before the frame redirect rewrites the
     // alloc's uses. The pass's own slot loads are placed below and never take this path.
-    try self.forwardAllocLoads(inst_count);
+    try self.forwardAllocLoads(inst_count, entry_root);
     for (self.tables.alloc_insts.items) |alloc_inst| {
         // A local that stays on the stack keeps its own storage: there is no slot pointer to
         // send its uses at, and the body lays the `alloc` down itself.
@@ -233,18 +233,27 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
 /// store-load forwarding: one store fills the local, and a later load reads the same bytes back
 /// with no possibly-aliasing write or call between them. The narrow rule accepts only direct
 /// loads/stores of the alloc (a derived pointer, slice, or pointer compare is left alone), one
-/// store, all accesses in one ordinary body, and a store and surviving load that one segment holds
-/// (`anchorDominatesReader` plus `anchorReachesInSegment`). A store through another alloc or frame
-/// field between the loads is allowed: the address never escaped, so it cannot name this storage.
-/// Calls, inline assembly, and the memory-writing tags whose destination the pass does not model
-/// keep the per-load shape.
+/// store, and a store and surviving load that one segment holds (`anchorDominatesReader` plus
+/// `anchorReachesInSegment`). The store does not have to share the first load's body: a store in
+/// an ancestor body that the body tree proves dominates the child is enough, and the surviving
+/// load keeps the first load's place. A store through another alloc or frame field between the
+/// loads is allowed: the address never escaped, so it cannot name this storage. Calls, inline
+/// assembly, and the memory-writing tags whose destination the pass does not model keep the
+/// per-load shape.
+///
+/// A loop body is not single-entry, so the store cannot dominate a load inside it through the body
+/// tree. That shape takes the preheader instead (`allocPreheaderShape`): the store reaches the
+/// container, one load is laid down in front of it, and every user load in the body is redirected
+/// to that load. The preheader load runs once per loop entry instead of once per read per
+/// iteration.
 ///
 /// The surviving load is the first load after the store. Every later load is redirected to it and
 /// recorded in `PlanTables.alloc_forwarded_loads`, which is what makes the emitter drop the old
-/// instruction instead of leaving a dead load in the pre-optimization IR.
-fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!void {
+/// instruction instead of leaving a dead load in the pre-optimization IR. The preheader form moves
+/// the surviving load instead: `LoadsBefore` lays it down in front of the container and the same
+/// table skips it where it stood.
+fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) FailureChannel.Error!void {
     const gpa = self.gpa;
-    const engine = self.slotLoads();
     var loads: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer loads.deinit(gpa);
     var stores: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -277,28 +286,77 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32) FailureChannel.Error!
             }
         }.lessThan);
         const store = stores.items[0];
-        if (!self.allocForwardShape(alloc_inst, store, loads.items)) continue;
-        var reader_count: u32 = 0;
-        for (loads.items) |load| {
-            var reader_cursor = self.emission_order.users.cursor(load);
-            while (reader_cursor.next()) |user| {
-                if (user == load) continue;
-                if (!engine.isEmittedRead(load, user)) continue;
-                reader_count += 1;
+        // The preheader is asked first: when every load sits in one repeating body, keeping the
+        // first load there would reload once per iteration, and the body proof would accept that
+        // shape because the store dominates the loop's entry. The preheader pays the load once per
+        // loop entry instead.
+        if (self.allocPreheaderShape(alloc_inst, store, loads.items, entry_root)) |container| {
+            try self.hoistAllocLoad(inst_count, alloc_inst, container, loads.items);
+            continue;
+        }
+        if (self.allocForwardShape(alloc_inst, store, loads.items)) {
+            const source = loads.items[0];
+            log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
+                @intFromEnum(self.func_index),
+                @intFromEnum(alloc_inst),
+                @intFromEnum(source),
+                self.countAllocLoadReaders(loads.items),
+                @as(u32, 1),
+            });
+            for (loads.items[1..]) |load| {
+                try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
+                try self.tables.alloc_forwarded_loads.put(gpa, load, {});
             }
         }
-        const source = loads.items[0];
-        log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
-            @intFromEnum(self.func_index),
-            @intFromEnum(alloc_inst),
-            @intFromEnum(source),
-            reader_count,
-            @as(u32, 1),
-        });
-        for (loads.items[1..]) |load| {
-            try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
-            try self.tables.alloc_forwarded_loads.put(gpa, load, {});
+    }
+}
+
+/// The readers of every user load, counted once each: the data reads the surviving load serves after
+/// the redirects, and the number the `alloc-load` event reports.
+fn countAllocLoadReaders(self: *BodyPrologue, loads: []const Air.Inst.Index) u32 {
+    const engine = self.slotLoads();
+    var count: u32 = 0;
+    for (loads) |load| {
+        var cursor = self.emission_order.users.cursor(load);
+        while (cursor.next()) |user| {
+            if (user == load) continue;
+            if (!engine.isEmittedRead(load, user)) continue;
+            count += 1;
         }
+    }
+    return count;
+}
+
+/// Move the surviving load to the container's preheader and point every later user load at it.
+///
+/// The load is an AIR member with an emission node, so moving it needs no new instruction: the
+/// emitter's `.load` arm skips it where it stood (the same `alloc_forwarded_loads` entry a dropped
+/// load takes), and `LoadsBefore` lays it down in front of the container. Keeping the node matters
+/// to `EmittedBody.assertAllocPlacements`: a pass-appended instruction has no node, and the one
+/// access that verifier allows it to name a stack local with is a store of the address value. A
+/// moved load still answers the placement's segment question, which the preheader proof has
+/// already made true for every load in the cycle.
+fn hoistAllocLoad(
+    self: *BodyPrologue,
+    inst_count: u32,
+    alloc_inst: Air.Inst.Index,
+    container: Air.Inst.Index,
+    loads: []const Air.Inst.Index,
+) FailureChannel.Error!void {
+    const gpa = self.gpa;
+    const source = loads[0];
+    try self.loads_before.add(gpa, container, source);
+    log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
+        @intFromEnum(self.func_index),
+        @intFromEnum(alloc_inst),
+        @intFromEnum(container),
+        self.countAllocLoadReaders(loads),
+        @as(u32, 1),
+    });
+    try self.tables.alloc_forwarded_loads.put(gpa, source, {});
+    for (loads[1..]) |load| {
+        try self.redirectUses(inst_count, load, source.toRef(), .alloc_load_forward);
+        try self.tables.alloc_forwarded_loads.put(gpa, load, {});
     }
 }
 
@@ -336,13 +394,16 @@ fn collectDirectAllocUses(
     return true;
 }
 
-/// Whether one store, one ordinary body, and one segment can carry every load of an alloc.
+/// Whether one store and one segment can carry every load of an alloc through the first load.
 ///
 /// The store has to dominate the first load, and the first load every later one; otherwise a path
-/// reaches a reader without executing the load it would be redirected to. The interval between the
-/// store and the last load is then searched for writes that can change the local: a store whose
-/// destination is another instruction is safe because the alloc never escaped, while a call or an
-/// unmodelled memory write keeps the conservative per-load shape.
+/// reaches a reader without executing the load it would be redirected to. The bodies may differ: a
+/// store in an ancestor body that the body tree proves dominates a single-entry child is enough,
+/// and a loop body -- not single-entry -- fails this proof and is answered by the preheader form
+/// (`allocPreheaderShape`) instead. The interval between the store and the last load is then
+/// searched for writes that can change the local: a store whose destination is another instruction
+/// is safe because the alloc never escaped, while a call or an unmodelled memory write keeps the
+/// conservative per-load shape.
 fn allocForwardShape(
     self: *BodyPrologue,
     alloc_inst: Air.Inst.Index,
@@ -365,7 +426,6 @@ fn allocForwardShape(
     // above have already proven every later load stands after the store.
     var last_node = source_node;
     for (loads) |load| {
-        if (self.emission_order.bodyOfInst(load) != store_body) return false;
         const node = pos_of.get(load) orelse return false;
         if (load != source) {
             if (!self.emission_order.anchorDominatesReader(source, load)) return false;
@@ -373,6 +433,18 @@ fn allocForwardShape(
         }
         if (node > last_node) last_node = node;
     }
+    return self.allocIntervalClean(alloc_inst, store_node, last_node);
+}
+
+/// Whether the instructions between a store and the last load leave the local alone. A store whose
+/// destination is another instruction is safe because the alloc never escaped; a call, inline
+/// assembly, a z drive primitive, or an unmodelled memory write keeps the per-load shape.
+fn allocIntervalClean(
+    self: *BodyPrologue,
+    alloc_inst: Air.Inst.Index,
+    store_node: u32,
+    last_node: u32,
+) bool {
     var node = store_node + 1;
     while (node < last_node) : (node += 1) {
         const inst = self.emission_order.order.items[node];
@@ -388,6 +460,67 @@ fn allocForwardShape(
         }
     }
     return true;
+}
+
+/// Whether one store can fill the local before a loop's preheader and one load there can serve
+/// every user load in the loop body.
+///
+/// The forwarding shape asks the store to dominate the first load; a loop body is not single-entry,
+/// so that proof cannot answer for a store outside the loop. The preheader can: the store dominates
+/// the container instruction (a member of an enclosing body), and the container's preheader runs
+/// before the body on every path into it. The frequency argument is positional: one load per loop
+/// entry instead of one per read per iteration.
+///
+/// The loop has to repeat within one drive (`hasCycleWithinDrive`): a suspension inside the cycle
+/// makes a drive resume at a continuation inside the body without running the preheader, and the
+/// load's value would not be available there. Every load must share one container, every drive
+/// root that reaches the container must stand at or before it (`driveRootsAtOrBefore`), the store
+/// must dominate the container and reach it in one segment, and the container must reach every
+/// load in one segment. The interval keeps the forwarding shape's write and call refusal: the load
+/// reads the slot once, so a write or an unmodelled access in that interval could change what a
+/// later in-loop read would have seen.
+fn allocPreheaderShape(
+    self: *BodyPrologue,
+    alloc_inst: Air.Inst.Index,
+    store: Air.Inst.Index,
+    loads: []const Air.Inst.Index,
+    entry_root: u32,
+) ?Air.Inst.Index {
+    const pos_of = &self.emission_order.pos_of;
+    const store_node = pos_of.get(store) orelse return null;
+    switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(store))) {
+        .not_cleanup => {},
+        .body => return null,
+    }
+    var container: ?Air.Inst.Index = null;
+    var last_node = store_node;
+    for (loads) |load| {
+        const node = pos_of.get(load) orelse return null;
+        if (node <= store_node) return null;
+        if (node > last_node) last_node = node;
+        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(load))) {
+            .not_cleanup => {},
+            .body => return null,
+        }
+        if (!self.graph.hasCycleWithinDrive(node)) return null;
+        const found = self.emission_order.cycleContainer(load);
+        if (container) |known| {
+            if (known != found) return null;
+        } else {
+            container = found;
+        }
+    }
+    const found = container orelse return null;
+    const container_node = pos_of.get(found) orelse return null;
+    if (container_node <= store_node) return null;
+    if (!self.emission_order.anchorDominatesReader(store, found)) return null;
+    if (!self.graph.driveRootsAtOrBefore(entry_root, container_node)) return null;
+    if (!self.graph.anchorReachesInSegment(pos_of, store, found)) return null;
+    for (loads) |load| {
+        if (!self.graph.anchorReachesInSegment(pos_of, found, load)) return null;
+    }
+    if (!self.allocIntervalClean(alloc_inst, store_node, last_node)) return null;
+    return found;
 }
 
 /// Instructions between the store and the last load that keep the conservative per-load shape.
