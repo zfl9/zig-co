@@ -88,7 +88,7 @@ SEMA_ZIG = ROOT / "src" / "Sema.zig"
 # fail loudly instead of reporting a clean sweep over an empty set.
 MIN_TAGS = 200
 MIN_LIVE_TAGS = 200
-MIN_EXTRA_FORMS = 18
+MIN_EXTRA_FORMS = 21
 MIN_BODY_TAGS = 8
 
 # Non-reference extra-struct field types: anything else in a pinned struct is a

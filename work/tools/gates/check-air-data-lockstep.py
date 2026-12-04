@@ -33,10 +33,11 @@ Five checks:
       decode, the raw view below it, and the rewrite walker, which hands each Ref back out) plus
       the writer and the rollback, and two functions do (the audit, which checks a window before
       decoding it, and the lowered-body check, which decodes the main-body header the schema does
-      not model); a record the schema does not model has no payload form and keeps its raw read.
-      A take whose only reader is `len` cannot reach a word and is exempt; everything else counts,
-      including an alias, because the take is where the alias is made; a function that stops taking
-      the table must leave the allowlist.
+      not model). Every other raw read of an `Air` record is red: a record without a payload form
+      is a schema gap to close, not a licence to decode beside it. A take whose only reader is
+      `len` cannot reach a word and is exempt; everything else counts, including an alias, because
+      the take is where the alias is made; a function that stops taking the table must leave the
+      allowlist.
   data_readers: `AirView.dataOf` is the raw member read; only the raw view that declares it and
       the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
       mapping beside the schema, so it goes red and names `InstView.dataAs`.
@@ -166,6 +167,9 @@ PAYLOAD_DATA_FORMS = {
     "pl_op_call_args": "pl_op",
     "ty_pl_z_spawn": "ty_pl",
     "ty_pl_z_call": "ty_pl",
+    "ty_pl_z_label": "ty_pl",
+    "ty_pl_z_br": "ty_pl",
+    "pl_op_z_cond_br": "pl_op",
     "ty_pl_aggregate": "ty_pl",
     "ty_pl_asm": "ty_pl",
     "ty_pl_shuffle_one": "ty_pl",
@@ -423,12 +427,12 @@ def switch_reader_problems(source_set):
 
 
 def payload_reader_problems(source_set, modeled):
-    """Report raw reads of a modeled payload and raw takes of `air_extra`.
+    """Report raw reads of an `Air` record and raw takes of `air_extra`.
 
-    Two shapes stay legitimate on the record side: a record the schema does not model (the
-    label/jump id headers, which carry no operand and no window) and the audit walk, which must
-    test a window before it decodes one. Everything else goes through `InstView.payloadAs`, so the
-    member and the record come from one row. The table side is `air_extra_problems`.
+    On the record side only the raw layer, the decoder and the audit walk may call a raw helper;
+    every other call goes through `InstView.payloadAs`, so the member and the record come from one
+    row. A call naming a record no payload form models is red too: the schema has to name the
+    shape before a consumer may decode it. The table side is `air_extra_problems`.
     """
     record = source_set.record
     text = source_set.source
@@ -439,7 +443,7 @@ def payload_reader_problems(source_set, modeled):
         for fact in expressions.calls_named(whole, helper):
             parts = expressions.parts(fact)
             name = next((part[len("Air."):] for part in parts if part.startswith("Air.")), None)
-            if name is None or name not in modeled:
+            if name is None:
                 continue
             path, line = source_set.origin(fact["span"]["start"])
             function = enclosing_function(record, fact["span"]["start"])
@@ -447,6 +451,12 @@ def payload_reader_problems(source_set, modeled):
             if path.name in RAW_READER_FILES:
                 continue
             if (path.name, function_name) in RAW_READER_FUNCTIONS:
+                continue
+            if name not in modeled:
+                problems.append(
+                    f"{path.name}:{line}: {function_name}() reads {name} with the raw helper, "
+                    f"but no payload form models it: add the form before decoding it"
+                )
                 continue
             problems.append(
                 f"{path.name}:{line}: {function_name}() reads {name} with the raw helper, "

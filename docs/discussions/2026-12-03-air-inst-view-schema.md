@@ -577,11 +577,16 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
   `z_call` 头成为 `ty_pl_z_call` 形式。`BodyTree.walkBody` 是唯一有意留在 raw 层的读点（先证明
   窗口再解码，写坏的载荷降级为具名审计而非视图内 panic），`air-data` 的 `payload_readers` 把这条
   边界钉住：`air_extra` 的词表只在拥有它的层被取，别名也在“取表”处就被拦下，保留位原地写走
-  `AirWriter.setExtraWord`。收尾时这个读点改成 `InstView.childBodies` 的软解码，raw 例外消失。
-- 仍走 raw 读取的两类（收尾项）：switch 派发（`unwrapSwitch` 的 case 项与提示权重是语义比较，
-  不是载荷窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模）。
+  `AirWriter.setExtraWord`。固定容器的读点已改成 `InstView.childBodies` 的软解码；`z_call` 的
+  cleanup 头仍在这里按窗口审计（坏载荷降级而非视图内 panic），是 `payload_readers` 的函数例外。
+- raw 读取只剩 switch 编码器一处：`InstLoc.writeSwitchBody` 的 `unwrapSwitch`（case 项与提示
+  权重是语义比较，不是载荷窗口）；switch 表编码抽到 `AirWriter.appendSwitchPayload` 后删除。
+- z 三头已建模：`z_label`/`z_br`/`z_cond_br` 分别是 `ty_pl_z_label`/`ty_pl_z_br`/
+  `pl_op_z_cond_br`（`Air.ZLabel`、别名 `ZBr`、`Air.ZCondBr`），`EmittedBody` 的 4 处
+  `headerOf` 改 `payloadAs`；`air-data` 删除“未建模记录可 raw 读”的口子，未建模记录的 raw 读
+  现在是红。
 - `Operands` 的 tag 目录已退役：`visit` 只读一次 tag 做 `dataForm`/`payloadForm` 两次查询，
-  `visitDataHalf`/`visitExtraHalf` 各 18/23 个 form 臂；`visitExtra` 不复存在。
+  `visitDataHalf`/`visitExtraHalf` 各 18/26 个 form 臂；`visitExtra` 不复存在。
 
 **收尾（用户 2026-12-04 裁定）**：
 

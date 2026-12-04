@@ -825,6 +825,20 @@ PY
 expect_red airdata_raw 'reads Bin with the raw helper' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_raw/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
+# air-data lockstep: a consumer decodes a record no payload form models. The schema gap is the
+# finding, not a licence to read beside the table; the fix is to add the form, not this call.
+clone_lowering airdata_unmodeled
+python3 - "$T/airdata_unmodeled/z_lowering/TaskDrive.zig" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1]); t = p.read_text()
+old = "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);"
+assert t.count(old) == 1
+new = old + "\n    _ = AirView.headerOf(sema, Air.ShuffleOneMask, z_inst, 0);"
+p.write_text(t.replace(old, new, 1))
+PY
+expect_red airdata_unmodeled 'no payload form models it' python3 "$TOOLS/check-air-data-lockstep.py" \
+    "$T/airdata_unmodeled/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
+
 # 2d. air-data lockstep: a consumer takes a slice of the shared extra table, which no window
 # proved; the same words are reachable through the decoded handle.
 clone_lowering airdata_extra

@@ -273,10 +273,10 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `BodyTree.walkBody`（审计取表）、`AirChecks.checkLowered`（主头解码）两个函数）；直接 `len` 读不触及词故豁免，别名在“取表”
   处就被拦下，保留位原地写走 `AirWriter.setExtraWord`。牙齿：raw `headerOf`、`air_extra` 切片、
   `air_extra` 别名与白名单失效四例红，只有 `len` 读的绿侧钉住豁免边界。
-  仍走 raw 读取的两类（收尾项）：switch 派发（`unwrapSwitch` 的 case 项/提示权重是语义比较，
-  不是载荷窗口）与 `ZLabel`/`ZBr`/`ZCondBr` 三个只带 id 的头（schema 未建模，`headerOf` 即其
-  类型化读取）。收尾把它们都迁 typed：switch 走 `payloadAs(.pl_op_switch)` + `caseCursor`，
-  z 三头进 `PayloadForm`。
+  仍走 raw 读取的一类：switch 编码器 `InstLoc.writeSwitchBody`（`unwrapSwitch` 的 case 项/提示
+  权重是语义比较，不是载荷窗口）；switch 表编码抽到 `AirWriter.appendSwitchPayload` 后删除。
+  三个 z 头已进 `PayloadForm`（`ty_pl_z_label`/`ty_pl_z_br`/`pl_op_z_cond_br`），`EmittedBody`
+  的 4 处 `headerOf` 改 `payloadAs`；`air-data` 不再允许未建模记录 raw 读。
   验证（2026-12-03，build 指纹
   `cd57de9a726134fa27a3736c2cc94e104953e0ff8e881e22f6e0910a1f7cd754`）：全量 `run-tests`
   773/773、`run-reject` 124/124；`run-unit` 144/144（`z_lowering` 过滤 95/95；新增 2 例：
@@ -289,32 +289,11 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   `run-cross-targets --suite wasm` 16/16。
   读侧收口：Data 表覆盖全部 221 个 tag，`PayloadForm` 覆盖全部带操作数/窗口的 extra，
   消费者只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。收尾
-  （用户 2026-12-04）把最后两类也收口：三个 z 头进 `PayloadForm`（见下方条目）；83 处 `Data`
+  （用户 2026-12-04）把 z 三头与 83 处 `Data` 成员标量读收口：z 三头进 `PayloadForm`；`Data`
   成员标量读迁 `InstView.dataAs` 并设门——`dataAs` 用 `InstSchema.dataForm` 校验 tag→成员，
   错成员在此 ICE；上线后上层禁止 `AirView.dataOf`（`air-data` 的 `data_readers` 规则）。
   设计档 §3.6 记录四模块边界，§9 记录收尾清单。
   同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
-
-### 三个只带 id 的 z 头：是否进 `PayloadForm`
-
-- **现状**：`z_label`/`z_br`/`z_cond_br` 在 `InstSchema` 的 Data 表里（分别 `.ty_pl`/`.ty_pl`/
-  `.pl_op`，221/221 无遗漏），缺的只是 `PayloadForm`：`Air.ZLabel{id}`（`ZBr` 是它的别名）与
-  `Air.ZCondBr{then_label, else_label, branch_hints}` 没有 Ref、没有窗口，而 `PayloadForm` 的
-  语义一直是“操作数词 + 尾随表 + body/switch 窗口”，walker 与漏参考审计对它们无事可做。因此
-  `EmittedBody` 的 4 处（`z_br.id`、`z_cond_br` 两个 label 与提示、`z_label.id` ×2）仍用
-  `AirView.headerOf`，`air-data` 的 `payload_readers` 因此保留“记录未建模即可 raw 读”的口子。
-- **裁定（用户 2026-12-04）**：建模。收益是**均匀性**而非新增安全（字段名本来就由 Zig 检查，
-  纯标量 form 不增加窗口防护）：边界规则从“除这三个记录外不得 raw 读”变成无例外，schema 对
-  “每个 tag 的完整载荷形状”不再需要 caveat。
-- **成本**：3 个 `PayloadForm` 成员 + 3 行 schema 改动（`payload_form`）+ 3 个 `Payload` variant
-  + 3 个 `payload()` 臂 + `visitExtraHalf` 3 个 skip 臂 + `hasExtraOperandRef`/`forEachAuditWindow`/
-  `InstSchema` 的 comptime `expected`（DataForm ↔ payload form）各加一项；walk 门不加
-  `EXTRA_TABLE` 行（skip 臂无 Ref），但 form 覆盖检查要求 3 个 skip 臂。运行时零成本（按需解码）。
-  原条目写的 `PAYLOAD_DATA_FORMS` 不存在；`air-data` 打印的 `modeled=` 数的是记录名，所以是
-  +2（`Air.ZLabel`/`Air.ZCondBr`；`ZBr` 是 `ZLabel` 的别名），不是 +3。
-- **验收**：`EmittedBody` 四处改读 `payloadAs`；`check-walk-lockstep.py`、`check-air-data-lockstep.py`
-  仍绿（`modeled` 记录数 +2）；`air-data` 删除“未建模记录可 raw 读”的口子，白名单缩到 raw 层
-  文件与 `InstWriter`（软解码搬走后没有函数例外）；`run-tests` 773、`run-unit`、牙齿全绿。
 
 ### AIR 写路径：`InstWriter` 的最小面与 `AirWriter` 硬化
 

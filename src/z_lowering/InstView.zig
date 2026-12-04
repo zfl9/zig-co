@@ -58,7 +58,7 @@ fn data(self: InstView) Data {
 
 /// The merged read-only payload: the `Data` member alone for tags without a modeled extra,
 /// trailing, body or switch shape, or the `Data` fields together with that shape's references
-/// and windows. Only the cancellation cleanup still stays `.data`; `payload()` switches on the
+/// and windows. Tags with no modeled shape keep the `.data` variant; `payload()` switches on the
 /// schema's payload form, so a new form stops the build here.
 fn payload(self: InstView) Payload {
     return switch (InstSchema.payloadForm(self.tag())) {
@@ -226,6 +226,16 @@ fn payload(self: InstView) Payload {
                 .init_args = init_args,
             } };
         },
+        .ty_pl_z_label => blk: {
+            const ty_pl = self.tyPl();
+            const label = AirView.headerOf(self.sema, Air.ZLabel, self.inst, ty_pl.payload).data;
+            break :blk .{ .ty_pl_z_label = .{ .id = label.id } };
+        },
+        .ty_pl_z_br => blk: {
+            const ty_pl = self.tyPl();
+            const jump = AirView.headerOf(self.sema, Air.ZBr, self.inst, ty_pl.payload).data;
+            break :blk .{ .ty_pl_z_br = .{ .id = jump.id } };
+        },
         .ty_pl_z_call => blk: {
             const ty_pl = self.tyPl();
             const z_call = AirView.headerOf(self.sema, Air.ZCall, self.inst, ty_pl.payload).data;
@@ -242,6 +252,16 @@ fn payload(self: InstView) Payload {
                 .args_len = z_call.args_len,
                 .inner_call = z_call.inner_call,
                 .cleanup = cleanup,
+            } };
+        },
+        .pl_op_z_cond_br => blk: {
+            const pl_op = self.plOp();
+            const cond = AirView.headerOf(self.sema, Air.ZCondBr, self.inst, pl_op.payload).data;
+            break :blk .{ .pl_op_z_cond_br = .{
+                .operand = pl_op.operand,
+                .then_label = cond.then_label,
+                .else_label = cond.else_label,
+                .branch_hints = cond.branch_hints,
             } };
         },
         .ty_pl_aggregate => blk: {
@@ -575,6 +595,9 @@ fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
     return switch (form) {
         .data,
         .ty_pl_z_call,
+        .ty_pl_z_label,
+        .ty_pl_z_br,
+        .pl_op_z_cond_br,
         .ty_pl_block,
         .ty_pl_dbg_inline_block,
         .pl_op_cond_br,
@@ -1014,6 +1037,12 @@ const Payload = union(InstSchema.PayloadForm) {
         inner_call: Air.Inst.Index,
         cleanup: ?IndexWindow,
     },
+    ty_pl_z_label: struct {
+        id: u32,
+    },
+    ty_pl_z_br: struct {
+        id: u32,
+    },
     ty_pl_aggregate: struct {
         ty: Air.Inst.Ref,
         elements: RefWindow,
@@ -1052,6 +1081,12 @@ const Payload = union(InstSchema.PayloadForm) {
         then_body: IndexWindow,
         else_body: IndexWindow,
         branch_hints: @FieldType(Air.CondBr, "branch_hints"),
+    },
+    pl_op_z_cond_br: struct {
+        operand: Air.Inst.Ref,
+        then_label: u32,
+        else_label: u32,
+        branch_hints: @FieldType(Air.ZCondBr, "branch_hints"),
     },
     pl_op_try: struct {
         operand: Air.Inst.Ref,
@@ -1125,6 +1160,9 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
         .pl_op_atomic_rmw,
         .ty_pl_union_init,
         .vector_store_elem_bin,
+        .ty_pl_z_label,
+        .ty_pl_z_br,
+        .pl_op_z_cond_br,
         => {},
         .ty_pl_try_ptr => |decoded| try visit(ctx, indexWindow(decoded.body)),
         .ty_pl_z_call => |decoded| {
@@ -1197,6 +1235,9 @@ fn fixedHeader(self: InstView) ?AuditWindow {
         .data,
         .pl_op_call_args,
         .ty_pl_z_call,
+        .ty_pl_z_label,
+        .ty_pl_z_br,
+        .pl_op_z_cond_br,
         .ty_pl_aggregate,
         .ty_pl_asm,
         .ty_pl_shuffle_one,
@@ -1862,4 +1903,40 @@ test "switch payload validation covers the header, hint bags, cases, and else bo
     huge.air_instructions = sema.air_instructions;
     huge.air_extra = header_only;
     try std.testing.expect(!switchPayloadFits(&huge, 0));
+}
+
+test "payload decodes z label and jump records" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    try sema.air_extra.append(gpa, 7);
+    try sema.air_instructions.append(gpa, .{ .tag = .z_label, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(0),
+        .payload = 0,
+    } } });
+    try std.testing.expectEqual(@as(u32, 7), payloadAs(&sema, @enumFromInt(0), .ty_pl_z_label).id);
+
+    try sema.air_extra.append(gpa, 9);
+    try sema.air_instructions.append(gpa, .{ .tag = .z_br, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(0),
+        .payload = 1,
+    } } });
+    try std.testing.expectEqual(@as(u32, 9), payloadAs(&sema, @enumFromInt(1), .ty_pl_z_br).id);
+
+    const hints: Air.ZCondBr.BranchHints = .{ .then_prong = .likely, .else_prong = .unlikely };
+    try sema.air_extra.appendSlice(gpa, &.{ 3, 4, @as(u32, @bitCast(hints)) });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_cond_br, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(5),
+        .payload = 2,
+    } } });
+    const cond = payloadAs(&sema, @enumFromInt(2), .pl_op_z_cond_br);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), cond.operand);
+    try std.testing.expectEqual(@as(u32, 3), cond.then_label);
+    try std.testing.expectEqual(@as(u32, 4), cond.else_label);
+    try std.testing.expectEqual(hints.then_prong, cond.branch_hints.then_prong);
+    try std.testing.expectEqual(hints.else_prong, cond.branch_hints.else_prong);
 }

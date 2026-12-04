@@ -91,15 +91,13 @@ fn collectBodyTargets(
     for (members) |inst| {
         switch (AirView.tagOf(sema, inst)) {
             .z_br => {
-                const ty_pl = InstView.dataAs(sema, inst, .ty_pl);
-                const id = AirView.headerOf(sema, Air.ZBr, inst, ty_pl.payload).data.id;
-                return appendBranchTarget(label_block, id, gpa, out);
+                const jump = InstView.payloadAs(sema, inst, .ty_pl_z_br);
+                return appendBranchTarget(label_block, jump.id, gpa, out);
             },
             .z_cond_br => {
-                const pl_op = InstView.dataAs(sema, inst, .pl_op);
-                const extra = AirView.headerOf(sema, Air.ZCondBr, inst, pl_op.payload).data;
-                try appendBranchTarget(label_block, extra.then_label, gpa, out);
-                return appendBranchTarget(label_block, extra.else_label, gpa, out);
+                const cond = InstView.payloadAs(sema, inst, .pl_op_z_cond_br);
+                try appendBranchTarget(label_block, cond.then_label, gpa, out);
+                return appendBranchTarget(label_block, cond.else_label, gpa, out);
             },
             // A switch a laid-down body carries: the entry dispatch, or a user switch the emitter
             // kept as one. Its case bodies live in `air_extra` (one jump each), so the block scan
@@ -489,7 +487,7 @@ fn scanBlocks(sema: *const Sema, body: []const Air.Inst.Index, gpa: std.mem.Allo
         const block: u32 = @intCast(blocks.starts.items.len - 1);
         blocks.block_of_pos[pos] = block;
         if (tag != .z_label) continue;
-        const id = AirView.headerOf(sema, Air.ZLabel, inst, InstView.dataAs(sema, inst, .ty_pl).payload).data.id;
+        const id = InstView.payloadAs(sema, inst, .ty_pl_z_label).id;
         const entry = try blocks.label_block.getOrPut(gpa, id);
         if (entry.found_existing) return .{ .blocks = blocks, .duplicate_label = id };
         entry.value_ptr.* = block;
@@ -527,7 +525,7 @@ fn checkExitPair(self: *const EmittedBody) FailureChannel.Error!void {
                 ));
             },
             .z_label => {
-                const id = AirView.headerOf(self.sema, Air.ZLabel, inst, InstView.dataAs(self.sema, inst, .ty_pl).payload).data.id;
+                const id = InstView.payloadAs(self.sema, inst, .ty_pl_z_label).id;
                 if (id == self.done_label) done_pos = pos;
                 if (id == self.yield_label) yield_pos = pos;
             },
