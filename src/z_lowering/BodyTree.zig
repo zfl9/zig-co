@@ -319,15 +319,14 @@ fn walkBody(
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
     const extra = sema.air_extra.items;
-    const view = AirView.of(sema);
     for (body) |inst| {
         self.body_of.setOnce(inst, body_id, "body_of");
         const tag = tags[@intFromEnum(inst)];
-        if (tag == .z_yield) try self.yield_sites.append(gpa, .{
-            .inst = inst,
-            .body = body_id,
-        });
         switch (tag) {
+            .z_yield => try self.yield_sites.append(gpa, .{
+                .inst = inst,
+                .body = body_id,
+            }),
             .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .dbg_inline_block => {
                 switch (InstView.childBodies(sema, inst)) {
                     .none => {},
@@ -366,6 +365,7 @@ fn walkBody(
                     self.downgradeAudit(.air_table_cleanup);
                     continue;
                 }
+                const view = AirView.of(sema);
                 const z_call_payload = view.extraData(Air.ZCall, payload).data;
                 if (z_call_payload.cleanup_len == 0) continue;
                 if (!AirView.windowFits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
