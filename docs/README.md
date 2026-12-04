@@ -27,7 +27,7 @@
 | `closed-issues.md` ★ | **“不做”台账**：已评估、决定不做的方向与重开判据；已关闭实现的判词在 `z-spec.md`、源码注释与测试，本文不复制 |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、命名规范（术语/后缀/失败通道）、ZIR 锁步、Agent 执行纪律 |
 | `failure-handling.md` | 失败处理：七种机制何时用＋按“谁能修”分档＋借用纪律＋fail-fast 原语与构建模式＋**诊断行保留清单**＋返回约定 |
-| `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/tools/gates/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
+| `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/gates/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
 | `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子）、运行期行为、不承诺项 |
 | `perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：仪器口径、当前读数、供引用的 §2.x 读数锚点与帧版式/投递里程碑表、诚实边界；逐次实验过程归 git；**凡动帧版式/投递必追一行** |
 | `port-checklist.md` | **上游拉取/rebase 必走**：本仓触碰的上游文件与每处钉子（顶层布局 pin + 人肉项） |
@@ -78,16 +78,18 @@
    | `work/cache-local/`、`work/cache-global/`、`work/cache-unit/`（一度平铺在 `work/` 下） | 同上；树重组后统一在 `work/cache/` |
    | `.github/`、`README.md`（指上游那两份时） | `.github-upstream/`、`README-upstream.md` |
 
-   工具树与套件的搬迁沿用同一张表：`work/tools/suites/run-cross-targets.sh`、
-   `run-coroutine-cost-probes.sh` → `work/suites/` 下同名文件（后者又去掉了 `-probes`，现名
-   `run-coroutine-cost.sh`）；`work/tools/suites/shape-matrix.py` →
-   `work/tools/shape-matrix.py`（它是形状套件的驱动器，由 `work/run-shape.sh` 调用）；
-   `work/tools/gen-deep-shapes.py` / `gen-suspend-point-shapes.py` →
-   `work/tools/gen-perf-probe.py`（两条命名合并成一个入口，shape 成了参数；它生成 `tests-probe/perf-*`，
-   不是 `tests-shape/`）；`work/log/run-gen-*` 与 `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*`
-   与 `work/tools/shape-matrix.py`；`work/suites/cross-target-probes/` → `tests-probe/cross-targets/`
-   （与 `tests-probe/coroutine-cost/` 同理：语料跟着探针树走，驱动器在 `work/suites/`）。
+   工具树与套件的搬迁沿用同一张表（左列旧路径，右列现行路径）：
+   `work/tools/suites/run-cross-targets.sh` → `work/run-cross-targets.sh`；
+   `run-coroutine-cost-probes.sh` → `work/run-coroutine-cost.sh`（去掉了 `-probes`）；
+   `work/tools/suites/shape-matrix.py` → `work/shape-matrix.py`（形状套件的驱动器，由
+   `work/run-shape.sh` 调用）；`work/tools/gen-deep-shapes.py` /
+   `gen-suspend-point-shapes.py` → `work/gen-perf-probe.py`（两条命名合并成一个入口，shape 成了
+   参数；它生成 `tests-probe/perf-*`，不是 `tests-shape/`）；`work/log/run-gen-*` 与
+   `work/tools/gen-shape-matrix.py` → `work/log/run-shape-*` 与 `work/shape-matrix.py`；
+   `work/suites/cross-target-probes/` → `tests-probe/cross-targets/`（与
+   `tests-probe/coroutine-cost/` 同理：语料跟着探针树走，驱动器在 `work/` 根）。
+   `work/tools/` 与 `work/suites/` 两层后来也平铺进 `work/` 根。
 
-   未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/tools/`、`work/log/`、`work/tmp/`、`tests*/`。
+   未变的：`work/build.sh`、`work/run-*.sh`、`work/gates.sh`、`work/log/`、`work/tmp/`、`tests*/`。
    改名：`ref/` → `research/`（讨论档里若有 `ref/…`，一并改成 `research/`）。
    顶层布局规则本身（让位、`.gitignore` 例外、基线派生件）在 `conventions.md` §1。

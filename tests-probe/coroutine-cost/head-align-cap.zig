@@ -2,7 +2,7 @@
 // head's u16 alloc_align can store (a power of two; 32768). This probe prints the head, the
 // alignment the head records, and the requested bytes. The next power of two, 64 KiB, is refused
 // at compile time; `tests-reject/rej-spawn-align-too-large.zig` pins that refusal.
-// Run: ./work/suites/run-coroutine-cost.sh head-align-cap
+// Run: ./work/run-coroutine-cost.sh head-align-cap
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.2.
 const std = @import("std");
 

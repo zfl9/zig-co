@@ -211,7 +211,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
 循环把每个站点的拒绝交给 sink，扫完剩余站点后若本轮有站点被拒再 `return error.ZLoweringFail`——扫描
 不停是为了不让拒绝顺序改变未降 `z_spawn` 的集合，而 tag 必须回传，否则调用方会拿含未展开指令的体继续
 建表。`sink.absorb(err)` 是边界唯一的消费者：收下 tag 并断言原因已在。
-`work/tools/gates/check-failure-origins.py`（门 `failure-origins`）检查 origin 日志的归属、sink 写入者
+`work/gates/check-failure-origins.py`（门 `failure-origins`）检查 origin 日志的归属、sink 写入者
 的唯一性与 sticky 守卫，以及 `.failure` 值返回与 `FailureOr` 不得复现；新增拒绝点必须选一个助手，
 或把新助手连同它的族一起登记。
 
@@ -233,7 +233,7 @@ z instruction；终端报告优先用已记录的 `sink.first`，没有已记录
   `.items(.tag)`／`.items(.data)` 切片。两张表是独立的：`addExtra` 只搬 `air_extra`，`writer.` 的追加搬
   `air_instructions`（通常也搬 `air_extra`）。
 - 两个切片原语（`bodyOf`、`BodyRef.get`）只准立即用；结果不要绑过一条可能 append 的语句。
-- `work/tools/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
+- `work/gates/check-borrow-lifetimes.py`（七条具名借用规则）是门，不是风格建议；动过体的遍历之后就跑一遍
   lowering pass（`src/z_lowering/`）。`slice_return`／`wrapper_slice` 两种写法都拒：把借用当裸切片
   返回，或者包在载体类型里（一个别名，或一个结构体字段）。
 - **跨调用不借**：`sema.resolveValue`、`pt.ensureFuncBodyUpToDate`（以及经它到达的
@@ -271,7 +271,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 <!-- log-schema-table: begin -->
 每一条诊断行都是跟"以后来 grep 它的人"的契约，所以这个集合是封闭的，每个成员都有写明用途。
-`work/tools/gates/check-log-schema.py`（门 `log-schema`）在源码里钉住事件头与字段名，并从本节提取
+`work/gates/check-log-schema.py`（门 `log-schema`）在源码里钉住事件头与字段名，并从本节提取
 事件集合与 `EVENTS` 对账（缺一行、多一行都报红）；扫描范围由 `log-schema-table` 的 begin/end 注释
 界定，改标题不会让它失配。本表是它的读者版，两者必须同批维护。要加一行，必须同时改代码、本表和门。
 
@@ -358,7 +358,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `drive-expansion-failures: failed_expansions=...` —— drive 展开循环里展开失败、留给 unlowered
   报告的 z 指令数；不写成 `failure:` 记录。
 - `frame-bytes: pc= params= locals= child= total= align=...` —— 帧字节计数
-  （`work/tools/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
+  （`work/instruments/frame-bytes.py` 按这个确切形状解析，连组名一起）。`align` 是字节，且因
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
 - 四个 `*_load` 事件（`param-load`／`register-value-load`／`resume-value-load`／`call-result-load`）共用
@@ -465,7 +465,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   减去已落槽数得到），源码在求和循环之后单独加一次。`frame` 就是**整个
   `locals` 组**：该帧每个局部字段都有唯一的产出判决（`FrameSlotSource`），所以这个数**就是**组内
   字段数；源码里 `alwaysAssert` 钉住这条分区等式，再印一个同值的别名字段只会让人以为有两个独立读数。
-  `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/tools/instruments/frame-bytes.py`
+  `frame_bytes - max_slot_bytes` 给出槽位复用最多还能省多少的上界。`work/instruments/frame-bytes.py`
   聚合这行，槽字节与帧表对不上就退出。
 - `alloc-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` ——
   每个落成的帧上，`.alloc` 局部（用户 `var` 与编译器生成的局部）的放置：留在原生栈的进 `stack`，
@@ -489,10 +489,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `value-container-placement: total=... stack=... frame=... stack_bytes=... frame_bytes=...` /
   `resume-value-placement: total=... direct=... frame=... direct_bytes=... frame_bytes=...` ——
   投递放置计数。`total` 是该事件覆盖的值数，`direct` / `stack` / `frame` 是各放置的数量，`*_bytes` 是该放置
-  承载的类型的字节和（`work/tools/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
+  承载的类型的字节和（`work/gates/check-placement-reach.py` 解析这些形状，并断言每个放置仍被命中）。
   调用结果的 `direct` 是“消费者自己的位置”：结果位置、容器槽、store 的目的地，以及 loop switch 的
   dispatch 槽 —— 最后一种就是一个 entry-zone alloca，所以 `direct` 不等于“不占栈”。
-- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/tools/gates/check-live-across-suspend-reach.py`；
+- `live-across-suspend: kind=... use_inst=... anchor=...` —— 跨挂起点存活计数（`work/gates/check-live-across-suspend-reach.py`；
   `frame-bytes.py` 也读它）。名字说的是**性质**：一个值要活到挂起点之后（`live across a
   suspend point`，与寄存器分配里的 `live across a call` 同构），而 `kind` 说的是**哪个放置路径在问**
   （`z_value`＝一条 z 指令的产出，即调用结果或 `@yield` resume 值／`value_container`／`register_value`／`alloc`）。

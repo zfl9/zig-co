@@ -1017,7 +1017,7 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                 // A tag the pass has already declared it will not keep must not take this path.
                 // Reaching the fallback would mean the pass believes someone else will handle
                 // it, and nobody was told -- the instruction travels to the backend as if it
-                // were a leaf. That line is held by `work/tools/gates/check-tag-placement.py`: every
+                // were a leaf. That line is held by `work/gates/check-tag-placement.py`: every
                 // tag in `TagSets.non_register` needs an arm of its own or a name in this arm's
                 // refusal list, and the check names the ones it finds missing.
                 if (TagSets.isBodyContainer(inst_tag)) {

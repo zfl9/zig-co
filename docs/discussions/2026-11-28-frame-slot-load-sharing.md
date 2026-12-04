@@ -8,7 +8,7 @@
 > 相关：`docs/maintenance.md` 的形参 load 条目（四态放置，本文复用其判据与发射骨架）、
 > `docs/discussions/2026-11-04-placement-family.md`（放置家族与计数形）、
 > `docs/failure-handling.md`（`register-value-load`／`resume-value-load` 事件要加进诊断行清单）、
-> `work/tools/gates/check-param-load.py`（新门 `check-register-value-load.py` 的形状模板）。
+> `work/gates/check-param-load.py`（新门 `check-register-value-load.py` 的形状模板）。
 >
 > **事件名（2026-11-30）**：`spill-load` 拆为 `register-value-load`（寄存器值）与
 > `resume-value-load`（frame 与 direct 两个 gear 共用），`payload-load` 并入后者；门名也随来源
@@ -304,14 +304,14 @@ per-reader 回退）／`body_first`（规则 A）／`cycle_container`（规则 B
 直接存储的入口锚点已退役。回退形态也要报——否则“没共享”与“没读数”分不开。一个 def 的 load 分处多个锚点时，
 这一行报最早的那条（按发射位置）。第三个存储是同形的 `call-result-load`（call result 的读回，三个
 挡位都报），同一个定义只出现在属于它的那一行。同步面：
-`work/tools/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
+`work/gates/check-log-schema.py` 的 `EVENTS` 与 `FIELD_KEYS`、`docs/failure-handling.md` 的
 诊断行清单。
 
 **口径**：每个 def 的 `uses/loads` 比值，聚合到语料级；这是唯一的收益观测面。
 `register-value-placement` 数的是**放置**不是 load，不能拿来当验收。语料合计是**分析次数**口径
 （批量 unit 会共享泛型实例），跨语料规模不可直接相减；判据是同一 case 集与 unit 组成的配对读数。
 
-**门**：`work/tools/gates/check-register-value-load.py`（挂 `work/gates.sh` 的
+**门**：`work/gates/check-register-value-load.py`（挂 `work/gates.sh` 的
 `register-value-load`），形状照 `check-param-load.py`：读七个 pin 的 pre-opt IR ＋
 `register-value-load` 计数行，保留它踩出来的两条要求（每条 frame-slot load 的结果必须被读；静态 load 数与计数行精确
 相等），再加“`anchor` 在 `def` 之后”（位置判据，两个字段都是指令号，所以这条就是 `anchor > def`）
@@ -386,7 +386,7 @@ load（`PlanTables.CallResultTarget`），不在本节射程内；值容器的�
 > `.direct` 的 per-reader 与 `yield_direct` 不分组都已被后续步骤取代）。
 
 1. **读数**：`register-value-load` 事件（per def 一行，`anchor_kind` 闭集；当时名 `spill-load`）＋ 门
-   `register-value-load`（`work/tools/gates/check-register-value-load.py`；当时名 `spill-load`）＋ 六个
+   `register-value-load`（`work/gates/check-register-value-load.py`；当时名 `spill-load`）＋ 六个
    register value 钉子。零语义改动，语料读数进
    `perf-baseline.md` §2.36。
 2. **规则 A**（`register_value`）：`SlotLoads.groupReaders` 按 body 分组，锚点取组内最早 reader；

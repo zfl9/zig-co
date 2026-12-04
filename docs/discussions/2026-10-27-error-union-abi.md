@@ -311,7 +311,7 @@ Debug 默认开启 error tracing：`Compilation/Config.zig` 的 `root_error_trac
 需要保留的探针放 `tests-probe/`（git 跟踪）；一次性的读数放 `work/tmp/scratch/`。下面的命令都在仓库根执行，cache 按 `docs/conventions.md` 指向 `work/cache/local` 与共享的 `work/cache/global`：
 
 ```sh
-source work/tools/lib/dir.sh
+source work/lib/dir.sh
 zig_co_use_cache local
 mkdir -p work/tmp/scratch/eu-abi
 ```

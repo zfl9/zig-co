@@ -85,9 +85,9 @@ match_name() {
     return 1
 }
 # Directory contract, cache budgets and the environment that points the compiler at them: one
-# implementation in tools/lib/dir.sh (docs/conventions.md section 1).
-# shellcheck source=tools/lib/dir.sh
-source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
+# implementation in lib/dir.sh (docs/conventions.md section 1).
+# shellcheck source=lib/dir.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib/dir.sh"
 
 DIR="$ZIG_CO_SUITE_DIR"
 # tests -> tests, tests-reject -> reject, tests-probe -> probe. A nested corpus
@@ -101,7 +101,7 @@ fi
 
 # -- Self-contained logging (work/log/ rules): callers never redirect manually --
 # The layout itself -- one directory per run, the newest-first symlink, the keep-newest-N prune --
-# lives in tools/lib/dir.sh so every entry point (this engine, run-unit.sh, the cross-target matrix,
+# lives in lib/dir.sh so every entry point (this engine, run-unit.sh, the cross-target matrix,
 # the gate runner) keeps the same one. This file only adds the lock and the pid file that background polling
 # reads: while kill -0 $(cat work/log/run-<short>.pid); do sleep 15; done
 mkdir -p "$LOG_ROOT"
@@ -126,8 +126,8 @@ exec > >(tee "$LOG_FILE") 2>&1
 trap 'rm -f "$PID_FILE"; sleep 0.2' EXIT
 
 Z_BASE="$PROJ_ROOT/build/stage3/bin/zig"
-# shellcheck source=tools/lib/source-stamp.sh
-source "$PROJ_ROOT/work/tools/lib/source-stamp.sh"
+# shellcheck source=lib/source-stamp.sh
+source "$PROJ_ROOT/work/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$PROJ_ROOT")"
 
 # Staleness check: the compiler must have been built from the sources as they are now, or
@@ -192,7 +192,7 @@ ZFLAGS=(${ZIG_CO_ZFLAGS:-})
 # wrong. A batch unit's module carries several cases, so a per-case reader opts out with
 # ZIG_CO_NO_BATCH=1. The flag has to name a per-unit path, which ZIG_CO_ZFLAGS cannot (one fixed
 # string for every unit), and that is the only reason this is an engine variable: a corpus-wide
-# reader (`work/tools/instruments/loop-census.py`) classifies the lowered zfns from these modules
+# reader (`work/instruments/loop-census.py`) classifies the lowered zfns from these modules
 # instead of compiling the corpus a second time. A unit that fails to compile leaves no module
 # behind, so a reader must treat absence as "skipped", not as "clean".
 IR_MODE="${ZIG_CO_IR:-}"

@@ -1,5 +1,5 @@
 // [coroutine cost: head size] Head size for Result=void.
-// Run: ./work/suites/run-coroutine-cost.sh head-result-void
+// Run: ./work/run-coroutine-cost.sh head-result-void
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1.
 const std = @import("std");
 pub const ZContext = struct {

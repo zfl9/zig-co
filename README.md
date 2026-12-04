@@ -70,7 +70,7 @@
 | `build/` | 构建产物（stage3 编译器在 `build/stage3/bin/zig`；派生目录，不入 git） |
 | `test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/` | 上游自带（`test/` 是上游测试套件，与下面的 `tests*/` 无关；`tools/` 是上游构建工具） |
 | `.github-upstream/`、`README-upstream.md` | 上游原件，已让位给本仓的 `.github/` 与 `README.md`；此处内容不改，GitHub 不加载 |
-| `work/` | 本仓工作区：构建、矩阵运行器（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-probe.sh` / `run-bug.sh` / `run-shape.sh` / `run-unit.sh`）、结构门 `gates.sh`、门禁工具 `work/tools/`、产线外套件 `work/suites/`、日志与缓存 |
+| `work/` | 本仓工作区：构建、矩阵运行器（`build.sh` / `run-tests.sh` / `run-reject.sh` / `run-probe.sh` / `run-bug.sh` / `run-shape.sh` / `run-unit.sh`）、结构门 `gates.sh`、产线外套件入口 `run-cross-targets.sh` / `run-coroutine-cost.sh`、门禁与工具（`gates/` / `lib/` / `source-ast/` / `instruments/` 及根层手跑工具）、日志与缓存 |
 | `tests/` | 正例语料（语义化命名，必须带严格断言） |
 | `tests-reject/` | 期望编译期拒绝组（矩阵由 `run-reject.sh` 跑，注解与守卫覆盖由 `gates.sh` 校验） |
 | `tests-shape/` | 形状矩阵：12 种调用点形状 × 13 种结果类型的合法程序，断言“合法程序不得被拒”（派生数据，不入 git） |

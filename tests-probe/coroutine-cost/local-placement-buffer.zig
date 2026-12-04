@@ -1,7 +1,7 @@
 // [coroutine cost: local placement] A 1 KB buffer used before the suspension vs across it. The
 // 1853d5ab reading kept both in the frame under the old address_outlives_run rule; the current
 // AllocStorage.Flow keeps a same-segment derived access on the stack, so this is a historical waterline.
-// Run: ./work/suites/run-coroutine-cost.sh local-placement
+// Run: ./work/run-coroutine-cost.sh local-placement
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §6.5.
 const std = @import("std");
 pub const ZContext = struct {

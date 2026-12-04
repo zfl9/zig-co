@@ -12,9 +12,9 @@ the allocator rows need `-lc` for the libc baseline, and each probe takes its wo
 arguments. `run-probe.sh` therefore does not pick them up; use the runner below.
 
 ```sh
-./work/suites/run-coroutine-cost.sh                           # fast rows (a few seconds)
-./work/suites/run-coroutine-cost.sh --slow                    # + DebugAllocator/Debug rows
-./work/suites/run-coroutine-cost.sh bench-resume chain-depth  # keyword filter
+./work/run-coroutine-cost.sh                           # fast rows (a few seconds)
+./work/run-coroutine-cost.sh --slow                    # + DebugAllocator/Debug rows
+./work/run-coroutine-cost.sh bench-resume chain-depth  # keyword filter
 ```
 
 The runner builds into `work/tmp/coroutine-cost/` and leaves the repository alone. The C++ rows
@@ -49,8 +49,8 @@ The per-task footprint in §4.2 also needs the frame counts of a full run:
 
 ```sh
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh -j16
-python3 work/tools/instruments/frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
-python3 work/tools/instruments/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/instruments/frame-bytes.py "$(ls -td work/log/run-tests-* | head -1)"
+python3 work/instruments/corpus-footprint.py "$(ls -td work/log/run-tests-* | head -1)"
 ```
 
 `corpus-footprint.py` adds the head and the allocator size class to each frame's counts; its

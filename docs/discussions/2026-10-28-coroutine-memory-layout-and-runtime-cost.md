@@ -2,8 +2,8 @@
 
 > 性质：**参考记录，不作判据**。可执行的结论都有主：口径归 `perf-baseline.md`，决定归承载它的文档
 > （“不做”的方向归 `closed-issues.md`），用户可读的运行期注意归 `z-guide.md`（逐条对应见 §6、§7）。探针在
-> `tests-probe/coroutine-cost/`，单入口 `work/suites/run-coroutine-cost.sh`，语料级折算在
-> `work/tools/instruments/`。测量不改编译器源码。
+> `tests-probe/coroutine-cost/`，单入口 `work/run-coroutine-cost.sh`，语料级折算在
+> `work/instruments/`。测量不改编译器源码。
 >
 > **基线**：编译器指纹 `1853d5ab`（`build/stage3/.source-stamp`），语料 633 例。
 >
@@ -61,7 +61,7 @@
 
 ### 2.2 探针清单
 
-下表路径省略 `tests-probe/coroutine-cost/` 前缀；`work/tools/` 与 `work/suites/` 行另行注明。“读数节”
+下表路径省略 `tests-probe/coroutine-cost/` 前缀；`work/` 与 `work/` 行另行注明。“读数节”
 指本文的节号。
 
 | 探针/脚本 | 量什么 | 读数节 |
@@ -81,10 +81,10 @@
 | `local-placement-buffer.zig` / `local-placement-aggregates.zig` | 同 segment vs 跨挂起的标量/结构体/数组/buffer | §6.5 |
 | `spawn-arg-copy.zig` | 1 KB 参数是否经临时副本；顺带确认头的真实偏移 | §3.3, §5.7 |
 | `cpp/ztask-size.cpp` / `cpp/ztask-nest.cpp` | C++ 原型 `~/ztask` 的 `sizeof` 与嵌套台阶（外部树，缺省跳过） | §3.5, §3.4 |
-| `work/suites/run-coroutine-cost.sh` | 单入口：按每行的优化档 / `-lc` / 参数构建并运行上述探针；`--slow` 追加 GPA/Debug 行 | — |
-| `work/tools/instruments/frame-bytes.py` | 全量语料帧分解（与编译器日志同源） | §3.2 |
-| `work/tools/instruments/corpus-footprint.py` | 把帧普查折算成“头＋帧＋size-class”的每任务均值 | §2.3, §4.2 |
-| `work/tools/instruments/loop-census.py` | 逐 lowered zfn 的 CFG 环与 natural loop 分类 | `closed-issues.md` 的「含挂起点的 zfn 循环改单入口」 |
+| `work/run-coroutine-cost.sh` | 单入口：按每行的优化档 / `-lc` / 参数构建并运行上述探针；`--slow` 追加 GPA/Debug 行 | — |
+| `work/instruments/frame-bytes.py` | 全量语料帧分解（与编译器日志同源） | §3.2 |
+| `work/instruments/corpus-footprint.py` | 把帧普查折算成“头＋帧＋size-class”的每任务均值 | §2.3, §4.2 |
+| `work/instruments/loop-census.py` | 逐 lowered zfn 的 CFG 环与 natural loop 分类 | `closed-issues.md` 的「含挂起点的 zfn 循环改单入口」 |
 
 ### 2.3 语料级“每任务占用”的折算算法与误差
 
@@ -107,14 +107,14 @@
 
 ```bash
 # 运行期/内存探针：单入口（--slow 追加 GPA/Debug 行；关键字可过滤）
-./work/suites/run-coroutine-cost.sh
-./work/suites/run-coroutine-cost.sh --slow
-./work/suites/run-coroutine-cost.sh bench-resume chain-depth
+./work/run-coroutine-cost.sh
+./work/run-coroutine-cost.sh --slow
+./work/run-coroutine-cost.sh bench-resume chain-depth
 
 # 语料级帧分解与每任务占用（同一份日志）
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
-python3 work/tools/instruments/frame-bytes.py        # 默认取最新 work/log/run-tests-*
-python3 work/tools/instruments/corpus-footprint.py
+python3 work/instruments/frame-bytes.py        # 默认取最新 work/log/run-tests-*
+python3 work/instruments/corpus-footprint.py
 
 # 需要优化后 IR / 汇编时（取证例外，见 conventions §2.2）
 ./zig build-exe tests-probe/coroutine-cost/chain-depth-4.zig -OReleaseFast \

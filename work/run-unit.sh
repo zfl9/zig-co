@@ -14,8 +14,8 @@
 # Reuses the stage3 compiler that ./work/build.sh produced; it does not build one.
 set -euo pipefail
 
-# shellcheck source=tools/lib/dir.sh
-source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/tools/lib/dir.sh"
+# shellcheck source=lib/dir.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/dir.sh"
 ZIG_SRC="$PROJ_ROOT"
 ZIG="$ZIG_SRC/build/stage3/bin/zig"
 FILTER="${1:-}"
@@ -25,7 +25,7 @@ if [ ! -x "$ZIG" ]; then
     exit 2
 fi
 
-# A run owns one log directory like every other entry point (tools/lib/dir.sh), so the newest-run
+# A run owns one log directory like every other entry point (lib/dir.sh), so the newest-run
 # symlink and the keep-newest rule cover this script too: a loose file written straight into work/log
 # has no owner that would ever remove it.
 #

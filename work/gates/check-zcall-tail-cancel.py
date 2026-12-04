@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Check which zcall done paths keep the cancel guard, and that every kept guard is hinted.
+
+A `zcall` done path checks `task.canceling` before running the caller's continuation. The check is
+redundant when the continuation is a pure return with no live plain defer: both the cancel arm and
+the continuation reach the shared done exit, and the drive tail turns `.done` plus a set flag into
+`.canceled`. Every other site keeps the guard, because the tail has an observable effect or a live
+defer to unwind.
+
+This gate reads the pre-optimization IR of three pins:
+  * `tests/zcall-tail-cancel-pure.zig` -- scalar, aggregate (`ret_load`) and zero-width pure-return tails
+    must have no `task.canceling` load; `root_pure` is the positive control, because its
+    continuation runs more calls after the first site;
+  * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
+  * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
+
+Every kept guard branch must carry the synthesized weights `{1, 2000}`: the cancel prong is
+`.unlikely` and the continuation `.likely`. `.cold` is not usable here: `airZCondBr` maps it to no
+weights, and a cold marker would have to sit on a shared target block.
+
+Blind spots, by construction:
+  * it reads three cases, so a site shape only another program reaches is not covered;
+  * it identifies the guard by the task head's `canceling` field (declaration index 5) and the
+    branch that consumes its load; a user `@task().canceling` read in the same function would be
+    indistinguishable, and the pins deliberately contain none;
+  * it checks the weights the backend receives, not where LLVM eventually places the blocks.
+
+Usage:
+    python3 work/gates/check-zcall-tail-cancel.py
+"""
+
+import re
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+
+from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
+
+RUN_ROOT = "work/log/gate-zcall-tail-cancel"
+
+VALUE = r"%[-A-Za-z$._0-9]+"
+TASK_TYPE = re.compile(r'^%"ztask\.Task\([^\n]*?\)" = type \{ ([^\n]*) \}$', re.M)
+LOAD_BOOL = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")\b")
+BR_COND = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([^\s,]+), label %([^\s,]+)")
+PROF = re.compile(r"!prof !(\d+)")
+WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
+CANCEL_WEIGHTS = [1, 2000]
+
+# case -> {function: keeps_guard}
+EXPECT = {
+    "zcall-tail-cancel-pure": {
+        "scalar_tail": False,
+        "aggregate_tail": False,
+        "empty_tail": False,
+        "root_pure": True,
+    },
+    "zcall-tail-cancel-cleanup": {"worker": True},
+    "zcall-tail-effect": {"worker": True},
+}
+
+
+def function_body(ir: str, symbol: str, ir_path: Path) -> str:
+    """The text between a function's define line and its closing brace."""
+    match = re.search(r"^define [^\n]*@" + re.escape(symbol) + r"\([^\n]*\{$", ir, re.M)
+    if match is None:
+        sys.exit(f"missing the {symbol} definition in {ir_path}: the case shape changed")
+    end = ir.find("\n}\n", match.end())
+    if end < 0:
+        sys.exit(f"the body of {symbol} never closes: the IR is truncated")
+    return ir[match.end():end]
+
+
+def split_struct_fields(text: str) -> list[str]:
+    """Split a struct field list on top-level commas, keeping quoted type names intact."""
+    fields: list[str] = []
+    depth = 0
+    quoted = False
+    start = 0
+    for index, char in enumerate(text):
+        if char == '"':
+            quoted = not quoted
+        elif not quoted:
+            if char in "{[":
+                depth += 1
+            elif char in "}]":
+                depth -= 1
+            elif char == "," and depth == 0:
+                fields.append(text[start:index].strip())
+                start = index + 1
+    fields.append(text[start:].strip())
+    return fields
+
+
+def cancel_field(ir: str) -> int:
+    """The declaration index of the task head's boolean `canceling` field in the IR struct."""
+    match = TASK_TYPE.search(ir)
+    if match is None:
+        sys.exit("the IR holds no ztask.Task type definition: the task head shape changed")
+    fields = split_struct_fields(match.group(1))
+    hits = [index for index, field in enumerate(fields) if field == "i1"]
+    if len(hits) != 1:
+        sys.exit(f"the ztask.Task type has {len(hits)} i1 fields, expected exactly one (canceling): {fields}")
+    return hits[0]
+
+
+def branch_weights(ir: str) -> dict[int, list[int]]:
+    """Map each `branch_weights` metadata id to its integer weights."""
+    weights: dict[int, list[int]] = {}
+    for match in WEIGHTS.finditer(ir):
+        values = [int(value) for value in re.findall(r"i32 (-?\d+)", match.group(2))]
+        if values:
+            weights[int(match.group(1))] = values
+    return weights
+
+
+def guard_shape(
+    ir: str,
+    symbol: str,
+    ir_path: Path,
+    field: int,
+    weights: dict[int, list[int]],
+) -> tuple[int, list[str]]:
+    """Count the function's cancel-guard loads and report any guard branch without the hint."""
+    body = function_body(ir, symbol, ir_path)
+    cancel_ptr = re.compile(
+        r"^\s*(" + VALUE + r") = getelementptr\b[^\n]*\bptr (" + VALUE + r"), i32 0, i32 " + str(field) + r"\b"
+    )
+    cancel_ptrs: set[str] = set()
+    for line in body.splitlines():
+        match = cancel_ptr.match(line)
+        if match is not None:
+            cancel_ptrs.add(match.group(1))
+    cancel_loads: set[str] = set()
+    for line in body.splitlines():
+        match = LOAD_BOOL.match(line)
+        if match is not None and match.group(2) in cancel_ptrs:
+            cancel_loads.add(match.group(1))
+
+    faults: list[str] = []
+    branches = 0
+    for line in body.splitlines():
+        match = BR_COND.match(line)
+        if match is None or match.group(1) not in cancel_loads:
+            continue
+        branches += 1
+        prof = PROF.search(line)
+        if prof is None:
+            faults.append(f"{symbol}: guard branch has no branch weights: {line.strip()}")
+            continue
+        values = weights.get(int(prof.group(1)))
+        if values != CANCEL_WEIGHTS:
+            faults.append(
+                f"{symbol}: guard branch weights {values}, want {CANCEL_WEIGHTS}: {line.strip()}"
+            )
+    return len(cancel_loads), faults
+
+
+def main() -> int:
+    faults: list[str] = []
+    # One engine run for every case, so the three compiles overlap; ZIG_CO_IR names the emitted module
+    # after the unit, and with no plan every case is its own unit (see check-param-load.py for why
+    # this replaces one invocation per case).
+    pins = run_pins(tuple(EXPECT), RUN_ROOT, extra_env={"ZIG_CO_IR": "pre"})
+    pins.require_pass()
+    for case, expected in EXPECT.items():
+        ir_path = pins.run_dir / f"t_{case}.pre.ll"
+        if not ir_path.is_file():
+            sys.exit(f"the IR was not written to {ir_path}: is the engine still asked for the pre module?")
+        ir = ir_path.read_text(errors="replace")
+        weights = branch_weights(ir)
+        field = cancel_field(ir)
+        for name, keeps_guard in expected.items():
+            loads, function_faults = guard_shape(ir, f"{case}.{name}", ir_path, field, weights)
+            faults.extend(function_faults)
+            print(f"{case}.{name}: cancel_loads={loads} keeps_guard={keeps_guard}")
+            if keeps_guard and loads == 0:
+                faults.append(f"{case}.{name}: no cancel guard, but the site has an observable tail or cleanup")
+            if not keeps_guard and loads != 0:
+                faults.append(f"{case}.{name}: {loads} cancel guard load(s), but the site is a pure return")
+    if faults:
+        sys.exit("zcall cancel guard shape is wrong: " + "; ".join(faults))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -102,7 +102,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
 
 这两类形状都只在矩阵不构建的模式里出现，门 `release-lowering` 是它们的自动面：
-用两种模式各编一遍钉住的形状，见 `work/tools/gates/check-release-lowering.sh`。
+用两种模式各编一遍钉住的形状，见 `work/gates/check-release-lowering.sh`。
 
 ### 1.2 按变更面
 
@@ -121,7 +121,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   `PlanSession.checkPlan` 核对三张表的计数与每个续点标签，并把 `label_count` 与已发标签对账。
 - `EmissionOrder.recordBody`：把 body 的成员按发射序记入 `order`，挂起点同时记入 `suspend_points`；
   续点标签从 `plan.continuation_label_of` 取。
-- `work/tools/gates/check-suspension-graph-arms.py` 从这份源码表读出挂起集合（不再自己写一份字面量），
+- `work/gates/check-suspension-graph-arms.py` 从这份源码表读出挂起集合（不再自己写一份字面量），
   所以"图少一条跨挂起边"这件事由集合本身而不是由门的常量决定。
 - `SuspensionGraph`：`resume_of`、`suspend_bit`、`suspend_nodes` 与 `classifyCrossing` 的“定义自己那次挂起
   不算”都依赖这两个表；新挂起点必须能被 `availabilityPoint` 找到续点。
@@ -441,7 +441,7 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   落点，因为 `Emitter.assertSplicesLaid` 在 walk 结束时要求每张表的登记总数等于已铺下条数；
   `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
    store 查询点。
-- 测试：`work/tools/gates/check-param-load.py` 的 shapes 覆盖 body（`late`／`reader`／
+- 测试：`work/gates/check-param-load.py` 的 shapes 覆盖 body（`late`／`reader`／
   `one-body`）、entry 回退（`entry-anchor`，`reason` 必须是两问之一的否）、容器 preheader
   （`preheader`／`preheader-continuation`，每个参数一条且同一容器）、anchor-keyed 分组
   （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
@@ -620,7 +620,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   跨臂各留一条）。cleanup body 没有挂起点、每 task 至多进入一次，这部分判据不变。
   挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone alloca（`.stack`），跨挂起的槽
   是帧字段（`.frame`）。容器读回 load 报 `value-container-load`（`def`／`anchor`／`anchor_kind`／
-  `readers`／`loads`，`.stack` 与 `.frame` 两挡共用），`work/tools/gates/check-value-container-load.py`
+  `readers`／`loads`，`.stack` 与 `.frame` 两挡共用），`work/gates/check-value-container-load.py`
   拿事件计数、`anchor_kind` 与按挡位读到的 alloca／帧字段 load 对账，并与
   `value-container-placement` 的 `stack`／`frame` 计数一起钉住；cleanup 正例/反例按 cancel guard 的
   target 块定位。
@@ -651,7 +651,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 - `alloc` 的测试与门：`tests/alloc-two-reads-same-segment.zig` 的 local alloca 由两条 load 降为
   一条，load 结果服务两个 reader；`tests/alloc-two-reads-store-between.zig`（第二条 store 夹在
   两读之间）与 `tests/alloc-two-reads-call-between.zig`（普通 call 夹在两读之间）必须保留两条。
-  `work/tools/gates/check-alloc-load.py`（门 `alloc-load`）读三例的 pre-opt IR 与 `alloc-load`
+  `work/gates/check-alloc-load.py`（门 `alloc-load`）读三例的 pre-opt IR 与 `alloc-load`
   事件，断言正例报 `readers=2 loads=1`、反例没有事件，并确认每例 `alloc-placement` 仍是
   `total=1 stack=1 frame=0`。
 - 日志：`register-value-load` 逐寄存器值 def 一行（`def`/`anchor`/`anchor_kind`/`readers`/`loads`），
@@ -662,7 +662,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
-- 测试与门：`work/tools/gates/check-value-container-load.py`（门 `value-container-load`）读四个 case：
+- 测试与门：`work/gates/check-value-container-load.py`（门 `value-container-load`）读四个 case：
   `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
   与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
   的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”；cleanup 正例
@@ -670,7 +670,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `cancel-cleanup-value-container-inner-delivery` 要求 cleanup 内定义的容器没有 entry load、两臂
   各一条；四个 case 同时要求 `value-container-placement` 的 `stack`／`frame` 计数不变。回退到
   per-reader 时运行结果仍正确，只有 IR 会红。
-  `work/tools/gates/check-register-value-load.py`（门 `register-value-load`）读 9 个
+  `work/gates/check-register-value-load.py`（门 `register-value-load`）读 9 个
   pin 的 pre-opt IR 与 `register-value-load` 计数行，断言“每条 frame-slot load 都被读”“IR 的静态
   load 数 == 计数行”“组锚点在 def 之后”以及每个 pin 的 `(readers, loads, anchor_kind)` 与落点
   （reader／preheader／cleanup entry／branch：后者要求 load 站在条件分支自己的块里，读者分处该分支
@@ -680,7 +680,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   留在 reader）。“def 在容器内、user 在容器外”对寄存器值构造不出来（操作数只能引用更早的指令、
   body 指令连续、作用域不离开 body），位置判据因此没有自己的红例；同侧由“容器内 def 的 load 留在
   容器内”那条 pin 钉住。
-- `work/tools/gates/check-resume-value-load.py`（门 `resume-value-load`）读 7 个 pin 的 pre-opt IR
+- `work/gates/check-resume-value-load.py`（门 `resume-value-load`）读 7 个 pin 的 pre-opt IR
   与 `resume-value-load` 计数行，两种放置共用这个事件：4 个 direct pin（同 body 两读
   `body_first`、兄弟臂各一条 `def_reader` 且分处两个 block、单 reader 在 `if` 臂内
   `def_reader`、环内单 reader `cycle_container` 且 load 的 block 是 preheader）与 3 个 frame pin（同
@@ -690,7 +690,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   指针；frame 半边按“存一次、读至少一次”的帧字段定位槽（程序计数器按身份排除）。两半都断言 IR 的
   load 数 == 计数行、每条 load 都被读、`anchor > def`、`anchor_kind` 与落点形状。七个 pin 是
   `tests/zfn-resume-value-load-{direct-same-segment,direct-if-arms,direct-one-reader,direct-loop,frame-body-first,frame-yield-between,frame-loop-body}.zig`。
-- `work/tools/gates/check-call-result-load.py`（门 `call-result-load`）读 15 个 pin 的 pre-opt IR 与
+- `work/gates/check-call-result-load.py`（门 `call-result-load`）读 15 个 pin 的 pre-opt IR 与
   `call-result-load` 计数行：结果指针按“child 调用的实参里，被 caller load 的那一个”定位，**按指针命
   名的存储比较**而不是 LLVM IR 的 SSA 名（帧槽地址在每次 drive 里重派生，callee 拿到的是新 GEP，读者用的是
   prologue 那条），断言 IR 里通过它的 load 数 == 计数行、每条 load 都被读、每条 reader 都铺在 load

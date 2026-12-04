@@ -6,7 +6,7 @@
 // while `rounds` drives the loop.
 //
 // Modes: `z` (the runtime), `native` (the same state machine reading its late field), `pair`
-// (both in one process, best of five each). Run: ./work/suites/run-coroutine-cost.sh bench-late-param
+// (both in one process, best of five each). Run: ./work/run-coroutine-cost.sh bench-late-param
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.8.
 const std = @import("std");
 

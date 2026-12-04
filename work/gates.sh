@@ -44,9 +44,9 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # Directories, cache budgets and the compiler environment come from one implementation; it also
 # exports PYTHONDONTWRITEBYTECODE, because the gates are Python as often as not and a run would
 # otherwise leave a __pycache__ in every tool directory.
-# shellcheck source=tools/lib/dir.sh
-source "$SCRIPT_DIR/tools/lib/dir.sh"
-G="$SCRIPT_DIR/tools/gates"    # one directory per gate: the file name is the gate
+# shellcheck source=lib/dir.sh
+source "$SCRIPT_DIR/lib/dir.sh"
+G="$SCRIPT_DIR/gates"    # one directory per gate: the file name is the gate
 run_link="$LOG_ROOT/run-reject"
 
 # The declared gates, in declaration order, read from this file: one source of truth for what runs,
@@ -280,13 +280,13 @@ if [ -n "$run_link" ]; then
     gate annot python3 "$G/check-reject-annotations.py" "$run_link"
     # Every other gate here reads structure; this one reads the transcript for a shape that is
     # always a bug: the same error line twice, which means a validation was re-run instead of its
-    # result being propagated (work/tools/gates/check-duplicate-diagnostics.py).
+    # result being propagated (work/gates/check-duplicate-diagnostics.py).
     gate dup python3 "$G/check-duplicate-diagnostics.py" "$run_link"
     # The annotation check tolerates error lines no annotation covers, because error recovery can
     # cascade after the first failure. That tolerance used to hide the backend z instruction
     # backstop firing when a body whose AIR still held a z instruction reached codegen. The pass
     # now fails such a body instead, so a backstop hit is always a bug
-    # (work/tools/gates/check-z-unlowered.sh).
+    # (work/gates/check-z-unlowered.sh).
     gate z-unlowered "$G/check-z-unlowered.sh" "$run_link"
 else
     echo "SKIP annot dup z-unlowered: no reject transcript at $SCRIPT_DIR/log/run-reject" >&2
@@ -299,50 +299,50 @@ fi
 gate guard python3 "$G/check-guard-coverage.py"
 # Static check on a code path no other suite touches: the ZON reader must refuse the z keywords
 # instead of hitting an `unreachable`, which used to be reachable through `zig fmt --ast-check`
-# on a hand-written .zon (work/tools/gates/check-zon-z-keywords.sh).
+# on a hand-written .zon (work/gates/check-zon-z-keywords.sh).
 gate zon "$G/check-zon-z-keywords.sh"
 # The repository root is upstream's tree plus a fixed set of fork entries, and both halves of that
 # claim can rot without any test noticing: an upstream entry edited by accident grows the
 # divergence ledger silently, and a half-done `-upstream` rename leaves the tree claiming a
 # divergence it cannot show. Source-level and static, so a keyword-filtered run still gets the
-# global answer (work/tools/gates/check-repo-layout.py).
+# global answer (work/gates/check-repo-layout.py).
 gate layout python3 "$G/check-repo-layout.py"
 # The three workspace trees -- work/log, work/tmp, work/cache -- hold only what the layout contract
 # allows, inside the budgets it sets. All three are disposable and each rots in its own way: loose
 # files nobody owns, run directories kept per suite, caches that grow past their budget. One gate
 # because one run has to answer "is the workspace in shape", and because a tool that writes its
 # cache into the temp tree is the same defect as a cache over budget
-# (work/tools/gates/check-work-tree-hygiene.sh, contracts in docs/conventions.md sections 1 and 4).
+# (work/gates/check-work-tree-hygiene.sh, contracts in docs/conventions.md sections 1 and 4).
 gate work-tree "$G/check-work-tree-hygiene.sh"
 # The tests corpus is still one case per source file, but run-tests.sh compiles compatible cases
 # together. The classifier must cover every case exactly once and must not let a generated root
-# become tracked source (work/tools/gates/check-case-batches.py).
+# become tracked source (work/gates/check-case-batches.py).
 gate case-batches python3 "$G/check-case-batches.py"
 # No compile may reach the host cache, and the two undocumented environment variables that put the
 # caches inside the project must still be honoured. Both failures are invisible in a green run: the
 # builds work, they just stop being reproducible by directory, and ~/.cache/zig grows back
-# (work/tools/gates/check-cache-isolation.sh).
+# (work/gates/check-cache-isolation.sh).
 gate cache-isolation "$G/check-cache-isolation.sh"
 # The per-group cache lock: a second owner must be refused by name while another process holds the
 # group, and a nested owner may only reuse groups its parent already holds. Without the first, two
 # runs can `rm -rf` the same global cache; without the second, the gates pool would deadlock on its
-# own lock (work/tools/gates/check-cache-lock.sh).
+# own lock (work/gates/check-cache-lock.sh).
 gate cache-lock "$G/check-cache-lock.sh"
 # Static check on the LLVM verifier, which is the only reader of the finished IR now that the
 # liveness gate is retired. A release build compiles `assertions_on` out and no test can tell, so
 # the flag and its two `VerifierPass` sites are checked as source shape
-# (work/tools/gates/check-ir-verifier.py).
+# (work/gates/check-ir-verifier.py).
 gate ir-verifier python3 "$G/check-ir-verifier.py"
 # The fork's build-system stance, which no test can see: a stage3 built with every backend passes
 # the same suite as the slimmed one, and the mismatched option pair only surfaces in a hand
-# invocation (work/tools/gates/check-build-config.sh).
+# invocation (work/gates/check-build-config.sh).
 gate build-config "$G/check-build-config.sh"
 # The fork's stated default for `zig build` output. Its regression is invisible everywhere else: a
 # silent successful build is the upstream shape, so every other gate stays green while the default
-# that this fork documents is gone (work/tools/gates/check-build-summary-default.sh).
+# that this fork documents is gone (work/gates/check-build-summary-default.sh).
 gate build-summary "$G/check-build-summary-default.sh"
 # The C optimization-level check is an on-demand port check, not a default gate: it runs several
-# real compiles to prove the flag and cache-key mapping (work/tools/gates/check-c-opt-flags.sh).
+# real compiles to prove the flag and cache-key mapping (work/gates/check-c-opt-flags.sh).
 # The emitted-body verifier's four checks are source-level now: the dynamic fault injection that
 # used to name them went away with the debug environment switches, so this gate is retired.
 # A file-scope declaration no code references is invisible to the compiler and to every functional
@@ -361,22 +361,22 @@ gate unused-decls python3 "$G/../tidy-zig-layout.py" --unused-decls
 # field store is one store on the first path and a read-modify-write on the second, and a field
 # initializer that reads the destination sees a different value. Both spellings compile and both
 # pass every case, so only a source rule keeps the preferred one in place
-# (work/tools/tidy-zig-layout.py's `--literal-check`).
+# (work/tidy-zig-layout.py's `--literal-check`).
 gate literal-types python3 "$G/../tidy-zig-layout.py" --literal-check
 # The layout normalizer is not a gate by itself: a dry run reports pending rewrites but exits 0.
 # --check plans the same rewrites, writes nothing, and exits 1 when any remain
-# (work/tools/tidy-zig-layout.py --check).
+# (work/tidy-zig-layout.py --check).
 gate source-layout python3 "$G/../tidy-zig-layout.py" --check
 # Test registration: the facade's test block is the only mechanism that puts the internal modules'
 # `test` declarations into `test-unit`; an unused file-scope import is never analyzed and the tests
 # disappear while every case stays green. The gate derives the internal file set and reads the
 # test block's `@import` calls from the source index, so a new module without a registration line is
-# red instead of a smaller unit count nobody compares (work/tools/gates/check-test-registration.py).
+# red instead of a smaller unit count nobody compares (work/gates/check-test-registration.py).
 gate test-registration python3 "$G/check-test-registration.py"
 # A registered module still loses a test written inside a container: the facade creates the module's
 # root type, never that container's. The source index publishes each test's owner, so this gate
 # requires file scope and checks that the root views agree
-# (work/tools/gates/check-test-scopes.py).
+# (work/gates/check-test-scopes.py).
 gate test-scope python3 "$G/check-test-scopes.py"
 # `lowering_sources` merges the facade and every internal module into one span-indexed record, and
 # it has to know which fields hold spans. A key whitelist is the failure mode: the bridge gained
@@ -384,7 +384,7 @@ gate test-scope python3 "$G/check-test-scopes.py"
 # file-local offsets that every reader treated as merged offsets. Nothing failed loudly because no
 # consumer happened to read that fact from the merged record. The gate derives the span fields from
 # the bridge's own output, so a fact added later is covered the first time it runs
-# (work/tools/gates/check-source-set-rebase.py).
+# (work/gates/check-source-set-rebase.py).
 gate source-set-rebase python3 "$G/check-source-set-rebase.py"
 # Static check: the borrow-lifetime audit paths the AIR tables against the BodyRef/cursor
 # discipline. Source-level, so a filtered run still gets the global
@@ -393,7 +393,7 @@ gate borrows python3 "$G/check-borrow-lifetimes.py" "$PROJ_ROOT/src/z_lowering.z
 # The borrow gate above asks whether a slice outlives its storage; this one asks whether a *view*
 # is read after an append, which crashed only under -OReleaseFast (a freed buffer that still held
 # the right bytes in Debug). It reports 0 today, so it is cheap: it parses one file
-# (work/tools/gates/check-air-view-liveness.py).
+# (work/gates/check-air-view-liveness.py).
 gate view-liveness python3 "$G/check-air-view-liveness.py"
 # `.?` and `unreachable` are the same promise -- "this cannot happen" -- and a Release-built
 # compiler stops checking either, so the code after the guard runs on freed or uninitialized memory
@@ -401,7 +401,7 @@ gate view-liveness python3 "$G/check-air-view-liveness.py"
 # the count went from 0 to 26 without a red gate. The scan reads the whole pass set with comments and
 # literals blanked, exempts `test` declarations through the source index's own spans, and proves the
 # exemption still has both halves (tests to skip, code outside) so it cannot silence itself
-# (work/tools/gates/check-optional-unwraps.py).
+# (work/gates/check-optional-unwraps.py).
 gate unwrap python3 "$G/check-optional-unwraps.py"
 # The ZIR payload tables must stay in positional lockstep. The compiler
 # build asserts this too, but that costs a full rebuild and says nothing about a candidate patch
@@ -414,14 +414,14 @@ gate glossary python3 "$G/check-glossary-anchors.py"
 # a section number. The spec numbers its subsections per part, so inside one section "1.1" has
 # named the classification rule, the must-contain rule and the mix ban. Sites written before the
 # rule are allowlisted and the list only shrinks, so a comment that gains a bare number fails here
-# (work/tools/gates/check-spec-refs.py). That gate has a mirror for the compiler sources:
+# (work/gates/check-spec-refs.py). That gate has a mirror for the compiler sources:
 # check-source-doc-refs.py, right below it.
 gate spec-refs python3 "$G/check-spec-refs.py"
 # Source-side mirror of the ratchet: a comment in the compiler states the rule instead of naming a
 # design doc. D23 swept that shape once and D44 caught two that grew back, so the sweep is a gate
 # now. It reads the doc basenames from `docs/`, which upstream files never name, so it stays silent
 # on the upstream comments that cite upstream's own documentation
-# (work/tools/gates/check-source-doc-refs.py).
+# (work/gates/check-source-doc-refs.py).
 gate source-doc-refs python3 "$G/check-source-doc-refs.py"
 # Module boundary: a fork-owned `foo.zig` is the only public entry to its `foo/` directory. The
 # facade pairs come from the upstream baseline rather than a file list, and each import path is read
@@ -434,11 +434,11 @@ gate import-boundaries python3 "$G/check-import-boundaries.py"
 # containers, and file-root `const`/`var` declarations are read from their declaration spans; the
 # names come from the source index's expression facts, and the audit is one-sided (a same-named
 # member keeps a declaration public), so a red row is a real surplus
-# (work/tools/gates/check-pub-visibility.py).
+# (work/gates/check-pub-visibility.py).
 gate pub-visibility python3 "$G/check-pub-visibility.py"
 # Placement reachability check: it runs the three cases whose programs reach every placement of each
 # delivery -- all three of a call result, both of a container's slot, both of a yield's resume value
-# (work/tools/gates/check-placement-reach.py) -- and fails when a placement reports no slot. The
+# (work/gates/check-placement-reach.py) -- and fails when a placement reports no slot. The
 # placements are an optimization, so dropping one is not a compile error, and only the frame is
 # visible in the byte counts -- without this gate the stack and direct placements could disappear
 # with every other check green.
@@ -447,16 +447,16 @@ gate placement-reach python3 "$G/check-placement-reach.py"
 # on-demand closure decides. A same-segment derivation must stay on the stack, a cross-segment or
 # ordinary-call escape must move to the frame, and a loop back edge must report loop_carried. The
 # value assertions in the pins cannot see placement, so the counts are the observable
-# (work/tools/gates/check-alloc-storage-reach.py).
+# (work/gates/check-alloc-storage-reach.py).
 gate alloc-storage-reach python3 "$G/check-alloc-storage-reach.py"
 # User-load forwarding: one store and two direct loads of a same-segment local can share the first
 # load, while a second store, an ordinary call between them, or a derived address keeps both. The
 # program's result is the same either way, so only the pin's pre-optimization IR shows the shape;
-# the placement event keeps the local on the stack (work/tools/gates/check-alloc-load.py).
+# the placement event keeps the local on the stack (work/gates/check-alloc-load.py).
 gate alloc-load python3 "$G/check-alloc-load.py"
 # Dispatch shape check: the lowered zfn resumes through a switch over dense indexes, and a regression back
 # to a computed address would bring an indirect branch and a block address back with it -- which is
-# exactly what LLVM refuses to inline (see work/tools/gates/check-dispatch-shape.py). Nothing else notices:
+# exactly what LLVM refuses to inline (see work/gates/check-dispatch-shape.py). Nothing else notices:
 # the program still runs and the frames still report the same bytes, so only the IR says it.
 gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # Release-mode lowering: the pass's own emitted-body self-check must hold in the AIR shapes the
@@ -464,29 +464,29 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # `-OReleaseFast` empties an exhaustive switch's else body, and both shapes once aborted
 # `EmittedBody.assertGraphEdges` -- a compiler crash in the user's release build while Debug stayed
 # green. The gate compiles one shape per recorded failure
-# (work/tools/gates/check-release-lowering.sh).
+# (work/gates/check-release-lowering.sh).
 gate release-lowering "$G/check-release-lowering.sh"
 # Direct zcall ABI check: a lowered zfn takes only the hidden triple, so the caller must not reload
 # the parameters it stored into the child frame. The backend drops the user-argument positions, so a
 # reload is dead weight no case can observe -- only the pre-optimization IR shows the loads
-# (work/tools/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
+# (work/gates/check-zcall-frame-transfer.py). The callee's own frame loads are the positive
 # control that the parameter transfer itself is still through the frame.
 gate zcall-frame-transfer python3 "$G/check-zcall-frame-transfer.py"
 # Caller pc placement check: the caller records its resume ordinal only when the child yielded.
 # A child that finished in this drive leaves the pc unread, and only the pre-optimization IR shows
 # whether the store moved to the yielded edge or stayed before the comparison
-# (work/tools/gates/check-zcall-pc-store.py).
+# (work/gates/check-zcall-pc-store.py).
 gate zcall-pc-store python3 "$G/check-zcall-pc-store.py"
 # Cancel-guard shape check: a site whose done path is a pure return and has no live plain defer
 # skips the `task.canceling` load; every effectful tail, result read and defer site keeps it. Every
 # kept guard must carry the synthesized unlikely weights, and the elided/kept split is invisible at
 # run time -- the pre-optimization IR is the only evidence
-# (work/tools/gates/check-zcall-tail-cancel.py).
+# (work/gates/check-zcall-tail-cancel.py).
 gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the
-# pre-optimization IR of its eighteen pins is the only evidence (work/tools/gates/check-param-load.py).
+# pre-optimization IR of its eighteen pins is the only evidence (work/gates/check-param-load.py).
 gate param-load python3 "$G/check-param-load.py"
 # Value-container load placement: a container is written by every branch that delivers into it, so
 # its readers cannot use the single-write preheader grouping. Readers that share one ordinary body,
@@ -494,7 +494,7 @@ gate param-load python3 "$G/check-param-load.py"
 # entry load when every delivery stands outside cleanup bodies, and a container delivered inside the
 # cleanup keeps per-arm loads. The per-reader fallback is invisible at run time, and only the
 # pre-optimization IR plus the unchanged `value-container-placement` counts show which placement ran
-# (work/tools/gates/check-value-container-load.py).
+# (work/gates/check-value-container-load.py).
 gate value-container-load python3 "$G/check-value-container-load.py"
 # Register-value load placement: a register value that crosses a suspension parks itself in a frame
 # slot at its definition and is read back through it. The load used to sit at every reader; grouping
@@ -502,7 +502,7 @@ gate value-container-load python3 "$G/check-value-container-load.py"
 # (a resumed drive enters at a continuation and skips the load) and when the anchor stays behind the
 # definition's own store. Both are invisible to the program's result, so the pre-optimization IR and
 # the seven pins' `register-value-load` count lines are the only evidence
-# (work/tools/gates/check-register-value-load.py).
+# (work/gates/check-register-value-load.py).
 gate register-value-load python3 "$G/check-register-value-load.py"
 # Resume-value load placement: a `@yield` resume value reads either the `.resuming` payload (direct
 # gear) or the frame slot the continuation saved (frame gear), and the load used to sit at every
@@ -510,7 +510,7 @@ gate register-value-load python3 "$G/check-register-value-load.py"
 # or an ancestor body) serves them, and the two arms of an `if` with no parent reader keep one load
 # each; a cycle container's preheader serves a group that repeats inside one drive. Both gears report
 # `resume-value-load`; only the pre-optimization IR says where the load sits
-# (work/tools/gates/check-resume-value-load.py).
+# (work/gates/check-resume-value-load.py).
 gate resume-value-load python3 "$G/check-resume-value-load.py"
 # Call-result load placement: the callee writes the result through the pointer the call hands it, and
 # every reader used to read it back with its own load. The write is behind the call site's
@@ -519,18 +519,18 @@ gate resume-value-load python3 "$G/check-resume-value-load.py"
 # the two arms of an `if` with no parent reader keep one load each; a framed result's reads are grouped
 # like a spilled value's, while the `.direct` gear keeps its loads inside the body because a re-entry
 # rewrites the dispatch slot. Only the pre-optimization IR says where the load sits
-# (work/tools/gates/check-call-result-load.py).
+# (work/gates/check-call-result-load.py).
 gate call-result-load python3 "$G/check-call-result-load.py"
 # Hidden-parameter ABI attributes: the erased `*anyopaque` triple cannot carry the alignment and
 # extent the pass proved for the head, the frame and the result, so the backend restates them from the
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their
-# bytes -- and only the pre-optimization signature says it (work/tools/gates/check-zfn-abi-attrs.py).
+# bytes -- and only the pre-optimization signature says it (work/gates/check-zfn-abi-attrs.py).
 gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The
 # existing placement gate cannot cover this: it reads the cases' own stdout, and these rules only report
-# in the pass log (work/tools/gates/check-live-across-suspend-reach.py).
+# in the pass log (work/gates/check-live-across-suspend-reach.py).
 gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # AIR payload table: the reference scans may only read the bytes the tag's own `Air.Inst.Data`
 # member occupies, because the bytes outside it belong to another instruction and a leftover there
@@ -539,20 +539,20 @@ gate live-across-suspend-reach python3 "$G/check-live-across-suspend-reach.py"
 # agreement with the operand walk and with the writer citations that adjudicate the tags Air.zig
 # leaves undocumented. It also holds the read side to one decoder: a payload the schema models is
 # read through `InstView.payloadAs`, and `air_extra` is indexed only through a window the decode
-# proved (work/tools/gates/check-air-data-lockstep.py).
+# proved (work/gates/check-air-data-lockstep.py).
 gate air-data python3 "$G/check-air-data-lockstep.py"
 # Operand walk lockstep: the `InstSchema` form tables the walk decodes through must agree with
 # upstream liveness (Data member per tag), with the extra records Air.zig declares (per payload
 # form), and with the trailing conventions; a skipped form must read nothing upstream, and the one
 # acknowledged over-read (a builtin whose writer leaves the operand slot `.none`) is read out of
-# Sema.zig rather than cited (work/tools/gates/check-walk-lockstep.py).
+# Sema.zig rather than cited (work/gates/check-walk-lockstep.py).
 gate walk python3 "$G/check-walk-lockstep.py"
 # Body container lockstep: `assertChildren` (what the order check walks into) and `emitBody` (what
 # the emitter expands) enumerate the same set from two ends five thousand lines apart, and their
 # two failures are not symmetric. A container the emitter expands but the order check does not walk
 # into only weakens the check, and nothing says so; the other direction drops a body's instructions
 # and fails the emitted-body walk loudly. The same set is what makes the switch arms special-cased
-# in exactly the two walks that need it (work/tools/gates/check-body-container-lockstep.py).
+# in exactly the two walks that need it (work/gates/check-body-container-lockstep.py).
 gate body-containers python3 "$G/check-body-container-lockstep.py"
 # Suspension-graph arms: `SuspensionGraph.build` writes one edge rule per control-flow tag and lets
 # every other tag fall through to the next node. The default is right for an arithmetic instruction
@@ -564,7 +564,7 @@ gate body-containers python3 "$G/check-body-container-lockstep.py"
 # gate does not know is red instead of ignored. The derived container set must equal
 # `TagSets.body_container`, every tag must appear in exactly one arm, and the graph's arms must be exactly
 # (container - lowered try) + branch + terminator + the two suspend tags
-# (work/tools/gates/check-suspension-graph-arms.py).
+# (work/gates/check-suspension-graph-arms.py).
 gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
 # Role coverage: the operand walk and the two AllocStorage tables answer different questions about
 # the same tag set. `OperandWalker.visit` is kept in step with upstream by the `walk` gate, but a tag
@@ -574,45 +574,45 @@ gate suspension-graph-arms python3 "$G/check-suspension-graph-arms.py"
 # every upstream tag is a gap until it is taught a role or listed with a reason (the walk decodes
 # all of them through the schema forms), and a line whose gap closed is red until it leaves. The gate also compares `useRole`'s `null` arm directly with `Flow.classify`'s
 # arms, so a deleted detail arm is red before a corpus reaches the ICE
-# (work/tools/gates/check-role-coverage.py).
+# (work/gates/check-role-coverage.py).
 gate role-coverage python3 "$G/check-role-coverage.py"
 # Tag placement: `emitBody`'s arms and the tag tables above it, both ways. Every tag the pass says it
 # will not keep in a register must be answered by an arm; and every arm must have a reason -- the tag
 # is a container, is not a register value, or the decision is per instruction and is recorded in the
 # check's exception list. Without the first, the fallback carries the instruction verbatim to the
 # backend; a fork z instruction arriving unexpanded is the shape that catches. Without the
-# second, an arm is a decision nobody wrote down (work/tools/gates/check-tag-placement.py).
+# second, an arm is a decision nobody wrote down (work/gates/check-tag-placement.py).
 gate tag-placement python3 "$G/check-tag-placement.py"
 # Terminator arms: `genBody` returns the moment a terminator is emitted, while the pass inserts
 # `z_label` work behind terminators -- so an arm that returns without asking leaves the pass's
 # followers unemitted. The body still compiles and the label block is simply never filled, which is
 # the quiet shape this gate exists for. Eleven arms consult the check and three skip it on purpose
 # (each says why beside the arm); a new no-return arm compiles fine in either half, so the split is
-# counted rather than reviewed (work/tools/gates/check-terminator-arms.py).
+# counted rather than reviewed (work/gates/check-terminator-arms.py).
 gate terminator-arms python3 "$G/check-terminator-arms.py"
 # The debug transcript keeps one vocabulary: every `log.*` line starts with a known kebab-case
 # event, failure/self-check events put one kebab subject after the colon, and every field key is
 # snake_case and declared. It also fails if a `getenv`/`ZIG_CO_*` switch grows back
-# (work/tools/gates/check-log-schema.py).
+# (work/gates/check-log-schema.py).
 gate log-schema python3 "$G/check-log-schema.py"
 # Failure origins: a nested step returns its classified `Failure` and writes the matching
 # `failure:` breadcrumb; the body boundary and expansion loops are the only places that keep the
 # first cause. When the two halves drift, the log names an origin the diagnostic never learns.
 # The gate keeps every origin log inside the failure helpers and every first-cause record at the
-# body boundary or expansion loop (work/tools/gates/check-failure-origins.py).
+# body boundary or expansion loop (work/gates/check-failure-origins.py).
 gate failure-origins python3 "$G/check-failure-origins.py"
 # Source-index gate: the bridge is tested against its baseline fixture, which pins the JSON shape
-# the two lockstep gates above read (work/tools/gates/check-source-ast-bridge.sh, which runs
-# work/tools/source-ast/run.sh test under the bridge's own Zig version guard).
+# the two lockstep gates above read (work/gates/check-source-ast-bridge.sh, which runs
+# work/source-ast/run.sh test under the bridge's own Zig version guard).
 gate source-ast "$G/check-source-ast-bridge.sh"
 # Source-shape questions must be answered by the index bridge, not by hand-written lexing. A brace
 # counter reads the `{` inside a format string, a column-0 `fn` regex never sees the 198 indented
 # methods in z_lowering.zig, and `fn f() !u32` and `fn f() error{A}!u32` are different AST shapes.
 # None of that reddens a build, so the rule needs a gate
-# (work/tools/gates/check-source-parsing.py, docs/conventions.md section 2.2).
+# (work/gates/check-source-parsing.py, docs/conventions.md section 2.2).
 gate source-parsing python3 "$G/check-source-parsing.py"
 # The teeth sweep is an on-demand tool, not a default gate: it doctors one input per source-reading
-# gate and requires the specific red wording (work/tools/gates/sweep.sh).
+# gate and requires the specific red wording (work/gates/sweep.sh).
 
 wait
 

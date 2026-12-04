@@ -154,13 +154,13 @@ with no items at all leaves the comparison chain empty and the head branches str
 `coroutine-cost/` holds the task memory and resume cost instruments. It is not run-probe
 runnable: the readings need `ReleaseFast`/`ReleaseSafe` (the engine compiles Debug), several rows
 need `-lc` for the libc baseline, and each probe takes its workload from arguments. Run it through
-`./work/suites/run-coroutine-cost.sh [--slow] [keyword...]`; the numbers and their reading
+`./work/run-coroutine-cost.sh [--slow] [keyword...]`; the numbers and their reading
 live in `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md`.
 
 `cross-targets/` holds the fixtures the cross-compile matrix builds for other targets: an ordinary
 control, a z probe, its BPF form, the Mach-O GOT-load pair, and the Node WASI runner. Not
 run-probe runnable either: they are compiled for foreign triples, which is what
-`./work/suites/run-cross-targets.sh` does. On the host, `run-probe.sh` would only build them for
+`./work/run-cross-targets.sh` does. On the host, `run-probe.sh` would only build them for
 the wrong target.
 
 `multi-module-context/` is not run-probe runnable: the engine compiles one file per case, so the

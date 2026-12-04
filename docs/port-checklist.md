@@ -24,7 +24,7 @@
    `lowerFnBody` 一个，其内部类型与工具（`FnLoweringRecord`/`abortCompilation`/`alwaysAssert`/`debugAssert`/
    `AirChecks.checkLowered` 等）**不带** z 前缀。用户可见的 fork 选项值（`dev.Env.llvm_only`，出现在
    `-Ddev=llvm_only` 上）保持自然拼写，fork 身份由文档注释标明而不是改名。
-   机械重命名走 `work/tools/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
+   机械重命名走 `work/rename-identifiers.py`（词边界＋双向字节等价证明＋原子写），
    改完用 `--verify-sweep old` 断言旧名已从全仓（工具与测试头部的锚点也在内）消失；
    禁止 `sed -i`／随手脚本替换。
 6. **上游零删除复核**：`git diff <old> <new> -- src/ lib/std/` 逐 hunk 看——本仓只允许新增；
@@ -35,8 +35,8 @@
 8. **顶层布局**：本树是上游条目逐条对应，但两个名字被本仓占用——上游原件在 `.github-upstream/` 与
    `README-upstream.md`。pull 时上游对 `.github/**` 或 `README.md` 的改动要落在这两份副本上（它们必须与
    基线逐字节、逐 mode 相等），其余上游条目都是**就地**改。三道机器判据：
-   `work/tools/fetch-upstream-baseline.sh --check`（pin）、`work/tools/fetch-upstream-baseline.sh`（代码面合计）、
-   `work/tools/gates/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
+   `work/fetch-upstream-baseline.sh --check`（pin）、`work/fetch-upstream-baseline.sh`（代码面合计）、
+   `work/gates/check-repo-layout.py`（让位副本与退役前缀；已挂在 `work/gates.sh`）。
 9. **零位 switch 操作数**：带 `continue` 的 switch 把操作数强制留在运行期，而 0.15.2 的 Sema 只拦
    comptime-only 类型（`operand of switch loop has comptime-only type`），零位运行期类型（`void`、
    `u0`、单变体 enum）照样以 `loop_switch_br` 到后端；`airSwitchBr` 的 jump table 规划却假定操作数有
@@ -59,20 +59,20 @@
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
 |---|---|---|
 | `lib/std/zig/tokenizer.zig`、`lib/std/zig/Parse.zig` | 保留字表与 `keyword_for` 的全部入口都要成对加 `zfor`（表达式/类型/标签/语句四类）；`Parse` 不新增 AST tag（`for_full` 共用） ✓ | `./work/run-unit.sh`（`zig fmt: zfor` 往返） ✓、`tests-reject/rej-zfor-*` ✓ |
-| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓；`for_state`/`for_cond`/`for_capture` 三个 for 迭代器 tag 落在既有 `pl_node` 载荷上，`ForState`/`ForCapture` 是 extra 结构、不新增 `Data` 成员 ✓；`ForState.Flags` 只有 `is_inline`/`is_zfor`，`for_cond` 载荷换 `ForCond`（仍 `pl_node`） ✓；`type_query` 同样用 `pl_node`/`Block`，`data_tags`/`isNoReturn`/`isAlwaysVoid`/`findTrackableBody` 四处同步 ✓ | `work/tools/gates/check-zir-data-lockstep.py` ✓ |
+| `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓；`for_state`/`for_cond`/`for_capture` 三个 for 迭代器 tag 落在既有 `pl_node` 载荷上，`ForState`/`ForCapture` 是 extra 结构、不新增 `Data` 成员 ✓；`ForState.Flags` 只有 `is_inline`/`is_zfor`，`for_cond` 载荷换 `ForCond`（仍 `pl_node`） ✓；`type_query` 同样用 `pl_node`/`Block`，`data_tags`/`isNoReturn`/`isAlwaysVoid`/`findTrackableBody` 四处同步 ✓ | `work/gates/check-zir-data-lockstep.py` ✓ |
 | `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓；`forExpr` 的 for 迭代器骨架（`for_state`/`for_cond`/`for_capture`），操作数以 `.rl = .none` 求值、flags 只有 `is_inline`/`is_zfor` ✓；`zfor` 分支（`noteZFor`、`cloneZDefers`、纯 range/`inline`/comptime 拒绝） ✓；十个类型查询 builtin 的操作数包进 `type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests-reject/rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓ |
-| `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/tools/instruments/spawn-result.py` ✓ |
+| `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/instruments/spawn-result.py` ✓ |
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`Type.isNoReturn`：`noreturn`／`error{}` 各三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓；for 迭代器三 handler、`for_loop_states` 状态表、`allocLocal`／`optionalPayloadValue`，操作数类型（value 复制进 `iterator_slot`／pointer 借用 pointee）与接收者形式分开判定 ✓，`sema.code` 切换时同步换状态表 ✓；`zfor` 的循环形式/callee 配对、zfn `next` 的签名读取与隐藏参数补齐、`zirForCond` 的 zcall 路径、`attachZCallCleanup`（显式 `zcall` 与 `zfor` 条件共用） ✓；`zirTypeQuery`／`resolveTypeQueryOperand` 与十个类型查询 handler 的值操作数分派 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓、`rej-*empty-error-set*` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests/zfor-*` ✓、`rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓、`tests-reject/rej-type-query-generic-poison.zig` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓；推断错误集 zfn 的机器返回走 canonical 函数类型（`getFuncDeclIesMachineReturn`，与 declared-set 路径同序） ✓ | `tests/task-head-layout.zig` ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓、单测 ✓ |
 | `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
 | `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓；`src/print_zir.zig` 另有 for 迭代器三 tag 的打印 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
-| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建调试变量 ✓） | `./work/run-tests.sh` 全量 ✓、`work/tools/gates/check-dispatch-shape.py` ✓、手工 `work/tools/gates/check-zfn-hidden-debug.py` ✓ |
+| `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建调试变量 ✓） | `./work/run-tests.sh` 全量 ✓、`work/gates/check-dispatch-shape.py` ✓、手工 `work/gates/check-zfn-hidden-debug.py` ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
-| `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | 手工 `work/tools/gates/check-c-opt-flags.sh` ✓ |
-| `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/tools/gates/check-build-summary-default.sh` ✓ |
+| `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | 手工 `work/gates/check-c-opt-flags.sh` ✓ |
+| `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/gates/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 ✓ | `./work/run-unit.sh` ✓ |
 | `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
 

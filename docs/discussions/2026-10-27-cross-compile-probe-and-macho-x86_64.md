@@ -3,7 +3,7 @@
 日期：2026-10-27。状态：**已修复并钉住**。
 
 - 探针：`tests-probe/cross-targets/`
-- 驱动：`work/suites/run-cross-targets.sh`（不在常规 `work/run-*.sh` 循环内：它需要 qemu-static 与 Node）
+- 驱动：`work/run-cross-targets.sh`（不在常规 `work/run-*.sh` 循环内：它需要 qemu-static 与 Node）
 - 修复：`src/link/MachO/Atom.zig` 的 `x86_64.relaxGotLoad` 与 `x86_64.relaxTlv` 重分类为 `.macho_linker`
 - 钉子：`macos_x86_64_{Debug,ReleaseSafe}_{ordinary,zprobe,got_load}` 六个 case
 
@@ -249,13 +249,13 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 
 ```sh
 # 与回归相关的六个 case（Debug/ReleaseSafe × ordinary/zprobe/GOT-load）
-./work/suites/run-cross-targets.sh --suite macos --filter macos_x86_64 --modes Debug,ReleaseSafe
+./work/run-cross-targets.sh --suite macos --filter macos_x86_64 --modes Debug,ReleaseSafe
 
 # 日常快速门：ReleaseSafe（BPF 仍跑 ReleaseFast/ReleaseSmall）
-./work/suites/run-cross-targets.sh --quick
+./work/run-cross-targets.sh --quick
 
 # 全矩阵
-./work/suites/run-cross-targets.sh -j4
+./work/run-cross-targets.sh -j4
 ```
 
 脚本自己完成 `build-exe`、`file` 检查和 `LC_MAIN`/arm64 `LC_CODE_SIGNATURE` 检查；
@@ -292,4 +292,4 @@ relocation 路径调用；它们需要的是 x86_64 指令解码/编码，不是
 | 保留 MachO 的设计理由 | `src/dev.zig` 的 `.llvm_only` 分支注释：ad-hoc 签名与增量 |
 | 探针源码 | `tests-probe/cross-targets/{ordinary,zprobe,zprobe_bpf,macho_got}.zig`，`macho_got.c` |
 | WASI 运行器 | `tests-probe/cross-targets/run-wasi.js` |
-| 一键矩阵 | `work/suites/run-cross-targets.sh` |
+| 一键矩阵 | `work/run-cross-targets.sh` |

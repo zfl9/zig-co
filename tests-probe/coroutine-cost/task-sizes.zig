@@ -1,5 +1,5 @@
 // [coroutine cost: task bytes] Head size/offsets and the requested allocation bytes for three
-// representative shapes. Run: ./work/suites/run-coroutine-cost.sh task-sizes
+// representative shapes. Run: ./work/run-coroutine-cost.sh task-sizes
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §3.1, §4.3.
 const std = @import("std");
 

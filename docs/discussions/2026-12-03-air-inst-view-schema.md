@@ -682,6 +682,6 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - `src/z_lowering/BodyPrologue.zig`：`redirectUses`/`auditUses`（替换后检查）。
 - `src/z_lowering/CallSite.zig` / `TaskSpawn.zig` / `TaskDrive.zig` / `Delivery.zig` / `InstLoc.zig`：
   读侧已收口；`InstLoc` 的重写逻辑在收尾时移入 `InstWriter`。
-- `work/tools/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
+- `work/gates/check-air-data-lockstep.py`、`check-walk-lockstep.py`、`check-role-coverage.py`、
   `source-ast`／`source-set-rebase`；`docs/failure-handling.md` 的 `operand-walk-miss`；
   `docs/conventions.md` §7.1；`docs/maintenance.md` §1.0/§1.2.3/§1.2.4。

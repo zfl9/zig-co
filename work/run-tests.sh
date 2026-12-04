@@ -7,8 +7,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 # Directory contract and the project root, from the one implementation every entry point uses.
-# shellcheck source=tools/lib/dir.sh
-source "$SCRIPT_DIR/tools/lib/dir.sh"
+# shellcheck source=lib/dir.sh
+source "$SCRIPT_DIR/lib/dir.sh"
 
 # Per-case instruments (frame-bytes, corpus-footprint, loop-census) read one compile log per case.
 # A batch unit would put several cases in one log, so they opt out of generation explicitly.
@@ -22,7 +22,7 @@ fi
 zig_co_tmpdir
 PLAN_DIR="$(mktemp -d "$TMPDIR/case-plan.XXXXXX")"
 PLAN="$PLAN_DIR/plan.tsv"
-python3 "$SCRIPT_DIR/tools/gen-case-batches.py" \
+python3 "$SCRIPT_DIR/gen-case-batches.py" \
     --root-dir "$PROJ_ROOT/tests" \
     --plan "$PLAN"
 

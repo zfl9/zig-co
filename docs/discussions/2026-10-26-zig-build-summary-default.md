@@ -3,7 +3,7 @@
 日期：2026-10-26。状态：**已实施并钉住**。
 
 - 实现：`lib/compiler/build_runner.zig`（默认值一行 ＋ `printUsage` 五行 ＋ 成功路径注释）
-- 钉子：门 `work/tools/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` 门）
+- 钉子：门 `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的 `build-summary` 门）
 - 差异账本：`docs/fork-divergence.md` 的“两处 fork 个性化默认值”；上游同步处置见 `docs/port-checklist.md`
 
 本档回答两件仍会被再问的事：默认值现在是什么，以及为什么它落在 build runner 而不是别的层。
@@ -59,7 +59,7 @@ build runner 由驱动从 `${zig_lib}/compiler/build_runner.zig` 载入（`src/m
 - 只改 `lib/compiler/` 源码、不重建，`./zig build` 仍用旧副本；
 - 手改安装副本 `build/stage3/lib/zig/compiler/build_runner.zig` 只在下一次构建前有效，之后被覆盖。
 
-`lib/compiler/` 在源码指纹范围内（`work/tools/lib/source-stamp.sh` 的 `find` 列表包含它），指纹变化让
+`lib/compiler/` 在源码指纹范围内（`work/lib/source-stamp.sh` 的 `find` 列表包含它），指纹变化让
 stage3 重编；bootstrap 链没变，不需要 `--full`。
 
 ---
@@ -114,7 +114,7 @@ runner，stage3 构建日志会比以前长。不追加 `--summary failures` 的
 ./work/gates.sh --only build-summary
 ```
 
-门的 fixture 是 `work/tools/gates/testdata/build-summary/build.zig`，一个空 project，只用来让 runner 有
+门的 fixture 是 `work/gates/testdata/build-summary/build.zig`，一个空 project，只用来让 runner 有
 东西可打印。它不能用仓库根：那里的 `build.zig` 是上游的真构建脚本，会编整个编译器。门用自己的 cache
 （`work/cache/gates/build-summary/local`），所以不受编译器构建缓存的影响。
 

@@ -367,7 +367,7 @@ while (round < 4) : (round += 1) {
 
 ## 测试与门
 
-门 `work/tools/gates/check-alloc-storage-reach.py` 跑下列用例，按 `alloc-placement` 的
+门 `work/gates/check-alloc-storage-reach.py` 跑下列用例，按 `alloc-placement` 的
 精确计数断言 `stack` / `frame` 仍被命中，并断言 `alloc-promotion: reason=crosses_suspend`
 与 `address_escape` 都可达：
 
@@ -425,4 +425,4 @@ while (round < 4) : (round += 1) {
 * `src/Air.zig`：`Air.ZSpawn`、`Air.Call`、`Air.Bin`、`Air.StructField`、
   `Air.FieldParentPtr`。
 * `docs/z-spec.md` §3.1、§6.7 第 8 条；
-  `work/tools/gates/check-alloc-storage-reach.py`。
+  `work/gates/check-alloc-storage-reach.py`。

@@ -11,7 +11,7 @@
 
 它不进版本控制不是遗漏，而是它的可再生性：下面这条命令就能从公开 URL 重新导出它（实测 36 MB、约
 一分钟），而把一份可重导出的历史塞进仓库只会得到一份没人 review 的 pack。**契约是 recipe ＋ pin**，
-两者都编码在 `work/tools/fetch-upstream-baseline.sh` 里（缺基线时自动克隆并核对 pin；`--check` 只核对出来
+两者都编码在 `work/fetch-upstream-baseline.sh` 里（缺基线时自动克隆并核对 pin；`--check` 只核对出来
 的 HEAD 是不是 `e4cbd752`）：
 
 ```sh
@@ -31,7 +31,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 **pathspec 不是可选的**：工作树就是仓库根，根上还活着上游从来没有的目录（`docs/`、`tests*/`、`work/`、
 `research/`）；不加 pathspec 的全树 diff 会把它们全部报成新增。清单从基线自己读（`ls-tree`），不在这里
-复述第二份 18 条名单。`./work/tools/fetch-upstream-baseline.sh` 已按这个口径实现：缺省即上游顶层条目，并同时打印
+复述第二份 18 条名单。`./work/fetch-upstream-baseline.sh` 已按这个口径实现：缺省即上游顶层条目，并同时打印
 两个合计——上游全部条目，以及去掉两处改名与 `.gitignore` 之后的代码面（后者就是 §1 的头条数字）。
 
 `--depth 1` 的克隆会警告 `refs/tags/0.15.2 … is not a commit!` —— 浅 tag 克隆的固定噪音；tag 对象本身
@@ -68,7 +68,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 有删除的文件只有 **21** 个，删除总计 196 行；其余 20 个文件是**纯加法**。
 
-读数时点：2026-11-10，上游 pin `e4cbd752`，树指纹 `ad6e3b6c`，命令（`work/tools/fetch-upstream-baseline.sh`
+读数时点：2026-11-10，上游 pin `e4cbd752`，树指纹 `ad6e3b6c`，命令（`work/fetch-upstream-baseline.sh`
 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 > 上面这份读数早于 2026-11-16 落地的 `for` 迭代器协议（非 z 语言面差异，见 §2A），
@@ -264,7 +264,7 @@ CRASH）。门：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibili
 | 文件 | `lib/compiler/build_runner.zig`（+10/−6） |
 | 内容 | `Run.summary` 的非 watch 默认 `.failures` → `.all`；`printUsage` 五行把 `all` 标为默认、`new` 标为 `--watch` 默认、`failures` 去掉 `(Default)`；成功路径注释改成事实 |
 | 为什么放在这一层 | runner 已拥有完整解析，默认值放在解析终点最小；`build.zig`、`std.Build`、参数注入与自定义 runner 四条路都被逐个排除（见 `docs/discussions/2026-10-26-zig-build-summary-default.md` 的“为什么放在 build runner，而不是其它层”一节） |
-| 钉子 | 新门 `work/tools/gates/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
+| 钉子 | 新门 `work/gates/check-build-summary-default.sh`（`work/gates.sh` 的一道，读三种调用的行为而非源码；变异验证读安装副本那一行即 FAIL） |
 | 上游同步要点 | 上游若日后自己改默认值或帮助文本，`check-build-summary-default.sh` 会先红；合并时按 `docs/port-checklist.md` 处置，不要静默保留两份默认 |
 
 ### `src/Compilation.zig` ＋ `src/main.zig`：C/C++ 优化级别映射
@@ -275,7 +275,7 @@ CRASH）。门：`zir-lockstep`、`air-data`（无 AIR 变化）、`pub-visibili
 | 内容 | `addCCArgs` 的 `.ReleaseFast` 从 `-O2` 改为 `-O3`（`.ReleaseSafe` 的交叉引用注释改写为自足表述）；`ClangArgIterator` 的 `.optimize` 分支把所有级别原样转发进 `cc_argv`，`-O4` 也原样转发，由 driver 视为 `-O3` 并给出告警 |
 | 为什么值得改 | 粗粒度 `OptimizeMode` 只有四级，`zig cc -O1/-O2/-O3` 全被折成同一级，连 C 对象缓存键都相同；改后级别既到达 Clang 也进入缓存键 |
 | 覆盖关系 | `Compilation.addCCArgs` 的默认 `-O` 先写入，C 源的 `extra_flags` 随后追加；因此 `src/libs/wasi_libc.zig` 自带的 `-O3`/`-Os` 仍覆盖默认值 |
-| 钉子 | 手工 port 检查 `work/tools/gates/check-c-opt-flags.sh`：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来；上游合并后运行 |
+| 钉子 | 手工 port 检查 `work/gates/check-c-opt-flags.sh`：参数表 ＋ 模块模式映射 ＋ 两条路端到端跑起来；上游合并后运行 |
 | 上游同步要点 | 上游的 `-O2` 是**有意选择**（注释给了 UB 论证）。合并上游时若它仍写 `-O2`，这是我们的差异而不是上游回归；合并后手工运行 `check-c-opt-flags.sh` 会先红，按 `docs/port-checklist.md` 处置 |
 
 ## 5. 记录在哪

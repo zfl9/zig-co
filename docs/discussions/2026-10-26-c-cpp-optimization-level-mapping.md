@@ -12,7 +12,7 @@
 - `src/main.zig` 的 `ClangArgIterator` 的 `.optimize` 分支
 - `src/link/Lld.zig` 的链接参数生成
 - `lib/std/Build/Module.zig` 的 build 参数生成
-- `work/tools/gates/check-c-opt-flags.sh`（手工 port 检查）
+- `work/gates/check-c-opt-flags.sh`（手工 port 检查）
 
 ---
 
@@ -162,7 +162,7 @@ LLD 20 的非 LTO `-O` 主要影响输出尺寸相关的阈值（例如字符串
 手工工具 `check-c-opt-flags.sh` 是这条路径的判别性证据：
 
 ```sh
-./work/tools/gates/check-c-opt-flags.sh
+./work/gates/check-c-opt-flags.sh
 ```
 
 它检查四层：

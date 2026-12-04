@@ -8,9 +8,9 @@
 
 | 仪器 | 语料 | 量什么 | 复现命令 |
 |---|---|---|---|
-| `work/tools/shape-matrix.py metrics` | 156 形状矩阵（`tests-shape/` 生成器产物） | 每例 `frame_bytes`（最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64`）、`alloc_align`（第 2 个 `i64`）、`zfn_insts`／`zfn_blocks`（该例所有 lowered zfn 之和，排除 `*.main` 驱动） | `python3 work/tools/shape-matrix.py metrics`（读最新 `work/log/run-shape-*`，输出表格并落 `metrics.tsv`） |
-| `work/tools/instruments/frame-bytes.py` | 全量 `tests/` 语料 | 每帧 `pc`／`params`／`locals`／`child` 四组与尾部 padding 的字节和；`locals` 组含原先独立的 `spills` 组 | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/tools/instruments/frame-bytes.py` |
-| `work/tools/instruments/corpus-footprint.py` | 全量 `tests/` 语料 | 每任务请求字节 = 头（按 `Result` 推，ctx／ResumeArg 近似）＋帧，再按分配器 size-class 取整（二次幂／glibc 两条规则） | 同上逐例运行 ⇒ `python3 work/tools/instruments/corpus-footprint.py` |
+| `work/shape-matrix.py metrics` | 156 形状矩阵（`tests-shape/` 生成器产物） | 每例 `frame_bytes`（最后一次 `@ztask.spawn_alloc` 的第 1 个 `i64`）、`alloc_align`（第 2 个 `i64`）、`zfn_insts`／`zfn_blocks`（该例所有 lowered zfn 之和，排除 `*.main` 驱动） | `python3 work/shape-matrix.py metrics`（读最新 `work/log/run-shape-*`，输出表格并落 `metrics.tsv`） |
+| `work/instruments/frame-bytes.py` | 全量 `tests/` 语料 | 每帧 `pc`／`params`／`locals`／`child` 四组与尾部 padding 的字节和；`locals` 组含原先独立的 `spills` 组 | `ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh` ⇒ `python3 work/instruments/frame-bytes.py` |
+| `work/instruments/corpus-footprint.py` | 全量 `tests/` 语料 | 每任务请求字节 = 头（按 `Result` 推，ctx／ResumeArg 近似）＋帧，再按分配器 size-class 取整（二次幂／glibc 两条规则） | 同上逐例运行 ⇒ `python3 work/instruments/corpus-footprint.py` |
 
 * 矩阵指令数取自 `--verbose-llvm-ir`，是**优化前** IR，即本 pass 的产物；`-femit-llvm-ir` 是优化后的 LLVM 产物，与版本相关，不能当基线。
 * 逐例日志仪器必须绕开批量 unit：不加 `ZIG_CO_NO_BATCH=1` 时一次编译覆盖整个 unit，case 口径会变成 unit。

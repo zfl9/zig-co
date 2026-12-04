@@ -77,8 +77,8 @@ esac
 
 # Every directory and every budget comes from lib/dir.sh, shared with run.sh, run-unit.sh and the
 # gates, so the build cache can never drift into a second definition (docs/conventions.md section 1).
-# shellcheck source=tools/lib/dir.sh
-source "$(cd "$(dirname "$0")" && pwd)/tools/lib/dir.sh"
+# shellcheck source=lib/dir.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib/dir.sh"
 # The zig source tree is the repository root: the fork vendors upstream's tree in place, so
 # src/, lib/ and CMakeLists.txt sit beside work/. Kept as its own name because everything
 # below reads "inside the compiler's tree" rather than "inside the repository".
@@ -87,8 +87,8 @@ PREFIX="build/stage3"
 
 # Source fingerprint helpers, shared with run.sh so the two agree on what the compiler is
 # built from (see that file for why mtime cannot be used here).
-# shellcheck source=tools/lib/source-stamp.sh
-source "$PROJ_ROOT/work/tools/lib/source-stamp.sh"
+# shellcheck source=lib/source-stamp.sh
+source "$PROJ_ROOT/work/lib/source-stamp.sh"
 SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
 
 # stage3 identifies itself with the sources it was compiled from rather than with the commit:

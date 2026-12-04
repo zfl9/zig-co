@@ -277,7 +277,7 @@ grep -n 'store i32\|load i32' work/tmp/zcall-param.ir
 
 ```sh
 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh
-python3 work/tools/instruments/frame-bytes.py
+python3 work/instruments/frame-bytes.py
 ```
 
 回归钉（除上面的门之外）：
@@ -337,7 +337,7 @@ python3 work/tools/instruments/frame-bytes.py
   `docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md` §5.8 对“每次 resume
   少一条 `load`”测得约 45–55 ps（约 1.4 ns/resume 的 3%）。删掉这一档等于把同类一条 `load`
   从每 drive 退回每轮。
-- 删掉还会连带删掉钉住它的用例（`work/tools/gates/check-param-load.py` 的两个“序言 `load`”
+- 删掉还会连带删掉钉住它的用例（`work/gates/check-param-load.py` 的两个“序言 `load`”
   形状），回归随之不可见 —— 与本仓“把测量做成门”的纪律相反。
 
 **若将来要再动**：方向不是“全下沉”，而是把规则升级成“放在支配该 reader 全部执行的最晚块”：

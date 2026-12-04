@@ -1,5 +1,5 @@
 // [coroutine cost: task lifecycle] spawn + first drive + resume to terminal + Task.free,
-// against a raw alloc/free of the same size. Run: ./work/suites/run-coroutine-cost.sh bench-spawn
+// against a raw alloc/free of the same size. Run: ./work/run-coroutine-cost.sh bench-spawn
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §5.6.
 const std = @import("std");
 const builtin = @import("builtin");

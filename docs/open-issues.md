@@ -368,7 +368,7 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 普通 `for` **19/19 PASS**、**18/18 REJECT**（现为 `tests/iterator-*.zig` 与
 `tests-reject/rej-for-*.zig`，共用上面两个入口）；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
-`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep.sh`
+`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/gates/sweep.sh`
 **178/178**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**（同一指纹上的
 `shape-matrix.py metrics`：`frame_bytes` **7272**、`zfn_insts` **10498**、`zfn_blocks` **4321**，
 逐例读数不在此复述，见 `perf-baseline.md` §2.0）。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
@@ -422,7 +422,7 @@ container 门管 `.stack`／`.frame` 同 body 的共同锚点与 cleanup entry�
 
 失败运输口径：拒绝走 `error.ZLoweringFail` + body 边界的 `FailureSink.first`（`refuse` 记录、`absorb` 收下并断言原因在），
 `OutOfMemory`／`AnalysisFail` 原样传播；`.failure` 值返回与 `FailureOr(T)` 已退役，判据与门的纪律在
-`failure-handling.md` 的“拒绝通道”“回滚边界”与 `work/tools/gates/check-failure-origins.py`。
+`failure-handling.md` 的“拒绝通道”“回滚边界”与 `work/gates/check-failure-origins.py`。
 本指纹的失败分类：`EmittedBody.check` 的重复 `z_label` id、`SpillAnalysis.analyze` 的零宽定义与
 `emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
 `.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的

@@ -29,15 +29,15 @@ zig-cache/
 !/work/log/.gitkeep
 /work/cache/
 
-# Upstream baseline clone (work/tools/fetch-upstream-baseline.sh re-derives it from the URL
+# Upstream baseline clone (work/fetch-upstream-baseline.sh re-derives it from the URL
 # and the pinned commit, so its objects are never versioned). It sits beside .git at the root:
 # both are repositories the fork's history is measured against, not part of the workspace.
 /.git-upstream/
 
-# Generated shape matrix (work/tools/shape-matrix.py regenerates it on every run-shape.sh).
+# Generated shape matrix (work/shape-matrix.py regenerates it on every run-shape.sh).
 /tests-shape/
 
-# Generated case-batch roots (work/tools/gen-case-batches.py writes them for run-tests.sh).
+# Generated case-batch roots (work/gen-case-batches.py writes them for run-tests.sh).
 # They are derived from tests/*.zig and the plan, never source of truth.
 /tests/.z-batch-*.zig
 /tests/.z-batch-*.tmp.*
@@ -48,5 +48,5 @@ zig-cache/
 # Throwaway source snapshots the zig2 incremental build drops at the tree root.
 /tmp*.tmp
 
-# Python bytecode from the work/tools scripts (defensive: the tools should be run, not vendored)
+# Python bytecode from the work scripts (defensive: the tools should be run, not vendored)
 __pycache__/
