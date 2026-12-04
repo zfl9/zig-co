@@ -632,9 +632,8 @@ word；如果 walker 没报告，就记为 `missed_ref`。`non_operand_ref` 只�
 - 四模块边界见 §3.6；实施顺序：docs → `dataAs` + 83 处 → switch/软解码/z 三头 → `InstWriter`
   + `AirWriter` 硬化 → gate/牙齿/单测 → 水线。
 
-**仍开放**：
-
-- 性能读数：收尾时按 `perf-baseline` 与 `run-shape` 取一次（尚未取）。
+**仍开放**：无。性能读数已取（`perf-baseline.md` §2.0），全量水线见 `open-issues.md` §2
+（`35fcdcdd`，2026-12-04）。
 
 **已定（用户裁定 2026-12-04）**：
 

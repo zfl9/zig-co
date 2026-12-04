@@ -11,9 +11,8 @@
 边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
-AIR 类型安全视图（前五刀已落地：只读 `InstSchema` + `Data`，Data + fixed extra 的合并
-`Payload`，trailing Ref/mask 窗口，简单 body index 窗口，以及 switch case 窗口；后续按设计档
-顺序推进），收口后
+AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
+水线、`tagOf` 归属裁定；判词在设计档 §8/§9 与 `maintenance.md` §1.0/§1.2.3/§1.2.4），接下来
 进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
@@ -213,99 +212,6 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   属于 UB。改 `check-zfn-hidden-debug.py` 和任何“无 record”断言属于测试口径变更，落地前需要
   用户确认。
 
-### AIR 操作数载荷视图：单点 schema 与 Data/extra 漏参考审计
-
-- **现状**：`Air.Inst` 的 `tag`、`Data`、`extra` 是分离的表示；`Data` 是无标签 union，`extra` 是共享的
-  `u32` 池，`tag → Data 成员`、`Data.payload → extra 记录`、extra 内部 Ref/长度/trailing 布局都靠约定。
-  `try_ptr` 这类“操作数只在 extra 里”的形状，若 walker arm 读错或漏读，`scanMissedRefs` /
-  `findRefPayloadOffset` 只扫 `Data` 看不出残留。
-- **方向**：在 pass 内加只读 `InstSchema` + `InstView` 投影，不改 `Air.zig`：schema 是唯一的
-  tag→payload 表，`payloadAs`/`dataAs` 返回合并的 typed `Payload` 或 schema 校验的 `Data` 成员，
-  `rawData()` 是唯一的 raw 成员读（`InstView` 私有，`data()` 的输入），原始 extra 读仍走 `AirView`；
-  所有 consumer 按 form 读，tag 目录只留在
-  `InstSchema`。四模块边界（`AirView`/`AirWriter`/`InstView`/`InstWriter`）见设计档 §3.6。
-- **可增强**：漏参考审计已从 Data-only 扩展为“Data 有效载荷窗口 + schema 声明的 extra 头/trailing
-  窗口”，并带 region 区分；`PayloadWindow` 已被 schema 吸收（窗口宽度从行推导），operand walk 的
-  tag 目录也已退役（两半都按 form 读，见下）；载荷消费者已全部迁 `payloadAs`（清单见下）。
-  收尾（用户 2026-12-04）已落地：`Data` 成员读迁 `dataAs`、switch 全 typed、z 三头进
-  `PayloadForm`、软解码搬 `InstView`、最小 `InstWriter`、`AirWriter` 硬化。剩余收尾：
-
-  - 审计红侧单测：doctored `try_ptr`（`Data.ty_pl.ty` 指向存活指令、walker 的 `ty_pl` 半是
-    skip），断言 `scanMissedRefs` 的 flag 变 true；设计档 §8.3 的五条负例逐条标“已覆盖/不适用”。
-  - 全量迭代与形状：`run-iterator.sh` 19、`run-iterator-reject.sh` 18、`run-shape.sh` 156，
-    以及 `shape-matrix.py metrics` 记入 `perf-baseline.md` §2.0。
-  - 水线与台账：以最终 build 指纹替换本文件 §2 水线；主条目按 `closed-issues.md` 的移除规则
-    删除（已落地实现不进入该文件）；`open-issues` 只留当前 open 事项。
-  - 尚未决：`tagOf`/`typeOf` 是否包成 `InstView.tagOf`/`typeOf`（设计档 §9 仍开放），关闭本条
-    前需裁定。
-- **边界**：不改上游存储模型，不把 `extra` 改成 per-instruction slice，不盲扫整个共享 `extra` 池；
-  视图只保证 consumer 层类型安全，schema 与 writer 的对账靠 gate（不引入生成器）；Ref 支配、类型、
-  body 范围等 IR 语义仍由现有检查负责。
-- **验收**：schema 覆盖每个 tag；新增 tag/字段要么编译失败、要么 gate 变红；`try_ptr`、`UnionInit`、
-  `Call`、`ZSpawn`、`Asm`、`Shuffle` 等 extra 形状有正反钉；审计的负例能命中 Data 与 extra；现有
-  语料、`run-unit`、`gates`、`release-lowering`（触及 `Air.Inst.Data` 读写面时）行为不变。
-- **详细设计**：`docs/discussions/2026-12-03-air-inst-view-schema.md`（目标/非目标、schema 形状、
-  单点边界、漏参考审计的覆盖与不能覆盖项、现有逻辑增强清单、实施顺序与开放问题）。
-- **状态**：open，收尾实施中（用户 2026-12-03 裁定先落地，2026-12-04 裁定上层全部走 typed）。已落地：只读 `InstSchema`（tag →
-  `Air.Inst.Data` 成员的唯一表，含 `PayloadForm`）与 `InstView.Data`/`Payload`（Data、固定 extra、
-  trailing Ref/mask、简单 body index、switch case/else 与 `Window`/`SwitchCase` handle），
-  `InstView.fieldPtrOf` 已切到该投影；视图层拆为 `AirView.zig` raw 读取与 `InstView.zig` typed
-  投影（文件根类型 `InstView`）。门已同批对账：`check-air-data-lockstep.py` 的 `schema_agreement`
-  对 `Air.zig` 文档、`InstSchema.rows` 与 walker；`check-walk-lockstep.py` 的
-  `schema_payload_agreement` 对固定 extra、trailing Ref/mask、简单 body index 与 switch case 行。
-  漏参考审计已接入只读窗口枚举（Data、固定 extra 头、trailing Ref/body/switch/mask；`InstView`
-  单测覆盖）：`scanMissedRefs`/`findRefPayloadOffset`/`findPayloadRefIn` 的 Data 窗口改由
-  `InstView.dataMemberBytes` 按 `InstSchema.rows` 定界（旧表的 `inferred_alloc` 整 payload 窗口随之
-  收窄到成员的 2 字节），extra 窗口仍由 schema 枚举，日志带 `payload_kind=data|extra` 与 `u32` word
-  offset。`PayloadWindow` 的 narrow/code_cited 两表已退役：窗口宽度从 schema 行推导，8 条未文档化
-  窄成员行的 writer citation 随行迁入 `InstSchema.rows`；`air-data` 现在对账上游文档、schema 行、
-  walker 的 form 解码与 citation 四项（原窗口表的 doc/cited 两表检查随之退役），牙齿改为 doctored
-  schema 行、缺失 citation 与错成员 form arm 三例。
-  `Operands.visit` 的 tag 目录也已退役：Data 半边按 `InstSchema.dataForm` 的 18 个 form 各一臂
-  （9 个 reflect、9 个 skip，`ty_pl` 不读——预留 block 槽的 `Data` 还是 `undefined`），extra 半边按
-  `PayloadForm` 的 23 个 form 各一臂；tag 只在 `visit` 里读一次做两次 schema 查询，新增 tag 是
-  schema 行而不是 walker 编辑。`visitExtra`/`leadingRefCount` 的 tag 表随之消失（`visitRefs`/
-  `visitFixedRefs` 仍是窗口的唯一索引点）。四个上游 builtin（`wasm_memory_size`、`work_item_id`、
-  `work_group_size`、`work_group_id`）原先被走查拒绝，现在按 schema 照常解码：Sema 给它们写
-  `operand = .none`，liveness 也不读该成员，走查多读一个空槽是安全方向（多读只会让值活得更久），
-  `walk` 门用 `LIVENESS_SILENT` 从 `Sema.zig` 的 writer 证明槽为空。`Shape.instruction` 因此失去
-  唯一由程序形状产生的来源，改归 `internal.check.operand_walk`（走查覆盖自检的 ICE note）。
-  载荷消费者已迁移（`InstView.payloadAs`）：`LoweredTry`、`Delivery`、`TaskDrive`、
-  `EmissionOrder`（spawn first call）、`Emitter`（cond 提示）、`EmittedBody`（struct field）、
-  `AllocStorage`（bin 与两种 field-pointer）、`CallSite`/`TaskSpawn`（实参表走窗口与按位读，
-  不再绑定 `air_extra` 切片）、`InstLoc`（两条镜像体走查、cond/try/switch 臂、cleanup 与
-  单体容器）、`BodyTree`（注册、按 id 回读、switch 臂）。`z_call` 头成为 `ty_pl_z_call` 载荷
-  形式（5 处 cleanup 区间解码收口，空区间用 null 表达 `cleanup_len == 0` 的契约），
-  `SwitchCase` 带 case 下标。`BodyTree.walkBody` 仍走 raw 层：它先对 live 表证明窗口再解码，
-  这样 Sema 写坏的载荷是具名审计而不是视图内 panic。`air-data` 新增 `payload_readers`：schema
-  建模的记录只经 `payloadAs` 读取，`air_extra` 的词表只在拥有它的层被取（白名单：
-  `InstView`/`AirView`/`Operands` 三个 raw 层文件、`AirWriter` 与 rollback，以及
-  `BodyTree.walkBody`（审计取表）、`AirChecks.checkLowered`（主头解码）两个函数）；直接 `len` 读不触及词故豁免，别名在“取表”
-  处就被拦下，保留位原地写走 `AirWriter.setExtraWord`。牙齿：raw `headerOf`、`air_extra` 切片、
-  `air_extra` 别名与白名单失效四例红，只有 `len` 读的绿侧钉住豁免边界。
-  raw 读取已清零：switch 编码器抽到 `AirWriter.appendSwitchPayload`，`InstLoc.writeSwitchBody`
-  与其 `unwrapSwitch` 删除；改写走 `InstWriter.replaceSwitchArm` + typed payload。三个 z 头已进
-  `PayloadForm`（`ty_pl_z_label`/`ty_pl_z_br`/`pl_op_z_cond_br`），`EmittedBody` 的 4 处
-  `headerOf` 改 `payloadAs`；`air-data` 不再允许未建模记录 raw 读。
-  验证（2026-12-03，build 指纹
-  `cd57de9a726134fa27a3736c2cc94e104953e0ff8e881e22f6e0910a1f7cd754`）：全量 `run-tests`
-  773/773、`run-reject` 124/124；`run-unit` 144/144（`z_lowering` 过滤 95/95；新增 2 例：
-  “空操作数槽的 builtin 按 modeled 走”和 `z_call` 清理窗口的空/非空解码）；`gates` pass=54
-  red=0 skip=0；牙齿 168/168；`run-cross-targets --suite wasm` 16/16（`zprobe` 的 zfn 体现在含
-  `@wasmMemorySize`）。
-  取表规则与 `AirWriter.setExtraWord` 落地后（build 指纹
-  `ccd6e190d1025ed79d9ee28ee1ab4cdac77f3aeb96e2dd3467bbb9cfdc26b499`）：`run-tests` 773/773、
-  `run-reject` 124/124、`run-unit` 144/144、`gates` pass=54 red=0 skip=0、牙齿 171/171、
-  `run-cross-targets --suite wasm` 16/16。
-  读侧收口：Data 表覆盖全部 221 个 tag，`PayloadForm` 覆盖全部带操作数/窗口的 extra，
-  消费者只经 `InstView.payloadAs` 读取，`air-data` 的 `payload_readers` 把边界钉住。收尾
-  （用户 2026-12-04）把 z 三头与 83 处 `Data` 成员标量读收口：z 三头进 `PayloadForm`；`Data`
-  成员标量读迁 `InstView.dataAs` 并设门——`dataAs` 用 `InstSchema.dataForm` 校验 tag→成员，
-  错成员在此 ICE；`air-data` 的 `data_readers` 禁止上层取 `air_instructions` 的 `Data` 列（`AirView`
-  不再导出成员读，唯一 raw 成员读是 `InstView.rawData`）。
-  设计档 §3.6 记录四模块边界，§9 记录收尾清单。
-  同步面见 `docs/maintenance.md` §1.0/§1.2.3/§1.2.4。
-
 ### SuspensionGraph 查询接口的表示边界
 
 - **现状**：查询入口分两个 ID 域。`hasCycleWithinDrive`、`driveRootsAtOrBefore`、`resumeOf` 收
@@ -408,8 +314,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   的精确文本锚点，不当冗余清掉；不与 `BodyPrologue` 合并，归属见 `docs/maintenance.md` §1.0。
 - **验收**：`tag-placement`、`body-containers`、`terminator-arms`、`zcall-frame-transfer`、
   `zcall-pc-store`、`zcall-tail-cancel`、`release-lowering`、`failure-origins` 与 `log-schema`
-  保持绿；新增 tag 时相应门或语料先变红再恢复。本轮因 `gates.sh` 并发竞态未复跑这些门，不作为
-  本轮通过结论。
+  保持绿；新增 tag 时相应门或语料先变红再恢复。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
+  pass=54 red=0（2026-12-04）。
 
 ### BodyPrologue 相位顺序与操作数入口
 
@@ -425,7 +331,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   调用方契约，但各自记录，不另起新机制。
 - **验收**：`param-load`、`register-value-load`、`value-container-load`、`call-result-load`、
   `resume-value-load`、`alloc-load`、`alloc-storage-reach`、`placement-reach`、`failure-origins` 与
-  `log-schema` 保持绿。工作区里 `InstView` 审计切换尚未收口，本轮不作为通过结论。
+  `log-schema` 保持绿。`InstView` 审计切换已收口；水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些
+  门：pass=54 red=0（2026-12-04）。
 
 ### TaskSpawn 展开契约的两处文档面
 
@@ -442,7 +349,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   pass 的长函数与深层嵌套”；不改 `spawnRefusal` token 与 frame proof 语义；不与 `TaskDrive` 合并，
   文件归属见 `docs/maintenance.md` §1.0。
 - **验收**：`run-tests.sh spawn`、`zcall` 与 `zcall-frame-transfer` 保持绿；新增展开 tag 时 frame
-  signature proof 能挡住外来 frame 输入。本轮未跑这些门，不作为通过结论。
+  signature proof 能挡住外来 frame 输入。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
+  pass=54 red=0（2026-12-04）。
 
 ### PlanTables 相位 finality 与投递准入覆盖
 
@@ -457,8 +365,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 - **边界**：不把 `Delivery` 合回来，不按字段数量拆表，也不用单测替代语料门；职责与单向依赖见
   `docs/maintenance.md` §1.0。
 - **验收**：`zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`、`call-result-load` 与
-  `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。本轮未跑，不作为通过
-  结论。
+  `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。水线 `35fcdcdd` 的
+  全量 `gates.sh` 覆盖了这些门：pass=54 red=0（2026-12-04）。
 
 ### AllocStorage 两半角色表的覆盖契约
 
@@ -473,7 +381,8 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   的“拆分 lowering pass 的长函数与深层嵌套”；不把 spawn first-drive 的
   站点判据搬进 tag 表。
 - **验收**：`role-coverage`、`alloc-storage-reach` 与 `alloc-load` 保持绿；新增 tag 时先看
-  `role-coverage` 红，再补同段/跨段用例恢复。本轮未跑，不作为通过结论。
+  `role-coverage` 红，再补同段/跨段用例恢复。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
+  pass=54 red=0（2026-12-04）。
 
 ### 类型查询 builtin 的值操作数：调研完成，暂不实施
 
@@ -536,23 +445,20 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `09664d3ecd78ad6c362f35ea3cd52af601ff3e69f54e0c790233da9d324dc5df`
+指纹 `35fcdcdd4d35d70e96dad7cb126f25eaf7c6ef0394505b3c337ff0fbeeced7ac`
 （该次测量时的 `cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 这是**最后一次全量套件水线**：下面每个读数都在这一指纹上取得，不混入其它树的数字。
+当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑
+都会前进它），下一次全量套件运行替换本节。
 
-编译器源码后来的前进（AIR 操作数载荷视图）在 `52b0af39e9d25c1a55013bd0c97e5e7cc9cc1419c8ba3290fc46b9bf861b6c2c`
-上重跑过全量 `./work/run-tests.sh` **773/773 PASS**、`./work/run-reject.sh` **124/124 REJECT**
-与 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**，另有 `run-unit.sh z_lowering` **94/94**
-与 `gates.sh --quick` **36/36**；iterator 两套、unit 全量、牙齿与形状矩阵未在该指纹重跑，
-读数仍是上面这份水线的。当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹
-范围内；任何 `src/` 编辑都会前进它），下一次全量套件运行替换本节。
-
-本水线的读数（2026-12-03）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
+本水线的读数（2026-12-04）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
 全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
 `./work/suites/run-iterator.sh` **19/19 PASS**；`./work/suites/run-iterator-reject.sh`
-**18/18 REJECT**；`./work/run-unit.sh` **130/130**（`z_lowering` 过滤 **81/81**）；
+**18/18 REJECT**；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
 `./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/tools/gates/sweep-gate-teeth.sh`
-**162/162**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
+**178/178**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**（同一指纹上的
+`shape-matrix.py metrics`：`frame_bytes` **7272**、`zfn_insts` **10498**、`zfn_blocks` **4321**，
+逐例读数不在此复述，见 `perf-baseline.md` §2.0）。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
 本水线的 preheader 锚点日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
 load 事件覆盖 `param-load`（含 `cleanup_entry` 行）、`register-value-load`、`call-result-load`、
 `resume-value-load`、`value-container-load` 与 `alloc-load`；`.direct` call result 没有 pass load，
