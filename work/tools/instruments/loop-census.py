@@ -81,7 +81,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import newest_run_dir  # noqa: E402 (sibling helper, located by its own marker)
 
 # A function definition, its symbol and its parameter list. The body ends at the next line that is
 # exactly `}`, which is what the IR printer emits between functions.
@@ -277,13 +277,6 @@ def find_opt() -> str:
     sys.exit("no `opt` in PATH: the loop analyses come from LLVM's own printers")
 
 
-def newest_run_dir() -> Path:
-    dirs = sorted(LOG_ROOT.glob("run-tests-*"))
-    if not dirs:
-        sys.exit("no run-tests log dir under work/log")
-    return dirs[-1]
-
-
 def case_name(module: Path) -> str:
     """`t_<case>.pre.ll` / `t_<case>.opt.ll` -> `<case>`."""
     return module.name[len("t_"):].split(".", 1)[0]
@@ -418,7 +411,13 @@ def parse_args(argv: list[str]) -> tuple[int, Path | None, list[str]]:
 
 def main(argv: list[str]) -> int:
     jobs, lost_from, positional = parse_args(argv)
-    run_dir = Path(positional[0]) if positional else newest_run_dir()
+    if positional:
+        run_dir = Path(positional[0])
+    else:
+        try:
+            run_dir = newest_run_dir("run-tests-*")
+        except RuntimeError as error:
+            sys.exit(str(error))
     if not run_dir.is_dir():
         sys.exit(f"not a run directory: {run_dir}")
     if lost_from is None:

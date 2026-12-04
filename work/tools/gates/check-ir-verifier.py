@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import REPO_ROOT, display  # noqa: E402 (sibling helper, located by its own marker)
 
 CONDITIONAL = re.compile(r"^\s*#\s*(?:ifdef|ifndef|if)\b")
 ELSE_BRANCH = re.compile(r"^\s*#\s*(?:else|elif)\b")
@@ -32,13 +32,6 @@ GUARD = re.compile(r"if\s*\(assertions_on\)")
 MENTION = re.compile(r"assertions_on")
 
 DEPTH_LABELS = {"def": "flag", "site": "verifier", "gate": "gate"}
-
-
-def display(path: pathlib.Path) -> str:
-    """Spell a path the way the gate's failure messages have always spelled it."""
-    text = str(path)
-    prefix = str(REPO_ROOT) + "/"
-    return text[len(prefix):] if text.startswith(prefix) else text
 
 
 def scan(source: pathlib.Path):

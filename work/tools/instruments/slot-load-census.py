@@ -43,7 +43,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import newest_run_dir  # noqa: E402 (sibling helper, located by its own marker)
 
 DEFINE = re.compile(r"^define [^\n]*@[\"']?([^\"'(\s]+)[\"']?\(([^\n]*)\)[^\n]*\{$", re.M)
 BODY_END = "\n}\n"
@@ -223,13 +223,6 @@ def storage_name(root: tuple[str, str]) -> str:
     return "other"
 
 
-def newest_run_dir() -> Path:
-    dirs = [path for path in LOG_ROOT.glob("run-*") if path.is_dir()]
-    if not dirs:
-        sys.exit("no run-* directory under work/log")
-    return max(dirs, key=lambda path: path.stat().st_mtime)
-
-
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -243,7 +236,13 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str]) -> int:
     args = parse_args(argv)
-    run_dir = Path(args.run) if args.run else newest_run_dir()
+    if args.run:
+        run_dir = Path(args.run)
+    else:
+        try:
+            run_dir = newest_run_dir("run-*", by="mtime")
+        except RuntimeError as error:
+            sys.exit(str(error))
     if not run_dir.is_dir():
         sys.exit(f"{run_dir}: not a run directory")
     modules = sorted(run_dir.glob("t_*.pre.ll"))

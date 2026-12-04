@@ -20,7 +20,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import newest_run_dir  # noqa: E402 (sibling helper, located by its own marker)
 
 LINE_RE = re.compile(
     r"frame-bytes: pc=(\d+) params=(\d+) locals=(\d+) child=(\d+) total=(\d+) align=(\d+)"
@@ -52,15 +52,14 @@ LOCALS_PLACEMENT_RE = re.compile(
 )
 
 
-def newest_log_dir() -> Path:
-    dirs = sorted(LOG_ROOT.glob("run-tests-*"))
-    if not dirs:
-        sys.exit("no run-tests log dir under work/log")
-    return dirs[-1]
-
-
 def main() -> int:
-    log_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else newest_log_dir()
+    if len(sys.argv) > 1:
+        log_dir = Path(sys.argv[1])
+    else:
+        try:
+            log_dir = newest_run_dir("run-tests-*")
+        except RuntimeError as error:
+            sys.exit(str(error))
     totals = [0] * len(GROUPS)
     padding_totals = [0] * len(PADDING_PARTS)
     padding_frames = 0

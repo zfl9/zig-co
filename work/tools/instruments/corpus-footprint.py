@@ -37,7 +37,7 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import REPO_ROOT, newest_run_dir  # noqa: E402 (sibling helper, located by its own marker)
 
 FRAME = re.compile(
     r"frame-bytes: pc=\d+ params=\d+ locals=\d+ child=\d+ total=(\d+) align=(\d+)"
@@ -121,10 +121,12 @@ def main(argv) -> int:
     root = args.root
     run = args.run
     if run is None:
-        candidates = glob.glob(os.path.join(root, "work", "log", "run-tests-*"))
-        if not candidates:
-            sys.exit("no work/log/run-tests-* directory; make a run that logged the lowering first")
-        run = max(candidates, key=os.path.getmtime)
+        try:
+            run = newest_run_dir(
+                "run-tests-*", root=Path(root) / "work" / "log", by="mtime"
+            )
+        except RuntimeError as error:
+            sys.exit(f"{error}; make a run that logged the lowering first")
 
     frames = []
     heads = collections.Counter()

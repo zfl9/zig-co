@@ -19,17 +19,10 @@ sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 
-from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import REPO_ROOT, display  # noqa: E402 (sibling helper, located by its own marker)
 
 ERROR_LINE = re.compile(r"^[^ ].*:\d+:\d+: error: ")
 DEFAULT_DIRS = ("work/log/run-reject", "work/log/run-iterator-reject")
-
-
-def display(path: pathlib.Path) -> str:
-    """Spell a path the way the gate's failure messages have always spelled it."""
-    text = str(path)
-    prefix = str(REPO_ROOT) + "/"
-    return text[len(prefix):] if text.startswith(prefix) else text
 
 
 def main(argv: list[str]) -> int:
