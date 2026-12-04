@@ -448,7 +448,6 @@ def append_inst_problems(source_set, schema_data):
         member = match.group("member").lstrip(".")
         expected = schema_data.get(tag)
         if expected is None:
-            source_set.origin(fact["span"]["start"])
             path, line = source_set.origin(fact["span"]["start"])
             function = enclosing_function(source_set.record, fact["span"]["start"])
             function_name = function["name"] if function else "<file>"
