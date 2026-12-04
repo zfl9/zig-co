@@ -38,9 +38,10 @@ Six checks:
       `len` cannot reach a word and is exempt; everything else counts, including an alias, because
       the take is where the alias is made; a function that stops taking the table must leave the
       allowlist.
-  data_readers: `AirView.dataOf` is the raw member read; only the raw view that declares it and
-      the typed view that wraps it may call it. An upper-layer call restates the tag-to-member
-      mapping beside the schema, so it goes red and names `InstView.dataAs`.
+  data_readers: the instruction table's `Data` column is taken only by the layers that own one:
+      the typed decode, the write pointer, the rewrite walk, the audit and the rollback. The column
+      is an untagged union, so an upper-layer take names a member beside the schema's tag row; it
+      goes red and names `InstView.dataAs`. The file allowlist is reconciled both ways.
   switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`, and a
       rewrite rebuilds it through the typed payload plus `AirWriter.appendSwitchPayload`; no
       lowering function decodes `Air.UnwrappedSwitch` itself.
@@ -100,11 +101,15 @@ WRITER_CITATION = "// writer:"
 DECODER = "payloadAs"
 RAW_HELPERS = ("headerOf", "extraData")
 
-# `AirView.dataOf` is the raw member read; the raw view declares it and the typed view wraps it.
-# Any other caller would restate the tag-to-member mapping the schema owns.
-DATA_READER_FILES = {
-    "AirView.zig",  # declares the raw read and uses it for its own switch header
-    "InstView.zig", # the typed decode: `rawData` and `dataAs`
+# The `Data` column of the instruction table holds an untagged union: which member is live is a
+# property of the tag, stated once by `InstSchema.rows`. A take makes the member nameable, so only
+# the layers that own one may take it; anywhere else pairs a member with a tag beside the schema.
+DATA_COLUMN_FILES = {
+    "InstView.zig",     # the typed decode: `rawData` feeds `data()`, which switches on the form
+    "AirWriter.zig",    # the write pointer: `dataPtrOf`
+    "Operands.zig",     # the rewrite walker hands each Ref back out of the member
+    "AirChecks.zig",    # the audit reads each window before decoding it
+    "BodyPipeline.zig", # the rollback restores the column snapshot it took
 }
 DATA_READER = "InstView.dataAs"
 
@@ -377,24 +382,45 @@ def air_extra_problems(source_set, expressions, whole):
 
 
 def data_reader_problems(source_set):
-    """Report `AirView.dataOf` calls outside the two decode files.
+    """Report takes of the instruction table's `Data` column outside the layers that own one.
 
-    The member is already stated by the schema row, and `InstView.dataAs` asserts the caller's form
-    against it; a tag arm that reads the member itself skips that assertion and restates the table.
+    The column is an untagged union: which member is live is a property of the tag, stated once by
+    `InstSchema.rows`. A take is the step that makes the member nameable, and an upper layer that
+    takes it pairs a member with a tag beside the schema; `InstView.dataAs` asserts the caller's
+    form against the row. The file allowlist is reconciled both ways: a layer that stops taking the
+    column must leave it, or a line reads as a live exception after the exception ended.
     """
     expressions = Expressions(source_set.record, source_set.source)
     whole = source_set.source.whole()
+    calls = [
+        fact for fact in expressions.of_kind(whole, "call")
+        if expressions.text(fact["name"]) == "items"
+    ]
     problems = []
-    for fact in expressions.calls_named(whole, "dataOf"):
+    seen = set()
+    for fact in expressions.of_kind(whole, "member"):
+        if expressions.text(fact["name"]) != "items":
+            continue
+        if not expressions.text(fact["base"]).endswith("air_instructions"):
+            continue
+        # The member fact ends at the callee name; the call beside it carries the field argument
+        # that says which column this take reads. A take of `.tag` is the `tagOf` shape, not this
+        # rule's subject.
+        call = next((c for c in calls if c["span"]["start"] == fact["name"]["start"]), None)
+        if call is None or expressions.parts(call) != [".data"]:
+            continue
         path, line = source_set.origin(fact["span"]["start"])
-        if path.name in DATA_READER_FILES:
+        seen.add(path.name)
+        if path.name in DATA_COLUMN_FILES:
             continue
         function = enclosing_function(source_set.record, fact["span"]["start"])
         function_name = function["name"] if function else "<file>"
         problems.append(
-            f"{path.name}:{line}: {function_name}() reads Air.Inst.Data with dataOf, "
+            f"{path.name}:{line}: {function_name}() takes air_instructions' data column, "
             f"the schema names the member: use {DATA_READER}"
         )
+    for name in sorted(set(DATA_COLUMN_FILES) - seen):
+        problems.append(f"{name}: allowlisted file no longer takes air_instructions' data column")
     return problems
 
 

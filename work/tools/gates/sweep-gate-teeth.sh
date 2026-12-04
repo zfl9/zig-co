@@ -819,7 +819,7 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "    const drive_inputs = InstView.payloadAs(sema, z_inst, .ty_pl_bin);"
 assert t.count(old) == 1
-new = "    const drive_inputs = AirView.headerOf(sema, Air.Bin, z_inst, AirView.dataOf(sema, z_inst).ty_pl.payload).data;"
+new = "    const drive_inputs = AirView.headerOf(sema, Air.Bin, z_inst, InstView.dataAs(sema, z_inst, .ty_pl).payload).data;"
 p.write_text(t.replace(old, new, 1))
 PY
 expect_red airdata_raw 'reads Bin with the raw helper' python3 "$TOOLS/check-air-data-lockstep.py" \
@@ -924,32 +924,32 @@ PY
 expect_red airdata_switch 'reads switch cases with unwrapSwitch' python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_switch/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2i. air-data lockstep: an upper layer reads the Data member itself instead of naming the schema
-# form. The read is type-checked (the member exists), so only the gate can see that the member came
-# from a tag arm rather than from the schema row.
+# 2i. air-data lockstep: an upper layer takes the instruction table's `Data` column instead of
+# naming the schema form. The take type-checks (the union has the member), so only the gate can see
+# that the member came from a tag arm rather than from the schema row.
 clone_lowering airdata_data
 python3 - "$T/airdata_data/z_lowering/PlanTables.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
 old = "const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();"
 assert t.count(old) == 1
-new = "const container_ty = AirView.dataOf(sema, inst).ty_pl.ty.toType().toIntern();"
+new = "const container_ty = sema.air_instructions.items(.data)[@intFromEnum(inst)].ty_pl.ty.toType().toIntern();"
 p.write_text(t.replace(old, new, 1))
 PY
-expect_red airdata_data 'reads Air.Inst.Data with dataOf' python3 "$TOOLS/check-air-data-lockstep.py" \
+expect_red airdata_data "takes air_instructions' data column" python3 "$TOOLS/check-air-data-lockstep.py" \
     "$T/airdata_data/z_lowering.zig" "$PROJ_ROOT/src/Air.zig"
 
-# 2j. air-data lockstep, green side: the raw view may add its own call; the allowlist is the two
-# decode files, not one blessed call site.
+# 2j. air-data lockstep, green side: an owning layer may take the column more than once; the
+# allowlist is the layer, not one blessed take.
 clone_lowering airdata_data_raw
-python3 - "$T/airdata_data_raw/z_lowering/AirView.zig" <<'PY'
+python3 - "$T/airdata_data_raw/z_lowering/InstView.zig" <<'PY'
 import sys, pathlib
 p = pathlib.Path(sys.argv[1]); t = p.read_text()
-old = "/// Live-fetch one instruction data payload (see tagOf)."
+old = "fn rawData(self: InstView) Air.Inst.Data {"
 assert t.count(old) == 1
-new = ("fn dataProbe(sema: *const Sema, inst: Air.Inst.Index) Air.Inst.Data {\n"
-       "    return dataOf(sema, inst);\n}\n\n"
-       "/// Live-fetch one instruction data payload (see tagOf).")
+new = ("fn dataProbe(self: InstView) Air.Inst.Data {\n"
+       "    return self.sema.air_instructions.items(.data)[@intFromEnum(self.inst)];\n}\n\n"
+       "fn rawData(self: InstView) Air.Inst.Data {")
 p.write_text(t.replace(old, new, 1))
 PY
 expect_green airdata_data_raw python3 "$TOOLS/check-air-data-lockstep.py" \
@@ -1161,7 +1161,7 @@ old = "static const bool assertions_on = true;"
 assert t.count(old) == 1
 p.write_text(t.replace(old, "static const bool assertions_on = false;", 1))
 PY
-expect_red irv 'FAIL' bash "$TOOLS/check-ir-verifier.sh" --file "$T/irv/zig_llvm.cpp"
+expect_red irv 'FAIL' python3 "$TOOLS/check-ir-verifier.py" --file "$T/irv/zig_llvm.cpp"
 
 # 9. source doc refs: a source comment naming a doc file, in a scratch root.
 prepare docref
@@ -1316,7 +1316,7 @@ lines = p.read_text(errors="replace").splitlines(True)
 first = next(l for l in lines if "error:" in l)
 p.write_text("".join(lines + [first]))
 PY
-expect_red dup 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$T/dup"
+expect_red dup 'duplicate diagnostics check: FAIL' python3 "$TOOLS/check-duplicate-diagnostics.py" "$T/dup"
 fi
 
 # 21a. the annotation gate reads the second transcript too: removing an error from an
@@ -1370,7 +1370,7 @@ lines = p.read_text(errors="replace").splitlines(True)
 first = next(l for l in lines if "error:" in l)
 p.write_text("".join(lines + [first]))
 PY
-expect_red dup_side 'duplicate diagnostics check: FAIL' bash "$TOOLS/check-duplicate-diagnostics.sh" "$main_log_dir" "$T/dup_side"
+expect_red dup_side 'duplicate diagnostics check: FAIL' python3 "$TOOLS/check-duplicate-diagnostics.py" "$main_log_dir" "$T/dup_side"
 fi
 
 # 22. a run pointer that names another suite's newest run. The pointer is created next to the run it
