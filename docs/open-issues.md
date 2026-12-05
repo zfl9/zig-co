@@ -7,7 +7,13 @@
 
 ## 1. 当前 open 条目
 
-当前无 open 条目。
+### zfn 体内 `try` 的隐式分支提示未保留
+
+**当前状态：** 普通函数里的 `try` / `try_ptr` 由后端 `lowerTry` 发射错误分支，带 `.unlikely` 权重（`try_cold` / `try_ptr_cold` 另带 `.cold` 假设）。zfn lowering 把 `try` 拆成 `is_non_err[_ptr]` 与 payload 替身，但 `Emitter.emitTryArm` 合成的 `z_cond_br` 传的是空提示，且不区分四个 try tag；于是 lowered zfn 的 pre-opt IR 里这条错误分支既没有 `!prof` 权重，也没有 cold 标记。运行时结果不变，丢的是优化器可见的边权重/冷块信息。
+
+**要做的事：** 把原 tag 的提示搬到合成的分支上。该分支的条件是 `is_non_err`，then 是 continuation，else 是错误臂，所以普通 try 对应 `.then_prong = .likely` / `.else_prong = .unlikely`（与 `lowerTry` 的 `.else_likely` 同权重顺序）。`try_cold` 的 `.cold` 不能沿用同一写法：`closed-issues.md` 的“`cold` 的 per-edge 落点”裁定仍成立，扁平 `z_cond_br` 的目标 label 入口块被多个跳转共享，块级 `llvm.assume` 会误伤无关路径；要么保持该边界并只在权重上恢复普通 try，要么按那条的重开判据做 per-edge thunk / 前驱证明后再恢复 cold。用户裁定（2026-12-06）：这条提示应加回来。
+
+**完成判据：** `tests/zfn-branch-hint.zig` 增加 ordinary / zfn 成对的 `try` 与 `try_cold` 形状，`work/gates/check-branch-hint.py` 读 pre-opt IR 断言 lowered 一侧的 `!prof` 权重与 ordinary 一侧一致，并对 cold 一侧明确断言“保留”或“按裁定不保留”的落点；只跑程序返回值不算完成，因为提示丢失在运行时不可见。
 
 ## 2. 当前水线（唯一基准）
 
