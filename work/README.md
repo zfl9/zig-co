@@ -40,12 +40,18 @@ logs under `work/tmp/<corpus>-<stamp>/` and takes no run directory.
 
 `work/gates.sh` runs these (a small pool: a quarter of the cores, 2 to 4, each with output in its own log) and reports
 one `pass/red/skip` summary with a per-gate line. `--list` prints the names, `--only name[,name...]`
-runs a subset, and `--quick` runs the cheap source-shape profile (`--list --quick` prints its members).
-The default stays full: quick is an iteration tool, not a closing verdict. A gate takes a path argument
-or none and prints its own verdict, so running one directly is the tightest iteration loop.
+runs a subset, `--quick` runs the cheap source-shape profile, and `--preflight` runs the build-time
+feedback profile (`--list --quick` / `--list --preflight` print their members). The default stays
+full: neither profile is a closing verdict. Preflight holds only gates that a source change can redden
+before a build and whose fix is meaningful only after rebuilding; corpus coverage, instrument
+calibration and workspace gates stay in the full set. `build.sh` calls this profile before compiling.
+A gate takes a path argument or none and prints its own verdict, so running one directly is the
+tightest iteration loop.
 
 | gate | tool | what it catches |
 |---|---|---|
+| `format` | `check-format.sh` | the fork's own formatter accepts every Zig source the build, source bridge and fork corpora compile; a stock formatter would strip the quotes from `@"zcall"` and leave source this fork cannot parse. `tests-reject/` is out of scope because some cases are intentionally unparsable |
+| `ast` | `check-ast.sh` | every compiler source, the build script and the source bridge parse; syntax is all ast-check proves, but naming a broken branch before a build costs seconds instead of minutes |
 | `annot` | `check-reject-annotations.py` | every `// error:` and `// note:` annotation of a `tests-reject/` case matches a distinct line of its own kind that the case actually gets; a log whose case file is gone (stale transcript) is a failure, not a silent zero-case sweep |
 | `dup` | `check-duplicate-diagnostics.py` | no reject log in either corpus prints the same error line twice (one mistake, one diagnostic) |
 | `z-unlowered` | `check-z-unlowered.sh` | the pass never hands an unlowered z instruction to the backend |

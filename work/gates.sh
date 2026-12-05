@@ -1,8 +1,8 @@
 #!/bin/bash
 # gates.sh -- the static and structural gates that judge the tree itself.
 #
-# Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...] | --quick] [logdir]
-#        ./work/gates.sh --list [--quick]
+# Usage: ./work/gates.sh [-jN] [--only NAME[,NAME...] | --quick | --preflight] [logdir]
+#        ./work/gates.sh --list [--quick | --preflight]
 #
 #   -jN          run N gates at a time (default: a quarter of the cores, 2 to 4; -j1 streams in
 #                order, one gate's output at a time)
@@ -10,7 +10,11 @@
 #   --quick      run the cheap source-shape profile for iteration. The default stays full: a quick
 #                run is a feedback tool, never the closing verdict, because a gate that never runs
 #                on the way out is not a gate
-#   --list       print the gate names in declaration order, or the quick members with --quick
+#   --preflight  run the build-time feedback profile, derived from --quick. It holds only gates
+#                that source changes can redden before a build and whose fix is meaningful only
+#                after rebuilding. The full default remains the closing verdict
+#   --list       print the gate names in declaration order, or the selected profile's members
+#                with --quick/--preflight
 #   logdir       the reject transcript to read (default: work/log/run-reject)
 #
 # Why this is not one of the run-*.sh wrappers: those run a corpus and report verdicts per case,
@@ -59,7 +63,7 @@ declared_count="$(printf '%s\n' "$declared_names" | wc -l)"
 # pins stay in the full default, which is still the closing verdict. Every name here must be a
 # declared gate, and duplicates would make the accounting count a gate twice.
 quick_names=(
-    annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
+    format ast annot dup z-unlowered guard zon layout work-tree case-batches cache-lock ir-verifier
     build-config build-summary unused-decls source-layout test-registration test-scope
     source-set-rebase borrows view-liveness unwrap zir-lockstep spec-refs source-doc-refs import-boundaries
     pub-visibility log-schema failure-origins air-data walk body-containers
@@ -76,6 +80,45 @@ if [ "$(printf '%s\n' "${quick_names[@]}" | sort -u | wc -l)" -ne "${#quick_name
     exit 2
 fi
 
+# The preflight profile is build feedback, not a closing verdict. A gate belongs here only when
+# a source change this build compiles can turn it red, and fixing the red is meaningful only after
+# rebuilding. The excluded gates still run in the default full set; they are wrong here for
+# specific reasons rather than for being slow:
+#   annot dup z-unlowered -- need the reject transcript, which a build does not produce.
+#   guard -- a corpus coverage debt; the fix is a tests-reject case, not a rebuild.
+#   source-parsing source-set-rebase source-ast -- instrument calibration, not compiler source.
+#   zon layout case-batches cache-lock build-config build-summary work-tree -- parser fixtures,
+#     repository layout, corpus classification and workspace/tool invariants.
+# `format` and `ast` are quick members, so this profile derives from one list instead of keeping a
+# second long one. ZIG_CO_NO_AST removes only `ast` from preflight; the full gate still runs.
+preflight_exclude=(
+    annot dup z-unlowered
+    guard
+    source-parsing source-set-rebase source-ast
+    zon layout case-batches cache-lock build-config build-summary work-tree
+)
+if [ "${ZIG_CO_NO_AST:-}" = 1 ]; then
+    preflight_exclude+=(ast)
+fi
+preflight_names=()
+for name in "${quick_names[@]}"; do
+    skip_it=0
+    for pick in "${preflight_exclude[@]}"; do
+        [ "$pick" = "$name" ] && skip_it=1
+    done
+    [ "$skip_it" -eq 0 ] && preflight_names+=("$name")
+done
+for name in "${preflight_names[@]}"; do
+    if ! printf '%s\n' "$declared_names" | grep -qx -- "$name"; then
+        echo "ERROR: preflight profile names undeclared gate '$name'" >&2
+        exit 2
+    fi
+done
+if [ "$(printf '%s\n' "${preflight_names[@]}" | sort -u | wc -l)" -ne "${#preflight_names[@]}" ]; then
+    echo "ERROR: preflight profile repeats a gate name" >&2
+    exit 2
+fi
+
 # A small pool on purpose. The expensive gates are themselves parallel (the corpus-pin gates launch
 # several compiles), so a wide pool buys seconds and costs contention: measured on 12 cores,
 # -j3 is both the fastest and the only setting that stayed green across repeated runs, -j4 and -j6
@@ -86,6 +129,7 @@ JOBS=$(( $(nproc 2>/dev/null || echo 4) / 4 ))
 [ "$JOBS" -gt 4 ] && JOBS=4
 ONLY=()
 QUICK=0
+PREFLIGHT=0
 VERBOSE=""
 LIST=""
 while [ "$#" -gt 0 ]; do
@@ -99,6 +143,9 @@ while [ "$#" -gt 0 ]; do
             ;;
         --quick)
             QUICK=1
+            ;;
+        --preflight)
+            PREFLIGHT=1
             ;;
         --only)
             shift
@@ -148,9 +195,19 @@ if [ "$QUICK" -eq 1 ] && [ "${#ONLY[@]}" -gt 0 ]; then
     echo "ERROR: --quick and --only cannot be combined (see --help)" >&2
     exit 2
 fi
+if [ "$PREFLIGHT" -eq 1 ] && [ "${#ONLY[@]}" -gt 0 ]; then
+    echo "ERROR: --preflight and --only cannot be combined (see --help)" >&2
+    exit 2
+fi
+if [ "$QUICK" -eq 1 ] && [ "$PREFLIGHT" -eq 1 ]; then
+    echo "ERROR: --quick and --preflight cannot be combined (see --help)" >&2
+    exit 2
+fi
 if [ -n "$LIST" ]; then
     if [ "$QUICK" -eq 1 ]; then
         printf '%s\n' "${quick_names[@]}"
+    elif [ "$PREFLIGHT" -eq 1 ]; then
+        printf '%s\n' "${preflight_names[@]}"
     else
         printf '%s\n' "$declared_names"
     fi
@@ -166,6 +223,12 @@ for name in ${ONLY[@]+"${ONLY[@]}"}; do
 done
 selected() {
     local name="$1" pick
+    if [ "$PREFLIGHT" -eq 1 ]; then
+        for pick in "${preflight_names[@]}"; do
+            [ "$pick" = "$name" ] && return 0
+        done
+        return 1
+    fi
     if [ "$QUICK" -eq 1 ]; then
         for pick in "${quick_names[@]}"; do
             [ "$pick" = "$name" ] && return 0
@@ -341,6 +404,16 @@ gate build-config "$G/check-build-config.sh"
 # silent successful build is the upstream shape, so every other gate stays green while the default
 # that this fork documents is gone (work/gates/check-build-summary-default.sh).
 gate build-summary "$G/check-build-summary-default.sh"
+# Formatting has one judge: a stock formatter rewrites the fork's quoted z keywords into source the
+# fork cannot parse. The check covers the compiler sources, the build script, the source bridge and
+# the fork's own test corpora; tests-reject/ is out of scope because some cases are intentionally
+# unparsable. A pending rewrite is cheaper to fix before a build than after one
+# (work/gates/check-format.sh).
+gate format "$G/check-format.sh"
+# Syntax is all ast-check proves -- type errors still come from the build -- but a broken branch
+# otherwise costs a whole build before it is named. The set is the compiler sources plus the source
+# bridge, not the deliberately invalid reject corpus (work/gates/check-ast.sh).
+gate ast "$G/check-ast.sh"
 # The C optimization-level check is an on-demand port check, not a default gate: it runs several
 # real compiles to prove the flag and cache-key mapping (work/gates/check-c-opt-flags.sh).
 # The emitted-body verifier's four checks are source-level now: the dynamic fault injection that
@@ -638,12 +711,14 @@ for name in ${skips[@]+"${skips[@]}"}; do
     skip=$((skip + 1))
 done
 # Accounting invariant: every declared `gate` line either ran, was skipped, or was excluded by
-# --only or --quick. A mismatch means a gate is unreachable (left inside a branch that no longer
-# runs) and would have counted as green by never appearing. Both selectors narrow the expected
-# number rather than relaxing the check, so a name that matches nothing is caught too.
+# --only, --quick or --preflight. A mismatch means a gate is unreachable (left inside a branch that
+# no longer runs) and would have counted as green by never appearing. Every selector narrows the
+# expected number rather than relaxing the check, so a name that matches nothing is caught too.
 expected="$declared_count"
 if [ "${#ONLY[@]}" -gt 0 ]; then
     expected="${#ONLY[@]}"
+elif [ "$PREFLIGHT" -eq 1 ]; then
+    expected="${#preflight_names[@]}"
 elif [ "$QUICK" -eq 1 ]; then
     expected="${#quick_names[@]}"
 fi
@@ -657,6 +732,7 @@ red=${#reds[@]}
 [ "$red" -gt 0 ] && echo "red: ${reds[*]}"
 echo "==== gates summary ===="
 [ "$QUICK" -eq 1 ] && echo "profile: quick"
+[ "$PREFLIGHT" -eq 1 ] && echo "profile: preflight"
 if [ "$filt" -gt 0 ]; then
     echo "pass=${passed} red=${red} skip=${skip} filtered=${filt} (total=${declared_count})"
 else
