@@ -7,6 +7,10 @@
 // weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` with a
 // `"cold"` operand bundle -- and the wide switch puts its eleventh case and its else prong past the
 // first ten-prong hint bag, so both the packing boundary and the block-level marker are exercised.
+// A flattened branch has no block for that marker, so its cold prong keeps the direction as a
+// weight instead; the cold forms here pin that downgrade on an `if` and on `try`/`try_cold`, where
+// the try branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides
+// swapped. Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
 // The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin is the value
 // control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
@@ -49,6 +53,91 @@ zfn hinted_cold_if(x: u32) u32 {
         return 300;
     }
     return 301;
+}
+
+// Both prongs ask for cold. One LLVM conditional edge carries one hint, so the collapse rule has to
+// decide: the then prong wins, the same precedence an ordinary `cond_br` already applies. The
+// lowered form has no block to put either marker on, so it keeps the decision as a weight.
+fn ordinary_both_cold_if(x: u32) u32 {
+    if (x == 0) {
+        @branchHint(.cold);
+        return 400;
+    } else {
+        @branchHint(.cold);
+        return 401;
+    }
+}
+
+zfn hinted_both_cold_if(x: u32) u32 {
+    @yield();
+    if (x == 0) {
+        @branchHint(.cold);
+        return 400;
+    } else {
+        @branchHint(.cold);
+        return 401;
+    }
+}
+
+// A `try` and a `try_cold` pair. The ordinary twin lowers through the backend's own `lowerTry`,
+// whose error edge is the unlikely prong of an `is_err` test; the lowered form branches on
+// `is_non_err` instead, so its continuation is the then prong and its error edge the else one.
+// Both shapes must carry the source edge; the cold twin cannot carry the marker's block and keeps
+// the direction as a weight. These zfns return an error union while the file's `Result` is `u32`,
+// so they are reached through `zcall` (the `Result` gate only constrains `@spawn` targets).
+const Reject = error{Reject};
+
+fn ordinary_fallible(x: u32) Reject!u32 {
+    if (x == 0) return error.Reject;
+    return x + 1;
+}
+
+fn ordinary_try(x: u32) Reject!u32 {
+    return try ordinary_fallible(x);
+}
+
+zfn hinted_try(x: u32) Reject!u32 {
+    @yield();
+    return try ordinary_fallible(x);
+}
+
+fn ordinary_try_cold(x: u32) Reject!u32 {
+    @branchHint(.cold);
+    return try ordinary_fallible(x);
+}
+
+zfn hinted_try_cold(x: u32) Reject!u32 {
+    @branchHint(.cold);
+    @yield();
+    return try ordinary_fallible(x);
+}
+
+// The payload is an aggregate, so the try reads it by reference: the pre-optimization IR shows
+// where that read lands relative to the branch, which is what the payload-placement pin reads.
+const TryAggregate = struct { a: u64, b: u64, c: u64, d: u64 };
+
+noinline fn ordinary_fallible_aggregate(x: u32) Reject!TryAggregate {
+    if (x == 0) return error.Reject;
+    return .{ .a = x, .b = x + 1, .c = x + 2, .d = x + 3 };
+}
+
+fn ordinary_try_aggregate(x: u32) Reject!u64 {
+    const payload = try ordinary_fallible_aggregate(x);
+    return payload.a +% payload.d;
+}
+
+zfn hinted_try_aggregate(x: u32) Reject!u64 {
+    @yield();
+    const payload = try ordinary_fallible_aggregate(x);
+    return payload.a +% payload.d;
+}
+
+zfn hinted_try_driver(x: u32) u32 {
+    var sum: u32 = 0;
+    sum +%= zcall hinted_try(x) catch 1000;
+    sum +%= zcall hinted_try_cold(x) catch 1000;
+    sum +%= @truncate(zcall hinted_try_aggregate(x) catch 1000);
+    return sum;
 }
 
 fn ordinary_switch(x: u32) u32 {
@@ -246,6 +335,11 @@ pub fn main() !void {
     try expectOrdinary(ordinary_if(one), 2);
     try expectOrdinary(ordinary_cold_if(zero), 300);
     try expectOrdinary(ordinary_cold_if(one), 301);
+    try expectOrdinary(ordinary_both_cold_if(zero), 400);
+    try expectOrdinary(ordinary_both_cold_if(one), 401);
+    try expectOrdinary(ordinary_try(one) catch 900, 2);
+    try expectOrdinary(ordinary_try_cold(one) catch 900, 2);
+    try expectOrdinary(@intCast(ordinary_try_aggregate(one) catch 900), 5);
     try expectOrdinary(ordinary_switch(zero), 1);
     try expectOrdinary(ordinary_switch(one), 2);
     try expectOrdinary(ordinary_switch(other), 4);
@@ -264,6 +358,10 @@ pub fn main() !void {
     try expectTask(alloc, hinted_if, one, 2);
     try expectTask(alloc, hinted_cold_if, zero, 300);
     try expectTask(alloc, hinted_cold_if, one, 301);
+    try expectTask(alloc, hinted_both_cold_if, zero, 400);
+    try expectTask(alloc, hinted_both_cold_if, one, 401);
+    try expectTask(alloc, hinted_try_driver, one, 9);
+    try expectTask(alloc, hinted_try_driver, zero, 3000);
     try expectTask(alloc, hinted_switch, zero, 1);
     try expectTask(alloc, hinted_switch, one, 2);
     try expectTask(alloc, hinted_switch, other, 4);

@@ -987,7 +987,7 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
                 return try self.emitCondBrArm(inst, join);
             },
             .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
-                try self.emitTryArm(inst);
+                try self.emitTryArm(inst, inst_tag);
             },
             .z_call => {
                 try self.emitZCall(inst);
@@ -1126,9 +1126,11 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
 ///
 /// The payload read comes before the branch so it dominates the path that carries the value on,
 /// and a set flag means the operand holds no error, so the fall-through path is the one that
-/// stays. The error path is a body that returns, so its delivery is the walk's usual `ret`
-/// rewrite.
-fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
+/// stays. The branch keeps the source tag's hint: the success side is likely, and the error side
+/// is unlikely (or cold, which the backend downgrades to the same weight because a shared label
+/// has no block for the marker). The error path is a body that returns, so its delivery is the
+/// walk's usual `ret` rewrite.
+fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureChannel.Error!void {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-try-lowered"));
     const try_body_id = self.body_tree.childBodyId(inst, .try_body, .none) orelse
@@ -1153,11 +1155,19 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // takes no slot. A store for it would have no consumer, and the reload it served would read a
     // slot nothing filled; `assertSplicesLaid` would only report the totals disagreeing.
     alwaysAssert(self.store_by_def.get(lowered.flag_inst) == null, "the try flag became cross-suspend: inst={d}", .{@intFromEnum(lowered.flag_inst)});
+    // The branch is `is_non_err`, so its then prong is the continuation and its else prong is the
+    // error path; the weights are the source branch's with the condition inverted. A cold try
+    // states the marker rather than the weight and lets the backend pick the edge form.
+    const branch_hints: Air.ZCondBr.BranchHints = switch (tag) {
+        .@"try", .try_ptr => .{ .then_prong = .likely, .else_prong = .unlikely },
+        .try_cold, .try_ptr_cold => .{ .then_prong = .likely, .else_prong = .cold },
+        else => abortCompilation("a non-try instruction reached the try arm: tag={s}", .{@tagName(tag)}),
+    };
     const branch = try self.writer.appendZCondBr(
         lowered.flag_inst.toRef(),
         cont,
         self.bodyLabel(try_body_id),
-        .{},
+        branch_hints,
     );
     try self.emitted_body.append(self.gpa, branch);
     try self.emitBody(try_body_id, try_join);

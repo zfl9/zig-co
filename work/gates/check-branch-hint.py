@@ -30,6 +30,14 @@ asserts two different things for the two forms -- an ordinary `if` keeps one bun
 a lowered `if` keeps no bundle and the cold-directed weight -- so an implementation that either
 drops the hint or copies the marker onto a shared block fails here.
 
+A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
+(then = the error path), while the pass's lowered form tests `is_non_err` (then = the
+continuation), so the ordinary twin's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
+both. The pairs `ordinary_try`/`hinted_try`, the by-reference payload pair and the cold pair pin
+that inversion; the cold pair adds the no-bundle rule (a lowered cold arm keeps the direction as a
+weight). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
+prong the say -- on both the ordinary and the flattened form.
+
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
   * the loop switch's own ordinary twin is not the IR reference: the backend's loop-switch path uses a
@@ -130,6 +138,14 @@ def main() -> int:
         "hinted_if",
         "ordinary_cold_if",
         "hinted_cold_if",
+        "ordinary_both_cold_if",
+        "hinted_both_cold_if",
+        "ordinary_try",
+        "hinted_try",
+        "ordinary_try_cold",
+        "hinted_try_cold",
+        "ordinary_try_aggregate",
+        "hinted_try_aggregate",
         "ordinary_switch",
         "hinted_switch",
         "ordinary_loop_switch",
@@ -146,6 +162,14 @@ def main() -> int:
     hinted_if_edges = edges("hinted_if", bodies["hinted_if"], metadata)
     ordinary_cold_if_edges = edges("ordinary_cold_if", bodies["ordinary_cold_if"], metadata)
     hinted_cold_if_edges = edges("hinted_cold_if", bodies["hinted_cold_if"], metadata)
+    ordinary_both_cold_edges = edges("ordinary_both_cold_if", bodies["ordinary_both_cold_if"], metadata)
+    hinted_both_cold_edges = edges("hinted_both_cold_if", bodies["hinted_both_cold_if"], metadata)
+    ordinary_try_edges = edges("ordinary_try", bodies["ordinary_try"], metadata)
+    hinted_try_edges = edges("hinted_try", bodies["hinted_try"], metadata)
+    ordinary_try_cold_edges = edges("ordinary_try_cold", bodies["ordinary_try_cold"], metadata)
+    hinted_try_cold_edges = edges("hinted_try_cold", bodies["hinted_try_cold"], metadata)
+    ordinary_try_aggregate_edges = edges("ordinary_try_aggregate", bodies["ordinary_try_aggregate"], metadata)
+    hinted_try_aggregate_edges = edges("hinted_try_aggregate", bodies["hinted_try_aggregate"], metadata)
     ordinary_switch_edges = edges("ordinary_switch", bodies["ordinary_switch"], metadata)
     hinted_switch_edges = edges("hinted_switch", bodies["hinted_switch"], metadata)
     hinted_loop_edges = edges("hinted_loop_switch", bodies["hinted_loop_switch"], metadata)
@@ -153,6 +177,10 @@ def main() -> int:
     hinted_wide_edges = edges("hinted_wide_switch", bodies["hinted_wide_switch"], metadata)
     ordinary_cold_if_cold = cold_bundles("ordinary_cold_if", bodies["ordinary_cold_if"])
     hinted_cold_if_cold = cold_bundles("hinted_cold_if", bodies["hinted_cold_if"])
+    ordinary_both_cold_cold = cold_bundles("ordinary_both_cold_if", bodies["ordinary_both_cold_if"])
+    hinted_both_cold_cold = cold_bundles("hinted_both_cold_if", bodies["hinted_both_cold_if"])
+    ordinary_try_cold_cold = cold_bundles("ordinary_try_cold", bodies["ordinary_try_cold"])
+    hinted_try_cold_cold = cold_bundles("hinted_try_cold", bodies["hinted_try_cold"])
     ordinary_wide_cold = cold_bundles("ordinary_wide_switch", bodies["ordinary_wide_switch"])
     hinted_wide_cold = cold_bundles("hinted_wide_switch", bodies["hinted_wide_switch"])
 
@@ -223,6 +251,52 @@ def main() -> int:
         faults.append(
             f"hinted_wide_switch: {hinted_wide_cold} cold bundles, want 1: the master switch lost the "
             "else prong's cold assume"
+        )
+
+    # Both prongs asking for cold: one edge carries one hint, so the collapse rule decides and the
+    # then prong wins. The ordinary form keeps the marker on that prong; the flattened form keeps
+    # the decision as the weight.
+    if ordinary_both_cold_edges != ([], []):
+        faults.append(f"ordinary_both_cold_if: edges {ordinary_both_cold_edges}, want ([], [])")
+    if hinted_both_cold_edges != ([[1, 2000]], []):
+        faults.append(
+            f"hinted_both_cold_if: edges {hinted_both_cold_edges}, want ([[1, 2000]], []): both-cold "
+            "collapse must keep the then prong's direction"
+        )
+    if ordinary_both_cold_cold != 1:
+        faults.append(f"ordinary_both_cold_if: {ordinary_both_cold_cold} cold bundles, want 1 (the then prong)")
+    if hinted_both_cold_cold != 0:
+        faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold bundles, want 0 on a flattened branch")
+
+    # A `try` is the same comparison seen from the other side. The ordinary twin's `lowerTry` tests
+    # `is_err`, so its then prong (the error path) weighs 1; the lowered try tests `is_non_err` and
+    # puts the continuation on the then prong, so the same error edge now weighs 1 on the else side.
+    # A `try_cold` may not keep the block marker once flattened, so it keeps the direction: the
+    # error side is the else prong at 1.
+    if ordinary_try_edges != ([[1, 2000]], []):
+        faults.append(f"ordinary_try: edges {ordinary_try_edges}, want ([[1, 2000]], []): error side weighs 1")
+    if hinted_try_edges != ([[2000, 1]], []):
+        faults.append(
+            f"hinted_try: edges {hinted_try_edges}, want ([[2000, 1]], []): the lowered try's error arm "
+            "must keep the ordinary twin's weight on the error side"
+        )
+    if ordinary_try_cold_edges != ([], []):
+        faults.append(f"ordinary_try_cold: edges {ordinary_try_cold_edges}, want ([], []): cold is a block marker")
+    if hinted_try_cold_edges != ([[2000, 1]], []):
+        faults.append(
+            f"hinted_try_cold: edges {hinted_try_cold_edges}, want ([[2000, 1]], []): the flattened cold "
+            "arm dropped the error edge's direction"
+        )
+    if ordinary_try_cold_cold != 1:
+        faults.append(f"ordinary_try_cold: {ordinary_try_cold_cold} cold bundles, want 1: the frontend dropped the hint")
+    if hinted_try_cold_cold != 0:
+        faults.append(f"hinted_try_cold: {hinted_try_cold_cold} cold bundles, want 0 on a flattened try arm")
+    if ordinary_try_aggregate_edges != ([[1, 2000]], []):
+        faults.append(f"ordinary_try_aggregate: edges {ordinary_try_aggregate_edges}, want ([[1, 2000]], [])")
+    if hinted_try_aggregate_edges != ([[2000, 1]], []):
+        faults.append(
+            f"hinted_try_aggregate: edges {hinted_try_aggregate_edges}, want ([[2000, 1]], []): "
+            "the by-reference payload shape lost the try edge"
         )
     if faults:
         sys.exit("branch hints lost in lowering: " + "; ".join(faults))
