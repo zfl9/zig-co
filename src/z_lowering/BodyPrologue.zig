@@ -123,12 +123,7 @@ fn rewriteParamReaders(
     const engine = self.slotLoads();
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
-    var user_cursor = self.emission_order.users.cursor(arg_inst);
-    while (user_cursor.next()) |user| {
-        if (user == arg_inst) continue;
-        if (!engine.isEmittedRead(arg_inst, user)) continue;
-        try readers.append(self.gpa, user);
-    }
+    try engine.collectEmittedReaders(arg_inst, &readers);
     // A parameter with no emitted reader keeps its frame slot but costs no material: the caller
     // still writes it, and no instruction in this body will load it.
     if (readers.items.len == 0) return;
@@ -325,11 +320,12 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
         }
         if (self.allocForwardShape(alloc_inst, store, loads.items)) {
             const source = loads.items[0];
+            const reader_count = try self.countAllocLoadReaders(loads.items);
             log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
                 @intFromEnum(self.func_index),
                 @intFromEnum(alloc_inst),
                 @intFromEnum(source),
-                self.countAllocLoadReaders(loads.items),
+                reader_count,
                 @as(u32, 1),
             });
             for (loads.items[1..]) |load| {
@@ -342,16 +338,15 @@ fn forwardAllocLoads(self: *BodyPrologue, inst_count: u32, entry_root: u32) Fail
 
 /// The readers of every user load, counted once each: the data reads the surviving load serves after
 /// the redirects, and the number the `alloc-load` event reports.
-fn countAllocLoadReaders(self: *BodyPrologue, loads: []const Air.Inst.Index) u32 {
+fn countAllocLoadReaders(self: *BodyPrologue, loads: []const Air.Inst.Index) std.mem.Allocator.Error!u32 {
     const engine = self.slotLoads();
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
     var count: u32 = 0;
     for (loads) |load| {
-        var cursor = self.emission_order.users.cursor(load);
-        while (cursor.next()) |user| {
-            if (user == load) continue;
-            if (!engine.isEmittedRead(load, user)) continue;
-            count += 1;
-        }
+        try engine.collectEmittedReaders(load, &readers);
+        count += @intCast(readers.items.len);
+        readers.clearRetainingCapacity();
     }
     return count;
 }
@@ -375,11 +370,12 @@ fn hoistAllocLoad(
     const gpa = self.gpa;
     const source = loads[0];
     try self.loads_before.add(gpa, container, source);
+    const reader_count = try self.countAllocLoadReaders(loads);
     log.debug("alloc-load: func={d} def={d} anchor={d} readers={d} loads={d}", .{
         @intFromEnum(self.func_index),
         @intFromEnum(alloc_inst),
         @intFromEnum(container),
-        self.countAllocLoadReaders(loads),
+        reader_count,
         @as(u32, 1),
     });
     try self.tables.alloc_forwarded_loads.put(gpa, source, {});
@@ -696,21 +692,20 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         try self.store_by_def.set(self.gpa, def, store);
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
-        var user_cursor = self.emission_order.users.cursor(def);
-        while (user_cursor.next()) |user| {
-            if (user == def) continue;
-            // The spill set was derived from this same predicate, so a read it does not report is
-            // left alone and a read it reports is redirected: the two passes have to agree, or a
-            // read would use the original value across the suspension the slot exists to survive.
-            // The index holds laid-down users only, so a read without a node is the index and the
-            // node table disagreeing, not a read to skip.
+        try engine.collectEmittedReaders(def, &readers);
+        // The spill set was derived from this same crossing predicate, so a read it does not
+        // report is left alone and a read it reports is redirected: the two passes have to agree,
+        // or a read would use the original value across the suspension the slot exists to survive.
+        // The index holds laid-down users only, so a read without a node is the index and the node
+        // table disagreeing, not a read to skip.
+        var live: usize = 0;
+        for (readers.items) |user| {
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
-            // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
-            // derived the set without it; `serveReads` skips the same set.
-            if (TagSets.isDebugRecord(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
-            try readers.append(self.gpa, user);
+            readers.items[live] = user;
+            live += 1;
         }
+        readers.items = readers.items[0..live];
         if (readers.items.len == 0) continue;
         var groups = try engine.groupReaders(.{ .at = def }, .write_dominates_site, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
@@ -865,12 +860,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
         };
         var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
         defer readers.deinit(self.gpa);
-        var user_cursor = self.emission_order.users.cursor(z_inst);
-        while (user_cursor.next()) |user| {
-            if (user == z_inst) continue;
-            if (!engine.isEmittedRead(z_inst, user)) continue;
-            try readers.append(self.gpa, user);
-        }
+        try engine.collectEmittedReaders(z_inst, &readers);
         if (readers.items.len == 0) continue;
         var groups: SlotLoads.ReaderGroups = .{};
         defer groups.deinit(self.gpa);
@@ -984,12 +974,7 @@ fn serveGroupedYieldReads(
     const engine = self.slotLoads();
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
-    var user_cursor = self.emission_order.users.cursor(inst);
-    while (user_cursor.next()) |user| {
-        if (user == inst) continue;
-        if (!engine.isEmittedRead(inst, user)) continue;
-        try readers.append(self.gpa, user);
-    }
+    try engine.collectEmittedReaders(inst, &readers);
     if (readers.items.len == 0) return;
     // A reader the save reaches without another suspension still finds this drive's value in the
     // `.resuming` payload, so it takes the save's payload load instead of a slot load. The emitter
@@ -1076,12 +1061,7 @@ fn serveDirectYieldReads(
     const engine = self.slotLoads();
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
-    var user_cursor = self.emission_order.users.cursor(inst);
-    while (user_cursor.next()) |user| {
-        if (user == inst) continue;
-        if (!engine.isEmittedRead(inst, user)) continue;
-        try readers.append(self.gpa, user);
-    }
+    try engine.collectEmittedReaders(inst, &readers);
     if (readers.items.len == 0) return;
     var groups = try engine.groupReaders(.{ .at = inst }, .none, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);

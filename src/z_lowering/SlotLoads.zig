@@ -6,6 +6,25 @@
 //! grouping, preheader promotion, entry fallback and cleanup insertion. It reads the emission
 //! order, the suspension graph and the plan tables; it never asks which frame-slot source the
 //! value came from.
+//!
+//! Public entries and the literal combinations each accepts. The parameter types are private, so
+//! these combinations are the contract; a new caller that passes a different pair is a new source,
+//! not a new spelling of an existing one.
+//!
+//! | entry | `SlotWrite` | `CleanupProof` | `LoadAnchorKind` | other |
+//! |---|---|---|---|---|
+//! | `insertSlotLoads` | `.before_body` | `.unconditional` | `.def_reader` | `at_entry = true` |
+//! | `groupReaders` | `.at` or `.deliveries` | `.write_dominates_site`, `.deliveries_outside_cleanup`, or `.none` | `.def_reader` or `.continuation` | -- |
+//! | `groupByBody` | -- | -- | `.def_reader` | `delivered_by` only for a loop-switch result |
+//! | `installGroupedLoads` | -- | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
+//! | `serveSlotReads` | `.deliveries` | `.deliveries_outside_cleanup` | `.def_reader` | one value container |
+//! | `serveReads` | -- | -- | -- | `ReadSource.slot` or `.single` |
+//! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | -- | the shared reader filter |
+//!
+//! `groupReaders` is the frame-slot, resume-value and call-result wrapper; `insertSlotLoads` is the
+//! parameter wrapper and the only entry that may create the entry load. `groupByBody` is called
+//! directly only by the loop-switch gear, whose slot a re-entry rewrites and which therefore skips
+//! the preheader. `installGroupedLoads` is the common install step, not a second grouping policy.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -262,6 +281,12 @@ const LoadAnchorKind = enum {
 /// body's first member -- and every member is redirected to that load. `absorbed` marks a group
 /// whose members moved into another group's load, either the entry load or an earlier anchor that
 /// covers them: it lays nothing down and every total skips it.
+///
+/// `members` owns its allocation. A merge copies the readers into the target's list and clears this
+/// one, so the source keeps its allocation for `ReaderGroups.deinit`; the one whole-list move (a
+/// cleanup entry group) appends the struct and sets the source's `members` to `.empty`, which
+/// transfers the allocation to the appended copy. `absorbed` alone neither frees nor clears
+/// `members`; a new merge path has to do one of the two.
 const ReaderGroup = struct {
     anchor: LoadAnchor,
     kind: LoadAnchorKind,
@@ -437,8 +462,9 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
     return null;
 }
 
-/// Insert one slot's loads. The source supplies storage, write model and availability; this
-/// function owns every decision that is not source-specific:
+/// Insert one slot's loads. The source supplies storage, write model and availability; the step
+/// order is `runGroupPipeline`, shared with `groupReaders`, and this wrapper adds the parameter
+/// source's entry fallback, the reported reason, and the installation:
 ///
 ///   1. split the readers by cleanup domain;
 ///   2. group the ordinary readers by the anchor that dominates them without a suspension;
@@ -454,6 +480,10 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 ///      the single body anchor that covers it, or at the cleanup entry when the body needs more
 ///      than one anchor or a reader repeats;
 ///   7. install one load per group and redirect every member.
+///
+/// The one policy difference from `groupReaders` is `entry_fallback`: only the parameter source
+/// proved `at_entry`, so only it may absorb every ordinary group into one entry load when a
+/// preheader is refused. The other sources pass false and keep the group's own load.
 ///
 /// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
 /// loop already runs at most once per drive and covers its repeating members, which is exactly the
@@ -478,43 +508,59 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 /// cancel arm enters the body once and the load then runs no more often than the entry load while
 /// starting later; the entry wins when the body needs two or more anchors, or when a loop would
 /// reload the body anchor per iteration.
-pub fn insertSlotLoads(
+const GroupPipelineResult = struct {
+    groups: ReaderGroups,
+    entry_reason: ?PreheaderVerdict,
+    cleanups: []CleanupLoadSummary,
+};
+
+/// The steps every grouped source runs, in the order the proofs require. `entry_fallback` is the
+/// one policy difference: a repeating group whose preheader proof failed moves its readers into one
+/// entry load only when the source proved the slot holds this drive's value at entry. Without that
+/// proof the group keeps its own load.
+///
+/// The caller owns both returned allocations: `groups` through `ReaderGroups.deinit`, `cleanups`
+/// through `gpa.free`. The pipeline partitions the caller's reader list into its own ordinary and
+/// cleanup lists; `groupByBody` sorts the ordinary list in place, never the caller's slice.
+fn runGroupPipeline(
     self: SlotLoads,
-    spec: SlotReadSpec,
+    write: SlotWrite,
+    cleanup: CleanupProof,
+    unshared: LoadAnchorKind,
     readers: []Air.Inst.Index,
     entry_root: u32,
-) FailureChannel.Error!SlotReadSummary {
+    entry_fallback: bool,
+) FailureChannel.Error!GroupPipelineResult {
     var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer ordinary.deinit(self.gpa);
-    var cleanup: std.ArrayListUnmanaged(CleanupReaders) = .empty;
+    var cleanup_bodies: std.ArrayListUnmanaged(CleanupReaders) = .empty;
     defer {
-        for (cleanup.items) |*body| body.readers.deinit(self.gpa);
-        cleanup.deinit(self.gpa);
+        for (cleanup_bodies.items) |*body| body.readers.deinit(self.gpa);
+        cleanup_bodies.deinit(self.gpa);
     }
-    try self.partitionReaders(readers, &ordinary, &cleanup);
+    try self.partitionReaders(readers, &ordinary, &cleanup_bodies);
 
     var cleanup_summaries: std.ArrayListUnmanaged(CleanupLoadSummary) = .empty;
-    defer cleanup_summaries.deinit(self.gpa);
+    errdefer cleanup_summaries.deinit(self.gpa);
 
-    var groups = try self.groupByBody(ordinary.items, spec.unshared, null);
-    defer groups.deinit(self.gpa);
+    var groups = try self.groupByBody(ordinary.items, unshared, null);
+    errdefer groups.deinit(self.gpa);
 
     var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer entry_members.deinit(self.gpa);
     var entry_reason: ?PreheaderVerdict = null;
     for (groups.groups.items) |*group| {
-        const anchor = switch (group.anchor) {
-            .inst => |inst| inst,
-            .entry, .cleanup_entry => continue,
-        };
+        const anchor = group.anchor.instOrNull() orelse continue;
+        // The anchor is one of the members, so an anchor that does not repeat is already an
+        // `ineligible` answer; the precheck keeps the common case off the per-member walk.
         if (!self.readerRepeatsWithinDrive(anchor)) continue;
-        switch (try self.preheaderFor(group, spec.write, entry_root)) {
+        switch (try self.preheaderFor(group, write, entry_root)) {
             .chosen => |container| {
                 group.anchor = .{ .inst = container };
                 group.kind = .cycle_container;
             },
             .refused => |reason| {
-                if (!spec.availability.at_entry) continue;
+                if (!entry_fallback) continue;
                 if (entry_members.items.len == 0) entry_reason = reason;
                 try entry_members.appendSlice(self.gpa, group.members.items);
                 group.absorbed = true;
@@ -531,14 +577,15 @@ pub fn insertSlotLoads(
     // earlier than a group's anchor without being a group's anchor, which is the one thing
     // `mergeForwardGroups` cannot see; the branch is asked first because it stands later and a load
     // kept there has the shorter live range.
-    try self.mergeBranchGroups(&groups, spec.write);
-    try self.mergeDeliveryGroups(&groups, spec.write);
+    try self.mergeBranchGroups(&groups, write);
+    try self.mergeDeliveryGroups(&groups, write);
     if (entry_members.items.len != 0) {
         // One entry load serves every ordinary group, including the ones whose preheader proof
         // succeeded: the load is one instruction in the prologue material, before the entry
         // dispatch, and the source proved the slot already holds this drive's value. A group that
-        // keeps its own load beside it pays a second read of the same value. Ownership of each
-        // member list moves into the entry group, and an absorbed group lays nothing down.
+        // keeps its own load beside it pays a second read of the same value. Each absorbed group
+        // keeps its own member allocation for `ReaderGroups.deinit`; the entry group owns the new
+        // list built here.
         for (groups.groups.items) |*group| {
             if (group.absorbed) continue;
             try entry_members.appendSlice(self.gpa, group.members.items);
@@ -551,14 +598,13 @@ pub fn insertSlotLoads(
         });
         entry_members = .empty;
     }
-
-    for (cleanup.items) |*body| {
+    for (cleanup_bodies.items) |*body| {
         if (entryGroup(&groups)) |index| {
             try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
             continue;
         }
         const reader_count: u32 = @intCast(body.readers.items.len);
-        const placement = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
+        const placement = try self.appendCleanupGroup(write, cleanup, body, &groups, unshared);
         if (placement) |load| try cleanup_summaries.append(self.gpa, .{
             .body_id = body.body_id,
             .anchor = load.anchor,
@@ -567,16 +613,38 @@ pub fn insertSlotLoads(
             .loads = 1,
         });
     }
+    return .{
+        .groups = groups,
+        .entry_reason = entry_reason,
+        .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa),
+    };
+}
 
-    const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &groups, null);
+pub fn insertSlotLoads(
+    self: SlotLoads,
+    spec: SlotReadSpec,
+    readers: []Air.Inst.Index,
+    entry_root: u32,
+) FailureChannel.Error!SlotReadSummary {
+    var result = try self.runGroupPipeline(
+        spec.write,
+        spec.availability.at_cleanup,
+        spec.unshared,
+        readers,
+        entry_root,
+        spec.availability.at_entry,
+    );
+    defer result.groups.deinit(self.gpa);
+    errdefer self.gpa.free(result.cleanups);
+    const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &result.groups, null);
     // A cycle-container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
     const reason: ?PreheaderVerdict = switch (load.kind) {
-        .entry => entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
+        .entry => result.entry_reason orelse abortCompilation("an entry load without a refusal reason", .{}),
         .cycle_container => .admissible,
         else => null,
     };
-    return .{ .load = load, .reason = reason, .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa) };
+    return .{ .load = load, .reason = reason, .cleanups = result.cleanups };
 }
 
 /// Where one cleanup body's load rides when it lays one down: the entry fallback or the single
@@ -751,9 +819,8 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// cleanup split: readers in a cleanup body cannot share a load with readers outside it (the cancel
 /// arm is a drive of its own), so each
 /// body is answered separately (`appendCleanupGroup`) while the ordinary readers take the grouping
-/// and the preheader. The parameter source drives `groupByBody` and `preheaderFor` itself instead,
-/// because a repeating group that loses the preheader falls back to the entry load there
-/// (`insertSlotLoads`).
+/// and the preheader. The parameter source runs the same pipeline with `entry_fallback` true
+/// (`insertSlotLoads`), so the step order has one definition.
 pub fn groupReaders(
     self: SlotLoads,
     write: SlotWrite,
@@ -762,37 +829,9 @@ pub fn groupReaders(
     unshared: LoadAnchorKind,
     entry_root: u32,
 ) FailureChannel.Error!ReaderGroups {
-    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer ordinary.deinit(self.gpa);
-    var cleanup_bodies: std.ArrayListUnmanaged(CleanupReaders) = .empty;
-    defer {
-        for (cleanup_bodies.items) |*body| body.readers.deinit(self.gpa);
-        cleanup_bodies.deinit(self.gpa);
-    }
-    try self.partitionReaders(readers, &ordinary, &cleanup_bodies);
-
-    var groups = try self.groupByBody(ordinary.items, unshared, null);
-    errdefer groups.deinit(self.gpa);
-    for (groups.groups.items) |*group| {
-        switch (try self.preheaderFor(group, write, entry_root)) {
-            .chosen => |container| {
-                group.anchor = .{ .inst = container };
-                group.kind = .cycle_container;
-            },
-            .refused, .ineligible => {},
-        }
-    }
-    try self.mergeForwardGroups(&groups);
-    // The same two synthetic anchors the parameter path asks about. A parameter has no delivery
-    // point (its write is the caller's, `before_body`), so `mergeDeliveryGroups` returns at once;
-    // the branch is shared, and an entry load laid down afterwards absorbs the branch group with
-    // every other ordinary group.
-    try self.mergeBranchGroups(&groups, write);
-    try self.mergeDeliveryGroups(&groups, write);
-    // The cleanup groups join after the merge: their anchors are not readers, and a load inside a
-    // cleanup body is never covered by an ordinary anchor (the domains are separate).
-    for (cleanup_bodies.items) |*body| _ = try self.appendCleanupGroup(write, cleanup, body, &groups, unshared);
-    return groups;
+    const result = try self.runGroupPipeline(write, cleanup, unshared, readers, entry_root, false);
+    self.gpa.free(result.cleanups);
+    return result.groups;
 }
 
 /// The body-grouping half of `groupReaders`: one group per anchor that covers its readers without
@@ -800,13 +839,14 @@ pub fn groupReaders(
 /// covers. A group of several members reports `body_first`; the caller decides whether a later step
 /// moves it.
 ///
-/// Readers are sorted by emission position. A reader joins an earlier group when the group's anchor
-/// dominates it (`anchorDominatesReader`) and the graph reports no suspension between the two: a
-/// body's members run in order, a `block` body's anchor carries past every `break` that follows it
-/// into the parent, and an anchor in an ancestor body already stands before every child container
-/// on the reader's path. The latest covering group is chosen, so the load stays as close to the
-/// reader as the proof allows; an earlier group keeps the members it already has, so choosing a
-/// later one never drops a load that some reader still needs.
+/// Readers are sorted in place by emission position; callers pass a mutable temporary they own. A
+/// reader joins an earlier group when the group's anchor dominates it (`anchorDominatesReader`) and
+/// the graph reports no suspension between the two: a body's members run in order, a `block` body's
+/// anchor carries past every `break` that follows it into the parent, and an anchor in an ancestor
+/// body already stands before every child container on the reader's path. The latest covering group
+/// is chosen, so the load stays as close to the reader as the proof allows; an earlier group keeps
+/// the members it already has, so choosing a later one never drops a load that some reader still
+/// needs.
 ///
 /// `delivered_by` names the suspend point whose value these readers read back, for a load that
 /// lives at the anchor rather than at the definition: the delivery's own suspension does not
@@ -1474,10 +1514,10 @@ pub fn serveReads(
         },
     };
     var walker: WritableWalker = .{ .sema = self.sema };
-    var user_cursor = self.emission_order.users.cursor(def);
-    while (user_cursor.next()) |user| {
-        if (user == def) continue;
-        if (!self.isEmittedRead(def, user)) continue;
+    var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
+    defer readers.deinit(self.gpa);
+    try self.collectEmittedReaders(def, &readers);
+    for (readers.items) |user| {
         if (single) |value| {
             try self.redirectRead(&walker, user, def, value);
         } else {
@@ -1558,12 +1598,7 @@ pub fn serveSlotReads(
 ) FailureChannel.Error!?SlotReadSummary {
     var readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer readers.deinit(self.gpa);
-    var user_cursor = self.emission_order.users.cursor(def);
-    while (user_cursor.next()) |user| {
-        if (user == def) continue;
-        if (!self.isEmittedRead(def, user)) continue;
-        try readers.append(self.gpa, user);
-    }
+    try self.collectEmittedReaders(def, &readers);
     if (readers.items.len == 0 or writes.len == 0) return self.fallbackSlotReads(def, def_ty, slot_ptr, readers.items);
 
     const entry_root = self.emission_order.bodyEntry(0) orelse
@@ -1573,6 +1608,24 @@ pub fn serveSlotReads(
     defer groups.deinit(self.gpa);
     const load = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
     return .{ .load = load };
+}
+
+/// Collect the instructions that read `def` in the emitted body. This is the one reader
+/// population every load placement starts from: the filter is `isEmittedRead`, and a source adds
+/// its own evidence (a crossing, a save partition) after the list exists. Keeping the loop here is
+/// what keeps a new exclusion from being applied to one source and forgotten in another. Appends to
+/// `out`; the caller decides whether the list starts empty.
+pub fn collectEmittedReaders(
+    self: SlotLoads,
+    def: Air.Inst.Index,
+    out: *std.ArrayListUnmanaged(Air.Inst.Index),
+) std.mem.Allocator.Error!void {
+    var user_cursor = self.emission_order.users.cursor(def);
+    while (user_cursor.next()) |user| {
+        if (user == def) continue;
+        if (!self.isEmittedRead(def, user)) continue;
+        try out.append(self.gpa, user);
+    }
 }
 
 /// Whether `user` reads `def` in the emitted body: the filter every read insertion shares, so a
