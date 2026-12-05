@@ -155,3 +155,51 @@ pub fn setZCallCleanup(
     var writer: AirWriter = .{ .sema = sema };
     try writer.setZCallCleanup(payload, replacement);
 }
+
+test "replaceSwitchArm rewrites one arm and decodes the rest unchanged" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    const item = [_]Air.Inst.Ref{@enumFromInt(3)};
+    const range = [_][2]Air.Inst.Ref{.{ @enumFromInt(4), @enumFromInt(5) }};
+    const first_body = [_]Air.Inst.Index{@enumFromInt(6)};
+    const second_body = [_]Air.Inst.Index{@enumFromInt(7)};
+    const else_body = [_]Air.Inst.Index{@enumFromInt(8)};
+    const cases = [_]AirWriter.SwitchCasePlan{
+        .{ .items = &item, .ranges = &range, .body = &first_body, .hint = .likely },
+        .{ .items = &.{}, .ranges = &.{}, .body = &second_body, .hint = .none },
+    };
+    var writer: AirWriter = .{ .sema = &sema };
+    const owner = try writer.appendSwitchBr(@enumFromInt(10), &cases, &else_body, .unlikely);
+
+    const replacement = [_]Air.Inst.Index{ @enumFromInt(9), @enumFromInt(10) };
+    try replaceSwitchArm(&sema, owner, 1, &replacement);
+
+    const decoded = InstView.payloadAs(&sema, owner, .pl_op_switch);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(10)), decoded.operand);
+    try std.testing.expectEqual(@as(u32, 2), decoded.cases.casesLen());
+    var cursor = decoded.cases.caseCursor();
+    const first = cursor.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 0), first.index);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), first.items.get()[0]);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), first.ranges.get()[0]);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges.get()[1]);
+    try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(6)), first.body.get()[0]);
+    try std.testing.expectEqual(std.builtin.BranchHint.likely, decoded.cases.hint(first.index));
+    const second = cursor.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 1), second.index);
+    try std.testing.expectEqual(@as(usize, 0), second.items.len);
+    try std.testing.expectEqual(@as(usize, 0), second.ranges.len);
+    try std.testing.expectEqual(@as(usize, 2), second.body.len);
+    try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(9)), second.body.get()[0]);
+    try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(10)), second.body.get()[1]);
+    try std.testing.expectEqual(std.builtin.BranchHint.none, decoded.cases.hint(second.index));
+    try std.testing.expect(cursor.next() == null);
+    try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), decoded.cases.elseBody().get()[0]);
+    try std.testing.expectEqual(std.builtin.BranchHint.unlikely, decoded.cases.elseHint());
+}

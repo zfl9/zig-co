@@ -499,8 +499,8 @@ pub fn spliceAtLoc(sema: *Sema, location: InstLoc, items: []const Air.Inst.Index
 /// tag in place is what the diagnostics would report as an unlowered z instruction, so the two
 /// calls belong together (`TaskDrive.expandResumeOne`/`expandCancelOne`).
 ///
-/// The tag and its payload word are written through `AirView`, the single write point for both
-/// tables: a direct write here would be the one mutation the borrow and view gates cannot see.
+/// The tag and its payload word are written through `InstWriter`/`AirWriter`, the write point for
+/// both tables: a direct write here would be the one mutation the borrow and view gates cannot see.
 pub fn replaceZWithNoOp(sema: *Sema, z_inst: Air.Inst.Index) void {
     InstWriter.setTag(sema, z_inst, .dbg_empty_stmt);
     InstWriter.setData(sema, z_inst, .no_op, {});

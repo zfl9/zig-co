@@ -180,8 +180,13 @@ fn isStructuralRefTag(tag: Air.Inst.Tag) bool {
 }
 
 /// The index a structural reference carries: a `repeat` names its loop, the other two name a block.
-fn structuralRefTarget(data: Air.Inst.Data, tag: Air.Inst.Tag) Air.Inst.Index {
-    return if (tag == .repeat) data.repeat.loop_inst else data.br.block_inst;
+/// The member comes from the schema, so a tag whose row names another member fails in `dataAs`
+/// instead of reading the neighbouring union bytes.
+fn structuralRefTarget(sema: *const Sema, inst: Air.Inst.Index, tag: Air.Inst.Tag) Air.Inst.Index {
+    return if (tag == .repeat)
+        InstView.dataAs(sema, inst, .repeat).loop_inst
+    else
+        InstView.dataAs(sema, inst, .br).block_inst;
 }
 
 /// True emission-order DFS (codegen translates in order straight through, defs must
@@ -205,7 +210,6 @@ fn checkEmitOrder(
     // membership gap rather than the shape check this is meant to be.
     if (checkBodyDepth(depth)) |violation| return violation;
     const tags = sema.air_instructions.items(.tag);
-    const datas = sema.air_instructions.items(.data);
     for (body) |inst| {
         const inst_idx = @intFromEnum(inst);
         if (inst_idx >= tags.len) {
@@ -216,7 +220,7 @@ fn checkEmitOrder(
             return FailureChannel.logLoweredAirViolation(.unlowered_z_inst, "tag={s} inst={d}", .{ @tagName(tag), inst_idx });
         }
         if (isStructuralRefTag(tag)) {
-            const target = structuralRefTarget(datas[inst_idx], tag);
+            const target = structuralRefTarget(sema, inst, tag);
             if (!body_members.contains(target)) {
                 return FailureChannel.logLoweredAirViolation(.structural_ref_absent, "tag={s} inst={d} target_inst={d}", .{
                     @tagName(tag), inst_idx, @intFromEnum(target),

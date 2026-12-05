@@ -625,6 +625,23 @@ pub fn childBodies(sema: *const Sema, inst: Air.Inst.Index) ChildBodies {
     };
 }
 
+/// Decode a `z_call`'s cancel cleanup without aborting on a bad window. The header and its
+/// trailing member range are checked against the live table before a handle is made, so a payload
+/// Sema wrote wrong downgrades into the caller's named audit instead of an ICE inside the view.
+/// `none` covers both a zero-length cleanup and a non-`z_call` instruction.
+pub fn zCallCleanup(sema: *const Sema, inst: Air.Inst.Index) ZCallCleanup {
+    if (AirView.tagOf(sema, inst) != .z_call) return .none;
+    const extra_len = sema.air_extra.items.len;
+    const payload_off = dataAs(sema, inst, .ty_pl).payload;
+    if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.ZCall)))
+        return .malformed;
+    const header = AirView.headerOf(sema, Air.ZCall, inst, payload_off);
+    if (header.data.cleanup_len == 0) return .none;
+    if (!AirView.windowFits(extra_len, header.data.cleanup_off, header.data.cleanup_len))
+        return .malformed;
+    return .{ .decoded = AirView.borrowBody(sema, header.data.cleanup_off, header.data.cleanup_len) };
+}
+
 /// Call `visit(ctx, target, location)` for every live instruction reference in the schema-declared
 /// extra operand windows, and for no other word. This is the extra-table half of the missed-ref
 /// audit; the Data half is `Operands.payloadRefs`, which bounds itself with `dataMemberBytes`. The
@@ -739,6 +756,14 @@ const ChildBodies = union(enum) {
         bodies: [2]?IndexWindow,
     },
     malformed: Air.Inst.Tag,
+};
+
+/// The cleanup body a `z_call` names. `malformed` lets the body-tree audit downgrade instead of
+/// aborting; `decoded` is an offset handle, so a later append cannot dangle the borrowed words.
+const ZCallCleanup = union(enum) {
+    none,
+    decoded: IndexWindow,
+    malformed,
 };
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
@@ -1779,6 +1804,50 @@ test "the z call payload carries the call index and an optional cleanup body" {
         return error.TestUnexpectedResult;
     try std.testing.expectEqual(@as(u32, 1), cleanup.len);
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), cleanup.get()[0]);
+}
+
+test "the soft z call cleanup decode downgrades a bad window" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    try sema.air_extra.appendSlice(gpa, &.{ 2, 9, 0, 0 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 0,
+    } } });
+    try std.testing.expectEqual(ZCallCleanup.none, zCallCleanup(&sema, @enumFromInt(0)));
+
+    try sema.air_extra.appendSlice(gpa, &.{ 1, 3, 8, 1, 11 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 4,
+    } } });
+    switch (zCallCleanup(&sema, @enumFromInt(1))) {
+        .decoded => |cleanup| {
+            try std.testing.expectEqual(@as(u32, 1), cleanup.len);
+            try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), cleanup.get()[0]);
+        },
+        else => return error.TestUnexpectedResult,
+    }
+
+    // A range past the live table is Sema's payload error, not an instruction the view may ICE
+    // on; the caller turns it into its own audit reason.
+    try sema.air_extra.appendSlice(gpa, &.{ 1, 3, 99, 2 });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 9,
+    } } });
+    try std.testing.expectEqual(ZCallCleanup.malformed, zCallCleanup(&sema, @enumFromInt(2)));
+
+    try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
+        .ty = @enumFromInt(4),
+        .payload = 999,
+    } } });
+    try std.testing.expectEqual(ZCallCleanup.malformed, zCallCleanup(&sema, @enumFromInt(3)));
 }
 
 test "payload decodes switch cases and the else body" {

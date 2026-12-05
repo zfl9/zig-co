@@ -318,7 +318,6 @@ fn walkBody(
     }
     const gpa = sema.gpa;
     const tags = sema.air_instructions.items(.tag);
-    const extra = sema.air_extra.items;
     for (body) |inst| {
         self.body_of.setOnce(inst, body_id, "body_of");
         const tag = tags[@intFromEnum(inst)];
@@ -356,23 +355,14 @@ fn walkBody(
                 }
                 try self.addBody(sema, inst, .switch_else_body, .none, switch_payload.cases.elseBody().get(), nest_depth);
             },
-            // The site's payload names the cancel cleanup's members. A range past the table is
-            // a written-wrong payload (Sema's), so it audits instead of reading out of bounds;
-            // the body itself is tabled after the entry body's walk, so the ids stay put.
-            .z_call => {
-                const payload = InstView.dataAs(sema, inst, .ty_pl).payload;
-                if (!AirView.windowFits(extra.len, payload, AirView.headerWordCount(Air.ZCall))) {
-                    self.downgradeAudit(.air_table_cleanup);
-                    continue;
-                }
-                const view = AirView.of(sema);
-                const z_call_payload = view.extraData(Air.ZCall, payload).data;
-                if (z_call_payload.cleanup_len == 0) continue;
-                if (!AirView.windowFits(extra.len, z_call_payload.cleanup_off, z_call_payload.cleanup_len)) {
-                    self.downgradeAudit(.air_table_cleanup);
-                    continue;
-                }
-                try self.cleanup_sites.append(gpa, inst);
+            // The site's payload names the cancel cleanup's members. The typed soft decode
+            // bounds the header and the member range before the site is tabled, so a payload
+            // Sema wrote wrong audits instead of being read out of bounds; the body itself is
+            // tabled after the entry body's walk, so the ids stay put.
+            .z_call => switch (InstView.zCallCleanup(sema, inst)) {
+                .none => {},
+                .malformed => self.downgradeAudit(.air_table_cleanup),
+                .decoded => try self.cleanup_sites.append(gpa, inst),
             },
             else => {},
         }
