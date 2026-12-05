@@ -454,10 +454,11 @@ fn resolveRootFrameType(pt: Zcu.PerThread, callee: InternPool.Index, sink: *Fail
 /// writes go by index). Every refusal is taken during decode, before the first append, so an ordinary
 /// body never keeps partial prologue material when its site is skipped.
 ///
-/// A successful expansion always appends at least the task head, so a non-zero count from
-/// `expand` is also "the AIR grew". `BodyEmission.expand` relies on that when it decides whether
-/// to rebuild the plan; keep the two facts together if this ever starts rewriting in place, and
-/// change the trigger to something the rebuild actually needs rather than assuming it.
+/// `Expansion.count` is the plan-rebuild trigger: a non-zero count tells `BodyEmission.expand`
+/// that the AIR it planned has changed. The fact that every successful expansion also appends at
+/// least the task head is a separate property of this function, not the contract the caller reads;
+/// a rewrite that stopped appending would need a rebuild trigger of its own rather than a
+/// redefinition of the count.
 fn expandSpawnOne(
     pt: Zcu.PerThread,
     sema: *Sema,
@@ -872,7 +873,10 @@ fn emitSpawnResultOperand(
 /// sized a task from it), and each tag kept out -- `.alloc` (local slot), a value-carrying
 /// `.block`/`.loop`/`.dbg_inline_block` (container slot), `.z_yield` (resume slot), `.loop_switch_br`
 /// (operand slot), `.ret_ptr` (result location), `.z_call` (call-site table) -- would ask for storage
-/// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input.
+/// the frame does not have. Adding a tag here is therefore a promise that it feeds no frame input,
+/// and it is a maintenance face rather than a closed list: when a new expansion starts appending a
+/// tag, add it here and let the frame-signature case go red first: no gate reads this table, so
+/// the red case is the check.
 /// Drive expansion runs before the snapshot, so the tags it alone appends (`load`, `intcast`, `add`,
 /// `sub`, `bit_or`, `unreach`, `get_union_tag`) cannot land in the scanned range and stay out.
 pub fn isExpansionInst(sema: *const Sema, inst: Air.Inst.Index) bool {

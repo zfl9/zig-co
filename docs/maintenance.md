@@ -242,6 +242,10 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 - 前端到 pass 的链：`AstGen` / `Zir` / `Sema` / `Air` / `Air/print` / `Air/types_resolved` 的新增面
   与 `check-zir-data-lockstep.py`、`check-air-data-lockstep.py` 同步；这是完整新增原语时的上游层清单，
   pass 侧只负责消费。
+- `TaskSpawn.isExpansionInst`：这张闭集白名单是 `FrameSignature.assertMatches` 的证明——展开捕捉之后的
+  范围里只允许这些 tag。新增展开会 append 的 tag 时先让 frame signature 用例红，再补白名单恢复；
+  没有专门门读这张表，红例就是检查。`expandSpawnOne` 的注释写的是 `Expansion.count` 的契约
+  （plan rebuild trigger），不是“AIR 一定增长”的代理量。
 - 测试：一条把地址放进新操作数的负例（必须进帧），一条同一操作数不跨挂起的正例（留栈）。
   只有“能编译”的用例证明不了扫描面。
 
