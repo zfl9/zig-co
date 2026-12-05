@@ -847,7 +847,6 @@ fn Window(comptime T: type) type {
                 });
             return @ptrCast(items[self.off..][0..self.len]);
         }
-
     };
 }
 
