@@ -722,10 +722,7 @@ const BodyEmission = struct {
             .loads_before = &self.loads_before,
         };
         defer emitter.deinit();
-        try emitter.emitBody(0, null);
-        // The exit pair and the per-site yielded edges are emitted together: their order is an
-        // emitter invariant, not a sequence this driver has to keep in sync.
-        try emitter.emitExitTail();
+        try emitter.finish();
         // The walk is the only place a registered load or store can be laid down, so the totals
         // are the proof that every registration found its instruction.
         emitter.assertSplicesLaid();

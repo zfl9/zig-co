@@ -45,6 +45,13 @@ const requirePresent = FailureChannel.requirePresent;
 /// the body back untouched and fails the compilation with the refusal named. Every step records
 /// its refusal in the boundary's `failures` sink and returns `error.ZLoweringFail`, so the caller
 /// decides what to do with the body -- the walk itself owns no rollback.
+///
+/// The production entry is `finish`: it walks the entry body and closes the flat body with the
+/// exit tail, because the tail's per-site yield edges can only be flushed after the walk and the
+/// done label has to sit behind the last member. A new tag or edge shape is a change to this
+/// file's switch arms *and* to the corpus: `tag-placement` and `body-containers` pin the arms,
+/// and `EmittedBody.assertGraphEdges` compares the derived edges with the transfers this walk
+/// actually emits. Unit tests alone do not reach the emission face.
 const Emitter = @This();
 
 pt: Zcu.PerThread,
@@ -204,7 +211,7 @@ fn emitLabel(self: *Emitter, id: u32) Zcu.SemaError!void {
 /// pair goes down first so a body that runs off its end falls through into the done label rather
 /// than into an edge block. Keeping both steps in one call makes that order a property of the
 /// emitter instead of a sequence the caller has to remember.
-pub fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
+fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
     // The tail implements no member: a body that runs off its end continues into the done label,
     // and the per-site edges below are the emitter's own framing. Marking that here keeps the last
     // member from being credited with a branch its arm never wrote.
@@ -216,6 +223,15 @@ pub fn emitExitTail(self: *Emitter) Zcu.SemaError!void {
         try self.writer.appendRet(self.base_refs.yielded_ref),
     });
     try self.flushYieldEdges();
+}
+
+/// The production entry: walk the entry body and close it with the exit tail. The two steps belong
+/// to one call because the tail's per-site yield edges are only known after the walk, while the
+/// done label must be laid down behind the last member. `emitBody` stays callable for the child
+/// bodies the walk emits itself; only this wrapper owns the top-level order.
+pub fn finish(self: *Emitter) FailureChannel.Error!void {
+    try self.emitBody(0, null);
+    try self.emitExitTail();
 }
 
 /// Lay down every call site's yielded edge: store its resume ordinal, then join the shared
@@ -905,7 +921,7 @@ fn layDefinition(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void
     }
 }
 
-pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void {
+fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void {
     if (body_id != 0) {
         // A body's label opens no run of its own: its predecessors are the arm that branches here
         // and the drive's dispatch, which is not part of this body at all.
@@ -1032,7 +1048,9 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
                     ));
                 }
                 // Keep this selector distinct from the dispatch's `inst_tag`: the body-container
-                // lockstep check finds the dispatch by that exact condition text.
+                // lockstep check finds the dispatch by that exact condition text, and
+                // `check-tag-placement.py` reads this repeated call as the fallback's own dispatch.
+                // The duplication is the anchor, not dead weight.
                 switch (AirView.tagOf(self.sema, inst)) {
                     .trap, .unreach => {
                         // A terminator with no successor: lay the instruction itself down
