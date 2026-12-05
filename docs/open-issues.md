@@ -93,6 +93,9 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   扁平化后记录悬挂在已删/已搬的指令上，但当前把所有变量记录都丢掉，超出 hidden triple 的范围。
   `check-zfn-hidden-debug.py` 现在把 lowered zfn body 钉成“完全没有 debug intrinsic/record”，
   它的标题只写 hidden triple，断言范围比标题大；修复前先确认这条门防的是哪一件事。
+- **方案（讨论中）**：`docs/discussions/2026-12-05-zfn-debug-info.md` 给出完整设计——记录族与 home、
+  placement-blind 取舍、新 `dbg_param_ptr`、hidden `task`／`frame`、门与 gdb 探针、落地顺序，
+  以及需要裁定的问题。方案定稿前不动 `src/`。
 - **候选修法**：
   1. 保留仍存活的 `dbg_var_*`；对 promoted 到 frame 的本地，把记录的操作数改指帧槽指针，或用
      基于 hidden `frame` 指针的 DWARF location expression 表达槽地址；对 stack local 保留原 alloca。

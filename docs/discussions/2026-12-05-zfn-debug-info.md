@@ -1,0 +1,285 @@
+# zfn 运行时调试信息：参数、局部与隐藏指针的可见性
+
+> 记录日期 2026-12-05；按当前树维护。本文是设计记录，**不作判据**。现行行为与验收目标在
+> `docs/open-issues.md` 的“zfn 运行时调试信息”条目；落地后的规则进 `docs/maintenance.md` 与
+> `work/gates/` 的调试门，行为由 `tests/` 与 gdb 探针钉住；过程与读数归 git 与
+> `docs/perf-baseline.md`。
+>
+> 相关：`docs/discussions/2026-10-28-zfn-user-params-and-abi.md`（用户参数在帧里）、
+> `2026-11-23-z-lowering-architecture.md`（帧版式与相位）、`2026-11-28-frame-noalias.md`
+> （为什么帧指针不能靠 LLVM 优化代劳）、`docs/open-issues.md`（现状与候选修法）、
+> `src/codegen/llvm.zig` 的 `airArg`／`airDbgVarPtr`／`airDbgVarVal`。
+
+## 1. 现状：断点与行表可用，变量不可见
+
+gdb/lldb 能按 `b <zfn>`、`b file:line` 与跨 `@yield` 的续点下断点；一次 drive 内的 `bt` 是正常的
+正向调用链。缺的是**变量**：
+
+- `info args` 报 `No arguments`，`info locals` 报 `No locals`，`p <param>`／`p <local>` 报
+  `No symbol`；`p task` 在 zfn 内也失败。
+- 行表完整，但 `disassemble /m` 的块按发射序排列；dispatch、zcall setup、cancel guard 没有自己的
+  源码行，会继承最近的 `dbg_stmt`。这是控制流表述问题，不是本文要修的变量问题。
+
+原因链分四层：
+
+1. **前端有记录**。`Sema.addDbgVar` 为 `var` 发 `dbg_var_ptr`（操作数是存储指针）、为 `const`
+   发 `dbg_var_val`（操作数是值）、为内联函数参数发 `dbg_arg_inline`；`dbg_stmt`／
+   `dbg_empty_stmt` 另行保留。`addDbgVar` 在 `block.ownerModule().strip` 时直接返回，所以
+   ReleaseFast／ReleaseSmall 的 AIR 里没有这些记录，Debug／ReleaseSafe 有。
+2. **lowering 会改写操作数，但 emitter 把记录丢掉**。`BodyPrologue.rewriteStorage` 用
+   `redirectUses` 把 `alloc`／用户参数的 use 改到帧槽指针或参数 load；`dbg_var_ptr`／
+   `dbg_var_val` 的 `pl_op.operand` 也是 use，所以会被一并改写。`Emitter.emitBody` 的
+   `.dbg_var_val, .dbg_var_ptr, .dbg_arg_inline => {}` 又把它们全部丢掉；`TagSets.emitsNothing`
+   与 `PlanTables` 的若干扫描据此把记录当作“不发射、不读值”。丢掉的表面理由是容器被扁平化、
+   记录会挂在被删或搬走的指令上；实际结果是所有变量记录都没了，超出了 hidden triple 的范围。
+3. **普通函数的参数在 backend 的 `airArg` 里建变量**，不是 AIR 记录。`airArg` 对具名参数建
+   `debugParameter`，Debug 用 `alloca` ＋ `store` ＋ `llvm.dbg.declare`，ReleaseSafe 用
+   `llvm.dbg.value`；zfn 的用户参数**不在机器签名里**，`airArg` 直接返回 `undef`，于是没有
+   任何参数变量；hidden `(task, frame, result)` 也是无名参数，backend 刻意跳过它们的调试变量。
+4. **帧是堆上的匿名 tuple**，zfn 的 `frame` 参数是擦除的 `*anyopaque`；参数与局部在
+   `frame.params`／`frame.locals` 里，帧本身没有具名 debug 类型，也没有 `DW_AT_location`。
+   同一原因也覆盖 zfn 内被 inline 的普通函数：`dbg_inline_block` 仍发射，但
+   `dbg_arg_inline` 被丢。
+
+## 2. 目标与边界
+
+**验收目标**：一个带参数、`var`、`const`、跨 `@yield` 的 zfn，在 Debug 构建下，断在 yield 前后
+都能：
+
+- `info args` 给出用户参数的源码名和值；
+- `info locals`／`p` 给出 `var`、`const` 的源码名和值；
+- `p task`／`p frame` 给出隐藏指针（可选但已列入本文）；
+- `bt` 链保持 `leaf <- compositor <- root <- driver`；
+- 同一文件的普通函数仍能 `p` 参数（对照，证明不是全局 debug 回归）。
+
+**边界**：
+
+- **模式**：Debug 与 ReleaseSafe 生成变量记录；ReleaseFast／ReleaseSmall 的模块被 `strip`，
+  前端不产生记录，lowering 也不应追加调试专用指令。优化构建里“变量被优化掉”按普通函数规则处理，
+  不作为门对象。
+- **挂起任务**：不承诺 `bt` 显示 parked task，也不建 task 注册表；挂起态至多能靠 `task` 指针和
+  帧偏移手工读。
+- **内联参数**：`dbg_arg_inline` 仍不发射。扁平发射器没有为 `dbg_inline_block` 打开新的 lexical
+  scope，在函数 scope 里给内联参数编号会伪造 formal parameter；要支持它得先让发射器保留内联
+  scope，属另一件事。文档与门要明确写出这条边界。
+- **词法作用域**：lowering 扁平化 `block`／`loop`／arm；变量记录挂在 `DW_TAG_subprogram` 上，
+  `info locals` 会在整个函数里列出它们，不保证 `block` 级生命周期。需要 lexical range 是后续
+  工作，不在第一版。
+- **ABI 与帧版式**：不改 zfn 签名、不改帧布局、不改 slot 数；只加调试元数据与（必要的）
+  帧槽地址计算。
+
+## 3. 记录族与“home”
+
+把调试记录看成**元数据**：它不执行代码，但必须有一个在记录位置可用、且与源码变量对应的
+**home**——存储地址或值。home 决定 backend 用 `dbg.declare`（地址）还是 `dbg.value`（值）。
+
+| 记录 | 前端来源 | 第一版的 home | 发射 |
+|---|---|---|---|
+| `dbg_var_ptr` | 源码 `var` 的存储 | 栈 alloca，或提升后的帧槽指针 | 记录位置；`declare` 地址 |
+| `dbg_var_val` | 源码 `const` 的值 | 常量；值 load 的存储；spill slot；同段且已发射的 def | `value` 或 `declare`；无 home 则丢弃 |
+| `dbg_arg_inline` | 内联函数参数 | 无（扁平发射器没有内联 scope） | 仍丢弃 |
+| `dbg_stmt`／`dbg_empty_stmt` | 行表 | 不适用 | 已发射 |
+| `dbg_param_ptr`（新） | zfn 用户参数 | 参数帧槽指针 | 记录位置；formal parameter ＋ `declare` 地址 |
+| `dbg_var_val`（合成） | hidden `task`／`frame`／`result` | hidden arg 或 entry 的 bitcast 值 | entry；`value` |
+
+home 的选择是本文的核心约束：**调试记录不创造新的 load 或 slot**。它只用已经存在的稳定性：
+
+- `var` 的栈 alloca 或帧槽本来就由真实 use 决定；记录只指向它。
+- `const` 的 load 本来就有存储（alloca／帧槽）；直接声明该存储，不保留 load 结果。
+- 跨挂起的 def 若已有 spill slot（真实 reader 迫使的），记录声明该 slot；没有 slot 就丢弃。
+- 同段、已发射的 SSA def 才用 `value`；否则丢弃。
+- 被丢弃的记录计入 `debug-drop` 事件（原因：`no-home`／`cross-suspend`／`cleanup-clone`／
+  `inline-scope`），供门与调优读取；不是运行时行为。
+
+**为什么不做“让记录参与放置”**：那会把 `dbg_var_val` 变成真实 reader，可能迫使新的帧槽、spill
+或 load，并让 `param-load`／`register-value-load`／`value-container-load` 等放置门的读数漂移。
+本项目的口径是**动态执行次数优先**，放置门是放置规则的规格；调试信息不能反过来移动放置。代价是
+极少数“只被调试记录使用、又没有存储”的变量看不到（见 §4.2 的丢弃规则），这是明确写下的边界，
+不是遗漏。
+
+## 4. 各记录族的具体规则
+
+### 4.1 `var`：`dbg_var_ptr`
+
+- 位置：记录在源码声明处的 body 成员；扁平化保留线性次序。
+- 操作数：`rewriteStorage` 已把 promoted `alloc` 的 use 改到帧槽指针（prologue 的
+  `struct_field_ptr`）；留在栈上的 `alloc` 仍是 alloca，且 `alloc_stack` 会把它发射。
+- 发射：记录按原位置追加；backend 的 `airDbgVarPtr` 建 `debugLocalVar` 并 `dbg.declare` 地址。
+- 帧槽指针在 entry 的 frame access 之后，支配所有 body（resume 也经过 entry 的 dispatch）；
+  栈 alloca 与记录同 body 同段。`assertAllocPlacements` 对栈局部只要求同段，记录满足。
+- cleanup body 的克隆记录：第一版丢弃（同一源码变量会在正常路径与 cleanup 各声明一次，gdb 会
+  出现重名；cleanup 窗口很小）。理由与重开条件见 §9。
+
+### 4.2 `const`：`dbg_var_val`
+
+按以下顺序选 home，取第一个可用者：
+
+1. **编译期常量**：`dbg.value`，无代码；`resolveInst` 返回 InternPool 常量。
+2. **值是一条 load**：把记录改成 `dbg_var_ptr`，操作数改成 load 的指针。指针是栈 alloca 或帧槽
+   地址（promoted 已被 redirect），仍是稳定 home；debugger 读到的是存储的当前值。`const` 不变，
+   所以语义与 `value` 等价。
+3. **def 有 spill slot**：`SpillAnalysis.slot_of`（由 `SlotLayout` 填）有槽，且记录与 def 跨挂起；
+   把记录改成 `dbg_var_ptr`，操作数用该 slot 的指针（prologue 已铺下；复用，不新建 GEP）。
+4. **def 是同段、已发射的值**：保留 `dbg_var_val`；Debug 由 backend 建 alloca＋declare，ReleaseSafe
+   发 `dbg.value`。
+5. **其他**：丢弃并计 `debug-drop`。典型是“只被调试记录使用、lowering 已把它折掉或搬走”的值；
+   没有 home 时保留记录只会得到悬空引用。
+
+“已发射的值”的判据是 tag＋位置，不是猜测：常量、`.arg`（hidden 三者）、未被 forward 的
+`.load`、`isRegisterValue` 的指令、以及 `alloc_stack` 里的 `.alloc`。容器结果、`ret_ptr`、
+被 forward 的 load、被 spill 改写的 def 都不是直接值；前者由 `serveSlotReads` 改成 load，后两者由
+规则 2/3 处理。
+
+### 4.3 用户参数：新 `dbg_param_ptr`
+
+用户参数是**帧槽里的值**，不是机器签名里的参数。要让 `info args` 有名字，需要
+`DW_TAG_formal_parameter`，而 `airArg` 路径走不通（用户参数没有 LLVM 参数）。方案是新增一个只在
+lowering 使用的 AIR tag：
+
+```
+dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
+```
+
+- lowering 在 prologue 的 `rewriteParamReaders` 阶段记录每个运行参数槽的 `field_ptr`（已有则复用，
+  没有 reader 的参数新发一条 `struct_field_ptr`），然后为每个运行参数追加一条 `dbg_param_ptr`。
+  名字取 ZIR 的 `getParamName(getParamBody(func)[arg.zir_param_index])`，用 `Sema.appendAirString`
+  进 AIR extra；槽序与 `user_param_insts` 一致，参数声明序即 formal parameter 序。
+- backend 新增 `airDbgParamPtr`：`debugParameter(name, file, scope, lbrace_line, childType, arg_no)`
+  加 `dbg.declare(slot pointer)`，`arg_no` 从 1 按条目递增。`arg_no` 只用于 DWARF 排序；真正的
+  位置来自 declare 表达式。hidden 三参仍不建 formal parameter。
+- 为什么不是 `dbg_var_ptr`：那会得到 `DW_TAG_variable`，只出现在 `info locals`，不满足 `info args`。
+- 为什么不是改 `airArg`：backend 不知道用户参数的帧槽号；把槽号塞进 `.arg` 的
+  `zir_param_index` 会污染前端字段。新 tag 把“参数名＋槽指针”一次性交给 backend，语义清楚。
+- 无运行时参数的 zfn（只有 comptime 参数）没有槽，也就没有记录；这与普通函数的规则一致。
+
+### 4.4 hidden `task`／`frame`／`result`
+
+- `task`：prologue 在 hidden `.arg` 之后追加一条 `dbg_var_val`，名字 `task`，操作数是 hidden task
+  arg（类型 `*@Task()`）。它在 entry 的 arg 区，每次 drive 都重新进入；`p *task` 可用。
+- `frame`：追加 `dbg_var_val`，名字 `frame`，操作数是 `frame_access.frame_ptr_inst`（hidden frame
+  arg 的 bitcast，类型 `*FrameTuple`）。帧的 debug 类型是帧 tuple，字段按 slot 位置命名：`0` 是
+  pc，`1..param_count` 是参数，其后是 locals 与 child；第一版只承诺 `p frame` 与按位置取字段，
+  具名 `pc`／`params`／`locals`／`child` 的 synthetic DI struct 是可选后续（§9）。
+- `result`：有运行时返回位时，追加 `dbg_var_val`，名字 `result`，操作数是 `result_ptr.ref`；对
+  调试器调用或写结果不承诺，只是让隐藏指针可见。
+- 三者都是 `DW_TAG_variable`（`arg = 0`），不是 formal parameter；hidden ABI 三参仍然没有
+  debug home。门要把“hidden 三参无 formal parameter”与“用户参数/局部有记录”分开断言。
+
+## 5. 流水线与代码落点
+
+| 位置 | 改动 |
+|---|---|
+| `src/Air.zig` | 新增 `dbg_param_ptr` tag 与注释 |
+| `src/z_lowering/InstSchema.zig` | `.{ .tag = .dbg_param_ptr, .data_form = .pl_op }` |
+| `src/z_lowering/TagSets.zig` | `count` ＋1；把“发射记录”与“参与放置的读”分开，新增 `isDebugRecord`；`non_register` 收录新 tag；镜像表更新 |
+| `src/z_lowering/Emitter.zig` | `.dbg_var_ptr`／`.dbg_var_val`／`.dbg_param_ptr` 追加到 body；`.dbg_arg_inline` 仍丢；被 `debug-dropped` 集合挡住的记录跳过；`kept_void` 镜像更新 |
+| `src/z_lowering/BodyPrologue.zig` | 新相位 `emitDebugInfo`：参数名/槽指针、`const` home 选择与改写、`task`/`frame`/`result` 记录、`debug-drop` 计数 |
+| `src/z_lowering/BodyPipeline.zig` | 在 `serveZeroWidthReads` 之后、`Emitter` 之前调用 `emitDebugInfo`；参数 `.arg` 仍在 prologue 最前 |
+| `src/z_lowering/PlanTables.zig` | `param_field_ptr`（复用 `rewriteParamReaders` 的指针）、`spill_slot_ptr`（复用 `emitSpills` 的指针）、`debug_dropped` 集合 |
+| `src/codegen/llvm.zig` | `airDbgParamPtr`；`genBody` 的 tag 分派；`strip` 时不出记录；隐藏参数仍跳过 |
+| `work/gates/check-tag-placement.py` | 新的 debug 臂／镜像；`dbg_param_ptr` 不在 no-op 集合里 |
+| `work/gates/check-zfn-hidden-debug.py` | 重写为 `check-zfn-debug-info.py`：用户参数/局部有记录，hidden 三参无 formal parameter，内联参数无记录，普通函数对照 |
+| `docs/maintenance.md` | 新增一节“改调试记录”，写明 home 规则、模式、门与测试 |
+| `work/README.md`、`docs/port-checklist.md` | 门名/描述同步 |
+| `tests/zfn-debug-vars.zig` | 新的调试语料：参数、`var`、`const` 跨 `@yield`，带运行时断言 |
+
+相位顺序的理由：`rewriteStorage` 先把参数/alloc 的 use 改到稳定地址；`emitSpills` 决定 spill slot；
+容器/call/yield 的读回可能在 body 里铺 load，调试记录不参与，但 home 选择要知道它们“已经存在”；
+`emitDebugInfo` 最后跑，所有 storage 已定型。它只改写记录和追加 prologue 记录，不再改放置。
+
+## 6. 正确性不变量
+
+- **home 已发射且支配**：每一条被发射的记录，其操作数（值或地址）在记录位置已定义，且支配记录。
+- **值 home 同段**：`dbg.value` 的值与记录之间没有挂起点；跨挂起时用 slot 声明或丢弃。
+- **栈地址不跨段**：`dbg_var_ptr` 命名栈 alloca 时，记录与 alloca 同段；跨段时该 local 本应被
+  提升为帧槽，操作数会是指针，不会是栈 alloca。
+- **不做悬空引用**：记录不命名 `.arg`（用户参数）、`ret_ptr`、被 forward 的 load、容器结果、被
+  丢弃的 def；home 规则与 `debug-dropped` 集合是这条不变量的实现。
+- **无放置副作用**：不改 `SlotLayout`／`SpillAnalysis`／`SlotLoads` 的读者集合；不改帧 slot 数、
+  load 条数、`param-load` 等事件的计数。唯一新增的指令是“没有 reader 的参数”的
+  `struct_field_ptr`（Debug/ReleaseSafe），以及 prologue 的调试记录；它们不计入 load。
+- **模式**：ReleaseFast／ReleaseSmall 不追加记录、不追加参数 GEP；Debug／ReleaseSafe 的记录不会
+  改变运行时行为。
+- **hidden ABI**：hidden 三参仍然没有 formal parameter debug 变量；`task`／`frame`／`result` 是
+  具名 local，是刻意的暴露，不是 ABI 参数。
+
+## 7. 验证
+
+### 7.1 预优化 IR 门
+
+把 `check-zfn-hidden-debug.py` 重写为 `check-zfn-debug-info.py`（按需工具，不默认进 `gates.sh`，
+与现状一致）。钉：
+
+- `tests/zfn-debug-vars.zig` 与 `tests/basic-params-yield.zig`（Debug、ReleaseSafe 两档）：
+  - 用户参数名出现在 `!DILocalVariable(..., arg: N)`，且每个参数恰一条；
+  - `var`／`const` 名出现在 `arg: 0` 的 `!DILocalVariable`；
+  - Debug 用 `llvm.dbg.declare`（或记录拼写），ReleaseSafe 用 `llvm.dbg.value`；
+  - hidden `task`／`frame` 出现在具名 local，且没有空名 `!DILocalVariable`；
+  - hidden ABI 三参没有 formal parameter（按 `arg` 与名字的集合断言，不按“完全没有 debug 记录”）；
+  - `dbg_arg_inline` 的语料里，内联函数参数名不出现（负例）；
+  - 同一模块的普通函数保留它的参数记录（对照）。
+- 门的 docstring 要写明“为什么 hidden 三参不做、用户参数怎么做、内联参数为什么仍丢”，以及
+  Debug／ReleaseSafe 的差异；ReleaseFast 不读（strip 后没有记录）。
+
+### 7.2 gdb 探针
+
+新增 `work/probe-zfn-debug.sh`（按需运行，不是默认门；`command -v gdb` 缺失时明确 skip）：
+
+1. 用 stage3 编译器编 `tests/zfn-debug-vars.zig` 到 `work/log/probe-zfn-debug/`；
+2. 在 zfn 的 yield 前、yield 后各设一个行断点；
+3. `info args`、`info locals`、`p <param>`、`p <var>`、`p <const>`，逐项核对源码名与值；
+4. `continue` 到第二个断点，再核对一次；
+5. `bt` 核对调用链；普通函数的对照断点仍能 `p` 参数。
+
+gdb 的输出格式与版本相关，探针只钉**名字与值**，不钉完整输出；失败时把命令与输出留在
+`work/log/probe-zfn-debug/`。IR 门是自动化的权威判据，gdb 探针是端到端验收。
+
+### 7.3 全套件
+
+每个落地步骤后跑：`./work/build.sh`；`run-tests`、`run-reject`、`run-unit`、`gates.sh`、
+`sweep.sh`；`zig fmt --check`；`work-tree`。放置门（`param-load`、`register-value-load`、
+`call-result-load`、`resume-value-load`、`value-container-load`、`alloc-load`）读数应不变；若变，
+先停下查是哪条记录被当成了 reader，而不是改门的期望。全部收口后刷新 `open-issues.md` §2 的水线。
+
+## 8. 落地顺序（按内容命名）
+
+1. **`var` 的指针记录**：`Emitter` 追加 `dbg_var_ptr`（`dbg_var_val` 暂不动），`TagSets` 的
+   “记录不参与放置”与“记录要发射”分开；IR 门先加这条正例。跑全套件，确认放置读数不变。
+2. **用户参数**：新 `dbg_param_ptr`、`emitDebugInfo` 的参数部分、backend 的 `airDbgParamPtr`；
+   IR 门加 `info args` 的正例与 hidden 负例。
+3. **`const` 的值记录**：home 选择、`dbg.value`／slot 声明、`debug-drop` 计数；IR 门加正例
+   （load／spill／常量）与丢弃负例。
+4. **hidden 指针**：`task`／`frame`／`result` 记录；IR 门加具名 local 的断言。
+5. **边界收口**：cleanup 克隆记录、内联参数的负例、`release-lowering`／`-fstrip` 的检查；
+   具名 frame 类型若要做，单列一步。
+6. **文档与门**：`maintenance.md` 新节、`work/README.md`、`port-checklist.md`、门重命名、
+   水线刷新；把 `open-issues.md` 的该条从“open”移到已关闭实现的判词（进维护档，不进
+   `closed-issues.md`）。
+
+每一步都单独可回退：记录是元数据，没有运行时语义；任何一步出现放置读数漂移或 IR 检查失败，
+就停在该步，不把后面的步骤混进来。
+
+## 9. 需要裁定的问题
+
+| 问题 | 选项 | 建议 |
+|---|---|---|
+| 调试记录是否参与放置 | (A) 只用已有 home，缺 home 就丢（placement-blind）；(B) 把记录当真实 reader，必要时加 slot/load | **A**：放置门是规格，Debug 代码不应移动它；缺 home 的变量是写明的边界。若要让“只被调试使用的变量”也可见，另立“debug-only materialization”事项，不混进本方案。 |
+| 用户参数用哪种 DWARF 条目 | (A) 新 `dbg_param_ptr`＋`debugParameter`；(B) 复用 `dbg_var_ptr`，参数出现在 `info locals` | **A**：验收要求 `info args`；新 tag 是唯一不污染 `.arg`／不依赖 backend 猜槽号的路径。 |
+| 旧门的处置 | (A) 重写并改名为 `check-zfn-debug-info.py`；(B) 保留旧门，另加新门 | **A**：旧门的“整段 body 无任何 debug 记录”断言与新行为直接冲突，保留会变成第二个口径。改名要同步 `work/README.md`、`port-checklist.md`、`open-issues.md`；这是测试口径变更，需用户确认。 |
+| `frame` 的暴露程度 | (A) 具名 local `frame`，字段按位置（`->0` pc、`->1` 首个参数…）；(B) 合成具名 DI struct（`pc`/`params`/`locals`/`child`） | **A** 先落地并写文档；B 需要把组边界传给 backend 或造 synthetic 类型，收益是 `p frame->pc` 的可读性，单独评估。 |
+| 内联参数 | (A) 继续丢，写边界与负例；(B) 让发射器保留内联 scope | **A**：扁平发射器没有 `dbg_inline_block` 的 scope，B 是另一套作用域机制，超出“参数/局部可见”。 |
+| cleanup 克隆的记录 | (A) 丢弃并计 `cleanup-clone`；(B) 照发，允许重名 | **A** 先做：cleanup 的 slot/克隆映射还需单独证明；B 的 gdb 重名与作用域更差。 |
+| ReleaseSafe | (A) 一起做，`dbg.value`；(B) 只做 Debug | **A**：前端在 ReleaseSafe 也发记录，`airArg` 也走 `dbg.value`；两档一起门住，ReleaseFast 不读。 |
+| gdb 探针的位置 | (A) `work/probe-zfn-debug.sh` 按需跑；(B) 进默认 `gates.sh` | **A**：gdb 版本与输出格式不稳定，默认门会脆；IR 门是权威，探针做端到端验收。 |
+| 是否暴露 `result` | (A) 暴露为具名 local；(B) 不做 | **A**（可后置）：与 `task`／`frame` 同一条 prologue 记录，成本低；不影响验收。 |
+| 落地节奏 | (A) 按 §8 分步，每步全量；(B) 一次性做完再测 | **A**：调试记录是元数据，分步能把“记录布局错误”和“放置漂移”分开定位；每步都能单独回退。 |
+
+## 10. 验收
+
+- 新 zfn 语料在 Debug 下：`info args`／`info locals`／`p` 给出源码名与值；yield 前后各一次；
+  `bt` 链不变；普通函数对照仍可 `p` 参数。
+- ReleaseSafe 的 IR 门通过；ReleaseFast／Small 不出现新增记录或参数 GEP。
+- 放置门与全量套件读数不变；`zig fmt --check`、`work-tree` 干净。
+- 旧 `check-zfn-hidden-debug.py` 的原始目的（hidden 三参没有 debug home）仍由新门的负例断言；
+  用户参数/局部/`task`/`frame` 的正例由新门断言。
+- 文档写明：内联参数不做、parked task 的 `bt` 不做、无 lexical scope、无 home 的变量会丢。
