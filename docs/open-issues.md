@@ -180,7 +180,4 @@
   `-fstrip`／ReleaseSmall 两档负例全部通过；`probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出
   参数、局部与隐藏名 `z_task`／`z_frame`／`z_result`，普通函数对照通过。
 
-发布档说明：本指纹只把 zfn 调试语料在 Debug／ReleaseSafe／ReleaseFast 各编了一遍（IR 门与 gdb
-探针），**没有**复跑三个发布档的全量套件；本水线不隐含发布档全量通过。两份拒绝语料只在 Debug
-跑过。`ZIG_CO_NO_BATCH=1` 不是第二遍水线；逐例帧字节/放置读数仍按需由仪器重取，落在
-`perf-baseline.md`。
+适用范围：本水线是 Debug 全量；发布档只编了 zfn 调试语料（IR 门与 gdb 探针），不隐含三档发布套件通过；拒绝语料只在 Debug 跑过。
