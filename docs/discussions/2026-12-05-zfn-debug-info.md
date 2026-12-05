@@ -191,10 +191,14 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   计 `cleanup-clone`。因此 cleanup 内声明的变量、cleanup 里的内联参数没有记录；主函数 normal
   body 的记录仍在，外层变量不因这条规则被删除。cleanup body 是 z-dialect 结构，不是普通函数
   行为；支持它需要独立 lexical scope 与重名处理，暂不做。
-- **内联参数**：`dbg_arg_inline` 仍丢。扁平 emitter 发射 `dbg_inline_block` 的子 body，但不发射
+- **内联参数**：`dbg_inline_block`／`dbg_arg_inline` 是 Sema 展开普通 `inline fn`（或
+  `always_inline` 调用）时产生的记录，不是 zfn 自身被 Sema inline；zfn 不能声明为 inline
+  （`tests-reject/rej-zfn-inline.zig`），LLVM 后续内联也不产生 AIR 记录。zfn 调用 inline helper
+  时，helper 的 body 会以 `dbg_inline_block` 进入 zfn AIR（见
+  `tests/inline-helper-resume-in-zfn.zig`）。扁平 emitter 发射该 block 的子 body，但不发射
   `dbg_inline_block` 本身，backend 不会打开内联 scope；此时给内联参数编号会伪造外层函数的
-  formal parameter。普通函数不走这条扁平 emitter，仍由 upstream backend 处理内联参数。要支持
-  zfn 内联参数，需保留 inline scope，属另一套作用域机制。
+  formal parameter，所以 `dbg_arg_inline` 仍丢。普通函数不走这条扁平 emitter，仍由 upstream
+  backend 处理内联参数；要支持 zfn 内联参数，需保留 inline scope，属另一套作用域机制。
 - **词法作用域**：lowering 扁平化 `block`／`loop`／arm；记录挂在 `DW_TAG_subprogram` 上，
   `info locals` 在整个函数列出，不保证 block 级生命周期。
 - **挂起任务**：不承诺 `bt` 显示 parked task，也不建 task 注册表；挂起态至多靠 `z_task` 指针和
