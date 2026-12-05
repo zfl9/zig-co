@@ -318,6 +318,7 @@ const Writer = struct {
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
+            .dbg_param_ptr,
             => try w.writeDbgVar(s, inst),
 
             .struct_field_ptr => try w.writeStructField(s, inst),

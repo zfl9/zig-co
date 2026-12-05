@@ -625,6 +625,7 @@ fn genBody(self: *Self, body: []const Air.Inst.Index) InnerError!void {
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
+            .dbg_param_ptr,
             => try self.airDbgVar(inst),
 
             .call              => try self.airCall(inst, .auto),

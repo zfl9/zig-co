@@ -2774,7 +2774,7 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) Error!void {
             .dbg_empty_stmt            => return,
             .dbg_stmt                  => return cg.airDbgStmt(inst),
             .dbg_inline_block          => try cg.airDbgInlineBlock(inst),
-            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => return cg.airDbgVar(inst),
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => return cg.airDbgVar(inst),
 
             .unwrap_errunion_err => try cg.airErrUnionErr(inst),
             .unwrap_errunion_payload => try cg.airErrUnionPayload(inst),

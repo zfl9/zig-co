@@ -106,9 +106,13 @@ The following tools are kept as on-demand checks and are not in the default gate
 | tool | what it checks |
 |---|---|
 | `sweep.sh` | source-reading gates still go red on doctored inputs, with their own wording; the case registry and runner live in `gates/sweep/`; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
-| `check-zfn-hidden-debug.py` | a lowered zfn's hidden triple carries no debug intrinsic or debug record in Debug or ReleaseSafe, while a named parameter in the same module keeps one |
+| `check-zfn-debug-info.py` | a lowered zfn's user parameters, frame-slot `var`/`const` and hidden `task`/`frame`/`result` are named and homed in the pre-opt IR across Debug/ReleaseSafe/ReleaseFast; a no-reader parameter is absent; `-fstrip` and ReleaseSmall carry no zfn debug record; the ordinary function in the module keeps its parameter |
 | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers in the pre-optimization IR |
 | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0`, and distinct spellings keep distinct object cache keys; run it after an upstream merge |
+
+`probe-zfn-debug.sh` is the end-to-end gdb probe for the zfn debug corpus: it builds
+`tests/zfn-debug-vars.zig`, breaks before and after the yield, and checks the source names/values;
+it skips cleanly when gdb is absent.
 
 Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures and the
 `build-summary` fixture, located relative to the gate that reads them).
@@ -120,7 +124,7 @@ Also here: the two allowlists the gates read, and `testdata/` (the zon fixtures 
 | `source-stamp.sh` | `work/build.sh` and the run engine: the source fingerprint that refuses a stale compiler (sourced) |
 | `dir.sh` | every entry point and every gate that touches a directory: the repository root, the cache tree with its budgets and per-group `flock`s, `ZIG_LOCAL_CACHE_DIR`/`ZIG_GLOBAL_CACHE_DIR`, run directories, scratch and stable working directories, `TMPDIR`, the run lock (sourced; one implementation of the layout contracts in `docs/conventions.md` §1, §4.1, §4.2) |
 | `repo.py` | the Python tools: the repository root (walking up to `.git`), the `work/` path constants, and `anchor()` so no tool depends on the caller's working directory |
-| `pins.py` | `gates/check-{alloc-load,alloc-storage-reach,branch-hint,call-result-load,dispatch-shape,live-across-suspend-reach,param-load,placement-reach,register-value-load,resume-value-load,value-container-load,zcall-frame-transfer,zcall-pc-store,zcall-tail-cancel,zfn-abi-attrs,zfn-hidden-debug}.py`: run the corpus pins in a private log root and prove the run happened; the count gates also sum the counts they print |
+| `pins.py` | `gates/check-{alloc-load,alloc-storage-reach,branch-hint,call-result-load,dispatch-shape,live-across-suspend-reach,param-load,placement-reach,register-value-load,resume-value-load,value-container-load,zcall-frame-transfer,zcall-pc-store,zcall-tail-cancel,zfn-abi-attrs,zfn-debug-info}.py`: run the corpus pins in a private log root and prove the run happened; the count gates also sum the counts they print |
 | `ir_facts.py` | `gates/check-{alloc-load,call-result-load,param-load,register-value-load,resume-value-load,value-container-load}.py`: the pre-optimization LLVM module read as line text -- which line is a load, a store or an alloca (the pointer operand is the one after the comma), a symbol's body, how many instructions name a load's result, the frame's layout (`frame_fields` finds the frame through the entry dispatch, `field_access` counts each field's stores and loads), and the cancel cleanup's shape (`cancel_guard_targets` finds the blocks the cancel arm enters, `reachable_blocks` the subtree under one). One copy, because a regex fixed in one gate does not fix the others |
 | `strip_comments.py` | `instruments/spawn-result.py`: blank out the comments and string literals of Zig source while keeping every byte offset, so a line number found in the blanked text is the line in the file. The one question it answers is "what does this text say once prose is removed"; anything structural comes from `source-ast/` |
 

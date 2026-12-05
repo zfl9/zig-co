@@ -353,6 +353,7 @@ const rows = [_]Row{
     .{ .tag = .dbg_var_ptr, .data_form = .pl_op },
     .{ .tag = .dbg_var_val, .data_form = .pl_op },
     .{ .tag = .dbg_arg_inline, .data_form = .pl_op },
+    .{ .tag = .dbg_param_ptr, .data_form = .pl_op },
     .{ .tag = .select, .data_form = .pl_op, .payload_form = .pl_op_bin },
     .{ .tag = .atomic_rmw, .data_form = .pl_op, .payload_form = .pl_op_atomic_rmw },
     .{ .tag = .mul_add, .data_form = .pl_op, .payload_form = .pl_op_bin },

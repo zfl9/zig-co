@@ -349,6 +349,10 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 
 ### 阶段与计数
 
+- `debug-drop: func=... inst=... name=... reason=...` —— lowering 丢弃一条无法证明 home 的
+  调试记录（`no-home`／`cross-suspend`／`cleanup-clone`／`no-param-pointer`／`no-name`）；它是调试
+  可见性的边界读数，不是运行时行为。记录提升到 prologue 时也进 `debug-dropped`，但会以同一 AIR
+  指令在 prologue 发射，不产生该事件。
 - `plan: func=... air_len=...` 与 `emit: func=... bodies=... suspend_points=...` —— 每个 zfn 体各一行，
   在过滤日志里把一个函数的降层过程括起来。
 - `z-inst-counts: func=... is_zfn=... z_insts=... z_yield=... z_call=... z_task=... z_spawn=... z_resume=... z_cancel=...`

@@ -3583,7 +3583,7 @@ fn genBodyInner(f: *Function, body: []const Air.Inst.Index) Error!void {
 
             .dbg_stmt => try airDbgStmt(f, inst),
             .dbg_empty_stmt => try airDbgEmptyStmt(f, inst),
-            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => try airDbgVar(f, inst),
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => try airDbgVar(f, inst),
 
             .float_from_int,
             .int_from_float,

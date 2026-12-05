@@ -1589,7 +1589,7 @@ pub fn serveSlotReads(
 /// placement path and forgotten in the other.
 pub fn isEmittedRead(self: SlotLoads, def: Air.Inst.Index, user: Air.Inst.Index) bool {
     const use_tag = AirView.tagOf(self.sema, user);
-    if (TagSets.emitsNothing(use_tag)) return false;
+    if (TagSets.isDebugRecord(use_tag)) return false;
     if (self.tables.store_filled.contains(user)) return false;
     if (use_tag == .br and InstView.dataAs(self.sema, user, .br).block_inst == def) return false;
     return true;

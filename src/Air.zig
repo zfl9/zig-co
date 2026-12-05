@@ -482,6 +482,11 @@ pub const Inst = struct {
         dbg_var_val,
         /// Same as `dbg_var_val` except the local is an inline function argument.
         dbg_arg_inline,
+        /// A zfn user parameter. The operand is a pointer to the parameter's frame slot; the
+        /// payload is the source name. Unlike `dbg_var_ptr`, this names a formal parameter, so
+        /// `info args` shows it. The zfn ABI carries user parameters in the frame, not in the
+        /// machine signature, so the backend cannot build this record from `.arg` (`airArg`).
+        dbg_param_ptr,
         /// ?T => bool
         /// Result type is always bool.
         /// Uses the `un_op` field.
@@ -1844,6 +1849,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         .dbg_var_ptr,
         .dbg_var_val,
         .dbg_arg_inline,
+        .dbg_param_ptr,
         .store,
         .store_safe,
         .atomic_store_unordered,
@@ -2074,6 +2080,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .dbg_var_ptr,
         .dbg_var_val,
         .dbg_arg_inline,
+        .dbg_param_ptr,
         .ret,
         .ret_safe,
         .ret_load,

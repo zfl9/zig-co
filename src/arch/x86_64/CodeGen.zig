@@ -86577,14 +86577,14 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
                     .data = .{ .ip_index = old_inline_func },
                 });
             },
-            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => |air_tag| if (!cg.mod.strip) {
+            .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => |air_tag| if (!cg.mod.strip) {
                 const pl_op = air_datas[@intFromEnum(inst)].pl_op;
                 const air_name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
                 const op_ty = cg.typeOf(pl_op.operand);
                 const local_ty = switch (air_tag) {
                     else => unreachable,
                     .dbg_var_ptr => op_ty.childType(zcu),
-                    .dbg_var_val, .dbg_arg_inline => op_ty,
+                    .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => op_ty,
                 };
                 var ops = try cg.tempsFromOperands(inst, .{pl_op.operand});
                 var mcv = ops[0].tracking(cg).short;
@@ -86605,7 +86605,7 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
                     .name = switch (air_name) {
                         .none => switch (air_tag) {
                             else => unreachable,
-                            .dbg_arg_inline => .none,
+                            .dbg_arg_inline, .dbg_param_ptr => .none,
                         },
                         else => try cg.addString(air_name.toSlice(cg.air)),
                     },
@@ -178028,13 +178028,13 @@ fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue
     assert(!cg.mod.strip);
     _ = switch (air_tag) {
         else => unreachable,
-        .arg, .dbg_var_val, .dbg_arg_inline => switch (mcv) {
+        .arg, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => switch (mcv) {
             .none, .unreach, .dead, .elementwise_args, .reserved_frame, .air_ref => unreachable,
             .immediate => |imm| if (std.math.cast(u32, imm)) |small| try cg.addInst(.{
                 .tag = .pseudo,
                 .ops = switch (air_tag) {
                     else => unreachable,
-                    .arg, .dbg_arg_inline => .pseudo_dbg_arg_i_u,
+                    .arg, .dbg_arg_inline, .dbg_param_ptr => .pseudo_dbg_arg_i_u,
                     .dbg_var_val => .pseudo_dbg_var_i_u,
                 },
                 .data = .{ .i = .{ .i = small } },
@@ -178042,7 +178042,7 @@ fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue
                 .tag = .pseudo,
                 .ops = switch (air_tag) {
                     else => unreachable,
-                    .arg, .dbg_arg_inline => .pseudo_dbg_arg_i_64,
+                    .arg, .dbg_arg_inline, .dbg_param_ptr => .pseudo_dbg_arg_i_64,
                     .dbg_var_val => .pseudo_dbg_var_i_64,
                 },
                 .data = .{ .i64 = imm },
@@ -178051,7 +178051,7 @@ fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue
                 .tag = .pseudo,
                 .ops = switch (air_tag) {
                     else => unreachable,
-                    .arg, .dbg_arg_inline => .pseudo_dbg_arg_fa,
+                    .arg, .dbg_arg_inline, .dbg_param_ptr => .pseudo_dbg_arg_fa,
                     .dbg_var_val => .pseudo_dbg_var_fa,
                 },
                 .data = .{ .fa = frame_addr },
@@ -178063,7 +178063,7 @@ fn genLocalDebugInfo(cg: *CodeGen, air_tag: Air.Inst.Tag, ty: Type, mcv: MCValue
                     .tag = .pseudo,
                     .ops = switch (air_tag) {
                         else => unreachable,
-                        .arg, .dbg_arg_inline => .pseudo_dbg_arg_m,
+                        .arg, .dbg_arg_inline, .dbg_param_ptr => .pseudo_dbg_arg_m,
                         .dbg_var_val => .pseudo_dbg_var_m,
                     },
                     .data = .{ .x = .{

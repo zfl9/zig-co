@@ -2667,15 +2667,21 @@ pub const Object = struct {
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, Type.void));
                 }
 
-                if (fn_info.cc == .auto and zcu.comp.config.any_error_tracing) {
-                    // Stack trace pointer.
+                if (!fn_info.is_zfn and fn_info.cc == .auto and zcu.comp.config.any_error_tracing) {
+                    // Stack trace pointer. A zfn's source signature has no such parameter; its
+                    // machine ABI carries one, but the DWARF subroutine type describes the source
+                    // signature the user wrote.
                     debug_param_types.appendAssumeCapacity(try o.lowerDebugType(pt, .fromInterned(.ptr_usize_type)));
                 }
 
-                // z-dialect: lowered zfns lower only the trailing (task,frame,result), matching the
-                // prototype.
+                // z-dialect: a zfn's DWARF subroutine type is its source signature -- the user
+                // parameters -- not the machine prototype's trailing (task, frame, result) triple.
+                // The triple is exposed as named locals, never formal parameters. Ordinary
+                // functions lower every parameter here (hidden_start is their full count).
                 const hidden_start = Type.zAbiHiddenStart(fn_info.is_zfn, fn_info.param_types.len);
-                for (hidden_start..fn_info.param_types.len) |i| {
+                const first_param: usize = if (fn_info.is_zfn) 0 else hidden_start;
+                const last_param: usize = if (fn_info.is_zfn) hidden_start else fn_info.param_types.len;
+                for (first_param..last_param) |i| {
                     const param_ty = Type.fromInterned(fn_info.param_types.get(ip)[i]);
                     if (!param_ty.hasRuntimeBitsIgnoreComptime(zcu)) continue;
 
@@ -4868,6 +4874,9 @@ pub const FuncGen = struct {
     args: []const Builder.Value,
     arg_index: u32,
     arg_inline_index: u32,
+    /// The formal-parameter ordinal of the next lowered-zfn user parameter record. The records are
+    /// laid down in declaration order by the prologue, so a dense counter is the ordinal.
+    z_debug_param_index: u32 = 0,
     /// z-dialect: zfn functions (FuncType.is_zfn). Prototypes/args hold only the trailing
     /// (task,frame,result); leading user args still exist in AIR, lowering gives undef.
     is_zfn: bool = false,
@@ -5304,6 +5313,7 @@ pub const FuncGen = struct {
                 .dbg_var_ptr => try self.airDbgVarPtr(inst),
                 .dbg_var_val => try self.airDbgVarVal(inst, false),
                 .dbg_arg_inline => try self.airDbgVarVal(inst, true),
+                .dbg_param_ptr => try self.airDbgParamPtr(inst),
 
                 .c_va_arg => try self.airCVaArg(inst),
                 .c_va_copy => try self.airCVaCopy(inst),
@@ -7520,6 +7530,12 @@ pub const FuncGen = struct {
         const operand = try self.resolveInst(pl_op.operand);
         const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
         const ptr_ty = self.typeOf(pl_op.operand);
+        // A record the prologue synthesizes (the hidden triple) has no preceding `dbg_stmt`, so
+        // the location would be empty and LLVM rejects the intrinsic. Source records still use the
+        // statement line; only the empty location falls back to the function entry.
+        const old_location = self.wip.debug_location;
+        defer self.wip.debug_location = old_location;
+        if (self.prev_dbg_line == 0) self.wip.debug_location = try self.entryDebugLocation();
 
         const debug_local_var = try o.builder.debugLocalVar(
             try o.builder.metadataString(name.toSlice(self.air)),
@@ -7552,13 +7568,28 @@ pub const FuncGen = struct {
         const operand = try self.resolveInst(pl_op.operand);
         const operand_ty = self.typeOf(pl_op.operand);
         const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
+        const zcu = pt.zcu;
 
+        const old_location = self.wip.debug_location;
+        defer self.wip.debug_location = old_location;
+        if (self.prev_dbg_line == 0) self.wip.debug_location = try self.entryDebugLocation();
+
+        // The zfn hidden task parameter is erased to `*anyopaque` for the ABI. The synthesized
+        // `task` local should show the real Task type, which LLVM keeps in a variable; the source
+        // has no other local with this exact erased-pointer shape. This is a type choice only: the
+        // operand value is the same pointer.
+        const debug_ty = if (self.is_zfn and std.mem.eql(u8, name.toSlice(self.air), "task") and
+            operand_ty.zigTypeTag(zcu) == .pointer and operand_ty.childType(zcu).zigTypeTag(zcu) == .@"opaque")
+        blk: {
+            const task_ty = zcu.zTaskType() orelse break :blk operand_ty;
+            break :blk try pt.singleMutPtrType(Type.fromInterned(task_ty));
+        } else operand_ty;
         const debug_local_var = if (is_arg) try o.builder.debugParameter(
             try o.builder.metadataString(name.toSlice(self.air)),
             self.file,
             self.scope,
             self.prev_dbg_line,
-            try o.lowerDebugType(pt, operand_ty),
+            try o.lowerDebugType(pt, debug_ty),
             arg_no: {
                 self.arg_inline_index += 1;
                 break :arg_no self.arg_inline_index;
@@ -7568,10 +7599,9 @@ pub const FuncGen = struct {
             self.file,
             self.scope,
             self.prev_dbg_line,
-            try o.lowerDebugType(pt, operand_ty),
+            try o.lowerDebugType(pt, debug_ty),
         );
 
-        const zcu = pt.zcu;
         const owner_mod = self.ng.ownerModule();
         if (isByRef(operand_ty, zcu)) {
             _ = try self.wip.callIntrinsic(
@@ -7586,9 +7616,11 @@ pub const FuncGen = struct {
                 },
                 "",
             );
-        } else if (owner_mod.optimize_mode == .Debug and !self.is_naked) {
+        } else if (!self.is_zfn and owner_mod.optimize_mode == .Debug and !self.is_naked) {
             // We avoid taking this path for naked functions because there's no guarantee that such
             // functions even have a valid stack pointer, making the `alloca` + `store` unsafe.
+            // A lowered zfn has the same prohibition for a different reason: its debug values must
+            // not create a stack slot, so every value record goes through `dbg.value` even in Debug.
 
             const alignment = operand_ty.abiAlignment(zcu).toLlvm();
             const alloca = try self.buildAlloca(operand.typeOfWip(&self.wip), alignment);
@@ -7619,6 +7651,63 @@ pub const FuncGen = struct {
                 "",
             );
         }
+        return .none;
+    }
+
+    /// The source location of the function's opening brace. The backend's `airArg` builds the
+    /// same location inline; parameter records and synthesized entry locals need it without an
+    /// AIR `dbg_stmt` in front of them.
+    fn entryDebugLocation(self: *FuncGen) !@TypeOf(self.wip.debug_location) {
+        const zcu = self.ng.pt.zcu;
+        const func = zcu.funcInfo(zcu.navValue(self.ng.nav_index).toIntern());
+        return .{ .location = .{
+            .line = zcu.navSrcLine(func.owner_nav) + func.lbrace_line + 1,
+            .column = func.lbrace_column + 1,
+            .scope = self.scope,
+            .inlined_at = .none,
+        } };
+    }
+
+    fn airDbgParamPtr(self: *FuncGen, inst: Air.Inst.Index) !Builder.Value {
+        const o = self.ng.object;
+        const pt = self.ng.pt;
+        const zcu = pt.zcu;
+        const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
+        const operand = try self.resolveInst(pl_op.operand);
+        const ptr_ty = self.typeOf(pl_op.operand);
+        const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
+
+        const func = zcu.funcInfo(zcu.navValue(self.ng.nav_index).toIntern());
+        const lbrace_line = zcu.navSrcLine(func.owner_nav) + func.lbrace_line + 1;
+        const old_location = self.wip.debug_location;
+        defer self.wip.debug_location = old_location;
+        self.wip.debug_location = try self.entryDebugLocation();
+        self.z_debug_param_index += 1;
+        const debug_parameter = try o.builder.debugParameter(
+            try o.builder.metadataString(name.toSlice(self.air)),
+            self.file,
+            self.scope,
+            lbrace_line,
+            try o.lowerDebugType(pt, ptr_ty.childType(zcu)),
+            self.z_debug_param_index,
+        );
+
+        // LLVM drops a `dbg.declare` of a non-alloca address on a formal parameter, and the
+        // parameter's home is a frame field pointer. State the value instead: the pointer is the
+        // address of the slot and `DW_OP_deref` makes the debugger read the slot's contents. This
+        // is the same location the declare meant, without asking LLVM to keep the declaration.
+        _ = try self.wip.callIntrinsic(
+            .normal,
+            .none,
+            .@"dbg.value",
+            &.{},
+            &.{
+                (try self.wip.debugValue(operand)).toValue(),
+                debug_parameter.toValue(),
+                (try o.builder.debugExpression(&.{DW.OP.deref})).toValue(),
+            },
+            "",
+        );
         return .none;
     }
 

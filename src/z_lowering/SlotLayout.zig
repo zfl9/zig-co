@@ -538,7 +538,7 @@ const Placement = union(enum) {
             // the segment that delivers it. Asking the same set here that `SpillAnalysis.analyze` and
             // `serveReads` ask keeps the five placement sites agreeing on what a laid-down reader is:
             // a value held in the frame for a dropped record would take a slot no emitted instruction reads.
-            if (TagSets.emitsNothing(AirView.tagOf(emission_order.sema, user))) continue;
+            if (TagSets.isDebugRecord(AirView.tagOf(emission_order.sema, user))) continue;
             // The result is delivered by the segment that resumes past the z instruction, and the reads
             // that share that segment never see a suspension between the two. A read a loop carries back
             // does, even though it is written down in this same segment: the z instruction's own earlier
@@ -592,7 +592,7 @@ const Placement = union(enum) {
             if (user == container_inst) continue;
             // Same filter, same reason as `zInstResultStaysInSegment`: a dropped record is no
             // laid-down reader the slot exists for.
-            if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
+            if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
             try readers.append(gpa, user);
         }
         // The target index is the delivery side: writing the container's slot by branching to it is not

@@ -70,6 +70,16 @@ call_result_frame_requests: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 /// continuation past that root never runs it. The delivery re-reads the frame field only when
 /// this table has no entry for the parameter (see `Emitter.emitDeliveryRoot`).
 param_entry_load: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The field pointer `rewriteParamReaders` built for a parameter's frame slot, keyed by its `.arg`
+/// instruction. A parameter with no emitted reader has no entry: the debug pass does not create a
+/// pointer just to name it, so its formal parameter record is skipped.
+param_field_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// The prologue slot pointer `emitSpills` built for a spilled definition. A debug value record
+/// whose definition is parked across a suspension names this pointer instead of the value.
+spill_slot_ptr: std.AutoHashMapUnmanaged(Air.Inst.Index, Air.Inst.Index) = .empty,
+/// Debug records `emitDebugInfo` decided not to lay down. The emitter skips them; the set is the
+/// reason the record is absent, not a second placement decision.
+debug_dropped: std.AutoHashMapUnmanaged(Air.Inst.Index, void) = .empty,
 /// The `.alloc` instructions the body tree holds, i.e. the ones Sema wrote inside a body: this
 /// list is collected from the body member tables before the frame is laid out. Two kinds of
 /// `.alloc` are never here, both because they belong to no body.
@@ -147,6 +157,9 @@ pub fn deinit(self: *PlanTables, gpa: std.mem.Allocator) void {
     self.call_result_frame.deinit(gpa);
     self.call_result_frame_requests.deinit(gpa);
     self.param_entry_load.deinit(gpa);
+    self.param_field_ptr.deinit(gpa);
+    self.spill_slot_ptr.deinit(gpa);
+    self.debug_dropped.deinit(gpa);
     self.alloc_insts.deinit(gpa);
     self.alloc_frame.deinit(gpa);
     self.alloc_forwarded_loads.deinit(gpa);

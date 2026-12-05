@@ -650,6 +650,17 @@ const BodyEmission = struct {
         try body_prologue.serveCallResultReads();
         try body_prologue.serveYieldReads(self.params.task);
         try body_prologue.serveZeroWidthReads();
+        // Debug metadata is the last read of the finished storage decisions. A stripped module
+        // emits none of it, and the prologue adds no runtime material (see `emitDebugInfo`).
+        const zcu = pt.zcu;
+        const mod = requirePresent(
+            zcu.navFileScope(zcu.funcInfo(self.func_index).owner_nav).mod,
+            "a zfn body without an owner module: func={d}",
+            .{@intFromEnum(self.func_index)},
+        );
+        if (!mod.strip) {
+            try body_prologue.emitDebugInfo();
+        }
     }
 
     /// Lay down the entry dispatch, the recursive body walk and the yield/done exit pair. The

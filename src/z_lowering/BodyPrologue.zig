@@ -8,6 +8,7 @@ const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
 const InstView = @import("./InstView.zig");
+const InstWriter = @import("./InstWriter.zig");
 const AirWriter = @import("./AirWriter.zig");
 const CallSite = @import("./CallSite.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
@@ -112,6 +113,7 @@ fn rewriteParamReaders(
     // All placements share the one field pointer; the loads differ only in where they run.
     const field_ptr = try FrameLayout.emitParamFieldPtr(self.pt, self.writer, self.frame_ptr_inst, arg_inst, field);
     try self.emitted_body.append(self.gpa, field_ptr);
+    try self.tables.param_field_ptr.put(self.gpa, arg_inst, field_ptr);
     const arg_ty = InstView.dataAs(self.sema, arg_inst, .arg).ty.toType();
     const outcome = try engine.insertSlotLoads(.{
         .def = arg_inst,
@@ -665,6 +667,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             slot,
         );
         try self.emitted_body.append(self.gpa, slot_ptr);
+        try self.tables.spill_slot_ptr.put(self.gpa, def, slot_ptr);
         const store = try self.writer.appendStore(slot_ptr.toRef(), def.toRef());
         AirWriter.logAllocStore(self.sema, def.toRef(), .spill_def);
         try self.store_by_def.set(self.gpa, def, store);
@@ -681,7 +684,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
             alwaysAssert(self.emission_order.pos_of.contains(user), "a read the users index reported has no node", .{});
             // A record the emitter lays no instruction down for takes no load, and `SpillAnalysis.analyze`
             // derived the set without it; `serveReads` skips the same set.
-            if (TagSets.emitsNothing(AirView.tagOf(self.sema, user))) continue;
+            if (TagSets.isDebugRecord(AirView.tagOf(self.sema, user))) continue;
             if (!SuspensionGraph.liveAcrossSuspend(self.graph, &self.emission_order.pos_of, .register_value, def, user)) continue;
             try readers.append(self.gpa, user);
         }
@@ -1113,4 +1116,214 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
     );
     try self.emitted_body.appendSlice(self.gpa, &access.insts());
     return access.state_ptr_inst;
+}
+
+/// Lay down the debug metadata the lowered body can prove a home for.
+///
+/// This phase is placement-blind: it reads the storage decisions above and never adds a load, a
+/// slot or a store. A source `var` names its existing stack alloca or the frame field pointer the
+/// prologue built; a source `const` names a constant, the storage behind its load, a spill slot a
+/// real reader forced, or an emitted value in the same segment. A record without such a home is
+/// dropped and counted, because naming a value the body cannot keep would reach the backend as a
+/// dangling reference. The hidden triple is exposed as three named locals over values the prologue
+/// already laid down; it does not become a formal parameter.
+pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
+    try self.emitParamDebugRecords();
+    try self.emitHiddenDebugRecords();
+    for (self.emission_order.order.items) |inst| {
+        switch (AirView.tagOf(self.sema, inst)) {
+            .dbg_var_ptr => try self.homeVarRecord(inst),
+            .dbg_var_val => try self.homeValueRecord(inst),
+            else => {},
+        }
+    }
+    return;
+}
+
+fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
+    for (self.params.user_param_insts.items) |arg_inst| {
+        const field_ptr = self.tables.param_field_ptr.get(arg_inst) orelse {
+            log.debug("debug-drop: func={d} inst={d} name={s} reason=no-param-pointer", .{
+                @intFromEnum(self.func_index),                     @intFromEnum(arg_inst),
+                self.paramSourceName(arg_inst) orelse "<unnamed>",
+            });
+            continue;
+        };
+        const name = self.paramSourceName(arg_inst) orelse {
+            log.debug("debug-drop: func={d} inst={d} name=<unnamed> reason=no-name", .{
+                @intFromEnum(self.func_index), @intFromEnum(arg_inst),
+            });
+            continue;
+        };
+        const name_nts = try self.sema.appendAirString(name);
+        const record = try self.writer.appendInst(.{ .tag = .dbg_param_ptr, .data = .{ .pl_op = .{
+            .payload = @intFromEnum(name_nts),
+            .operand = field_ptr.toRef(),
+        } } });
+        try self.emitted_body.append(self.gpa, record);
+    }
+}
+
+fn emitHiddenDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
+    try self.appendHiddenDebugRecord("task", self.params.task.toRef());
+    try self.appendHiddenDebugRecord("frame", self.frame_ptr_inst.toRef());
+    if (self.result_ptr) |result_ptr| try self.appendHiddenDebugRecord("result", result_ptr.ref);
+}
+
+fn appendHiddenDebugRecord(self: *BodyPrologue, name: []const u8, operand: Air.Inst.Ref) FailureChannel.Error!void {
+    const name_nts = try self.sema.appendAirString(name);
+    const record = try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
+        .payload = @intFromEnum(name_nts),
+        .operand = operand,
+    } } });
+    try self.emitted_body.append(self.gpa, record);
+}
+
+fn homeVarRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {
+    if (try self.dropCleanupRecord(inst)) return;
+    const operand = InstView.dataAs(self.sema, inst, .pl_op).operand.toIndexAllowNone() orelse {
+        try self.dropDebugRecord(inst, "no-home");
+        return;
+    };
+    if (self.isProloguePointer(operand)) {
+        try self.hoistDebugRecord(inst);
+        return;
+    }
+    if (!self.homeDominates(operand, inst)) {
+        try self.dropDebugRecord(inst, "cross-suspend");
+        return;
+    }
+}
+
+fn homeValueRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {
+    if (try self.dropCleanupRecord(inst)) return;
+    const pl_op = InstView.dataAs(self.sema, inst, .pl_op);
+    // A value the frontend already folded is a constant; `dbg.value` can name it without storage,
+    // and it is valid on every drive, so the record belongs in the prologue.
+    if ((try AirView.of(self.sema).value(pl_op.operand, self.pt)) != null) {
+        try self.hoistDebugRecord(inst);
+        return;
+    }
+    const operand = pl_op.operand.toIndexAllowNone() orelse {
+        try self.dropDebugRecord(inst, "no-home");
+        return;
+    };
+    const operand_tag = AirView.tagOf(self.sema, operand);
+    // A load has a stable address behind it. The const is immutable, so naming that storage is
+    // equivalent to naming the loaded value, and the storage outlives the load.
+    if (operand_tag == .load) {
+        const ptr = InstView.dataAs(self.sema, operand, .ty_op).operand;
+        // A pointer that is an instruction must dominate the record; an interned pointer names
+        // stable storage (a global or a constant address) and needs no position.
+        if (ptr.toIndexAllowNone()) |ptr_inst| {
+            if (!self.homeDominates(ptr_inst, inst)) {
+                try self.dropDebugRecord(inst, "cross-suspend");
+                return;
+            }
+        }
+        try self.retagValueRecord(inst, ptr);
+        if (ptr.toIndexAllowNone()) |ptr_inst| {
+            if (self.isProloguePointer(ptr_inst)) try self.hoistDebugRecord(inst);
+        }
+        return;
+    }
+    if (self.tables.spill_slot_ptr.get(operand)) |slot_ptr| {
+        try self.retagValueRecord(inst, slot_ptr.toRef());
+        try self.hoistDebugRecord(inst);
+        return;
+    }
+    if (self.isHiddenParam(operand)) {
+        try self.hoistDebugRecord(inst);
+        return;
+    }
+    if (!self.isEmittedValue(operand)) {
+        try self.dropDebugRecord(inst, "no-home");
+        return;
+    }
+    if (!self.anchorDominates(operand, inst)) {
+        try self.dropDebugRecord(inst, "cross-suspend");
+        return;
+    }
+}
+
+fn retagValueRecord(self: *BodyPrologue, inst: Air.Inst.Index, ptr: Air.Inst.Ref) FailureChannel.Error!void {
+    const pl_op = InstView.dataAs(self.sema, inst, .pl_op);
+    InstWriter.setTag(self.sema, inst, .dbg_var_ptr);
+    InstWriter.setData(self.sema, inst, .pl_op, .{ .payload = pl_op.payload, .operand = ptr });
+}
+
+fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!bool {
+    const body_id = self.emission_order.bodyOfInst(inst);
+    switch (self.emission_order.cleanupOwner(body_id)) {
+        .not_cleanup => return false,
+        .body => {
+            try self.dropDebugRecord(inst, "cleanup-clone");
+            return true;
+        },
+    }
+}
+
+fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8) FailureChannel.Error!void {
+    try self.tables.debug_dropped.put(self.gpa, inst, {});
+    log.debug("debug-drop: func={d} inst={d} name={s} reason={s}", .{
+        @intFromEnum(self.func_index), @intFromEnum(inst), self.debugRecordName(inst), reason,
+    });
+}
+
+fn isProloguePointer(self: *BodyPrologue, operand: Air.Inst.Index) bool {
+    if (self.emission_order.pos_of.contains(operand)) return false;
+    return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null;
+}
+
+/// Move a record whose home is function-level prologue material to the prologue. The address is
+/// valid on every drive, and a declaration left at the source position would cover only the
+/// segment that first ran it: a resume enters through the dispatch at a continuation, so gdb would
+/// lose a frame-slot local right after the first `@yield`. The record remains the same AIR
+/// instruction; the emitter skips it where it stood and the prologue copy keeps its position.
+fn hoistDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {
+    try self.tables.debug_dropped.put(self.gpa, inst, {});
+    try self.emitted_body.append(self.gpa, inst);
+}
+
+fn homeDominates(self: *BodyPrologue, operand: Air.Inst.Index, record: Air.Inst.Index) bool {
+    if (self.emission_order.pos_of.contains(operand)) return self.anchorDominates(operand, record);
+    // Material this phase's predecessors appended (a frame field pointer, a spill slot pointer)
+    // is laid down before the body walk, so it dominates every body member by construction.
+    return std.mem.indexOfScalar(Air.Inst.Index, self.emitted_body.items, operand) != null;
+}
+
+fn anchorDominates(self: *BodyPrologue, anchor: Air.Inst.Index, record: Air.Inst.Index) bool {
+    return self.graph.anchorReachesInSegment(&self.emission_order.pos_of, anchor, record);
+}
+
+fn isEmittedValue(self: *BodyPrologue, inst: Air.Inst.Index) bool {
+    const tag = AirView.tagOf(self.sema, inst);
+    if (tag == .arg) return self.isHiddenParam(inst);
+    if (tag == .alloc) return self.layout.alloc_stack.contains(inst);
+    if (!self.emission_order.pos_of.contains(inst)) return false;
+    if (tag == .load) return !self.tables.alloc_forwarded_loads.contains(inst);
+    return TagSets.isRegisterValue(tag);
+}
+
+fn isHiddenParam(self: *BodyPrologue, inst: Air.Inst.Index) bool {
+    return inst == self.params.task or inst == self.params.frame or inst == self.params.result;
+}
+
+fn debugRecordName(self: *BodyPrologue, inst: Air.Inst.Index) []const u8 {
+    const pl_op = InstView.dataAs(self.sema, inst, .pl_op);
+    const name: Air.NullTerminatedString = @enumFromInt(pl_op.payload);
+    return name.toSlice(AirView.of(self.sema));
+}
+
+fn paramSourceName(self: *BodyPrologue, arg_inst: Air.Inst.Index) ?[]const u8 {
+    const zcu = self.pt.zcu;
+    const func = zcu.funcInfo(self.func_index);
+    const func_zir = func.zir_body_inst.resolveFull(&zcu.intern_pool) orelse return null;
+    const file = zcu.fileByIndex(func_zir.file);
+    const zir = &(file.zir orelse return null);
+    const param_index = InstView.dataAs(self.sema, arg_inst, .arg).zir_param_index;
+    const param_body = zir.getParamBody(func_zir.inst);
+    if (param_index >= param_body.len) return null;
+    const name = zir.getParamName(param_body[param_index]) orelse return null;
+    return zir.nullTerminatedString(name);
 }

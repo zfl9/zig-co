@@ -571,6 +571,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
+            .dbg_param_ptr,
             .is_null,
             .is_non_null,
             .is_null_ptr,

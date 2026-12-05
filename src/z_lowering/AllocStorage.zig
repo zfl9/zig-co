@@ -216,11 +216,12 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
         .slice_len,
         => .carrier_field,
 
-        // Debug records name a value the flattening drops: the emitter lays no instruction down
-        // for them (`emits_nothing`), so no read of the local survives.
+        // Debug records are metadata: they may keep a name and an address in the emitted body, but
+        // they neither observe nor write the local's bytes, so no read of the local survives.
         .dbg_var_ptr,
         .dbg_var_val,
         .dbg_arg_inline,
+        .dbg_param_ptr,
         => .silent,
 
         // The verdict depends on the tracked state, so the per-tag table below answers it: a cell
@@ -811,7 +812,7 @@ test "the local use role table separates pointer predicates from value predicate
         try std.testing.expectEqual(@as(?UseRole, .carrier_field), useRole(tag));
     }
     // A dropped debug record reads nothing: the emitter lays no instruction down for it.
-    for ([_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline }) |tag| {
+    for ([_]Air.Inst.Tag{ .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr }) |tag| {
         try std.testing.expectEqual(@as(?UseRole, .silent), useRole(tag));
     }
     // The table is total over the enum; a tag added upstream lands on the `else` (escape) branch

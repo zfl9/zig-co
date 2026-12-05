@@ -72,6 +72,7 @@ EVENTS = {
     "register-value-load",
     "resume-value-load",
     "call-result-load",
+    "debug-drop",
     "spill-rewrite",
     "spawn-refusal",
     "store-of-alloc",
@@ -131,6 +132,7 @@ FIELD_KEYS = {
     "cap",
     # failure / self-check
     "reason",
+    "name",
     "failure_class",
     "failure_detail",
     "err",

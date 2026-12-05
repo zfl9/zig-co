@@ -1559,6 +1559,7 @@ fn genBody(func: *Func, body: []const Air.Inst.Index) InnerError!void {
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
+            .dbg_param_ptr,
             => try func.airDbgVar(inst),
 
             .dbg_inline_block => try func.airDbgInlineBlock(inst),
@@ -5260,7 +5261,7 @@ fn genVarDbgInfo(
             try dwarf.genLocalDebugInfo(switch (tag) {
                 else => unreachable,
                 .dbg_var_ptr, .dbg_var_val => .local_var,
-                .dbg_arg_inline => .local_arg,
+                .dbg_arg_inline, .dbg_param_ptr => .local_arg,
             }, name, ty, loc);
         },
         .plan9 => {},

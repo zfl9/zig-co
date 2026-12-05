@@ -786,3 +786,67 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |
 | call result 的读回 load 落点漂移 | `call-result-load` 门（`check-call-result-load.py`：十五个 pin 的 IR load 数、读者归属与 `(readers, loads, anchor_kind)`，另按形状钉 preheader／兄弟臂／单 reader／dispatch 共享／block 与父体的覆盖与拒绝／恢复点（`delivery`）的共享；结果指针按存储而非 LLVM IR 的 SSA 名匹配）＋ `tests/zfn-call-result-load-*`；`BodyPrologue.serveCallResultReads` 的三挡位分支与 `SlotLoads.groupReaders`／`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader`／`SlotLoads.preheaderFor` 的判据 |
 | 容器／`alloc` 的读回 load 落点漂移 | `value-container-load` 门读自身事件与两挡 IR；`alloc-load` 门读 `alloc-load` 与七例 IR（同 body、子体、环 preheader、环内 store、两处 call 反例）；两者与 `value-container-placement`／`alloc-placement` 成对 |
+
+## 2. 改调试记录
+
+> 触发条件：动 zfn 的参数/局部调试信息、`dbg_param_ptr`、`airDbgVarPtr`／`airDbgVarVal`、
+> `lowerDebugType` 的 zfn 分支，或调试门 `check-zfn-debug-info.py`。
+
+### 2.1 硬约束
+
+- **只加元数据**：不新增帧 slot、栈 alloca、load、store 或运行时指令；`-fstrip` 与
+  `ReleaseSmall` 构建必须与加这套信息之前的 AIR／LLVM IR／机器码逐字节一致。改调试记录时先用
+  改前/改后编译器各编一次 `-fstrip`，比较 pre-opt IR、`.text` 与 `.eh_frame`；任何差异先归因到
+  具体记录/指针，不能改基线。
+- **单一开关**：是否生成记录只看 `mod.strip`；Debug／ReleaseSafe／ReleaseFast 是正例，
+  ReleaseSmall 与 `-fstrip` 是负例。`Config.resolve` 的 `root_error_tracing` 在 strip 时为 false，
+  所以比较 strip 与非 strip 的 `.text` 时必须同时加 `-fno-error-tracing`，否则差异来自上游的
+  trace 策略，不是调试信息。
+- **home 规则**：`var` 用已有栈 alloca 或帧槽；`const` 按常量 → load 的存储 → spill slot →
+  同段已发射 def 顺序选；无 home 丢弃并计数。记录不参与放置（`TagSets.isDebugRecord`），槽与
+  load 的读者集合不能因记录改变。
+- **帧槽 home 提升**：帧槽上的 `var`／有存储的 `const` 记录在 prologue 复用同一条 AIR 记录
+  （原位置进 `debug_dropped`）。resume 从 continuation 进入，声明处的 location range 不覆盖第二次
+  drive；栈 alloca home 仍留在声明处。
+- **zfn 值记录不走 Debug alloca**：`airDbgVarVal` 对 `is_zfn` 一律 `dbg.value`；否则 Debug
+  构建会给值建 `alloca`＋`store`，直接违反上面的存储约束。
+
+### 2.2 DWARF 形状
+
+- 用户参数：lowering 追加 `dbg_param_ptr`，backend 用 `debugParameter`＋
+  `dbg.value(slot pointer, DW_OP_deref)`。LLVM 会丢弃非 alloca 地址上的 formal `dbg.declare`；
+  `DW_OP_deref` 让 gdb 读槽里的值。`arg_no` 按记录顺序从 1 递增。
+- `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 三参不作为源码
+  参数；否则 formal `arg` 与机器实参错位，LLVM 会丢掉用户参数。
+- hidden `task`／`frame`／`result` 是具名 local（`arg` 为 0），不是 formal parameter。`task` 的
+  debug 类型修正为真实 `*Task`；`frame` 用 `p (*frame)`／`p frame[0]` 按 slot 位置读字段。
+- `task` 若在源码里从未被使用，LLVM 可能不给这个未使用实参保留 location，`p task` 报
+  `No symbol`；这是边界，不为了它新增 slot 或真实 use。写了 `@task()` 的 zfn 正常。
+- 内联参数 `dbg_arg_inline` 仍丢；cleanup 克隆记录丢弃；词法作用域扁平化，不承诺 block 级
+  生命周期。
+
+### 2.3 同步面
+
+| 位置 | 同步内容 |
+|---|---|
+| `src/Air.zig` | 新 tag；`typeOfIndex`／`mustLower` 的分组 |
+| `src/z_lowering/InstSchema.zig` | 新 tag 的 `.pl_op` 行 |
+| `src/z_lowering/TagSets.zig` | `count`；`debug_record`／`emitted_debug_record`／`emits_nothing`／`reads_nothing`／`non_register`；镜像表与 comptime 审计 |
+| `src/z_lowering/PlanTables.zig` | `param_field_ptr`、`spill_slot_ptr`、`debug_dropped` 的 deinit 与填充 |
+| `src/z_lowering/BodyPrologue.zig` | `emitDebugInfo`、home 选择、提升、drop 计数 |
+| `src/z_lowering/BodyPipeline.zig` | `mod.strip` 下不调用 `emitDebugInfo` |
+| `src/z_lowering/Emitter.zig` | debug 记录的保留/丢弃臂 |
+| `src/z_lowering/AllocStorage.zig` | 新记录保持 `silent` |
+| `src/codegen/llvm.zig` | `airDbgParamPtr`、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表、task 类型 |
+| `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
+| `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |
+| `work/gates/check-zfn-debug-info.py` | 三种正例与两种负例；参数/local/hidden 的断言 |
+| `work/probe-zfn-debug.sh` | gdb 端到端名字与值 |
+| `tests/zfn-debug-vars.zig` | 参数、`var`、`const`、`@task()`、跨 yield 与普通函数对照 |
+
+### 2.4 验证
+
+`./work/build.sh`；`./work/run-tests.sh`（全量）、`run-reject`、`run-unit`、`gates.sh`；
+`python3 work/gates/check-zfn-debug-info.py`；`./work/probe-zfn-debug.sh`。放置门
+（`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
+`value-container-load`、`alloc-load`）的读数必须不变；`zig fmt --check` 与 `work-tree` 干净。

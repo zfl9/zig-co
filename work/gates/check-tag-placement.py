@@ -18,9 +18,9 @@ decided per instruction rather than per tag. The first two answers come from the
 is written here, because a tag that has an arm and belongs to neither table is a decision nobody
 recorded. Registering it costs a line and forces the question to be answered once.
 
-Finally, TagSets names the two hard-coded debug arms with mirror tables so its comptime audit
+Finally, TagSets names the hard-coded debug arms with mirror tables so its comptime audit
 can fail the build when an arm and its table disagree. A mirror that stops equaling its table
-would drop that failure silently, so the two pairs are reconciled here too.
+would drop that failure silently, so every pair is reconciled here too.
 
 Usage:
     python3 work/gates/check-tag-placement.py [--file src/z_lowering.zig]
@@ -133,6 +133,7 @@ def main() -> int:
         mirror_tables = {
             "no_op_debug_arm": "emits_nothing",
             "kept_void_debug_arm": "kept_void",
+            "emitted_debug_arm": "emitted_debug_record",
         }
         mirrors = {name: tag_list(record, source, name) for name in mirror_tables}
         tables = {name: tag_list(record, source, name) for name in mirror_tables.values()}

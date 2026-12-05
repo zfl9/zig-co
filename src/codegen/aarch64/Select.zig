@@ -425,7 +425,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
 
             air_body_index += 1;
         },
-        .breakpoint, .dbg_stmt, .dbg_empty_stmt, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .c_va_end => {
+        .breakpoint, .dbg_stmt, .dbg_empty_stmt, .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr, .c_va_end => {
             air_body_index += 1;
             air_inst_index = air_body[air_body_index];
             continue :air_tag air_tags[@intFromEnum(air_inst_index)];
@@ -5088,7 +5088,7 @@ pub fn body(isel: *Select, air_body: []const Air.Inst.Index) error{ OutOfMemory,
             ));
             if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
         },
-        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline => {
+        .dbg_var_ptr, .dbg_var_val, .dbg_arg_inline, .dbg_param_ptr => {
             if (air.next()) |next_air_tag| continue :air_tag next_air_tag;
         },
         .is_null, .is_non_null => |air_tag| {

@@ -138,7 +138,7 @@ pub fn analyze(
             // the flattening erases it, so nothing would consume the load such a slot places.
             // `serveReads` skips the same set when it places loads, and skipping here keeps the slot
             // set derived from the reads the emitted body actually performs.
-            if (TagSets.emitsNothing(AirView.tagOf(sema, user))) continue;
+            if (TagSets.isDebugRecord(AirView.tagOf(sema, user))) continue;
             needs_slot = needs_slot or graph.crossesSuspend(&emission_order.pos_of, def, user);
         }
         if (!needs_slot) continue;
