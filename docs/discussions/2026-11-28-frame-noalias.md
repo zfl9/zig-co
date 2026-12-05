@@ -118,7 +118,7 @@ call void @llvm.memcpy...(..., ptr %6, ...)   ; 第二次按值拷贝 node
 收益一侧：`z-spec.md` §4.1 已说明指针实参的 ModRef 区间无界，`byval`/`sret` 之外没有属性能把
 它收窄；跨调用靠内联看见 callee 的 body。`noalias` 能省的只是同一函数内 frame 槽 load 被
 task/result/未知 store 隔断的情况；而帧槽 load 的共享已经由 pass 侧的分组规则在做
-（`docs/discussions/2026-11-28-frame-slot-load-sharing.md`），测量形状是
+（`docs/discussions/2026-11-28-load-sharing.md`），测量形状是
 `tests/zcall-noinline-frame-local.zig`。没有读数表明这里存在只能靠别名承诺拿下的损失。
 
 ## 7. 落点

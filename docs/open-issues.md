@@ -9,7 +9,8 @@
 
 本节记录当前 open 事项。load 放置评估已全部收口：`alloc` 跨 body／preheader、cleanup entry
 的收益判据、param entry 的两条方向（拆分与 fallback 推迟）都已评估，判词与重开判据在
-`closed-issues.md`；运行时调试信息一条单列，通用 load 引擎的边界保留作参考。
+`closed-issues.md`；load 引擎的写模型、分组规则与证明整理在
+`docs/discussions/2026-11-28-load-sharing.md`；运行时调试信息一条单列。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
 AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
@@ -50,55 +51,6 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - **状态**：只记录方向，待逐条分析；不是已决定方案。
 - **裁定（用户裁定 2026-12-01）**：暂不实施；通用 `entry`／`cleanup_entry` 与 cleanup reader 共享已
   按窄查询收口。重开时按上面的待分析项逐条举证。
-
-### 通用 load 引擎：单写槽的边界
-
-- **目标**：对“可证明的单一写点 + 多个 reader”的槽，按组选择锚点；动态执行次数优先，同次数下
-  live range 最短；`preheader` 是允许在零迭代/条件路径上多执行的例外。
-- **引擎输入**：storage、writes、availability、同段可直接引用的 AIR 值（`Air.Inst.Ref`）、rewrite points。
-  这里的“同段直接值”是 `Air.Inst.Ref`——要么指向 InternPool 的编译期常量，要么指向 AIR 指令结果；
-  它只是 AIR 操作数的引用，没有 phi／重命名概念。写点不是单一 AIR 指令，或写点不唯一的来源，先不进
-  这个引擎。
-- **源分类**：
-
-  | 来源 | 写点 | 单写？ | 同段直接值 | entry | cleanup_entry |
-  |---|---|---|---|---|---|
-  | user param | caller 首驱前 | 是 | 否（槽） | 是 | 是（无条件） |
-  | register_value | def 处的 store | 是 | 是（def） | 否 | 是（捕获值；写点支配 owning zcall） |
-  | resume frame | continuation 的 save store | 每次 resume 一次 | 是（save 的 payload load） | 否 | 不适用（zfn 不能混用 zcall 与 @yield） |
-  | resume direct | driver 写 payload | 每次 resume dispatch 一次 | 否（payload 读） | 否（只对该 yield 的 drive 有效） | 不适用（同上） |
-  | call_result `.stack`／`.frame` | callee 在 `ret` 写 | 每次调用一次 | 否 | 否 | 是（早于 defer 的已完成调用；写点支配 owning zcall） |
-  | call_result `.direct`（loop-switch） | callee `ret` + 每次 `switch_dispatch` 重写 | **否** | 否 | 否 | 否 |
-  | value_container | 投递 `br`／call-result 投递 | **每路径单写，多个静态投递点** | 一般否 | 否 | 是（投递都在 cleanup body 之外时；`deliveries_outside_cleanup`） |
-  | alloc（单 store） | 用户 store | 是 | 否 | 否 | 否（直接 load 转发，不经引擎） |
-  | alloc（多 store） | 用户 store，任意多个 | **否** | 否 | 否 | 否（多 store；cleanup 体内 store 也不可） |
-  | loop-switch operand | head store + dispatch store | **否** | 否 | 否 | 否 |
-
-- **不在单写引擎里的**：`value_container` 是“每路径单写、多个静态投递点”，要按投递点分组；它的
-  cleanup reader 走独立的 `deliveries_outside_cleanup` 证明，不套单写引擎。`call_result` 的 `.direct`
-  loop-switch 槽在环内被重写，不能提到环前；`alloc` 的单 store 形状已由 `forwardAllocLoads` 做同段
-  load 转发，多 store 仍需要 reaching-definition／别名分析；loop-switch operand 的 head load 是多写槽
-  的当前值，不是单写槽的共享 load。
-- **其他 load**：`TaskDrive`／`TaskHead` 的 state／entry／alloc_align／cancel load 是可变外部字段，
-  每 drive 或每检查一次，不进这个引擎；delivery 目的地的 param 重读属于 param 源，只有 entry/prologue
-  load 能可靠复用（body／preheader load 在 resume 驱动上可能没执行）；yield save 的 payload load 属于
-  resume 源，可服务同段 reader；用户从 alloc、指针或 global 的 load 不是 pass 铺的，另算。
-- **合法锚点**：direct（同段直接引用 `Air.Inst.Ref`）、reader、entry、cleanup_entry、preheader（容器），
-  以及两个**合成**点：branch（包住组员的条件体的 `cond_br`，沿 owner 链穿过臂内的 `block`／`loop` body
-  找到，到 cleanup body 截止）与 delivery（来源写点恢复到的指令）。branch／delivery 都按名字取
-  （body tree 属主链／`SuspensionGraph.resumeOf`），判据仍是 `anchorDominatesReader` +
-  `anchorReachesInSegment`，并且只在“换掉至少两条 load、且某条路径确实读到两个组的读者”时成立
-  （`groupsReadTwice`）；没有路径读到两组的形状仍各留一条（兄弟臂判词）。
-  只有 preheader 是主动的频率例外，entry 是 params 在无更晚锚点时的 fallback，不是无条件最优。
-- **结论**：最小单写引擎覆盖 params、register_value、resume frame、call_result `.stack`／`.frame`；
-  value_container 是“每路径单写”的扩展（同 body 共同锚点 + cleanup entry 投递证明）；`alloc` 的单
-  store 形状另走一条不共享、只前向替换的窄规则；其余来源先要有新的写点模型，不能按单一 def 硬套。
-
-已排除、不列入本节的方向：`.direct` call result 的 loop-switch head load 不能替代 case body 的
-reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽的 call result）；兄弟臂 per-arm
-在动态次数上已经最优。cleanup body 的帧槽 reader 共享已收口：单写槽用 `write_dominates_site`，
-`value_container` 用 `deliveries_outside_cleanup`；规则在 `maintenance.md` §1.2.9 与源码注释，
-`alloc` 多 store 的判词仍在 `closed-issues.md`。
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
@@ -190,9 +142,9 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 
 - **现状**：`insertSlotLoads` 与 `groupReaders` 各自跑同一串步骤：拆 cleanup 域、`groupByBody`、
   `preheaderFor`、`mergeForwardGroups`、`mergeBranchGroups`、`mergeDeliveryGroups`、cleanup 组、
-  `installGroupedLoads`。差别是参数路径多了 entry fallback 和 summary reason。参数特例本身由
-  “通用 load 引擎：单写槽的边界”记录，不在这里重开；重复的是步骤顺序，新增合并步时要在两处
-  同步。
+  `installGroupedLoads`。差别是参数路径多了 entry fallback 和 summary reason。参数写模型与来源
+  边界在 `docs/discussions/2026-11-28-load-sharing.md`，不在这里重开；重复的是步骤顺序，新增
+  合并步时要在两处同步。
 - **现状**：`groupByBody` 对传入的 readers 切片原地排序，签名没有表现这个副作用。当前调用方传的
   都是临时列表，因此没有踩到别名形状。
 - **现状**：`ReaderGroup.members` 的所有权在多处靠 `appendSlice` 后把源置 `.empty` 手工移交
@@ -200,18 +152,24 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
   逻辑正确，但新增路径漏一次移交就会 double-free 或 leak。
 - **现状**：公开入口用私有参数类型（`SlotWrite`、`CleanupProof`、`LoadAnchorKind`、`ReadSource`），
   调用方靠推断字面量传入。目前只有 `BodyPrologue` 一个消费者，契约实际写在注释里。
+- **现状**：每个来源各写一遍“遍历 `users` + `isEmittedRead`”的读者收集
+  （`rewriteParamReaders`、`emitSpills`、`serveCallResultReads`、`serveGroupedYieldReads`、
+  `serveDirectYieldReads`、`serveSlotReads`）。过滤条件一致，但新增来源时容易漏掉某个排除
+  （`emitsNothing`、`store_filled`、`br` delivery）。
 - **方向**：把两条路径的步骤顺序收进一个内部 pipeline，policy 只决定拒绝 preheader 后是否建
-  entry 组；把原地排序写进 `groupByBody` 的文档（或改为内部复制）；把成员移交收成一个 helper
+  entry 组；把读者收集收成 `collectEmittedReaders` 辅助函数（返回临时列表），各来源只保留自己的
+  证据与摘要；把原地排序写进 `groupByBody` 的文档（或改为内部复制）；把成员移交收成一个 helper
   或写成 `ReaderGroup.members` 的字段不变量；在模块 doc 加一张“入口 → 允许的字面量组合”表。
 - **边界**：不拆文件，不改判定或事件 token，不为假想的第二消费者提前公开私有类型；文件职责见
   `docs/maintenance.md` §1.0。已关的合并方向见
   `closed-issues.md` 的“同段兄弟 body 的帧槽 reader 互斥合并”“同一 frame 槽跨 segment 的容器
   load 共享”与“在发射序阶段建指令级 dominator 树”。分组与合并的图查询成本沿用上一节的缓存
   条目，不在这里另立性能事项。
-- **验收**：新增合并步骤只在共享 pipeline 中出现一次，两条路径的次序仍一致；`pub-visibility`
-  对本文件无多余 `pub`；`pub-visibility`、`placement-reach`、`alloc-storage-reach`、`param-load`、
-  `register-value-load`、`call-result-load`、`resume-value-load`、`value-container-load` 与
-  `live-across-suspend-reach` 保持绿。
+- **验收**：新增合并步骤只在共享 pipeline 中出现一次，两条路径的次序仍一致；读者收集只保留
+  `isEmittedRead` 一个过滤；`pub-visibility` 对本文件无多余 `pub`；`pub-visibility`、
+  `placement-reach`、`alloc-storage-reach`、`param-load`、`register-value-load`、
+  `call-result-load`、`resume-value-load`、`value-container-load` 与 `live-across-suspend-reach`
+  保持绿。
 
 ### EmittedBody 验证入口的调用契约
 
