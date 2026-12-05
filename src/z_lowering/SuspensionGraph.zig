@@ -42,6 +42,22 @@ const log = FailureChannel.log;
 /// control-flow tag is taught to this graph. A missing suspend point owns no bit and cuts no
 /// segment; a missing edge lets a fixed point skip a path. Both are silent, so a new shape arrives
 /// with its edge and a corpus case that flips a placement verdict.
+///
+/// Entry points by domain:
+///
+/// * node-domain queries (`u32` ids into `EmissionOrder.order`): `hasCycleWithinDrive`,
+///   `driveRootsAtOrBefore`, `resumeOf`, `isSuspendPoint`.
+/// * inst-domain queries (`Air.Inst.Index` plus the `InstTable` that maps it to a node):
+///   `crossesSuspend`, `isSameSegment`, `anchorReachesInSegment`,
+///   `anchorReachesInSegmentDelivered`, `resumeSaveReachesReader`. The table is required because a
+///   node id is an emission position, not an AIR index.
+/// * placement entry: `liveAcrossSuspend`, the one form that also writes the
+///   `live-across-suspend` event.
+///
+/// The read-only queries take `*SuspensionGraph` rather than `*const`: they rebuild `query_seen`,
+/// `query_stack` and `cache` for the current `(start, cut)`, so the answer is independent of call
+/// order while the cost is not. Treat the receiver as a query session, not as a pure function; a
+/// caller that interleaves anchors pays for each cache rebuild.
 const SuspensionGraph = @This();
 
 gpa: std.mem.Allocator,
@@ -96,7 +112,7 @@ cache: QueryCache = .{},
 /// The "no suspend bit" answer for `suspend_bit`: the node is not a suspend point, so no row owns
 /// a bit for it. It spells the same value as `EmissionOrder.no_node` -- both mark an absent entry,
 /// not a node -- but carries the bit domain's name so a comparison asks its own table's question.
-pub const no_suspend_bit: u32 = std.math.maxInt(u32);
+const no_suspend_bit: u32 = std.math.maxInt(u32);
 
 /// The placement paths that report a `live-across-suspend` record, one member each. The kind is a
 /// closed set because the event's shape is a contract the `live-across-suspend-reach` gate reads: a
@@ -611,6 +627,14 @@ pub fn anchorReachesInSegmentDelivered(
 pub fn resumeOf(self: *const SuspensionGraph, node: u32) u32 {
     alwaysAssert(node < self.resume_of.len, "a resume position was asked for a node outside the graph: node={d}", .{node});
     return self.resume_of[node];
+}
+
+/// Whether `node` is a suspend point (`z_yield` or `z_call`) in emission order. The table is private
+/// so a caller asks the question instead of reading the bit position that encodes it; `resumeOf`
+/// answers the other half, where the point resumes.
+pub fn isSuspendPoint(self: *const SuspensionGraph, node: u32) bool {
+    alwaysAssert(node < self.suspend_bit.len, "a suspend-point question was asked for a node outside the graph: node={d}", .{node});
+    return self.suspend_bit[node] != no_suspend_bit;
 }
 
 /// The node a definition's live range becomes available at: a suspend point delivers its value

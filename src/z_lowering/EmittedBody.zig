@@ -704,8 +704,14 @@ fn explainInvisibleOperand(
 /// cannot answer for carries a shape failure (`instruction`), so the wording names the construct
 /// instead of the stage that noticed it.
 ///
-/// A program shape never panics here.
-pub fn check(
+/// A program shape never panics here. `BodyEmission.verify` runs `assertGraphEdges` over the same
+/// body afterwards; the two entries build their block tables independently, and sharing that scan
+/// is a measured change, not a default.
+///
+/// A new edge shape needs a corpus case, not only a unit test: the file-root tests pin the
+/// dominator intervals and the empty-body refusal, while the two-way comparison in `assertGraphEdges`
+/// needs a shape that actually emits the transfer.
+const CheckOptions = struct {
     sema: *Sema,
     body: []const Air.Inst.Index,
     frame_base_inst: Air.Inst.Index,
@@ -715,17 +721,19 @@ pub fn check(
     missed_refs: []const bool,
     gpa: std.mem.Allocator,
     failures: *FailureChannel.FailureSink,
-) FailureChannel.Error!void {
+};
+
+pub fn check(options: CheckOptions) FailureChannel.Error!void {
     const checker: EmittedBody = .{
-        .sema = sema,
-        .body = body,
-        .frame_base_inst = frame_base_inst,
-        .result_ptr_inst = result_ptr_inst,
-        .done_label = done_label,
-        .yield_label = yield_label,
-        .missed_refs = missed_refs,
-        .gpa = gpa,
-        .failures = failures,
+        .sema = options.sema,
+        .body = options.body,
+        .frame_base_inst = options.frame_base_inst,
+        .result_ptr_inst = options.result_ptr_inst,
+        .done_label = options.done_label,
+        .yield_label = options.yield_label,
+        .missed_refs = options.missed_refs,
+        .gpa = options.gpa,
+        .failures = options.failures,
     };
     return checker.verify();
 }
@@ -962,9 +970,8 @@ fn dominanceHolds(enter: []const u32, exit: []const u32, dominator: u32, block: 
 }
 
 /// `no_position` is the "no run" answer in the per-node position tables (`first_pos`, `last_pos`);
-/// `no_node` is the "no such node" answer for node ids; `SuspensionGraph.no_suspend_bit` is the
-/// "no bit" answer for the suspend-bit table. All three spell `std.math.maxInt(u32)`: one value,
-/// one name per domain, so a comparison stays inside the question its table answers.
+/// `no_node` is the "no such node" answer for node ids. Both spell `std.math.maxInt(u32)`: one
+/// value, one name per domain, so a comparison stays inside the question its table answers.
 const no_position: u32 = std.math.maxInt(u32);
 
 /// Assert that `SuspensionGraph` and the emitted body describe the same control flow, in both
@@ -989,6 +996,10 @@ const no_position: u32 = std.math.maxInt(u32);
 /// next instruction that does have a run, and one transfer answers for the whole chain. That is also
 /// why the check is silent about which tags the emitter elides: elision changes the compression, not
 /// the answer.
+///
+/// A new edge shape is proven by the corpus, not by a unit test: this comparison needs a shape that
+/// actually emits the transfer. Add the corpus case and let this assertion see it before relying on
+/// the check.
 pub fn assertGraphEdges(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -1311,8 +1322,8 @@ const EdgeCheck = struct {
     /// whose continuation label opens a block in the point's own run. No transfer inside the body
     /// can witness that edge, because the dispatch that takes it belongs to the driver.
     fn resumeNames(self: *const EdgeCheck, node: u32, to: u32) bool {
-        if (self.graph.suspend_bit[node] == SuspensionGraph.no_suspend_bit) return false;
-        if (self.graph.resume_of[node] != to) return false;
+        if (!self.graph.isSuspendPoint(node)) return false;
+        if (self.graph.resumeOf(node) != to) return false;
         if (self.last_pos[node] == no_position) return false;
         return self.firstLaidNode(self.blocks.block_of_pos[self.last_pos[node]]) == to;
     }

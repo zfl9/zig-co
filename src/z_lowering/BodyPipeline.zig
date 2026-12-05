@@ -736,17 +736,17 @@ const BodyEmission = struct {
         const sema = self.sema;
         const gpa = self.gpa;
         const frame_ty = self.slot_layout.frame_ty;
-        try EmittedBody.check(
-            sema,
-            self.emitted_body.items,
-            self.frame_access.frame_ptr_inst,
-            if (self.result_ptr) |rp| rp.resultPtrInst() else null,
-            self.session.plan.label_count,
-            self.session.plan.label_count + 1,
-            self.session.plan.missed_refs,
-            gpa,
-            self.failures,
-        );
+        try EmittedBody.check(.{
+            .sema = sema,
+            .body = self.emitted_body.items,
+            .frame_base_inst = self.frame_access.frame_ptr_inst,
+            .result_ptr_inst = if (self.result_ptr) |rp| rp.resultPtrInst() else null,
+            .done_label = self.session.plan.label_count,
+            .yield_label = self.session.plan.label_count + 1,
+            .missed_refs = self.session.plan.missed_refs,
+            .gpa = gpa,
+            .failures = self.failures,
+        });
         // The placement was decided before the spawn prologue and the emitter's appends existed; this
         // is the same invariant asserted again on the body the backend will see. `try` belongs to the
         // operand walk's allocation failure, not to the assertion.
