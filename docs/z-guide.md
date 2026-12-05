@@ -181,7 +181,7 @@ zfn session(ctx: *Ctx) u32 {
 > `nosuspend` 是纯标记，既不报错也不限制挂起 ✓——`nosuspend { _ = @yield(); }` 与 `nosuspend zcall f()`
 > 照常挂起 ✓（2026-10-22 实测）。判断“这段挂不挂起”只看 `@yield`/`zcall` 本身 ✓。
 
-## 5. 会被**编译期拒绝**的形状（a)–e) 全部有 `tests-reject/` 用例钉子 ✓；f) 是深度包线，**无语料钉子**、由前端自身递归先挡住；除此之外“合法形状被拒”已无已知项）
+## 5. 会被**编译期拒绝**的形状（a)–e) 是语义拒绝，f) 是实现深度包线；两组都有 `tests-reject/` 钉子 ✓；除此之外“合法形状被拒”已无已知项）
 
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
@@ -196,7 +196,9 @@ zfn session(ctx: *Ctx) u32 {
 * 空体 / 无体（`zfn` 必须含 `@yield`、`zcall` 或 `zfor` ✓）；`@yield` 与 `zcall`/`zfor` 混用 ✓；
   `inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
 * 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `zfn` ✓；
-* 返回**推断错误集** `!T` ✓（写显式错误集 ✓）。
+* 返回的 **comptime-only** 或**无值**类型（`type`、`comptime_int`、`noreturn`、`error{}`）✓。
+  推断错误集 `!T` 与显式错误集都是支持形状（spec §1.1）；只有与 `ZContext.Result` 不兼容时才在
+  `@spawn` 点拒绝 ✓（正例 `tests/spawn-result-errset-*`、`tests/zfn-inferred-errset-*`）。
 
 **c) 调用面** ✓：
 
@@ -216,7 +218,10 @@ zfn session(ctx: *Ctx) u32 {
 
 **e) 任务头的保留字段** ✓（用户决策 2026-09-20 ✓，spec §5.2 ✓）：
 
-* **写** `@Task()` 的 `entry` / `alloc_align` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（整头 `t.* = v` 也拒 ✓）；
+* **写** `@Task()` 的 `entry` / `alloc_align` / `alloc_size` / `state`（含 `state.done = x` 穿透）/ `canceling` ⇒ 编译错 ✓（逐字段钉子 `tests-reject/rej-task-head-entry-store.zig`、
+  `rej-task-head-alloc-align-store.zig`、`rej-task-head-alloc-size-store.zig`、
+  `rej-task-head-field-store.zig`、`rej-task-state-payload-store.zig`、
+  `rej-task-state-resuming-store.zig`；整头 `t.* = v` 由 `rej-task-head-whole-store.zig` 钉住 ✓）；
 * **读**全部合法 ✓（`@task().canceling` 是协作取消的正规读法 ✓）；**`ctx` 是唯一可写字段** ✓；
   读 `entry` 也合法，但只用于观察函数指针 ✓ —— **经 `t.entry(...)` 调用不是支持通道** ✗：它绕过
   drive 状态机、resume 协议与取消门卫，属 UB ✗（源码类型是三参擦除签名；Debug 开 error tracing
@@ -247,7 +252,8 @@ zfn session(ctx: *Ctx) u32 {
 
 **f) 嵌套深度包线** ✓（实现策略，不是语言规则）：一个 `zfn` 体的 body 嵌套上限是 **1024 层**
 （`max_body_nesting`）。源级每层条件构造占两级（`then` 与 `else` 各是一个 body），所以相当于
-**约 512 层源级 `if`**；520 层的形状会**干净拒绝**（指名理由，不会崩）✓。
+**约 512 层源级 `if`**；520 层的形状会**干净拒绝**（指名理由，不会崩，钉子
+`tests-reject/rej-zfn-nesting-cap.zig`）✓。
 这是一条 **fail-fast 策略**而非功能边界：前端的自身递归才是源级嵌套的实际天花板（约 400 层能分析，
 几千层耗尽 AstGen），手写代码到不了这里；越过包线是秒级拒绝，不用先付前端的代价。
 **宽度不在此列** ✓ —— 400 臂的探针 body 数超过这个上限照样下降 ✓。
