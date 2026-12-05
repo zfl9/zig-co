@@ -23,7 +23,9 @@
 #
 # Usage: ./work/gates.sh invokes this; manual use:
 #   ./work/gates/check-zon-z-keywords.sh [-v] [testdata-dir]
-set -uo pipefail
+# `grep -q` is the status this gate reads from a printf pipeline, so pipefail must stay off:
+# an early match can close the pipe before the producer finishes and turn a green match into 141.
+set -u
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
 source "$SCRIPT_DIR/../lib/dir.sh"
