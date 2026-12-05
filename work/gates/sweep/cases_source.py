@@ -423,6 +423,27 @@ AIR_DATA_REPLACES = {
                      "const container_ty = InstView.dataAs(sema, inst, .ty_pl).ty.toType().toIntern();",
                      "const container_ty = sema.air_instructions.items(.data)[@intFromEnum(inst)].ty_pl.ty.toType().toIntern();",
                      "takes air_instructions' data column"),
+    "airdata_writer": ("z_lowering/BodyPrologue.zig",
+                       "    InstWriter.setTag(self.sema, inst, .dbg_var_ptr);",
+                       "    AirWriter.setTag(self.sema, inst, .dbg_var_ptr);",
+                       "setTag\\(\\) is a writer primitive"),
+    "airdata_dependency": ("z_lowering/AirView.zig",
+                           'const FailureChannel = @import("./FailureChannel.zig");',
+                           'const InstView = @import("./InstView.zig");\n'
+                           'const FailureChannel = @import("./FailureChannel.zig");',
+                           "AirView.zig imports InstView.zig"),
+    "airdata_extra_write_stale": ("z_lowering/TaskSpawn.zig",
+                                   "        AirWriter.setExtraWord(sema, size_arg, @intFromEnum(total_ref));\n"
+                                   "        // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into\n"
+                                   "        // the Sema placeholder like the total.\n"
+                                   "        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());\n"
+                                   "        AirWriter.setExtraWord(sema, align_arg, @intFromEnum(alloc_align_ref));",
+                                   "        _ = size_arg;\n"
+                                   "        // The alignment the allocation must satisfy (see `SpawnSite.alloc_align`), backfilled into\n"
+                                   "        // the Sema placeholder like the total.\n"
+                                   "        const alloc_align_ref = Air.internedToRef((try pt.intValue(usize_ty, site.alloc_align)).toIntern());\n"
+                                   "        _ = align_arg;",
+                                   "no longer writes an extra word"),
 }
 
 for _name, (_relative, _old, _new, _pattern) in AIR_DATA_REPLACES.items():

@@ -18,7 +18,7 @@ Disagreement is a red gate, never a quiet default.
 
 Checks are named for what they verify (rule numbers stay out: no new designations).
 
-Six checks:
+Eight checks:
   tag_shape: the tag set parsed from Air.zig and `InstSchema.rows` must each answer MIN_TAGS, and
       the walk must expose MIN_REFLECT_FORMS form arms (a failing parse must be loud, not a clean
       sweep over an empty set);
@@ -39,9 +39,9 @@ Six checks:
       the take is where the alias is made; a function that stops taking the table must leave the
       allowlist.
   data_readers: the instruction table's `Data` column is taken only by the layers that own one:
-      the typed decode, the write pointer, the rewrite walk, the audit and the rollback. The column
-      is an untagged union, so an upper-layer take names a member beside the schema's tag row; it
-      goes red and names `InstView.dataAs`. The file allowlist is reconciled both ways.
+      the typed decode, the write pointer, the rewrite walk and the rollback. The column is an
+      untagged union, so an upper-layer take names a member beside the schema's tag row; it goes
+      red and names `InstView.dataAs`. The file allowlist is reconciled both ways.
   switch_readers: the case table decodes through `InstView.payloadAs(.pl_op_switch)`, and a
       rewrite rebuilds it through the typed payload plus `AirWriter.appendSwitchPayload`; no
       lowering function decodes `Air.UnwrappedSwitch` itself.
@@ -53,6 +53,14 @@ Six checks:
       member the schema row for `.x` activates. A typed appender is the preferred shape, but the
       remaining direct literals still state a tag and a member side by side; a wrong pair keeps
       compiling and reads the neighbouring bytes.
+  writer_ownership: raw write primitives stay inside `AirWriter` and its typed caller
+      `InstWriter`; the one reserved-word backfill in `TaskSpawn.expandSpawnOne` is a named
+      exception. Upper construction uses the typed writer API, so a new raw write site cannot
+      change a payload without going through a schema-checked entry point.
+  module_dependencies: the four raw/typed modules import only in the documented direction.
+      `AirView` and `InstSchema` are leaves, `InstView` builds on both, `AirWriter` on `AirView`,
+      and `InstWriter` on the typed reader plus the raw writer. Every required edge is reconciled
+      both ways.
 """
 
 import re
@@ -108,10 +116,38 @@ DATA_COLUMN_FILES = {
     "InstView.zig",     # the typed decode: `rawData` feeds `data()`, which switches on the form
     "AirWriter.zig",    # the write pointer: `dataPtrOf`
     "Operands.zig",     # the rewrite walker hands each Ref back out of the member
-    "AirChecks.zig",    # the audit reads each window before decoding it
     "BodyPipeline.zig", # the rollback restores the column snapshot it took
 }
 DATA_READER = "InstView.dataAs"
+
+# Raw write primitives are the write counterpart of the raw read boundary: construction goes
+# through AirWriter's typed appenders and rewrites through InstWriter. `setExtraWord` is the one
+# upper-layer write that has no payload to decode -- a Sema placeholder word is filled after the
+# expansion measured it -- and its function is pinned rather than left as a file-wide exception.
+WRITER_PRIMITIVE_FILES = {
+    "dataPtrOf": {"AirWriter.zig", "InstWriter.zig"},
+    "setPayload": {"AirWriter.zig", "InstWriter.zig"},
+    "appendSwitchPayload": {"AirWriter.zig", "InstWriter.zig"},
+    "setTag": {"InstWriter.zig"},
+}
+WRITER_EXTRA_FUNCTIONS = {("TaskSpawn.zig", "expandSpawnOne")}
+WRITE_EXTRA_PRIMITIVE = "setExtraWord"
+
+# The four raw/typed modules plus their leaf schema. Only these internal edges are legal; a new
+# edge from a lower layer into a higher one is the dependency inversion the boundary forbids.
+DEPENDENCY_MODULES = {
+    "AirView.zig", "InstSchema.zig", "InstView.zig", "AirWriter.zig", "InstWriter.zig",
+}
+DEPENDENCY_LEAVES = {"TypeFacts.zig", "FailureChannel.zig"}
+REQUIRED_INTERNAL_IMPORTS = {
+    "AirView.zig": {"FailureChannel.zig"},
+    "InstSchema.zig": set(),
+    "InstView.zig": {"AirView.zig", "InstSchema.zig", "TypeFacts.zig", "FailureChannel.zig"},
+    "AirWriter.zig": {"AirView.zig", "FailureChannel.zig"},
+    "InstWriter.zig": {
+        "AirWriter.zig", "InstSchema.zig", "InstView.zig", "FailureChannel.zig",
+    },
+}
 
 # Reads that legitimately stay raw, and why. The modeled record set is derived from the decoder's
 # own arms, so a new payload form never needs an edit here.
@@ -124,11 +160,6 @@ RAW_READER_FILES = {
     # The rewrite walker reads a record field by field because it hands each Ref back out for
     # rewriting; the decode would copy the values instead of giving it the words.
     "Operands.zig",
-}
-RAW_READER_FUNCTIONS = {
-    # The audit checks every window against the live table before decoding, so a payload Sema wrote
-    # wrong downgrades into a named audit instead of panicking inside the view.
-    ("BodyTree.zig", "walkBody"),
 }
 
 # `air_extra` is one append-only table shared by every instruction, so a word index only means
@@ -143,10 +174,6 @@ RAW_EXTRA_FILES = {
     "BodyPipeline.zig",   # rollback: restores the snapshot it took
 }
 RAW_EXTRA_FUNCTIONS = {
-    # The audit takes the alias for the live length (`windowFits` measures every window against
-    # it); each record is then decoded through `AirView.extraData`, and a payload Sema wrote wrong
-    # downgrades into a named audit instead of panicking inside the view.
-    ("BodyTree.zig", "walkBody"),
     # The lowered-body check decodes the AIR main-body header (`Air.ExtraIndex.main_block`) before
     # walking any body. That header is the table's own index, not a payload record, so no schema
     # form describes it.
@@ -321,6 +348,25 @@ def enclosing_function(record, at):
             if best is None or span["start"] >= best["body_span"]["start"]:
                 best = function
     return best
+
+
+def call_sites(expressions, record, name):
+    """Return call facts for `name`, excluding the declaration's own parameter list.
+
+    The source index also publishes a parenthesized signature as a call fact. A storage boundary
+    is about calls, so a declaration must not count as evidence that the edge is still live.
+    """
+    sites = []
+    for fact in expressions.calls_named(expressions.source.whole(), name):
+        at = fact["span"]["start"]
+        if any(
+            function["name"] == name
+            and function["span"]["start"] <= at < function["body_span"]["start"]
+            for function in record["functions"]
+        ):
+            continue
+        sites.append(fact)
+    return sites
 
 
 def air_extra_problems(source_set, expressions, whole):
@@ -516,8 +562,6 @@ def payload_reader_problems(source_set, modeled):
             function_name = function["name"] if function else "<file>"
             if path.name in RAW_READER_FILES:
                 continue
-            if (path.name, function_name) in RAW_READER_FUNCTIONS:
-                continue
             if name not in modeled:
                 problems.append(
                     f"{path.name}:{line}: {function_name}() reads {name} with the raw helper, "
@@ -529,6 +573,89 @@ def payload_reader_problems(source_set, modeled):
                 f"the schema models it: use {DECODER}"
             )
     problems.extend(air_extra_problems(source_set, expressions, whole))
+    return problems
+
+
+def writer_ownership_problems(source_set):
+    """Report raw write primitives used outside their writer layers.
+
+    The `Data` column and `air_extra` are read through typed entries above the decode layer; the
+    write side has the same shape. `AirWriter` owns the raw primitives and `InstWriter` is its
+    typed caller; the reserved-word backfill is the one construction-site exception, pinned by
+    function so a new caller cannot inherit it. Every allowed site must still exist.
+    """
+    expressions = Expressions(source_set.record, source_set.source)
+    whole = expressions.source.whole()
+    receivers = {
+        member["name"]["start"]: expressions.text(member["base"])
+        for member in expressions.of_kind(whole, "member")
+    }
+    problems = []
+    for primitive, allowed in WRITER_PRIMITIVE_FILES.items():
+        seen = set()
+        for fact in call_sites(expressions, source_set.record, primitive):
+            if receivers.get(fact["name"]["start"]) == "InstWriter":
+                continue
+            path, line = source_set.origin(fact["span"]["start"])
+            seen.add(path.name)
+            if path.name not in allowed:
+                problems.append(
+                    f"{path.name}:{line}: {primitive}() is a writer primitive, "
+                    f"use an AirWriter appender or InstWriter"
+                )
+        for name in sorted(allowed - seen):
+            problems.append(f"{name}: allowed {primitive}() call no longer exists")
+
+    seen_functions = set()
+    for fact in call_sites(expressions, source_set.record, WRITE_EXTRA_PRIMITIVE):
+        if receivers.get(fact["name"]["start"]) == "InstWriter":
+            continue
+        path, line = source_set.origin(fact["span"]["start"])
+        function = enclosing_function(source_set.record, fact["span"]["start"])
+        function_name = function["name"] if function else "<file>"
+        key = (path.name, function_name)
+        if path.name != "AirWriter.zig" and key not in WRITER_EXTRA_FUNCTIONS:
+            problems.append(
+                f"{path.name}:{line}: {function_name}() writes an extra word directly; "
+                f"reserved placeholders go through InstWriter or a pinned backfill"
+            )
+        seen_functions.add(key)
+    for key in sorted(WRITER_EXTRA_FUNCTIONS - seen_functions):
+        problems.append(f"{key[0]}: allowlisted function {key[1]} no longer writes an extra word")
+    return problems
+
+
+def module_dependency_problems(source_set):
+    """Report imports that invert the raw/typed module direction.
+
+    The boundary is a property of the modules themselves, not of one call name: a lower layer
+    gaining an import of a higher one drags its payload knowledge down with it. Only imports
+    between the five modules are judged; upstream imports and the shared leaf helpers stay as the
+    source says. Both directions of each required edge are checked, so a layer that stops using a
+    dependency does not leave a stale claim in this table.
+    """
+    expressions = Expressions(source_set.record, source_set.source)
+    imports = {}
+    for fact in expressions.of_kind(expressions.source.whole(), "call"):
+        if expressions.text(fact["name"]) != "@import":
+            continue
+        parts = expressions.parts(fact)
+        if len(parts) != 1:
+            continue
+        target = Path(parts[0].strip('"')).name
+        if target not in DEPENDENCY_MODULES | DEPENDENCY_LEAVES:
+            continue
+        path, _line = source_set.origin(fact["span"]["start"])
+        if path.name in DEPENDENCY_MODULES:
+            imports.setdefault(path.name, set()).add(target)
+
+    problems = []
+    for importer, expected in REQUIRED_INTERNAL_IMPORTS.items():
+        actual = imports.get(importer, set())
+        for target in sorted(actual - expected):
+            problems.append(f"{importer} imports {target}, inverting the raw/typed direction")
+        for target in sorted(expected - actual):
+            problems.append(f"{importer} no longer imports {target}, the dependency pin is stale")
     return problems
 
 
@@ -575,6 +702,8 @@ def main(argv: list[str]) -> int:
     problems.extend(switch_reader_problems(source_set))
     problems.extend(payload_reader_problems(source_set, modeled))
     problems.extend(append_inst_problems(source_set, schema))
+    problems.extend(writer_ownership_problems(source_set))
+    problems.extend(module_dependency_problems(source_set))
     schema_forms = set(schema.values())
     for form in sorted(set(walk_forms) - schema_forms):
         problems.append(f"{form}: operand walk decodes a form InstSchema never assigns")

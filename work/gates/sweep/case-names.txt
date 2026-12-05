@@ -82,6 +82,9 @@ airdata_extra_length
 airdata_extra_stale
 airdata_switch
 airdata_data
+airdata_writer
+airdata_dependency
+airdata_extra_write_stale
 airdata_data_raw
 walk
 walk_record
