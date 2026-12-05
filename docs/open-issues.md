@@ -7,8 +7,6 @@
 
 ## 1. 当前 open 条目
 
-**用户确认的目标**：动态执行次数优先，live range 次之；`preheader` 是允许用 live range 换动态次数的例外。
-
 ### SuspensionGraph 查询接口的表示边界
 
 - **现状**：查询入口分两个 ID 域。`hasCycleWithinDrive`、`driveRootsAtOrBefore`、`resumeOf` 收
