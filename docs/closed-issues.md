@@ -16,7 +16,7 @@
    若已在别处，本条不满足：按移除规则删除副本，并把所有指针改到承载该规则的文档。
 3. **删除会造成误判。** 没有它，后来的人会重做已否决的工作，或把一项刻意的边界误判为缺陷或
    冗余而删掉。仅“有点参考价值”或“以后可能想查”不构成保留理由。
-4. **可被证据推翻。** 最后一栏给出可观测的重开判据——具体形状、同机读数、上游行为变化。
+4. **可被证据推翻。** 每条的“重开判据”给出可观测的举证门槛——具体形状、同机读数、上游行为变化。
    没有判据的“不做”是意见，不是记录，不写入。
 
 写入前逐条核对；第 1–4 条缺任何一条，就不写。
@@ -40,30 +40,190 @@
 - **关闭一条实现条目**：把现在成立的规则写进承载该规则的文档与源码注释（同一提交）；没有合适
   归属的，写进 `docs/discussions/` 作为设计记录。本文件不承接实现条目的关闭。
 - **写入一条“不做”**：从 `open-issues.md` 移入本文件（同一提交），补齐保留规则要求的可观测判据。
-- **重开**：按最后一栏的判据举证，把条目移回 `open-issues.md`，并在同一提交删除这里的副本。
+- **重开**：按对应条目的重开判据举证，把条目移回 `open-issues.md`，并在同一提交删除这里的副本。
 - **判词只写现在成立的边界与理由**，不叙述它如何被得出。测量口径与决策归属日期只在它们是
   判词成立所必需时保留（例如“用户裁定，YYYY-MM-DD”）。
 
-| 方向 | 判词与依据 | 重开判据 |
-|---|---|---|
-| 参考扫描窗口改类型派生 | 假命中要求解码值过 `toIndexAllowNone`（只收 bit 31 置位的值），最常见的 `ty_pl` 两字段 bit31=0 ⇒ 结构上不可能；扫描是 O(zfn 数 × air_len)，远在噪声下，收益≈0，代价是一张 tag→成员映射表及其守卫。 | 实测到一例真假命中（成员尾部遗留字节被当成 ref），且该 failure 可归因到这一层。 |
-| 无关半边抽成纯函数 ＋ 手写坏体单测 | 这半边没有已知缺陷；抽取只买到可测性，端到端语料、验证器与门禁已在压它，还要维护第二套计划形状（手写坏体必须与真实计划同形）。 | 在控制流图／支配／可见性里发现一个语料抓不到的缺陷，且成因是这半边不能独立调用。 |
-| 语义对照自检（用独立解释器跑 plan 对照发射体） | 1–2k 行 ＝ 计划语义的第二实现；它能抓的四类（丢标签／形状不符／支配／对齐）已由验证器与门禁覆盖，没有它独有的错误类被命名。 | 先点出一个编译期与执行测试都抓不到、只有独立解释器能抓的错误类。 |
-| LLVM 后端 `todo(` 的四族真臂 | 上游缺口，不是本 pass 引入；当前语料零命中。四族：inline asm 非法约束／重名（命中即拒非法程序）；饱和浮点、向量移位标量 rhs、bitcast 向量↔零长数组（后三者 Sema 先拒，到不了后端）。本仓只做 LLVM 目标，不为上游补后端。 | 语料首次命中这些臂，或要支持对应的后端特性。复查：`grep -n "\.todo(" src/codegen/llvm.zig`。 |
-| 帧内槽位复用（多个槽共享同一段帧字节） | **当前不做；这是一条可重新评估的取舍，不是“不可能”。** 现在每个需要槽的值各拿一个独立槽位；完美复用的字节上界是每个 body 的 `frame_bytes - max_slot_bytes` 之和，而多数 body 只有 0–1 个槽，所以上限很大程度上由语料形状（每体槽数与槽宽分布）而非分析精度决定。代价是生命周期重叠与大小／对齐兼容的完整分析，且它只动帧字节、不动指令数与帧版式以外的任何东西。上界读数由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的 0–1 槽占比就是它的分母），当前数值在 `perf-baseline.md` 的“槽位复用上界”行。 | 要么语料形状变了（出现大宗“多槽且槽宽差异大”的 body，即新应用面的常态形状，而不是同一批语料的更细读数），要么手里有真实复用实现的同机配对测量——任何一条都足以重开；重开时按新读数重写本行，不沿用旧数字。 |
-| 含挂起点的 zfn 循环改单入口（让 LoopInfo 看见环） | **不做。** resume case 直接落进环体，环 SCC 有 2–N 个入口，header 不支配 latch ⇒ `LoopInfo` 不报 natural loop，LICM／unroll／vectorize 不作用。要让 LoopInfo 看见环只能把派发放进环头（仍留在环内的 resume 后继必须经过它），每轮多付派发指令；语料里这些循环只跑少数几轮，静态条数换不出墙钟，环克隆与旋转也各有代价。复现：`ZIG_CO_IR=pre ./work/run-tests.sh` ＋ `work/instruments/loop-census.py`；详细读数在 git 历史。 | 真实负载（一次 drive 内多轮、条件挂起）测得可追的墙钟回退，并给出同机配对读数；或语料出现净收益 >0 且每 drive 多轮的常态形状。**只认墙钟与配对读数，不认静态条数**。 |
-| 内部容量上界当成工作量上界 | **不做：内部容量上界不承担工作量。** 宽度上的线性工作是 lowering 本来就欠的成本，上界只拦“装不下”，不拦“写得宽”；发射后支配检查同属此列（答案由 dominator 树给出）。现行判据在 `src/z_lowering/BodyTree.zig` 的 `max_body_nesting` 注释，宽度钉是 `tests/many-suspend-points-wide-dispatch.zig`。 | 出现一个新内部容量上界把合法形状读成拒绝（给出 AIR、拒绝报文与宽度），或某处上界换来的是可测的 fail-fast 收益而结构上无法改成语义判据（给出同机读数）。 |
-| zfn 内的 `@branchHint` 的 prong 落点 | **不做：`cold` 的 per-edge 落点。** `likely`／`unlikely`／`unpredictable` 以 `!prof` 权重保留。`cold` 是块级 `llvm.assume` bundle，只有“仅被该边进入”的块才能承载：master `switch_br` 每 case 一个块，带得完整；扁平化的 `z_cond_br` 指向的 `z_label` 入口块被所有同名跳转共享，而后端没有单前驱证明，挂上去会把无关路径一起标冷。要正确落点得加 per-edge thunk 块＋inserted tag，或 pass 侧前驱证明＋载荷位；收益是冷块布局，不是正确性。边界与理由在 `work/gates/check-branch-hint.py` 的 docstring，形状钉在 `tests/zfn-branch-hint.zig`，手工工具 `check-branch-hint.py` 读 pre-opt IR。 | 上游给 `cond_br` 的边提供块级落点，或本 pass 愿意付 per-edge thunk 块＋前驱证明的代价并给出同机读数，或语料出现只有 `z_cond_br` 上的 cold prong 的常态形状。“反正只是个提示”不算重开理由。 |
-| 让用户表达式（`zcall` 实参、写进存储的地址值）每次 drive 重求值 | **不做：取样点属于语言语义，不属于 lowering。** `z-spec.md` §6.9 把线程上下文固定在**求值点**上——值是求值点的结果，place 在施加操作的那次 drive 派生。重求值等于推翻 §6.2 的参数不可变与“表达式求值一次”，并让 `zcall f(x++)` 这类代码的语义无法推理。缺判据的那一半（place 的派生被提前到挂起之前）已按 §6.4 的第四种取得方式实现，与实参求值无关。 | 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-value.zig`、`tests/spawn-threadlocal-frozen-arg.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。 |
-| 在 lowering 里区分“被折进使用点的绑定”与 place，或让 frontend 不折 | **不做：上游前端的原生行为，本仓不干预。** 一个从未取址的 `const` 绑定会被前端折进它的使用点，于是 AIR 里既没有槽也没有 load，store 的目的地操作数直接是那条 `runtime_nav_ptr`——lowering 看不出源程序写的是 place 还是值，两者在 AIR 里同形。`z-spec.md` §6.9 末段因此把这类绑定的取样点写成**使用点**，并用 `tests/zcall-threadlocal-folded-const.zig`（worker 42／main 0）与 `tests/zcall-threadlocal-frozen-arg.zig`（worker 0／main 42）把两种写法各自钉住；代价是 `const p` 与 `var p` 在迁移下可观察地不同，这是写明的，不是缺陷。 | 上游前端停止折进（ZIR/AIR 里重新出现 load 或槽），或用户裁定改 §6.9 的这段措辞，或该形状在非迁移场景下也造成实测故障（给出配对读数）。 |
-| 拆分 lowering pass 的长函数与深层嵌套（`source-metrics.py` 的 long-body / deep-nesting 读数） | **不做：剩下的读数是形状，不是未完成的工作。** 长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状，25 arm）、`AllocStorage.useRole`／`Flow.classify`（tag 角色，8／26 arm）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类，8／7 arm）、`SuspensionGraph.build`（控制流边，12 arm）、`TaskHead.resolve`（head 字段逐条对表）；② 发射相位／线性序 —— `expandSpawnOne`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录，22 arm）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（30 条拒绝，拆开要跳转）。deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`splitBodyParams` 是 `else if` 链、`SuspensionGraph.build` 的边目录本身 5 层。阈值（code > 80 行、嵌套 ≥ 5 层）与读数由仪器给出；各条的钉子随代码保留（`body-containers`、`suspension-graph-arms`、`tag-placement`、`walk`、`run-tests.sh spawn`／`zcall` 与 `zcall-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel`）。 | 仪器报出一条不属于上述三类的 long-body 或 deep-nesting，并给出函数名与读数——例如一个可被单个动词命名的过程超过 80 code 行，或一条非分派逻辑嵌到 5 层；或某条目录的 arm 之间出现共享状态（不再是一臂一动作），拆开能消掉这份共享；或读者实际把某条目录／相位读成了另一件事（给出误读位置与它会导致的错误改动）。仅“又超阈值”或“还能再小一点”不构成重开理由。 |
-| 回收 `tests-probe/` 子目录夹具的内存（spawn 句柄与 `deinit`） | **不做：没有读者。** 子目录夹具不是任何套件的语料——`run.sh` 只扫 `tests-probe/*.zig` 顶层，各子目录由自己的驱动（`run-coroutine-cost.sh`、`run-cross-targets.sh`）或手工 `-M` 命令运行，没有一处会读泄漏判定。三个子面各有理由：`coroutine-cost/` 的分配器与 DebugAllocator 对照行就是被测面，换分配器等于改仪器；`cross-targets/` 用静态 `FixedBufferAllocator`，没有“泄漏”这个概念，断言在目标代码生成；`cross-module-inline/` 与 `multi-module-context/` 是手工测量夹具，`run-probe` 不会执行它们。 | 某个夹具被升格为套件常驻语料（进入 `tests/` 或某个 `run-*.sh` 的语料目录）；那时它按 `conventions.md` §3 持 `Heap` 并释放每个任务句柄，本行随之失效。 |
-| `alloc` 多 store 的 load 共享 | **不做：单 store 已走窄转发，多 store 仍没有可证明的单一值。** 现行 `BodyPrologue.forwardAllocLoads` 只在恰好一条 store、同段、同 body、直接 access 且中间没有别名写／调用时把后 load 前向到首 load（规则与门在 `maintenance.md` §1.2.9）。用户可写的第二处 store 会让同一段里的两次 load 观察到两个值，合并只能读到其中某一版；要共享必须先做 reaching-definition／别名分析，证明每对 load 之间没有可能写这块存储的站点，并对派生地址、切片、指针比较分别给出判据。 | 出现一个常态形状：`alloc` 有多条 store，但 CFG 能证明每条 load 只由同一最近 store 支配（给出形状与同机配对读数）；或 LLVM 优化面之外的真实负载显示这个缺口值得第二套分析。仅“load 数量还多”不构成重开理由。 |
-| 同段兄弟 body 的帧槽 reader 互斥合并（没有路径读到两组） | **不做：只省静态条数，还付 live range。** 同一段内两条 reader 分居 `if` 两臂、且分支之前没有别的 reader 时，两条臂各自成组、各给一条 load（`def_reader`）。能同时服务两臂的锚点是 `if` 分支指令（`SlotLoads.mergeBranchGroups` 的 `branch`），它把值提前物化并跨过整个分支保持活跃；而两臂互斥，运行时每次进 `if` 本来只执行一条 load，合并后仍是 1 条，动态收益为零。`mergeBranchGroups` 因此要求“某条路径确实读到两个组的读者”（`groupsReadTwice`），只有一臂读、或两臂互斥而不读同一路径的形状继续各留一条。分支点在后一种形状上是纯亏：`tests/zfn-call-result-load-if-arms`（两臂各读一次，`readers=2 loads=2`、两组各一条 `def_reader`）与 `zfn-register-value-load-if-arms`、`zfn-resume-value-load-direct-if-arms` 钉住它。**有共同读者（臂 + join）的形状不属于本行**：那条路径上 2 条变 1 条，规则与钉子在 `maintenance.md` §1.2.9（`zfn-register-value-load-branch-merge`、`zfn-param-branch-merge`）。 | 出现一个不对称形状（一臂的读者可达另一臂的读者，例如臂内的环体同时被臂外读者沿用）使得 `groupsReadTwice` 与动态收益脱钩，且同机配对读数显示多出的 live range 换到了可测收益。仅“两臂能合成一条”不构成重开理由。 |
-| 同一 frame 槽跨 segment 的容器 load 共享 | **不做：要证明每个 reader 之前最近一次投递，这是段内到达定值。** 同 body 的容器 reader 已经共享（`maintenance.md` §1.2.9）：所有投递在最早 reader 之前时，一条 load 在锚点处服务全部成员，`.stack` 与 `.frame` 两个挡位共用这条判据。跨段形状不同——frame 槽在不同 segment 可能是不同投递写的值，把 load 提到共同 reader 会读到别的投递——所以现行规则在 reader 跨段时整体退回 `serveReads` 的 per-reader（`groupByBody` 在锚点与 reader 之间看到挂起点就分出新组，多于一组即拒绝）。要共享必须为每个 reader 证明“它之前最近一次投递是哪一条”，再按投递分组各铺一条，那需要段内到达定值或指令级支配；pass 只有发射序与挂起边，证明不出来的回退是恒等变换。 | 出现常态形状：同一容器在不同 segment 各被投递、且每段有多个 reader（给出 `value-container-placement` 与 pre-opt IR 的配对读数，说明 per-reader 的静态 load 数占比值得这套分析）；或 `EmissionOrder` 已经建了段内到达定值／指令级支配并被第二个消费者需要。仅“还能再省”不构成重开理由。 |
-| 挂起点拆成挂起前／恢复后两个节点 | **不做：一个节点已经能回答两个方向。** `SuspensionGraph` 把挂起点建成一个节点，两侧由种子区分：定义侧 `availabilityPoint` 把 `zcall` 结果与 `@yield` resume 值移到续点，`classifyCrossing` 再扣掉定义自己那次挂起；读侧不移动，`cut_rows` 从续点播种、不在挂起点播种，所以挂起点上的操作数读仍算挂起之前；读/读由 `isSameSegment`／`classifyReadToRead` 回答，同样不移动读。现有两个分类器已经表达了消费者需要的两侧，拆节点只新增节点与边、不改变任何判决，还要为“哪条边算跨挂起”再立一套规则。 | 出现一个必须把“挂起前的操作数读”和“恢复后的结果定义”当成两个独立节点来问的分析（现有 `classifyCrossing` 与 `isSameSegment` 表达不了）；或某个缺陷被证明源于单节点表示，且两个分类器都无法修正。 |
-| 在发射序阶段建指令级 dominator 树（用于搜索合成锚点） | **不做：命名候选已经够用，搜索没有第二个消费者。** `SlotLoads.mergeBranchGroups`／`mergeDeliveryGroups` 的锚点都由表**指名**：条件臂的 `cond_br` 来自 `EmissionOrder.bodyKind`／`ownerOf` 的属主链，恢复点来自 `SuspensionGraph.resumeOf(site)`；候选是否覆盖一个组仍由现有 body 级查询回答（`anchorDominatesReader` + `anchorReachesInSegment`），不需要在所有指令里找支配点。迁移后的 `EmittedBody.dominatorIntervals` 建在发射后的 block 图上，发射序阶段仍然拿不到；单为“还能不能更晚一点”而建一套指令级支配只降低 live range，不影响动态次数。 | 出现一个必须由**搜索**给出的合成锚点（没有任何 body-tree 或 plan 表能命名它），且同机配对读数显示它换到可测收益；或某个第二个消费者需要发射序阶段的指令级支配（例如别名分析）。仅“理论上还能更省”不构成重开理由。 |
-| 给 `src/z_lowering/` 加子目录分层 | **不做：平铺文件集是源码门契约。** `work/lib/lowering_sources.py` 的 `pass_paths` 用 `*.zig` glob；子目录里的文件会静默掉出所有读整个 pass 的源码门，门仍绿而文件没被读。新增文件放顶层并加进门面 test 注册块。 | 先把 `pass_paths` 改为递归，并给每道门加“目录实际文件数 = 读到的文件数”对账；在那之前不以分层为理由新建子目录。 |
-| 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役 | **不做：非头 reader 需要它。** 去掉 `preheaderFor` 与 `classify` 的调用（749 例）会把一个非头帧槽 load 分组从 `def_reader` 移到 `container`（`def_reader` 302→301、`container` 3→4，总数不变）；anchor 判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在 resume 驱动的路径上被跳过。反例钉 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall` 续点经 dispatch 回到 head；基线 `def_reader 1/1`；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询；只豁免 `user == container` 的 loop-switch 头（正面钉 `tests/zfn-param-loop-switch-zcall.zig`，`placement=preheader reason=admissible`；读数 `perf-baseline.md` §2.48）。 | 出现一个反例，证明被移动的 preheader 在 resume 路径上仍然安全（例如续点被证明不会到达 reader，且不是 anchor 判据能覆盖的形状）；或 `driveRootsAtOrBefore` 的消费者归零（当前 `preheaderFor` 与非头 `classify` 仍在用）。 |
-| 把 param 的 entry load 拆给各普通组／cleanup 组 | **不做：拆分只在 entry load 已存在时有意义，而 entry 是重复组 `preheaderFor` 被拒后的 fallback。** 被拒组的读者在环体里，挂回读者是每迭代一条；entry 每 drive 一条（`zfn-param-sparse-read` 钉住这个差别）。cleanup 侧拆出也不省：entry 仍在每个 drive 的 `Entry` 执行，body 锚点只在 cancel 路径再加一条。没有 entry load 时现状已是目标形态：单锚点覆盖且无环的 cleanup body 用 `def_reader`／`body_first`，多锚点或环内 reader 保留 `cleanup_entry`（`maintenance.md` §1.2.8–§1.2.9）。 | 出现一个形状：entry load 不再被任何重复组需要（所有组都能落在至多每 drive 一次的 body 锚点），拆分不增加动态次数；或 `at_entry` 的每 drive 语义改变，使 entry 不再是更便宜的落点。给出 pre-opt IR 与同机配对读数。 |
-| 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后 | **不做：没有同时满足覆盖、频率与续点安全的落点。** entry 只服务 `readerRepeatsWithinDrive(anchor)` 的组，读者必在环体里。环外锚点被拒绝原因挡住：`anchor-crosses-suspend` 下同一个挂起也隔断 `anchorReachesInSegment`；`root-not-before` 下环内续点会跳过环前锚点，而 `driveRootsAtOrBefore` 从候选锚点反向走，看不到该续点（`SuspensionGraph.zig` 的 “a resume point inside the loop” 测试里 head 被拒、head 之前的节点会被误判为合格），合并函数也不问根，吸收会把读者接到该 drive 未执行过的 load 上。环内锚点（`branch`／`delivery`／reader）每轮执行，动态次数比 entry 的每 drive 一次更差。要成立需新增“每个 drive root 到 reader 的路径都过 target”的正向证明与 target 不在环内的判据；即使如此 `anchor-crosses-suspend` 仍无解。 | 出现一个形状：被 `preheaderFor` 拒绝的重复组能由某个合并 anchor 覆盖，且该 anchor 在每个到达 reader 的 drive 上都执行过（给出 pre-opt IR 与同机配对读数，动态次数低于 entry）；或 `SuspensionGraph` 新增正向 root 可达证明，并给此方向找到可测收益。仅“理论上合并更早”不构成重开理由。 |
+## 条目格式
+
+每条以方向名作三级标题，正文以 `**判词与依据：**` 开头、以 `**重开判据：**` 收尾；中间按论证分段。别处按标题引用条目。
+
+## 分析、验证与代码形状
+
+### 参考扫描窗口改类型派生
+
+**判词与依据：** 假命中要求解码值过 `toIndexAllowNone`（只收 bit 31 置位的值），最常见的 `ty_pl` 两字段 bit31=0 ⇒ 结构上不可能；扫描是 O(zfn 数 × air_len)，远在噪声下，收益≈0，代价是一张 tag→成员映射表及其守卫。
+
+**重开判据：** 实测到一例真假命中（成员尾部遗留字节被当成 ref），且该 failure 可归因到这一层。
+
+### 无关半边抽成纯函数 ＋ 手写坏体单测
+
+**判词与依据：** 这半边没有已知缺陷；抽取只买到可测性，端到端语料、验证器与门禁已在压它，还要维护第二套计划形状（手写坏体必须与真实计划同形）。
+
+**重开判据：** 在控制流图／支配／可见性里发现一个语料抓不到的缺陷，且成因是这半边不能独立调用。
+
+### 语义对照自检（用独立解释器跑 plan 对照发射体）
+
+**判词与依据：** 1–2k 行 ＝ 计划语义的第二实现；它能抓的四类（丢标签／形状不符／支配／对齐）已由验证器与门禁覆盖，没有它独有的错误类被命名。
+
+**重开判据：** 先点出一个编译期与执行测试都抓不到、只有独立解释器能抓的错误类。
+
+### 拆分 lowering pass 的长函数与深层嵌套（`source-metrics.py` 的 long-body / deep-nesting 读数）
+
+**判词与依据：** **不做：剩下的读数是形状，不是未完成的工作。**
+
+长尾只剩三类形状，拆开只把同一张表摊到多个函数：① 目录 —— `OperandWalker.visit`（payload 形状，25 arm）、`AllocStorage.useRole`／`Flow.classify`（tag 角色，8／26 arm）、`BodyTree.walkBody`／`EmissionOrder.recordBody`（容器种类，8／7 arm）、`SuspensionGraph.build`（控制流边，12 arm）、`TaskHead.resolve`（head 字段逐条对表）。
+
+② 发射相位／线性序 —— `expandSpawnOne`（decode→head/ctx/frame→first drive→splice 的顺序契约）、`Emitter.emitBody`（tag 发射目录，22 arm）、`Emitter.emitChildCall`（按序 append）；③ 线性 guard 序列 —— `SpawnSite.decode`（30 条拒绝，拆开要跳转）。
+
+deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器分派递归的两半、`splitBodyParams` 是 `else if` 链、`SuspensionGraph.build` 的边目录本身 5 层。阈值（code > 80 行、嵌套 ≥ 5 层）与读数由仪器给出。
+
+各条的钉子随代码保留（`body-containers`、`suspension-graph-arms`、`tag-placement`、`walk`、`run-tests.sh spawn`／`zcall` 与 `zcall-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel`）。
+
+**重开判据：** 仪器报出一条不属于上述三类的 long-body 或 deep-nesting，并给出函数名与读数——例如一个可被单个动词命名的过程超过 80 code 行，或一条非分派逻辑嵌到 5 层；或某条目录的 arm 之间出现共享状态（不再是一臂一动作），拆开能消掉这份共享；或读者实际把某条目录／相位读成了另一件事（给出误读位置与它会导致的错误改动）。仅“又超阈值”或“还能再小一点”不构成重开理由。
+
+### 回收 `tests-probe/` 子目录夹具的内存（spawn 句柄与 `deinit`）
+
+**判词与依据：** **不做：没有读者。** 子目录夹具不是任何套件的语料——`run.sh` 只扫 `tests-probe/*.zig` 顶层，各子目录由自己的驱动（`run-coroutine-cost.sh`、`run-cross-targets.sh`）或手工 `-M` 命令运行，没有一处会读泄漏判定。三个子面各有理由：`coroutine-cost/` 的分配器与 DebugAllocator 对照行就是被测面，换分配器等于改仪器。
+
+`cross-targets/` 用静态 `FixedBufferAllocator`，没有“泄漏”这个概念，断言在目标代码生成；`cross-module-inline/` 与 `multi-module-context/` 是手工测量夹具，`run-probe` 不会执行它们。
+
+**重开判据：** 某个夹具被升格为套件常驻语料（进入 `tests/` 或某个 `run-*.sh` 的语料目录）；那时它按 `conventions.md` §3 持 `Heap` 并释放每个任务句柄，本条随之失效。
+
+### 给 `src/z_lowering/` 加子目录分层
+
+**判词与依据：** **不做：平铺文件集是源码门契约。** `work/lib/lowering_sources.py` 的 `pass_paths` 用 `*.zig` glob；子目录里的文件会静默掉出所有读整个 pass 的源码门，门仍绿而文件没被读。新增文件放顶层并加进门面 test 注册块。
+
+**重开判据：** 先把 `pass_paths` 改为递归，并给每道门加“目录实际文件数 = 读到的文件数”对账；在那之前不以分层为理由新建子目录。
+
+## 语言语义与内部契约
+
+### 内部容量上界当成工作量上界
+
+**判词与依据：** **不做：内部容量上界不承担工作量。** 宽度上的线性工作是 lowering 本来就欠的成本，上界只拦“装不下”，不拦“写得宽”；发射后支配检查同属此列（答案由 dominator 树给出）。现行判据在 `src/z_lowering/BodyTree.zig` 的 `max_body_nesting` 注释，宽度钉是 `tests/many-suspend-points-wide-dispatch.zig`。
+
+**重开判据：** 出现一个新内部容量上界把合法形状读成拒绝（给出 AIR、拒绝报文与宽度），或某处上界换来的是可测的 fail-fast 收益而结构上无法改成语义判据（给出同机读数）。
+
+### 让用户表达式（`zcall` 实参、写进存储的地址值）每次 drive 重求值
+
+**判词与依据：** **不做：取样点属于语言语义，不属于 lowering。** `z-spec.md` §6.9 把线程上下文固定在**求值点**上——值是求值点的结果，place 在施加操作的那次 drive 派生。重求值等于推翻 §6.2 的参数不可变与“表达式求值一次”，并让 `zcall f(x++)` 这类代码的语义无法推理。缺判据的那一半（place 的派生被提前到挂起之前）已按 §6.4 的第四种取得方式实现，与实参求值无关。
+
+**重开判据：** 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-value.zig`、`tests/spawn-threadlocal-frozen-arg.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
+
+### 在 lowering 里区分“被折进使用点的绑定”与 place，或让 frontend 不折
+
+**判词与依据：** **不做：上游前端的原生行为，本仓不干预。** 一个从未取址的 `const` 绑定会被前端折进它的使用点，于是 AIR 里既没有槽也没有 load，store 的目的地操作数直接是那条 `runtime_nav_ptr`——lowering 看不出源程序写的是 place 还是值，两者在 AIR 里同形。
+
+`z-spec.md` §6.9 末段因此把这类绑定的取样点写成**使用点**，并用 `tests/zcall-threadlocal-folded-const.zig`（worker 42／main 0）与 `tests/zcall-threadlocal-frozen-arg.zig`（worker 0／main 42）把两种写法各自钉住；代价是 `const p` 与 `var p` 在迁移下可观察地不同，这是写明的，不是缺陷。
+
+**重开判据：** 上游前端停止折进（ZIR/AIR 里重新出现 load 或槽），或用户裁定改 §6.9 的这段措辞，或该形状在非迁移场景下也造成实测故障（给出配对读数）。
+
+## 编译优化与后端
+
+### LLVM 后端 `todo(` 的四族真臂
+
+**判词与依据：** 上游缺口，不是本 pass 引入；当前语料零命中。四族：inline asm 非法约束／重名（命中即拒非法程序）；饱和浮点、向量移位标量 rhs、bitcast 向量↔零长数组（后三者 Sema 先拒，到不了后端）。本仓只做 LLVM 目标，不为上游补后端。
+
+**重开判据：** 语料首次命中这些臂，或要支持对应的后端特性。复查：`grep -n "\.todo(" src/codegen/llvm.zig`。
+
+### 含挂起点的 zfn 循环改单入口（让 LoopInfo 看见环）
+
+**判词与依据：** **不做。** resume case 直接落进环体，环 SCC 有 2–N 个入口，header 不支配 latch ⇒ `LoopInfo` 不报 natural loop，LICM／unroll／vectorize 不作用。要让 LoopInfo 看见环只能把派发放进环头（仍留在环内的 resume 后继必须经过它），每轮多付派发指令；语料里这些循环只跑少数几轮，静态条数换不出墙钟，环克隆与旋转也各有代价。
+
+复现：`ZIG_CO_IR=pre ./work/run-tests.sh` ＋ `work/instruments/loop-census.py`；详细读数在 git 历史。
+
+**重开判据：** 真实负载（一次 drive 内多轮、条件挂起）测得可追的墙钟回退，并给出同机配对读数；或语料出现净收益 >0 且每 drive 多轮的常态形状。**只认墙钟与配对读数，不认静态条数**。
+
+### zfn 内的 `@branchHint` 的 prong 落点
+
+**判词与依据：** **不做：`cold` 的 per-edge 落点。** `likely`／`unlikely`／`unpredictable` 以 `!prof` 权重保留。`cold` 是块级 `llvm.assume` bundle，只有“仅被该边进入”的块才能承载：master `switch_br` 每 case 一个块，带得完整；扁平化的 `z_cond_br` 指向的 `z_label` 入口块被所有同名跳转共享，而后端没有单前驱证明，挂上去会把无关路径一起标冷。
+
+要正确落点得加 per-edge thunk 块＋inserted tag，或 pass 侧前驱证明＋载荷位；收益是冷块布局，不是正确性。边界与理由在 `work/gates/check-branch-hint.py` 的 docstring，形状钉在 `tests/zfn-branch-hint.zig`，手工工具 `check-branch-hint.py` 读 pre-opt IR。
+
+**重开判据：** 上游给 `cond_br` 的边提供块级落点，或本 pass 愿意付 per-edge thunk 块＋前驱证明的代价并给出同机读数，或语料出现只有 `z_cond_br` 上的 cold prong 的常态形状。“反正只是个提示”不算重开理由。
+
+## 帧槽与 load 放置
+
+### 帧内槽位复用（多个槽共享同一段帧字节）
+
+**判词与依据：** **当前不做；这是一条可重新评估的取舍，不是“不可能”。** 现在每个需要槽的值各拿一个独立槽位；完美复用的字节上界是每个 body 的 `frame_bytes - max_slot_bytes` 之和，而多数 body 只有 0–1 个槽，所以上限很大程度上由语料形状（每体槽数与槽宽分布）而非分析精度决定。代价是生命周期重叠与大小／对齐兼容的完整分析，且它只动帧字节、不动指令数与帧版式以外的任何东西。
+
+上界读数由 `work/instruments/frame-bytes.py` 的 `reuse ceiling` 行打印（同一行的 0–1 槽占比就是它的分母），当前数值在 `perf-baseline.md` 的“槽位复用上界”行。
+
+**重开判据：** 要么语料形状变了（出现大宗“多槽且槽宽差异大”的 body，即新应用面的常态形状，而不是同一批语料的更细读数），要么手里有真实复用实现的同机配对测量——任何一条都足以重开；重开时按新读数重写本条，不沿用旧数字。
+
+### `alloc` 多 store 的 load 共享
+
+**判词与依据：** **不做：单 store 已走窄转发，多 store 仍没有可证明的单一值。** 现行 `BodyPrologue.forwardAllocLoads` 只在恰好一条 store、同段、同 body、直接 access 且中间没有别名写／调用时把后 load 前向到首 load（规则与门在 `maintenance.md` §1.2.9）。用户可写的第二处 store 会让同一段里的两次 load 观察到两个值，合并只能读到其中某一版。
+
+要共享必须先做 reaching-definition／别名分析，证明每对 load 之间没有可能写这块存储的站点，并对派生地址、切片、指针比较分别给出判据。
+
+**重开判据：** 出现一个常态形状：`alloc` 有多条 store，但 CFG 能证明每条 load 只由同一最近 store 支配（给出形状与同机配对读数）；或 LLVM 优化面之外的真实负载显示这个缺口值得第二套分析。仅“load 数量还多”不构成重开理由。
+
+### 同段兄弟 body 的帧槽 reader 互斥合并（没有路径读到两组）
+
+**判词与依据：** **不做：只省静态条数，还付 live range。** 同一段内两条 reader 分居 `if` 两臂、且分支之前没有别的 reader 时，两条臂各自成组、各给一条 load（`def_reader`）。能同时服务两臂的锚点是 `if` 分支指令（`SlotLoads.mergeBranchGroups` 的 `branch`），它把值提前物化并跨过整个分支保持活跃；而两臂互斥，运行时每次进 `if` 本来只执行一条 load，合并后仍是 1 条，动态收益为零。
+
+`mergeBranchGroups` 因此要求“某条路径确实读到两个组的读者”（`groupsReadTwice`），只有一臂读、或两臂互斥而不读同一路径的形状继续各留一条。
+
+分支点在后一种形状上是纯亏：`tests/zfn-call-result-load-if-arms`（两臂各读一次，`readers=2 loads=2`、两组各一条 `def_reader`）与 `zfn-register-value-load-if-arms`、`zfn-resume-value-load-direct-if-arms` 钉住它。
+
+**有共同读者（臂 + join）的形状不属于本条**：那条路径上 2 条变 1 条，规则与钉子在 `maintenance.md` §1.2.9（`zfn-register-value-load-branch-merge`、`zfn-param-branch-merge`）。
+
+**重开判据：** 出现一个不对称形状（一臂的读者可达另一臂的读者，例如臂内的环体同时被臂外读者沿用）使得 `groupsReadTwice` 与动态收益脱钩，且同机配对读数显示多出的 live range 换到了可测收益。仅“两臂能合成一条”不构成重开理由。
+
+### 同一 frame 槽跨 segment 的容器 load 共享
+
+**判词与依据：** **不做：要证明每个 reader 之前最近一次投递，这是段内到达定值。** 同 body 的容器 reader 已经共享（`maintenance.md` §1.2.9）：所有投递在最早 reader 之前时，一条 load 在锚点处服务全部成员，`.stack` 与 `.frame` 两个挡位共用这条判据。
+
+跨段形状不同——frame 槽在不同 segment 可能是不同投递写的值，把 load 提到共同 reader 会读到别的投递——所以现行规则在 reader 跨段时整体退回 `serveReads` 的 per-reader（`groupByBody` 在锚点与 reader 之间看到挂起点就分出新组，多于一组即拒绝）。要共享必须为每个 reader 证明“它之前最近一次投递是哪一条”，再按投递分组各铺一条，那需要段内到达定值或指令级支配。
+
+pass 只有发射序与挂起边，证明不出来的回退是恒等变换。
+
+**重开判据：** 出现常态形状：同一容器在不同 segment 各被投递、且每段有多个 reader（给出 `value-container-placement` 与 pre-opt IR 的配对读数，说明 per-reader 的静态 load 数占比值得这套分析）；或 `EmissionOrder` 已经建了段内到达定值／指令级支配并被第二个消费者需要。仅“还能再省”不构成重开理由。
+
+### 把 root 判据（`SuspensionGraph.driveRootsAtOrBefore`）整体退役
+
+**判词与依据：** **不做：非头 reader 需要它。** 去掉 `preheaderFor` 与 `classify` 的调用（749 例）会把一个非头帧槽 load 分组从 `def_reader` 移到 `container`（`def_reader` 302→301、`container` 3→4，总数不变）；anchor 判据在容器到 reader 的路径上没有挂起点，所以 preheader 会在 resume 驱动的路径上被跳过。
+
+反例钉 `tests/zfn-register-value-load-root-in-loop.zig`（loop-switch 另一个 case 的 `zcall` 续点经 dispatch 回到 head；基线 `def_reader 1/1`；`preheaderFor` 静默拒绝并落到 reader，参数侧的对应 reason token 是 `root-not-before`）。保留 `preheaderFor` 与非头 `classify` 的查询。
+
+只豁免 `user == container` 的 loop-switch 头（正面钉 `tests/zfn-param-loop-switch-zcall.zig`，`placement=preheader reason=admissible`；读数 `perf-baseline.md` §2.48）。
+
+**重开判据：** 出现一个反例，证明被移动的 preheader 在 resume 路径上仍然安全（例如续点被证明不会到达 reader，且不是 anchor 判据能覆盖的形状）；或 `driveRootsAtOrBefore` 的消费者归零（当前 `preheaderFor` 与非头 `classify` 仍在用）。
+
+### 把 param 的 entry load 拆给各普通组／cleanup 组
+
+**判词与依据：** **不做：拆分只在 entry load 已存在时有意义，而 entry 是重复组 `preheaderFor` 被拒后的 fallback。** 被拒组的读者在环体里，挂回读者是每迭代一条；entry 每 drive 一条（`zfn-param-sparse-read` 钉住这个差别）。cleanup 侧拆出也不省：entry 仍在每个 drive 的 `Entry` 执行，body 锚点只在 cancel 路径再加一条。
+
+没有 entry load 时现状已是目标形态：单锚点覆盖且无环的 cleanup body 用 `def_reader`／`body_first`，多锚点或环内 reader 保留 `cleanup_entry`（`maintenance.md` §1.2.8–§1.2.9）。
+
+**重开判据：** 出现一个形状：entry load 不再被任何重复组需要（所有组都能落在至多每 drive 一次的 body 锚点），拆分不增加动态次数；或 `at_entry` 的每 drive 语义改变，使 entry 不再是更便宜的落点。给出 pre-opt IR 与同机配对读数。
+
+### 把 entry fallback 推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后
+
+**判词与依据：** **不做：没有同时满足覆盖、频率与续点安全的落点。** entry 只服务 `readerRepeatsWithinDrive(anchor)` 的组，读者必在环体里。环外锚点被拒绝原因挡住：`anchor-crosses-suspend` 下同一个挂起也隔断 `anchorReachesInSegment`。
+
+`root-not-before` 下环内续点会跳过环前锚点，而 `driveRootsAtOrBefore` 从候选锚点反向走，看不到该续点（`SuspensionGraph.zig` 的 “a resume point inside the loop” 测试里 head 被拒、head 之前的节点会被误判为合格），合并函数也不问根，吸收会把读者接到该 drive 未执行过的 load 上。
+
+环内锚点（`branch`／`delivery`／reader）每轮执行，动态次数比 entry 的每 drive 一次更差。要成立需新增“每个 drive root 到 reader 的路径都过 target”的正向证明与 target 不在环内的判据；即使如此 `anchor-crosses-suspend` 仍无解。
+
+**重开判据：** 出现一个形状：被 `preheaderFor` 拒绝的重复组能由某个合并 anchor 覆盖，且该 anchor 在每个到达 reader 的 drive 上都执行过（给出 pre-opt IR 与同机配对读数，动态次数低于 entry）；或 `SuspensionGraph` 新增正向 root 可达证明，并给此方向找到可测收益。仅“理论上合并更早”不构成重开理由。
+
+## 挂起图与锚点
+
+### 挂起点拆成挂起前／恢复后两个节点
+
+**判词与依据：** **不做：一个节点已经能回答两个方向。** `SuspensionGraph` 把挂起点建成一个节点，两侧由种子区分：定义侧 `availabilityPoint` 把 `zcall` 结果与 `@yield` resume 值移到续点，`classifyCrossing` 再扣掉定义自己那次挂起；读侧不移动，`cut_rows` 从续点播种、不在挂起点播种，所以挂起点上的操作数读仍算挂起之前。
+
+读/读由 `isSameSegment`／`classifyReadToRead` 回答，同样不移动读。现有两个分类器已经表达了消费者需要的两侧，拆节点只新增节点与边、不改变任何判决，还要为“哪条边算跨挂起”再立一套规则。
+
+**重开判据：** 出现一个必须把“挂起前的操作数读”和“恢复后的结果定义”当成两个独立节点来问的分析（现有 `classifyCrossing` 与 `isSameSegment` 表达不了）；或某个缺陷被证明源于单节点表示，且两个分类器都无法修正。
+
+### 在发射序阶段建指令级 dominator 树（用于搜索合成锚点）
+
+**判词与依据：** **不做：命名候选已经够用，搜索没有第二个消费者。** `SlotLoads.mergeBranchGroups`／`mergeDeliveryGroups` 的锚点都由表**指名**：条件臂的 `cond_br` 来自 `EmissionOrder.bodyKind`／`ownerOf` 的属主链，恢复点来自 `SuspensionGraph.resumeOf(site)`。
+
+候选是否覆盖一个组仍由现有 body 级查询回答（`anchorDominatesReader` + `anchorReachesInSegment`），不需要在所有指令里找支配点。迁移后的 `EmittedBody.dominatorIntervals` 建在发射后的 block 图上，发射序阶段仍然拿不到；单为“还能不能更晚一点”而建一套指令级支配只降低 live range，不影响动态次数。
+
+**重开判据：** 出现一个必须由**搜索**给出的合成锚点（没有任何 body-tree 或 plan 表能命名它），且同机配对读数显示它换到可测收益；或某个第二个消费者需要发射序阶段的指令级支配（例如别名分析）。仅“理论上还能更省”不构成重开理由。
