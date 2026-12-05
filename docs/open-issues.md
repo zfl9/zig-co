@@ -136,8 +136,17 @@ register value 的余量只有 cleanup entry 落点偏早，并入下面的 clea
   也不省：entry load 仍在每个 drive 的 `Entry` 执行一次，`cleanup_entry` 只在 cancel 路径再加
   一条，动态次数 +1。没有 entry load 时现状已经是目标形态——普通组按 body 分组、cleanup reader
   拿自己的 `cleanup_entry`（`zfn-param-cleanup-outside` 的 `def_reader` 与 `cleanup_entry` 两行）。
-  因此本项按原描述不落地；若要继续，另立方向（例如把 entry fallback 推迟到
-  `mergeForwardGroups`／`mergeBranchGroups` 之后，让被拒组先并入更早的合成锚点）并重新裁定。
+  因此原描述的“拆分”不落地。
+  **改走的方向（用户 2026-12-05 认可；cleanup entry 收口后开始）**：把 entry fallback 从
+  `insertSlotLoads` 的 preheader 循环里推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后。
+  被 `preheaderFor` 拒掉的重复组先按原锚点参与 forward／branch 合并；若某个更早的合成锚点
+  （另一组已选中的 preheader、`branch`、`delivery`）能覆盖它，就并入该锚点，不落 entry；
+  只有合并没有覆盖它时才落 entry。这样 entry 仍是 fallback，但不再抢在能共享的锚点之前把组
+  吸走，`zfn-param-sparse-read` 那类“环内单组但可与更早锚点共享”的形态才可能既不多读也不
+  落 entry。实施前要重新核对 `PlanTables.param_entry_load` 的消费者（`BodyPrologue.zig` 的
+  put 与 `Emitter.zig` 的 store-delivery 复用）：改动只决定 entry 何时出现，不改变“entry 一旦
+  出现就服务全部普通组与 cleanup reader”的语义。落地时给配对读数与 pre-opt IR 正反钉，并同步
+  `param-load` 门的 `entry-anchor` 形状。
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
