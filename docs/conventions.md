@@ -106,12 +106,17 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 ./work/run-reject.sh [kw...]      # tests-reject/ 期望拒绝组（reverse 模式）
 ./work/gates.sh                   # 结构门全跑（默认并行 -j3；读 work/log/run-reject 的 transcript）
 ./work/gates.sh --list            # 列出全部门名（声明顺序；数量以 grep -cE '^[[:space:]]*gate ' work/gates.sh 为准）
+./work/gates.sh --preflight       # build 前的源码门反馈档（build.sh 自动调用，红门直接停构建）
+./work/gates.sh --list --preflight         # 列出 preflight 成员
 ./work/gates.sh --only layout,zir-lockstep   # 只跑这几道（迭代单个门时用）
 ./work/run-tests.sh anytype       # 关键字过滤（用例名子串匹配）
 ```
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
-  → 再 build。批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
+  → 再 build。build 自己先跑 `./work/gates.sh --preflight`（fmt/ast/tidy 与源码门）：红门直接停住，
+  不会给出假 `BUILD OK`；首次构建没有 stage3 时跳过，构建后仍要跑全量门。
+  例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）；`ZIG_CO_NO_AST=1`
+  只从 preflight 拿掉 ast 门，全量门不受影响。批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
   承诺，与用哪个引擎无关。`run.sh` 是引擎本身，不属于这一族（直接调用会报错退出）。
   `run-tests` 在 exec 引擎前加一步（调 Python 生成批量根与 plan）；`run-reject`／`run-probe`／`run-bug`
@@ -123,8 +128,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **门与矩阵是两条命令、两种口径**：`gates.sh` 并行跑（默认 `nproc/4` 且不超过 4；各门自己的编译也并行），
   每门一行 `pass/red <名字> <耗时>`、红门附全文，日志落
   `work/log/run-gates-<stamp>/gate-<name>.log`。默认并发是实测值而非猜测：12 核上 `-j3`、20 核上 `-j4`
-  既快又不丢判决，再宽只会让各门互相拖慢。**少跑只有两种显式点名，都不是默认**：`--only` 点单门，
-  `--quick` 跑固定的低成本子集（判据见下面「结构门是另一条命令」条）——一道从不在关闸时跑的门等于不存在。
+  既快又不丢判决，再宽只会让各门互相拖慢。**少跑只有三种显式点名，都不是默认**：`--only` 点单门，`--quick` 跑固定的低成本子集，
+  `--preflight` 跑 build 前的反馈子集（判据见下面「结构门是另一条命令」条）——一道从不在关闸时跑的门等于不存在。
 - 脚本自治落盘 `work/log/` 并在退出时展示摘要——**判成败只认摘要**（`BUILD OK` /
   `==== <suite> summary ====` 的六词 verdict）。不要再 `| grep`、`> file` 手动重定向，也不要
   管进 `head/grep` 取开头或片段当结论：那会丢错误摘要行。输出很长时（`run-tests` / `run-reject` /
@@ -159,8 +164,11 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   汇总行：`pass=N red=N skip=N (total=N)`；会计不变量是“每个 `gate` 行要么跑了要么被 skip”，
   不成立即 `GATES-ACCOUNTING-ERROR`。**矩阵的 0 与门的 0 是两件事**，报水线必须分别写。
   `./work/gates.sh --quick` 只跑低成本的源码形状档（成员由 `--list --quick` 给出，汇总多一行
-  `profile: quick`），用于同一主题的迭代反馈；默认全量仍是收口/里程碑判据。改 gate 自身、profile
-  成员、核心 lowering 或上游合并时，收口必须跑默认全量，quick 不能代替。
+  `profile: quick`），用于同一主题的迭代反馈。`./work/gates.sh --preflight` 只跑源码改动能改红、
+  且修完要 rebuild 才有意义的门（成员由 `--list --preflight` 给出，汇总多一行 `profile: preflight`），
+  由 `build.sh` 在编译前调用；测试语料覆盖、AST 桥自身与工作树门仍留在默认全量里。
+  默认全量仍是收口/里程碑判据。改 gate 自身、profile 成员、核心 lowering 或上游合并时，收口必须跑默认全量，
+  两个 profile 都不能代替。
 - **矩阵规模按改动面匹配**：纯注释/单用例改动（含新增/修改用例文件）用 keyword 过滤子集即可
   （如 `./work/run-tests.sh <kw>`）；**全量矩阵只留给编译器源码（`src/`、`lib/std/`）改动收口 / 里程碑**；
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。

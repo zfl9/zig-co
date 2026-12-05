@@ -47,15 +47,23 @@
 
 set -eu
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
 usage() {
     cat <<'EOF'
-Usage: build.sh [--full | --incremental]
+Usage: build.sh [--full | --incremental] [--no-preflight]
 
   (no argument)    auto: incremental when build/zig2, build/config.h and
                    build/CMakeCache.txt all exist; full otherwise.
   --full           cmake configure + build (zig2.c regen + C++ chain). ~7-17m.
   --incremental    build/zig2 build stage3 only. ~2-5m; needs an existing tree.
+  --no-preflight   skip the source-check profile before compiling
+                   (ZIG_CO_NO_PREFLIGHT=1 does the same).
   -h, --help       show this help.
+
+Before compiling, build.sh runs `gates.sh --preflight` when a stage3 compiler exists. A red
+preflight gate stops the build; a first build has no compiler to check with and skips it.
+ZIG_CO_NO_AST=1 removes only the ast gate from the preflight profile.
 
 Logs land in work/log/build-<timestamp>.log (build.log symlink); poll
 work/log/build.pid to wait for a background run.
@@ -63,27 +71,38 @@ EOF
 }
 
 BUILD_MODE=auto
-case "${1:-}" in
-    --full) BUILD_MODE=full ;;
-    --incremental) BUILD_MODE=incremental ;;
-    -h | --help) usage; exit 0 ;;
-    '') ;;
-    *)
-        echo "ERROR: unknown argument '$1'." >&2
-        usage >&2
-        exit 2
-        ;;
-esac
+NO_PREFLIGHT="${ZIG_CO_NO_PREFLIGHT:-0}"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --full)
+            [ "$BUILD_MODE" = auto ] || { echo "ERROR: build mode already set." >&2; exit 2; }
+            BUILD_MODE=full
+            ;;
+        --incremental)
+            [ "$BUILD_MODE" = auto ] || { echo "ERROR: build mode already set." >&2; exit 2; }
+            BUILD_MODE=incremental
+            ;;
+        --no-preflight) NO_PREFLIGHT=1 ;;
+        -h | --help) usage; exit 0 ;;
+        *)
+            echo "ERROR: unknown argument '$1'." >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+    shift
+done
 
 # Every directory and every budget comes from lib/dir.sh, shared with run.sh, run-unit.sh and the
 # gates, so the build cache can never drift into a second definition (docs/conventions.md section 1).
 # shellcheck source=lib/dir.sh
-source "$(cd "$(dirname "$0")" && pwd)/lib/dir.sh"
+source "$SCRIPT_DIR/lib/dir.sh"
 # The zig source tree is the repository root: the fork vendors upstream's tree in place, so
 # src/, lib/ and CMakeLists.txt sit beside work/. Kept as its own name because everything
 # below reads "inside the compiler's tree" rather than "inside the repository".
 ZIG_SRC="$PROJ_ROOT"
 PREFIX="build/stage3"
+STAGE3_ZIG="$ZIG_SRC/$PREFIX/bin/zig"
 
 # Source fingerprint helpers, shared with run.sh so the two agree on what the compiler is
 # built from (see that file for why mtime cannot be used here).
@@ -112,16 +131,6 @@ fi
 # problem. The zig half (stage3) is deliberately given no -j: zig runs its own worker pool
 # over its own memory budget, and its default is already every CPU core.
 JOBS="${ZIG_CO_BUILD_JOBS:-6}"
-
-# Both caches of the build chain, exported rather than passed as flags: the chain is cmake starting
-# zig1, zig2 and stage3, and an export is what reaches a compiler nobody spelled out. Its own
-# generation, not stage3's: the two report the same version string and cache manifests key on it, so
-# a shared global would be served to the wrong compiler. run.sh clears the stage3 side wholesale on a
-# compiler change; nothing outside build.sh clears this one, and a full build clears it on purpose.
-zig_co_use_cache build/local build/global
-# Link temp files converge into the project (see zig_co_tmpdir): zig and LLD default TMPDIR to /tmp,
-# a tmpfs, and stage3's large links once filled it.
-zig_co_tmpdir
 
 # -- Mode resolution (before logging, so the reason is captured) --
 if [ "$BUILD_MODE" = "auto" ]; then
@@ -171,7 +180,11 @@ on_exit() {
     # Success needs the exit code and BUILD_DONE: "error:" in the log is
     # unreliable, because instrumentation lines ("error: z-tmp ...") trip a
     # grep-based verdict.
-    if [ "$rc" -eq 0 ] && grep -q "BUILD_DONE" "$LOG_FILE"; then
+    if [ "${PREFLIGHT_FAILED:-0}" -eq 1 ]; then
+        echo ""
+        echo "==== PREFLIGHT FAILED rc=$rc - build did not start ===="
+        echo "  gate summary and per-gate logs are in work/log/run-gates-*"
+    elif [ "$rc" -eq 0 ] && grep -q "BUILD_DONE" "$LOG_FILE"; then
         # Record what the new binary was built from, so run.sh can detect a source tree that
         # has moved on. Only on success: a failed build leaves the previous stamp in place,
         # which correctly keeps describing the binary still on disk.
@@ -199,6 +212,35 @@ find "$LOG_DIR" -maxdepth 1 -name 'build-[0-9]*.log' ! -name "$(basename "$LOG_F
     sort -rn | tail -n +"${ZIG_CO_LOG_KEEP:-1}" | awk '{print $2}' | xargs -r rm -f
 
 echo "=== [$(date '+%F %T')] mode=${BUILD_MODE} (${MODE_REASON}) ==="
+
+# -- Source preflight: cheap gates before paying for the build --
+# The profile lives in gates.sh; this is only a call site and a verdict. It must run before the
+# build cache is locked: gates.sh trims every cache group as one owner, and a nested owner may
+# only reuse groups its parent already holds. Skipping on a first build is not a green verdict --
+# the gates still run in full after the compiler exists.
+if [ "$NO_PREFLIGHT" = 1 ]; then
+    echo "=== preflight skipped (--no-preflight) ==="
+elif [ ! -x "$STAGE3_ZIG" ]; then
+    echo "=== preflight skipped: no stage3 compiler yet; run ./work/gates.sh after the build ==="
+else
+    echo "=== preflight: gates.sh --preflight ==="
+    preflight_rc=0
+    ZIG_CO_ZIG="$STAGE3_ZIG" "$SCRIPT_DIR/gates.sh" --preflight || preflight_rc=$?
+    if [ "$preflight_rc" -ne 0 ]; then
+        PREFLIGHT_FAILED=1
+        exit "$preflight_rc"
+    fi
+fi
+
+# Both caches of the build chain, exported rather than passed as flags: the chain is cmake starting
+# zig1, zig2 and stage3, and an export is what reaches a compiler nobody spelled out. Its own
+# generation, not stage3's: the two report the same version string and cache manifests key on it, so
+# a shared global would be served to the wrong compiler. run.sh clears the stage3 side wholesale on a
+# compiler change; nothing outside build.sh clears this one, and a full build clears it on purpose.
+zig_co_use_cache build/local build/global
+# Link temp files converge into the project (see zig_co_tmpdir): zig and LLD default TMPDIR to /tmp,
+# a tmpfs, and stage3's large links once filled it.
+zig_co_tmpdir
 
 # LLVM 20 prefix auto-detect. The two supported hosts lay LLVM out differently, which is
 # why this is probed and never written down:
@@ -239,29 +281,6 @@ if [ -n "$GCC_MAJOR" ] && [ "$GCC_MAJOR" -ge 16 ] 2>/dev/null; then
 else
     CMAKE_TARGET_ARGS=""
     TARGET_DESC="native (gcc ${GCC_MAJOR:-?})"
-fi
-
-# -- ast pre-check: reject syntax errors before paying for a build --
-# ast-check is pure source checking (no type checking or semantic analysis), so it
-# only catches syntax and structure mistakes; type errors still surface from the
-# build itself. Skipped when stage3 is absent (first build) or when ZIG_CO_NO_AST=1.
-AST_ZIG="$ZIG_SRC/build/stage3/bin/zig"
-if [ -x "$AST_ZIG" ] && [ "${ZIG_CO_NO_AST:-}" != "1" ]; then
-    # Renames and deletions make a porcelain status line's second field the old path (or a
-    # deleted file), so read the surviving paths and the untracked set separately.
-    mapfile -t DIRTY_ZIG < <(
-        {
-            git -C "$PROJ_ROOT" diff HEAD --name-only --diff-filter=ACMR 2>/dev/null
-            git -C "$PROJ_ROOT" ls-files --others --exclude-standard 2>/dev/null
-        } | grep -E '^(src|lib/std/zig)/.*\.zig$' || true
-    )
-    if [ "${#DIRTY_ZIG[@]}" -gt 0 ]; then
-        echo "=== ast pre-check: ${#DIRTY_ZIG[@]} dirty files ==="
-        for f in "${DIRTY_ZIG[@]}"; do
-            "$AST_ZIG" ast-check "$PROJ_ROOT/$f" || { echo "ast-check failed: $f, stop build" >&2; exit 4; }
-        done
-        echo "=== ast-check ALL PASS ==="
-    fi
 fi
 
 cd "$ZIG_SRC"
