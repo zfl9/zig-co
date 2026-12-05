@@ -16,11 +16,11 @@ if [ ! -x "$ZIG" ]; then
     exit 1
 fi
 
-jobs="${ZIG_CO_AST_JOBS:-4}"
-case "$jobs" in
-    '' | *[!0-9]*) echo "ast: FAIL -- ZIG_CO_AST_JOBS must be a number, got '$jobs'"; exit 2 ;;
-esac
-[ "$jobs" -ge 1 ] || jobs=1
+# Same pool rule as gates.sh: a quarter of the cores, 2 to 4. ast-check starts a process per
+# file, so a wider pool spends more on startup than on parsing.
+jobs=$(( $(nproc 2>/dev/null || echo 4) / 4 ))
+[ "$jobs" -lt 2 ] && jobs=2
+[ "$jobs" -gt 4 ] && jobs=4
 
 shopt -s globstar nullglob
 mapfile -t files < <(

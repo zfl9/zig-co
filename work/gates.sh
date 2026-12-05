@@ -90,16 +90,13 @@ fi
 #   zon layout case-batches cache-lock build-config build-summary work-tree -- parser fixtures,
 #     repository layout, corpus classification and workspace/tool invariants.
 # `format` and `ast` are quick members, so this profile derives from one list instead of keeping a
-# second long one. ZIG_CO_NO_AST removes only `ast` from preflight; the full gate still runs.
+# second long one. A build that must skip preflight skips the whole profile with --no-preflight.
 preflight_exclude=(
     annot dup z-unlowered
     guard
     source-parsing source-set-rebase source-ast
     zon layout case-batches cache-lock build-config build-summary work-tree
 )
-if [ "${ZIG_CO_NO_AST:-}" = 1 ]; then
-    preflight_exclude+=(ast)
-fi
 preflight_names=()
 for name in "${quick_names[@]}"; do
     skip_it=0

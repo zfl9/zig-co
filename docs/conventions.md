@@ -115,8 +115,8 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
   → 再 build。build 自己先跑 `./work/gates.sh --preflight`（fmt/ast/tidy 与源码门）：红门直接停住，
   不会给出假 `BUILD OK`；首次构建没有 stage3 时跳过，构建后仍要跑全量门。
-  例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）；`ZIG_CO_NO_AST=1`
-  只从 preflight 拿掉 ast 门，全量门不受影响。批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
+  例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）跳过整份 preflight，全量门不受影响。
+  批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的
   承诺，与用哪个引擎无关。`run.sh` 是引擎本身，不属于这一族（直接调用会报错退出）。
   `run-tests` 在 exec 引擎前加一步（调 Python 生成批量根与 plan）；`run-reject`／`run-probe`／`run-bug`
@@ -554,7 +554,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 | 变量 | 默认 | 作用 |
 |---|---|---|
 | `ZIG_CO_BUILD_JOBS` | `6` | C/C++ 自举段的 `-j`（stage3 的并行由 zig 自己定） |
-| `ZIG_CO_NO_AST` | 未设 | `=1` 跳过构建前的 `ast-check` 预检 |
+| `ZIG_CO_NO_PREFLIGHT` | 未设 | `=1` 跳过编译前的整份 preflight profile（等价于 `./work/build.sh --no-preflight`）；全量门不受影响 |
 | `ZIG_CO_EXTRA_BUILD_ARGS` | 空 | 额外 stage3 构建参数（CMake cache entry，必须显式传） |
 
 **门**

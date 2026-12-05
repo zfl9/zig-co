@@ -63,7 +63,6 @@ Usage: build.sh [--full | --incremental] [--no-preflight]
 
 Before compiling, build.sh runs `gates.sh --preflight` when a stage3 compiler exists. A red
 preflight gate stops the build; a first build has no compiler to check with and skips it.
-ZIG_CO_NO_AST=1 removes only the ast gate from the preflight profile.
 
 Logs land in work/log/build-<timestamp>.log (build.log symlink); poll
 work/log/build.pid to wait for a background run.
