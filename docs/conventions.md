@@ -127,12 +127,15 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   `--quick` 跑固定的低成本子集（判据见下面「结构门是另一条命令」条）——一道从不在关闸时跑的门等于不存在。
 - 脚本自治落盘 `work/log/` 并在退出时展示摘要——**判成败只认摘要**（`BUILD OK` /
   `==== <suite> summary ====` 的六词 verdict）。不要再 `| grep`、`> file` 手动重定向，也不要
-  管进 `head/grep` 取开头或片段当结论：那会丢错误摘要行。矩阵输出很长时（`run-tests` / `run-reject` /
-  `run-probe` / `run-bug` / `run-unit`），**允许并建议 `| tail -N`** 收窄 agent 上下文，但 N 必须
+  管进 `head/grep` 取开头或片段当结论：那会丢错误摘要行。输出很长时（`run-tests` / `run-reject` /
+  `run-probe` / `run-bug` / `run-unit` / `work/gates/sweep.sh`），**允许并建议 `| tail -N`** 收窄 agent 上下文，但 N 必须
   覆盖整个摘要块（至少 8 行）；管道会吃掉退出码——`$?` 只是管道**最后一个命令**（通常是 `tail`）
   的状态，`cmd | tail -3; echo $?` 报的是 `tail` 的 0，不是被判命令的（要读被判命令用
   `${PIPESTATUS[0]}`，或根本不在带管道的命令里取 rc）⇒ 判定仍只读尾部摘要，失败细节到
   `work/log/` 的逐例证据里读。`tail` 是唯一允许的输出收窄方式。
+  `work/gates/sweep.sh` 也是这类长输出入口：它尾部固定给出 `sweep: pass=... fail=... skip=... (total=...)`、
+  失败时的 `SWEEP FAILED: <用例名...>` 与 `sweep log: <路径>`；逐例输出落同目录的 `case-<name>.log`，
+  不必为了找哪个牙齿红了就重跑整轮。
 - **一次 bash 调用只做一种任务**：`build` / `run-*` / `ast-check` / `git` / 文件操作**不得串联或并联**
   在同一条命令里。理由：① 各类动作判定口径不同（构建看 rc + `BUILD OK`，矩阵看六词 verdict，
   检查看自身输出），混在一起无法逐项判读；② **管道会吃掉退出码**，`&&` 守卫**静默失效**。
@@ -387,7 +390,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 
 | 树 | 写者 | 人/agent 可以做什么 | 不可以做什么 |
 |---|---|---|---|
-| `work/log` | 只有入口脚本（`run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`build.sh`） | **读**（transcript、逐例证据、门读的 `run-reject` 都是它的用途） | 建文件、建目录、改名、把实验落盘在这里 |
+| `work/log` | 只有入口脚本（`run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`build.sh`、`work/gates/sweep.sh`） | **读**（transcript、逐例证据、门读的 `run-reject` 都是它的用途） | 建文件、建目录、改名、把实验落盘在这里 |
 | `work/cache` | 只有编译器与工具 | **整组** `rm -rf`（§1.1 的整删是合法操作，代价只是冷启动） | 建文件、删单条（manifest 没有反向索引，删单条留悬垂引用） |
 | `work/tmp` | `<tool>-<stamp>/`、`<tool>/`、`transient/`、`locks/` 归脚本；`scratch/` 无主 | 在 `scratch/` 里任意写（脚本不读也不清理，只卡 1024M） | 写进别人的 `<tool>-<stamp>/`；删正在运行的 tool 目录 |
 
@@ -422,7 +425,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   目录 mtime 每次写入都刷新，年龄规则会让连续运行永远“新鲜”。当前运行按**路径**排除，
   所以时钟跳变也剪不到它；只匹配目录，所以软链永远不会成为目标。
 - **实现只有一份**：`work/lib/dir.sh` 的 `zig_co_run_dir` / `zig_co_run_prune`，
-  `run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh` 都 source 它。**新增入口必须接它**，
+  `run.sh`、`run-unit.sh`、`work/run-cross-targets.sh`、`gates.sh`、`work/gates/sweep.sh` 都 source 它。**新增入口必须接它**，
   不许自己再 `mkdir` 一套：旁路入口没人剪，散文件会一路堆到没人认得它们是什么。
 - **锁不强行统一，但都走 `zig_co_lock`**：pid 文件落在它保护的那组运行目录**旁边**，而不是共享的
   `work/log`——门用私有 `ZIG_CO_RUN_ROOT` 并发跑矩阵时，同一个文件名会让它们互相拒绝。

@@ -97,9 +97,19 @@ def _begin_case(ctx: Fixtures, name: str) -> None:
     ctx.begin(name)
 
 
-def run(selected: list[Case], ctx: Fixtures) -> int:
-    """Run selected teeth, print one verdict per case, and clean up only a fully green sweep."""
+def run(selected: list[Case], ctx: Fixtures, log_dir: pathlib.Path) -> int:
+    """Run selected teeth, archive each verdict, and clean up only a fully green sweep."""
     passed = failed = skipped = 0
+    failed_cases: list[str] = []
+
+    def mark_failed(name: str, detail: str, evidence: str = "") -> None:
+        nonlocal failed
+        failed += 1
+        failed_cases.append(name)
+        print(f"SWEEP FAIL {name}: {detail}")
+        if evidence:
+            print(evidence, end="")
+
     for entry in selected:
         _begin_case(ctx, entry.name)
         try:
@@ -109,8 +119,9 @@ def run(selected: list[Case], ctx: Fixtures) -> int:
             skipped += 1
             continue
         except Exception as error:
-            print(f"SWEEP FAIL {entry.name}: {type(error).__name__}: {error}")
-            failed += 1
+            detail = f"{type(error).__name__}: {error}"
+            (ctx.scratch / f"{entry.name}.out").write_text(detail + "\n")
+            mark_failed(entry.name, detail)
             continue
 
         log = ctx.scratch / f"{entry.name}.out"
@@ -126,32 +137,27 @@ def run(selected: list[Case], ctx: Fixtures) -> int:
                 print(f"SWEEP PASS {entry.name}: {expectation.label}")
                 passed += 1
             else:
-                print(f"SWEEP FAIL {entry.name}: {detail}")
-                failed += 1
+                mark_failed(entry.name, detail)
             continue
 
         rc, output = run_command(expectation.command, ctx.repo)
         log.write_text(output)
         if isinstance(expectation, ExpectOutput):
             if rc != expectation.expected_rc:
-                print(f"SWEEP FAIL {entry.name}: exited {rc}, expected {expectation.expected_rc}")
-                print(_evidence(output), end="")
-                failed += 1
+                mark_failed(entry.name, f"exited {rc}, expected {expectation.expected_rc}",
+                            _evidence(output))
             elif not re.search(expectation.pattern, output):
-                print(f"SWEEP FAIL {entry.name}: output did not name /{expectation.pattern}/")
-                print(_evidence(output), end="")
-                failed += 1
+                mark_failed(entry.name, f"output did not name /{expectation.pattern}/",
+                            _evidence(output))
             else:
                 print(f"SWEEP PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
                 passed += 1
         elif isinstance(expectation, ExpectRed):
             if rc == 0:
-                print(f"SWEEP FAIL {entry.name}: exited 0, expected red")
-                failed += 1
+                mark_failed(entry.name, "exited 0, expected red")
             elif not re.search(expectation.pattern, output):
-                print(f"SWEEP FAIL {entry.name}: red but did not name /{expectation.pattern}/")
-                print(_evidence(output), end="")
-                failed += 1
+                mark_failed(entry.name, f"red but did not name /{expectation.pattern}/",
+                            _evidence(output))
             else:
                 print(f"SWEEP PASS {entry.name}: rc={rc} named /{expectation.pattern}/")
                 passed += 1
@@ -160,14 +166,24 @@ def run(selected: list[Case], ctx: Fixtures) -> int:
                 print(f"SWEEP PASS {entry.name}: exited 0 as the boundary requires")
                 passed += 1
             else:
-                print(f"SWEEP FAIL {entry.name}: exited {rc}, expected green")
-                print(_evidence(output), end="")
-                failed += 1
+                mark_failed(entry.name, f"exited {rc}, expected green", _evidence(output))
 
-    print(f"sweep: pass={passed} fail={failed} skip={skipped}")
+    # One run directory holds the transcript and every case's own output, so a red case never
+    # depends on scratch that the next sweep will prune.
+    for entry in selected:
+        verdict = ctx.scratch / f"{entry.name}.out"
+        if verdict.is_file():
+            shutil.copy2(verdict, log_dir / f"case-{entry.name}.log")
+
+    total = len(selected)
+    print(f"sweep: pass={passed} fail={failed} skip={skipped} (total={total})")
+    if failed:
+        print("SWEEP FAILED: " + " ".join(failed_cases))
+    if passed + failed + skipped != total:
+        print(f"SWEEP-ACCOUNTING-ERROR: {passed}+{failed}+{skipped} != {total}")
+        return 1
     if failed == 0:
-        # Doctored copies are session scratch, not an archive. Keep the .out verdicts; a red sweep
-        # keeps every fixture so the failure can be inspected without re-running the case.
+        # Doctored copies are session scratch, not an archive; their verdicts are in the run log.
         for directory in ctx.created:
             shutil.rmtree(directory, ignore_errors=True)
     return 1 if failed else 0

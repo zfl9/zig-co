@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Run the gate-teeth sweep from the Python implementation.
 
-The shell wrapper owns the scratch directory, cache trimming and cache exports; this entry only
-takes those paths, discovers case modules, and hands the selected teeth to the runner.
+The shell wrapper owns the scratch directory, cache trimming, cache exports and run directory;
+this entry only takes those paths, discovers case modules, and hands the selected teeth to the
+runner.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scratch", required=True, type=pathlib.Path,
                         help="scratch root supplied by the shell wrapper")
+    parser.add_argument("--log-dir", required=True, type=pathlib.Path,
+                        help="run directory supplied by the shell wrapper")
     parser.add_argument("--only", default="",
                         help="comma-separated case names; default runs every registered tooth")
     parser.add_argument("--list", action="store_true", help="print registered case names and exit")
@@ -81,7 +84,7 @@ def main(argv: list[str]) -> int:
         selected = [entry for entry in selected if entry.name in wanted]
 
     ctx = Fixtures(args.scratch, REPO_ROOT, TOOLS)
-    return run(selected, ctx)
+    return run(selected, ctx, args.log_dir)
 
 
 if __name__ == "__main__":
