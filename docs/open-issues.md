@@ -20,7 +20,8 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 调试信息也已收口（§2 水线）。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
-`delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
+`delivery`）已落地；`cancel cleanup 去特殊化` 已裁定不做，判词与重开判据在 `closed-issues.md`
+的同名条目。
 
 - pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
   （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
@@ -38,21 +39,6 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - `param-load` 现在覆盖参数的全部 reader（含 cleanup）；值容器的读回 load 与 `alloc` 的用户
   load 也已事件化（`value-container-load` 报 `(readers, loads, anchor_kind)`，`alloc-load` 报
   `(readers, loads)`），两个门同时读 pre-opt IR 与事件：IR 钉住槽上的 load 条数与使用者。
-
-### cancel cleanup 去特殊化：作为常规 body 前移
-
-- **想法**：把 cancel cleanup 从 `Air.ZCall.cleanup_off`／`cleanup_len`、`.cleanup_body`、cancel arm
-  拼接这一套，前移到 Sema，作为 zcall 后的常规控制流 body（`canceling` 判断 + 普通 body／exit），
-  使它和普通 exit 路径的 defer／errdefer 同形。
-- **动机**：可以消掉 `EmissionOrder.cleanupOwner`／`EmissionOrder.firstMember`、
-  `sameCleanupDomain`、`preheaderFor` 的 cleanup 拒绝、`EmissionOrder`／`InstLoc`／BodyPipeline／
-  Emitter 的 cleanup 特殊路径；cleanup load 共享也能直接走通用 body 分组。
-- **待分析**：`canceling` 条件能否由 Sema 生成（它现在是 ABI／lowering 概念）；cancel 边是否仍需
-  专用 kind，避免翻转 `SuspensionGraph.classifyCrossing`；body id／emission order／frame signature；
-  cleanup 在 cancel 路径至多一次、正常路径不执行；现有 `cancel-*` 与 `cancel-cleanup-*` 钉子。
-- **状态**：只记录方向，待逐条分析；不是已决定方案。
-- **裁定（用户裁定 2026-12-01）**：暂不实施；通用 `entry`／`cleanup_entry` 与 cleanup reader 共享已
-  按窄查询收口。重开时按上面的待分析项逐条举证。
 
 ### SuspensionGraph 查询接口的表示边界
 
