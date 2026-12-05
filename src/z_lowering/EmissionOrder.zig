@@ -700,20 +700,23 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
             .@"try", .try_cold, .try_ptr, .try_ptr_cold => {
                 // The instruction was taken apart, so what gets recorded is the pair that stands
                 // in its place; the error path is a body like any other and the
-                // suspend points inside it are recorded in emission order like any other.
+                // suspend points inside it are recorded in emission order like any other. The
+                // payload read is emitted after that body, at the head of the continuation, so it
+                // is recorded after it: its node then sits where the success path runs it, and its
+                // own fall-through is the member after the try.
                 const lowered = self.lowered_try_of.get(inst) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .lowered_try,
                 };
                 try self.recordMember(body_id, lowered.flag_inst, &previous);
-                try self.recordMember(body_id, lowered.payload_inst, &previous);
                 const child = self.body_tree.childBodyId(inst, .try_body, .none) orelse return .{
                     .body_id = body_id,
                     .inst = inst,
                     .reason = .child_body,
                 };
                 if (try self.recordBody(child)) |failure| return failure;
+                try self.recordMember(body_id, lowered.payload_inst, &previous);
             },
             else => {
                 if (TagSets.isBodyContainer(AirView.tagOf(self.sema, inst))) return .{

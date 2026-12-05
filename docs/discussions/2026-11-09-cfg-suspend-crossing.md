@@ -152,7 +152,7 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 | `cond_br` | then 首位、else 首位；两臂末尾 → enclosing 的 join |
 | `switch_br` / `loop_switch_br` | 每个 case 首位、else 首位；末尾 → join |
 | `switch_dispatch` | loop switch head 本身（head 读的是 dispatch 写进槽的值，不是当初的操作数；见 §3.4） |
-| `try` 四 tag | try body 首位（错误路）；两个 stand-in 与 try body 末尾 → join |
+| `try` 四 tag | flag 替身 → {payload 替身（成功路，紧跟分支后的 continuation）、try body 首位（错误路）}；payload 替身与 try body 末尾 → join |
 | `br` | 目标 block 的 `join_label_of`，即它所在 enclosing body 的续点 |
 | `repeat` | 对应 loop body 的 label（回边） |
 | `ret` / `ret_safe` / `ret_load` / `trap` / `unreach` | 无 |

@@ -1013,6 +1013,25 @@ fn closeResumeReachable(graph: *SuspensionGraph) void {
     }
 }
 
+/// What a lowered `try` contributes to the graph, keyed by either of its two stand-in nodes.
+///
+/// The branch reads the flag, so the flag node owns both outgoing edges: the continuation, which
+/// the payload read opens behind the branch, and the error body. The payload read has no branch of
+/// its own; once the continuation runs it, it falls through to the member after the try.
+const TryStandIn = union(enum) {
+    /// The flag node, which the branch reads.
+    flag: struct {
+        /// The lowered try both stand-ins belong to, for refusal messages.
+        try_inst: Air.Inst.Index,
+        /// The payload read the success arm opens with.
+        payload: u32,
+        /// The error body the branch enters.
+        error_body: u32,
+    },
+    /// The payload read; its only edge is its own fall-through.
+    payload: Air.Inst.Index,
+};
+
 /// Build the control-flow graph over the order the walk fixed, then close the suspension rows under
 /// its edges. The `cut_rows` half of the criterion is built per query (`ensureScratch`), because it
 /// depends on the anchor definition; `resume_reachable` tells it which anchors can change the rows,
@@ -1036,13 +1055,10 @@ pub fn build(
     errdefer graph.deinit();
     graph.offsets = try gpa.alloc(u32, @as(usize, node_count) + 1);
 
-    // A lowered try is laid down as two stand-ins plus the branch that reads the flag, so the pair -- not
-    // the try instruction -- carries the branch: the flag runs into the payload, and the payload chooses
-    // between the try body (error path) and the try's continuation (success path).
-    var try_flag_to_payload: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-    defer try_flag_to_payload.deinit(gpa);
-    var try_payload_to_body: std.AutoHashMapUnmanaged(u32, u32) = .empty;
-    defer try_payload_to_body.deinit(gpa);
+    // A lowered try is laid down as two stand-ins plus the branch that reads the flag;
+    // `TryStandIn` states which node owns which edge.
+    var try_stand_ins: std.AutoHashMapUnmanaged(u32, TryStandIn) = .empty;
+    defer try_stand_ins.deinit(gpa);
     var lowered_it = emission_order.lowered_try_of.iterator();
     while (lowered_it.next()) |entry| {
         // Every node below is an instruction the recording laid down inside a body it collected, so a
@@ -1053,20 +1069,20 @@ pub fn build(
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-flag", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
         const payload_node = emission_order.pos_of.get(entry.value_ptr.payload_inst) orelse
             return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-payload", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        // A second claimant would overwrite one try's edge with another's. The stand-ins are
+        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
+            return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
+        // A second claimant would overwrite one try's edges with another's. The stand-ins are
         // pass-owned, so a duplicate is an internal invariant, not a user shape.
-        const flag = try try_flag_to_payload.getOrPut(gpa, flag_node);
+        const flag = try try_stand_ins.getOrPut(gpa, flag_node);
         alwaysAssert(!flag.found_existing, "two lowered tries claim one flag node: inst={d} node={d}", .{
             @intFromEnum(entry.key_ptr.*), flag_node,
         });
-        flag.value_ptr.* = payload_node;
-        const try_body = body_tree.childBodyId(entry.key_ptr.*, .try_body, .none) orelse
-            return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-body", "inst={d}", .{@intFromEnum(entry.key_ptr.*)}));
-        const payload = try try_payload_to_body.getOrPut(gpa, payload_node);
+        flag.value_ptr.* = .{ .flag = .{ .try_inst = entry.key_ptr.*, .payload = payload_node, .error_body = try_body } };
+        const payload = try try_stand_ins.getOrPut(gpa, payload_node);
         alwaysAssert(!payload.found_existing, "two lowered tries claim one payload node: inst={d} node={d}", .{
             @intFromEnum(entry.key_ptr.*), payload_node,
         });
-        payload.value_ptr.* = try_body;
+        payload.value_ptr.* = .{ .payload = entry.key_ptr.* };
     }
 
     var edges: std.ArrayListUnmanaged(u32) = .empty;
@@ -1077,15 +1093,20 @@ pub fn build(
         const inst = emission_order.order.items[node];
         const tag = AirView.tagOf(sema, inst);
         graph.is_yield[node] = tag == .z_yield;
-        if (try_flag_to_payload.get(node)) |payload_node| {
-            try appendEdge(&edges, gpa, payload_node);
-        } else if (try_payload_to_body.get(node)) |try_body| {
-            const entry = bodyContainerEntry(sema, body_tree, emission_order, node, try_body) orelse
-                return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}));
-            try appendEdge(&edges, gpa, entry);
-            const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
-                return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(inst)}));
-            try appendEdge(&edges, gpa, continuation);
+        if (try_stand_ins.get(node)) |stand_in| {
+            switch (stand_in) {
+                .flag => |flag| {
+                    try appendEdge(&edges, gpa, flag.payload);
+                    const entry = bodyContainerEntry(sema, body_tree, emission_order, node, flag.error_body) orelse
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(flag.try_inst)}));
+                    try appendEdge(&edges, gpa, entry);
+                },
+                .payload => |try_inst| {
+                    const continuation = fallThrough(sema, body_tree, emission_order, node) orelse
+                        return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-try-edge", "inst={d}", .{@intFromEnum(try_inst)}));
+                    try appendEdge(&edges, gpa, continuation);
+                },
+            }
         } else switch (tag) {
             // A suspend point resumes at its continuation. That edge is what the criterion is about: a
             // value defined before it and read after it has lost its storage to the suspension. The

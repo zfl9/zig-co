@@ -38,6 +38,15 @@ that inversion; the cold pair adds the no-bundle rule (a lowered cold arm keeps 
 weight). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
 prong the say -- on both the ordinary and the flattened form.
 
+The payload read is the other half of a try. Before the try's branch is the wrong place for it:
+there the read also runs on the error arm, which has no consumer for the value, while the
+continuation -- where every consumer stands -- is dominated just as well by the read at its head.
+The scalar and by-reference payload pairs assert that the read's address and every use of it stand
+on the success arm, never before the branch and never in the error arm. The check anchors on
+structure -- the union comes from the callee's `sret` pointer, the payload is field 0 of it, and
+the success arm follows from the error test's predicate -- so a shape change is reported instead of
+silently passing.
+
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
   * the loop switch's own ordinary twin is not the IR reference: the backend's loop-switch path uses a
@@ -46,7 +55,10 @@ Blind spots, by construction:
   * it asserts the presence or absence of the cold bundle, not how the optimizer later places the
     block;
   * a wide switch's second hint bag is covered for items and the else prong, not for ranges (a
-    range case's hint travels on the backend's own range-test branch).
+    range case's hint travels on the backend's own range-test branch);
+  * the try placement check keys on the `sret` operand and the field-0 pointer, so a case that
+    returns the union by value, or copies the payload through another address, is reported as a
+    shape change rather than analyzed.
 
 Usage:
     python3 work/gates/check-branch-hint.py
@@ -63,13 +75,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 
 from pins import run_pins  # noqa: E402 (sibling helper, located by its own marker)
-from repo import LOG_ROOT  # noqa: E402 (sibling helper, located by its own marker)
+from repo import TMP_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 CASE = "zfn-branch-hint"
-RUN_ROOT = "work/log/gate-branch-hints"
-# The IR belongs to the evidence of a run, so it lives in this gate's private root under work/log,
-# at a fixed name: the engine takes the path as a compiler flag before the run directory exists.
-IR_PATH = LOG_ROOT / "gate-branch-hints" / "ir.ll"
+RUN_ROOT = "work/tmp/scratch/gate-branch-hints"
+# The IR belongs to the evidence of a run, so it lives in this tool's private scratch root, at a
+# fixed name: the engine takes the path as a compiler flag before the run directory exists. A hand
+# tool keeps its evidence in scratch, not in `work/log` -- that tree holds the declared gates' runs.
+IR_PATH = TMP_ROOT / "scratch" / "gate-branch-hints" / "ir.ll"
 
 FUNCTION = re.compile(r"^define [^\n]*@zfn-branch-hint\.([A-Za-z_0-9]+)\(", re.M)
 WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
@@ -121,6 +134,95 @@ def cold_bundles(name: str, body: str) -> int:
     count = body.count(COLD_BUNDLE)
     print(f"{name}: cold={count}")
     return count
+
+
+# The fallible callee writes its error union through an `sret` pointer; that pointer is the try's
+# operand, and every read of the payload is a `getelementptr` into field 0 of that same union.
+SRET_POINTER = re.compile(r"@zfn-branch-hint\.ordinary_fallible(?:_aggregate)?\(ptr sret\([^)]*\) (%\w+)")
+PAYLOAD_GEP = re.compile(r"^\s*(%\w+) = getelementptr inbounds .+?, ptr (%\w+), i32 0, i32 0\b", re.M)
+# The try's own test: `is_err` on the ordinary path, `is_non_err` on the lowered one. Both compare
+# the 16-bit error code with zero, and the predicate names which prong is the error arm.
+ERROR_TEST = re.compile(r"^\s*(%\w+) = icmp (eq|ne) i16 ", re.M)
+COND_BRANCH = re.compile(r"^\s*br i1 (%\w+), label %([\w.$]+), label %([\w.$]+)", re.M)
+LABEL = re.compile(r"^([A-Za-z$._][\w.$]*):")
+
+
+def block_lines(body: str) -> dict[int, str]:
+    """The label each line of one function body belongs to."""
+    blocks: dict[int, str] = {}
+    current = "Entry"
+    for index, line in enumerate(body.splitlines()):
+        match = LABEL.match(line)
+        if match:
+            current = match.group(1)
+        blocks[index] = current
+    return blocks
+
+
+def try_payload_placement(name: str, body: str) -> None:
+    """Assert that a try's payload read stands on the success arm of its own branch.
+
+    The AIR `unwrap_errunion_payload` is the read the error arm never needs. It is anchored by
+    structure rather than by line number: the operand is the union the fallible callee writes
+    (`sret`), the payload is field 0 of that union, and the success arm follows from the error
+    test's predicate (`eq` on `is_non_err` keeps it on the then side, `ne` on `is_err` on the else
+    side). Every use of the payload pointer is checked, so a read that stayed behind while its
+    address moved is caught too.
+    """
+    lines = body.splitlines()
+    blocks = block_lines(body)
+    sret = SRET_POINTER.search(body)
+    if sret is None:
+        sys.exit(f"{name}: no sret call to the fallible callee: the shape changed")
+    operand = sret.group(1)
+    payload_geps = [match for match in PAYLOAD_GEP.finditer(body) if match.group(2) == operand]
+    if len(payload_geps) != 1:
+        sys.exit(f"{name}: {len(payload_geps)} payload pointers for operand {operand}, want 1")
+    payload_gep = payload_geps[0]
+    payload_register = payload_gep.group(1)
+    payload_line = body[: payload_gep.start()].count("\n")
+
+    tests = ERROR_TEST.findall(body)
+    if len(tests) != 1:
+        sys.exit(f"{name}: {len(tests)} error tests, want 1: the try branch is not identifiable")
+    cond, predicate = tests[0]
+    branch = None
+    for candidate in COND_BRANCH.finditer(body):
+        if candidate.group(1) == cond:
+            branch = candidate
+            break
+    if branch is None:
+        sys.exit(f"{name}: the error test {cond} feeds no conditional branch: the shape changed")
+    then_label, else_label = branch.group(2), branch.group(3)
+    success = then_label if predicate == "eq" else else_label
+    error = else_label if predicate == "eq" else then_label
+    branch_line = body[: branch.start()].count("\n")
+
+    definition: set[str] = set()
+    users: set[str] = set()
+    for index, line in enumerate(lines):
+        if index == payload_line:
+            definition.add(blocks[index])
+        elif re.search(re.escape(payload_register) + r"\b", line):
+            users.add(blocks[index])
+    print(
+        f"{name}: try_branch={blocks[branch_line]} success={success} error={error} "
+        f"payload={sorted(definition)} users={sorted(users)}"
+    )
+
+    faults: list[str] = []
+    if definition != {success}:
+        faults.append(
+            f"{name}: the payload pointer is computed in {sorted(definition)}, want only the "
+            f"success arm {success}: the error arm must not read the payload"
+        )
+    if users != {success}:
+        faults.append(
+            f"{name}: the payload is read in {sorted(users)}, want only the success arm {success}: "
+            f"a read before the branch or in {error} pays on the error path"
+        )
+    if faults:
+        sys.exit("; ".join(faults))
 
 
 def main() -> int:
@@ -298,6 +400,11 @@ def main() -> int:
             f"hinted_try_aggregate: edges {hinted_try_aggregate_edges}, want ([[2000, 1]], []): "
             "the by-reference payload shape lost the try edge"
         )
+
+    # The payload read must stand on the success arm: the error arm has no consumer for it, so a
+    # read before the branch or inside the error body is paid on a path that never uses the value.
+    for name in ("ordinary_try", "hinted_try", "ordinary_try_aggregate", "hinted_try_aggregate"):
+        try_payload_placement(name, bodies[name])
     if faults:
         sys.exit("branch hints lost in lowering: " + "; ".join(faults))
     return 0

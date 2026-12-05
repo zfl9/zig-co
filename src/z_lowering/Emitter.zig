@@ -1124,12 +1124,13 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
 
 /// Lay down the two halves a `try` was lowered into, then walk the error arm.
 ///
-/// The payload read comes before the branch so it dominates the path that carries the value on,
-/// and a set flag means the operand holds no error, so the fall-through path is the one that
-/// stays. The branch keeps the source tag's hint: the success side is likely, and the error side
-/// is unlikely (or cold, which the backend downgrades to the same weight because a shared label
-/// has no block for the marker). The error path is a body that returns, so its delivery is the
-/// walk's usual `ret` rewrite.
+/// The flag is read before the branch and the payload read behind it, at the head of the
+/// continuation: the error arm has no consumer for the payload, and every consumer is emitted
+/// after this arm, so the continuation dominates them all. A set flag means the operand holds no
+/// error, so the continuation is the path that carries the value on. The branch keeps the source
+/// tag's hint: the success side is likely, and the error side is unlikely (or cold, which the
+/// backend downgrades to the same weight because a shared label has no block for the marker). The
+/// error path is a body that returns, so its delivery is the walk's usual `ret` rewrite.
 fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureChannel.Error!void {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-try-lowered"));
@@ -1141,16 +1142,10 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     self.next_label += 1;
     // The stand-ins are not body members, so the reads the analysis placed for them arrive with
     // them rather than through the member hook in the member loop. Each one opens its own run: the
-    // graph gives them the nodes the try would have had, and the edge from the pair to the error
-    // path is the payload's.
+    // graph gives them the nodes the try would have had, and the branch's two edges belong to the
+    // flag while the payload read's own edge is its fall-through to the member after the try.
     try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.flag_inst });
     try self.appendWithLoads(lowered.flag_inst);
-    try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.payload_inst });
-    try self.appendWithLoads(lowered.payload_inst);
-    if (self.store_by_def.get(lowered.payload_inst)) |store| {
-        try self.emitted_body.append(self.gpa, store);
-        self.stores_laid += 1;
-    }
     // The flag's only reader is the branch built next to it, so it never crosses a suspension and
     // takes no slot. A store for it would have no consumer, and the reload it served would read a
     // slot nothing filled; `assertSplicesLaid` would only report the totals disagreeing.
@@ -1174,6 +1169,16 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     try self.markFraming();
     try self.emitLabel(try_join);
     try self.emitLabel(cont);
+    // The payload read stands at the head of the continuation, behind the branch: the error arm
+    // has no consumer for it, and the pay for a value only the success path takes should not fall
+    // on the path that returns. The reads the placement put in front of the stand-in travel with
+    // it, so the operand is only brought back on the arm that uses it.
+    try self.marks.append(self.gpa, .{ .pos = @intCast(self.emitted_body.items.len), .inst = lowered.payload_inst });
+    try self.appendWithLoads(lowered.payload_inst);
+    if (self.store_by_def.get(lowered.payload_inst)) |store| {
+        try self.emitted_body.append(self.gpa, store);
+        self.stores_laid += 1;
+    }
     return;
 }
 
