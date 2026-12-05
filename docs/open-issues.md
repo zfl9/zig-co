@@ -11,9 +11,11 @@
 
 **当前状态：** 普通函数里的 `try` / `try_ptr` 由后端 `lowerTry` 发射错误分支，带 `.unlikely` 权重（`try_cold` / `try_ptr_cold` 另带 `.cold` 假设）。zfn lowering 把 `try` 拆成 `is_non_err[_ptr]` 与 payload 替身，但 `Emitter.emitTryArm` 合成的 `z_cond_br` 传的是空提示，且不区分四个 try tag；于是 lowered zfn 的 pre-opt IR 里这条错误分支既没有 `!prof` 权重，也没有 cold 标记。运行时结果不变，丢的是优化器可见的边权重/冷块信息。
 
-**要做的事：** 把原 tag 的提示搬到合成的分支上。该分支的条件是 `is_non_err`，then 是 continuation，else 是错误臂，所以普通 try 对应 `.then_prong = .likely` / `.else_prong = .unlikely`（与 `lowerTry` 的 `.else_likely` 同权重顺序）。`try_cold` 的 `.cold` 不能沿用同一写法：`closed-issues.md` 的“`cold` 的 per-edge 落点”裁定仍成立，扁平 `z_cond_br` 的目标 label 入口块被多个跳转共享，块级 `llvm.assume` 会误伤无关路径；要么保持该边界并只在权重上恢复普通 try，要么按那条的重开判据做 per-edge thunk / 前驱证明后再恢复 cold。用户裁定（2026-12-06）：这条提示应加回来。
+**要做的事：** 把原 tag 的提示搬到合成的分支上。该分支的条件是 `is_non_err`，then 是 continuation，else 是错误臂，所以普通 try 对应 `.then_prong = .likely` / `.else_prong = .unlikely`（与 `lowerTry` 的 `.else_likely` 同权重顺序）。`try_cold` 的 `.cold` 不能搬成块级 assume：`closed-issues.md` 的“`cold` 的 per-edge 落点”裁定仍成立，扁平 `z_cond_br` 的目标 label 入口块被多个跳转共享，挂上去会误伤无关路径。
 
-**完成判据：** `tests/zfn-branch-hint.zig` 增加 ordinary / zfn 成对的 `try` 与 `try_cold` 形状，`work/gates/check-branch-hint.py` 读 pre-opt IR 断言 lowered 一侧的 `!prof` 权重与 ordinary 一侧一致，并对 cold 一侧明确断言“保留”或“按裁定不保留”的落点；只跑程序返回值不算完成，因为提示丢失在运行时不可见。
+**Cold 的折中方案：** 把 `.cold` 降级为边权重保留。`airZCondBr` 现在把 `.then_cold` / `.else_cold` 映射成 `.none`；改成 `.then_cold → .else_likely`（then=1、else=2000）与 `.else_cold → .then_likely`（then=2000、else=1）。`!prof` 是边级信息，挂在共享 label 的分支上安全；代价是丢掉冷块布局 / `cold` assume 那层收益，但保住“哪条边极不可能”。这影响所有扁平 `z_cond_br`，包括显式 `@branchHint(.cold)`；`condBrHint` 目前让 then 侧 cold 压过一切，两个 prong 都 cold 的冲突形状要明确写死（沿用 then 胜出，或降级 `.unpredictable`）。用户裁定（2026-12-06）：这条提示应加回来，cold 用降级权重作为折中。
+
+**完成判据：** `tests/zfn-branch-hint.zig` 增加 ordinary / zfn 成对的 `try` 与 `try_cold` 形状，`work/gates/check-branch-hint.py` 读 pre-opt IR 断言 lowered 一侧的 `!prof` 权重与 ordinary 一侧一致。对 cold 分两类断言：switch case / else 仍保留块级 `cold` bundle；扁平 `z_cond_br`（含显式 `@branchHint(.cold)` 与 try 的 cold 臂）升级为 `cold bundle = 0` 且带方向正确的 `!prof` 权重，而不是“无提示”。只跑程序返回值不算完成，因为提示丢失在运行时不可见。
 
 ### zfn `try` 的 payload 替身在分支前落读
 
