@@ -212,7 +212,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `3650f4a7f4a1cc46a545d86f11eaa9c21a5068814b9115de01618c0c09fb70b3`
+指纹 `d254d1bb4cc95d099287964c8369b657e4c64ab3664e854788ede728aab6dd18`
 （该次测量时的 `cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 这是**最后一次全量套件水线**（2026-12-05）：下面每个读数都在这一指纹上取得，不混入其它树的数字。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑
@@ -221,20 +221,21 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 本水线读数：
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 批量口径：全量 `./work/run-tests.sh` **805/805 PASS**；
+- Debug 批量口径：全量 `./work/run-tests.sh` **806/806 PASS**；
   `./work/run-reject.sh` **143/143 REJECT**；`./work/run-unit.sh` **149/149 PASS**。
 - 结构门：`./work/gates.sh` **pass=54 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
   声明顺序；`zfn-debug-info`（原 `zfn-hidden-debug`）与 `branch-hints` 是按需工具，不在默认 54 门里。
 - 门牙齿：`./work/gates/sweep.sh` **pass=180 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
 - zfn 调试信息：`python3 work/gates/check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast
-  三档正例与 `-fstrip`／ReleaseSmall 两档负例全部通过；`./work/probe-zfn-debug.sh` 的 gdb 探针
-  在 yield 前后读出 `a`／`b`／`total`／`fixed`／`task`，普通函数对照读出 `seed`／`doubled`／`result`。
+  三档正例与 `-fstrip`／ReleaseSmall 两档负例全部通过；hidden 是固定的 `z_task`／`z_frame`／
+  `z_result`，`tests/zfn-debug-shadow.zig` 的用户 `z_task`/参数冲突把整组后缀成 `_`；
+  `./work/probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出 `a`／`b`／`total`／`fixed`／`z_task`，
+  普通函数对照读出 `seed`／`doubled`／`result`。
 - strip 一致性：用改动前（`09adb62b`）与改动后的编译器各编一次 `tests/zfn-debug-vars.zig`，
   `-fstrip` 与 `-OReleaseSmall` 的 pre-opt LLVM IR 与整个二进制逐字节相同；Debug／ReleaseSafe／
-  ReleaseFast 的 `.text` 与 `.eh_frame` 逐字节相同（strip 与非 strip 的对照另加
-  `-fno-error-tracing`，消除上游 `root_error_tracing` 的差异）。AIR 由构造保证：strip 下前端不发
-  记录、lowering 不追加新 tag/指针。
+  ReleaseFast 的 `.text` 与 `.eh_frame` 逐字节相同。AIR 由构造保证：strip 下前端不发记录、
+  lowering 不追加新 tag/指针。
 
 发布档说明：本指纹只把 zfn 调试语料在 Debug／ReleaseSafe／ReleaseFast 各编了一遍（IR 门与 gdb
 探针），**没有**复跑三个发布档的全量套件；本水线不隐含发布档全量通过。两份拒绝语料只在 Debug
