@@ -52,73 +52,6 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - **裁定（用户裁定 2026-12-01）**：暂不实施；通用 `entry`／`cleanup_entry` 与 cleanup reader 共享已
   按窄查询收口。重开时按上面的待分析项逐条举证。
 
-### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
-
-- **顺序（用户裁定 2026-12-01）**：load 放置评估已全部收口（param entry 的判词在
-  `closed-issues.md`），本项是当前下一项。
-- **现状（控制流）**：lowered zfn 的 DWARF 有 `DW_TAG_subprogram` 与完整行表，`b <zfn>`、
-  `b file:line`、跨 `@yield` 的续点断点都能命中；一次 drive 内的 `bt` 是正常正向链
-  （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
-  `@resume`/`@cancel` 只在 root 处经 `t.entry` 做一次间接调用；`zcall` 是直接调用。
-  gdb 实测在 leaf 的局部行断下得到 `#0 leaf`、`#1 mid`、`#2 main`，
-  resume 后在 leaf 续点再断仍是同一条链。注意 `b <zfn>` 落在函数入口：每次 drive 重新进入该
-  zfn 都会命中，不是每次逻辑调用一次；实测断在 leaf 入口时，初始 spawn 与下一次 `@resume`
-  各命中一次。
-- **现状（单步与行表）**：`finish` 在 `@yield` 上返回的是 `DriveStatus.yielded`，不是函数完成；
-  `next`/`step` 跨挂起点时可能先停在 yielded-return 路径或驱动侧，源行看起来会跳回/跳前。
-  `disassemble /m` 的块按发射序排列，行号不保证源码顺序（实测 `return` 块排在 `var` 块之前）；
-  dispatch、zcall setup、cancel guard 没有自己的源码行，会继承最近的 `dbg_stmt`。控制流正确，
-  但停点不能按普通 fn 的单步直觉解释。
-- **现状（数据面）**：`info args` 报 `No arguments`，`info locals` 报 `No locals`，
-  `p <param>`／`p <local>` 报 `No symbol`。三处原因：
-  1. `Emitter.emitBody` 对 `.dbg_var_val`／`.dbg_var_ptr`／`.dbg_arg_inline` 全部不发射，只保留
-     `.dbg_stmt`／`.dbg_empty_stmt`；lowered body 因此只有行表，没有 `DILocalVariable`
-     （`src/z_lowering/Emitter.zig`）。
-  2. zfn 用户参数不在机器签名里，`airArg` 对 user arg 在 `debugParameter` 之前返回 `undef`；
-     hidden `(task, frame, result)` 也无名并被 backend 跳过（`src/codegen/llvm.zig` 的 `airArg`）。
-  3. `frame` 是堆上匿名 tuple，参数/局部在 `frame.params`／`frame.locals`，`frame` 参数本身是
-     擦除的 `*anyopaque`；没有字段名与 `DW_AT_location`。`FrameLayout` 的
-     `pc`/`params`/`locals`/`child` 只存在于 pass 内部。同一原因也覆盖 zfn 内被 inline 的普通
-     函数：`dbg_inline_block` 仍发射，但 `dbg_arg_inline` 被丢，内联参数同样没有名字。
-- **现状（挂起）**：挂起后没有原生栈，`bt` 看不到 parked task；在普通调用者里 `p *task` 可读 head
-  （`state`、`alloc_align`、`alloc_size`、`entry`、`canceling`），但在 zfn 内 `p task` 失败
-  （hidden 参数无名）。帧内数据确实在 `task + alignForward(@sizeOf(@Task()), alloc_align)` 之后；
-  手工按偏移能读出 `pc`、参数与 locals，但没有符号名与类型。
-- **现状（多任务与路径）**：编译器和运行期没有 task 注册表；`info threads` 只有 OS 线程，
-  parked task 不在任何原生栈里，`bt` 只显示当前 drive。同一线程可有多个 task，同一 task 的不同
-  drive 可以在不同线程执行，所以线程也不是 task 身份；嵌套 `@spawn` 的首次 drive 会把子 task 链
-  叠在父 task 链上面，没有 task 边界帧。defer/errdefer cleanup 与 cancel arm 被扁平进同一个
-  lowered 函数，断在 cleanup 里 `bt` 也不能区分正常 return、cancel 回卷还是错误路径。
-- **机理**：`zcall` 直接调用与挂起逐级 `return` 是 `bt` 正常的原因；drop `dbg_var_*` 是为了避免
-  扁平化后记录悬挂在已删/已搬的指令上，但当前把所有变量记录都丢掉，超出 hidden triple 的范围。
-  `check-zfn-hidden-debug.py` 现在把 lowered zfn body 钉成“完全没有 debug intrinsic/record”，
-  它的标题只写 hidden triple，断言范围比标题大；修复前先确认这条门防的是哪一件事。
-- **方案（讨论中）**：`docs/discussions/2026-12-05-zfn-debug-info.md` 给出完整设计——记录族与 home、
-  placement-blind 取舍、新 `dbg_param_ptr`、hidden `task`／`frame`、门与 gdb 探针、落地顺序，
-  以及需要裁定的问题。方案定稿前不动 `src/`。
-- **候选修法**：
-  1. 保留仍存活的 `dbg_var_*`；对 promoted 到 frame 的本地，把记录的操作数改指帧槽指针，或用
-     基于 hidden `frame` 指针的 DWARF location expression 表达槽地址；对 stack local 保留原 alloca。
-  2. 为用户参数合成 `DILocalVariable`，位置指向 `frame.params[i]`；参数首入后不可变，也可以在
-     Debug 下保留一份 entry 的 alloca 拷贝，但要保证每次 drive 重入时刷新。
-  3. 把 `task`／`frame` 作为人工命名变量暴露（或提供 `ztask frame` 调试助手），并给帧一个具名
-     调试类型，至少能 `p frame->pc`／`p frame->params`；挂起任务靠 task 指针与帧偏移检查，
-     不承诺恢复成栈帧。
-  4. 重新划门：hidden triple 的“无 debug home”与“用户变量无 debug info”分开；保留 control
-     函数（普通 fn 的命名参数）作为不回归的对照。
-  5. 给合成块一个稳定的源码归属或显式的人工标记，并把入口断点、续点断点、`finish` 的
-     `yielded` 语义写进调试说明；至少让用户能区分“首次进入”和“resume 重入”。
-- **验收与钉子**：一个带参数、`var`、`const`、跨 `@yield` 的 zfn，在 gdb/lldb 下断在 yield 前后，
-  `info args`/`info locals`/`p` 都要给出源码名和值；`bt` 链保持 `leaf <- compositor <- root <- driver`；
-  同一文件的普通 fn 仍能 `p` 参数（对照）。若用 IR 门，pre-opt IR 中这些变量要有对应的 debug
-  record，而不是只断“没有 record”。挂起态至少提供一种可重复的读取方式（task 指针 + 帧版式），
-  但测试不能要求 `bt` 显示 parked task。
-- **边界**：这是 debug-info 生成问题，不是 zfn ABI 或运行时语义问题；优化构建的
-  inline/optimized-out 变量按普通 fn 的规则处理，不作为门的对象。没有源码变量名时，`watch`/
-  `set var` 对 zfn 局部不可用；经调试器直接调用 lowered zfn 或 `t.entry` 会绕过 drive/状态机，
-  属于 UB。改 `check-zfn-hidden-debug.py` 和任何“无 record”断言属于测试口径变更，落地前需要
-  用户确认。
-
 ### SuspensionGraph 查询接口的表示边界
 
 - **现状**：查询入口分两个 ID 域。`hasCycleWithinDrive`、`driveRootsAtOrBefore`、`resumeOf` 收
@@ -279,75 +212,33 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `35fcdcdd4d35d70e96dad7cb126f25eaf7c6ef0394505b3c337ff0fbeeced7ac`
+指纹 `3650f4a7f4a1cc46a545d86f11eaa9c21a5068814b9115de01618c0c09fb70b3`
 （该次测量时的 `cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-这是**最后一次全量套件水线**：下面每个读数都在这一指纹上取得，不混入其它树的数字。
+这是**最后一次全量套件水线**（2026-12-05）：下面每个读数都在这一指纹上取得，不混入其它树的数字。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑
 都会前进它），下一次全量套件运行替换本节。
 
-本水线的读数（2026-12-04，普通 `for` 语料当时仍在产线外套件）：`./work/build.sh` **BUILD OK**（增量）。Debug 批量口径：
-全量 `./work/run-tests.sh` **773/773 PASS**；`./work/run-reject.sh` **124/124 REJECT**；
-普通 `for` **19/19 PASS**、**18/18 REJECT**（现为 `tests/iterator-*.zig` 与
-`tests-reject/rej-for-*.zig`，共用上面两个入口）；`./work/run-unit.sh` **149/149**（`z_lowering` 过滤 **100/100**）；
-`./work/gates.sh` **pass=54 red=0 skip=0 (total=54)**；牙齿 `./work/gates/sweep.sh`
-**178/178**；形状矩阵 `./work/run-shape.sh` **156/156 PASS**（同一指纹上的
-`shape-matrix.py metrics`：`frame_bytes` **7272**、`zfn_insts` **10498**、`zfn_blocks` **4321**，
-逐例读数不在此复述，见 `perf-baseline.md` §2.0）。本水线的 load 事件 reader 计数 key 为 `readers=`；`uses=` 是旧水线的拼写，历史读数按各自水线保留。
-本水线的 preheader 锚点日志 token 是 `anchor_kind=cycle_container`（源码 field 同名）；`anchor_kind=container` 是旧水线的拼写，历史读数按各自水线保留。三类 `container` 的含义与命名规则见 `glossary.md` 的 container 条与 `conventions.md` §8.1。
-load 事件覆盖 `param-load`（含 `cleanup_entry` 行）、`register-value-load`、`call-result-load`、
-`resume-value-load`、`value-container-load` 与 `alloc-load`；`.direct` call result 没有 pass load，
-不报 load 事件。`param-cleanup-load` 已并入 `param-load`。
+本水线读数：
 
-发射后边集断言（`EmittedBody.assertGraphEdges`）在本指纹上全程在跑：上面每一个读数都是在它开着的
-编译器上取得的。它的自证方式是临时把一个现有 tag 的臂故意连错一个后继
-（`.br` 臂改读 `fallThrough`）：`suspension-graph-arms` 仍绿（tag 集合未变），全量语料在该断言处
-报 ICE（`run-tests.sh zcall` 94/98 崩溃），回退后恢复全绿（取证时语料 750 例）。该尾巴不在本水线里，
-只是这条判据的一次性取证（读数归 git）。
+- `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
+- Debug 批量口径：全量 `./work/run-tests.sh` **805/805 PASS**；
+  `./work/run-reject.sh` **143/143 REJECT**；`./work/run-unit.sh` **149/149 PASS**。
+- 结构门：`./work/gates.sh` **pass=54 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
+  声明顺序；`zfn-debug-info`（原 `zfn-hidden-debug`）与 `branch-hints` 是按需工具，不在默认 54 门里。
+- 门牙齿：`./work/gates/sweep.sh` **pass=180 fail=0 skip=0**。
+- 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
+- zfn 调试信息：`python3 work/gates/check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast
+  三档正例与 `-fstrip`／ReleaseSmall 两档负例全部通过；`./work/probe-zfn-debug.sh` 的 gdb 探针
+  在 yield 前后读出 `a`／`b`／`total`／`fixed`／`task`，普通函数对照读出 `seed`／`doubled`／`result`。
+- strip 一致性：用改动前（`09adb62b`）与改动后的编译器各编一次 `tests/zfn-debug-vars.zig`，
+  `-fstrip` 与 `-OReleaseSmall` 的 pre-opt LLVM IR 与整个二进制逐字节相同；Debug／ReleaseSafe／
+  ReleaseFast 的 `.text` 与 `.eh_frame` 逐字节相同（strip 与非 strip 的对照另加
+  `-fno-error-tracing`，消除上游 `root_error_tracing` 的差异）。AIR 由构造保证：strip 下前端不发
+  记录、lowering 不追加新 tag/指针。
 
-发布档（stage3 固定 Debug，`ZIG_CO_ZFLAGS` 加在测试程序上）：本指纹的全量未复跑，只跑了门
-`release-lowering`（在 `gates.sh` 全跑里通过：`-fstrip` 与 `-OReleaseFast` 下各编一遍四个钉住的
-形状——零宽 loop-switch fold 三种拼写、cleanup 首成员为 `block` 的 canceled labeled switch）。
-下面这次运行时抽样与全量读数是在指纹
-`b8c6c7959de166c4345c3b81f4217e03f423ce0c3a390606515895561b297a61` 上取的：ReleaseSafe 全量
-**716/716 PASS**、ReleaseFast 全量 **715/716**（唯一 `resume-after-done-panics` 是用例头标注的
-safety-only 形状）、ReleaseSmall 全量 **715/716**（同一 safety-only 用例）；三档的 iterator 均为
-**19/19 PASS**。两份拒绝语料只在 Debug 跑过；发布档不隐含本指纹或拒绝组通过，抽样也不隐含全量。
+发布档说明：本指纹只把 zfn 调试语料在 Debug／ReleaseSafe／ReleaseFast 各编了一遍（IR 门与 gdb
+探针），**没有**复跑三个发布档的全量套件；本水线不隐含发布档全量通过。两份拒绝语料只在 Debug
+跑过。`ZIG_CO_NO_BATCH=1` 不是第二遍水线；逐例帧字节/放置读数仍按需由仪器重取，落在
+`perf-baseline.md`。
 
-门的全集是 `./work/gates.sh --list` 的声明顺序，数量以
-`grep -cE '^[[:space:]]*gate ' work/gates.sh` 为准，本指纹是 54（`register-value-load`、`resume-value-load`、
-`call-result-load`、`param-load`、`value-container-load` 与 `alloc-load` 是六条 load 路径各一道门，
-resume 门同时管 frame 与 direct 两个 gear（含 `@yield` 后接 `switch` 的 `delivery` pin），param 门管
-entry／body／cycle_container／cleanup／branch 五个锚点（`two-loops` 由前向合并收口，`two-loops-skippable`
-由沿属主链找到的 branch 收口），call-result 门管前向收口一例（`two_loops`）、两个合成锚点各一例
-（`two-loops-skippable` 的 branch 与 `labeled-block-break` 的 delivery）与 cleanup 两例，
-container 门管 `.stack`／`.frame` 同 body 的共同锚点与 cleanup entry／refusal，alloc 门管单 store
-同段直接 access 的转发；
-`release-lowering` 是发布档／剥离符号这一个轴的门，不在这六条里）：
-`teeth` 与两条 IR 钉
-（`zfn-hidden-debug`、`branch-hints`）已改为按需工具、不再在默认集合里；`test-scope` 与
-`source-set-rebase` 在集合内。`annot` 与 `dup` 读拒绝语料 transcript；普通 `for` 的反例也在
-`tests-reject/`，不另读第二份。`--quick` 只是迭代档，不计入收口口径。任何文档里引用的门数都只对应
-自己那条水线；门集合变了就整套重测后重写本段，不拿旧读数加新增项去算一个总数。
-
-十六例 store-delivery 钉子由门 `placement-reach` 逐例钉住，本指纹上通过：`prologue-stable`／
-`global-target`／`global-field`／`param-target`／`param-target-loop`／`derived-field`／
-`derived-param-cast`／`threadlocal-target`／`threadlocal-field` 与三条线程投递
-（`threadlocal-folded-const`、`threadlocal-cross-thread`、`threadlocal-frozen-arg`）均
-**`direct=1`**；目的地底部是 load 的四例退回 caller-side slot——`derived-param-field`
-**`direct=0 stack=2`**、`derived-index` **`direct=0 stack=1`**，反向对照 `rewritten-cell`
-**`direct=0 stack=2`**、`derived-index-runtime` **`direct=0 stack=1`**。
-
-逐例帧字节、`max_slot_bytes` 与语料级聚合（`call-result-placement`、`frame-bytes`）不在本节的报数口径内：
-它们随仪器重取，落在 `perf-baseline.md`。`ZIG_CO_NO_BATCH=1` 同理**不是第二遍水线**（用户裁定 2026-11-09），
-只是逐例取证手段。
-
-失败运输口径：拒绝走 `error.ZLoweringFail` + body 边界的 `FailureSink.first`（`refuse` 记录、`absorb` 收下并断言原因在），
-`OutOfMemory`／`AnalysisFail` 原样传播；`.failure` 值返回与 `FailureOr(T)` 已退役，判据与门的纪律在
-`failure-handling.md` 的“拒绝通道”“回滚边界”与 `work/gates/check-failure-origins.py`。
-本指纹的失败分类：`EmittedBody.check` 的重复 `z_label` id、`SpillAnalysis.analyze` 的零宽定义与
-`emitChildCall` 的缺 task 类型都走调用链已有的 `Failure`（`.check.emitted_body.label_id_duplicate`、
-`.decode.air("spill-zero-width")`、`.decode.air("task-ty")`），失败可回滚并由 body 边界报告定位的
-ICE；panic 只留给带不回去的站点，判据在 `failure-handling.md` 的“进程内失败”与“判定流程”。
-
-指纹与读数只代表**该次构建**；改动编译器源码后必须重建并重测（stale 守卫是权威判据），
-不拿旧指纹对账。更早的水线与每轮读数在 git 历史里。
+更早的水线、发布档抽样与逐门 load 细节在 git 历史里；本节的计数只对应这一指纹。
