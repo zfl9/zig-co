@@ -116,16 +116,22 @@ reader 的 body 保留 entry（判词在 `maintenance.md` §1.2.9 与 `zfn-param
   一条，动态次数 +1。没有 entry load 时现状已经是目标形态——普通组按 body 分组、cleanup reader
   拿自己的 body 锚点（`zfn-param-cleanup-outside` 的 cleanup 行现在是 `def_reader`）。
   因此原描述的“拆分”不落地。
-  **改走的方向（用户 2026-12-05 认可；cleanup entry 收口后开始）**：把 entry fallback 从
-  `insertSlotLoads` 的 preheader 循环里推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后。
-  被 `preheaderFor` 拒掉的重复组先按原锚点参与 forward／branch 合并；若某个更早的合成锚点
-  （另一组已选中的 preheader、`branch`、`delivery`）能覆盖它，就并入该锚点，不落 entry；
-  只有合并没有覆盖它时才落 entry。这样 entry 仍是 fallback，但不再抢在能共享的锚点之前把组
-  吸走，`zfn-param-sparse-read` 那类“环内单组但可与更早锚点共享”的形态才可能既不多读也不
-  落 entry。实施前要重新核对 `PlanTables.param_entry_load` 的消费者（`BodyPrologue.zig` 的
-  put 与 `Emitter.zig` 的 store-delivery 复用）：改动只决定 entry 何时出现，不改变“entry 一旦
-  出现就服务全部普通组与 cleanup reader”的语义。落地时给配对读数与 pre-opt IR 正反钉，并同步
-  `param-load` 门的 `entry-anchor` 形状。
+  **原拟方向（用户 2026-12-05 认可）的评估结果：不成立**。`insertSlotLoads` 只对
+  `readerRepeatsWithinDrive(anchor)` 的组落 entry，这类组的读者必在某个环体里。能覆盖它的
+  非重复锚点只有环外的祖先或更早的合成锚点，但拒绝原因把两条路都堵住：
+  - `anchor-crosses-suspend`：同一个挂起也把环外锚点与读者分开，`anchorReachesInSegment`
+    拒绝，`mergeForwardGroups`／`mergeBranchGroups` 本来就不会吸收该组；
+  - `root-not-before`：环内续点可以跳过环前锚点。`driveRootsAtOrBefore` 从候选锚点反向走，
+    看不到这个续点（`SuspensionGraph.zig` 的 “a resume point inside the loop” 测试里只有
+    head 被拒，head 之前的节点会被误判为合格），而合并函数根本不问根；让它们吸收会把读者
+    接到一条该 drive 没有执行过的 load 上，比 entry 更差；
+  - 环内的锚点（`branch`／`delivery`／reader）每次迭代都执行，动态次数比 entry 的每 drive
+    一次更差。
+  因此没有目标同时满足“覆盖被拒组 + 频率不高于 entry + 对续点 drive 安全”，推迟 fallback
+  不改变任何形状。若仍要做，需要新增“从每个 drive root 正向到 reader 的路径都经过锚点”的
+  证明（反向的 `driveRootsAtOrBefore` 不够）并给 target 加“不在环内”判据；即便如此，
+  `anchor-crosses-suspend` 无解，`root-not-before` 的收益也只是跳过错开环的 drive。
+  **待用户裁定**：按“不成立”关闭本项，或另给方向。
 
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
