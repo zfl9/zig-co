@@ -928,9 +928,10 @@ pub fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!v
             // A debug record the prologue kept is metadata with a home it proved. It lays no
             // runtime instruction down and names no load; the emitter only preserves its
             // position. A record the prologue could not home is in `debug_dropped` and is
-            // skipped here. An inlined call's parameter record still belongs to the inline
-            // scope the backend opens around the body, which the flat walk never enters, so
-            // laying it down here would claim an argument number in the enclosing scope. The
+            // skipped here. An inlined call's parameter record belongs to the inline scope the
+            // backend would open around the body; the flat walk emits the child members but not
+            // the `dbg_inline_block` container, so the backend never opens that scope. Laying the
+            // record down here would claim an argument number in the enclosing scope. The
             // membership that makes this arm safe is asserted with the tag sets.
             .dbg_var_val, .dbg_var_ptr, .dbg_param_ptr => {
                 if (!self.tables.debug_dropped.contains(inst)) try self.emitted_body.append(self.gpa, inst);
