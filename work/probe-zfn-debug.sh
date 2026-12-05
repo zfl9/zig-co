@@ -53,7 +53,7 @@ p a
 p b
 p total
 p fixed
-p task
+p z_task
 continue
 echo \nAFTER_RESUME\n
 info args
@@ -62,9 +62,9 @@ p a
 p b
 p total
 p fixed
-p task
-p *task
-p (*frame)
+p z_task
+p *z_task
+p (*z_frame)
 continue
 echo \nORDINARY\n
 info args
@@ -92,13 +92,13 @@ fail() {
 [ "$(grep -c '^b = 4$' "$LOG")" -ge 2 ] || fail "b is not readable before and after the yield"
 [ "$(grep -c '^total = 3$' "$LOG")" -ge 2 ] || fail "total is not readable before and after the yield"
 [ "$(grep -c '^fixed = 8$' "$LOG")" -ge 2 ] || fail "fixed is not readable before and after the yield"
-[ "$(grep -c 'task = 0x' "$LOG")" -ge 2 ] || fail "task is not readable before and after the yield"
+[ "$(grep -c '^z_task = 0x' "$LOG")" -ge 2 ] || fail "z_task is not readable before and after the yield"
 grep -q '^seed = 5$' "$LOG" || fail "the ordinary control's seed is not readable"
 grep -q '^doubled = 10$' "$LOG" || fail "the ordinary control's doubled is not readable"
 grep -q '^result = 11$' "$LOG" || fail "the ordinary control's result is not readable"
-grep -q 'state = ' "$LOG" || fail "p *task did not expose the Task fields"
-if grep -q 'No symbol "\(a\|b\|total\|fixed\|task\|seed\)"' "$LOG"; then
+grep -q 'state = ' "$LOG" || fail "p *z_task did not expose the Task fields"
+if grep -q 'No symbol "\(a\|b\|total\|fixed\|z_task\|seed\)"' "$LOG"; then
     fail "a source name is missing"
 fi
 
-echo "PASS: zfn args/locals/task and the ordinary control are readable; log: $LOG"
+echo "PASS: zfn args/locals/z_task and the ordinary control are readable; log: $LOG"

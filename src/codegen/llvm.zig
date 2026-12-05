@@ -1570,6 +1570,13 @@ pub const Object = struct {
                 if (tag == .arg) n_args += 1;
             }
             fg.z_total_args = n_args;
+            const task_ordinal = Type.zAbiHiddenStart(true, n_args);
+            var arg_ordinal: u32 = 0;
+            for (all_tags, 0..) |tag, inst| {
+                if (tag != .arg) continue;
+                if (arg_ordinal == task_ordinal) fg.z_task_arg = @enumFromInt(inst);
+                arg_ordinal += 1;
+            }
         }
 
         fg.genBody(air.getMainBody(), .poi) catch |err| switch (err) {
@@ -4882,6 +4889,10 @@ pub const FuncGen = struct {
     is_zfn: bool = false,
     /// Total AIR `.arg` count (is_zfn pre-scan; leading user arg discrimination).
     z_total_args: u32 = 0,
+    /// The hidden task argument, identified by its ABI position in the pre-scan. Debug records may
+    /// be renamed (`z_task_` and so on), so the real `*Task` debug type must not be selected by
+    /// matching a name string.
+    z_task_arg: ?Air.Inst.Index = null,
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
     /// z-dialect inserted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
@@ -7575,10 +7586,11 @@ pub const FuncGen = struct {
         if (self.prev_dbg_line == 0) self.wip.debug_location = try self.entryDebugLocation();
 
         // The zfn hidden task parameter is erased to `*anyopaque` for the ABI. The synthesized
-        // `task` local should show the real Task type, which LLVM keeps in a variable; the source
-        // has no other local with this exact erased-pointer shape. This is a type choice only: the
-        // operand value is the same pointer.
-        const debug_ty = if (self.is_zfn and std.mem.eql(u8, name.toSlice(self.air), "task") and
+        // `z_task` local should show the real Task type, which LLVM keeps in a variable. Identify
+        // the operand by its ABI position, not by the record name: the record name changes with
+        // the collision suffix (`z_task_`, `z_task__`, ...) and a user value could share a name.
+        const debug_ty = if (self.z_task_arg != null and
+            pl_op.operand.toIndexAllowNone() == self.z_task_arg and
             operand_ty.zigTypeTag(zcu) == .pointer and operand_ty.childType(zcu).zigTypeTag(zcu) == .@"opaque")
         blk: {
             const task_ty = zcu.zTaskType() orelse break :blk operand_ty;

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check the lowered zfn's user parameters, locals and hidden locals in the pre-optimization IR.
 
-The hidden ABI triple (task/frame/result) is plumbing: it must stay a named local, never a formal
-parameter. User parameters are frame slots, not machine arguments, so the lowering adds a
+The hidden ABI triple (z_task/z_frame/z_result) is plumbing: it must stay a named local, never a
+formal parameter. User parameters are frame slots, not machine arguments, so the lowering adds a
 `dbg_param_ptr` record for each one that has an emitted reader; `airArg` cannot build it because
 the machine prototype has no such argument. A parameter with no reader (`_ = param;`) gets no
 record at all, because this pass may not add an address instruction just to name it.
@@ -12,7 +12,9 @@ in a program's behaviour. It pins:
 
   * the user parameters `a`/`b` and the ordinary control's `seed`/`v` are formal parameters;
   * `var`/`const` names are non-formal locals and use `dbg.declare` when their home is storage;
-  * `task`/`frame`/`result` are named locals, not formal parameters;
+  * `z_task`/`z_frame`/`z_result` are named locals, not formal parameters;
+  * when a source record named `z_task`/`z_frame`/`z_result` is emitted, the whole hidden triplet
+    receives the same `_` suffix, never a half-suffixed group;
   * a no-reader parameter (`basic-params-yield.counter`'s `limit`) is absent;
   * Debug/ReleaseSafe/ReleaseFast all carry the records (the only switch is `mod.strip`);
   * `-fstrip` and default ReleaseSmall carry no debug intrinsic or record at all.
@@ -35,8 +37,10 @@ RUN_ROOT = "work/tmp/scratch/gate-zfn-debug-info"
 CASES = (
     "basic-params-yield",
     "catch-min",
+    "zfn-debug-shadow",
     "zfn-debug-vars",
 )
+HIDDEN_BASES = ("z_task", "z_frame", "z_result")
 # A positive mode is a non-strip build; the record homes differ between Debug and the optimized
 # modes only for ordinary `airArg` parameters, which the control assertions cover.
 POSITIVE_MODES = (
@@ -88,6 +92,56 @@ def body_variables(ir: str, body: str) -> dict[str, tuple[str, int | None]]:
     }
 
 
+def task_type_name(ir: str, name: str) -> str | None:
+    """Follow a hidden task local's type through its pointer to the composite type name."""
+    var = re.search(
+        r'^!(\d+) = !DILocalVariable\(name: "' + re.escape(name) + r'"[^\n]*type: !(\d+)\)',
+        ir,
+        re.M,
+    )
+    if var is None:
+        return None
+    type_id = var.group(2)
+    derived = re.search(
+        r'^!' + type_id + r' = !DIDerivedType\([^\n]*baseType: !(\d+)',
+        ir,
+        re.M,
+    )
+    if derived is not None:
+        type_id = derived.group(1)
+    composite = re.search(
+        r'^!' + type_id + r' = !DICompositeType\([^\n]*name: "([^"]*)"',
+        ir,
+        re.M,
+    )
+    return composite.group(1) if composite is not None else None
+
+
+def hidden_group(
+    ir: str,
+    body: str,
+    case: str,
+    mode: str,
+    suffix: str,
+    has_result: bool,
+) -> dict[str, tuple[str, int | None]]:
+    """Require the emitted hidden group to share one suffix and stay non-formal."""
+    table = variable_table(ir)
+    vars = body_variables(ir, body)
+    values = {table[vid][0] for kind, vid in debug_calls(body) if kind == "value" and vid in table}
+    bases = HIDDEN_BASES if has_result else HIDDEN_BASES[:2]
+    for base in bases:
+        name = base + suffix
+        if name not in values:
+            sys.exit(f"{case} ({mode}): hidden local {name} is not a dbg.value; values={sorted(values)}")
+        if vars.get(name, ("", None))[1] is not None:
+            sys.exit(f"{case} ({mode}): hidden local {name} became a formal parameter")
+    task_ty = task_type_name(ir, "z_task" + suffix)
+    if task_ty is None or "Task" not in task_ty:
+        sys.exit(f"{case} ({mode}): hidden task has no real Task type: {task_ty!r}")
+    return vars
+
+
 def check_positive(ir: str, case: str, mode: str) -> None:
     if case == "zfn-debug-vars":
         worker = function_body(ir, "zfn-debug-vars.worker")
@@ -96,7 +150,7 @@ def check_positive(ir: str, case: str, mode: str) -> None:
         for name, arg in (("a", 1), ("b", 2)):
             if worker_vars.get(name) != (name, arg):
                 sys.exit(f"{case} ({mode}): {name} is not formal parameter {arg}: {worker_vars.get(name)}")
-        for name in ("total", "fixed", "task", "frame", "result"):
+        for name in ("total", "fixed"):
             if worker_vars.get(name, (name, None))[1] is not None:
                 sys.exit(f"{case} ({mode}): {name} became a formal parameter")
         table = variable_table(ir)
@@ -108,9 +162,7 @@ def check_positive(ir: str, case: str, mode: str) -> None:
         for name in ("total", "fixed"):
             if name not in declared:
                 sys.exit(f"{case} ({mode}): {name} has no dbg.declare home; declared={sorted(declared)}")
-        for name in ("task", "frame", "result"):
-            if name not in values:
-                sys.exit(f"{case} ({mode}): {name} is not a dbg.value local; values={sorted(values)}")
+        hidden_group(ir, worker, case, mode, "", True)
         ordinary_vars = body_variables(ir, ordinary)
         if ordinary_vars.get("seed", ("", None))[1] != 1:
             sys.exit(f"{case} ({mode}): the ordinary control lost its formal parameter")
@@ -123,11 +175,7 @@ def check_positive(ir: str, case: str, mode: str) -> None:
         control_vars = body_variables(ir, control)
         if leaf_vars.get("v", ("", None))[1] != 1:
             sys.exit(f"{case} ({mode}): the user parameter v is not formal parameter 1")
-        for name in ("task", "frame", "result"):
-            if leaf_vars.get(name, ("", None))[1] is not None:
-                sys.exit(f"{case} ({mode}): hidden local {name} became a formal parameter")
-        if "task" not in leaf_vars or "frame" not in leaf_vars:
-            sys.exit(f"{case} ({mode}): the hidden locals are missing from the leaf: {sorted(leaf_vars)}")
+        hidden_group(ir, leaf, case, mode, "", True)
         if control_vars.get("v", ("", None))[1] is None:
             sys.exit(f"{case} ({mode}): the ordinary control lost its parameter record")
         return
@@ -137,8 +185,27 @@ def check_positive(ir: str, case: str, mode: str) -> None:
         body_vars = body_variables(ir, body)
         if "limit" in body_vars:
             sys.exit(f"{case} ({mode}): a no-reader parameter gained a debug variable")
-        if "task" not in body_vars or "frame" not in body_vars:
-            sys.exit(f"{case} ({mode}): the hidden locals are missing: {sorted(body_vars)}")
+        hidden_group(ir, body, case, mode, "", False)
+        return
+
+    if case == "zfn-debug-shadow":
+        shadowed = function_body(ir, "zfn-debug-shadow.shadowed")
+        table = variable_table(ir)
+        declared = {table[vid][0] for kind, vid in debug_calls(shadowed) if kind == "declare" and vid in table}
+        shadow_vars = hidden_group(ir, shadowed, case, mode, "_", True)
+        if shadow_vars.get("z_task", ("", None))[1] is not None:
+            sys.exit(f"{case} ({mode}): the user z_task local became a formal parameter")
+        for name in ("task", "frame", "result", "z_task"):
+            if name not in declared:
+                sys.exit(f"{case} ({mode}): the user {name} local has no dbg.declare home; declared={sorted(declared)}")
+        if "z_frame" in shadow_vars or "z_result" in shadow_vars:
+            sys.exit(f"{case} ({mode}): the hidden group kept an unsuffixed member")
+        param = function_body(ir, "zfn-debug-shadow.param_shadow")
+        param_vars = hidden_group(ir, param, case, mode, "_", True)
+        if param_vars.get("z_task", ("", None))[1] != 1:
+            sys.exit(f"{case} ({mode}): the user z_task parameter is not formal parameter 1")
+        if "z_frame" in param_vars or "z_result" in param_vars:
+            sys.exit(f"{case} ({mode}): the parameter case kept an unsuffixed hidden member")
         return
 
     sys.exit(f"unpinned case {case}")
@@ -151,6 +218,7 @@ def check_negative(ir: str, case: str, mode: str) -> None:
         "zfn-debug-vars": "zfn-debug-vars.worker",
         "catch-min": "catch-min.leaf",
         "basic-params-yield": "basic-params-yield.counter",
+        "zfn-debug-shadow": "zfn-debug-shadow.shadowed",
     }[case]
     body = function_body(ir, symbol)
     found = DEBUG_RECORD.findall(body)

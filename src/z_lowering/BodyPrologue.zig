@@ -1129,7 +1129,6 @@ fn payloadStatePointer(self: *BodyPrologue, task_arg: Air.Inst.Index) Zcu.SemaEr
 /// already laid down; it does not become a formal parameter.
 pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
     try self.emitParamDebugRecords();
-    try self.emitHiddenDebugRecords();
     for (self.emission_order.order.items) |inst| {
         switch (AirView.tagOf(self.sema, inst)) {
             .dbg_var_ptr => try self.homeVarRecord(inst),
@@ -1137,6 +1136,10 @@ pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
             else => {},
         }
     }
+    // The hidden records go last because their group suffix depends on the source records this
+    // pass kept: a user `z_task`/`z_frame`/`z_result` with a home forces the whole hidden group to
+    // a suffixed name that no emitted debug record owns.
+    try self.emitHiddenDebugRecords();
     return;
 }
 
@@ -1165,18 +1168,74 @@ fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
 }
 
 fn emitHiddenDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
-    try self.appendHiddenDebugRecord("task", self.params.task.toRef());
-    try self.appendHiddenDebugRecord("frame", self.frame_ptr_inst.toRef());
-    if (self.result_ptr) |result_ptr| try self.appendHiddenDebugRecord("result", result_ptr.ref);
+    // The three names are one group: whichever suffix makes all emitted members unique is used by
+    // every member, so `info locals` never shows a half-suffixed triplet.
+    const suffix = try self.hiddenDebugSuffix();
+    try self.appendHiddenDebugRecord("z_task", suffix, self.params.task.toRef());
+    try self.appendHiddenDebugRecord("z_frame", suffix, self.frame_ptr_inst.toRef());
+    if (self.result_ptr) |result_ptr| {
+        try self.appendHiddenDebugRecord("z_result", suffix, result_ptr.ref);
+    }
 }
 
-fn appendHiddenDebugRecord(self: *BodyPrologue, name: []const u8, operand: Air.Inst.Ref) FailureChannel.Error!void {
-    const name_nts = try self.sema.appendAirString(name);
+fn appendHiddenDebugRecord(
+    self: *BodyPrologue,
+    base: []const u8,
+    suffix: []const u8,
+    operand: Air.Inst.Ref,
+) FailureChannel.Error!void {
+    const debug_name = try self.hiddenDebugName(base, suffix);
+    const name_nts = try self.sema.appendAirString(debug_name);
     const record = try self.writer.appendInst(.{ .tag = .dbg_var_val, .data = .{ .pl_op = .{
         .payload = @intFromEnum(name_nts),
         .operand = operand,
     } } });
     try self.emitted_body.append(self.gpa, record);
+}
+
+/// Pick the smallest common suffix whose participating names are all absent from the source
+/// records this pass kept. `z_result` participates only when the function has a runtime result
+/// slot; a user `z_result` in a void zfn therefore cannot force a suffix on the other two names.
+fn hiddenDebugSuffix(self: *BodyPrologue) FailureChannel.Error![]const u8 {
+    const bases = [_][]const u8{ "z_task", "z_frame", "z_result" };
+    const count: usize = if (self.result_ptr == null) 2 else 3;
+    var suffix: []const u8 = "";
+    while (true) {
+        var taken = false;
+        for (bases[0..count]) |base| {
+            if (try self.hiddenNameExists(base, suffix)) {
+                taken = true;
+                break;
+            }
+        }
+        if (!taken) return suffix;
+        suffix = try std.fmt.allocPrint(self.gpa, "{s}_", .{suffix});
+    }
+}
+
+fn hiddenDebugName(self: *BodyPrologue, base: []const u8, suffix: []const u8) FailureChannel.Error![]const u8 {
+    if (suffix.len == 0) return base;
+    return std.fmt.allocPrint(self.gpa, "{s}{s}", .{ base, suffix });
+}
+
+fn hiddenNameExists(self: *BodyPrologue, base: []const u8, suffix: []const u8) FailureChannel.Error!bool {
+    if (suffix.len == 0) return self.debugNameExists(base);
+    const candidate = try std.fmt.allocPrint(self.gpa, "{s}{s}", .{ base, suffix });
+    return self.debugNameExists(candidate);
+}
+
+/// The collision set is the emitted source records, not every source name: a local whose home was
+/// dropped has no DWARF record, and an inline argument is deliberately never emitted.
+fn debugNameExists(self: *BodyPrologue, name: []const u8) bool {
+    for (self.emitted_body.items) |inst| {
+        switch (AirView.tagOf(self.sema, inst)) {
+            .dbg_var_ptr, .dbg_var_val, .dbg_param_ptr => {
+                if (std.mem.eql(u8, self.debugRecordName(inst), name)) return true;
+            },
+            else => {},
+        }
+    }
+    return false;
 }
 
 fn homeVarRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!void {

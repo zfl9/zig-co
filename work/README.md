@@ -106,7 +106,7 @@ The following tools are kept as on-demand checks and are not in the default gate
 | tool | what it checks |
 |---|---|
 | `sweep.sh` | source-reading gates still go red on doctored inputs, with their own wording; the case registry and runner live in `gates/sweep/`; also checks that the source-ast bridge refuses a stock compiler and accepts this fork's version marker |
-| `check-zfn-debug-info.py` | a lowered zfn's user parameters, frame-slot `var`/`const` and hidden `task`/`frame`/`result` are named and homed in the pre-opt IR across Debug/ReleaseSafe/ReleaseFast; a no-reader parameter is absent; `-fstrip` and ReleaseSmall carry no zfn debug record; the ordinary function in the module keeps its parameter |
+| `check-zfn-debug-info.py` | a lowered zfn's user parameters, frame-slot `var`/`const` and hidden `z_task`/`z_frame`/`z_result` are named and homed in the pre-opt IR across Debug/ReleaseSafe/ReleaseFast; a source `z_task` collision suffixes the whole hidden group; a no-reader parameter is absent; `-fstrip` and ReleaseSmall carry no zfn debug record; the ordinary function in the module keeps its parameter |
 | `check-branch-hint.py` | a lowered zfn keeps its source `@branchHint` weights and cold markers in the pre-optimization IR |
 | `check-c-opt-flags.sh` | every `zig cc -O<level>` reaches Clang as that level (`-O4` as `-O3`), module modes map to ReleaseFast `-O3`, ReleaseSafe `-O2`, ReleaseSmall `-Os`, Debug `-O0`, and distinct spellings keep distinct object cache keys; run it after an upstream merge |
 

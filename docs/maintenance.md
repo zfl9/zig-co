@@ -818,9 +818,15 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `DW_OP_deref` 让 gdb 读槽里的值。`arg_no` 按记录顺序从 1 递增。
 - `lowerDebugType` 的 zfn 分支把**源码用户参数**放进 `DISubroutineType`，hidden 三参不作为源码
   参数；否则 formal `arg` 与机器实参错位，LLVM 会丢掉用户参数。
-- hidden `task`／`frame`／`result` 是具名 local（`arg` 为 0），不是 formal parameter。`task` 的
-  debug 类型修正为真实 `*Task`；`frame` 用 `p (*frame)`／`p frame[0]` 按 slot 位置读字段。
-- `task` 若在源码里从未被使用，LLVM 可能不给这个未使用实参保留 location，`p task` 报
+- hidden `z_task`／`z_frame`／`z_result` 是具名 local（`arg` 为 0），不是 formal parameter。
+  `z_task` 的 debug 类型由 hidden task 的 ABI 参数位置识别并修正为真实 `*Task`（不能按名字判断，
+  否则组后缀名会退回 `*anyopaque`）；`z_frame` 用 `p (*z_frame)`／`p z_frame[0]` 按 slot 位置
+  读字段。
+- hidden 名字冲突：以本 pass 实际发射的 source debug 记录为集合，对实际发射的 hidden 子集
+  （`z_task`／`z_frame` 必有，`z_result` 仅有返回位时）检查；任一冲突则给**整个子集**同时加
+  `_` 后缀，直到全部空闲。用户记录被 drop、内联参数、cleanup 克隆都不参与，因为它们没有
+  DWARF 记录。用户自己的 `z_task` 等保留原名。
+- `z_task` 若在源码里从未被使用，LLVM 可能不给这个未使用实参保留 location，`p z_task` 报
   `No symbol`；这是边界，不为了它新增 slot 或真实 use。写了 `@task()` 的 zfn 正常。
 - 内联参数 `dbg_arg_inline` 仍丢；cleanup 克隆记录丢弃；词法作用域扁平化，不承诺 block 级
   生命周期。
@@ -840,9 +846,10 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | `src/codegen/llvm.zig` | `airDbgParamPtr`、`airDbgVarVal` 的 `is_zfn` 分支、`lowerDebugType` 的 zfn 参数表、task 类型 |
 | `src/Air/*`、`src/arch/*`、`src/codegen/{c,spirv}`、`aarch64/Select.zig` | 新 tag 的穷举 switch |
 | `work/gates/check-tag-placement.py` | `emitted_debug_arm` 镜像 |
-| `work/gates/check-zfn-debug-info.py` | 三种正例与两种负例；参数/local/hidden 的断言 |
+| `work/gates/check-zfn-debug-info.py` | 三种正例与两种负例；参数/local/hidden、组后缀与 `z_task` 类型的断言 |
 | `work/probe-zfn-debug.sh` | gdb 端到端名字与值 |
 | `tests/zfn-debug-vars.zig` | 参数、`var`、`const`、`@task()`、跨 yield 与普通函数对照 |
+| `tests/zfn-debug-shadow.zig` | 用户 `z_task` 冲突时整组 hidden 后缀与运行时值 |
 
 ### 2.4 验证
 
