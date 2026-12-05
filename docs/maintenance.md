@@ -163,6 +163,9 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   归属到写出它的 AIR 指令。成员循环与 `emitTryArm` 的 stand-in 各自开 run；body 标签与 join 标签是
   framing（`markFraming`），因为它们的前驱是“哪条臂跳进来”加 drive 的 dispatch，不是发射在它们前面的那条
   run。归属错了不会静默：`assertGraphEdges` 会把那条转移配到错的派生边上而 ICE。
+- `Emitter.finish` 是发射入口：`emitBody(0, null)` 与 `emitExitTail()` 的顺序由它绑定，调用方不再分两步。
+  新增发射面 tag/边形状时同步 `tag-placement`/`body-containers` 与语料；`emitBody` fallback 里的重复
+  `AirView.tagOf` 是 `check-tag-placement.py` 的文本锚点，不当冗余删。
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 
@@ -227,6 +230,9 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   于是丢掉的只是那条优化，而下游没有任何东西能把它和“规则真的拒了这一形状”区分开。准入前的
   `StoreDestinationOrigin.undecided` 就是这个教训的另一个面：记录形状时还没有答案，它就不写一个看似
   有效的默认值，emitter 遇到它按相位错 `abortCompilation`，而不是把挂起前的那条操作数交给 callee。
+  **覆盖边界**：`compileStoreDestination` 的 step range 不变量与 `collectCallResults` 的 reader 计数
+  没有文件级单测，牙齿在 `zcall-store-delivery-*` 语料与 `zcall-frame-transfer`／`zcall-pc-store`／
+  `zcall-tail-cancel` 门。新增 store delivery 形状时先让相应语料红，再补判据恢复；只加单测不会碰到准入。
 - `Air.Call` / `Air.ZSpawn` 等载荷布局：与 `check-air-data-lockstep.py`、`check-walk-lockstep.py`
   的窗口/行表同批更新；新引用字段必须能被 walker 读到，否则 `AllocStorage.Flow` 会把它当未知。
   新增 tag 或改变 tag 的 `Data` 成员时同步 `InstSchema.rows`：`air-data` 门对账 `Air.zig`
@@ -292,6 +298,8 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
   随改动更新。只加分类、不加正反钉，等于没有证明方向。`observe` 与 `carrier_field` 两侧的形状在
   `alloc-observe-cross-suspend`（跨段观察进帧 + 同段对照留栈），其中切片长度与 union tag 两条
   覆盖 `carrier_field` 的跨段一侧。
+- **门槛顺序**：新增 tag 先让 `role-coverage` 红（未分类），再补两表与正反钉恢复；门绿而语料红是
+  两表对上了但方向错了，不能靠改语料收口。
 - 如果 tag 的载荷字段超出 `Operands.walk` 已知的窗口，先更新 `InstSchema.rows`（walker 按 form
   读，不另加 tag arm）与 `check-air-data-lockstep.py`；
   漏参考审计的 extra 扫描只对 `InstView` 标为 operand 的 payload form 做类型化解码；无标签块的

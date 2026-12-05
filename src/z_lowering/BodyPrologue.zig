@@ -45,6 +45,29 @@ const log = FailureChannel.log;
 /// tables instead of repeating the argument list per shape. Everything here mutates the AIR being
 /// built, so the struct is built once the frame is final (the frame decides which slot a value gets)
 /// and lives until the emitter reads the two maps back.
+///
+/// Phase order, in the order `BodyPipeline` runs it:
+///
+/// | phase | operand entry | `z_call` argument table |
+/// |---|---|---|
+/// | `rewriteStorage` rewrite | `WritableWalker.visitOwnPayload` over the original body; the call-site `user_args` copy is patched directly | no `walk`; the inner `.call` is its own body member |
+/// | `rewriteStorage` audit | `Operands.walk` (`ReadOnlyWalker`) | yes |
+/// | `emitSpills` | `EmissionOrder.users` + `isEmittedRead`, then `redirectRead`'s `walk` | yes |
+/// | `serveValueContainerReads` | `serveSlotReads` + `redirectRead`'s `walk` | yes |
+/// | `serveCallResultReads` | `groupReaders`/`groupByBody` + `redirectRead`'s `walk` | yes |
+/// | `serveYieldReads` | `groupReaders` + `redirectRead`'s `walk` | yes |
+/// | `serveZeroWidthReads` | `serveReads` + `redirectRead`'s `walk` | yes |
+///
+/// `redirectUses` and `auditUses` differ on purpose: the rewrite visits each instruction's own
+/// payload, because the reference it replaces lives in the instruction, while the audit uses
+/// `walk` to include the `z_call` argument table. A rewrite that used `walk` would visit the inner
+/// call twice; an audit that used `visitOwnPayload` would miss the table. `Operands.walk` is the
+/// complete operand entry, so a phase that claims completeness must use it.
+///
+/// Debug records (`emitDebugInfo`) run last and only read the finished layout; they redirect no
+/// operand and therefore do not appear in the table. The slot-load phases add their own evidence
+/// on top of the collection (`liveAcrossSuspend` for spills, the save/slot split for resume
+/// values); that evidence is the source's, not part of the operand entry.
 const BodyPrologue = @This();
 
 pt: Zcu.PerThread,

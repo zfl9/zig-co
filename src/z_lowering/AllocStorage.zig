@@ -171,7 +171,11 @@ fn joinState(a: State, b: State) ?State {
 ///
 /// A tag this table has not been taught falls through to `escape`. The arm returning `null` and
 /// `Flow.classify`'s arms are two halves of one table; role coverage reconciles them so a missing
-/// detail arm is red before it can become an ICE.
+/// detail arm is red before it can become an ICE. The two halves are one argument, not two
+/// independent tables: a tag whose verdict depends on the tracked state belongs to both in the same
+/// change, and `role-coverage` must be red before the tag is added and green after. A new
+/// `Flow.classify` arm needs a same-segment pin and a cross-segment pin: an arm that reads the wrong
+/// operand can invert the direction while both the corpus and the reason counts stay green.
 fn useRole(tag: Air.Inst.Tag) ?UseRole {
     return switch (tag) {
         // Pointer predicates: the operand is a pointer, and the tag is read through it.

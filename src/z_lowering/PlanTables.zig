@@ -28,6 +28,36 @@ const DeliveryStep = Delivery.DeliveryStep;
 /// `SlotLayout.init` turns the requests into slots, settles the store deliveries and decides the
 /// cancel tails. The tables are allocated before the frame because the frame sizes what they ask
 /// for, and they outlive the frame because the emitter reads them again when it places the reads.
+///
+/// Phase finality, in the order the pass runs:
+///
+/// | phase | owner | tables it makes final | still open afterwards |
+/// |---|---|---|---|
+/// | `build` | `PlanTables.build` | `call_site_of`, `value_containers`, `task_ty`, `alloc_insts`, `ret_ptr_insts`, `yield_frame_requests`, `zero_width_yields`, `zero_width_calls` | every placement table |
+/// | `collectCallResults` | `BodyPipeline` | `call_result_target` records (store entries still `.undecided`), `loop_switch_delivery` candidates, `call_result_frame_requests` | the store origin, the loop-switch slot |
+/// | `SlotLayout.init` | `SlotLayout` | `value_container_frame`, `alloc_frame`, `call_result_frame`, `yield_frame`, `store_filled` (the dispatch half), `cancel_guard_elided`; demotes `call_result_target` store entries and drops `loop_switch_delivery` entries | none of the placement tables |
+/// | `settleStoreDeliveries` | `SlotLayout` (inside `init`) | `call_result_target` store origins (`.operand`/`.rederived`; a demoted site leaves the table and joins `call_result_frame_requests`), the store-shaped half of `store_filled` | `collectCallTails` still reads those marks |
+/// | prologue phases | `BodyPrologue` | `param_entry_load`, `param_field_ptr`, `spill_slot_ptr`, `alloc_forwarded_loads`, `yield_save_readers`, `debug_dropped` | emission |
+/// | emission | `Emitter` | read-only, except the call-site argument relink | none |
+///
+/// The invariants that make the phase split checkable:
+///   * `call_result_target` holds no `.undecided` store origin after `SlotLayout.init`; the emitter
+///     aborts on one rather than reading a pre-frame operand.
+///   * `zero_width_calls` and `call_result_frame_requests` are disjoint: a result with no runtime
+///     bits takes the value path and never asks for a slot.
+///   * `call_result_frame_requests` is a request log, not a final placement: a site that got a
+///     direct target is not in it, while a site in it may have ended in `call_result_stack`,
+///     `call_result_frame`, or `loop_switch_delivery`. The list is never pruned, so membership alone
+///     does not name the gear.
+///   * `loop_switch_delivery` is tentative until `placeCallResults`: a framed result removes the
+///     entry, and a site is in it or in `call_result_frame`, never both.
+///   * `store_filled` has two writers at different phases: `settleStoreDeliveries` marks the
+///     store-shaped half before `collectCallTails` reads it, and `placeCallResults` marks the
+///     dispatch half after. A shape added after `collectCallTails` cannot influence the guard.
+///   * `value_container_frame` plus `SlotLayout.value_container_stack` covers every runtime-valued
+///     container in `value_containers` (a zero-width container owns no slot); `alloc_frame` plus
+///     `alloc_stack` partitions `alloc_insts`; `yield_frame` plus `yield_direct` partitions
+///     `yield_frame_requests`.
 const PlanTables = @This();
 
 call_site_of: std.AutoHashMapUnmanaged(Air.Inst.Index, CallSite) = .empty,
