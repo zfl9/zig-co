@@ -1,7 +1,7 @@
-// A cleanup body reading two parameters: each parameter gets its own load at the cleanup entry,
-// spliced in front of the same first member in declaration order. The entry is still one per task,
-// so the cost is one load per parameter per cancel, never one per drive; the normal (non-cancel)
-// defer path keeps its per-reader loads.
+// A cleanup body reading two parameters: each parameter's single reader anchors its own load, so
+// both stand in front of their uses instead of at the cleanup entry. The entry is still one per
+// task, so the cost is one load per parameter per cancel, never one per drive; the normal
+// (non-cancel) defer path keeps its per-reader loads.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

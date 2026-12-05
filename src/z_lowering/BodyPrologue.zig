@@ -146,13 +146,17 @@ fn rewriteParamReaders(
         });
     }
     for (outcome.cleanups) |cleanup| {
-        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind=cleanup_entry readers={d} loads={d}", .{
+        // One row per cleanup body that laid its own load: the entry fallback or the body anchor the
+        // rule chose. A body that reuses an ordinary entry load has no row, and the ordinary row's
+        // totals still count its readers.
+        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
             @intFromEnum(self.func_index),
             @intFromEnum(arg_inst),
             cleanup.body_id,
-            @intFromEnum(cleanup.first_inst),
+            @intFromEnum(cleanup.anchor),
+            cleanup.kind.token(),
             cleanup.readers,
-            @as(u32, 1),
+            cleanup.loads,
         });
     }
     if (outcome.cleanups.len != 0) self.gpa.free(outcome.cleanups);

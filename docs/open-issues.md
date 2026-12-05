@@ -7,8 +7,9 @@
 
 ## 1. 当前 open 条目
 
-本节记录当前 open 事项。load 放置评估留下的事项已收口；运行时调试信息一条单列，通用 load 引擎的
-边界保留作参考。
+本节记录当前 open 事项。load 放置评估留下的事项已收口：`alloc` 跨 body／preheader 与
+cleanup entry 的收益判据都已落地，只剩用户认可的 param entry fallback 推迟方向待实施；运行时
+调试信息一条单列，通用 load 引擎的边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
 AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
@@ -104,38 +105,16 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 以下是后续讨论项，不是已决定方案，也不重开 `closed-issues.md` 已裁定的方向。判据沿用
 **动态执行次数优先、live range 次之**；每项落地前都要给出同机配对读数、pre-opt IR 正反钉与
 受影响门的同步。register value、resume value、call result 三个来源未发现动态次数层面的明显缺口；
-register value 的余量只有 cleanup entry 落点偏早，并入下面的 cleanup 讨论项。
+cleanup entry 的收益判据已收口——单锚点覆盖且无环的 body 把 load 挂到读者，需要多个锚点或环内
+reader 的 body 保留 entry（判词在 `maintenance.md` §1.2.9 与 `zfn-param-cleanup-*` 门）。
 
-- **cleanup entry 从“可用即前置”改为“按收益落点”**：`appendCleanupGroup` 当前只要
-  `cleanupEntryAdmissible` 成立，就把该 cleanup body 的全部 reader 并到首成员的一条
-  `cleanup_entry`。源码注释已写明这是位置选择而非频率测量；它只证明槽在该入口持有本 drive 的值，
-  没有证明入口是动态次数或 live range 最优的锚点。单 reader、互斥两臂各读一次、arm + join 等
-  形状可以把 load 放到 reader／臂内／分支点，动态次数不增而 live range 更短。
-  **已核实的前提**：cleanup body 由 pass 从 Sema 记录的 `z_defer_cleanup` 片段表为独立 body
-  （`src/z_lowering/BodyTree.zig`），`Emitter.emitCancelGuard` 的 cancel 分支是唯一入口，
-  `EmittedBody.cancelArmEnters` 的 always-on 断言把“cancel arm 之外没有进入边”钉在发射后图上；
-  join 是 `done_label`，跑完逐级退、不回 zcall 站点（`z-spec.md` §5.5「取消切断边界」）。
-  每个 zcall site 的该 cleanup body 在任务中至多进入一次，进入后任务终结；三个站点只跑被取消
-  站点的 live set、`post-call defer` 不跑由 `tests/cancel-cleanup-two-sites.zig` 钉住。cleanup
-  body 内不可能有挂起点：`lib/std/zig/AstGen.zig` 的 `z_defer_depth` 拒绝 defer／errdefer 内的
-  `@yield`／`zcall`／`zfor`，`tests-reject/rej-defer-suspend.zig`、
-  `tests-reject/rej-defer-zcall.zig`、`tests-reject/rej-zfor-in-defer.zig` 等是复核钉。
-  因此 cleanup body 内的循环与分支应按常规 body 的策略在**同一 cleanup 域内**选
-  `groupByBody`／`preheaderFor`／`mergeBranchGroups` 锚点，包括 `cycle_container` 与 `branch`，
-  不必无条件提到 cleanup entry；只有重复读者或同路径多组确实因入口合并而减少动态次数时才保留
-  entry。仍需改造的是查询入口而不是语义：`SuspensionGraph` 故意没有 cancel arm 边，cleanup
-  body 没有常规 drive root（`fallOffBody` 对它返回 `no_node`），`anchorDominatesReader` 按 cleanup
-  域拒绝跨域支配。cleanup 域内的 preheader 证明要把 drive root 换成该 body 的首成员，并让
-  `cycleContainer` 停在 cleanup 边界而不是 abort；单写来源的 `writeReaches` 需经 `cleanupSite`
-  的 owning zcall 代理，不能让 cleanup 外的锚点覆盖 cleanup reader。
-  现有 `cancel-cleanup-*` 与 `zfn-param-cleanup-outside` 钉子需要同步，门不能只数静态 load。
 - **param entry 拆分的评估结论：按动态次数判据不成立**。拆分只在 entry load 已经存在时才有
   意义，而 entry load 恰是某个重复组 `preheaderFor` 被拒后的 fallback；该组留在 body 就是每迭代
   一条 load（`zfn-param-sparse-read` 的环跑 8 次，body 会是 8 条；entry load 每 drive 执行一次，
   该任务 3 次 drive 即 3 条，静态 1 条不代表动态 1 次）。cleanup 侧单独拆出
   也不省：entry load 仍在每个 drive 的 `Entry` 执行一次，`cleanup_entry` 只在 cancel 路径再加
   一条，动态次数 +1。没有 entry load 时现状已经是目标形态——普通组按 body 分组、cleanup reader
-  拿自己的 `cleanup_entry`（`zfn-param-cleanup-outside` 的 `def_reader` 与 `cleanup_entry` 两行）。
+  拿自己的 body 锚点（`zfn-param-cleanup-outside` 的 cleanup 行现在是 `def_reader`）。
   因此原描述的“拆分”不落地。
   **改走的方向（用户 2026-12-05 认可；cleanup entry 收口后开始）**：把 entry fallback 从
   `insertSlotLoads` 的 preheader 循环里推迟到 `mergeForwardGroups`／`mergeBranchGroups` 之后。

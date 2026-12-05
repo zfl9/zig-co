@@ -145,7 +145,7 @@ const LoadAnchor = union(enum) {
 };
 
 /// One cleanup body's readers. The cancel arm enters the body at most once per task; the first
-/// member is where a load laid down for the body rides.
+/// member is where the entry fallback rides.
 const CleanupReaders = struct {
     body_id: u32,
     first_inst: Air.Inst.Index,
@@ -179,16 +179,19 @@ const PreheaderOutcome = union(enum) {
     ineligible,
 };
 
-/// One cleanup body that got its own load at the body entry. A caller reports these on its
-/// per-definition event with `body_id`, so a slot served by an entry load has no row here.
+/// One cleanup body's own load (the entry fallback or the body anchor the rule chose). A caller
+/// reports these on its per-definition event with `body_id`, so a body that reuses an ordinary
+/// entry load has no row here.
 const CleanupLoadSummary = struct {
     body_id: u32,
-    first_inst: Air.Inst.Index,
+    anchor: Air.Inst.Index,
+    kind: LoadAnchorKind,
     readers: u32,
+    loads: u32,
 };
 
 /// What one slot's load insertion came to: the first load's identity and totals, the reason an
-/// entry fallback recorded, and the cleanup bodies that laid their own entry load.
+/// entry fallback recorded, and the cleanup bodies that laid their own load.
 const SlotReadSummary = struct {
     load: LoadSummary,
     reason: ?PreheaderVerdict = null,
@@ -215,9 +218,11 @@ const SlotReadSummary = struct {
 /// may serve readers in several segments; only the parameter source produces it, because it is also
 /// the fallback a refused preheader takes there. `cleanup_entry` is a cleanup body's first member,
 /// where one load serves every reader the cancel arm reaches; any source whose `CleanupProof` holds
-/// produces it, and the per-definition events report it as their first anchor only when every reader
-/// stands in cleanup bodies -- the defer body's ordinary path is a reader too, so a corpus case
-/// reports an earlier anchor and the gate reads the cleanup load's block instead.
+/// produces it when the body cannot be served by one anchor or a reader repeats in a loop the
+/// cleanup runs (`appendCleanupGroup`). The per-definition events report it as their first anchor
+/// only when every reader stands in cleanup bodies -- the defer body's ordinary path is a reader
+/// too, so a corpus case reports an earlier anchor and the gate reads the cleanup load's block
+/// instead.
 ///
 /// `branch` and `delivery` are the two points a source names besides its readers. Both are ordinary
 /// instructions (`mergeBranchGroups` / `mergeDeliveryGroups`), so `LoadAnchor.inst` carries them.
@@ -445,8 +450,9 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 ///   5. merge the groups a conditional branch or a delivery point covers into one load at that
 ///      point, when the point replaces at least two loads (`mergeBranchGroups`,
 ///      `mergeDeliveryGroups`);
-///   6. let each cleanup body reuse the entry load when one exists, or place one load at the
-///      cleanup entry when the source proves the value is there;
+///   6. let each cleanup body reuse the entry load when one exists; otherwise place one load at
+///      the single body anchor that covers it, or at the cleanup entry when the body needs more
+///      than one anchor or a reader repeats;
 ///   7. install one load per group and redirect every member.
 ///
 /// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
@@ -467,7 +473,11 @@ fn entryGroup(groups: *const ReaderGroups) ?usize {
 /// Step 6 reuses only the entry load. A body or preheader load stands after some drive root, and a
 /// drive that resumes at a continuation past that root reaches the cleanup body without running it;
 /// the entry load is the one insertion laid down before the entry dispatch and therefore runs on
-/// every drive.
+/// every drive. A cleanup body that does not reuse it decides between the entry and one body anchor
+/// (`appendCleanupGroup`): the anchor wins when it covers every reader and none repeats, because the
+/// cancel arm enters the body once and the load then runs no more often than the entry load while
+/// starting later; the entry wins when the body needs two or more anchors, or when a loop would
+/// reload the body anchor per iteration.
 pub fn insertSlotLoads(
     self: SlotLoads,
     spec: SlotReadSpec,
@@ -548,11 +558,13 @@ pub fn insertSlotLoads(
             continue;
         }
         const reader_count: u32 = @intCast(body.readers.items.len);
-        const entry = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
-        if (entry) try cleanup_summaries.append(self.gpa, .{
+        const placement = try self.appendCleanupGroup(spec.write, spec.availability.at_cleanup, body, &groups, spec.unshared);
+        if (placement) |load| try cleanup_summaries.append(self.gpa, .{
             .body_id = body.body_id,
-            .first_inst = body.first_inst,
+            .anchor = load.anchor,
+            .kind = load.kind,
             .readers = reader_count,
+            .loads = 1,
         });
     }
 
@@ -567,21 +579,27 @@ pub fn insertSlotLoads(
     return .{ .load = load, .reason = reason, .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa) };
 }
 
-/// Append the group one cleanup body's readers need, and report whether it rides at the cleanup
-/// entry.
+/// Where one cleanup body's load rides when it lays one down: the entry fallback or the single
+/// covering body anchor. A proof that refuses the entry leaves the body's groups unreported.
+const CleanupPlacement = struct {
+    anchor: Air.Inst.Index,
+    kind: LoadAnchorKind,
+};
+
+/// Append the group one cleanup body's readers need, and report where its load rides when the body
+/// lays one down (the entry fallback or the single covering anchor).
 ///
-/// The cleanup entry carries one load when the source proves the slot already holds this drive's
-/// value there (`cleanupEntryAdmissible`): the cancel arm enters the body at most once per task, so
-/// every reader in it is served by that one load, whether it stands at the body's first member, in
-/// a nested body, or inside a loop the cleanup itself runs. Without the proof the readers keep the
-/// body-local grouping the shared emission order still proves, which is one load per covering
-/// anchor inside the cleanup and never a missing insertion.
-///
-/// The entry choice is positional, not measured: a cleanup body has no suspension, so every reader
-/// the cancel arm reaches runs after its first member, and the load runs once per task whether it
-/// sits there or at the reader an inner body would choose. What the entry buys is the readers a
-/// body-local anchor cannot cover (the two arms of an `if` in the cleanup) and the ones a loop
-/// inside the cleanup would otherwise reload per iteration.
+/// The entry load is the fallback, not the default. `cleanupEntryAdmissible` proves the slot holds
+/// this drive's value at the body's first member, so a load may ride there. When one body-local
+/// anchor covers every reader and no reader repeats, that anchor is the better placement: the
+/// cancel arm enters the body once, and without a cycle the anchor runs at most once, the same
+/// count as the entry load, while it skips the paths that never reach a reader and keeps the value
+/// live only from the anchor to its readers. The entry load stays when no one anchor covers the
+/// body -- two arms, or an arm plus a reader behind the join, would put two loads on one path --
+/// and when a reader sits in a loop the cleanup runs, where the entry's one load beats one per
+/// iteration. Without the proof the readers keep the body-local grouping the shared emission order
+/// still proves, which is one load per covering anchor inside the cleanup and never a missing
+/// insertion.
 fn appendCleanupGroup(
     self: SlotLoads,
     write: SlotWrite,
@@ -589,8 +607,19 @@ fn appendCleanupGroup(
     body: *CleanupReaders,
     groups: *ReaderGroups,
     unshared: LoadAnchorKind,
-) FailureChannel.Error!bool {
+) FailureChannel.Error!?CleanupPlacement {
+    // The grouping answers both placements: one group is the body-local answer, and two or more
+    // are the reason the entry load exists.
+    var body_groups = try self.groupByBody(body.readers.items, unshared, null);
+    defer body_groups.deinit(self.gpa);
     if (self.cleanupEntryAdmissible(write, proof, body)) {
+        if (body_groups.groups.items.len == 1 and !self.cleanupBodyRepeats(body)) {
+            const group = &body_groups.groups.items[0];
+            const placement: CleanupPlacement = .{ .anchor = group.anchor.instOf(), .kind = group.kind };
+            try groups.groups.append(self.gpa, group.*);
+            group.members = .empty;
+            return placement;
+        }
         const members = body.readers;
         body.readers = .empty;
         try groups.groups.append(self.gpa, .{
@@ -598,13 +627,24 @@ fn appendCleanupGroup(
             .kind = .cleanup_entry,
             .members = members,
         });
-        return true;
+        return .{ .anchor = body.first_inst, .kind = .cleanup_entry };
     }
-    var body_groups = try self.groupByBody(body.readers.items, unshared, null);
-    defer body_groups.deinit(self.gpa);
+    // The proof refused the entry; every covering anchor inside the body still lays its own load,
+    // and a body needing several of them has no single placement a caller could report. The IR
+    // gates pin those loads by their cancel-target blocks.
     for (body_groups.groups.items) |*group| {
         try groups.groups.append(self.gpa, group.*);
         group.members = .empty;
+    }
+    return null;
+}
+
+/// Whether one cleanup body's readers can run more than once per cancel. The cancel arm enters the
+/// body at most once per task, but a loop the cleanup itself runs can execute a reader again, and
+/// that is the shape the entry load is for: it runs once instead of once per iteration.
+fn cleanupBodyRepeats(self: SlotLoads, body: *const CleanupReaders) bool {
+    for (body.readers.items) |reader| {
+        if (self.readerRepeatsWithinDrive(reader)) return true;
     }
     return false;
 }
@@ -667,11 +707,11 @@ fn cleanupEntryAdmissible(
     }
 }
 
-/// Whether one drive can execute this ordinary reader more than once. A cleanup reader never
-/// reaches this question: its body is entered at most once per task, and `rewriteStorage`
-/// places its load at the cleanup entry. The graph answers the loop question on emission edges:
-/// a `@yield` cuts the back edge, a `zcall` does not. The reader came from `UsersIndex`, so its
-/// node exists; a miss is an internal invariant break.
+/// Whether one drive (or one cancel arm) can execute this reader more than once. The graph answers
+/// the loop question on emission edges: a `@yield` cuts the back edge, a `zcall` does not, and a
+/// loop inside a cleanup body is a cycle like any other -- the cancel arm enters the body once,
+/// but the loop can run the reader again. The reader came from `UsersIndex`, so its node exists; a
+/// miss is an internal invariant break.
 fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
     const node = self.emission_order.pos_of.get(user) orelse
         abortCompilation("a reader is not in the emission order: inst={d}", .{

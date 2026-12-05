@@ -23,6 +23,7 @@ param_load_reason
 param_load_two_loops
 param_load_branch
 param_load_two_loops_branch
+param_load_cleanup_body
 value_container_load_ir
 value_container_load_ir_frame
 value_container_load_preheader

@@ -367,15 +367,18 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   可产生的子集，不是枚举全集。`anchor` 是该定义第一条 load 所在组的落点：指令锚点报那条 AIR 指令，
   `cleanup_entry` 报 cleanup body 首成员，`entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报
   最早那条，`loads` 数全部。形参的 cleanup 组若不是最早，由同一 `param-load` 事件补一条
-  `anchor_kind=cleanup_entry`、`body_id` 指向该 cleanup body 的行；其他来源的 cleanup 落点由
-  IR 门按 cancel target 块钉住。
+  `body_id` 指向该 cleanup body 的行；它的 `anchor_kind` 是该 body 自己的落点（`cleanup_entry`，
+  或单锚点覆盖时那个锚点的 `def_reader`／`body_first`）。普通行的 `body_id` 是形参自己的 body
+  （0），读日志的工具按这个区分两类行；其他来源的 cleanup 落点由 IR 门按 cancel target 块钉住。
 - `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   —— 每个有 reader 的形参按 `(def, body)` 一行：`body_id` 是普通 body 或 cleanup body，`anchor`
   是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是 cleanup body 的
   首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／`body_first`／
-  `cycle_container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条
-  `anchor_kind=cleanup_entry` 行，每条报自己的 `body_id` 与 `loads=1`；参数已经有 entry load 时
-  cleanup 组复用它，没有额外行（`zfn-param-cleanup-loop` 与 `zfn-param-cleanup-multi-root` 钉复用形状）。
+  `cycle_container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条 cleanup
+  行，每条报自己的 `body_id` 与真实落点：环内 reader 或需要多个锚点的 body 是
+  `cleanup_entry loads=1`，单锚点覆盖的 body 是 `def_reader`／`body_first loads=1`；参数已经有
+  entry load 时 cleanup 组复用它，没有额外行（`zfn-param-cleanup-loop` 与
+  `zfn-param-cleanup-multi-root` 钉复用形状）。
   `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余普通组
   全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
   `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `cycle_container`（`admissible`）时出现。

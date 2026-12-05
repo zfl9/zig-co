@@ -394,6 +394,22 @@ def param_load_two_loops_branch(ctx: Fixtures):
     return ExpectRed("anchor_kind=cycle_container, expected branch", ctx.gate("check-param-load.py", root))
 
 
+@case
+def param_load_cleanup_body(ctx: Fixtures):
+    root = _copy_run(ctx, "param-load")
+    log = root / "t_zfn-param-cleanup-outside.c.log"
+    lines = log.read_text(errors="replace").splitlines(True)
+    for index, line in enumerate(lines):
+        if "param-load:" in line and "body_id=0 " not in line:
+            lines[index] = line.replace("anchor_kind=def_reader", "anchor_kind=cleanup_entry", 1)
+            break
+    else:
+        raise RuntimeError(f"{log}: no cleanup-body param-load row")
+    log.write_text("".join(lines))
+    return ExpectRed("cleanup row kind cleanup_entry is not the covering body anchor",
+                     ctx.gate("check-param-load.py", root))
+
+
 # value-container-load and alloc-load
 
 @case

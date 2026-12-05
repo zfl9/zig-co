@@ -1,6 +1,6 @@
 // A parameter read only in a cancel cleanup whose owning zcall site is outside any loop: the cleanup
-// runs at most once per task, so its reader shares one load at the cleanup entry. The normal defer
-// body is a separate path and keeps its own load.
+// runs at most once per task, so one load at its reader serves the body and runs only when the reader
+// does. The normal defer body is a separate path and keeps its own load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

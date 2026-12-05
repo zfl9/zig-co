@@ -396,14 +396,19 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
      （锚点在发射序中更前）能覆盖它的全部组员（`anchorDominatesReader` + `anchorReachesInSegment`），
      就把它并入最近的这类锚点。只允许前向合并（目标锚点必须更早），所以一条 load 不会从“每 drive
      一次”变成“每轮一次”；重复直到没有组移动，这样链上的中间锚点收进来的组员能跟着它的锚点继续
-     前移。只在指令锚点之间做：entry 组自己吸收普通组，cleanup 组只能复用 entry load；
+     前移。只在指令锚点之间做：entry 组自己吸收普通组；cleanup 组在这一步之后才加入（step 6），
+     不参与前向合并；
   5. `mergeBranchGroups`／`mergeDeliveryGroups` 把合成锚点能覆盖的组并成一条：前者是组员所在
      条件臂那个 `cond_br`，后者是来源写点（挂起点）恢复到的指令。两者都只在“换掉至少两条 load
      且某条路径能读到其中两个组的读者”（`groupsReadTwice`）时成立；条件臂本身见 §1.2.9；
-  6. 每个 cleanup body：有 entry 组则并入；否则 `appendCleanupGroup` 按来源的 `CleanupProof`
-     决定：`unconditional`（形参）、`write_dominates_site`（写点支配 owning zcall site）或
-     `deliveries_outside_cleanup`（`value_container` 的投递都在 cleanup body 之外）成立时在首成员
-     发 cleanup entry load，`.none` 时在 cleanup 域内 `groupByBody`，按可证明的 anchor 各一条；
+  6. 每个 cleanup body：有 entry 组则并入；否则 `appendCleanupGroup` 先按来源的 `CleanupProof`
+     决定 body 能否读 entry（`unconditional` 形参、`write_dominates_site` 写点支配 owning
+     zcall site、`deliveries_outside_cleanup` 投递都在 cleanup 外）。能读 entry 时再问收益：
+     body 内 `groupByBody` 只得到一个组且没有 reader 落在 cleanup 内的环里，就把 load 挂在该组
+     锚点（读者或 `body_first`），因为 cancel arm 只进入 body 一次、无环时该锚点至多执行一次，
+     与 entry 同次数而 live range 更短，读者在条件臂内时还能整条跳过；否则（两个臂、臂 + join
+     等需要多个锚点，或 reader 在环里）才在首成员发一条 cleanup entry load。证明不成立时按
+     cleanup 域内的 `groupByBody` 各一条；
   7. `installGroupedLoads` 每非 absorbed 组一条 load：entry 组 append 到 `emitted_body`（在 field
      pointer 之后、dispatch 之前），`cleanup_entry` 与指令 anchor 走 `loads_before.add`；
      `firstGroup` 把 entry 排在所有指令之前，事件报它。
@@ -449,9 +454,12 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   被两条读共同使用；`branch-two-loops`：第一个环在带花括号的条件臂里，前向合并拒绝后由
   `mergeBranchGroups` 把两组并到分支前的一条 load，两个环 reader 仍共用它）、switch head
   （`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
-  load）与 cleanup（`cleanup-entry`／`cleanup-entry-reuse`／`cleanup-entry-multi`：复用形状要求
-  整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
-  `cleanup_entry` 的 `param-load` 行）。每个 pin 的每条 load 都必须被读；
+  load）与 cleanup（`cleanup-entry`：环里的 reader 保留 entry；`cleanup-entry-reuse`：复用形状
+  要求整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
+  cleanup 行；`cleanup-body`：单锚点覆盖的 body 把 load 挂在读者，cleanup 行的
+  `anchor_kind` 必须是 `def_reader`／`body_first`，IR 里每个参数在 cancel 区恰好一条；
+  `cleanup-two-reads` 还要求这条 load 有两条 use；`cleanup-arm` 要求条件 reader 的 load 不在
+  cleanup 首指令所在块，而在条件臂里）。每个 pin 的每条 load 都必须被读；
   普通来源的 cleanup entry 落点由 `register-value-load` 门的 `cleanup_arms` 与 `call-result-load`
   门的 `cleanup_arms`／`cleanup_loop` 钉住（`CleanupProof.write_dominates_site` 的正例两侧）；
   `value_container` 的 cleanup 落点由 `value-container-load` 门的 `cleanup_entry`／`cleanup_refused`
@@ -465,14 +473,17 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   （把 head 的 `reason=admissible` 换成 `root-not-before`）、`param_load_two_loops`
   （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与
   `param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
-  `cycle_container`，属主链上溯判据必须在 event 上变红）。
+  `cycle_container`，属主链上溯判据必须在 event 上变红）与 `param_load_cleanup_body`
+  （把 cleanup 行的 `anchor_kind=def_reader` 换成 `cleanup_entry`，收益判据必须在 body 行上变红）。
 - 日志：`param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
   每个有 reader 的形参按 `(def, body)` 一行，`anchor` 是这条 load 的落点（`entry` 时是 def 本身，
   `cleanup_entry` 时是 cleanup body 首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／
   `cycle_container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正
   铺下的条数（有 entry load 时普通组全部并入，所以通常是 1）；`reason` 只在首条 load 是
-  `entry`（两问之一的否）或 `cycle_container`（`admissible`）时出现。cleanup body 真的铺下自己的 load
-  时再出一条 `anchor_kind=cleanup_entry` 行，复用 entry load 的组没有这一行。原有的独立
+  `entry`（两问之一的否）或 `cycle_container`（`admissible`）时出现。cleanup body 真的铺下自己的
+  load 时再出一条行，`body_id` 是该 cleanup body、`anchor_kind` 是它真实的落点（`cleanup_entry`
+  或 body 锚点的 `def_reader`／`body_first`），复用 entry load 的组没有这一行；普通行的
+  `body_id` 是形参自己的 body（0），读日志的工具按这个区分两类行。原有的独立
   `param-cleanup-load` 已并入本事件；改字段先改 `log-schema` 与读它的工具。
   `BodyTree.loop_depth`/`enclosing_loop` 已退役，不要按旧词法环写规则。
 
@@ -502,19 +513,27 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `unconditional`（形参：槽在首驱前已写好）或 `write_dominates_site`（单写点来源：写点支配 body
   克隆自的那个 `z_call` 站点，`EmissionOrder.cleanupSite` 给出它）。后者的位置守卫先比发射序
   （`anchorDominatesReader` 断言顺序而不是回答它），再问支配；证明在普通 body tree 里做，所以写点在
-  另一个 cleanup body 里会因 `sameCleanupDomain` 失败，写点在站点之后会因位置守卫失败。证明成立时
-  只要**一条** load 挂在首成员（`cleanup_entry`）：cleanup 每 task 至多进入一次，body 内没有挂起点，
-  所以两个 `if` 臂、body 内的环都读同一条；把 load 留在臂内或环内只能是 per-reader／每轮一次。
-  证明不成立时退回 cleanup 域内的 `groupByBody`（同 body 的 reader 仍共享，跨臂不共享）。
+  另一个 cleanup body 里会因 `sameCleanupDomain` 失败，写点在站点之后会因位置守卫失败。
+  证明成立只说明槽在 body 首成员处已持有本 drive 的值，不说明 entry 是收益最好的落点。收益判据：
+  cleanup 每 task 至多进入一次、body 内没有挂起点，所以无环时 `groupByBody` 若只得到一个锚点，该
+  锚点至多每次 cancel 执行一次，与 entry 同动态次数而 live range 更短，且 reader 在条件臂内时整条
+  load 可以跳过；这种情况把 load 挂在该组锚点，只报一条 body 行。需要多个锚点时（两个 `if` 臂、
+  臂 + join 等）一条 entry load 比每路径两条少，reader 落在 cleanup 自己的环里时 entry 又比每轮
+  一条少，这两种情况才保留首成员的一条 `cleanup_entry`。证明不成立时退回 cleanup 域内的
+  `groupByBody`（同 body 的 reader 仍共享，跨臂不共享）。
   拒绝形状（写点在未取的臂内、写点在站点之后）对这两个来源不可构造：defer 只能命名作用域内、
   词法上已在它之前的指令，闭包值经 block 结果逃逸时写点是支配站点的 block 指令，resume value
   的 cleanup reader 又因 zfn 不能混用 `zcall` 与 `@yield` 而不能构造（`tests-reject/rej-mix-yield-zcall.zig`）。
-  两侧钉子：`cancel-cleanup-spill-arm-reads`（两臂共一条 entry load，`readers=4 loads=3`）与
+  两侧钉子：entry 侧是 `cancel-cleanup-spill-arm-reads`（两臂共一条 entry load，`readers=4 loads=3`）与
   `cancel-cleanup-call-result-arm-reads`／`cancel-cleanup-call-result-inner-loop`；
-  `value_container` 两侧是 `cancel-cleanup-value-container-two-reads`（两臂共一条 entry load）与
-  `cancel-cleanup-value-container-inner-delivery`（cleanup 内投递，body 分组）。
-  牙齿 `register_value_load_cleanup`／`call_result_load_cleanup` 把 entry load 移回读者位置，门必须
-  报 `not at the cleanup entry`。
+  `value_container` 的 entry 侧是 `cancel-cleanup-value-container-two-reads`（两臂共一条 entry load），
+  反例是 `cancel-cleanup-value-container-inner-delivery`（cleanup 内投递，body 分组）。body 锚点侧：
+  `zfn-param-cleanup-outside`（单读，`def_reader`）、`zfn-param-cleanup-two-reads`（同 block 两读共享
+  `body_first`）、`zfn-param-cleanup-two-params`（每参数各挂自己的读者）、
+  `zfn-param-cleanup-conditional`（条件臂内，跳过的臂不读）；环内 reader 的反例仍是
+  `zfn-param-cleanup-inner-loop`（`cleanup_entry`）。牙齿 `register_value_load_cleanup`／
+  `call_result_load_cleanup` 把 entry load 移回读者位置，门必须报 `not at the cleanup entry`；
+  `param_load_cleanup_body` 把 body 行改成 `cleanup_entry`，门必须报 `not the covering body anchor`。
 - `SlotLoads.mergeForwardGroups`：`preheaderFor` 把锚点换成容器之后，按**最终**锚点再收口一次。
   两个无条件顺序循环、同一值各读一次，在 `groupByBody` 看来是两个组（第一个环的体 reader 不支配
   第二个环的 reader），移到容器 preheader 之后第一个容器就支配了第二个组的 reader：不回头合并就
