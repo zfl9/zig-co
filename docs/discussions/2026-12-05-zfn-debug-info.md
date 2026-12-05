@@ -157,9 +157,12 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
 
 - lowering 在 prologue 的 `rewriteParamReaders` 阶段记录每个运行参数槽的 `field_ptr`，为每个
   运行参数追加一条 `dbg_param_ptr`。有 reader 的参数复用 `rewriteParamReaders` 已建的指针；
-  没有 reader 的参数默认**不新建** `struct_field_ptr`，跳过它的 formal record 并计
-  `debug-drop`（`no-param-pointer`）——不为了一个未使用参数新增地址指令。只有在实测 `.text`
-  与 strip 构建完全一致时，才考虑为它加一条 debug-only 地址计算。
+  没有 reader 的参数**不新建** `struct_field_ptr`，跳过它的 formal record 并计
+  `debug-drop`（`no-param-pointer`）——不为了一个未使用参数新增地址指令。没有 reader 通常就是
+  源码的 `_ = param;`（或 Sema 已裁掉的死分支），运行时不可观察；喂给调试记录的值也引用了该参数
+  的 load 时，load 本身仍是 reader，照常复用它的指针。跳过 formal record 不影响程序行为，
+  debugger 仍可按 frame 位置手工读槽。不保留“为未使用参数加 debug-only GEP”的例外路径；若以后
+  要显示它，另立事项并先证明 `.text` 不变。
   名字取 ZIR 的 `getParamName(getParamBody(func)[arg.zir_param_index])`，用 `Sema.appendAirString`
   进 AIR extra；槽序与 `user_param_insts` 一致，参数声明序即 formal parameter 序。
 - backend 新增 `airDbgParamPtr`：`debugParameter(name, file, scope, lbrace_line, childType, arg_no)`
@@ -245,6 +248,8 @@ dbg_param_ptr  data = pl_op { payload = name string, operand = *T slot pointer }
   - `-fstrip` 的同一 case：body 里没有任何 `llvm.dbg.*`／`#dbg_*`，也没有 `dbg_param_ptr`。
 - 门的 docstring 要写明“为什么 hidden 三参不做、用户参数怎么做、内联参数为什么仍丢”，以及
   三种非 strip 模式的 `declare`/`value` 差异；`-fstrip` 不读（strip 后没有记录）。
+- 模式集合只由 `mod.strip` 决定：Debug／ReleaseSafe／ReleaseFast 是正例，ReleaseSmall 与
+  `-fstrip` 是负例；不为 optimize mode 另开分支。
 
 ### 7.2 gdb 探针
 
@@ -304,10 +309,10 @@ strip 的配对读数在收口时记入 `perf-baseline.md`，不把 debug 元数
 | 用户参数用哪种 DWARF 条目 | **新 `dbg_param_ptr`＋`debugParameter`**。 | `info args`；不污染 `.arg`，不依赖 backend 猜槽号。 |
 | 旧门的处置 | **重写并改名 `check-zfn-debug-info.py`**（用户已确认）。 | 旧门的“整段 body 无任何 debug 记录”断言与新行为直接冲突；改名要同步 `work/README.md`、`port-checklist.md`、`open-issues.md`。 |
 | `frame` 的暴露程度 | **具名 local `frame`，字段按位置**（`->0` pc、`->1` 首个参数…）；不做 synthetic 具名类型。 | 匿名 tuple 没有字段名；按用户“尽力”即可。 |
-| 无 reader 的参数 | **默认跳过 formal record**，不新建 GEP。 | 不为未使用参数新增地址指令；若实测 `.text` 不变，才考虑 debug-only 地址计算。 |
+| 无 reader 的参数 | **跳过 formal record，不新建 GEP**。 | 无 reader 通常是 `_ = param;` 或已裁掉的死分支，运行时不可观察；不新增地址指令。 |
 | 内联参数 | 继续丢，写边界与负例。 | 扁平发射器没有 `dbg_inline_block` 的 scope；保留内联 scope 是另一套作用域机制。 |
 | cleanup 克隆的记录 | 丢弃并计 `cleanup-clone`。 | cleanup 的 slot/克隆映射还需单独证明；照发会带来 gdb 重名。 |
-| 模式 | **非 strip 构建**（默认 Debug／ReleaseSafe／ReleaseFast）；ReleaseSmall 默认与 `-fstrip` 不生成。 | 前端在非 strip 构建都发记录；zfn 值记录一律 `dbg.value`，不建 alloca。 |
+| 模式 | **非 strip 构建**（默认 Debug／ReleaseSafe／ReleaseFast）；ReleaseSmall 默认与 `-fstrip` 不生成。 | 门覆盖全部非 strip 模式与两个 strip 负例；单一开关是 `mod.strip`。zfn 值记录一律 `dbg.value`，不建 alloca。 |
 | gdb 探针的位置 | `work/probe-zfn-debug.sh` 按需跑。 | gdb 版本与输出格式不稳定，默认门会脆；IR 门是权威，探针做端到端验收和 strip 对照。 |
 | 是否暴露 `result` | 暴露为具名 local（可后置）。 | 与 `task`／`frame` 同一条 prologue 记录，成本低。 |
 | 落地节奏 | 按 §8 分步，每步全量。 | 调试记录是元数据，分步能把“记录布局错误”和“放置漂移”分开定位；每步可单独回退。 |
