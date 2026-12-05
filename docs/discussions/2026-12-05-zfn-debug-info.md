@@ -64,7 +64,8 @@ load、新的存储（包括 Debug 下为值记录塞一个 alloca），或会�
   或目标不支持 debug info 时为 true，Debug／ReleaseSafe／ReleaseFast 默认 false）。非 strip 构建
   生成变量记录；strip 构建前端不产生记录，lowering 也不追加任何调试记录或调试专用指令，
   AIR／LLVM IR／机器码与加这套信息之前一致。优化构建里“变量被优化掉”按普通函数规则处理，
-  不作为门对象。
+  不作为门对象。这套映射沿用上游的 `Compilation/Config.zig` 的 `root_strip` 默认（vendor 的
+  源码，fork 没有改这一段）；本方案只新增 zfn 的调试记录，不新增 strip 开关。
 - **挂起任务**：不承诺 `bt` 显示 parked task，也不建 task 注册表；挂起态至多能靠 `task` 指针和
   帧偏移手工读。
 - **内联参数**：`dbg_arg_inline` 仍不发射。扁平发射器没有为 `dbg_inline_block` 打开新的 lexical
