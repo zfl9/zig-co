@@ -18,17 +18,17 @@ loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twi
 is the runtime value control, because the backend's loop-switch lowering uses a jump table and does
 not carry the case weights.
 
-A `cold` prong is not a weight: it is an `llvm.assume` carrying the `"cold"` operand bundle, so the
-gate counts that call too. A `cold` bundle is block-scoped, so only a prong whose destination block
-the rewrite creates solely for it can carry the marker: a master `switch_br` builds one block per
-case and keeps its cold prong (the wide switch asserts both sides carry it), while a flattened
-`z_cond_br` targets a `z_label` whose entry block every jump naming that label also shares, and the
-backend has no single-predecessor proof, so attaching the bundle could mark unrelated paths cold.
-The ordinary `if` has the bundle on the then prong's block and the lowered `if` has none; pinning that
-absence makes a later per-edge implementation fail here instead of changing behavior unnoticed.
-`tests/zfn-branch-hint.zig` pins both sides -- the wide switch asserts the bundle is present,
-`hinted_cold_if` asserts it is absent -- because an implementation that simply copied every `cold`
-marker down would otherwise look like an improvement.
+A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` carrying the
+`"cold"` operand bundle, so the gate counts that call too. The bundle is block-scoped, so only a
+prong whose destination block the rewrite creates solely for it can carry the marker: a master
+`switch_br` builds one block per case and keeps its cold prong (the wide switch asserts both sides
+carry it), while a flattened `z_cond_br` targets a `z_label` whose entry block every jump naming
+that label also shares, so the backend attaches no bundle there. The flattened form is not left
+unhinted: the cold prong's direction travels as a weight instead (`then_cold` asks for {1, 2000},
+`else_cold` for {2000, 1}), which is edge-level and safe on a shared block. The gate therefore
+asserts two different things for the two forms -- an ordinary `if` keeps one bundle and no weights,
+a lowered `if` keeps no bundle and the cold-directed weight -- so an implementation that either
+drops the hint or copies the marker onto a shared block fails here.
 
 Blind spots, by construction:
   * it reads one case, so a lowering path only another program reaches is not covered;
@@ -144,6 +144,8 @@ def main() -> int:
 
     ordinary_if_edges = edges("ordinary_if", bodies["ordinary_if"], metadata)
     hinted_if_edges = edges("hinted_if", bodies["hinted_if"], metadata)
+    ordinary_cold_if_edges = edges("ordinary_cold_if", bodies["ordinary_cold_if"], metadata)
+    hinted_cold_if_edges = edges("hinted_cold_if", bodies["hinted_cold_if"], metadata)
     ordinary_switch_edges = edges("ordinary_switch", bodies["ordinary_switch"], metadata)
     hinted_switch_edges = edges("hinted_switch", bodies["hinted_switch"], metadata)
     hinted_loop_edges = edges("hinted_loop_switch", bodies["hinted_loop_switch"], metadata)
@@ -195,15 +197,25 @@ def main() -> int:
     if hinted_wide_edges != ordinary_wide_edges:
         faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary twin's {ordinary_wide_edges}")
 
-    # Cold is a block marker, not a weight. The ordinary `if` is the positive control; the lowered
-    # one has none, which is the documented boundary of a flattened `cond_br` (see the module
-    # docstring). The master switch keeps its else prong's marker on the backend's own case block.
+    # Cold is a block marker on an ordinary `cond_br`, and a direction on a flattened one. The
+    # ordinary `if` is the positive control for the marker; the lowered `if` has no block of its
+    # own for it, so it must carry the cold prong's direction as a weight instead of nothing.
+    if ordinary_cold_if_edges != ([], []):
+        faults.append(
+            f"ordinary_cold_if: edges {ordinary_cold_if_edges}, want ([], []): a cold prong carries "
+            "no weights on an ordinary cond_br"
+        )
+    if hinted_cold_if_edges != ([[1, 2000]], []):
+        faults.append(
+            f"hinted_cold_if: edges {hinted_cold_if_edges}, want ([[1, 2000]], []): the flattened "
+            "cond_br dropped the cold prong's direction (cold then prong weighs 1, the other 2000)"
+        )
     if ordinary_cold_if_cold != 1:
         faults.append(f"ordinary_cold_if: {ordinary_cold_if_cold} cold bundles, want 1: the frontend dropped the hint")
     if hinted_cold_if_cold != 0:
         faults.append(
             f"hinted_cold_if: {hinted_cold_if_cold} cold bundles, want 0: a flattened cond_br has no "
-            "block of its own for the assume; if per-edge cold is implemented, update this gate"
+            "block of its own for the assume; its direction is a weight instead"
         )
     if ordinary_wide_cold != 1:
         faults.append(f"ordinary_wide_switch: {ordinary_wide_cold} cold bundles, want 1: the frontend dropped the hint")

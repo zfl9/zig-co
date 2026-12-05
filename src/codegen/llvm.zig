@@ -6396,9 +6396,13 @@ pub const FuncGen = struct {
 
     /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
     /// (`brCond(cond, label[then], label[else])`) carrying the prong hints of the branch the pass
-    /// flattened. A cold prong gets no weight, exactly like an ordinary function's; its
-    /// `llvm.assume(cold)` is not emitted because that call belongs at the prong's entry block,
-    /// which a label shares with every other jump that reaches it.
+    /// flattened. `likely`/`unlikely` travel as `!prof` weights. A cold prong cannot travel that
+    /// way: its marker is an `llvm.assume` that belongs at the prong's entry block, and a label's
+    /// entry block is shared with every other jump that names it. Instead the edge keeps the
+    /// prong's direction as a weight (cold prong 1, other prong 2000): `!prof` is edge-level and
+    /// therefore safe on a shared block, while the marker's layout benefit is what this shape
+    /// gives up. The downgrade is the same for a user `@branchHint(.cold)` and for an arm the pass
+    /// synthesized, so neither loses the information entirely.
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
@@ -6409,10 +6413,15 @@ pub const FuncGen = struct {
         else_bb.ptr(&self.wip).incoming += 1;
         const hint = condBrHint(extra.branch_hints.then_prong, extra.branch_hints.else_prong);
         _ = try self.wip.brCond(cond, then_bb, else_bb, switch (hint) {
-            .none, .then_cold, .else_cold => .none,
+            .none => .none,
             .unpredictable => .unpredictable,
             .then_likely => .then_likely,
             .else_likely => .else_likely,
+            // The cold prong's weight is what survives of the marker: `condBrHint` already gave
+            // the then prong the say when both prongs ask for cold, so a then_cold edge here is
+            // then=1/else=2000 and an else_cold edge is then=2000/else=1.
+            .then_cold => .else_likely,
+            .else_cold => .then_likely,
         });
     }
 
