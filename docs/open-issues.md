@@ -7,9 +7,9 @@
 
 ## 1. 当前 open 条目
 
-本节记录当前 open 事项。load 放置评估留下的事项已收口：`alloc` 跨 body／preheader 与
-cleanup entry 的收益判据都已落地，只剩用户认可的 param entry fallback 推迟方向待实施；运行时
-调试信息一条单列，通用 load 引擎的边界保留作参考。
+本节记录当前 open 事项。load 放置评估已全部收口：`alloc` 跨 body／preheader、cleanup entry
+的收益判据、param entry 的两条方向（拆分与 fallback 推迟）都已评估，判词与重开判据在
+`closed-issues.md`；运行时调试信息一条单列，通用 load 引擎的边界保留作参考。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
 AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
@@ -100,42 +100,10 @@ reader load（head load 是调用前的 dispatch 操作数，不是刚写入槽�
 `value_container` 用 `deliveries_outside_cleanup`；规则在 `maintenance.md` §1.2.9 与源码注释，
 `alloc` 多 store 的判词仍在 `closed-issues.md`。
 
-### load 落点后续讨论项
-
-以下是后续讨论项，不是已决定方案，也不重开 `closed-issues.md` 已裁定的方向。判据沿用
-**动态执行次数优先、live range 次之**；每项落地前都要给出同机配对读数、pre-opt IR 正反钉与
-受影响门的同步。register value、resume value、call result 三个来源未发现动态次数层面的明显缺口；
-cleanup entry 的收益判据已收口——单锚点覆盖且无环的 body 把 load 挂到读者，需要多个锚点或环内
-reader 的 body 保留 entry（判词在 `maintenance.md` §1.2.9 与 `zfn-param-cleanup-*` 门）。
-
-- **param entry 拆分的评估结论：按动态次数判据不成立**。拆分只在 entry load 已经存在时才有
-  意义，而 entry load 恰是某个重复组 `preheaderFor` 被拒后的 fallback；该组留在 body 就是每迭代
-  一条 load（`zfn-param-sparse-read` 的环跑 8 次，body 会是 8 条；entry load 每 drive 执行一次，
-  该任务 3 次 drive 即 3 条，静态 1 条不代表动态 1 次）。cleanup 侧单独拆出
-  也不省：entry load 仍在每个 drive 的 `Entry` 执行一次，`cleanup_entry` 只在 cancel 路径再加
-  一条，动态次数 +1。没有 entry load 时现状已经是目标形态——普通组按 body 分组、cleanup reader
-  拿自己的 body 锚点（`zfn-param-cleanup-outside` 的 cleanup 行现在是 `def_reader`）。
-  因此原描述的“拆分”不落地。
-  **原拟方向（用户 2026-12-05 认可）的评估结果：不成立**。`insertSlotLoads` 只对
-  `readerRepeatsWithinDrive(anchor)` 的组落 entry，这类组的读者必在某个环体里。能覆盖它的
-  非重复锚点只有环外的祖先或更早的合成锚点，但拒绝原因把两条路都堵住：
-  - `anchor-crosses-suspend`：同一个挂起也把环外锚点与读者分开，`anchorReachesInSegment`
-    拒绝，`mergeForwardGroups`／`mergeBranchGroups` 本来就不会吸收该组；
-  - `root-not-before`：环内续点可以跳过环前锚点。`driveRootsAtOrBefore` 从候选锚点反向走，
-    看不到这个续点（`SuspensionGraph.zig` 的 “a resume point inside the loop” 测试里只有
-    head 被拒，head 之前的节点会被误判为合格），而合并函数根本不问根；让它们吸收会把读者
-    接到一条该 drive 没有执行过的 load 上，比 entry 更差；
-  - 环内的锚点（`branch`／`delivery`／reader）每次迭代都执行，动态次数比 entry 的每 drive
-    一次更差。
-  因此没有目标同时满足“覆盖被拒组 + 频率不高于 entry + 对续点 drive 安全”，推迟 fallback
-  不改变任何形状。若仍要做，需要新增“从每个 drive root 正向到 reader 的路径都经过锚点”的
-  证明（反向的 `driveRootsAtOrBefore` 不够）并给 target 加“不在环内”判据；即便如此，
-  `anchor-crosses-suspend` 无解，`root-not-before` 的收益也只是跳过错开环的 drive。
-  **待用户裁定**：按“不成立”关闭本项，或另给方向。
-
 ### zfn 运行时调试信息：断点和 bt 可用，参数/局部不可打印
 
-- **顺序（用户裁定 2026-12-01）**：load 主线收口后做；load 主线已收口，本项是当前下一项。
+- **顺序（用户裁定 2026-12-01）**：load 放置评估已全部收口（param entry 的判词在
+  `closed-issues.md`），本项是当前下一项。
 - **现状（控制流）**：lowered zfn 的 DWARF 有 `DW_TAG_subprogram` 与完整行表，`b <zfn>`、
   `b file:line`、跨 `@yield` 的续点断点都能命中；一次 drive 内的 `bt` 是正常正向链
   （`leaf <- compositor <- root <- driver/main`）。`@spawn` 首驱是直接调用；
