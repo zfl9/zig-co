@@ -15,6 +15,18 @@
 
 **完成判据：** `tests/zfn-branch-hint.zig` 增加 ordinary / zfn 成对的 `try` 与 `try_cold` 形状，`work/gates/check-branch-hint.py` 读 pre-opt IR 断言 lowered 一侧的 `!prof` 权重与 ordinary 一侧一致，并对 cold 一侧明确断言“保留”或“按裁定不保留”的落点；只跑程序返回值不算完成，因为提示丢失在运行时不可见。
 
+### zfn `try` 的 payload 替身在分支前落读
+
+**当前状态：** `Emitter.emitTryArm` 为了让 payload 替身支配 continuation 里的所有消费者，在 `z_cond_br` 之前发出 `unwrap_errunion_payload[_ptr]`。普通后端 `lowerTry` 则把 payload 读放在成功块。于是 lowered zfn 的错误臂也会执行一次 payload 字段读（by-ref payload 时是 load/memcpy），而该值在错误臂无人使用。2026-12-06 的探针读数：默认档 emitted IR 里分支前的 load 仍在；`-OReleaseFast` 下标量 / `noinline` 与大 by-ref payload 都被 LLVM 下沉进成功块，说明常见形状能被优化器消掉，但这是后续 pass 行为，不是 lowering 的保证，Debug 与 pre-opt 仍付这次读。
+
+**候选做法：**
+
+1. 把 payload 替身的发射推迟到 `z_cond_br` 之后、continuation 标签之前，让错误臂不经过它。要同步 `EmissionOrder.recordBody` 的记录顺序、`SuspensionGraph` 的 try 边规则和槽位 load 锚点，再由 `EmittedBody` 的支配检查证明消费者仍只在成功侧。代价是计划/发射顺序契约改动，收益是不依赖 LLVM。
+2. 替身保持 payload 指针（`unwrap_errunion_payload_ptr`），真正的 load 交给 `SlotLoads` 在成功侧消费者或锚点发出。对 by-ref 大 payload 更自然，但标量值会多一层槽/指针，且替身类型换指针会波及 consumer 重指与 `try_ptr` 分支。
+3. 保持现状靠 LLVM sinking：成本最低，但 Debug 与未优化档不消除，不能当作零开销口径。
+
+**完成判据：** 增加一条 zfn `try` 形状（callee `noinline`、payload 为 by-ref 聚合）的 pre-opt IR 门，断言 payload 的 load/memcpy 不在分支前块、错误臂块内也没有该读；成功路径的值与现有跨挂起/spill 门保持绿。用户裁定（2026-12-06）：该开销应继续找办法消除并记录。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `26e0e447f249191488b7ffa751a7bed3d18b4b4b579ff53bfe3c7705b6746f19`
