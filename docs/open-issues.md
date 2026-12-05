@@ -10,12 +10,14 @@
 本节记录当前 open 事项。load 放置评估已全部收口：`alloc` 跨 body／preheader、cleanup entry
 的收益判据、param entry 的两条方向（拆分与 fallback 推迟）都已评估，判词与重开判据在
 `closed-issues.md`；load 引擎的写模型、分组规则与证明整理在
-`docs/discussions/2026-11-28-load-sharing.md`；运行时调试信息一条单列。
+`docs/discussions/2026-11-28-load-sharing.md`。zfn 运行时调试信息也已收口：维护规则在
+`docs/maintenance.md` §2，设计记录在 `docs/discussions/2026-12-05-zfn-debug-info.md`，
+行为由 `tests/zfn-debug-vars.zig`／`tests/zfn-debug-shadow.zig`、IR 门和 gdb 探针钉住。
 
 **当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
 AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
-水线、`tagOf` 归属裁定；判词在设计档 §8/§9 与 `maintenance.md` §1.0/§1.2.3/§1.2.4），接下来
-进入 zfn 调试信息。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
+水线、`tagOf` 归属裁定；判词在设计档 §8/§9 与 `maintenance.md` §1.0/§1.2.3/§1.2.4），zfn
+调试信息也已收口（§2 水线）。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
 共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
 （单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
 `delivery`）已落地；`cancel cleanup 去特殊化` 暂不实施，只作为后续重开方向。
