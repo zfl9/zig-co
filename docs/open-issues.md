@@ -7,38 +7,7 @@
 
 ## 1. 当前 open 条目
 
-本节记录当前 open 事项。load 放置评估已全部收口：`alloc` 跨 body／preheader、cleanup entry
-的收益判据、param entry 的两条方向（拆分与 fallback 推迟）都已评估，判词与重开判据在
-`closed-issues.md`；load 引擎的写模型、分组规则与证明整理在
-`docs/discussions/2026-11-28-load-sharing.md`。zfn 运行时调试信息也已收口：维护规则在
-`docs/maintenance.md` §2，设计记录在 `docs/discussions/2026-12-05-zfn-debug-info.md`，
-行为由 `tests/zfn-debug-vars.zig`／`tests/zfn-debug-shadow.zig`、IR 门和 gdb 探针钉住。
-
-**当前处理顺序（用户裁定 2026-12-01；2026-12-03 用户指定先落地 AIR 类型安全视图）**：
-AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地：审计红侧单测、全量迭代与形状、
-水线、`tagOf` 归属裁定；判词在设计档 §8/§9 与 `maintenance.md` §1.0/§1.2.3/§1.2.4），zfn
-调试信息也已收口（§2 水线）。计数口径的只读仪器、preheader 之后的二次收口、`value_container` 的 `.stack`／`.frame`
-共同锚点分组与 cleanup reader 共享、`alloc` 的同段单 store load 转发、通用 `cleanup_entry` 锚点
-（单写槽的写点支配 owning zcall 证明）与非 reader 锚点（条件分支的 `branch`、交付恢复点的
-`delivery`）已落地；`cancel cleanup 去特殊化` 已裁定不做，判词与重开判据在 `closed-issues.md`
-的同名条目。
-
-- pass 的 load 共享引擎覆盖 `FrameSlotSource.register_value`、`resume_value`、`call_result` 三个来源
-  （`SlotLoads.groupReaders`／`installGroupedLoads`／`preheaderFor`／`mergeForwardGroups`／
-  `mergeBranchGroups`／`mergeDeliveryGroups`），以及 `frame.params`（`SlotLoads.insertSlotLoads`：
-  `SlotWrite`／`SlotAvailability` 模型，body／cycle_container／entry／cleanup_entry／branch 五个锚点）。
-  两条路径共用 `partitionReaders`、`appendCleanupGroup` 与两个合成锚点的判据：
-  cleanup body 的 reader 不与域外 reader 共组，可用性由来源的 `CleanupProof` 给出（形参
-  `unconditional`、单写点来源 `write_dominates_site`、`value_container` 的
-  `deliveries_outside_cleanup`、resume value `none`）。`value_container` 的同 body 共同锚点走
-  `serveSlotReads`，两个挡位共用：`.stack` 读 alloca，`.frame` 读帧字段；cleanup reader 在投递都在
-  cleanup body 之外时共读 cleanup entry 一条 load。`alloc` 的用户 load 走
-  `BodyPrologue.forwardAllocLoads` 的窄 store-load 转发，不经过组表。
-- 用户确认的目标是：**动态执行次数优先，live range 次之**；`preheader` 是允许用 live
-  range 换动态次数的例外。
-- `param-load` 现在覆盖参数的全部 reader（含 cleanup）；值容器的读回 load 与 `alloc` 的用户
-  load 也已事件化（`value-container-load` 报 `(readers, loads, anchor_kind)`，`alloc-load` 报
-  `(readers, loads)`），两个门同时读 pre-opt IR 与事件：IR 钉住槽上的 load 条数与使用者。
+**用户确认的目标**：动态执行次数优先，live range 次之；`preheader` 是允许用 live range 换动态次数的例外。
 
 ### SuspensionGraph 查询接口的表示边界
 
@@ -49,8 +18,8 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   `query_stack` 上做一次性工作。缓存键是当前 `(start, cut)`，不同 anchor 交错查询会重建 reach
   行；`SlotLoads.mergeForwardGroups` 与 `SlotLoads.groupsReadTwice` 就是这种交错形状。判定与调用
   顺序无关，性能与调用顺序有关。
-- **现状**：`EmittedBody.resumeNames` 直接读 `graph.suspend_bit[node]` 与 `graph.resume_of[node]`，
-  绕过模块已有的 `no_suspend_bit` 与 `resumeOf`。字段是公开的，表示层没有边界。
+- **现状**：`EmittedBody` 的 `EdgeCheck.resumeNames` 直接读 `graph.suspend_bit[node]` 与
+  `graph.resume_of[node]`，绕过模块已有的 `no_suspend_bit` 与 `resumeOf`。字段是公开的，表示层没有边界。
 - **方向**：给外部审计补 `const` 访问器（例如 `isSuspendPoint(node)` 与 `continuationOf(node)`，或直接
   复用 `resumeOf`），让 `EmittedBody` 不再按下标读表；在文件头列出 node 域与 inst 域的入口表，
   必要时用 `Node` 后缀标出前者；把查询使用可变缓存这件事写进 API 文档，避免调用方把它当纯函数。
@@ -100,7 +69,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - **现状**：`check` 收 9 个位置参数，唯一调用方是 `BodyEmission.verify`，实参都来自同一组字段；
   参数名在调用点不可见。
 - **现状**：文件根单测钉 dominator 区间与空体拒绝；`assertGraphEdges` 的双向边对拍没有文件级单测，
-  牙齿靠语料（见本节水线的图边取证）。新增控制流形状时只加单测不会碰到这条对拍。
+  牙齿靠语料。新增控制流形状时只加单测不会碰到这条对拍。
 - **现状**：同一次 `BodyEmission.verify` 里，`check` 与 `assertGraphEdges` 各自对同一 body 做一次
   `scanBlocks` + `buildBlockEdges`。两处调用同一个推导函数，不会得出不同答案，但建表做了两遍。
 - **方向**：给 `check` 用具名 options struct；把“新边形状要配语料”的约束写进入口文档或
@@ -128,8 +97,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   的精确文本锚点，不当冗余清掉；不与 `BodyPrologue` 合并，归属见 `docs/maintenance.md` §1.0。
 - **验收**：`tag-placement`、`body-containers`、`terminator-arms`、`zcall-frame-transfer`、
   `zcall-pc-store`、`zcall-tail-cancel`、`release-lowering`、`failure-origins` 与 `log-schema`
-  保持绿；新增 tag 时相应门或语料先变红再恢复。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
-  pass=54 red=0（2026-12-04）。
+  保持绿；新增 tag 时相应门或语料先变红再恢复。
 
 ### BodyPrologue 相位顺序与操作数入口
 
@@ -145,8 +113,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   调用方契约，但各自记录，不另起新机制。
 - **验收**：`param-load`、`register-value-load`、`value-container-load`、`call-result-load`、
   `resume-value-load`、`alloc-load`、`alloc-storage-reach`、`placement-reach`、`failure-origins` 与
-  `log-schema` 保持绿。`InstView` 审计切换已收口；水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些
-  门：pass=54 red=0（2026-12-04）。
+  `log-schema` 保持绿。
 
 ### TaskSpawn 展开契约的两处文档面
 
@@ -154,7 +121,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   relies on that”，但 `BodyPipeline` 实际直接用 `expansion.count != 0` 触发 plan rebuild，没有再
   检查指令数。当前行为一致，但 count 的契约被写成了代理量。
 - **现状**：`isExpansionInst` 是 `FrameSignature.assertMatches` 依赖的闭集 tag 白名单；新增展开
-  会 append 的 tag 时必须同步它，否则 frame proof 会把新指令当成外来 frame 输入。本轮没找到
+  会 append 的 tag 时必须同步它，否则 frame proof 会把新指令当成外来 frame 输入。目前没有
   专门盯这张表的门。
 - **方向**：把 `expandSpawnOne` 的注释改成“count 是 plan rebuild trigger；每次成功展开至少 append
   task head 是另一条事实”，不在调用点另加 instruction-count 判断；为 `isExpansionInst` 的白名单
@@ -163,8 +130,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   pass 的长函数与深层嵌套”；不改 `spawnRefusal` token 与 frame proof 语义；不与 `TaskDrive` 合并，
   文件归属见 `docs/maintenance.md` §1.0。
 - **验收**：`run-tests.sh spawn`、`zcall` 与 `zcall-frame-transfer` 保持绿；新增展开 tag 时 frame
-  signature proof 能挡住外来 frame 输入。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
-  pass=54 red=0（2026-12-04）。
+  signature proof 能挡住外来 frame 输入。
 
 ### PlanTables 相位 finality 与投递准入覆盖
 
@@ -179,8 +145,7 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - **边界**：不把 `Delivery` 合回来，不按字段数量拆表，也不用单测替代语料门；职责与单向依赖见
   `docs/maintenance.md` §1.0。
 - **验收**：`zcall-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel`、`call-result-load` 与
-  `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。水线 `35fcdcdd` 的
-  全量 `gates.sh` 覆盖了这些门：pass=54 red=0（2026-12-04）。
+  `placement-reach` 保持绿；新增 store delivery 形状时相应语料先红再恢复。
 
 ### AllocStorage 两半角色表的覆盖契约
 
@@ -195,16 +160,14 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
   的“拆分 lowering pass 的长函数与深层嵌套”；不把 spawn first-drive 的
   站点判据搬进 tag 表。
 - **验收**：`role-coverage`、`alloc-storage-reach` 与 `alloc-load` 保持绿；新增 tag 时先看
-  `role-coverage` 红，再补同段/跨段用例恢复。水线 `35fcdcdd` 的全量 `gates.sh` 覆盖了这些门：
-  pass=54 red=0（2026-12-04）。
+  `role-coverage` 红，再补同段/跨段用例恢复。
 
 ## 2. 当前水线（唯一基准）
 
 指纹 `d254d1bb4cc95d099287964c8369b657e4c64ab3664e854788ede728aab6dd18`
-（该次测量时的 `cat build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-这是**最后一次全量套件水线**（2026-12-05）：下面每个读数都在这一指纹上取得，不混入其它树的数字。
-当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑
-都会前进它），下一次全量套件运行替换本节。
+（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-05）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
+`build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
 
 本水线读数：
 
@@ -212,22 +175,14 @@ AIR 类型安全视图已收口（用户 2026-12-04 的收尾清单全部落地�
 - Debug 批量口径：全量 `./work/run-tests.sh` **806/806 PASS**；
   `./work/run-reject.sh` **143/143 REJECT**；`./work/run-unit.sh` **149/149 PASS**。
 - 结构门：`./work/gates.sh` **pass=54 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
-  声明顺序；`zfn-debug-info`（原 `zfn-hidden-debug`）与 `branch-hints` 是按需工具，不在默认 54 门里。
+  声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 54 门里。
 - 门牙齿：`./work/gates/sweep.sh` **pass=180 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
-- zfn 调试信息：`python3 work/gates/check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast
-  三档正例与 `-fstrip`／ReleaseSmall 两档负例全部通过；hidden 是固定的 `z_task`／`z_frame`／
-  `z_result`，`tests/zfn-debug-shadow.zig` 的用户 `z_task`/参数冲突把整组后缀成 `_`；
-  `./work/probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出 `a`／`b`／`total`／`fixed`／`z_task`，
-  普通函数对照读出 `seed`／`doubled`／`result`。
-- strip 一致性：用改动前（`09adb62b`）与改动后的编译器各编一次 `tests/zfn-debug-vars.zig`，
-  `-fstrip` 与 `-OReleaseSmall` 的 pre-opt LLVM IR 与整个二进制逐字节相同；Debug／ReleaseSafe／
-  ReleaseFast 的 `.text` 与 `.eh_frame` 逐字节相同。AIR 由构造保证：strip 下前端不发记录、
-  lowering 不追加新 tag/指针。
+- zfn 调试信息：`check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast 三档正例与
+  `-fstrip`／ReleaseSmall 两档负例全部通过；`probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出
+  参数、局部与隐藏名 `z_task`／`z_frame`／`z_result`，普通函数对照通过。
 
 发布档说明：本指纹只把 zfn 调试语料在 Debug／ReleaseSafe／ReleaseFast 各编了一遍（IR 门与 gdb
 探针），**没有**复跑三个发布档的全量套件；本水线不隐含发布档全量通过。两份拒绝语料只在 Debug
 跑过。`ZIG_CO_NO_BATCH=1` 不是第二遍水线；逐例帧字节/放置读数仍按需由仪器重取，落在
 `perf-baseline.md`。
-
-更早的水线、发布档抽样与逐门 load 细节在 git 历史里；本节的计数只对应这一指纹。
