@@ -11,22 +11,23 @@
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `d254d1bb4cc95d099287964c8369b657e4c64ab3664e854788ede728aab6dd18`
+指纹 `26e0e447f249191488b7ffa751a7bed3d18b4b4b579ff53bfe3c7705b6746f19`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-05）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
+本水线（2026-12-05 收口）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
 
 本水线读数：
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **806/806 PASS**；
-  `./work/run-reject.sh` **143/143 REJECT**；`./work/run-unit.sh` **149/149 PASS**。
-- 结构门：`./work/gates.sh` **pass=54 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
-  声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 54 门里。
-- 门牙齿：`./work/gates/sweep.sh` **pass=180 fail=0 skip=0**。
+  `./work/run-reject.sh` **146/146 REJECT**；`./work/run-unit.sh` **151/151 PASS**。
+- 结构门：`./work/gates.sh` **pass=56 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
+  声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 56 门里。
+- 门牙齿：`./work/gates/sweep.sh` **pass=183 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
 - zfn 调试信息：`check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast 三档正例与
   `-fstrip`／ReleaseSmall 两档负例全部通过；`probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出
   参数、局部与隐藏名 `z_task`／`z_frame`／`z_result`，普通函数对照通过。
 
-适用范围：本水线是 Debug 全量；发布档只编了 zfn 调试语料（IR 门与 gdb 探针），不隐含三档发布套件通过；拒绝语料只在 Debug 跑过。
+适用范围：本水线是 Debug 全量；发布档只跑了 zfn 调试语料（IR 门与 gdb 探针）与 `release-lowering`
+门的钉住形状，不隐含三档发布套件通过；拒绝语料只在 Debug 跑过。
