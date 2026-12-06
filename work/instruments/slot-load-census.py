@@ -57,7 +57,7 @@ GEP = re.compile(
     r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*getelementptr\b.*?\bptr\s+"
     r"(%[-A-Za-z$._0-9]+)(?:,\s*i32\s+0,\s*i32\s+(\d+))?"
 )
-CAST = re.compile(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*(?:bitcast|addrspacecast)\b")
+CAST = re.compile(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*(?:bitcast|addrspacecast)\b\s*(.*)$")
 LOAD = re.compile(r"^\s*(%[-A-Za-z$._0-9]+)\s*=\s*load\b(.*?),\s*ptr\s+(%[-A-Za-z$._0-9]+)")
 STORE = re.compile(r"^\s*store\b(.*?),\s*ptr\s+(%[-A-Za-z$._0-9]+)")
 DBG = re.compile(r"\bllvm\.dbg\.|\bdbg\.")
