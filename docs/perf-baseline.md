@@ -25,13 +25,14 @@
 
 | 问题 | 最近一次读数 | 水线与口径 |
 |---|---|---|
-| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7272／11682／4321** | 2026-12-05，`d254d1bb`，156 例，Debug，`shape-matrix.py metrics`；`frame_bytes` 与 2026-11-06（`0f69431b`）的 7272 相同，`zfn_blocks` 4321 不变；`zfn_insts` 从 10498 升到 11682 是新增的 zfn 调试记录（每条记录占一条 AIR 指令），不是运行时指令。本行只报当前总量 |
-| 全量 `tests/` 帧字节 | **22,559 B**（750 例语料／738 例有帧／1,357 帧，四组＋padding 之和） | 2026-11-30，`.source-stamp` `41c360cc`，Debug；`locals` 含合并后的 spill 槽；与改前 `d9409817` 的逐例 A/B 中 8,129 条放置/帧日志行全同，故此读数不因 `cut_rows` 复用改动而变化；水线 `f0c26c96` 相对 `41c360cc` 只多一个单测块与注释／命名改动，不进入 stage3 发射；用例数或语料变化后不可与旧合计直接相减 |
-| 每任务请求字节（头＋帧＋size-class） | **39.56／55.08（二次幂）／54.85（glibc）** | 2026-11-06，`56295c7a`，647 例；头 `alloc_align` 已落地为 u16 |
+| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7272／11682／4321** | 2026-12-06，`36f10d75`，156 例，Debug，`shape-matrix.py metrics`；与 2026-12-05（`d254d1bb`）逐项相同。`zfn_insts` 高于更早的 10498 是 zfn 调试记录（每条记录占一条 AIR 指令），不是运行时指令。本行只报当前总量 |
+| 全量 `tests/` 帧字节 | **23,316 B**（808 例语料／776 例有帧／1,420 帧，四组 18,491＋padding 4,825；均帧 16.4 B） | 2026-12-06，`36f10d75`，Debug，逐例 `--debug-log z_lowering`；`locals` 含合并后的 spill 槽。用例数或语料变化后不可与旧合计直接相减 |
+| 每任务请求字节（头＋帧＋size-class） | **41.33／57.04（二次幂）／56.28（glibc）** | 2026-12-06，`36f10d75`，1,420 帧；头 `alloc_align` 已落地为 u16。与 2026-11-06 的 647 例口径不同，不能直接相减 |
 | 宽体 `zfn` 编译时间（仅这两个形状） | arms-400 **2.79／3.16 s**；seq-400 **2.82／2.88 s** | 2026-10-18，`1fc4a77b`；全新 cache、`-fno-emit-bin`，同形 ordinary 对照约 2.53 s |
 | 直接 `zcall` 的 caller 形状 | **AIR 57 条／513 B，优化前 IR 24 条** | 2026-11-08，`93edc616`，`tests/zcall-param-frame-transfer.zig`；修前快照见 §2.12／§2.20 |
 | 放置与读回 census | `call-result-placement` **438／85／281／72**（total／direct／stack／frame）；`call-result-load` **332／491／385**（行／uses／loads）；`spill-load`（现 `register-value-load`）**347／440／390**；`payload-load`（现 `resume-value-load` 的 direct 半边）**25／30／29**；`param-load-placement` **24 preheader／30 prologue**（逐 reader 的旧口径，见上方事件名注记） | 2026-11-29，`67b3d17c`，750 例，Debug；事件名取当时拼写，现行名见上方注记；门 `call-result-load`／`register-value-load`／`resume-value-load`／`param-load` 逐例钉住（当时门名 `spill-load`／`payload-load`）；判词见 `maintenance.md` 与 `closed-issues.md` |
 | `hasCycleWithinDrive` 查询成本 | **1976 次查询／1362 个函数体／35,178 个节点访问**，744 例 | 2026-11-29，`56685816`，Debug；每体 median 1、max 64，不是编译热点，强连通分量表无收益 |
+| 低优化 IR 的槽位 load 普查（pre-opt） | **7,684 loads／6,245 行**（frame 3,844／alloca 1,332／other 2,508；无读者 load 1,480） | 2026-12-06，`36f10d75`，808 个模块／1,417 个 lowered zfn，Debug；`slot-load-census.py` 的 CAST 正则缺捕获组曾让此行无法测（`919ce6e0` 修复）；`other` 是工具无法归根的指针形状，不等于浪费 |
 
 引用任何数字都要带**仪器 + 语料 + 水线**：上表各行测于不同提交，不能拼成一条增长曲线。
 
@@ -111,6 +112,29 @@
 | §2.59 | `alloc` 单 store 的跨 body 转发与 preheader 提升（2026-12-05） | store 在 `block` 子体外、两读在子体内（`alloc-two-reads-child-block`）：目标 alloca 的 load 2→1，块仍是子体、`alloc-load readers=2 loads=1`；store 在环前、两读在环内（`alloc-two-reads-store-before-loop`）：load 2→1，块从环体 `ZLabel6` 移到 preheader `ZLabel3`、`readers=2 loads=1`。反例不变：store 在环体内（`...-store-in-loop`）仍 1 条、块在环体；call 夹在两读之间（`...-loop-call`）仍 2 条、无事件；同 body／第二 store／同 body call 三例仍 1／2／2 条。改前读数取自 stamp `e6188bf`（改前树重建），改后取自 `ef1a92b9`。全量：tests 802（含四个新例）／reject 143／unit 149／teeth 179（全扫），Debug；文档注释级重建 `c57e6c83` 后 gates 54／0，行为读数不变。`open-issues.md` §2 的 156 形状与 iterator 套件未在本 stamp 重取，本行不构成新水线 | 转发放宽为“store 支配首 load”的 body 级证明（`anchorDominatesReader` + `anchorReachesInSegment`），单入口子体因此可共享；循环体不是单入口，改问 preheader：所有 load 同一 `cycleContainer`、`hasCycleWithinDrive`、`driveRootsAtOrBefore`、store 与容器同段、容器到每条 load 同段，区间写检查不变。提升移动**存活首 load**（`LoadsBefore` + `alloc_forwarded_loads` 原地跳过），保留发射节点，`EmittedBody.assertAllocPlacements` 的栈局部同段问题才可问；pass 新插入的无节点 load 不能命名栈局部。门 `alloc-load` 按 store 计数定位局部并钉 `(total, stack, frame)` 与 preheader／环内块位置；牙齿 `alloc_load_ir` 与 `alloc_load_preheader` 各钉一条红路 |
 | §2.60 | cleanup entry 改为按收益落点（2026-12-05） | `zfn-param-cleanup-outside` 的 cleanup 行从 `cleanup_entry`（anchor=首成员）变为 `def_reader`，IR 里参数 load 从 cleanup block 的首条指令移到 `add` 前（全局 load 之后）；`zfn-param-cleanup-two-params` 的两条 `cleanup_entry`（共享首成员）变成每参数一条 `def_reader`，静态条数 2 不变；新例 `zfn-param-cleanup-two-reads` 一条 `body_first` load 有 2 个 use；新例 `zfn-param-cleanup-conditional` 的条件读落在臂内（`flag=0` 的 cancel 不执行该 load，运行时 `g_cleanup=0`）。反例不变：`zfn-param-cleanup-inner-loop`（cleanup 内的环）仍 `cleanup_entry readers=1 loads=1`，`cleanup-loop`／`multi-root` 仍复用 entry；register／call-result／value_container 的两臂与环内 cleanup pin 全绿。改前读数取自上一轮全量 stamp `c57e6c83`（旧门的 `cleanup_entry`／`cleanup-entry-multi` 形状），改后 `8f7ee53a`。全量：tests 804（含两个新例）／reject 143／unit 149／gates 54／teeth 180（全扫），Debug；`open-issues.md` §2 的 156 形状与 iterator 套件未在本 stamp 重取，本行不构成新水线 | 判据：cancel arm 每 task 至多进入一次、cleanup body 无挂起点；`groupByBody` 单组且无环时该锚点至多执行一次，与 entry 同动态次数而 live range 更短，条件臂还能整条跳过，故挂该锚点。需要多个锚点时 entry 是每路径 1 条（body 会到 2 条），reader 在 cleanup 的环里时 entry 是 1 条（body 每轮 1 条），故保留 entry。事件按 cleanup body 各一行，普通行 `body_id=0` 区分，`anchor_kind` 报真实落点；牙齿 `param_load_cleanup_body` 把 body 行改回 `cleanup_entry` 即红 |
 | §2.61 | zfn 运行时调试信息（2026-12-05） | `tests/zfn-debug-vars.zig`：用户参数 `a`/`b`、`var total`、`const fixed`、hidden `z_task`/`z_frame`/`z_result` 在 yield 前后可由 gdb 读出；普通函数 `ordinary` 的 `seed`/`doubled`/`result` 对照可读。`tests/zfn-debug-shadow.zig` 用用户 `z_task` 局部和 `z_task` 参数验证冲突时整组 hidden 变成 `z_task_`/`z_frame_`/`z_result_`，用户变量保留。IR 门 `check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast 三档正例和 `-fstrip`／ReleaseSmall 两档负例全绿。全量：tests 806／reject 143／unit 149／gates 54／teeth 180／shape 156，Debug；水线 `d254d1bb`。strip 一致性：改前 `09adb62b` 与改后的编译器在 `-fstrip`／`-OReleaseSmall` 下，`tests/zfn-debug-vars.zig` 的 pre-opt LLVM IR 与整个二进制逐字节相同；Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同。`frame_bytes` 7272 不变，`zfn_insts` 10498→11682 全为调试记录 | 记录不参与放置，唯一新增的 AIR 指令是调试记录；用户参数用 `dbg.value`＋`DW_OP_deref`，帧槽 local 在 prologue 复用同一条记录以覆盖 resume，hidden 三参只做 local。`z_task` 在源码使用 `@task()` 时可见；未使用时 LLVM 可能不给未使用实参 location，这是写明的边界。hidden 名字固定 `z_task`/`z_frame`/`z_result`，冲突时整组加 `_`；`z_task` 的 debug 类型按 hidden ABI 参数位置识别，不按名字。门与探针见 `work/gates/check-zfn-debug-info.py`、`work/probe-zfn-debug.sh`；探针要求 gdb，失败日志落 `work/tmp/scratch/probe-zfn-debug/` |
+
+### 2.62 发布窗口 cost/perf 盘点（2026-12-06，指纹 `36f10d75`）
+
+> 本行是本轮同一指纹上的测量锚点：仪器口径见 §1 与 `tests-probe/coroutine-cost/README.md`，
+> 出厂判词与在账 bug 见 `open-issues.md` §1。墙钟只在下面这台机器同一批读数内可比。
+
+| 面 | 当前读数 | 读法 |
+|---|---|---|
+| 单次 resume（ReleaseFast／ReleaseSafe／Debug，同进程配对，best-of-5） | **1.581／1.098／5.806 ns**；手写状态机 1.502／0.867／2.177 ns | z/手写比 1.05／1.26／2.66。本机为 i7-12700H ＋ WSL2，与 i5-12400 那批绝对值不可比 |
+| 迟读形参（ReleaseFast 配对） | z **1.601 ns**／手写 0.843 ns | 只测一个环外形参；差值包含驱动形状差异，不当作这一条 load 的净收益 |
+| 任务生命周期（ReleaseFast，200k） | libc z **9 ns**／裸 alloc-free 8；`smp_allocator` z **24 ns**／裸 23 | 额外成本在分配器，不在 drive |
+| 轮转工作集（ReleaseFast，2M resume） | 10／100／1k／10k／100k 任务 **2.381／2.424／2.749／3.267／4.047 ns** | 100k 任务比热态约 +1.7 ns |
+| `zcall` 链深（ReleaseFast，2M） | 1／2／4／8／16 层 **1.349／1.464／1.818／2.648／3.363 ns** | 斜率约 0.13 ns/层 |
+| 派发（ReleaseFast） | 64 挂起点 z **2.017 ns** vs 手写 1.869；loop-switch z **2.183 ns** vs head 1.885 | 优化后 IR 仍是稠密 `pc` load ＋ `switch`（65 个 label），无 `blockaddress`/`indirectbr` 来自 lowered zfn |
+| RSS／任务（200k 同时存活） | 二次幂类：minimal 32／medium 64／big 2048；glibc 47／47／1071；GPA-Debug 131／163／2148 | 请求字节 25／40／1056；大帧的 size-class 取整远大于任何帧版式收益 |
+| 语料内存 | 1,420 帧，请求 **41.33 B**，二次幂 **57.04 B**，glibc **56.28 B**；padding 3.4 B/帧（地板 2.8、可回收 0.6） | locals 进帧 1,164／10,992（10.6%）；register-value direct 9,062／9,411（96.3%）。帧版式重排收益仍 ≤4% |
+| 编译期静态量 | 形状矩阵 7272／11682／4321；低优化 IR 7,684 loads（frame 3,844／alloca 1,332／other 2,508） | `pc` 每 lowered zfn 恰好一条 load（1,417 条）；`other` 是工具无法归根的指针，不是已证实的浪费 |
+| LLVM 边界 | 跨 `-M` 的 `zcall` 子调用仍被内联，仅首驱保留一次 `comp` 调用；strip 与 ReleaseSmall 下 zfn 调试记录消失，加记录前后 `-fstrip`／ReleaseSmall 整个二进制逐字节相同、Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同（§2.61） | `noalias`、含挂起点的自然环、cold 块级落点三个"不做"裁定的重开判据不变 |
+
+发布档矩阵与在账 bug 不重复在本行记数：Debug 808/808、ReleaseFast 807/808、
+ReleaseSmall 与 `-OReleaseFast -fstrip` 各 804/808，三条真红已经进入 `tests-bug/`。
+墙钟的 run-to-run 漂移、折算头的 ±2 B 误差与无 PMU 的边界同 `discussions/2026-10-28-…`
+§8；本行不把配对比值当精确 overhead，只报绝对量级与同批差分。
 
 ## 3. 帧版式与投递里程碑
 

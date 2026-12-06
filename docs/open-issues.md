@@ -7,6 +7,37 @@
 
 ## 1. 当前 open 条目
 
+### strip + safety-off 批量根把 zfn 的 UserRet 解析成子 zfn 的返回类型
+
+**当前状态：** 指纹 `36f10d75` 上，`-OReleaseSmall` 全量 `tests/` 是 **804/808**，`-OReleaseFast -fstrip`
+也是 **804/808**；除已知 safety-only 的 `resume-after-done-panics` 外还有三条真红：
+`control-if-else-chain` 编译器 ICE（`body-walk-ret-result`）、`fmt-allocprint-cross` 运行期
+`ContentMismatch`、`string-slice-cross` 运行期崩溃。三条都收在 `tests-bug/`（`bug-zfn-*-strip-*`），
+fixture 与批量派发副本在 `tests-bug/lib/`。
+
+**触发轴：** 单独文件不论 Debug／ReleaseFast／ReleaseSafe -fstrip／ReleaseSmall 都绿；
+`-OReleaseFast`（无 strip）全量也绿。只有「批量根（根模块声明 `ZContext`、import 的用例文件
+再声明一份 `ZContext`）＋ `-fstrip` ＋ safety-off」三轴同时成立才红。根里的 `run_case_0`
+经 `batch.dispatch` 的函数指针调用是复现的一部分：把调用改成直接调用也会让症状消失，
+所以对条目的最小改动极可能掩盖它。
+
+**证据与机理候选：** `string-slice-cross` 的 stripped AIR 里，worker 的隐藏结果指针是
+`%36 = bitcast(*[]const u8, %35)`，即子 zfn `which` 的用户返回类型；同一形状在
+`-OReleaseSafe -fstrip` 下是 `bitcast(*error{BadA,BadB}!u16, %35)`。结果指针因此写错宽度
+（16 B 指针 vs 4 B 错误联合），驱动读到垃圾 tag；`control-if-else-chain` 则是同一类错配让
+`result_has_bits` 与 `ret` 操作数不一致，发射器在 `emitRet` 找不到 `result_ptr` 而 ICE。
+优先查 `Sema.recordZUserRetType`／`Zcu.zUserRetTypeOf` 的 func/nav 双键注册与查询顺序，
+而不是在 `Emitter.emitRet` 兜底——后者只掩盖错误的 UserRet。
+
+**边界：** 不改 `z-spec.md` §5 的窄拒绝清单；`resume-after-done-panics` 是已写明的
+Debug/ReleaseSafe-only 用例，不因它在 ReleaseFast/Small 红而改判。发布档红不得靠改测试
+期望值消掉。
+
+**完成判据：** 三条 `tests-bug/` 用例修复后转正到 `tests/` 并删除 exhibit/fixture；
+`ZIG_CO_RUN_COMPILE_TIMEOUT=300` 下 `-OReleaseFast`、`-OReleaseSmall` 全量矩阵除
+safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip × safety-off」轴并在修前红、
+修后绿；`gates.sh` 默认全量与 Debug 全量保持绿。
+
 ### AllocStorage 地址流的过宽 escape 与打磨候选
 
 **当前状态：** `useRole` 的 escape 臂（`src/z_lowering/AllocStorage.zig:297-309`）把
@@ -65,6 +96,16 @@
   参数、局部与隐藏名 `z_task`／`z_frame`／`z_result`，普通函数对照通过；`check-branch-hint.py`
   在 pre-opt IR 上通过，覆盖 lowered 分支的 `!prof` 权重、扁平 `z_cond_br` 的 cold 降级、
   `try`／`try_cold` 成对形状与 payload 读的成功侧落点。
+- 发布档全量（本轮补测，`ZIG_CO_RUN_COMPILE_TIMEOUT=300`）：`-OReleaseFast` **807/808 PASS**，
+  唯一红是 safety-only 的 `resume-after-done-panics`；`-OReleaseSmall` **804/808**，
+  `-OReleaseFast -fstrip` **804/808**，各自另有本节三条真红；两档
+  `./work/run-reject.sh` 均 **146/146 REJECT**。默认 60 s 的单 unit 编译预算在 ReleaseFast
+  全量下会把一个批量 unit 判 TIMEOUT（连带 576 例），必须用 300 s 口径读发布档矩阵。
+- 内存／调度／LLVM 形状盘点（同指纹，仪器与墙钟口径见 `perf-baseline.md` §2.62）：语料
+  1,420 帧的请求均 **41.33 B**、二次幂类 **57.04 B**、glibc **56.28 B**；形状矩阵
+  **7272／11682／4321** 不变；本机（i7-12700H ＋ WSL2）ReleaseFast 配对 resume
+  **1.58 ns**、轮转 10→100k 任务 **2.38→4.05 ns**。
 
-适用范围：本水线是 Debug 全量；发布档只跑了 zfn 调试语料（IR 门与 gdb 探针）与 `release-lowering`
-门的钉住形状，不隐含三档发布套件通过；拒绝语料只在 Debug 跑过。
+适用范围：Debug 全量与发布档全量都在同一指纹上测得；发布档当前**不满足**出厂条件，
+阻塞项是本节第一条（三条真红），详见 `tests-bug/`。`resume-after-done-panics` 的发布档红
+是已写明的 safety-only 边界，不算新 bug。内存与墙钟读数跨机不可比。
