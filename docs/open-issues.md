@@ -79,7 +79,7 @@ switch／try 的闭合臂。任何角色表改动都要
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `36f10d75f165ee47e28b182d65c4736a906e909e1f6506a5c4d5c86cbbad8787`
+指纹 `9690ce3e9ffbd4b6cd154bf0942675e2c10e1dbdb8a1738dfa2406d9202745d7`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-06 收口）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
@@ -93,21 +93,14 @@ switch／try 的闭合臂。任何角色表改动都要
   声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 56 门里。
 - 门牙齿：`./work/gates/sweep.sh` **pass=183 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
-- 按需工具：`check-zfn-debug-info.py` 在 Debug／ReleaseSafe／ReleaseFast 三档正例与
-  `-fstrip`／ReleaseSmall 两档负例全部通过；`probe-zfn-debug.sh` 的 gdb 探针在 yield 前后读出
-  参数、局部与隐藏名 `z_task`／`z_frame`／`z_result`，普通函数对照通过；`check-branch-hint.py`
-  在 pre-opt IR 上通过，覆盖 lowered 分支的 `!prof` 权重、扁平 `z_cond_br` 的 cold 降级、
-  `try`／`try_cold` 成对形状与 payload 读的成功侧落点。
-- 发布档全量（本轮补测，`ZIG_CO_RUN_COMPILE_TIMEOUT=300`）：`-OReleaseFast` **807/808 PASS**，
-  唯一红是 safety-only 的 `resume-after-done-panics`；`-OReleaseSmall` **804/808**，
-  `-OReleaseFast -fstrip` **804/808**，各自另有本节三条真红；两档
+- 发布档全量（`ZIG_CO_RUN_COMPILE_TIMEOUT=300`）：`-OReleaseFast` **807/808 PASS**，
+  `-OReleaseSmall` **807/808 PASS**，`-OReleaseFast -fstrip` **807/808 PASS**；三档的唯一红都是
+  safety-only 的 `resume-after-done-panics`。`-OReleaseFast` 与 `-OReleaseSmall` 两档
   `./work/run-reject.sh` 均 **146/146 REJECT**。默认 60 s 的单 unit 编译预算在 ReleaseFast
   全量下会把一个批量 unit 判 TIMEOUT（连带 576 例），必须用 300 s 口径读发布档矩阵。
-- 内存／调度／LLVM 形状盘点（同指纹，仪器与墙钟口径见 `perf-baseline.md` §2.62）：语料
-  1,420 帧的请求均 **41.33 B**、二次幂类 **57.04 B**、glibc **56.28 B**；形状矩阵
-  **7272／11682／4321** 不变；本机（i7-12700H ＋ WSL2）ReleaseFast 配对 resume
-  **1.58 ns**、轮转 10→100k 任务 **2.38→4.05 ns**。
+- 内存／调度／LLVM 形状盘点与按需工具（`check-zfn-debug-info.py`、`probe-zfn-debug.sh`、
+  `check-branch-hint.py`）本指纹未复跑：本改动只改 Sema 的 UserRet 侧表键空间，不改 AIR、
+  帧版式、发射序或调试信息；上一指纹 `36f10d75` 的读数与仪器口径见 `perf-baseline.md` §2.62。
 
-适用范围：Debug 全量与发布档全量都在同一指纹上测得；发布档当前**不满足**出厂条件，
-阻塞项是本节第一条（三条真红），详见 `tests-bug/`。`resume-after-done-panics` 的发布档红
-是已写明的 safety-only 边界，不算新 bug。内存与墙钟读数跨机不可比。
+适用范围：Debug 全量与发布档全量都在同一指纹上测得；发布档除已写明的 safety-only 外全绿，
+该红是边界，不算新 bug。发布档的编译预算口径仍是本文件第一条 open 项。内存与墙钟读数跨机不可比。
