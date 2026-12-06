@@ -70,8 +70,9 @@ safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip 
    `Operands.walk`，可每个 user 只收集一次；纯编译期打磨，没有语义收益。
 
 **边界：** 不把普通 call 的实参当 borrow（callee 可以保存指针）；后端为 sret 生成的
-alloca 不进地址流，zcall 的 result 指针由 lowering 在放置之后拼出并走 frame／spill，
-也不是这里能收窄的边。若以后把 result-location operand 提到放置之前，先要 spec／ABI
+alloca 不进地址流，zcall 的 result 指针由 lowering 在放置之后拼出，落点由 `SlotLayout`
+决定（frame／spill／entry-zone stack），也不是这里能收窄的边。若以后把 result-location
+operand 提到放置之前，先要 spec／ABI
 给出只写、不留存的契约。不做 cell 别名与字段级 cell 传播，不为了表格好看删掉
 switch／try 的闭合臂。任何角色表改动都要
 `role-coverage` 先红再恢复，并配同段／跨段正反 pin；日志改动要过 `log-schema`。
