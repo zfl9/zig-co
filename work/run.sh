@@ -88,6 +88,8 @@ match_name() {
 # implementation in lib/dir.sh (docs/conventions.md section 1).
 # shellcheck source=lib/dir.sh
 source "$(cd "$(dirname "$0")" && pwd)/lib/dir.sh"
+# shellcheck source=lib/optimize-mode.sh
+source "$(cd "$(dirname "$0")" && pwd)/lib/optimize-mode.sh"
 
 DIR="$ZIG_CO_SUITE_DIR"
 # tests -> tests, tests-reject -> reject, tests-probe -> probe. A nested corpus
@@ -223,7 +225,11 @@ fi
 # Budgets: the compile cap is per compilation unit (one or more cases sharing a plan unit), the
 # run cap is per case. They are no longer verdict-correctness knobs: pass/reject/runfail measured
 # identical at 60s and 900s, with timeout=0 either way. Exceeding CC_T now means a genuine hang.
-CC_T="${ZIG_CO_RUN_COMPILE_TIMEOUT:-60}"
+# The default scales with the optimize mode rather than trusting the caller to export a number:
+# every release mode runs LLVM's aggressive pipeline and needs a wider hang bound (the rule and
+# the mirror of the compiler's -O parsing live in lib/optimize-mode.sh).
+OPT_MODE="$(zig_co_optimize_mode "${ZFLAGS[@]}")" || exit 2
+CC_T="${ZIG_CO_RUN_COMPILE_TIMEOUT:-$(zig_co_default_compile_budget "$OPT_MODE")}"
 RUN_T="${ZIG_CO_RUN_TIMEOUT:-10}"
 
 # ===== Case table =====
@@ -578,8 +584,9 @@ if [ "$CASE_TOTAL" -eq 0 ]; then
 fi
 echo "=== $SHORT matrix start: $CASE_TOTAL cases in $UNIT_TOTAL units, $JOBS slots, mode=$ZIG_CO_SUITE_MODE ==="
 # Provenance for future forensics: an outsized per-case log is only explicable with the
-# flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log).
-echo "--- compile flags: ${ZFLAGS[*]:-<none>} ---"
+# flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log), and a
+# TIMEOUT is only readable next to the budget it exceeded.
+echo "--- compile flags: ${ZFLAGS[*]:-<none>} (optimize mode: $OPT_MODE, unit compile budget: ${CC_T}s) ---"
 
 declare -A CNT=([pass]=0 [reject]=0 [compiled]=0 [runfail]=0 [timeout]=0 [crash]=0 [other]=0)
 declare -a REDS=() REJECTED=() COMPILED_LIST=() RUNFAILED=() TIMEOUTS=() CRASHED=()

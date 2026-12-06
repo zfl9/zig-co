@@ -7,32 +7,30 @@
 
 ## 1. 当前 open 条目
 
-### 发布档矩阵的预算与 mode-scope
+### 发布档矩阵的 mode-scope（编译预算已按优化档推导）
 
-**当前状态：** 两处工具层缺口，均不是产品逻辑 bug，但会让新会话按默认命令
-跑发布档时得到错误结论：
+**当前状态：** 预算一半已收口：`ZIG_CO_RUN_COMPILE_TIMEOUT` 不再固定 60 s，默认值由
+`work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导——Debug 60 s，三档 Release 120 s
+（判据与编译器一致：`src/codegen/llvm.zig` 的 codegen opt level 只看 `optimize_mode == .Debug`，
+三档 Release 都跑 LLVM 的 aggressive pipeline）；显式导出仍然优先。
 
-1. `ZIG_CO_RUN_COMPILE_TIMEOUT` 默认 60 s 对 ReleaseFast 批量 unit 不够：默认口径下
-   一个 unit TIMEOUT 连带 576 例假红；设 300 s 后只剩 safety-only 一例。口径现在只写在本文件
-   水线行，默认命令仍会误报。
-2. `resume-after-done-panics` 在源码注释里写明 Debug/ReleaseSafe-only，但 `run-tests.sh`
-   没有 mode-scope 过滤：ReleaseFast/Small 全量每次都带一条可解释的红，无法用六词 verdict
-   直接判定发布档全绿。
+剩下的缺口是 mode-scope：`resume-after-done-panics` 在源码注释里写明 Debug/ReleaseSafe-only，
+但 `run-tests.sh` 与 `gen-case-batches.py` 没有按 optimize mode 排除用例的机制：ReleaseFast/Small
+全量每次都带一条可解释的红，无法用六词 verdict 直接判定发布档全绿。
 
-批量根 × `-fstrip` × safety-off 的轴已由 `release-lowering` 的
-`work/gates/testdata/release-lowering/batch-root/` 钉住（编译并运行），不在本条目内。
+**要做的事：** 给用例与计划增加按 optimize mode 排除的机制，声明落在用例自身的文件头注释
+（`// mode-scope: safety-only`，按 safety 维度而不是“release”维度：ReleaseSafe 仍有 safety，
+必须照跑），由 `gen-case-batches.py` 在分组前应用，摘要显式列出被排除的用例与数量；
+`ZIG_CO_NO_BATCH` 路径走同一套解析。不另造白名单。
 
-**要做的事：** 把发布档编译预算固化到脚本默认或按优化档推导，而不是靠调用者记得导出
-300 s；给引擎/批量根生成增加按 optimize mode 排除 safety-only 用例的机制（沿用用例自身
-声明的 mode 边界，不另造白名单）。
-
-**边界：** 不改 `conventions.md` §2 的六词 verdict 与“默认只跑 Debug、Release* 只在里程碑”
-的频率纪律；不把 safety-only 用例改成发布档可通过的断言；不为省编译时间放宽超时到
-“编译失败也不红”。
+**边界：** 不改 `conventions.md` §2 的六词 verdict 与“默认只跑 Debug、Release* 只在里程碑”的
+频率纪律；不把 safety-only 用例改成发布档可通过的断言；不为省编译时间放宽超时到
+“编译失败也不红”；排除只作用于编译/运行面，不影响 Debug 全量的 total。
 
 **完成判据：** 默认 `ZIG_CO_ZFLAGS="-OReleaseFast"` 全量不再出现编译预算 TIMEOUT；
 发布档全量 verdict 在排除已声明的 safety-only 用例后为全绿；`gates.sh` 默认全量与 Debug
-全量保持绿。
+全量保持绿。120 s 默认尚无 ReleaseFast 全量读数：以该次全量为准，仍然 TIMEOUT 时先补读数
+再调档，不先放宽。
 
 ### AllocStorage 地址流的过宽 escape 与打磨候选
 
@@ -111,4 +109,5 @@ marked 绿）均通过。
 
 适用范围：Debug 全量与发布档全量在行为指纹 `e3eda372` 上测得；本指纹的 delta 只有注释与工具
 名称，抽样已过。发布档除已写明的 safety-only 外全绿，
-该红是边界，不算新 bug。发布档的编译预算口径仍是本文件第一条 open 项。内存与墙钟读数跨机不可比。
+该红是边界，不算新 bug。发布档的编译预算已按优化档推导，剩余口径见本文件第一条 open 项（mode-scope）。
+内存与墙钟读数跨机不可比。
