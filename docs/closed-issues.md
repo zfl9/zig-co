@@ -231,6 +231,19 @@ pass 只有发射序与挂起边，证明不出来的回退是恒等变换。
 
 **重开判据：** 出现一个形状：被 `preheaderFor` 拒绝的重复组能由某个合并 anchor 覆盖，且该 anchor 在每个到达 reader 的 drive 上都执行过（给出 pre-opt IR 与同机配对读数，动态次数低于 entry）；或 `SuspensionGraph` 新增正向 root 可达证明，并给此方向找到可测收益。仅“理论上合并更早”不构成重开理由。
 
+### loop-switch 操作数的地址观察改判
+
+**判词与依据：** **不做：操作数不是一次纯读。** `loop_switch_br`／`switch_dispatch` 的操作数要先写进
+entry-zone slot，再由下一轮 drive 读出 re-dispatch；带非 inline 捕获时 Sema 还会另建一个
+`operand_alloc` 把操作数地址存进去（`zirSwitchBlock`）。要把它的 key 判成 `observe`，先得证明该 slot
+是 drive-local、且 slot 里的地址位不会在后段被读到——这等于给判定再引入一个值的放置前提。带操作数
+回到同一 switch 的源码形状在真实程序里罕见，收益与证明成本不匹配。普通 `.switch_br` 没有隐式 slot，
+已按 state 判 `observe`（整数 key）／`carrier_field`（union 值的 tag 读取）。
+
+**重开判据：** 给出一个形状（真实程序或新语料），其中 loop-switch 的 slot 已被证明是 drive-local、
+且 key 的读取不跨段，同时放置计数显示该局部实际被 `address_escape` 推进了帧；或 slot 本身有了独立
+的放置证明，使 `.switch_br` 的收窄可以原样套到 loop-switch 上。仅“两者看起来同类”不构成重开理由。
+
 ## 挂起图与锚点
 
 ### 挂起点拆成挂起前／恢复后两个节点
