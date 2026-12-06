@@ -63,6 +63,7 @@
 | ZContext | 源语声明钩子（root 里声明）：`Result`/`ResumeArg` 类型 + 运行时载荷字段 + 可选 `init`/`on_finish` 钩子；结构体本体内联进 `Task.ctx`，按名发现的完整名单与签名见 `z-spec.md` §1.3.1 | `Sema.getZContract` |
 | 任务头按名寻址 | pass 不信任声明位置：按**字段名**解析 `entry`/`alloc_align`/`alloc_size`/`state`/`canceling`，与 `TaskHeadLayout.*` 常量比对，校验类型形状，并证明 state 变体序；不符即**响亮拒降** | `TaskHead.resolve` |
 | 任务头（task head） | 一次分配里**位于帧之前的那一段**（TCB + 内联 `ctx`）；不承诺“纯控制块”——含用户载荷故不等同于行业 TCB；亦不用 `header`（生态义偏“描述性元数据”） | `lib/std/co.zig` `Task` |
+| `co` 命名空间（co namespace，编译器/std 契约层） | 编译器在 `std` 中按名查找的 ABI 命名空间：Sema 从中取 `Task` / `DriveStatus` / `DefaultContext` / `spawn_alloc`，lowering 按 `Task` 的字段名解析任务头并校验布局常量；它是实现模板的锚点，不是用户可替换的钩子，也不是 I/O 库 | `lib/std/std.zig` `pub const co`；模板本体在 `lib/std/co.zig` |
 
 ## 帧 / 值流
 

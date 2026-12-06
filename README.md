@@ -49,6 +49,25 @@
 设计依据见 `docs/z-spec.md`；fork 相对上游的差异与钉子在 `docs/fork-divergence.md` 与 `docs/port-checklist.md`；
 备选路线（LLVM 协程）的 01–06 号 IR 原型与验证结论见 `research/llvm/proto/README.md`。
 
+## 命名契约
+
+名字按职责划分：**语言层按实现机制命名，上层库按问题域命名**。本节是这套分工的唯一完整来源；
+`docs/glossary.md` 只收录 lowering pass 实际依赖的 `co` 命名空间一条，`docs/conventions.md` §8.9 只约束
+“公开/上游名字不内改”并指回本节。
+
+| 名字 | 精确含义 | 边界与归属 |
+|---|---|---|
+| `zig-co` | 本仓库与语言 fork 的名字：给 Zig 0.15.2 增加无栈协程等少量扩展 | 指语言层（语法、builtin、lowering），不是 I/O 库，也不是上层应用库 |
+| `std.co` / `lib/std/co.zig` | 编译器与标准库之间的 ABI 命名空间，由 `lib/std/std.zig` 的 `pub const co` 导出。Sema 从中按名取 `Task` / `DriveStatus` / `DefaultContext` / `spawn_alloc`；lowering 按 `Task` 的字段名解析任务头并校验布局常量 | 是实现模板的锚点，不是用户可替换的钩子，也不是用户协程库；用户面只有 `@Task()` / `@task()` 与 `task.ctx`，不建 `const co = std.co` 之类的别名 |
+| `+co` | 版本串里的 semver build metadata（`0.15.2+co.<fingerprint>`），标识本 fork 的产物并隔离缓存；不参与 semver 优先级比较 | 只写 `+co`，不写 `+ztask` 或 `+zco`；它不是 API 名，也不代表上层库 |
+| `task` / `Task` / `@Task()` / `@task()` | 无栈协程的可驱动执行实体：一次 `@spawn` 的“任务头 + 尾随 root frame”整块分配；`@Task()` 取该头类型，`@task()` 在 `zfn` 内取当前任务的根指针，`zcall` 的子帧内联在调用方帧内、不另造任务 | 用裸名 `task` 描述该实体，不用 `ztask`；`std.co` 的 drive 是同步的，调度策略属于上层运行时而非本层 |
+| `z` 前缀（`zfn` / `zcall` / `zfor` / `z_*` tag） | 方言语法与 ZIR/AIR tag 的标记，用于区分 fork 扩展与上游标识符；ZIR tag 的拼法按公开 ABI 处理 | 不用于上层库命名，也不替代 `co` 作为 ABI 命名 |
+| `async` | 等待语义：一次调用返回时结果是否已就绪，与 `sync` 处在同一条轴上 | 与 coroutine（控制如何挂起/恢复）正交，不是它的同义词；本扩展不是 async/await，仓库中的 `async` 只出现在上游事实、否定划界或另一条轴的语境 |
+| `ztask` | 外部 C++ 原型树的名字（`~/ztask`、`z_task.hpp`、`z_Task`），只用于 coroutine-cost 对照语料 | 不指本仓的 namespace，也不指 `@Task()`；与本仓命名不再共享词根 |
+| `zio`（规划） | 基于 `zig-co` 的独立上层包：异步 I/O 与事件原语库（`epoll` / socket / timer / channel 等），按问题域命名 | 不叫 `zco`，不进入 `std`；`co` 只是它的实现机制，未来加入线程或回调风格接口也不与包名冲突 |
+
+总纲：**`co` 是机制名，`io` 是问题域名**；语言层用机制名说明它加了什么，上层库用问题域名说明它解决什么。
+
 ## 与上游的差异：只做加法
 
 * 语法层：`zfn` / `zcall` 两个关键字 + `@spawn` / `@yield` / `@resume` / `@cancel` / `@Task` / `@task` 六个原语，
