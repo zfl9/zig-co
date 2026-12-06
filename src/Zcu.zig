@@ -342,15 +342,17 @@ generation: u32 = 0,
 zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-dialect: zfn user return types keyed by the function (declaration or generic instance).
 /// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
-/// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
-/// `PerThread.Id.main`); the lock stays for a future parallel queue.
+/// side table records UserRet. Written only by `registerZUserRetType`. Guard: comp.mutex,
+/// uncontended today (analysis runs every job as `PerThread.Id.main`); the lock stays for a future
+/// parallel queue.
 zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
 /// z-dialect: zfn user return types keyed by the declaration's Nav. A Nav.Index indexes the
 /// nav table while an InternPool.Index indexes the interned items, so the two are different
 /// number spaces; a function index that happens to equal a nav index must not answer for it.
 /// Only declarations are registered here: a generic instance's UserRet can depend on its
 /// comptime arguments, so the template level is written only when the declaration's return type
-/// is already concrete, and the instance key covers every other answer.
+/// is already concrete, and the instance key covers every other answer. Written only by
+/// `registerZUserRetType`.
 zfn_user_ret_types_by_nav: std.AutoArrayHashMapUnmanaged(InternPool.Nav.Index, InternPool.Index) = .empty,
 /// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
@@ -4117,6 +4119,124 @@ pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index
         if (zcu.zfn_user_ret_types_by_nav.get(generic_owner_nav)) |ty| return ty;
     }
     return null;
+}
+
+/// z-dialect: which identity a UserRet registration names. A declaration writes the function key
+/// and the declaration nav (the template-level answer); an instance writes only the function key;
+/// an inferred-error-set shadow is an instance-shaped function that owns the resolved set.
+const ZUserRetRegistration = enum { declaration, instance, shadow };
+
+/// z-dialect: register a declaration's UserRet under the function key and the declaration nav. The
+/// nav is the template-level answer a generic instance falls back to when its own function key has no
+/// entry. Locks `comp.mutex`.
+pub fn registerZUserRetDeclaration(
+    zcu: *Zcu,
+    gpa: Allocator,
+    func_index: InternPool.Index,
+    ty: InternPool.Index,
+) Allocator.Error!void {
+    return zcu.registerZUserRetType(gpa, func_index, .declaration, ty);
+}
+
+/// z-dialect: register a generic instance's concrete UserRet under its function key. An instance's
+/// answer must agree with a declaration nav entry when one exists, because that entry is the
+/// fallback for an instance whose function key is missing. Locks `comp.mutex`.
+pub fn registerZUserRetInstance(
+    zcu: *Zcu,
+    gpa: Allocator,
+    func_index: InternPool.Index,
+    ty: InternPool.Index,
+) Allocator.Error!void {
+    return zcu.registerZUserRetType(gpa, func_index, .instance, ty);
+}
+
+/// z-dialect: register an inferred-error-set shadow's UserRet under its function key. Resolution
+/// addresses the shadow while call sites address the runtime instance, so both are identities the
+/// lookup may name. Locks `comp.mutex`.
+pub fn registerZUserRetShadow(
+    zcu: *Zcu,
+    gpa: Allocator,
+    func_index: InternPool.Index,
+    ty: InternPool.Index,
+) Allocator.Error!void {
+    return zcu.registerZUserRetType(gpa, func_index, .shadow, ty);
+}
+
+/// z-dialect: the one writer of both UserRet tables. The identity decides which keys exist, and the
+/// declaration nav is the template fallback an instance may read, so an instance's answer is checked
+/// against it before either entry is written. Locks `comp.mutex`.
+fn registerZUserRetType(
+    zcu: *Zcu,
+    gpa: Allocator,
+    func_index: InternPool.Index,
+    registration: ZUserRetRegistration,
+    ty: InternPool.Index,
+) Allocator.Error!void {
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    const ip = &zcu.intern_pool;
+    const func = zcu.funcInfo(func_index);
+    const func_fqn = ip.getNav(func.owner_nav).fqn.toSlice(ip);
+    switch (registration) {
+        .declaration => {
+            try zcu.putZUserRetTypeLocked(gpa, &zcu.zfn_user_ret_types, func_index, ty, "function", func_fqn);
+            try zcu.putZUserRetTypeLocked(gpa, &zcu.zfn_user_ret_types_by_nav, func.owner_nav, ty, "declaration nav", func_fqn);
+        },
+        .instance, .shadow => {
+            // The instance key is authoritative when it exists, but a missing instance entry falls
+            // back to the template nav. If both exist they must name the same type; a disagreement
+            // would make the fallback answer for an instance whose own entry is absent.
+            if (func.generic_owner != .none) {
+                const template_nav = zcu.funcInfo(func.generic_owner).owner_nav;
+                if (zcu.zfn_user_ret_types_by_nav.get(template_nav)) |template_ty| {
+                    if (template_ty != ty and !zcu.comp.incremental) {
+                        std.debug.panic(
+                            "z-dialect: {s} UserRet for '{s}' disagrees with the declaration nav (func {d}, template nav {d}: template ty {d}, registered ty {d})",
+                            .{
+                                @tagName(registration),
+                                func_fqn,
+                                @intFromEnum(func_index),
+                                @intFromEnum(template_nav),
+                                @intFromEnum(template_ty),
+                                @intFromEnum(ty),
+                            },
+                        );
+                    }
+                }
+            }
+            try zcu.putZUserRetTypeLocked(gpa, &zcu.zfn_user_ret_types, func_index, ty, "function", func_fqn);
+        },
+    }
+}
+
+/// z-dialect: one checked insert into a UserRet table. A non-incremental compilation analyzes each
+/// identity once, so an existing entry with a different type is a compiler bug: the key names one
+/// identity, and that identity cannot acquire a second answer without the source changing. That is
+/// exactly what the retired one-table function/nav mix-up did. `-fincremental` is the one mode where
+/// a changed unit is re-analyzed, so it replaces the entry instead of panicking.
+fn putZUserRetTypeLocked(
+    zcu: *Zcu,
+    gpa: Allocator,
+    table: anytype,
+    key: anytype,
+    ty: InternPool.Index,
+    comptime key_kind: []const u8,
+    key_fqn: []const u8,
+) Allocator.Error!void {
+    const gop = try table.getOrPut(gpa, key);
+    if (gop.found_existing and gop.value_ptr.* != ty and !zcu.comp.incremental) {
+        std.debug.panic(
+            "z-dialect: zfn UserRet re-registered for the same {s} key {d} ('{s}') with a different type (old ty {d}, new ty {d})",
+            .{
+                key_kind,
+                @intFromEnum(key),
+                key_fqn,
+                @intFromEnum(gop.value_ptr.*),
+                @intFromEnum(ty),
+            },
+        );
+    }
+    gop.value_ptr.* = ty;
 }
 
 /// z-dialect: the task head type a zfn's hidden task parameter erases to. One context governs

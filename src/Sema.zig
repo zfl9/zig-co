@@ -7792,13 +7792,10 @@ fn evalZFnUserRetType(
     return full_ty;
 }
 
-/// z-dialect: register a zfn's UserRet under the function key and the declaration's nav key.
-/// The function key serves body analysis and call sites that name the declaration or the
-/// instance; the nav key is the template-level answer a generic instance falls back to when its
-/// function key has no entry (only when the declaration's return type was already concrete, so
-/// the answer does not vary by instance). Generic instances register their own function key at
-/// instantiation; the two keys live in separate tables because a `Nav.Index` and an
-/// `InternPool.Index` are different number spaces.
+/// z-dialect: register a declaration's UserRet and let the identity decide the keys: the function
+/// key for body analysis and call-site lookups, and the declaration nav for the template-level
+/// fallback an instance may read. A generic declaration whose return type is still poison is not
+/// registered; its instances register their own concrete UserRet at instantiation.
 pub fn recordZUserRetType(
     sema: *Sema,
     block: *Block,
@@ -7809,12 +7806,7 @@ pub fn recordZUserRetType(
     if (bare_return_type.isGenericPoison()) return;
     try failIfUserRetComptimeOnly(sema, block, src, bare_return_type);
     try failIfUserRetNoValue(sema, block, src, bare_return_type);
-    const ip = &sema.pt.zcu.intern_pool;
-    const owner_nav = ip.indexToKey(func_index).func.owner_nav;
-    sema.pt.zcu.comp.mutex.lock();
-    defer sema.pt.zcu.comp.mutex.unlock();
-    try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
-    try sema.pt.zcu.zfn_user_ret_types_by_nav.put(sema.gpa, owner_nav, bare_return_type.toIntern());
+    try sema.pt.zcu.registerZUserRetDeclaration(sema.gpa, func_index, bare_return_type.toIntern());
 }
 
 /// z-dialect: look up a zfn UserRet from an analyzed inner call. The call's
@@ -8822,6 +8814,15 @@ fn checkZCallArity(
     });
 }
 
+/// z-dialect: the `dbg_stmt` a zcall's inner call is attributed to. AstGen emits it immediately
+/// before the zcall instruction, so the site's own index names it by the predecessor. A zero index
+/// means that front-end invariant is broken; the predecessor lives in the same `Zir.Inst.Index`
+/// space, so this is not a conversion between two index domains.
+fn zCallDbgNode(inst: Zir.Inst.Index) Zir.Inst.Index {
+    if (@intFromEnum(inst) == 0) @panic("z-dialect: zcall has no preceding dbg_stmt");
+    return @enumFromInt(@intFromEnum(inst) - 1); // index-cast: predecessor in the same ZIR index space
+}
+
 /// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
 /// Not a tag handler, despite the `zir` prefix: there is no `z_field_call` tag, and the `zir*`
 /// naming otherwise means "handles the tag it is named after".
@@ -8898,9 +8899,7 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
 
     return sema.expandZCall(.{
         .block = block,
-        // AstGen emits a `dbg_stmt` immediately before a `zcall` instruction, so the site's own
-        // index names it by the predecessor.
-        .call_dbg_node = @enumFromInt(@intFromEnum(inst) - 1),
+        .call_dbg_node = zCallDbgNode(inst),
         .func = func,
         .func_ty = func_ty,
         .callee_src = callee_src,
@@ -8958,9 +8957,7 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
 
     return sema.expandZCall(.{
         .block = block,
-        // AstGen emits a `dbg_stmt` immediately before a `zcall` instruction, so the site's own
-        // index names it by the predecessor.
-        .call_dbg_node = @enumFromInt(@intFromEnum(inst) - 1),
+        .call_dbg_node = zCallDbgNode(inst),
         .func = func,
         .func_ty = func_ty,
         .callee_src = callee_src,
@@ -10004,15 +10001,13 @@ fn analyzeCall(
                     inst_declared_ret,
                     func_ret_ty_src,
                 );
-                zcu.comp.mutex.lock();
-                defer zcu.comp.mutex.unlock();
-                try zcu.zfn_user_ret_types.put(sema.gpa, func_instance, inst_ret_ty.toIntern());
+                try zcu.registerZUserRetInstance(sema.gpa, func_instance, inst_ret_ty.toIntern());
                 // Resolution addresses the inferred set's owner (the shadow), while
-                // call sites address the runtime instance: register UserRet under both keys
-                // (same EU).
+                // call sites address the runtime instance: register the same EU under the shadow's
+                // function key too. The shadow is the second identity the lookup may name.
                 if (fn_zir_info.inferred_error_set) {
                     const shadow_owner = ip.iesFuncIndex(ip.errorUnionSet(inst_ret_ty.toIntern()));
-                    try zcu.zfn_user_ret_types.put(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
+                    try zcu.registerZUserRetShadow(sema.gpa, shadow_owner, inst_ret_ty.toIntern());
                 }
             }
             if (zcu.comp.debugIncremental()) {
@@ -11837,11 +11832,7 @@ fn funcCommon(
         // Generic templates stay out of the side table: their inferred set has no
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_zfn and !is_generic and !ret_poison and func_decl.error_union != .none) {
-            const nav = sema.owner.unwrap().nav_val;
-            zcu.comp.mutex.lock();
-            defer zcu.comp.mutex.unlock();
-            try zcu.zfn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
-            try zcu.zfn_user_ret_types_by_nav.put(sema.gpa, nav, func_decl.error_union);
+            try zcu.registerZUserRetDeclaration(sema.gpa, func_index, func_decl.error_union);
         }
         return finishFunc(
             sema,
