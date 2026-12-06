@@ -38,6 +38,34 @@ Debug/ReleaseSafe-only 用例，不因它在 ReleaseFast/Small 红而改判。�
 safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip × safety-off」轴并在修前红、
 修后绿；`gates.sh` 默认全量与 Debug 全量保持绿。
 
+### 发布档矩阵的预算、mode-scope 与门覆盖口径
+
+**当前状态：** 本轮补测发现三处工具层缺口，均不是产品逻辑 bug，但会让新会话按默认命令
+跑发布档时得到错误结论：
+
+1. `ZIG_CO_RUN_COMPILE_TIMEOUT` 默认 60 s 对 ReleaseFast 批量 unit 不够：默认口径下
+   一个 unit TIMEOUT 连带 576 例假红；设 300 s 后只剩 safety-only 一例。口径现在只写在本文件
+   水线行，默认命令仍会误报。
+2. `resume-after-done-panics` 在源码注释里写明 Debug/ReleaseSafe-only，但 `run-tests.sh`
+   没有 mode-scope 过滤：ReleaseFast/Small 全量每次都带一条可解释的红，无法用六词 verdict
+   直接判定发布档全绿。
+3. `release-lowering` 门只编译 `-fstrip`（Debug safety）与 `-OReleaseFast`（无 strip）两组
+   钉住形状，没有「批量根 × `-fstrip` × safety-off」轴；本次 UserRet 错配正好落在两组之间。
+
+**要做的事：** 把发布档编译预算固化到脚本默认或按优化档推导，而不是靠调用者记得导出
+300 s；给引擎/批量根生成增加按 optimize mode 排除 safety-only 用例的机制（沿用用例自身
+声明的 mode 边界，不另造白名单）；把批量根 × strip × safety-off 加入 `release-lowering`
+的 CASE/MODES 矩阵。
+
+**边界：** 不改 `conventions.md` §2 的六词 verdict 与“默认只跑 Debug、Release* 只在里程碑”
+的频率纪律；不把 safety-only 用例改成发布档可通过的断言；不为省编译时间放宽超时到
+“编译失败也不红”。
+
+**完成判据：** 默认 `ZIG_CO_ZFLAGS="-OReleaseFast"` 全量不再出现编译预算 TIMEOUT；
+发布档全量 verdict 在排除已声明的 safety-only 用例后为全绿（UserRet bug 另有本文件第一条
+的完成判据）；`release-lowering` 在修前对新轴红、修后绿；`gates.sh` 默认全量与 Debug
+全量保持绿。
+
 ### AllocStorage 地址流的过宽 escape 与打磨候选
 
 **当前状态：** `useRole` 的 escape 臂（`src/z_lowering/AllocStorage.zig:297-309`）把
