@@ -79,7 +79,7 @@ switch／try 的闭合臂。任何角色表改动都要
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `9690ce3e9ffbd4b6cd154bf0942675e2c10e1dbdb8a1738dfa2406d9202745d7`
+指纹 `e3eda372d44dee47b43321571a4ee82875a3b335ca2abb9dae27363660c5083f`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-06 收口）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
 `build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
@@ -89,9 +89,9 @@ switch／try 的闭合臂。任何角色表改动都要
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **808/808 PASS**；
   `./work/run-reject.sh` **146/146 REJECT**；`./work/run-unit.sh` **151/151 PASS**。
-- 结构门：`./work/gates.sh` **pass=56 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
-  声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 56 门里。
-- 门牙齿：`./work/gates/sweep.sh` **pass=183 fail=0 skip=0**。
+- 结构门：`./work/gates.sh` **pass=57 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的
+  声明顺序；`zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 57 门里。
+- 门牙齿：`./work/gates/sweep.sh` **pass=185 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
 - 发布档全量（`ZIG_CO_RUN_COMPILE_TIMEOUT=300`）：`-OReleaseFast` **807/808 PASS**，
   `-OReleaseSmall` **807/808 PASS**，`-OReleaseFast -fstrip` **807/808 PASS**；三档的唯一红都是
