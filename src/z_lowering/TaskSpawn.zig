@@ -398,8 +398,9 @@ const SpawnSite = struct {
 /// Resolve the frame type a spawn target published. The table is keyed by function instance only:
 /// a frame depends on the instance's parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a
 /// template-level answer could only hold the last instance that published and would be wrong for
-/// every other one. `zfn_user_ret_types` keeps its template key because its answer is the same for
-/// every instance; the task head is the compilation-wide `z_task_ty`. A miss means the callee has
+/// every other one. `zfn_user_ret_types_by_nav` keeps the declaration nav key because a declared
+/// return type that is already concrete is the same for every instance; the task head is the
+/// compilation-wide `z_task_ty`. A miss means the callee has
 /// not been lowered yet, so it is analyzed through the normal path and the table is read again.
 ///
 /// `ensureFuncBodyUpToDate`, never `analyzeFnBodyInner`: the latter only sets Sema's `is_analyzed`

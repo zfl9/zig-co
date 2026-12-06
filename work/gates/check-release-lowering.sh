@@ -68,8 +68,41 @@ for case_name in "${CASES[@]}"; do
         failed=1
     done
 done
+
+# Batch root x strip x safety off. The root and its imported case each declare a ZContext, and the
+# case is reached through the dispatcher's function pointer. This shape pins the UserRet side table's
+# two key spaces: a declaration nav index and another zfn's function index are independent number
+# spaces, and a table that stores both in one map lets a nav entry overwrite a function entry, after
+# which the hidden result pointer takes the leaf's type. The wrong type still compiles; only running
+# the binary shows it, so this axis compiles *and runs* the root. A frozen copy of the case is
+# required because a batch root's imports must stay inside its module path.
+BATCH_ROOT="$SCRIPT_DIR/testdata/release-lowering/batch-root/root.zig"
+BATCH_CASE=string-slice-cross
+BATCH_MODES=(
+    "-OReleaseFast -fstrip"
+    "-OReleaseSmall"
+)
+batch_index=0
+for mode in "${BATCH_MODES[@]}"; do
+    batch_index=$((batch_index + 1))
+    bin="$SCRATCH/batch-root-$batch_index"
+    log="$SCRATCH/batch-root-$batch_index.log"
+    # shellcheck disable=SC2086 # the mode string is the flag list build-exe takes
+    if ! "$ZIG" build-exe $mode -femit-bin="$bin" "$BATCH_ROOT" >"$log" 2>&1; then
+        echo "release-lowering: batch root $mode failed to compile:" >&2
+        tail -n 20 "$log" >&2
+        failed=1
+        continue
+    fi
+    if ! "$bin" "$BATCH_CASE" >>"$log" 2>&1; then
+        echo "release-lowering: batch root $mode failed to run $BATCH_CASE (UserRet mismatch):" >&2
+        tail -n 20 "$log" >&2
+        failed=1
+    fi
+done
+
 if [ "$failed" -ne 0 ]; then
-    echo "release-lowering: RED -- the pass's self-checks reject the stripped/safety-off AIR (${#CASES[@]} cases x ${#MODES[@]} modes)"
+    echo "release-lowering: RED -- the pass's self-checks or the batch-root UserRet run rejected the stripped/safety-off AIR (${#CASES[@]} cases x ${#MODES[@]} modes, ${#BATCH_MODES[@]} batch-root modes)"
     exit 1
 fi
-echo "release-lowering: ${#CASES[@]} case(s) x ${#MODES[@]} mode(s) compiled"
+echo "release-lowering: ${#CASES[@]} case(s) x ${#MODES[@]} mode(s) compiled, ${#BATCH_MODES[@]} batch root mode(s) run"

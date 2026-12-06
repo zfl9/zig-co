@@ -7,40 +7,9 @@
 
 ## 1. 当前 open 条目
 
-### strip + safety-off 批量根把 zfn 的 UserRet 解析成子 zfn 的返回类型
+### 发布档矩阵的预算与 mode-scope
 
-**当前状态：** 指纹 `36f10d75` 上，`-OReleaseSmall` 全量 `tests/` 是 **804/808**，`-OReleaseFast -fstrip`
-也是 **804/808**；除已知 safety-only 的 `resume-after-done-panics` 外还有三条真红：
-`control-if-else-chain` 编译器 ICE（`body-walk-ret-result`）、`fmt-allocprint-cross` 运行期
-`ContentMismatch`、`string-slice-cross` 运行期崩溃。三条都收在 `tests-bug/`（`bug-zfn-*-strip-*`），
-fixture 与批量派发副本在 `tests-bug/lib/`。
-
-**触发轴：** 单独文件不论 Debug／ReleaseFast／ReleaseSafe -fstrip／ReleaseSmall 都绿；
-`-OReleaseFast`（无 strip）全量也绿。只有「批量根（根模块声明 `ZContext`、import 的用例文件
-再声明一份 `ZContext`）＋ `-fstrip` ＋ safety-off」三轴同时成立才红。根里的 `run_case_0`
-经 `batch.dispatch` 的函数指针调用是复现的一部分：把调用改成直接调用也会让症状消失，
-所以对条目的最小改动极可能掩盖它。
-
-**证据与机理候选：** `string-slice-cross` 的 stripped AIR 里，worker 的隐藏结果指针是
-`%36 = bitcast(*[]const u8, %35)`，即子 zfn `which` 的用户返回类型；同一形状在
-`-OReleaseSafe -fstrip` 下是 `bitcast(*error{BadA,BadB}!u16, %35)`。结果指针因此写错宽度
-（16 B 指针 vs 4 B 错误联合），驱动读到垃圾 tag；`control-if-else-chain` 则是同一类错配让
-`result_has_bits` 与 `ret` 操作数不一致，发射器在 `emitRet` 找不到 `result_ptr` 而 ICE。
-优先查 `Sema.recordZUserRetType`／`Zcu.zUserRetTypeOf` 的 func/nav 双键注册与查询顺序，
-而不是在 `Emitter.emitRet` 兜底——后者只掩盖错误的 UserRet。
-
-**边界：** 不改 `z-spec.md` §5 的窄拒绝清单；`resume-after-done-panics` 是已写明的
-Debug/ReleaseSafe-only 用例，不因它在 ReleaseFast/Small 红而改判。发布档红不得靠改测试
-期望值消掉。
-
-**完成判据：** 三条 `tests-bug/` 用例修复后转正到 `tests/` 并删除 exhibit/fixture；
-`ZIG_CO_RUN_COMPILE_TIMEOUT=300` 下 `-OReleaseFast`、`-OReleaseSmall` 全量矩阵除
-safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip × safety-off」轴并在修前红、
-修后绿；`gates.sh` 默认全量与 Debug 全量保持绿。
-
-### 发布档矩阵的预算、mode-scope 与门覆盖口径
-
-**当前状态：** 本轮补测发现三处工具层缺口，均不是产品逻辑 bug，但会让新会话按默认命令
+**当前状态：** 两处工具层缺口，均不是产品逻辑 bug，但会让新会话按默认命令
 跑发布档时得到错误结论：
 
 1. `ZIG_CO_RUN_COMPILE_TIMEOUT` 默认 60 s 对 ReleaseFast 批量 unit 不够：默认口径下
@@ -49,21 +18,20 @@ safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip 
 2. `resume-after-done-panics` 在源码注释里写明 Debug/ReleaseSafe-only，但 `run-tests.sh`
    没有 mode-scope 过滤：ReleaseFast/Small 全量每次都带一条可解释的红，无法用六词 verdict
    直接判定发布档全绿。
-3. `release-lowering` 门只编译 `-fstrip`（Debug safety）与 `-OReleaseFast`（无 strip）两组
-   钉住形状，没有「批量根 × `-fstrip` × safety-off」轴；本次 UserRet 错配正好落在两组之间。
+
+批量根 × `-fstrip` × safety-off 的轴已由 `release-lowering` 的
+`work/gates/testdata/release-lowering/batch-root/` 钉住（编译并运行），不在本条目内。
 
 **要做的事：** 把发布档编译预算固化到脚本默认或按优化档推导，而不是靠调用者记得导出
 300 s；给引擎/批量根生成增加按 optimize mode 排除 safety-only 用例的机制（沿用用例自身
-声明的 mode 边界，不另造白名单）；把批量根 × strip × safety-off 加入 `release-lowering`
-的 CASE/MODES 矩阵。
+声明的 mode 边界，不另造白名单）。
 
 **边界：** 不改 `conventions.md` §2 的六词 verdict 与“默认只跑 Debug、Release* 只在里程碑”
 的频率纪律；不把 safety-only 用例改成发布档可通过的断言；不为省编译时间放宽超时到
 “编译失败也不红”。
 
 **完成判据：** 默认 `ZIG_CO_ZFLAGS="-OReleaseFast"` 全量不再出现编译预算 TIMEOUT；
-发布档全量 verdict 在排除已声明的 safety-only 用例后为全绿（UserRet bug 另有本文件第一条
-的完成判据）；`release-lowering` 在修前对新轴红、修后绿；`gates.sh` 默认全量与 Debug
+发布档全量 verdict 在排除已声明的 safety-only 用例后为全绿；`gates.sh` 默认全量与 Debug
 全量保持绿。
 
 ### AllocStorage 地址流的过宽 escape 与打磨候选

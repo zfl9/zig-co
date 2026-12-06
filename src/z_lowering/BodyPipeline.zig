@@ -548,9 +548,9 @@ const BodyEmission = struct {
     /// One key, one layout: the instance. A generic template's instances size their frames from their
     /// own parameters (`byLen(N = 0)` and `byLen(N = 4)` differ), so a template-level key could only
     /// hold the last instance that published and would be wrong for every other one.
-    /// `zfn_user_ret_types` keeps its template key because its answer does not vary by instance;
-    /// the task head is the compilation-wide `z_task_ty`, and the frame table never registers a
-    /// template key.
+    /// `zfn_user_ret_types_by_nav` keeps the declaration nav key because a declared return type
+    /// that is already concrete does not vary by instance; the task head is the compilation-wide
+    /// `z_task_ty`, and the frame table never registers a template key.
     fn publish(self: *BodyEmission) FailureChannel.Error!void {
         const zcu = self.pt.zcu;
         zcu.comp.mutex.lock();

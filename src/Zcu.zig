@@ -340,11 +340,18 @@ generation: u32 = 0,
 /// this skip has to become a wait: a missing frame would then be a race, not a ring.
 /// Guarded by comp.mutex.
 zfn_frame_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
-/// z-dialect: zfn user return types (key=func_index; key=owner_nav stores template level).
+/// z-dialect: zfn user return types keyed by the function (declaration or generic instance).
 /// DriveStatus is the ABI return; user returns travel the result pointer/state.done - the
 /// side table records UserRet. Guard: comp.mutex, uncontended today (analysis runs every job as
 /// `PerThread.Id.main`); the lock stays for a future parallel queue.
 zfn_user_ret_types: std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index) = .empty,
+/// z-dialect: zfn user return types keyed by the declaration's Nav. A Nav.Index indexes the
+/// nav table while an InternPool.Index indexes the interned items, so the two are different
+/// number spaces; a function index that happens to equal a nav index must not answer for it.
+/// Only declarations are registered here: a generic instance's UserRet can depend on its
+/// comptime arguments, so the template level is written only when the declaration's return type
+/// is already concrete, and the instance key covers every other answer.
+zfn_user_ret_types_by_nav: std.AutoArrayHashMapUnmanaged(InternPool.Nav.Index, InternPool.Index) = .empty,
 /// z-dialect: zcall edges between z_fns (caller instance -> callee instances), recorded by
 /// Sema. The frame the pass builds embeds the frames of every zcall target, so a cycle
 /// (`a -> b -> ... -> a`) would be an infinitely sized recursive type; the edge that closes
@@ -2858,6 +2865,7 @@ pub fn deinit(zcu: *Zcu) void {
         zcu.analysis_in_progress.deinit(gpa);
         zcu.zfn_frame_types.deinit(gpa);
         zcu.zfn_user_ret_types.deinit(gpa);
+        zcu.zfn_user_ret_types_by_nav.deinit(gpa);
         var edge_it = zcu.zcall_edges.iterator();
         while (edge_it.next()) |entry| entry.value_ptr.deinit(gpa);
         zcu.zcall_edges.deinit(gpa);
@@ -4093,31 +4101,22 @@ pub fn funcInfo(zcu: *const Zcu, func_index: InternPool.Index) InternPool.Key.Fu
     return zcu.intern_pool.toFunc(func_index);
 }
 
-/// z-dialect: one z-side table lookup, with the key order every reader shares: the func
-/// (instance/decl) key, then the owner nav, then the generic owner (template)'s owner nav; body
-/// analysis, call sites, spawn expansion and the backend all resolve through this one chain. Locks
-/// `comp.mutex`. A null result is a full miss, and each caller decides whether that is a user-facing
-/// compile error, a refusal, or an internal invariant breach.
-fn zFnTableTypeOf(
-    zcu: *Zcu,
-    table: *const std.AutoArrayHashMapUnmanaged(InternPool.Index, InternPool.Index),
-    func_index: InternPool.Index,
-) ?InternPool.Index {
+/// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types` and
+/// `zfn_user_ret_types_by_nav`). Body analysis, call sites, spawn expansion and the backend all
+/// resolve through this chain: the function key, then the declaration nav, then the generic owner
+/// (declaration template)'s nav. Locks `comp.mutex`. A null result is a full miss, and each caller
+/// decides whether that is a user-facing compile error, a refusal, or an internal invariant breach.
+pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
-    if (table.get(func_index)) |ty| return ty;
+    if (zcu.zfn_user_ret_types.get(func_index)) |ty| return ty;
     const func = zcu.funcInfo(func_index);
-    if (table.get(@enumFromInt(@intFromEnum(func.owner_nav)))) |ty| return ty;
+    if (zcu.zfn_user_ret_types_by_nav.get(func.owner_nav)) |ty| return ty;
     if (func.generic_owner != .none) {
         const generic_owner_nav = zcu.funcInfo(func.generic_owner).owner_nav;
-        if (table.get(@enumFromInt(@intFromEnum(generic_owner_nav)))) |ty| return ty;
+        if (zcu.zfn_user_ret_types_by_nav.get(generic_owner_nav)) |ty| return ty;
     }
     return null;
-}
-
-/// z-dialect: look up a zfn's user return type (see `zfn_user_ret_types`). Locks `comp.mutex`.
-pub fn zUserRetTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTypeOf(zcu, &zcu.zfn_user_ret_types, func_index);
 }
 
 /// z-dialect: the task head type a zfn's hidden task parameter erases to. One context governs
@@ -4133,11 +4132,12 @@ pub fn zTaskType(zcu: *Zcu) ?InternPool.Index {
 /// z-dialect: look up the frame type a zfn's lowered body runs in (see `zfn_frame_types`). A miss
 /// covers two cases a caller has to tell apart by other means: a body this compilation never
 /// lowered, and a call site that asked before the callee published (only call sites can, and only
-/// while the callee's body is still being analyzed). Frames are registered under the instance key
-/// only, so the template level `zFnTableTypeOf` consults for the user-return table never answers
-/// here. Locks `comp.mutex`.
+/// while the callee's body is still being analyzed). A frame depends on the instance's parameters,
+/// so only the function key exists; there is no declaration-level fallback. Locks `comp.mutex`.
 pub fn zFrameTypeOf(zcu: *Zcu, func_index: InternPool.Index) ?InternPool.Index {
-    return zFnTableTypeOf(zcu, &zcu.zfn_frame_types, func_index);
+    zcu.comp.mutex.lock();
+    defer zcu.comp.mutex.unlock();
+    return zcu.zfn_frame_types.get(func_index);
 }
 
 /// z-dialect: the three types a lowered zfn's hidden parameters address -- the task head, the frame,

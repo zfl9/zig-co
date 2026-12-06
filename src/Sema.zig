@@ -7792,10 +7792,13 @@ fn evalZFnUserRetType(
     return full_ty;
 }
 
-/// z-dialect: register zfn func_index -> UserRet (for body-time / call-site /
-/// instance lookup). Generic owners: register at declaration tip (no func key yet - tips
-/// have only nav); non-generics: register after funcCommon produces func_index (nav +
-/// func dual keys).
+/// z-dialect: register a zfn's UserRet under the function key and the declaration's nav key.
+/// The function key serves body analysis and call sites that name the declaration or the
+/// instance; the nav key is the template-level answer a generic instance falls back to when its
+/// function key has no entry (only when the declaration's return type was already concrete, so
+/// the answer does not vary by instance). Generic instances register their own function key at
+/// instantiation; the two keys live in separate tables because a `Nav.Index` and an
+/// `InternPool.Index` are different number spaces.
 pub fn recordZUserRetType(
     sema: *Sema,
     block: *Block,
@@ -7810,10 +7813,8 @@ pub fn recordZUserRetType(
     const owner_nav = ip.indexToKey(func_index).func.owner_nav;
     sema.pt.zcu.comp.mutex.lock();
     defer sema.pt.zcu.comp.mutex.unlock();
-    // func (decl/instance) and owner_nav dual keys: body time may look up from either
-    // path.
     try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, func_index, bare_return_type.toIntern());
-    try sema.pt.zcu.zfn_user_ret_types.put(sema.gpa, @enumFromInt(@intFromEnum(owner_nav)), bare_return_type.toIntern());
+    try sema.pt.zcu.zfn_user_ret_types_by_nav.put(sema.gpa, owner_nav, bare_return_type.toIntern());
 }
 
 /// z-dialect: look up a zfn UserRet from an analyzed inner call. The call's
@@ -11836,11 +11837,11 @@ fn funcCommon(
         // Generic templates stay out of the side table: their inferred set has no
         // body behind it and never resolves; instances register their own UserRet at birth.
         if (is_zfn and !is_generic and !ret_poison and func_decl.error_union != .none) {
-            const nav_ty: InternPool.Index = @enumFromInt(@intFromEnum(sema.owner.unwrap().nav_val));
+            const nav = sema.owner.unwrap().nav_val;
             zcu.comp.mutex.lock();
             defer zcu.comp.mutex.unlock();
             try zcu.zfn_user_ret_types.put(sema.gpa, func_index, func_decl.error_union);
-            try zcu.zfn_user_ret_types.put(sema.gpa, nav_ty, func_decl.error_union);
+            try zcu.zfn_user_ret_types_by_nav.put(sema.gpa, nav, func_decl.error_union);
         }
         return finishFunc(
             sema,

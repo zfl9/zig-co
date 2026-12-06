@@ -8,15 +8,7 @@ Do not store resolved-bug history here. Booking and disposition rules are in
 
 ## Current bookings
 
-The three `bug-zfn-*-strip-*` roots are batch roots, not standalone cases. The defect needs a
-batch root (root `ZContext` plus an imported case with its own `ZContext`) together with
-`-fstrip` and safety-off (`-OReleaseFast -fstrip` or `-OReleaseSmall`). The same source in Debug,
-ReleaseFast without `-fstrip` and ReleaseSafe `-fstrip` passes. `lib/` holds the fixture cases
-and a local copy of the batch dispatcher; it is a helper directory, not a suite.
+None.
 
-`run-bug.sh` compiles and runs each root with no argv, so these three roots report RUNFAIL with
-`usage: ... <case> | --list` even in Debug. That failure is a booking artifact, not the bug
-being tracked. Reproduce the tracked defect by compiling the root with the release flags given
-in its header and passing the case name from `z_cases` to the binary. A booking clears by fixing
-the compiler, promoting the case to `tests/`, and deleting the exhibit and its fixture, not by
-making the zero-argv invocation pass.
+An empty pool is not a green run: the engine reports `no cases matched in tests-bug/` with rc=2,
+which keeps a mistyped keyword from reading as a clean suite.

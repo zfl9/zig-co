@@ -2845,9 +2845,10 @@ fn analyzeFnBodyInner(pt: Zcu.PerThread, func_index: InternPool.Index) Zcu.SemaE
 
     // z-dialect: `sema.fn_ret_ty` for a zfn must be the user return type, UserRet (`FuncType`'s
     // return is already DriveStatus; body-time return and try are checked against UserRet). UserRet
-    // is registered in `zfn_user_ret_types` (key = func_index or owner_nav; a generic instance
-    // registers its own concrete UserRet at instantiation, and templates additionally cover the
-    // instances through owner_nav).
+    // is registered in `zfn_user_ret_types` under the function key and in
+    // `zfn_user_ret_types_by_nav` under the declaration nav; a generic instance registers its own
+    // concrete UserRet at instantiation, and the nav table covers instances whose declaration's
+    // return type was already concrete.
     const z_body_ret_ty: Type = if (!fn_ty.isZFn(zcu)) Type.fromInterned(fn_ty_info.return_type) else blk: {
         const ip_ret = zcu.zUserRetTypeOf(func_index) orelse
             // Reaching here is an internal bug, not a user error: funcCommon registers every

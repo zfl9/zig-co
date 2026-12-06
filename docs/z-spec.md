@@ -38,7 +38,7 @@ zfn name(params) T { body }
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：
   具体函数在声明处登记，泛型函数每实例各拥其集，spawn 点按需 resolve 并按 coercion 判定
   Result 一致；解不出的集响亮失败，不进 codegen。设计细节见 `Sema` 的 inferred UserRet shadow
-  注册路径与 `Zcu.zfn_user_ret_types` 的注释。
+  注册路径与 `Zcu.zfn_user_ret_types`／`zfn_user_ret_types_by_nav` 的注释。
 - 分类约束（z 元素间）：
   - **compositor**：含 `zcall` 或 `zfor`（无 `@yield`）
   - **leaf**：含 `@yield`（无 `zcall`/`zfor`）
