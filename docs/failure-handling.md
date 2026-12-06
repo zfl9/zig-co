@@ -529,6 +529,12 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   状态）时的记录：值可能两种形状都成立，局部必须进帧，放置理由仍是 `address_escape`，而事件
   点名实际原因，使真实发布与合并回退在转录里可区分。`existing`/`incoming` 是 `AllocStorage.State`
   的成员名。
+- `alloc-escape: inst=... use_inst=... tag=... state=...` —— 一条 use 把某个 `.alloc` 的地址送出
+  闭包时逐条记录（`tag` 是那条 use 的 AIR tag，`state` 是判定时 tracked 值的 `AllocStorage.State`）。
+  `alloc-promotion`/`alloc-promotion-also` 只给理由与主次关系，这一个给归因：同一个
+  `address_escape` 可能来自普通 call、`ret`、loop-switch、原子操作的值位置或 `try_ptr`，修法各不相同，
+  看 tag 就知道是哪一类。同一 alloc 的每个逃逸 use 各一行；不合并成计数，因为“哪条 use”正是
+  要查的东西。
 
 ### 细节追踪
 

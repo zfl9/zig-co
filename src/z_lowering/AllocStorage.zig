@@ -232,6 +232,13 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
         // read derives the cell's contents, a cell store derives the cell, a payload-pointer
         // setter writes the tag and derives, and a byte copy or a published address escapes. The
         // call family is listed here for its own reason -- see the doc comment.
+        //
+        // The atomic family is here for the same reason: its pointer operand is a synchronous
+        // access to the storage the address names, while an address in the value/expected/new
+        // position is written into memory. A plain switch is here for its operand's state: an
+        // integer key derived from the address is an observation, a union value's tag read is a
+        // sibling-field read. The loop-switch spellings stay in the escape arm below, because
+        // their operand is delivered through a slot this pass does not prove drive-local.
         .br,
         .load,
         .ptr_elem_val,
@@ -277,22 +284,6 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
         .union_init,
         .array_elem_val,
         .select,
-        => null,
-
-        // Holders the closure cannot follow: a call (whose one borrow-shaped site `Flow.classify`
-        // answers before this table is read), a return, an opaque asm block, the atomic family, a
-        // switch whose operand this pass does not model, and a try pointer lowering left in place.
-        // A reader with no site information -- the post-emission assertion -- therefore reads the
-        // family's fail-closed answer straight out of this table, without a second predicate.
-        .call,
-        .call_always_tail,
-        .call_never_tail,
-        .call_never_inline,
-        .z_call,
-        .ret,
-        .ret_safe,
-        .ret_load,
-        .assembly,
         .atomic_load,
         .atomic_store_unordered,
         .atomic_store_monotonic,
@@ -302,6 +293,23 @@ fn useRole(tag: Air.Inst.Tag) ?UseRole {
         .cmpxchg_weak,
         .cmpxchg_strong,
         .switch_br,
+        => null,
+
+        // Holders the closure cannot follow: a call (whose one borrow-shaped site `Flow.classify`
+        // answers before this table is read), a return, an opaque asm block, the loop-switch
+        // family (its operand is delivered through a slot the closure does not prove drive-local),
+        // and a try pointer lowering left in place. A reader with no site information -- the
+        // post-emission assertion -- therefore reads the family's fail-closed answer straight out
+        // of this table, without a second predicate.
+        .call,
+        .call_always_tail,
+        .call_never_tail,
+        .call_never_inline,
+        .z_call,
+        .ret,
+        .ret_safe,
+        .ret_load,
+        .assembly,
         .switch_dispatch,
         .loop_switch_br,
         .try_ptr,
@@ -444,6 +452,18 @@ const Flow = struct {
         return found;
     }
 
+    /// Read the state recorded for a tracked value. Every worklist entry is put there by `init` or
+    /// `merge` after its state was recorded, so a miss means this analysis lost its own table. A
+    /// fallback answering "neither accesses nor escapes" would leave an unrecorded address read on
+    /// the stack, which a resume reads as the previous segment's storage, so the invariant break is
+    /// loud instead.
+    fn trackedState(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) State {
+        return self.states.get(tracked) orelse abortCompilation(
+            "alloc storage flow lost the state of a tracked use: inst={d} use_inst={d}",
+            .{ @intFromEnum(tracked), @intFromEnum(user) },
+        );
+    }
+
     fn refIs(ref: Air.Inst.Ref, inst: Air.Inst.Index) bool {
         const index = ref.toIndexAllowNone() orelse return false;
         return index == inst;
@@ -459,14 +479,7 @@ const Flow = struct {
     /// operand can invert the direction while both the corpus and the counts stay green.
     fn classify(self: *Flow, tracked: Air.Inst.Index, user: Air.Inst.Index) Zcu.SemaError!UseRole {
         const tag = AirView.tagOf(self.sema, user);
-        // `tracked` comes from the worklist, and every worklist entry is put there by `init` or `merge`
-        // after its state was recorded, so a miss means this analysis lost its own table. The old
-        // fallback answered "this use neither accesses nor escapes" -- and an unrecorded address read
-        // was then left on the stack, which a resume reads as the previous segment's storage.
-        const tracked_state = self.states.get(tracked) orelse abortCompilation(
-            "alloc storage flow lost the state of a tracked use: inst={d} use_inst={d}",
-            .{ @intFromEnum(tracked), @intFromEnum(user) },
-        );
+        const tracked_state = self.trackedState(tracked, user);
         // The site before the tag: a spawn's first drive borrows the addresses its user arguments
         // hold for exactly that drive, and `EmissionOrder.SpawnFirstCalls` holds the calls that are
         // one. Every other call keeps the table's `escape`.
@@ -483,6 +496,19 @@ const Flow = struct {
                 return .{ .derive = .{ .state = tracked_state, .target = branch.block_inst } };
             },
 
+            // The terminator reads the dispatch value only. An integer key derived from the
+            // address (`@intFromPtr` lowers to `bitcast`) is an observation of the bits; a union
+            // value carrying the address has its tag read, a sibling field of the aggregate,
+            // exactly the `get_union_tag` role. The payload is not part of this instruction: a
+            // `|payload|` or `|*payload|` capture is extracted by its own `struct_field_val` /
+            // `struct_field_ptr` in the case body, and the load or store through it is classified
+            // there.
+            .switch_br => {
+                const switch_payload = InstView.payloadAs(self.sema, user, .pl_op_switch);
+                if (!refIs(switch_payload.operand, tracked)) return .silent;
+                return if (tracked_state == .carrier) .carrier_field else .observe;
+            },
+
             .load => {
                 return switch (tracked_state) {
                     .address => .access,
@@ -490,6 +516,47 @@ const Flow = struct {
                     .cell_address => .{ .derive = .{ .state = .address } },
                     .cell_carrier => .{ .derive = .{ .state = .carrier } },
                 };
+            },
+
+            // The atomic family splits on the operand, which is the fact the tag alone cannot
+            // express: the pointer operand is a synchronous access to the storage the address
+            // names, while an address in a value position is handed to the atomic operation to be
+            // written into memory. The pointer operand keeps the `.load`/`.store` state rules, so
+            // an atomic read of a cell still derives the cell's contents.
+            .atomic_load => {
+                const atomic = InstView.dataAs(self.sema, user, .atomic_load);
+                if (!refIs(atomic.ptr, tracked)) return .silent;
+                return switch (tracked_state) {
+                    .address => .access,
+                    .carrier => .escape,
+                    .cell_address => .{ .derive = .{ .state = .address } },
+                    .cell_carrier => .{ .derive = .{ .state = .carrier } },
+                };
+            },
+            .atomic_store_unordered, .atomic_store_monotonic, .atomic_store_release, .atomic_store_seq_cst => {
+                const bin = InstView.dataAs(self.sema, user, .bin_op);
+                if (refIs(bin.lhs, tracked)) return .access;
+                if (!refIs(bin.rhs, tracked)) return .silent;
+                // The value position publishes the address into the memory the operation writes,
+                // and the atomic ordering lets a reader in another scope name it. The fail-closed
+                // answer is the one this pass keeps: `.store`'s cell derivation is the exception,
+                // not the rule, and it needs the destination to be a cell the closure follows.
+                return .escape;
+            },
+            .atomic_rmw => {
+                const rmw = InstView.payloadAs(self.sema, user, .pl_op_atomic_rmw);
+                if (refIs(rmw.ptr, tracked)) return .access;
+                return if (refIs(rmw.operand, tracked)) .escape else .silent;
+            },
+            .cmpxchg_weak, .cmpxchg_strong => {
+                const cmpxchg = InstView.payloadAs(self.sema, user, .ty_pl_cmpxchg);
+                if (refIs(cmpxchg.ptr, tracked)) return .access;
+                // `expected_value` is compared rather than stored, but it is still an address
+                // handed to an atomic operation whose destination the pass does not model; the
+                // same fail-closed half as `new_value` keeps one verdict for both.
+                if (refIs(cmpxchg.expected_value, tracked) or refIs(cmpxchg.new_value, tracked))
+                    return .escape;
+                return .silent;
             },
             .ptr_elem_val, .slice_elem_val => {
                 const bin = InstView.dataAs(self.sema, user, .bin_op);
@@ -651,8 +718,18 @@ const Flow = struct {
                     // A dropped record lays no instruction down: nothing can cross it.
                     .silent => {},
                     // A holder the closure cannot follow frames the local without asking the
-                    // segment question: the address is where the holder will look for it.
-                    .escape => self.note(.address_escape),
+                    // segment question: the address is where the holder will look for it. The
+                    // event names the use that escaped, because the promotion line alone reports
+                    // a reason and the same reason arrives through tags with different fixes.
+                    .escape => {
+                        log.debug("alloc-escape: inst={d} use_inst={d} tag={s} state={s}", .{
+                            @intFromEnum(self.alloc_inst),
+                            @intFromEnum(user),
+                            @tagName(AirView.tagOf(self.sema, user)),
+                            @tagName(self.trackedState(tracked, user)),
+                        });
+                        self.note(.address_escape);
+                    },
                     // These four read something the declaring segment produced -- the storage
                     // behind the address, the address bits, or a sibling field of the aggregate
                     // that carries it -- so all four ask the segment question. A borrow asks it

@@ -514,10 +514,11 @@ gate pub-visibility python3 "$G/check-pub-visibility.py"
 # visible in the byte counts -- without this gate the stack and direct placements could disappear
 # with every other check green.
 gate placement-reach python3 "$G/check-placement-reach.py"
-# Alloc storage placement check: derived-address reads and drive arguments are the two shapes the
-# on-demand closure decides. A same-segment derivation must stay on the stack, a cross-segment or
-# ordinary-call escape must move to the frame, and a loop back edge must report loop_carried. The
-# value assertions in the pins cannot see placement, so the counts are the observable
+# Alloc storage placement check: derived-address reads, drive arguments, atomic operands and switch
+# keys are the shapes the on-demand closure decides. A same-segment read stays on the stack, a
+# cross-segment or ordinary-call escape moves to the frame, and an atomic value position escapes
+# while its pointer operand is a synchronous access. The value assertions in the pins cannot see
+# placement, so the counts and the `alloc-escape` attribution are the observable
 # (work/gates/check-alloc-storage-reach.py).
 gate alloc-storage-reach python3 "$G/check-alloc-storage-reach.py"
 # User-load forwarding: one store and two direct loads of a same-segment local can share the first

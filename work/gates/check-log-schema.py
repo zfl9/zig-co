@@ -48,6 +48,7 @@ EVENTS = {
     "abi-size-fail",
     "alloc-load",
     "alloc-placement",
+    "alloc-escape",
     "call-result-placement",
     "live-across-suspend",
     "drive-expansion-failures",
@@ -175,6 +176,7 @@ FIELD_KEYS = {
     "also_reason",
     "existing",
     "incoming",
+    "state",
     "kind",
     # verification positions
     "def_pos",

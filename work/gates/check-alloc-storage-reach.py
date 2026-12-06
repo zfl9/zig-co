@@ -38,6 +38,15 @@ such read would still read green here.
 `var p: *T` before the yield and read through it after. Those follow the cell state machine (`store`
 into an alloc cell, `load` back out of it) rather than a bare derived pointer, which is why the case
 counts both the cell and its pointee.
+
+`alloc-atomic-*` and `alloc-switch-intptr-*` cover the roles that split on the operand rather than
+on the tag: an atomic pointer operand is a synchronous access (stack in the declaring segment,
+frame when it crosses), an address in an atomic value position is a publication (the local is
+framed even when every use is in the declaring segment, and the run must print `alloc-escape`
+naming the tag), and a switch key derived from the address is an observation (stack when the key is
+read in the declaring segment, frame when its read crosses a suspension). Each side is a pin: a
+tag-level escape reads the same-segment cases as frame, and a tag-level access reads the
+cross-segment cases as stack.
 """
 
 import re
@@ -60,6 +69,11 @@ CASES = (
     "alloc-drive-arg-same-segment",
     "alloc-drive-arg-cross-segment",
     "alloc-call-return-address",
+    "alloc-atomic-same-segment",
+    "alloc-atomic-cross-segment",
+    "alloc-atomic-value-escape",
+    "alloc-switch-intptr-same-segment",
+    "alloc-switch-intptr-cross-segment",
 )
 RUN_ROOT = "work/log/gate-alloc-storage-reach"
 ALLOC_LINE = re.compile(r"alloc-placement: total=(\d+) stack=(\d+) frame=(\d+)")
@@ -105,6 +119,21 @@ EXACT = {
     # or carrier fields reads the five as stack-resident (8/0); a rule that frames every such read
     # reads the control zfn's as frame slots (0/8).
     "alloc-observe-cross-suspend": {"total": 8, "stack": 2, "frame": 6},
+    # The atomic pointer operand is a synchronous access. Three locals in two zfns (the u32 cell and
+    # the cell-load zfn's target and slot), every use in the declaring segment: all three stay on
+    # the stack. A tag-level escape reads 3/0/3 here.
+    "alloc-atomic-same-segment": {"total": 3, "stack": 3, "frame": 0},
+    # The same access after a suspension: the pointer operand still asks the segment question, so
+    # the local crosses (frame). It must not be reported as an escape.
+    "alloc-atomic-cross-segment": {"total": 1, "stack": 0, "frame": 1},
+    # The address value is published by the atomic store, so the local it names is framed while the
+    # slot it is stored into stays on the stack (the plain init store derived into that cell).
+    "alloc-atomic-value-escape": {"total": 2, "stack": 1, "frame": 1},
+    # A switch key derived from the address is an observation: the bits are read, no storage behind
+    # them is touched, so the local stays on the stack.
+    "alloc-switch-intptr-same-segment": {"total": 1, "stack": 1, "frame": 0},
+    # The key is read after a suspension, so the observation crosses and the local is framed.
+    "alloc-switch-intptr-cross-segment": {"total": 1, "stack": 0, "frame": 1},
 }
 
 
@@ -135,6 +164,32 @@ def main() -> int:
         faults.append("alloc-derived-address-cross-segment: crossing reported as loop-carried")
     if "alloc-promotion: reason=address_escape" not in pins.text("alloc-call-return-address"):
         faults.append("alloc-call-return-address: address_escape reason not reached")
+    atomic_same = pins.text("alloc-atomic-same-segment")
+    if "alloc-promotion:" in atomic_same:
+        faults.append("alloc-atomic-same-segment: a same-segment atomic access still promotes the local")
+    atomic_cross = pins.text("alloc-atomic-cross-segment")
+    if "alloc-promotion: reason=crosses_suspend" not in atomic_cross:
+        faults.append("alloc-atomic-cross-segment: crosses_suspend reason not reached")
+    if "address_escape" in atomic_cross:
+        faults.append("alloc-atomic-cross-segment: the atomic pointer operand is read as an escape")
+    atomic_value = pins.text("alloc-atomic-value-escape")
+    if "alloc-promotion: reason=address_escape" not in atomic_value:
+        faults.append("alloc-atomic-value-escape: the atomic value position did not escape")
+    # The event is the promotion's tag attribution; it is what makes "which use framed this local"
+    # answerable from the transcript, so it is asserted rather than left to the log-schema text.
+    if (
+        "alloc-escape: inst=" not in atomic_value
+        or "tag=atomic_store_seq_cst state=address" not in atomic_value
+    ):
+        faults.append("alloc-atomic-value-escape: no alloc-escape attribution for the value position")
+    switch_same = pins.text("alloc-switch-intptr-same-segment")
+    if "alloc-promotion:" in switch_same:
+        faults.append("alloc-switch-intptr-same-segment: the switch key is still read as an escape")
+    switch_cross = pins.text("alloc-switch-intptr-cross-segment")
+    if "alloc-promotion: reason=crosses_suspend" not in switch_cross:
+        faults.append("alloc-switch-intptr-cross-segment: crosses_suspend reason not reached")
+    if "address_escape" in switch_cross:
+        faults.append("alloc-switch-intptr-cross-segment: the switch key is read as an escape")
     if "alloc-promotion: reason=crosses_suspend" not in pins.text("alloc-drive-arg-cross-segment"):
         faults.append("alloc-drive-arg-cross-segment: crosses_suspend reason not reached")
     br_text = pins.text("alloc-br-block-result")
