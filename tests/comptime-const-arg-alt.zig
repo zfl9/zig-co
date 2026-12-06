@@ -5,7 +5,7 @@ pub const ZContext = struct {
     pub const ResumeArg = void;
 };
 // V72 graduated: the official replacement for fail-zfn-comptime-param -- a runtime parameter plus a
-// call-site comptime constant argument (the idiomatic form for generic-style async tasks). A zfn parameter
+// call-site comptime constant argument (the idiomatic form for generic-style zfn tasks). A zfn parameter
 // cannot be comptime (no compile-time value at frame declaration time); a call-site constant
 // travels as a runtime argument.
 zfn fill(buf: []u32, size: usize) u32 {

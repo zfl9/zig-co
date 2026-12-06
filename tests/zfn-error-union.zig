@@ -1,4 +1,4 @@
-// A zfn error-union return value across a suspend (a common async IO scenario)
+// A zfn error-union return value across a suspend (a common coroutine IO scenario)
 //   - returns anyerror!u32 (an explicit error set; frame synthesis at declaration time needs a
 //   layoutable type)
 //   - the success path returns id*2; the error path returns error.TooBig

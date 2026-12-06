@@ -9,7 +9,7 @@ pub const ZContext = struct {
 // Spin-poll synchronization (a coroutine semaphore in embryo) -- the producer sets
 // flag/data and the
 // consumer polls the flag with yield until it holds, then reads data. A deterministic interleaving
-// of the idiomatic async
+// of the idiomatic coroutine
 // mutex/condition-wait pattern.
 var flag: bool = false;
 var data: u32 = 0;

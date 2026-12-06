@@ -7,7 +7,7 @@ pub const ZContext = struct {
 // V72 graduated: pointer stability inside the frame across a suspend -- take &v before the suspend
 // and store it in a const, then
 // write a new value through the pointer after the suspend and read it back through the original
-// variable (the same frame-slot address). Idiomatic use: an async callback context handle.
+// variable (the same frame-slot address). Idiomatic use: a coroutine callback context handle.
 // Note: the pointer must not escape the task (after the task is done the scheduler reclaims the
 // frame memory, so an external holder dangles).
 zfn job() u32 {

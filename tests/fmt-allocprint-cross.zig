@@ -5,7 +5,7 @@ pub const ZContext = struct {
     pub const Result = anyerror![]u8;
     pub const ResumeArg = void;
 };
-// Format string construction across a suspend (a real async IO scenario: building a message in two segments)
+// Format string construction across a suspend (a real coroutine IO scenario: building a message in two segments)
 zfn leaf(v: u32) u32 {
     @yield();
     return v;
