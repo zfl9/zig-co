@@ -1093,7 +1093,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendLocalSlot` / `appendChildSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
 - **公开/上游名字不内改**：公开 z 语法、`std.co` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
-- **名字分工以 README 为准**：`README.md` §命名契约给出 `zig-co` / `std.co` / `+co` / `task` / `z` 前缀 / `async` / `ztask` / `zio` 各自的唯一职责；本节只保留“不内改”这条约束，不复制那张表。
+- **名字分工以 README 为准**：`README.md` §命名契约按职责列出 `zig-co` / `std.co` / `+co` / `task` / `z` 前缀 / `async` / `ztask` / `zio`，这里适用其中的公开名字不内改规则。
 - **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
 - **读数不随改名重写**：讨论档里的测量读数保留各自的水线；改名只动名字、路径与机制描述，
   不把旧读数“更新”成今天复测的数字（要复测就整段替换并标新水线）。以改名为主题的审查档
