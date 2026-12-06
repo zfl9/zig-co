@@ -51,15 +51,17 @@ safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip 
 写进不可追内存是真逃逸，维持 fail-closed。`try_ptr`／`try_ptr_cold` 的用户会被
 `LoweredTry.lower` 改写到 flag／payload 替身，emission order 也只记录替身，地址流里没有
 以 try 为 user 的边。`switch_br`／`switch_dispatch`／`loop_switch_br` 的 key 按 AIR 类型
-只能是整数／枚举／错误集／bool，但 `@intFromPtr` 经 `bitcast` 会把地址 provenance 带进
-整数 key，所以这三个臂理论上可命中；读这种 key 是观察地址位，不是发布，现判 escape
-是过宽。`atomic_*`／`cmpxchg_*` 也是 tag 级一刀切：指针操作数是同步访问，值操作数才
+只能是整数／枚举／错误集／bool；loop-switch 指源码 `switch` 中以 `continue :label <operand>`
+回到同一 switch 的形状，`switch (&v)` 这类指针 key 会被 Sema 拒绝。但 `@intFromPtr` 经
+`bitcast` 会把地址 provenance 带进整数 key，所以这三个臂理论上可命中；读这种 key 是
+观察地址位，不是发布，现判 escape 是过宽。`atomic_*`／`cmpxchg_*` 也是 tag 级一刀切：指针操作数是同步访问，值操作数才
 可能把地址写进内存，同一个 verdict 区分不了两者。
 
 **候选方向（按收益／风险排序，待讨论，未裁定）：**
 
 1. `atomic_*`／`cmpxchg_*` 改成 state-dependent 臂：ptr 操作数 → `access`，
-   value／expected／new 命中 tracked → `escape`，与 `.store` 的分工一致。
+   value／expected／new 命中 tracked → `escape`，与 `.store` 的分工一致；同一 drive 内的
+   `@atomicLoad(&local, ...)` 因此可以留栈。收益取决于语料里有没有原子操作。
 2. 先把 `.switch_br` 的 provenance 整数 key 改判 `observe`（仍过 segment 判据）；
    loop-switch 两个 tag 带隐式 slot store，要先证明 slot 是 drive-local 再谈。
 3. 给 `alloc-promotion` 补结构化的 escape 事件（`inst`／`use_inst`／`tag`／`state`），
@@ -67,8 +69,11 @@ safety-only 一例外全绿；`release-lowering` 门补上「批量根 × strip 
 4. `trackedOperandState` 对 `aggregate_init`／`select` 每命中一个 tracked 操作数就重跑一次
    `Operands.walk`，可每个 user 只收集一次；纯编译期打磨，没有语义收益。
 
-**边界：** 不把普通 call 的 sret 结果位置放宽成 borrow（那是 spec／ABI 决策），不做 cell
-别名与字段级 cell 传播，不为了表格好看删掉 switch／try 的闭合臂。任何角色表改动都要
+**边界：** 不把普通 call 的实参当 borrow（callee 可以保存指针）；后端为 sret 生成的
+alloca 不进地址流，zcall 的 result 指针由 lowering 在放置之后拼出并走 frame／spill，
+也不是这里能收窄的边。若以后把 result-location operand 提到放置之前，先要 spec／ABI
+给出只写、不留存的契约。不做 cell 别名与字段级 cell 传播，不为了表格好看删掉
+switch／try 的闭合臂。任何角色表改动都要
 `role-coverage` 先红再恢复，并配同段／跨段正反 pin；日志改动要过 `log-schema`。
 
 **完成判据：** 收窄前先有可复现的语料形状与放置计数读数，说明命中面和帧字节收益；
