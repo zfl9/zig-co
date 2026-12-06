@@ -37,7 +37,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 `--depth 1` 的克隆会警告 `refs/tags/0.15.2 … is not a commit!` —— 浅 tag 克隆的固定噪音；tag 对象本身
 已取到（`git cat-file -t 0.15.2` ⇒ `tag`），`diff 0.15.2` 可用。
 
-新文件（`src/z_lowering.zig`、`lib/std/ztask.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
+新文件（`src/z_lowering.zig`、`lib/std/co.zig`）是未跟踪状态，不在 `diff` 里，用 `wc -l` 计。
 两个让位改名（`.github/` → `.github-upstream/`、`README.md` → `README-upstream.md`）在这里表现为
 "一删一增"，内容零改动，所以在下面的代码面合计里被排除（见 §1 三分账）。
 
@@ -56,7 +56,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **41** |
-| 新增文件 | **2**（`src/z_lowering.zig` 13,553 行、`lib/std/ztask.zig` 165 行） |
+| 新增文件 | **2**（`src/z_lowering.zig` 13,553 行、`lib/std/co.zig` 165 行） |
 | 上游侵入 | **+4,486 / −196** |
 | 新增总量 | 13,553 + 165 + 4,486 = **18,204 行** |
 | `z_lowering.zig` 占比 | **74.4%** |
@@ -99,7 +99,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/zig/Ast.zig` | +8/−0 | 节点枚举 |
 | `lib/std/zig/ZonGen.zig` | +6/−0 | keyword 表 |
 | `lib/std/zig/tokenizer.zig` | +6/−0 | 6 个 `z_` 关键字 |
-| `lib/std/std.zig` | +2/−0 | `pub const ztask` |
+| `lib/std/std.zig` | +2/−0 | `pub const co` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
 **B. 语义 / IR（12 个，+2,874 / −60）**

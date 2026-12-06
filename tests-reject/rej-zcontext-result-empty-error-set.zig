@@ -4,7 +4,7 @@
 // type a body can produce. An empty error set names no error: the body could only write `undefined`
 // there, and a read of it is judged unreachable, so the head would carry a payload no driver can
 // consume. The zfn here returns `void`, so the declaration is the only suspect; the same predicate
-// (`Type.isNoReturn`) refuses `noreturn` (`rej-ztask-result-noreturn.zig`), and an error union over
+// (`Type.isNoReturn`) refuses `noreturn` (`rej-zcontext-result-noreturn.zig`), and an error union over
 // the empty set stays accepted (`tests/zst-return-empty-error-union.zig`).
 const std = @import("std");
 

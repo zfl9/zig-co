@@ -10,7 +10,7 @@ const ast_facts = @import("zig_source_ast_facts.zig");
 const SchemaVersion: u32 = 15;
 
 /// The Zig release whose parser produced these spans. The field is the *parse* version, not the
-/// exact build string: a fork build reports `0.15.2+ztask.<hash>` and carries upstream's parser
+/// exact build string: a fork build reports `0.15.2+co.<hash>` and carries upstream's parser
 /// unchanged, so the spans it emits are the ones the checked-in baseline recorded. Reporting the
 /// full build string would make every baseline comparison fail on a fork whose parser is identical.
 fn zigParseVersion() []const u8 {
@@ -665,7 +665,7 @@ const baseline_json = @embedFile("testdata/zig-source-ast-baseline.json");
 /// one release. The two lockstep gates are pinned to the same release by the wrapper script.
 ///
 /// The comparison is on the *parse* version, not the exact build string: the fork reports
-/// `0.15.2+ztask.<hash>` and carries upstream's parser unchanged, so its spans are the ones the
+/// `0.15.2+co.<hash>` and carries upstream's parser unchanged, so its spans are the ones the
 /// fixture recorded. A different release is not a weaker check but a meaningless one.
 const BaselineZigVersion = "0.15.2";
 

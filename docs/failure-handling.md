@@ -117,7 +117,7 @@ ICE”不成立——它已经是 ICE；要问的是同一条事实在另一处�
 现成的例子：一个体同时含源级 `zcall` 和 `@yield`（前端只放行其中之一）→ `abortCompilation`；
 Task 头偏离发射器编码的版式常量（字段移位、
 类型变了、state 变体重排）→ `abortCompilation`，因为这个头类型来自编译器自己的
-`lib/std/ztask.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
+`lib/std/co.zig`；zfn 降完却没有快照 → `abortCompilation`；零宽度的 switch 操作数 → 单值类型
 折叠成一条分支，无值类型才拒绝（Sema 已拒该形状，这条分支是防 Sema 行为变化的哨兵，报文是
 `internal.decode` 的 ICE，不是“本 pass 不支持”的用户形状；origin `body-walk-switch-zero-width`
 只进 debug log）；`check*` 失败 → zfn 体回滚，并按返回的 `Failure` 分类
@@ -554,7 +554,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 `tests-reject/` 是拒绝的 specification，但有四类守卫不在语料里，入口理由要写下来，否则下一轮盘点会
 把它们当成漏钉：
 
-- **库契约**（`std.ztask` 缺失、`std.ztask.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
+- **库契约**（`std.co` 缺失、`std.co.Task`／`DriveStatus`／`spawn_alloc` 找不到、DriveStatus 变体
   不是 `(yielded, done)`、root source file 缺失、`@Task()` 建不出来）。这些说的是"发行版里的 std 被换掉
   了"，本 fork 的完整发行版里写不出来；要钉得让 reject 矩阵能换掉 `std` 模块，而那属于 run 脚本的
   能力，不是守卫的问题。

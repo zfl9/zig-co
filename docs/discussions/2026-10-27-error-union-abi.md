@@ -2,7 +2,7 @@
 
 > **范围**：Zig 0.15.2 普通函数的 error union（`anyerror!T`、具体 error set 的 `E!T`）；`zfn` 的 `ActorRet`/`DriveStatus` 包装是另一层 ABI，不在本文范围。
 >
-> **口径**：x86_64-linux，默认 `--error-limit`；布局读数于 2026-11-05 用本仓 stage3（`0.15.2+ztask`）复测。行为以 `docs/z-spec.md` 和实际编译器为准，本文是源码考据，不作判据。
+> **口径**：x86_64-linux，默认 `--error-limit`；布局读数于 2026-11-05 用本仓 stage3（`0.15.2+co`）复测。行为以 `docs/z-spec.md` 和实际编译器为准，本文是源码考据，不作判据。
 >
 > **后端**：本仓 stage3 只构建 LLVM 后端；`-fno-llvm` 在 `src/main.zig` 中被静默忽略，其他后端在 `llvm_only` 配置下被编译剔除。因此本文只讨论 LLVM `.auto` 与 C ABI，不讨论非 LLVM 的 x86_64 后端。
 >

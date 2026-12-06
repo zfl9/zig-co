@@ -4,8 +4,8 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// `_ = zcall leaf()` discards the result (consistent with an ordinary call -- ztask's
-// z_ignore_result is not needed)
+// `_ = zcall leaf()` discards the result (consistent with an ordinary call -- the C++
+// prototype's z_ignore_result is not needed)
 zfn leaf() u32 {
     @yield();
     return 42;

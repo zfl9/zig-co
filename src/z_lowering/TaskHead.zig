@@ -20,7 +20,7 @@ const log = FailureChannel.log;
 /// the order the tag constants name. Both sets are closed: an appended field or variant cannot
 /// sit outside the proof and go unnoticed.
 ///
-/// A mismatch panics. The head type is declared by this compiler's own `lib/std/ztask.zig`, so no
+/// A mismatch panics. The head type is declared by this compiler's own `lib/std/co.zig`, so no
 /// user program can move a field, change its type or reorder a variant: a disagreement here means
 /// two compiler files stopped agreeing, so the bug is the disagreement, not the program, and
 /// refusing would report "not supported yet" against code that is not the one at fault.
@@ -55,11 +55,11 @@ pub const ZFnParams = struct {
     }
 };
 
-/// z-dialect layout facts for the Task head: `lib/std/ztask.zig` declares Task{ ctx (initialized at
+/// z-dialect layout facts for the Task head: `lib/std/co.zig` declares Task{ ctx (initialized at
 /// the spawn site with the context type's own default value), entry, alloc_align, alloc_size, state,
 /// canceling }. The field indices are declaration indices, and `TaskHead.resolve` below proves that
 /// each one still names its field and carries the type the emitted AIR assumes, so reordering or
-/// renaming the declaration in ztask.zig panics at the first lowered body instead of addressing the
+/// renaming the declaration in co.zig panics at the first lowered body instead of addressing the
 /// wrong field. tests/task-head-layout pins the head budget.
 ///
 /// The indices are `usize` because that is the type of the field tables they are looked up in
@@ -133,7 +133,7 @@ pub fn abiSizeOrFail(pt: Zcu.PerThread, size_site: AbiSizeSite, ty: Type) Zcu.Se
 
 /// Declaration-order indices of the two return values of `DriveStatus`. The declaration order is
 /// part of the contract: `publishedDriveStatusType` proves the two by name when it resolves the type
-/// from std.ztask, so a reorder fails compilation instead of silently swapping the returns.
+/// from std.co, so a reorder fails compilation instead of silently swapping the returns.
 pub const DriveStatusIndex = struct {
     pub const yielded: u32 = 0;
     const done: u32 = 1;
@@ -444,7 +444,7 @@ const TerminalSequence = struct {
     /// Field pointer to the task's `state` union.
     state_ptr_inst: Air.Inst.Index,
     task_ref: Air.Inst.Ref,
-    /// ctx type (head field 0); std.ztask.DefaultContext when none is declared. The type identifies
+    /// ctx type (head field 0); std.co.DefaultContext when none is declared. The type identifies
     /// the validated hook tuple Sema published, so both routes carry it rather than re-deriving it.
     ctx_ty: Type,
     /// The spawn first drive cannot observe `canceling` set, so it passes false and the

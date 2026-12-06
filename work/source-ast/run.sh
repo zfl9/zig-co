@@ -13,13 +13,13 @@
 #
 # Two halves, because they fail for different reasons:
 #
-#   * the `+ztask` build metadata, which is what makes a binary this tree's rather than a stock one.
+#   * the `+co` build metadata, which is what makes a binary this tree's rather than a stock one.
 #     `build.zig` always appends it, so its absence means `ZIG_CO_ZIG` or `./zig` points at an
 #     upstream compiler.
 #   * the base version `0.15.2`, which is the release the baseline fixture's byte spans were recorded
 #     on. `std.zig.Ast` spans move between releases, so a different base makes the fixture
 #     meaningless rather than merely weaker. The fork's exact build string is
-#     `0.15.2+ztask.<fingerprint>`, and the fingerprint changes every build, so the comparison stops
+#     `0.15.2+co.<fingerprint>`, and the fingerprint changes every build, so the comparison stops
 #     at the metadata marker rather than pinning it.
 set -eu
 
@@ -30,11 +30,11 @@ source "$script_dir/../lib/dir.sh"
 zig_co_use_cache source-ast/local source-ast/global
 
 expected_version="0.15.2"
-expected_metadata="ztask"
+expected_metadata="co"
 zig_bin="$(zig_co_zig)"
 actual_version="$("$zig_bin" version)"
 
-# `0.15.2+ztask.<fingerprint>`: the base version, the marker, and the build metadata.
+# `0.15.2+co.<fingerprint>`: the base version, the marker, and the build metadata.
 parse_version="${actual_version%%+*}"
 if [ "$parse_version" != "$expected_version" ]; then
     echo "zig-source-ast requires a Zig $expected_version parser, found $actual_version" >&2

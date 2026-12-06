@@ -1,6 +1,6 @@
 // [coroutine cost: ctx growth] Head size as the inline ZContext body grows 0..32 bytes.
 // The root @Task() type is one per compilation, so the staircase instantiates the same
-// `std.ztask.Task` template the compiler uses, with one context type per row; the first row
+// `std.co.Task` template the compiler uses, with one context type per row; the first row
 // cross-checks the template against @Task() for the empty root context.
 // Run: ./work/run-coroutine-cost.sh head-ctx-growth
 // Reading: docs/discussions/2026-10-28-coroutine-memory-layout-and-runtime-cost.md §4.3.
@@ -60,14 +60,14 @@ const Ctx32Bytes = struct {
 };
 
 fn row(comptime ctx: type) void {
-    const Head = std.ztask.Task(ctx);
+    const Head = std.co.Task(ctx);
     std.debug.print("ctx={d} head={d} align={d}\n", .{ @sizeOf(ctx), @sizeOf(Head), @alignOf(Head) });
 }
 
 pub fn main() void {
     std.debug.print("root @Task()={d} template={d}\n", .{
         @sizeOf(@Task()),
-        @sizeOf(std.ztask.Task(ZContext)),
+        @sizeOf(std.co.Task(ZContext)),
     });
     row(CtxEmpty);
     row(Ctx1Byte);

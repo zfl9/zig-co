@@ -63,7 +63,7 @@ DEFAULT_SOURCES = (
     REPO_ROOT / "src/Zcu.zig",
     REPO_ROOT / "src/Air.zig",
     REPO_ROOT / "src/Sema.zig",
-    REPO_ROOT / "lib/std/ztask.zig",
+    REPO_ROOT / "lib/std/co.zig",
     # The glossary records two frontend-side rows whose symbols live in the AstGen pair: a
     # result location (its `Loc` labels, the forwarding gate, the initializer writers) is not a
     # pass concept, and leaving these files out let such anchors pass on the word-boundary

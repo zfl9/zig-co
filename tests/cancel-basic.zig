@@ -4,7 +4,7 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// @cancel: cooperative cancellation (ztask semantics -- the task observes a canceled flag itself)
+// @cancel: cooperative cancellation (co semantics -- the task observes a canceled flag itself)
 // The body needs a z element, so the canceling read sits inside a nested if-block, which is the
 // shape that caught the leaf-side z_task rewrite only covering the top-level body (the def
 // inside the arm's block was left behind and rolled the whole leaf back). The mid-air
@@ -23,7 +23,7 @@ pub fn main() !void {
     const alloc = heap.allocator();
     const task = try @spawn(alloc, worker, .{});
     defer task.free(alloc);
-    @cancel(task, {}); // cancel during the suspend (ztask: cancel sets the flag)
+    @cancel(task, {}); // cancel during the suspend (co: cancel sets the flag)
     // Resume: sees canceled -> returns early with 0; re-driving done is UB.
     while (task.state == .yielded) @resume(task, {});
     // Resume: the zfn senses canceling and returns early; the runtime finale is the terminal

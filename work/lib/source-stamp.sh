@@ -10,7 +10,7 @@
 #
 # Scope: every input the compiler is built from, not only its Zig sources -- `src/` (Zig plus the
 # C++ sources and headers CMake links into it), `lib/std/` (compiled against whole: entries outside
-# lib/std/zig are loaded too, e.g. ztask.zig), `lib/compiler/` (the `aro` modules `translate_c`
+# lib/std/zig are loaded too, e.g. co.zig), `lib/compiler/` (the `aro` modules `translate_c`
 # imports), and the files that configure the build (`build.zig`, `build.zig.zon`, CMakeLists.txt). A
 # `.zig`-only scan left the C++ sources, those modules and the build configuration outside the digest,
 # so a compiler built before such an edit satisfied the staleness check -- and the incremental path

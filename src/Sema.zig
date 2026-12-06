@@ -7234,7 +7234,7 @@ fn lookupInNamespace(
     accessible: bool,
     /// Whether the declaration is in the namespace's public table. A same-file private
     /// declaration is `accessible` here but not `public`: name resolution accepts it, while a
-    /// consumer that lives in another file (the z contract's `std.ztask` template) cannot see it.
+    /// consumer that lives in another file (the z contract's `std.co` template) cannot see it.
     public: bool,
 } {
     const pt = sema.pt;
@@ -7546,7 +7546,7 @@ const ZContract = struct {
     task_ty: Type,
     task_ptr_ty: Type,
     /// The context body (root `ZContext`), i.e. the type of `@task().ctx`.
-    /// `std.ztask.DefaultContext` when the compilation root declares none.
+    /// `std.co.DefaultContext` when the compilation root declares none.
     ctx_ty: Type,
     result_ty: Type,
     resume_arg_ty: Type,
@@ -7560,7 +7560,7 @@ const ZContract = struct {
     init_param_tys: []const Type,
 };
 
-/// z-dialect: resolve the `std.ztask.DriveStatus` type (lazily cached in `Zcu.z_drive_status_ty`,
+/// z-dialect: resolve the `std.co.DriveStatus` type (lazily cached in `Zcu.z_drive_status_ty`,
 /// guarded by comp.mutex). Called by funcCommon (rewriting zfn declared return types).
 pub fn getZDriveStatusType(
     sema: *Sema,
@@ -7576,31 +7576,31 @@ pub fn getZDriveStatusType(
         if (zcu.z_drive_status_ty != .none) return .fromInterned(zcu.z_drive_status_ty);
     }
     const file_scope = block.getFileScope(zcu);
-    const str_ztask = try ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
+    const str_co = try ip.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
     const str_drive_status = try ip.getOrPutString(sema.gpa, pt.tid, "DriveStatus", .no_embedded_nulls);
     const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
     }).file;
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
-        return sema.fail(block, src, "std.ztask not found", .{});
-    const ztask_ns_ty = try sema.analyzeAsType(block, src, ztask_ref);
-    const drive_status_ref = (try sema.namespaceLookupVal(block, src, ztask_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
-        return sema.fail(block, src, "std.ztask.DriveStatus not found", .{});
+    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
+        return sema.fail(block, src, "std.co not found", .{});
+    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
+    const drive_status_ref = (try sema.namespaceLookupVal(block, src, co_ns_ty.getNamespaceIndex(zcu), str_drive_status)) orelse
+        return sema.fail(block, src, "std.co.DriveStatus not found", .{});
     const drive_status_ty = try sema.analyzeAsType(block, src, drive_status_ref);
     // The pass addresses the two drive statuses by variant index (`DriveStatusIndex.yielded` = 0,
     // `DriveStatusIndex.done` = 1), so the declaration order belongs to the ABI contract. Proving it here,
-    // where the type is resolved by name, keeps a reorder in std.ztask from silently swapping the
+    // where the type is resolved by name, keeps a reorder in std.co from silently swapping the
     // two returns; the state union gets the same treatment in `TaskHead.resolve`.
     if (drive_status_ty.zigTypeTag(zcu) != .@"enum")
-        return sema.fail(block, src, "std.ztask.DriveStatus must be an enum declaring (yielded, done)", .{});
+        return sema.fail(block, src, "std.co.DriveStatus must be an enum declaring (yielded, done)", .{});
     const drive_status_enum = ip.loadEnumType(drive_status_ty.toIntern());
     if (drive_status_enum.names.len != 2 or
         !std.mem.eql(u8, drive_status_enum.names.get(ip)[0].toSlice(ip), "yielded") or
         !std.mem.eql(u8, drive_status_enum.names.get(ip)[1].toSlice(ip), "done"))
     {
-        return sema.fail(block, src, "std.ztask.DriveStatus variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1", .{});
+        return sema.fail(block, src, "std.co.DriveStatus variants must be (yielded, done) in that order: the pass encodes yielded as 0 and done as 1", .{});
     }
     zcu.comp.mutex.lock();
     defer zcu.comp.mutex.unlock();
@@ -7932,7 +7932,7 @@ fn getZTaskHeadType(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Ty
 }
 
 /// z-dialect: derive the `@Task()` head type from the root `ZContext`, or from
-/// `std.ztask.DefaultContext` when none is declared (pure type derivation: no hook
+/// `std.co.DefaultContext` when none is declared (pure type derivation: no hook
 /// validation here). The derived result, resume and head types are published before returning;
 /// the context is published by `getZContract` after it validates the hooks, so this tuple cannot
 /// be answered before that: a re-entrant call during the validation, or a compilation that never
@@ -7974,7 +7974,7 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     const str_task_context = try ip.getOrPutString(gpa, pt.tid, "ZContext", .no_embedded_nulls);
     const str_result = try ip.getOrPutString(gpa, pt.tid, "Result", .no_embedded_nulls);
     const str_resume = try ip.getOrPutString(gpa, pt.tid, "ResumeArg", .no_embedded_nulls);
-    const str_ztask = try ip.getOrPutString(gpa, pt.tid, "ztask", .no_embedded_nulls);
+    const str_co = try ip.getOrPutString(gpa, pt.tid, "co", .no_embedded_nulls);
     const str_task = try ip.getOrPutString(gpa, pt.tid, "Task", .no_embedded_nulls);
     const str_default_context = try ip.getOrPutString(gpa, pt.tid, "DefaultContext", .no_embedded_nulls);
 
@@ -7990,19 +7990,19 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     // `@yield()` can be written as a statement without a discard. Both sides fall back per
     // declaration, so a context may declare either one without having to declare the other.
     const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
     }).file;
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
-        return sema.fail(block, src, "std.ztask not found", .{});
-    const ztask_ty = try sema.analyzeAsType(block, src, ztask_ref);
-    const ztask_ns = ztask_ty.getNamespaceIndex(zcu);
-    const task_fn_ref = (try sema.namespaceLookupVal(block, src, ztask_ns, str_task)) orelse
-        return sema.fail(block, src, "std.ztask.Task not found", .{});
+    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
+        return sema.fail(block, src, "std.co not found", .{});
+    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
+    const co_ns = co_ns_ty.getNamespaceIndex(zcu);
+    const task_fn_ref = (try sema.namespaceLookupVal(block, src, co_ns, str_task)) orelse
+        return sema.fail(block, src, "std.co.Task not found", .{});
     const task_fn_ty = sema.typeOf(task_fn_ref);
-    const default_ctx_ref = (try sema.namespaceLookupVal(block, src, ztask_ns, str_default_context)) orelse
-        return sema.fail(block, src, "std.ztask.DefaultContext not found", .{});
+    const default_ctx_ref = (try sema.namespaceLookupVal(block, src, co_ns, str_default_context)) orelse
+        return sema.fail(block, src, "std.co.DefaultContext not found", .{});
     const default_ctx_ty = try sema.analyzeAsType(block, src, default_ctx_ref);
 
     const ctx_ty: Type = if (ctx_ref) |ref|
@@ -8039,7 +8039,7 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     try failIfTaskFieldComptimeOnly(sema, block, src, ctx_ns, "ResumeArg", resume_arg_ty);
     try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "ResumeArg", resume_arg_ty);
 
-    // Instantiate std.ztask.Task (memoized by InternPool; the fast path above returns the
+    // Instantiate std.co.Task (memoized by InternPool; the fast path above returns the
     // published tuple, so repeat calls are cheap). The template derives Result and ResumeArg from
     // Context, so only the context is passed.
     const task_args_buf = [1]Air.Inst.Ref{Air.internedToRef(ctx_ty.toIntern())};
@@ -8313,7 +8313,7 @@ fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
 /// frame offset is derived from the alignment and `free` takes the recorded length, so user code
 /// could not supply a valid value anyway). The lookup goes through the field name rather than a
 /// hard-coded index, mirroring how the pass proves the head layout by name (`TaskHead.resolve`),
-/// so a reorder in `std.ztask` cannot silently move the guard.
+/// so a reorder in `std.co` cannot silently move the guard.
 fn zReservedFieldName(ip: *const InternPool, task_ty: InternPool.Index, field_index: u32) ?[]const u8 {
     const reserved_fields = [_][]const u8{ "entry", "alloc_align", "alloc_size", "state", "canceling" };
     const head = ip.loadStructType(task_ty);
@@ -8569,7 +8569,7 @@ fn zirZCtxInitArgsTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
 }
 
 /// z-dialect: `@Task()` -> task type-value (the type of *@Task(), for driver-side
-/// annotations). Pure type construction (instantiating std.ztask.Task, no runtime
+/// annotations). Pure type construction (instantiating std.co.Task, no runtime
 /// semantics), admitted at comptime/type bits (function signature annotations go through
 /// comptime type analysis; banning here would leave driver code typeless).
 fn zirZTaskTy(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.Inst.Ref {
@@ -9026,18 +9026,18 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     // expansion splices after the unwrap, before the first call.
     const file_scope = block.getFileScope(zcu);
     const ip = &zcu.intern_pool;
-    const str_ztask = try ip.getOrPutString(sema.gpa, pt.tid, "ztask", .no_embedded_nulls);
+    const str_co = try ip.getOrPutString(sema.gpa, pt.tid, "co", .no_embedded_nulls);
     const str_spawn_alloc = try ip.getOrPutString(sema.gpa, pt.tid, "spawn_alloc", .no_embedded_nulls);
     const std_file = (pt.doImport(file_scope, "std") catch {
-        return sema.fail(block, src, "the z dialect requires the standard library (std.ztask)", .{});
+        return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
     }).file;
     try pt.ensureFileAnalyzed(std_file);
     const std_ns = Type.fromInterned(zcu.fileRootType(std_file)).getNamespaceIndex(zcu);
-    const ztask_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_ztask)) orelse
-        return sema.fail(block, src, "std.ztask not found", .{});
-    const ztask_ns = try sema.analyzeAsType(block, src, ztask_ref);
-    const alloc_fn = (try sema.namespaceLookupVal(block, src, ztask_ns.getNamespaceIndex(zcu), str_spawn_alloc)) orelse
-        return sema.fail(block, src, "std.ztask.spawn_alloc not found", .{});
+    const co_ns_ref = (try sema.namespaceLookupVal(block, src, std_ns, str_co)) orelse
+        return sema.fail(block, src, "std.co not found", .{});
+    const co_ns_ty = try sema.analyzeAsType(block, src, co_ns_ref);
+    const alloc_fn = (try sema.namespaceLookupVal(block, src, co_ns_ty.getNamespaceIndex(zcu), str_spawn_alloc)) orelse
+        return sema.fail(block, src, "std.co.spawn_alloc not found", .{});
     // The alignment placeholder is 1, not 0: a zero would only become a valid alignment once the
     // pass rewrote it, and `Alignment.fromByteUnits` would assert on it if a refusal ever left the
     // call in place.
@@ -9056,7 +9056,7 @@ fn zirZSpawn(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.
     //    own default field values -- the very value a literal of that type with no field named
     //    would produce, including "missing struct field" for a field that declares no default
     //    (upstream's rule: a value is complete or it is an error). An absent root declaration
-    //    uses `std.ztask.DefaultContext`, which is zero sized, so the pass skips the store;
+    //    uses `std.co.DefaultContext`, which is zero sized, so the pass skips the store;
     //    getZContract already vetted the type, so it is always a struct here.
     //
     // Either way the decision is materialized here, before the fork and the join, so what it
@@ -29902,7 +29902,7 @@ fn failPrivateNamespaceDecl(
 
 /// z-dialect: look up one declaration of the compilation contract -- the root `ZContext`, its
 /// `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The contract has readers in different
-/// files: Sema at each z site, and `std.ztask.Task` inside the standard library. A name is
+/// files: Sema at each z site, and `std.co.Task` inside the standard library. A name is
 /// therefore either public or absent. The same-file accessibility rule is not enough: a private
 /// declaration would be visible to Sema when the z construct sits in the root file and invisible
 /// to the template, which would then disagree with Sema about the task head's payloads. A private

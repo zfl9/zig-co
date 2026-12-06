@@ -10,7 +10,7 @@ else, days apart), which is the signature of a rule that only lives in a reviewe
 The rule this gate enforces: a comment in the compiler sources states the rule itself -- which
 constraint, which clause, what goes wrong -- and never names a file under this repository's `docs/`.
 
-Scope: every `*.zig` under `src`, plus `lib/std/ztask.zig` (ours). Files
+Scope: every `*.zig` under `src`, plus `lib/std/co.zig` (ours). Files
 upstream shares are in scope too: the gate matches the basenames under `docs/`, which only this repo
 uses, so an upstream comment naming upstream's own documentation (`docs/LangRef.html`,
 `docs/protocol-v2`, ...) stays silent while a z comment pointing at a design doc does not.
@@ -41,7 +41,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "lib"))
 from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own marker)
 
 SRC_DIR = pathlib.Path("src")
-EXTRA_FILES = (pathlib.Path("lib/std/ztask.zig"),)
+EXTRA_FILES = (pathlib.Path("lib/std/co.zig"),)
 # An anchor: the biggest z-dialect file, and the one the rule was written for. If the glob or the root
 # is wrong, the scan comes back empty and every check passes, which is the failure mode this floor
 # exists to stop. Both are relative to the root being scanned, so a scratch tree handed to --root is

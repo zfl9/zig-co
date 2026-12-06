@@ -363,7 +363,7 @@ zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmana
 // Compilation-wide derived types, published by Sema during analysis and read after it. Most take
 // no lock; `z_task_ty` takes `comp.mutex` because codegen reads it. Each field's doc states its
 // publication order.
-/// z-dialect: the `std.ztask.DriveStatus` type (lazily evaluated once, shared by all z_fns).
+/// z-dialect: the `std.co.DriveStatus` type (lazily evaluated once, shared by all z_fns).
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). `getZTypes`
 /// publishes it under `comp.mutex`; the analysis thread reads the slot directly when it only needs
@@ -381,7 +381,7 @@ z_result_ty: InternPool.Index = .none,
 /// z-dialect: the `ResumeArg` contract type.
 z_resume_arg_ty: InternPool.Index = .none,
 /// z-dialect: the context type whose `init` and `on_finish` signatures Sema has validated
-/// (`std.ztask.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
+/// (`std.co.DefaultContext` when the root declares no `ZContext`). One context governs a compilation
 /// (`getZTypes` reads it from `zcu.root_mod`), so the single slot is the whole truth; the pass
 /// asserts it before filling in the zfn ABI, turning "Sema already checked" into a checked fact
 /// rather than a comment. Written on the sites that create, drive, suspend, or observe a task and

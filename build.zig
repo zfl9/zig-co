@@ -262,11 +262,11 @@ pub fn build(b: *std.Build) !void {
     // z fork: work/build.sh identifies the compiler with a fingerprint of the sources it is
     // compiled from, so that stage3's cache key follows its content instead of the
     // repository's history. Supplying the metadata skips the git lookup entirely; the base,
-    // including the +ztask marker, is unchanged.
-    const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+ztask.').");
+    // including the +co marker, is unchanged.
+    const opt_version_metadata = b.option([]const u8, "version-metadata", "Replace the build metadata git would supply (the part after '+co.').");
     const version_slice = if (opt_version_string) |version| version else v: {
-        const version_string = b.fmt("{d}.{d}.{d}+ztask", .{ zig_version.major, zig_version.minor, zig_version.patch });
-        // An empty metadata spells "0.15.2+ztask.", which `std.SemanticVersion.parse` rejects and
+        const version_string = b.fmt("{d}.{d}.{d}+co", .{ zig_version.major, zig_version.minor, zig_version.patch });
+        // An empty metadata spells "0.15.2+co.", which `std.SemanticVersion.parse` rejects and
         // `src/Builtin.zig` runs with `catch unreachable` -- a compiler that cannot compile anything.
         // `work/build.sh` refuses an empty fingerprint before it ever calls here; this guard covers
         // a direct `zig build -Dversion-metadata=`, which has no such caller.
@@ -293,7 +293,7 @@ pub fn build(b: *std.Build) !void {
             "--tags",   "--abbrev=9",
         }, &code, .Ignore) catch {
             // No tag in this fork's repo: fall back to `git rev-parse` for the
-            // commit hash, giving the dev version 0.15.2+ztask.<commit_hash>.
+            // commit hash, giving the dev version 0.15.2+co.<commit_hash>.
             const git_rev = b.runAllowFail(&[_][]const u8{
                 "git",
                 "-C",
@@ -312,7 +312,7 @@ pub fn build(b: *std.Build) !void {
 
         switch (mem.count(u8, git_describe, "-")) {
             0 => {
-                // Tagged release version (e.g. 0.10.0): 0.15.2+ztask (base already carries +ztask)
+                // Tagged release version (e.g. 0.10.0): 0.15.2+co (base already carries +co)
                 const version_string_nosuffix = b.fmt("{d}.{d}.{d}", .{ zig_version.major, zig_version.minor, zig_version.patch });
                 if (!mem.eql(u8, git_describe, version_string_nosuffix)) {
                     std.debug.print("Zig version '{s}' does not match Git tag '{s}'\n", .{ version_string, git_describe });
@@ -321,8 +321,8 @@ pub fn build(b: *std.Build) !void {
                 break :v version_string;
             },
             2 => {
-                // Untagged development build: 0.15.2+ztask.<commit_hash>.
-                // (Official format is -dev.N+hash; we use +ztask.<hash> build metadata
+                // Untagged development build: 0.15.2+co.<commit_hash>.
+                // (Official format is -dev.N+hash; we use +co.<hash> build metadata
                 // instead so that semver precedence equals upstream 0.15.2 and
                 // version checks like `patch == 2` keep passing.)
                 var it = mem.splitScalar(u8, git_describe, '-');

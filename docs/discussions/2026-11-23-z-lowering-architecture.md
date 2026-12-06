@@ -272,7 +272,7 @@ promotion / spill / placement"五行就是这张表。
 `FrameLayout` 有 16 处、`PlacementAudit` 有 11 处、`EmissionOrder` 有 3 处（`InstTable`/`UsersIndex`/
 `SpillAnalysis` 各 2–3 处）。它们不是"缺错误处理"：
 这些检查失败意味着**编译器两层对编译器自己造的程序说法不一致**，用户的程序改不掉，所以带不回去
-（`failure-handling.md` 的分桶表第 3 行）。`FrameLayout` 尤其：帧版式常量与 `lib/std/ztask.zig`
+（`failure-handling.md` 的分桶表第 3 行）。`FrameLayout` 尤其：帧版式常量与 `lib/std/co.zig`
 对齐，偏离即编译器自己的 bug。
 
 ### 5.2 `else => .escape` / `else => {}` / `return false`

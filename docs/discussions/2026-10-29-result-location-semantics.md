@@ -2,11 +2,11 @@
 
 > **适用范围**：当前树（上游 0.15.2 基线，fork 就地增量）的 stage3 编译器。源码路径相对仓库根；
 > 行号随上游漂移，复核以函数名和注释为锚点。
-> **测量口径**（2026-11-06，stage3 `0.15.2+ztask.a9cc21fe59bfdf4764b0d7febb58e76f649179b66e032c2d712be411f6a36af6`）：
+> **测量口径**（2026-11-06，stage3 `0.15.2+co.a9cc21fe59bfdf4764b0d7febb58e76f649179b66e032c2d712be411f6a36af6`）：
 > 机器码形态来自 `zig build-obj -femit-llvm-ir=...` 的 `-ODebug` / `-OReleaseSafe` / `-OReleaseFast` /
 > `-OReleaseSmall` 对比；语义用例在 Debug 下运行。本文的“整块拷贝”指完整聚合值的构造/写入，不把
 > 字段级的标量 coercion 算作一次整块拷贝。
-> **补充测量口径**（2026-11-17，stage3 `0.15.2+ztask.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
+> **补充测量口径**（2026-11-17，stage3 `0.15.2+co.5c5ac8934106de0276e97f22dc4c354bece9d6ade89d2266d81d28dfc1d03204`）：
 > 控制流转发一节（块 / `if` / `switch` / `for` / `while`）的读数来自同一个探针的 `--verbose-air` 与
 > `-ODebug` / `-OReleaseFast` LLVM IR；取地址／payload 捕获一节另用 `@typeName(@TypeOf(...))` 读指针
 > 类型，并看同一套 AIR。探针与列见文末“最小复现”。

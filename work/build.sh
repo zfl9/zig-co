@@ -115,7 +115,7 @@ SOURCE_STAMP="$(zig_co_source_stamp_path "$ZIG_SRC")"
 # with, which is right - it changes only on --full. The same value is written to the staleness
 # stamp below, so the binary's identity and what run.sh compares against cannot disagree.
 SOURCE_FP="$(zig_co_source_fingerprint "$ZIG_SRC")"
-# A trailing-dot version ("0.15.2+ztask.") is rejected by std.SemanticVersion.parse, which
+# A trailing-dot version ("0.15.2+co.") is rejected by std.SemanticVersion.parse, which
 # src/Builtin.zig runs with `catch unreachable` in every program this compiler builds, so an
 # empty fingerprint would produce a compiler that cannot compile anything. Fail loudly here
 # instead of emitting it.

@@ -42,7 +42,7 @@ from pins import run_pins  # noqa: E402 (sibling helper, located by its own mark
 RUN_ROOT = "work/log/gate-zcall-tail-cancel"
 
 VALUE = r"%[-A-Za-z$._0-9]+"
-TASK_TYPE = re.compile(r'^%"ztask\.Task\([^\n]*?\)" = type \{ ([^\n]*) \}$', re.M)
+TASK_TYPE = re.compile(r'^%"co\.Task\([^\n]*?\)" = type \{ ([^\n]*) \}$', re.M)
 LOAD_BOOL = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")\b")
 BR_COND = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([^\s,]+), label %([^\s,]+)")
 PROF = re.compile(r"!prof !(\d+)")
@@ -98,11 +98,11 @@ def cancel_field(ir: str) -> int:
     """The declaration index of the task head's boolean `canceling` field in the IR struct."""
     match = TASK_TYPE.search(ir)
     if match is None:
-        sys.exit("the IR holds no ztask.Task type definition: the task head shape changed")
+        sys.exit("the IR holds no co.Task type definition: the task head shape changed")
     fields = split_struct_fields(match.group(1))
     hits = [index for index, field in enumerate(fields) if field == "i1"]
     if len(hits) != 1:
-        sys.exit(f"the ztask.Task type has {len(hits)} i1 fields, expected exactly one (canceling): {fields}")
+        sys.exit(f"the co.Task type has {len(hits)} i1 fields, expected exactly one (canceling): {fields}")
     return hits[0]
 
 

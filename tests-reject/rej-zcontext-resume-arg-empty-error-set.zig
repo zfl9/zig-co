@@ -4,7 +4,7 @@
 // head's `.resuming` payload from the argument of `@resume`/`@cancel`, and the suspended body reads
 // it back. No expression forms an `error{}` argument, and a read of it is judged unreachable, so the
 // declaration would produce a task that can be neither resumed nor cancelled. The same predicate
-// (`Type.isNoReturn`) refuses `noreturn` here (`rej-ztask-resume-arg-noreturn.zig`); `void` or an
+// (`Type.isNoReturn`) refuses `noreturn` here (`rej-zcontext-resume-arg-noreturn.zig`); `void` or an
 // empty struct spells "no resume value" and keeps both operations usable.
 const std = @import("std");
 

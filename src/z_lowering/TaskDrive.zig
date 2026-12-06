@@ -85,7 +85,7 @@ const DriveInputs = struct {
     state_tag_ty: Type,
     result_ty: Type, // The root zfn's UserRet payload (what `.done` carries).
     entry_ty: Type, // Erased lowered zfn entry pointer (task `entry` field, spawn-written)
-    ctx_ty: Type, // ctx type (head field 0); std.ztask.DefaultContext when none is declared.
+    ctx_ty: Type, // ctx type (head field 0); std.co.DefaultContext when none is declared.
 };
 
 /// Decode the drive inputs (shared by resume/cancel; z instruction void + Bin{t,arg}). The caller
@@ -341,7 +341,7 @@ const DriveCallOperands = struct {
 /// `alignForward(S, A) = ((S - 1) | (A - 1)) + 1` and `S = @sizeOf(@Task())`. Reading a stored offset
 /// back would cost the same load but keep two definitions of the layout, and recomputing it from the
 /// frame type is impossible here: `@Task()` is one type per compilation
-/// (`std.ztask.Task(Context)` built from the root context), while a frame belongs
+/// (`std.co.Task(Context)` built from the root context), while a frame belongs
 /// to one zfn instantiation, so the head cannot name the frame it was allocated with. The or-shape
 /// needs no wrapping arithmetic: `A >= 1`, so `A - 1` cannot underflow.
 ///

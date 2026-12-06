@@ -7,7 +7,7 @@
 const std = @import("std");
 const settle_and_free = @import("lib/task.zig").settle_and_free;
 const Heap = @import("lib/Heap.zig");
-const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) std.ztask.DriveStatus;
+const Entry = *const fn (*anyopaque, *anyopaque, ?*anyopaque) std.co.DriveStatus;
 
 pub const ZContext = struct {
     pub const Result = u32;

@@ -4,7 +4,7 @@ pub const ZContext = struct {
     pub const Result = u32;
     pub const ResumeArg = void;
 };
-// zcall cancel propagation (ztask: `if (z_current()->is_canceled()) z__do_return()`):
+// zcall cancel propagation (C++ prototype: `if (z_current()->is_canceled()) z__do_return()`):
 // after the zcall callee finishes, the caller checks the *root* frame's canceled; if canceled it
 // finishes early, skipping the code after the zcall
 zfn leaf() u32 {

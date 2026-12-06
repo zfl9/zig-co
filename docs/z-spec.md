@@ -101,17 +101,17 @@ pub const ZContext = struct {
 
 #### 1.3.1 编译器按名发现的声明
 
-一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。契约的读者不只在 root 文件里：`Sema` 在每个 z 站点读取，`std.ztask.Task` 模板在标准库内读取，所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在 root 文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——两侧读同一个公开声明，头与 `Sema` 的类型推导才不会分叉。缺少名字才按下表取缺省；`std.ztask.Task` 模板按 `@hasDecl` 读两个类型名，两侧都按名、不按声明顺序。
+一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。契约的读者不只在 root 文件里：`Sema` 在每个 z 站点读取，`std.co.Task` 模板在标准库内读取，所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在 root 文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——两侧读同一个公开声明，头与 `Sema` 的类型推导才不会分叉。缺少名字才按下表取缺省；`std.co.Task` 模板按 `@hasDecl` 读两个类型名，两侧都按名、不按声明顺序。
 
 | 名字 | 缺省 | 编译器要求的形态 | 发现者 / 消费者 |
 |---|---|---|---|
-| `ZContext` | 无声明 ⇒ `std.ztask.DefaultContext`（两个类型均为 `void`，无钩子） | 编译根里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTypes`；其命名空间是下四项的查找范围 |
+| `ZContext` | 无声明 ⇒ `std.co.DefaultContext`（两个类型均为 `void`，无钩子） | 编译根里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTypes`；其命名空间是下四项的查找范围 |
 | `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | `pub` 类型声明；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；模板同名读取 |
 | `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | `pub` 类型声明；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；模板同名读取 |
 | `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`），不是空壳钩子 | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并把函数值与余下形参交给 spawn 头；第 4 个 `@spawn` 实参元组在分配后、首驱前转发给它 |
 | `on_finish` | 无该 decl ⇒ 不插入终态调用 | `pub` 普通函数 `fn (*@This(), *@Task()) void`：两参精确匹配，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并发布 nav + 指针类型；lowering pass 在每条终态路线上先提交 tag、再调它，之后不再访问 task（语义见 §5.1） |
 
-除了根声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会在 `std.ztask` 里按名取 `ztask`／`Task`／`DefaultContext`，但那是实现模板的锚点，不是用户可替换的钩子；钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。
+除了根声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点，不是用户可替换的钩子；钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。
 
 `Result` 与 `ResumeArg` 都跨帧边界：前者存在任务头的完成态里，后者由 driver 写进 payload 再被挂起体
 读回，所以两者都必须**能持有值**，zfn 自身的 user 返回值同理。两类拒绝，机理各一句话：
@@ -221,7 +221,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   构建配置补的前导参数（`zAbiHiddenStart` 只数 z hidden，不数 trace）。
 
 **分配与释放契约（判据）**：`@spawn` 的头与帧是**一次分配**（基址 = task 指针），分配与释放走
-`Allocator` 的 **raw 层**：`std.ztask.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
+`Allocator` 的 **raw 层**：`std.co.spawn_alloc` 用 `rawAlloc`、释放用 `rawFree`。理由与契约：
 - **为何 raw 层**：`rawAlloc`/`rawFree` 是 vtable 的直接转发（`Allocator.zig` `rawAlloc`/`rawFree`），vtable
   五槽非 optional ⇒ 任何分配器实现均有，**对实现方零额外负担**；而公开的 `alloc`/`alignedAlloc`/`free`/
   `destroy` 都要求 alignment 为**编译期常量**（`[]align(A) T` 携带承诺），本项目的分配对齐
@@ -240,7 +240,7 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
   backing allocator 同样如此调用）。
 - **与 `spawn_alloc` 的封装边界**：`spawn_alloc` 只补公开 API 的 `null → error.OutOfMemory` 转换；
   `@memset(undefined)` / `@alignCast` / `[]T` 包装均不做（随后即 store 头字段；alignment 记在头里）。
-- **释放入口**：`Task.free(allocator)`（库函数，`std.ztask.Task` 的方法）：`rawFree` 整块分配，
+- **释放入口**：`Task.free(allocator)`（库函数，`std.co.Task` 的方法）：`rawFree` 整块分配，
   长度取 `alloc_size`、对齐取 `alloc_align`，逐位回传；仅终态可释放（safety 构建断言
   `state ∈ {.done, .canceled}`，优化构建视为配对违反，与重驱终态同规则）。
 

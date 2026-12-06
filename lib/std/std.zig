@@ -105,8 +105,8 @@ pub const unicode = @import("unicode.zig");
 pub const valgrind = @import("valgrind.zig");
 pub const wasm = @import("wasm.zig");
 pub const zig = @import("zig.zig");
-/// z coroutine task-header template (used by Sema to synthesize `@Task()`; see `ztask.zig`).
-pub const ztask = @import("ztask.zig");
+/// z coroutine task-header template (used by Sema to synthesize `@Task()`; see `co.zig`).
+pub const co = @import("co.zig");
 pub const zip = @import("zip.zig");
 pub const zon = @import("zon.zig");
 pub const start = @import("start.zig");

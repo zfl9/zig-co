@@ -74,7 +74,7 @@
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | 手工 `work/gates/check-c-opt-flags.sh` ✓ |
 | `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/gates/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 ✓ | `./work/run-unit.sh` ✓ |
-| `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/ztask.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
+| `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
 **新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + lowering pass ✓

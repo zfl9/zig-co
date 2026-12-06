@@ -722,21 +722,21 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 **版本格式**（semver build metadata，`+` 后不参与优先级比较）：
 
 ```
-release：0.15.2+ztask
-  zig2（bootstrap）：0.15.2+ztask.<commit_hash>
-  stage3（测试对象）：0.15.2+ztask.<source_fingerprint>
+release：0.15.2+co
+  zig2（bootstrap）：0.15.2+co.<commit_hash>
+  stage3（测试对象）：0.15.2+co.<source_fingerprint>
 ```
 
 - **patch 跟随上游**（不改上游版本号）：程序检查 `patch == 2`、
   `zig_version.order(上游) == .eq` 等均可通过——兼容性最优。
-- **+ztask 标识 fork**：官方 dev 用 `-dev.N+hash`（pre-release，排序低于
-  上游，可能被版本检查误拒）；我们用 `+ztask.<metadata>`（build metadata，
+- **+co 标识 fork**：官方 dev 用 `-dev.N+hash`（pre-release，排序低于
+  上游，可能被版本检查误拒）；我们用 `+co.<metadata>`（build metadata，
   与上游排序相等）——避免 pre-release 语义差异，兼容性更好。
 - **metadata 随产物性质不同**：`+` 后参与缓存键，所以它必须跟随
   **该二进制自身的内容**而非仓库历史：zig2 只在 `--full` 时改变 → 用 commit
   hash；stage3 每次编辑编译器源码即改变 → 用源码指纹（`work/lib/source-stamp.sh`
   的 `zig_co_source_fingerprint`，与陈旧检查同源）。
-- **缓存隔离**：cache manifest 以版本串为键，+ztask 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
+- **缓存隔离**：cache manifest 以版本串为键，+co 后缀与上游/自家旧版区分，防撞键复用旧缓存条目。
 - **缓存位置**：全部落在项目内，按“什么使之失效”分组（树、预算与裁剪见 §1.1）。构建缓存的失效点是
   **zig2** 变化，测试缓存是 **stage3** 变化；`run.sh` 的版本戳守卫在 stage3 变化时整删自用缓存，
   两者同处会把增量构建缓存连带删掉。清理一律**整删**，旋钮是 §4.3 的九条 `*_CACHE_MB`。
@@ -1092,7 +1092,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **领域词不等于行话**：`decode`、`site`、`spawn`、`drive`、`segment`（以及已退役的 `segment number`）、编译器规则名里的 `arity`，先查 glossary/上游用法；能定义就定义，不为了“更直白”全量替换。
 - **上下文已限定角色时不加限定词**：`TaskHead.result_ty` 不写成 `task_result_ty`；`Key.TypeTuple.aligns`、`TupleTypeInit.field_aligns`、`FrameLayout.aligns` 各自的所有者已经说明角色，不要合并成一套新词。
 - **家族规则可以是有意的例外**：`FrameLayout` 的 append 单位是 slot，所以 `appendPcSlot` / `appendParamSlot` / `appendLocalSlot` / `appendChildSlot` 整族带 `Slot`；这是消除“append 的是 slot 还是 frame/body”的角色歧义，不是为对称而对称。除此之外仍按“限定词只为消除歧义”，不要因为这一族就机械扩散。
-- **公开/上游名字不内改**：公开 z 语法、`std.ztask` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
+- **公开/上游名字不内改**：公开 z 语法、`std.co` ABI、上游已有标识符和 ZIR/AIR tag 的拼法，不因内部风格偏好而改；`zcall` 与 `z_call` 的分层是例子。
 - **不要按词替换测试名**：`arity` 从测试名/注释退场（文件名用既有的 `arg-count` token，用户报文用 `argument count`），不是允许把 `rej-spawn-arity` 机械改成 `...arg-count` 而不看断言。测试名必须描述断言；断言与名字冲突时先停手。
 - **读数不随改名重写**：讨论档里的测量读数保留各自的水线；改名只动名字、路径与机制描述，
   不把旧读数“更新”成今天复测的数字（要复测就整段替换并标新水线）。以改名为主题的审查档

@@ -402,7 +402,7 @@ def cmd_metrics(args):
     return measure(logdir)
 
 
-FRAME_RE = re.compile(r"@ztask\.spawn_alloc\((?:[^()]|\([^()]*\))*?, i64 (\d+), i64 (\d+)\)")
+FRAME_RE = re.compile(r"@co\.spawn_alloc\((?:[^()]|\([^()]*\))*?, i64 (\d+), i64 (\d+)\)")
 DEFINE_RE = re.compile(r"^define .*@([^\s(]+)\(")
 
 

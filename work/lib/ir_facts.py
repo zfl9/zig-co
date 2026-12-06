@@ -147,7 +147,7 @@ def load_result_is_read(body: str, load_line: str) -> bool:
 # The cancel guard: a field pointer into the Task type, loaded as `i1`, then branched with the
 # canceling prong first. The true target is the cleanup body the guard enters.
 TASK_GEP = re.compile(
-    r'^\s*(' + VALUE + r') = getelementptr inbounds %"ztask\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+"
+    r'^\s*(' + VALUE + r') = getelementptr inbounds %"co\.Task\([^"]*\)", ptr ' + VALUE + r", i32 0, i32 \d+"
 )
 CANCEL_LOAD = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")")
 CANCEL_BRANCH = re.compile(

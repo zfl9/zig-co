@@ -621,7 +621,7 @@ def irv(ctx: Fixtures):
 def docref(ctx: Fixtures):
     _files(ctx, {
         "docs/design.md": "",
-        "lib/std/ztask.zig": "",
+        "lib/std/co.zig": "",
         "src/z_lowering.zig": "pub const lowerFnBody = 1;\n",
         "src/injected.zig": "// see docs/design.md for the rule\npub const x = 1;\n",
     })

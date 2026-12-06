@@ -157,7 +157,7 @@ const SpawnSite = struct {
     /// a field name `TaskHead.resolve` proves), so the family stays spelled the way the ABI spells
     /// it. It never means the `.alloc` instruction, which no spawn expansion appends.
     alloc_ref: Air.Inst.Ref,
-    /// First argument word of the `.call` that produced the allocation: `std.ztask.spawn_alloc`'s
+    /// First argument word of the `.call` that produced the allocation: `std.co.spawn_alloc`'s
     /// three arguments are the allocator Sema resolved and the two placeholders (`size = 0`,
     /// `align = 1`) the expansion fills once the frame is measured. Storing the args' start rather
     /// than the payload's keeps the writes off `Air.Call`'s header width.

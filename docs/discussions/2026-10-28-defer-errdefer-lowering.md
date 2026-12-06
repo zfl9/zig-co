@@ -4,7 +4,7 @@
 > 调研期间未改编译器源码。
 >
 > **口径**：x86_64-linux，`./zig build-obj -OReleaseFast`（LLVM 后端）。读数采集于 2026-11-05，
-> 源码 HEAD `1d09a7d5`，stage3 指纹 `0.15.2+ztask.e3270105`（`./zig version`）。数字随编译器
+> 源码 HEAD `1d09a7d5`，stage3 指纹 `0.15.2+co.e3270105`（`./zig version`）。数字随编译器
 > 版本、目标与优化级别变化；重测时整段替换，不要逐条修补。
 >
 > **IR 口径**：`--verbose-llvm-ir` 写的是**未优化**模块（`--help` 原文 "unoptimized LLVM IR"），

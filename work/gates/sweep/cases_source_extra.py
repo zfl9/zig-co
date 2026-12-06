@@ -254,7 +254,7 @@ def source_ast_stock(ctx: Fixtures):
 
 @case
 def source_ast_fork(ctx: Fixtures):
-    script = ctx.write_script("zig", "#!/bin/sh\necho \"0.15.2+ztask.deadbeef\"\n")
+    script = ctx.write_script("zig", "#!/bin/sh\necho \"0.15.2+co.deadbeef\"\n")
     return ExpectGreen(ctx.command(ctx.tools.parent / "source-ast/run.sh", "version",
                                    env={"ZIG_CO_ZIG": str(script)}))
 

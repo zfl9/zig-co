@@ -51,7 +51,7 @@ parsing.
 `-femit-llvm-ir` writes the optimized module, which is the only reading that answers "did it
 inline". `--verbose-llvm-ir` writes the unoptimized module and shows a call in every arm.
 
-## Readings (2026-11-07, source stamp `9ea7b1d7`, compiler `0.15.2+ztask`)
+## Readings (2026-11-07, source stamp `9ea7b1d7`, compiler `0.15.2+co`)
 
 | arm | optimized IR |
 |---|---|

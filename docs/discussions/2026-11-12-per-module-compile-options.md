@@ -4,7 +4,7 @@
 > 从命令行进入 `Package.Module` 之后，究竟在编译管线的哪一层生效。**本文是取证与结论记录，不作判据**：
 > 现行行为以源码为准，语义权威是 `docs/z-spec.md`，纪律与命名是 `docs/conventions.md`。
 >
-> 基线：本树 stage3 `0.15.2+ztask.…`，上游 `.git-upstream` 的 `Release 0.15.2`（`e4cbd752`）。
+> 基线：本树 stage3 `0.15.2+co.…`，上游 `.git-upstream` 的 `Release 0.15.2`（`e4cbd752`）。
 > 行为结论按源码复核，两棵树的相关代码一致；6.1、6.4、6.5、6.6 的失败形态另在上游二进制上复跑过
 > （差异处已在正文点名）。因此本文描述的是 Zig 0.15.2 族的设计，不是本 fork 的差异；本 fork 的
 > backend/linker 裁剪不改变任何一条落点归属。

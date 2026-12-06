@@ -1,6 +1,6 @@
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
-// @task(): the root frame pointer (ztask's z_current -- the whole execution chain shares the root frame;
+// @task(): the root frame pointer (the C++ prototype's z_current -- the whole execution chain shares the root frame;
 // even inside a nested leaf it returns the root, not its own child frame)
 var seen_leaf: usize = 0;
 var seen_parent: usize = 0;

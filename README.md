@@ -1,7 +1,7 @@
-# zig-co：给 zig 0.15.2 添加 ztask 语义（zfn / zcall / @yield / @spawn）
+# zig-co：给 zig 0.15.2 添加 co 语义（zfn / zcall / @yield / @spawn）
 
 本仓是 zig 0.15.2 的 fork（vendor 基线 `15a2fd51`），在 **AIR 层自研状态机 lowering**，为语言加上
-**ztask 风格的协作式并发原语**：`zfn`（可挂起函数，值类型帧，零栈外分配；`@spawn` 时堆分配 `Task`）、
+**co（coroutine）风格的协作式并发原语**：`zfn`（可挂起函数，值类型帧，零栈外分配；`@spawn` 时堆分配 `Task`）、
 `@yield`（挂起点，返回事件）、`zcall`（同栈嵌套调用，子帧内联进父帧），
 以及 `@spawn` / `@resume` / `@cancel` / `@Task` / `@task`。
 
@@ -66,7 +66,7 @@
 
 | 落点 | 是什么 |
 |---|---|
-| `src/`、`lib/`、`build.zig`、`CMakeLists.txt` | **上游 0.15.2 源码树**，就地修改；z 方言本体在 `src/z_lowering.zig` + `src/z_lowering/` 与 `lib/std/ztask.zig` |
+| `src/`、`lib/`、`build.zig`、`CMakeLists.txt` | **上游 0.15.2 源码树**，就地修改；z 方言本体在 `src/z_lowering.zig` + `src/z_lowering/` 与 `lib/std/co.zig` |
 | `build/` | 构建产物（stage3 编译器在 `build/stage3/bin/zig`；派生目录，不入 git） |
 | `test/`、`doc/`、`tools/`、`ci/`、`cmake/`、`stage1/` | 上游自带（`test/` 是上游测试套件，与下面的 `tests*/` 无关；`tools/` 是上游构建工具） |
 | `.github-upstream/`、`README-upstream.md` | 上游原件，已让位给本仓的 `.github/` 与 `README.md`；此处内容不改，GitHub 不加载 |

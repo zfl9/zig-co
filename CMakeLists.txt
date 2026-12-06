@@ -42,10 +42,10 @@ set(ZIG_VERSION_MINOR 15)
 # z fork version policy:
 #   - patch tracks upstream (upstream version numbers untouched, keeping compatibility:
 #     programs checking patch==2 still pass)
-#   - the fork is marked by +ztask build metadata only (ztask = the coroutine runtime in
-#     lib/std/ztask.zig, which the z_ prefix naming also comes from): release = 0.15.2+ztask
+#   - the fork is marked by +co build metadata only (co = the coroutine extension whose
+#     std-side ABI is lib/std/co.zig; the z_ prefix names the dialect's syntax): release = 0.15.2+co
 #   - past the + is build metadata, excluded from semver precedence (sorts equal to upstream 0.15.2)
-#   - cache isolation: the cache manifest keys on the version string, and the +ztask suffix
+#   - cache isolation: the cache manifest keys on the version string, and the +co suffix
 #     keeps it apart from upstream/older builds
 # The metadata names whichever artifact the compiler was built from: a commit hash for
 # zig1/zig2, which change only on a full bootstrap, and a fingerprint of src/, lib/std/ and
@@ -60,7 +60,7 @@ set(ZIG_VERSION_PATCH 2)
 set(ZIG_VERSION "" CACHE STRING "Override Zig version string. Default is to derive it in build.zig at build time.")
 
 if("${ZIG_VERSION}" STREQUAL "")
-    set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+ztask")
+    set(RESOLVED_ZIG_VERSION "${ZIG_VERSION_MAJOR}.${ZIG_VERSION_MINOR}.${ZIG_VERSION_PATCH}+co")
     find_program(GIT_EXE NAMES git NAMES_PER_DIR)
     # Note: the fork vendors upstream's tree in place, so this source dir IS the repository root:
     # the lookups below stay path-relative (`-C ${PROJECT_SOURCE_DIR}`, `--absolute-git-dir`) and
@@ -89,18 +89,18 @@ if("${ZIG_VERSION}" STREQUAL "")
             ERROR_QUIET)
         if(EXIT_STATUS EQUAL "0")
             if(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)$")
-                # Tagged release version: 0.15.2+ztask (base already carries +ztask; keep as is)
+                # Tagged release version: 0.15.2+co (base already carries +co; keep as is)
                 set(GIT_TAG ${CMAKE_MATCH_1})
-                # CMake VERSION_EQUAL cannot parse the +ztask suffix (it would misjudge unequal);
+                # CMake VERSION_EQUAL cannot parse the +co suffix (it would misjudge unequal);
                 # strip it before comparing
                 string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
                 if(NOT GIT_TAG VERSION_EQUAL RESOLVED_ZIG_VERSION_NOSUFFIX)
                     message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) does not match Git tag (${GIT_TAG}).")
                 endif()
             elseif(GIT_DESCRIBE MATCHES "^v?([0-9]+\\.[0-9]+\\.[0-9]+)-([0-9]+)-g(.+)$")
-                # Untagged dev build: 0.15.2+ztask.<commit_hash> (the old -dev.N+hash switches to
+                # Untagged dev build: 0.15.2+co.<commit_hash> (the old -dev.N+hash switches to
                 # build-metadata form -- official -dev.N is a pre-release sorting below upstream
-                # 0.15.2, which version checks could wrongly reject; +ztask.<hash> skips ordering
+                # 0.15.2, which version checks could wrongly reject; +co.<hash> skips ordering
                 # for best compatibility)
                 set(GIT_TAG ${CMAKE_MATCH_1})
                 set(GIT_COMMIT ${CMAKE_MATCH_3})
