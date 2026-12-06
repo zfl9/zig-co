@@ -15,11 +15,18 @@ standalone; the plan marks them `legacy` and the engine compiles them exactly as
 The plan is a tab-separated file consumed by work/run.sh:
 
     # case<TAB>unit_path<TAB>unit<TAB>run_arg
+    # mode-scope: -OReleaseFast excludes 1 case(s): resume-after-done-panics
     basic-yield<TAB>tests/basic-yield.zig<TAB>basic-yield<TAB>-
     nested-2level<TAB>tests/.z-batch-<hash>.zig<TAB>batch-<hash><TAB>nested-2level
 
 `run_arg` is `-` for a legacy unit (run the binary with no arguments). A batch unit receives the
 case name, which is what its generated `main` dispatches on.
+
+A case that declares `// mode-scope: safety-only` is left out of the plan entirely when the matrix
+compiles with runtime safety off: it cannot hold there, so compiling it would spend a unit slot on
+an expected red. The header line above states what was left out, and the engine prints it next to
+the summary so a smaller total is never silent. `--no-batch` emits one legacy unit per case so the
+per-case log instruments keep their shape while the same classification and scope rules apply.
 
 The classifier is deliberately conservative. It batches a case only when its `ZContext` body
 consists solely of `Result` and `ResumeArg` declarations whose types are canonical/interned, when
@@ -48,6 +55,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
 sys.path.insert(0, str(Path(__file__).resolve().parent / "source-ast"))
 
 from repo import REPO_ROOT, anchor  # noqa: E402
+from mode_scope import MODES, ModeScopeError, read as read_mode_scope, safety_on  # noqa: E402
 from strip_comments import strip_comments  # noqa: E402
 from zig_source_ast_client import (  # noqa: E402
     SourceAstError,
@@ -213,7 +221,12 @@ def classify(path: Path, record, source: SourceText) -> dict:
         "unit_key": None,
         "context": None,
         "main_returns_error": False,
+        "scope": "all",
     }
+    try:
+        result["scope"] = read_mode_scope(text, str(path))
+    except ModeScopeError as error:
+        sys.exit(f"cannot read the case's mode scope: {error}")
     mains = [function for function in record["functions"] if function["name"] == "main"]
     if len(mains) != 1:
         return result
@@ -348,7 +361,7 @@ def relative_to_repo(path: Path) -> str:
     return path.resolve().relative_to(REPO_ROOT).as_posix()
 
 
-def build_plan(root_dir: Path) -> tuple[list[dict], dict[str, list[dict]]]:
+def build_plan(root_dir: Path) -> list[dict]:
     if not root_dir.is_dir():
         sys.exit(f"case directory not found: {root_dir}")
     files = sorted(
@@ -373,13 +386,31 @@ def build_plan(root_dir: Path) -> tuple[list[dict], dict[str, list[dict]]]:
         if case["name"] in names:
             sys.exit(f"duplicate case name {case['name']}: {names[case['name']]} and {case['path']}")
         names[case["name"]] = case["path"]
+    return cases
+
+
+def select_cases(cases: list[dict], mode: str) -> tuple[list[dict], list[dict]]:
+    """Split the corpus into the cases this mode runs and the ones it cannot hold.
+
+    A safety-only case is excluded only when runtime safety is off. It is not merely pointless
+    there: the check it pins may be compiled out, so the case would report the absence of the
+    feature it exists to prove, once per release run.
+    """
+    if safety_on(mode):
+        return list(cases), []
+    selected = [case for case in cases if case["scope"] != "safety-only"]
+    excluded = [case for case in cases if case["scope"] == "safety-only"]
+    return selected, excluded
+
+
+def group_cases(cases: list[dict]) -> dict[str, list[dict]]:
     groups: dict[str, list[dict]] = {}
     for case in cases:
         if case["kind"] == "batch":
             groups.setdefault(case["unit_key"], []).append(case)
     for group in groups.values():
         group.sort(key=lambda item: item["name"])
-    return cases, groups
+    return groups
 
 
 def write_batch_roots(root_dir: Path, groups: dict[str, list[dict]]) -> dict[str, str]:
@@ -394,46 +425,82 @@ def write_batch_roots(root_dir: Path, groups: dict[str, list[dict]]) -> dict[str
     return units
 
 
-def plan_lines(cases: list[dict], units: dict[str, str]) -> str:
+def plan_lines(
+    cases: list[dict],
+    units: dict[str, str],
+    mode: str,
+    excluded: list[dict],
+    no_batch: bool,
+) -> str:
     rows = [PLAN_HEADER]
+    if excluded:
+        names = " ".join(sorted(case["name"] for case in excluded))
+        rows.append(f"# mode-scope: -O{mode} excludes {len(excluded)} case(s): {names}")
     for case in sorted(cases, key=lambda item: item["name"]):
-        if case["kind"] == "batch":
+        if no_batch or case["kind"] == "legacy":
+            rows.append(f"{case['name']}\t{relative_to_repo(case['path'])}\t{case['name']}\t-")
+        else:
             unit = units[case["unit_key"]]
             root = relative_to_repo(case["path"].parent / root_name(unit))
             rows.append(f"{case['name']}\t{root}\t{unit}\t{case['name']}")
-        else:
-            rows.append(f"{case['name']}\t{relative_to_repo(case['path'])}\t{case['name']}\t-")
     return "\n".join(rows) + "\n"
 
 
-def check(cases: list[dict], groups: dict[str, list[dict]], units: dict[str, str]) -> int:
+def check(cases: list[dict]) -> int:
+    """Validate classification, the scope split and plan accounting for every mode.
+
+    The split is checked for all four modes here, not only the one this invocation would run
+    with: an exclusion that is right in Debug and wrong in ReleaseFast is exactly the defect the
+    directive can introduce, and the gate has no other place to see it.
+    """
     names: set[str] = set()
     for case in cases:
         if case["name"] in names:
             print(f"FAIL duplicate case name: {case['name']}", file=sys.stderr)
             return 1
         names.add(case["name"])
-    for key, group in groups.items():
-        if not group:
-            print(f"FAIL empty batch group: {key}", file=sys.stderr)
+    for mode in MODES:
+        selected, excluded = select_cases(cases, mode)
+        groups = group_cases(selected)
+        units = {key: unit_id(key) for key in groups}
+        expected = [
+            case for case in cases if case["scope"] == "safety-only" and not safety_on(mode)
+        ]
+        if sorted(case["name"] for case in excluded) != sorted(
+            case["name"] for case in expected
+        ):
+            print(f"FAIL {mode}: the excluded set differs from the safety-only corpus", file=sys.stderr)
             return 1
-        for case in group:
-            if case["unit_key"] != key:
-                print(f"FAIL {case['name']} is filed under {key}", file=sys.stderr)
+        if len(selected) + len(excluded) != len(cases):
+            print(f"FAIL {mode}: selected + excluded != total", file=sys.stderr)
+            return 1
+        for key, group in groups.items():
+            if not group:
+                print(f"FAIL empty batch group in {mode}: {key}", file=sys.stderr)
                 return 1
-    legacy = [case for case in cases if case["kind"] == "legacy"]
-    batch_cases = sum(len(group) for group in groups.values())
-    if batch_cases + len(legacy) != len(cases):
-        print("FAIL accounting: batch + legacy != total", file=sys.stderr)
-        return 1
-    for unit in units.values():
-        if not re.fullmatch(r"batch-[0-9a-f]{16}", unit):
-            print(f"FAIL malformed unit id: {unit}", file=sys.stderr)
+            for case in group:
+                if case["unit_key"] != key:
+                    print(f"FAIL {case['name']} is filed under {key} in {mode}", file=sys.stderr)
+                    return 1
+        legacy = [case for case in selected if case["kind"] == "legacy"]
+        batch_cases = sum(len(group) for group in groups.values())
+        if batch_cases + len(legacy) != len(selected):
+            print(f"FAIL {mode}: batch + legacy != total", file=sys.stderr)
             return 1
+        for unit in units.values():
+            if not re.fullmatch(r"batch-[0-9a-f]{16}", unit):
+                print(f"FAIL malformed unit id: {unit}", file=sys.stderr)
+                return 1
+    selected, _ = select_cases(cases, "Debug")
+    groups = group_cases(selected)
+    legacy = len(selected) - sum(len(group) for group in groups.values())
     print(
-        f"case-batches: {len(cases)} cases -> {len(groups) + len(legacy)} units "
-        f"({len(groups)} batch, {len(legacy)} legacy); OK"
+        f"case-batches: {len(selected)} cases -> {len(groups) + legacy} units "
+        f"({len(groups)} batch, {legacy} legacy); OK"
     )
+    marked = sorted(case["name"] for case in cases if case["scope"] == "safety-only")
+    if marked:
+        print(f"mode-scope: {len(marked)} safety-only case(s): {' '.join(marked)}")
     return 0
 
 
@@ -446,9 +513,22 @@ def main(argv: list[str]) -> int:
     )
     parser.add_argument("--plan", help="write the TSV plan here (required unless --check)")
     parser.add_argument(
+        "--optimize-mode",
+        choices=MODES,
+        help="optimize mode the plan is generated for; it decides which safety-only cases are "
+        "left out (required unless --check)",
+    )
+    parser.add_argument(
+        "--no-batch",
+        action="store_true",
+        help="emit one legacy unit per case so every case keeps its own compile log, instead of "
+        "grouping compatible contexts",
+    )
+    parser.add_argument(
         "--check",
         action="store_true",
-        help="validate the classification and plan construction without writing anything",
+        help="validate the classification, the scope split and the plan accounting without "
+        "writing anything",
     )
     parser.add_argument(
         "--gc",
@@ -459,15 +539,17 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     root_dir = anchor(args.root_dir)
-    cases, groups = build_plan(root_dir)
+    cases = build_plan(root_dir)
     if args.check:
-        # Unit ids are a pure function of the key, so the check does not need to write roots.
-        units = {key: unit_id(key) for key in groups}
-        return check(cases, groups, units)
+        return check(cases)
 
+    if not args.optimize_mode:
+        parser.error("--optimize-mode is required when writing a plan")
     if not args.plan:
         parser.error("--plan is required unless --check is given")
-    units = write_batch_roots(root_dir, groups)
+    selected, excluded = select_cases(cases, args.optimize_mode)
+    groups = {} if args.no_batch else group_cases(selected)
+    units = write_batch_roots(root_dir, groups) if groups else {}
     if args.gc:
         keep = {root_name(unit) for unit in units.values()}
         # Everything the generator can leave behind, not only the roots: a run killed between the
@@ -478,16 +560,19 @@ def main(argv: list[str]) -> int:
             if not stale.is_file() or stale.name in keep:
                 continue
             stale.unlink()
-    plan = plan_lines(cases, units)
+    plan = plan_lines(selected, units, args.optimize_mode, excluded, args.no_batch)
     plan_path = anchor(args.plan)
     if not plan_path.parent.is_dir():
         sys.exit(f"plan directory does not exist: {plan_path.parent}")
     write_if_changed(plan_path, plan)
-    batch_cases = sum(len(group) for group in groups.values())
-    legacy = len(cases) - batch_cases
+    legacy = len(selected) - sum(len(group) for group in groups.values())
+    scope_note = ""
+    if excluded:
+        names = " ".join(sorted(case["name"] for case in excluded))
+        scope_note = f", mode-scope: -O{args.optimize_mode} excludes {len(excluded)} ({names})"
     print(
-        f"case-batches: {len(cases)} cases -> {len(groups) + legacy} units "
-        f"({len(groups)} batch, {legacy} legacy)"
+        f"case-batches: {len(selected)} cases -> {len(groups) + legacy} units "
+        f"({len(groups)} batch, {legacy} legacy){scope_note}"
     )
     return 0
 

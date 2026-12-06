@@ -174,8 +174,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
   **“想拿一个新的总数报数”不是理由**——报数口径 = **上一轮全量 + 本轮 keyword 子集**。
 - **批量 unit 的编译面是 unit，不是 case**：`run-tests.sh` 把同一 `ZContext` 契约的用例编成一个
   unit；keyword 只筛运行，**不改编译面**——同 unit 任一 case 编译失败会报给被选中的 case。要逐例编译 /
-  隔离排障用 `ZIG_CO_NO_BATCH=1`。**它不是第二遍水线**（用户裁定 2026-11-09）：全量矩阵只跑批量
-  这一遍，plan+batch 的加速就是为了让全量只付一次编译；该变量只留给逐例日志仪器
+  隔离排障用 `ZIG_CO_NO_BATCH=1`（生成器改出逐例 plan，分类与 mode-scope 规则仍是同一套）。
+  **它不是第二遍水线**（用户裁定 2026-11-09）：全量矩阵只跑批量这一遍，plan+batch 的加速就是
+  为了让全量只付一次编译；该变量只留给逐例日志仪器
   （frame-bytes／corpus-footprint／loop-census）与 keyword 隔离排障。编译预算按 unit 计
   （`ZIG_CO_RUN_COMPILE_TIMEOUT`，默认按优化档推导：Debug 60s，三档 Release 120s），不是按 case；运行预算仍按 case。
 - **迭代途中抽样，收口时一次全量**：同一个主题的多步改动（即使动的是 `src/`）不必每步跑全量——
@@ -391,6 +392,13 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
   `--gc` 只允许手工或持有套件锁时清理陈旧根。`tests/lib/` 只放用例 import 的共享模块
   （批量根用的 `batch.zig`、泄露检查堆 `Heap.zig`）；生成器与引擎只扫 `tests/*.zig`，不会把
   helper 当用例。
+- **发布档缺席靠用例自己的注解，不靠白名单**：用例在注释里写 `// mode-scope: safety-only`，就表示它
+  只在 runtime safety 打开的档位成立（Debug／ReleaseSafe）；safety 关掉的两档（ReleaseFast／
+  ReleaseSmall）里它 pin 的检查已被编译掉，生成器把它整例移出 plan（不编译、不运行），plan 头行与
+  矩阵摘要都列出被排除的用例，total 变小不静默。注解必须是整行注释、取值闭集，拼错或重复即 fail-fast；
+  维度是 safety 而不是“release”，所以 ReleaseSafe 照跑。门 `mode-scope` 对每个带注解的用例双向
+  对账：Debug 必须 PASS，`-OReleaseFast` 必须编译通过并 RUNFAIL——哪天真成立就删注解，不许把排除
+  表养长。`tests-reject/`、`tests-bug/`、`tests-probe/` 不得带这条注解：没有读者，带了就是假声明。
 
 ## 4. 日志与取证纪律
 
@@ -540,7 +548,7 @@ lowering pass 的 `emittedBodyFailure(.exit_pair, "native_ret={d}", .{...})`（�
 |---|---|---|
 | `ZIG_CO_SUITE_DIR` / `ZIG_CO_SUITE_MODE` | 由薄壳设 | 薄壳→引擎的契约：语料目录（`tests`/`tests-reject`/…）与 `forward`/`reverse` |
 | `ZIG_CO_SUITE_PLAN` | 未设 | 可选的 `case -> unit -> run_arg` TSV；设置时每个 unit 编译一次、每个 case 单独跑，未设时保持一文件一用例的旧行为 |
-| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 跳过批量生成，按一文件一用例编译；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它。**不是全量水线的第二遍**（§2；用户裁定 2026-11-09） |
+| `ZIG_CO_NO_BATCH` | 未设 | `=1` 时 `run-tests.sh` 让生成器出逐例 plan（unit=case），不做批量分组；逐例日志仪器（frame-bytes／corpus-footprint／loop-census）用它取得逐例 compile log，keyword 隔离排障也用它。**不是全量水线的第二遍**（§2；用户裁定 2026-11-09） |
 | `ZIG_CO_RUN_JOBS` | 半核，2..16 | 并发槽位（`-jN` 也改它）；每个编译自身已开线程，默认不再叠满核心 |
 | `ZIG_CO_RUN_COMPILE_TIMEOUT` | `60`（Debug）／`120`（三档 Release） | 单次编译（一个 unit，可含多例）墙钟上限（秒）；默认值由 `lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导，显式设置优先 |
 | `ZIG_CO_RUN_TIMEOUT` | `10` | 单例运行上限（秒；协程成本探针用 300） |

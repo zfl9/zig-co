@@ -34,6 +34,10 @@ value_container_load_cleanup
 value_container_load_cleanup_refused
 alloc_load_ir
 alloc_load_preheader
+mode_scope_marker
+mode_scope_typo
+mode_scope_duplicate
+mode_scope_near_miss
 annot
 dup
 borrow

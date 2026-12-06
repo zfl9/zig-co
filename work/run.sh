@@ -579,6 +579,11 @@ UNIT_TOTAL=${#JOB_UNITS[@]}
 # filter is an OR of substrings, so an empty match means the intended cases were not found.
 if [ "$CASE_TOTAL" -eq 0 ]; then
     echo "ERROR: no cases matched in $DIR/ (filter: ${FILTER_ARGS[*]:-<none>})" >&2
+    # A case the optimize mode excluded is absent from the plan, so the filter cannot match it.
+    # Naming the exclusion here keeps that answer distinct from a misspelled keyword.
+    if [ -f "$RUN_DIR/case-plan.tsv" ]; then
+        grep -h '^# mode-scope:' "$RUN_DIR/case-plan.tsv" >&2 || true
+    fi
     echo "  the filter is an OR of substrings; check the keywords before reading this as green." >&2
     exit 2
 fi
@@ -587,6 +592,12 @@ echo "=== $SHORT matrix start: $CASE_TOTAL cases in $UNIT_TOTAL units, $JOBS slo
 # flags that produced it (e.g. --verbose-llvm-ir dumps the whole module into every .c.log), and a
 # TIMEOUT is only readable next to the budget it exceeded.
 echo "--- compile flags: ${ZFLAGS[*]:-<none>} (optimize mode: $OPT_MODE, unit compile budget: ${CC_T}s) ---"
+# The plan says which cases the optimize mode left out. Printing it here keeps a smaller total
+# readable next to the summary it explains, instead of leaving it in the generator's stdout, which
+# runs before this engine's transcript exists.
+if [ -f "$RUN_DIR/case-plan.tsv" ]; then
+    grep -h '^# mode-scope:' "$RUN_DIR/case-plan.tsv" 2>/dev/null || true
+fi
 
 declare -A CNT=([pass]=0 [reject]=0 [compiled]=0 [runfail]=0 [timeout]=0 [crash]=0 [other]=0)
 declare -a REDS=() REJECTED=() COMPILED_LIST=() RUNFAILED=() TIMEOUTS=() CRASHED=()

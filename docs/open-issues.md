@@ -7,31 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### 发布档矩阵的 mode-scope（编译预算已按优化档推导）
-
-**当前状态：** 预算一半已收口：`ZIG_CO_RUN_COMPILE_TIMEOUT` 不再固定 60 s，默认值由
-`work/lib/optimize-mode.sh` 从 `ZIG_CO_ZFLAGS` 的 `-O` 推导——Debug 60 s，三档 Release 120 s
-（判据与编译器一致：`src/codegen/llvm.zig` 的 codegen opt level 只看 `optimize_mode == .Debug`，
-三档 Release 都跑 LLVM 的 aggressive pipeline）；显式导出仍然优先。
-
-剩下的缺口是 mode-scope：`resume-after-done-panics` 在源码注释里写明 Debug/ReleaseSafe-only，
-但 `run-tests.sh` 与 `gen-case-batches.py` 没有按 optimize mode 排除用例的机制：ReleaseFast/Small
-全量每次都带一条可解释的红，无法用六词 verdict 直接判定发布档全绿。
-
-**要做的事：** 给用例与计划增加按 optimize mode 排除的机制，声明落在用例自身的文件头注释
-（`// mode-scope: safety-only`，按 safety 维度而不是“release”维度：ReleaseSafe 仍有 safety，
-必须照跑），由 `gen-case-batches.py` 在分组前应用，摘要显式列出被排除的用例与数量；
-`ZIG_CO_NO_BATCH` 路径走同一套解析。不另造白名单。
-
-**边界：** 不改 `conventions.md` §2 的六词 verdict 与“默认只跑 Debug、Release* 只在里程碑”的
-频率纪律；不把 safety-only 用例改成发布档可通过的断言；不为省编译时间放宽超时到
-“编译失败也不红”；排除只作用于编译/运行面，不影响 Debug 全量的 total。
-
-**完成判据：** 默认 `ZIG_CO_ZFLAGS="-OReleaseFast"` 全量不再出现编译预算 TIMEOUT；
-发布档全量 verdict 在排除已声明的 safety-only 用例后为全绿；`gates.sh` 默认全量与 Debug
-全量保持绿。120 s 默认尚无 ReleaseFast 全量读数：以该次全量为准，仍然 TIMEOUT 时先补读数
-再调档，不先放宽。
-
 ### AllocStorage 地址流的过宽 escape 与打磨候选
 
 **当前状态：** `useRole` 的 escape 臂（`src/z_lowering/AllocStorage.zig:297-309`）把
@@ -88,7 +63,20 @@ switch／try 的闭合臂。任何角色表改动都要
 `./work/run-reject.sh zcall` **14/14 REJECT**；门 `enum-casts` 与其两个牙齿（unmarked 红、
 marked 绿）均通过。
 
-上一行为指纹 `e3eda372` 的全量读数：
+本指纹下的工具改动（编译预算按优化档推导、按用例注解做 mode-scope 排除）复测读数——编译器指纹
+未变，`tests/` 与 `work/` 不在指纹范围内：
+
+- Debug 全量 `./work/run-tests.sh` **808/808 PASS**。
+- `ZIG_CO_ZFLAGS="-OReleaseFast"` 与 `"-OReleaseSmall"` 全量各 **807/807 PASS**，`timeout=0`：
+  `resume-after-done-panics` 按 `// mode-scope: safety-only` 在 safety 关闭的档位整例移出 plan，
+  plan 头行与矩阵日志都列出该排除；三档 Release 的 per-unit 编译预算为 120 s。
+- `./work/gates.sh` **pass=58 red=0 skip=0**（新增 `mode-scope` 门；`case-batches` 的 `--check`
+  覆盖四档的排除账）。
+- 门牙齿：4 条 `mode_scope_*` **4/4 PASS**；完整 189 条牙齿未在本水线复跑，最近一次全量
+  是旧集的 185 条全绿。
+
+上一行为指纹 `e3eda372` 的全量读数（发布档部分描述的是当时的工具：mode-scope 排除与按档预算尚未
+落地，已由上面的复测取代）：
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **808/808 PASS**；
@@ -107,7 +95,6 @@ marked 绿）均通过。
   与一处标记注释，不改 AIR、帧版式、发射序或调试信息；上一指纹 `36f10d75` 的读数与仪器口径见
   `perf-baseline.md` §2.62。
 
-适用范围：Debug 全量与发布档全量在行为指纹 `e3eda372` 上测得；本指纹的 delta 只有注释与工具
-名称，抽样已过。发布档除已写明的 safety-only 外全绿，
-该红是边界，不算新 bug。发布档的编译预算已按优化档推导，剩余口径见本文件第一条 open 项（mode-scope）。
-内存与墙钟读数跨机不可比。
+适用范围：Debug 全量与发布档全量的历史读数在行为指纹 `e3eda372` 上取得；当前编译器指纹下重测了
+Debug 与两档 release 全量，读数如上。发布档不再有预期红：唯一的 safety-only 用例按自己的
+注解被排除，而不是放宽断言。内存与墙钟读数跨机不可比。

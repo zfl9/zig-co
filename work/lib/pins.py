@@ -65,15 +65,30 @@ def run_pins(
     run_root: str,
     extra_flags: str = "--debug-log z_lowering",
     extra_env: dict[str, str] | None = None,
+    exact: bool = False,
 ) -> Pins:
     """Run every pin with the count lines enabled in a private log root, and return that run.
 
     A failed pin is still returned, not raised: the counts name the rule that stopped firing, which
     is the diagnosis the failure alone cannot give. Callers that only care about pass/fail call
     require_pass themselves.
+
+    `exact` selects the named pins through a one-row-per-case plan instead of the engine's keyword
+    filter. The filter is an OR of substrings, so a pin whose name contains another's (`foo` and
+    `foo-panics`) pulls in the longer one and the run's total stops matching what the caller
+    counts; a caller that requires an exact set must not depend on the corpus never gaining such
+    a pair.
     """
     root = anchor(run_root)
     root.mkdir(parents=True, exist_ok=True)
+    plan = ""
+    if exact:
+        plan_path = root / "pins-plan.tsv"
+        plan_path.write_text(
+            "# case\tunit_path\tunit\trun_arg\n"
+            + "".join(f"{case}\ttests/{case}.zig\t{case}\t-\n" for case in cases)
+        )
+        plan = str(plan_path)
     inherited = os.environ.get("ZIG_CO_ZFLAGS", "")
     env = dict(extra_env or {})
     env.update(
@@ -83,10 +98,11 @@ def run_pins(
         # with the siblings that started it, so it must not clear or trim them (run.sh's compiler
         # stamp would otherwise wipe the global cache mid-pool right after every full rebuild).
         ZIG_CO_CACHE_KEEP="1",
-        # Direct engine call: no plan means one file per unit and per-case compile logs.
+        # Without a plan the engine compiles one file per unit and keeps per-case compile logs;
+        # `exact` supplies one legacy unit per pin, which keeps that log shape.
         ZIG_CO_SUITE_DIR="tests",
         ZIG_CO_SUITE_MODE="forward",
-        ZIG_CO_SUITE_PLAN="",
+        ZIG_CO_SUITE_PLAN=plan,
     )
     run = subprocess.run(
         [str(REPO_ROOT / "work/run.sh"), f"-j{JOBS}", *cases],

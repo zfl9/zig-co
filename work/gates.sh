@@ -537,6 +537,13 @@ gate dispatch-shape python3 "$G/check-dispatch-shape.py"
 # green. The gate compiles one shape per recorded failure
 # (work/gates/check-release-lowering.sh).
 gate release-lowering "$G/check-release-lowering.sh"
+# Mode-scope honesty: a case that declares `// mode-scope: safety-only` is left out of release
+# matrices, where the runtime check it pins is not compiled in. The exclusion is invisible by
+# construction, so the gate compiles and runs every marked case twice: Debug must PASS, and
+# `-OReleaseFast` must compile and RUNFAIL -- a marker whose case starts holding there is stale and
+# must be removed, not kept as a skip. A directive outside tests/ is red because no other suite
+# reads it (work/gates/check-mode-scope.py).
+gate mode-scope python3 "$G/check-mode-scope.py"
 # Direct zcall ABI check: a lowered zfn takes only the hidden triple, so the caller must not reload
 # the parameters it stored into the child frame. The backend drops the user-argument positions, so a
 # reload is dead weight no case can observe -- only the pre-optimization IR shows the loads
