@@ -4,6 +4,8 @@ guard_forwarder
 guard_forwarder_chain
 guard_errmsg
 guard_stale
+index_cast_unmarked
+index_cast_marked
 register_value_load
 register_value_load_ir
 register_value_load_cleanup

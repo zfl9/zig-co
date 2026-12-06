@@ -87,6 +87,7 @@ fi
 #   annot dup z-unlowered -- need the reject transcript, which a build does not produce.
 #   guard -- a corpus coverage debt; the fix is a tests-reject case, not a rebuild.
 #   source-parsing source-set-rebase source-ast -- instrument calibration, not compiler source.
+#   index-casts -- reads the upstream baseline clone, which a build does not fetch.
 #   zon layout case-batches cache-lock build-config build-summary work-tree -- parser fixtures,
 #     repository layout, corpus classification and workspace/tool invariants.
 # `format` and `ast` are quick members, so this profile derives from one list instead of keeping a
@@ -94,7 +95,7 @@ fi
 preflight_exclude=(
     annot dup z-unlowered
     guard
-    source-parsing source-set-rebase source-ast
+    source-parsing source-set-rebase source-ast index-casts
     zon layout case-batches cache-lock build-config build-summary work-tree
 )
 preflight_names=()
@@ -681,6 +682,12 @@ gate source-ast "$G/check-source-ast-bridge.sh"
 # None of that reddens a build, so the rule needs a gate
 # (work/gates/check-source-parsing.py, docs/conventions.md section 2.2).
 gate source-parsing python3 "$G/check-source-parsing.py"
+# An enum-to-enum cast is unchecked, and two `enum(u32)` index types can share a value by coincidence.
+# A map keyed by one then answers for the other; the compiler still builds a wrong program. Every
+# fork-added conversion must say why it is same-domain safe, and the scan is diffed against the
+# upstream baseline so upstream's own casts are not the fork's debt
+# (work/gates/check-index-casts.py, docs/conventions.md section 7).
+gate index-casts python3 "$G/check-index-casts.py"
 # The teeth sweep is an on-demand tool, not a default gate: it doctors one input per source-reading
 # gate and requires the specific red wording (work/gates/sweep.sh).
 
