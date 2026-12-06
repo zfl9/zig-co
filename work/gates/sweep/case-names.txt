@@ -1,11 +1,11 @@
+enum_cast_unmarked
+enum_cast_marked
 guard_concat
 guard_pins
 guard_forwarder
 guard_forwarder_chain
 guard_errmsg
 guard_stale
-index_cast_unmarked
-index_cast_marked
 register_value_load
 register_value_load_ir
 register_value_load_cleanup

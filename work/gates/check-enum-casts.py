@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""Reject index-space casts on fork-added lines unless the line states why they are safe.
+"""Reject chained enum casts on fork-added lines unless the line states why they are safe.
 
-`@enumFromInt(@intFromEnum(x))` converts one `enum(u32)` into another with no check that the two
-index the same table. `InternPool.Index` and `InternPool.Nav.Index` are different number spaces, and
-so are `Air.Inst.Ref` and `Zir.Inst.Index`; a value from one can equal an entry of the other by
-coincidence. That coincidence is exactly how a UserRet nav entry overwrote another zfn's function
-entry in `zfn_user_ret_types`, and the compiler still compiled a wrong result pointer.
+`@enumFromInt(@intFromEnum(x))` reads one enum's numeric value and reconstructs another (or the
+same) enum from it. The two types are unchecked: `InternPool.Index` and `InternPool.Nav.Index`
+are different number spaces, and so are `Air.Inst.Ref` and `Zir.Inst.Index`; a value from one can
+equal an entry of the other by coincidence. That coincidence is how a UserRet nav entry overwrote
+another zfn's function entry in `zfn_user_ret_types`, and the compiler still compiled a wrong
+result pointer. A single `@intFromEnum` or `@enumFromInt` names one side of the operation; the
+chain hides both.
 
 The scan cannot know the types of the operand and destination, so it reports the spelling itself and
-requires a same-line reason: `// index-cast: <why>`. The reason must name the invariant that makes the
+requires a same-line reason: `// enum-cast: <why>`. The reason must name the invariant that makes the
 conversion safe (for example, predecessor arithmetic inside one ZIR index space), not restate that it
 compiles. A same-domain conversion should use the type's own helper instead; the escape exists for
 raw index arithmetic and payload decoding, not for crossing domains.
@@ -40,7 +42,7 @@ from strip_comments import strip_comments  # noqa: E402
 BASELINE = REPO_ROOT / ".git-upstream"
 TAG = "0.15.2"
 PATTERN = "@enumFromInt(@intFromEnum"
-MARKER = re.compile(r"//\s*index-cast:\s*\S")
+MARKER = re.compile(r"//\s*enum-cast:\s*\S")
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 
 
@@ -65,7 +67,7 @@ def baseline_ready() -> bool:
 def tracked_zig_files() -> list[str]:
     done = repo_git("ls-files", "*.zig")
     if done.returncode != 0:
-        raise SystemExit(f"index-casts: cannot list tracked Zig files: {done.stderr.strip()}")
+        raise SystemExit(f"enum-casts: cannot list tracked Zig files: {done.stderr.strip()}")
     return done.stdout.splitlines()
 
 
@@ -74,7 +76,7 @@ def upstream_zig_files() -> set[str]:
     # filter here, the same way the tracked set is filtered.
     done = git("ls-tree", "-r", "--name-only", TAG)
     if done.returncode != 0:
-        raise SystemExit(f"index-casts: cannot list {TAG}: {done.stderr.decode().strip()}")
+        raise SystemExit(f"enum-casts: cannot list {TAG}: {done.stderr.decode().strip()}")
     return {path for path in done.stdout.decode().splitlines() if path.endswith(".zig")}
 
 
@@ -86,7 +88,7 @@ def added_lines_from_diff() -> dict[str, list[int]]:
     """
     done = git("--work-tree", str(REPO_ROOT), "diff", "-U0", TAG, "--", "*.zig")
     if done.returncode != 0:
-        raise SystemExit(f"index-casts: cannot diff against {TAG}: {done.stderr.decode().strip()}")
+        raise SystemExit(f"enum-casts: cannot diff against {TAG}: {done.stderr.decode().strip()}")
     added: dict[str, list[int]] = {}
     current: str | None = None
     line = 0
@@ -103,7 +105,7 @@ def added_lines_from_diff() -> dict[str, list[int]]:
         if raw.startswith("@@"):
             match = HUNK.match(raw)
             if match is None:
-                raise SystemExit(f"index-casts: unreadable diff hunk: {raw}")
+                raise SystemExit(f"enum-casts: unreadable diff hunk: {raw}")
             line = int(match.group(1))
             continue
         if current is None:
@@ -129,7 +131,7 @@ def scan(path: pathlib.Path, display: str, lines: list[int], failures: list[str]
     hits = 0
     for number in lines:
         if number < 1 or number > len(source_lines):
-            raise SystemExit(f"index-casts: {display}: line {number} is outside the file")
+            raise SystemExit(f"enum-casts: {display}: line {number} is outside the file")
         if PATTERN not in stripped[number - 1]:
             continue
         hits += 1
@@ -147,7 +149,7 @@ def main(argv: list[str]) -> int:
 
     if not baseline_ready():
         print(
-            "index-casts: FAIL -- no usable upstream baseline at .git-upstream;"
+            "enum-casts: FAIL -- no usable upstream baseline at .git-upstream;"
             " run ./work/fetch-upstream-baseline.sh",
             file=sys.stderr,
         )
@@ -162,7 +164,7 @@ def main(argv: list[str]) -> int:
             path = pathlib.Path(raw)
             path = path if path.is_absolute() else REPO_ROOT / path
             if not path.is_file():
-                print(f"index-casts: FAIL -- not a file: {raw}", file=sys.stderr)
+                print(f"enum-casts: FAIL -- not a file: {raw}", file=sys.stderr)
                 return 1
             files_scanned += 1
             hits += scan(path, str(path), list(range(1, len(read_lines(path)) + 1)), failures)
@@ -182,15 +184,15 @@ def main(argv: list[str]) -> int:
 
     if failures:
         for failure in failures:
-            print(f"index-casts: {failure}", file=sys.stderr)
+            print(f"enum-casts: {failure}", file=sys.stderr)
         print(
-            f"index-casts: FAIL -- {len(failures)} fork-added conversion(s) of {hits} without a reason;"
-            ' add "// index-cast: <why>" on the line, or use a same-domain helper',
+            f"enum-casts: FAIL -- {len(failures)} fork-added conversion(s) of {hits} without a reason;"
+            ' add "// enum-cast: <why>" on the line, or use a same-domain helper',
             file=sys.stderr,
         )
         return 1
 
-    print(f"index-casts: OK -- {hits} fork-added conversion(s) in {files_scanned} file(s), all annotated")
+    print(f"enum-casts: OK -- {hits} fork-added conversion(s) in {files_scanned} file(s), all annotated")
     return 0
 
 

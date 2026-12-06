@@ -773,13 +773,16 @@ union 与 enum 不能成为 `.zig` 顶层类型：顶层天然是匿名 struct�
 的 friendly 程度（逻辑收敛到 lowering pass 内部，AstGen/ZIR/Sema/AIR/CodeGen 只做
 最小必要改动）。
 
-**禁跨索引空间的枚举强转**：`@enumFromInt(@intFromEnum(x))` 只在源与目标确为**同一索引域**时使用。
-`InternPool.Index`、`InternPool.Nav.Index`、`Air.Inst.Ref`、`Zir.Inst.Index` 等即使都写成
+**禁链式枚举强转**：不要直接写 `@enumFromInt(@intFromEnum(x))`。单个 `@intFromEnum` 或
+`@enumFromInt` 各自只说明一侧（读值／构造），语义清楚；把两者串起来就是把一个 enum 的数字
+直接当成另一个 enum（或同一 enum 的另一个值）的构造参数，类型系统不检查源与目标是不是同一个
+域。`InternPool.Index`、`InternPool.Nav.Index`、`Air.Inst.Ref`、`Zir.Inst.Index` 等即使都写成
 `enum(u32)`，也索引不同的表：一个的数值可以恰好等于另一个的某个条目，而 `get`/`put` 不会检查
-来源，结果是静默答错或覆盖（同表的 function key 被 nav key 覆盖就是这样发生的）。同域转换用类型
-自己的 helper（`toOptional()` 等），不要手写强转；确需原始转换（同域前驱、payload 解码）时在同一行
-写 `// index-cast: <原因>`，原因要说明使它安全的不变量，而不是“能编译”。门 `index-casts` 扫 fork
-新增行（对 `.git-upstream` 基线做 diff），未标注即红；上游自己的强转不在本仓纪律内。
+来源，结果是静默答错或覆盖（同表的 function key 被 nav key 覆盖就是这样发生的）。同域转换优先
+用类型自己的 helper（`toOptional()` 等）；确需同域原始运算（前驱、位运算、payload 解码）时，
+把它收进一个具名 helper，helper 的注释写明不变量，并在那一行写 `// enum-cast: <原因>`；调用点
+不得再写链式强转。门 `enum-casts` 扫 fork 新增行（对 `.git-upstream` 基线做 diff），未标注即红；
+上游自己的强转不在本仓纪律内。
 
 **命名**：方言专名见 §8.11；通用规则见 §8。本节的其余部分只管代码结构。
 

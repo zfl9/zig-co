@@ -79,12 +79,18 @@ switch／try 的闭合臂。任何角色表改动都要
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `e3eda372d44dee47b43321571a4ee82875a3b335ca2abb9dae27363660c5083f`
+指纹 `06f7ef125fdd09507ca053a7d80a39a7a82181db536888ae63853f9fceb70591`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-06 收口）：下面每个读数都在这一指纹上取得，不混入其它树的数字。当前树的指纹以
-`build/stage3/.source-stamp` 为准（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
+本水线（2026-12-06 收口）：行为面全量在 `e3eda372` 上取得；当前指纹只改了 `src/Sema.zig` 的
+一处标记注释与工具/文档名称（`index-cast` → `enum-cast`），按 §2 的纯注释口径用抽样验证，行为
+读数沿用 `e3eda372`，不把注释改动说成全量重测。当前树的指纹以 `build/stage3/.source-stamp` 为准
+（`docs/` 不在指纹范围内；任何 `src/` 编辑都会前进它）。
 
-本水线读数：
+本指纹抽样：`./work/run-tests.sh zcall string-slice allocprint control-if-else` **101/101 PASS**；
+`./work/run-reject.sh zcall` **14/14 REJECT**；门 `enum-casts` 与其两个牙齿（unmarked 红、
+marked 绿）均通过。
+
+上一行为指纹 `e3eda372` 的全量读数：
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **808/808 PASS**；
@@ -99,8 +105,10 @@ switch／try 的闭合臂。任何角色表改动都要
   `./work/run-reject.sh` 均 **146/146 REJECT**。默认 60 s 的单 unit 编译预算在 ReleaseFast
   全量下会把一个批量 unit 判 TIMEOUT（连带 576 例），必须用 300 s 口径读发布档矩阵。
 - 内存／调度／LLVM 形状盘点与按需工具（`check-zfn-debug-info.py`、`probe-zfn-debug.sh`、
-  `check-branch-hint.py`）本指纹未复跑：本改动只改 Sema 的 UserRet 侧表键空间，不改 AIR、
-  帧版式、发射序或调试信息；上一指纹 `36f10d75` 的读数与仪器口径见 `perf-baseline.md` §2.62。
+  `check-branch-hint.py`）未在行为指纹上复跑：本主题的代码改动只到 Sema 的 UserRet 侧表键空间
+  与一处标记注释，不改 AIR、帧版式、发射序或调试信息；上一指纹 `36f10d75` 的读数与仪器口径见
+  `perf-baseline.md` §2.62。
 
-适用范围：Debug 全量与发布档全量都在同一指纹上测得；发布档除已写明的 safety-only 外全绿，
+适用范围：Debug 全量与发布档全量在行为指纹 `e3eda372` 上测得；本指纹的 delta 只有注释与工具
+名称，抽样已过。发布档除已写明的 safety-only 外全绿，
 该红是边界，不算新 bug。发布档的编译预算口径仍是本文件第一条 open 项。内存与墙钟读数跨机不可比。

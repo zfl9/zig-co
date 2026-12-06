@@ -8820,7 +8820,7 @@ fn checkZCallArity(
 /// space, so this is not a conversion between two index domains.
 fn zCallDbgNode(inst: Zir.Inst.Index) Zir.Inst.Index {
     if (@intFromEnum(inst) == 0) @panic("z-dialect: zcall has no preceding dbg_stmt");
-    return @enumFromInt(@intFromEnum(inst) - 1); // index-cast: predecessor in the same ZIR index space
+    return @enumFromInt(@intFromEnum(inst) - 1); // enum-cast: predecessor in the same ZIR index space
 }
 
 /// z-dialect: `zcall obj.field(args)` -- the same site as `zirZCall`, reached through field syntax.
