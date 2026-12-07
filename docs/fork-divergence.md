@@ -315,7 +315,7 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 
 | 待核 | 由哪批回答 | 出处 |
 |---|---|---|
-| 非 LLVM 后端若真的选到一条带 z tag 的 body：`wantsLiveness` 的 `else => true` 会让 `Air.Liveness` 的 `unreachable` 先于后端的 z backstop 触发。后端 backstop 是否在 Liveness 之前，或这种组合在当前 `-fno-llvm` 语义下根本不可达 | 7 | 批次 4 `wantsLiveness`/`Liveness`/`Legalize` |
+| `-ofmt=c`（以及 LLVM 不支持的目标）在 `Compilation.create` 的 `link.File.open` 即触发 `dev.check` 的 `@panic`（`c_linker`），实测 `./zig build-obj -ofmt=c`；`Compilation/Config.zig` 的注释称“graceful errors below”，但那些错误只覆盖 `-femit-llvm-*` 形状。给干净诊断，还是 panic 即既定立场 | 8 | 批次 7 实测 |
 
 ## 6. 记录在哪
 

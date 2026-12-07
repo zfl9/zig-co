@@ -97,6 +97,12 @@ pub fn wantsLiveness(pt: Zcu.PerThread, nav_index: InternPool.Nav.Index, air: Ai
         // `unreachable` -- so a body that still carries one skips liveness. A lowered zfn always
         // does; an ordinary function only when analysis already failed and left a z tag behind.
         // Every other function gets upstream liveness.
+        //
+        // The `else => true` arm cannot lead a z body into that `unreachable` here:
+        // `runCodegenInner` calls `codegen.legalizeFeatures` first, and its `dev.check` refuses
+        // every backend this `llvm_only` build leaves out before liveness is initialized. A `full`
+        // build would instead reach `Air.Liveness` and trip it -- the fork's boundary is that no
+        // self-hosted backend implements the pass's label graph.
         .stage2_llvm => !air.hasZTag(),
     };
 }
