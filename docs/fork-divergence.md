@@ -107,23 +107,23 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | 文件 | ± | 内容 |
 |---|---|---|
 | `src/Sema.zig` | +1,887/−31 | zfn 的语义分析（最大的一块上游侵入） |
-| `src/Air.zig` | +244/−6 | `z_` tag 族、`hasZTag`、`isZFrontendTag` |
+| `src/Air.zig` | +244/−6 | `z_` tag 族、`hasZTag`、`isZFrontendTag`；`dbg_param_ptr`（用户参数的调试记录，非 z tag） |
 | `src/Zcu.zig` | +156/−0 | `zfn_frame_types`、`zFrameTypeOf`、`zcall_edges` |
 | `src/InternPool.zig` | +306/−11 | erru、函数类型与推断错误集机器返回的 z 扩展 |
-| `src/Air/print.zig` | +87/−2 | `z_` 指令的 AIR 打印 |
+| `src/Air/print.zig` | +87/−2 | `z_` 指令与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局与 `fn (` 打印 |
-| `src/Air/types_resolved.zig` | +52/−0 | `z_` tag 的类型解析 |
+| `src/Air/types_resolved.zig` | +52/−0 | `z_` tag 与 `dbg_param_ptr` 的类型解析 |
 | `src/Zcu/PerThread.zig` | +28/−2 | `wantsLiveness` 迁入 |
 | `src/Compilation/Config.zig` | +24/−0 | 强制 LLVM / LLD |
-| `src/Air/Legalize.zig` | +17/−2 | `z_` tag 的合法化豁免 |
-| `src/Air/Liveness.zig` | +12/−0 | `z_` tag 的 `unreachable` |
+| `src/Air/Legalize.zig` | +17/−2 | `z_` tag 与 `dbg_param_ptr` 的合法化豁免 |
+| `src/Air/Liveness.zig` | +12/−0 | `z_` tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +5/−0 | 同上 |
 
 **C. 后端（9 个，+576 / −71）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +531/−66 | `z_` z instruction 的唯一实现 |
+| `src/codegen/llvm.zig` | +531/−66 | `z_` z instruction 的实现；`z_cond_br` 的 prong 提示（cold 方向作边权）；zfn 的运行时调试记录（`airDbgParamPtr`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`） |
 | `src/codegen/aarch64/Select.zig` | +12/−0 | backstop |
 | `src/codegen.zig` | +8/−1 | `hasZTag` 豁免 liveness |
 | `src/arch/riscv64/CodeGen.zig` | +5/−0 | backstop |
@@ -132,6 +132,8 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/arch/wasm/CodeGen.zig` | +4/−0 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +4/−0 | backstop |
 | `src/zig_llvm.cpp` | +2/−4 | assertions |
+
+`dbg_param_ptr` 在后端只按既有调试记录同一路透传（非 LLVM 后端不必实现新语义），所以 C 组其余各文件的 `backstop` 一行各自也带这一条；新增 tag 本身是 AIR 面差异，上游合并时按 `docs/port-checklist.md` 的 `src/Air.zig` 项审。
 
 **D. 驱动 / 构建 / 工具（7 个，+333 / −49）**
 
