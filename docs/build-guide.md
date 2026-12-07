@@ -141,6 +141,10 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 |---|---|---|---|
 | `llvm`（唯一） | LLVM（`build.zig` 默认 `enable_llvm=true`，无需显式 flag） | `build/stage3` | **日常唯一主力**：LLVM 用户后端 |
 
+`-ofmt=c`（C 后端产物）与 LLVM 不支持的目标不在支持集内：它们的后端在源码里存在、在本构建里被
+排除，选到即撞 `dev.check` 的环境断言（`-femit-llvm-*` 与完全没有 Zig 后端的目标仍走
+`LlvmLacksTargetSupport`/`ZigLacksTargetSupport` 诊断）。
+
 - 根目录 `zig` 符号链接 → `build/stage3/bin/zig`，由 `work/build.sh` 在每次成功构建后重建：git 只能
   忽略这条路径（上游的 ignore 规则占着它，普通 `zig build` 会在那里放产物），所以新 clone 上手前
   没有它；文档、门与手工命令都用 `./zig` 指本仓编译器。

@@ -361,8 +361,13 @@ pub fn resolve(options: Options) ResolveError!Config {
         // z-dialect backend slimming: silently always use the LLVM backend.
         // Non-LLVM backends are compiled out (`dev.env == .llvm_only`),
         // so any other choice would hit a `dev.check` noreturn. `-fno-llvm`
-        // is ignored at the CLI (see main.zig); exotic targets without LLVM
-        // support still fall through to the graceful errors below.
+        // is ignored at the CLI (see main.zig). Two requests still fail on
+        // their own terms: `-femit-llvm-*` on a target LLVM does not serve
+        // (`LlvmLacksTargetSupport`), and a target with no Zig backend at all
+        // (`ZigLacksTargetSupport`). A format or target whose backend exists in
+        // source but not in this build -- `-ofmt=c`, an LLVM-less target with a
+        // self-hosted backend -- stops at that backend's `dev.check` assertion
+        // in `link.File.open` or `legalizeFeatures` instead.
         //
         // Two consequences worth naming, because both are live errors upstream and dead here:
         //

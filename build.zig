@@ -333,8 +333,11 @@ pub fn build(b: *std.Build) !void {
                 _ = commit_height; // unused: we do not encode commit height
 
                 const ancestor_ver = try std.SemanticVersion.parse(tagged_ancestor);
-                if (zig_version.order(ancestor_ver) != .gt) {
-                    std.debug.print("Zig version '{f}' must be greater than tagged ancestor '{f}'\n", .{ zig_version, ancestor_ver });
+                // z fork: the base stays on the upstream patch this tree vendors, so the nearest
+                // tag is normally *equal* to it. Equality is therefore expected once that tag is
+                // fetched; a newer ancestor tag means the base no longer describes the tree.
+                if (zig_version.order(ancestor_ver) == .lt) {
+                    std.debug.print("Zig version '{f}' must not be older than tagged ancestor '{f}'\n", .{ zig_version, ancestor_ver });
                     std.process.exit(1);
                 }
 

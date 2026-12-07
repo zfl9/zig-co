@@ -78,7 +78,7 @@
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 ✓ | `./work/run-unit.sh` ✓ |
 | `doc/langref.html.in` | 十个类型查询 builtin 的签名加了值操作数形式与判词（声明操作数不 deref、不做 peer coercion、不拆 optional/error union）✓ | `tests/type-query-value-operand.zig` ✓ |
 | `src/link/MachO/Atom.zig`、`src/link/Dwarf.zig` | MachO x86_64 重定位放宽与 aligned tuple 的 Dwarf 成员偏移/对齐 ✓；两处都是上游行为的局部修正，合并时逐 hunk 看 ✓ | `./work/run-cross-targets.sh` ✓ |
-| `CMakeLists.txt`、`build.zig` | 版本推导换成指纹注入、`dev` 与 LLVM 的默认值、编译单元与 stage3 目标 ✓；上游改动 §2 的 D 组时逐 hunk 合并，不要静默保留两份推导 ✓ | `./work/build.sh --full` ✓、`check-build-config.sh` ✓ |
+| `CMakeLists.txt`、`build.zig` | 版本推导换成指纹注入（祖先 tag 只允许不新于本仓版本：本仓 patch 停在上游最新 tag 上，所以 equality 是正常形状 ✓）、`dev` 与 LLVM 的默认值、编译单元与 stage3 目标 ✓；上游改动 §2 的 D 组时逐 hunk 合并，不要静默保留两份推导 ✓ | `./work/build.sh --full` ✓、`check-build-config.sh` ✓ |
 | `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
 **新增面 ✓**：新 ZIR 指令／原语 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +

@@ -105,8 +105,11 @@ if("${ZIG_VERSION}" STREQUAL "")
                 set(GIT_TAG ${CMAKE_MATCH_1})
                 set(GIT_COMMIT ${CMAKE_MATCH_3})
                 string(REGEX REPLACE "\\+.*$" "" RESOLVED_ZIG_VERSION_NOSUFFIX "${RESOLVED_ZIG_VERSION}")
-                if(NOT RESOLVED_ZIG_VERSION_NOSUFFIX VERSION_GREATER GIT_TAG)
-                    message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) must be greater than tagged ancestor (${GIT_TAG}).")
+                # The fork pins the upstream patch it vendors, so equality with the nearest tag is
+                # the expected shape once that tag is fetched; only a newer tag makes the tree
+                # claim a release it does not have.
+                if(RESOLVED_ZIG_VERSION_NOSUFFIX VERSION_LESS GIT_TAG)
+                    message(SEND_ERROR "Zig version (${RESOLVED_ZIG_VERSION}) must not be older than tagged ancestor (${GIT_TAG}).")
                 endif()
                 set(RESOLVED_ZIG_VERSION "${RESOLVED_ZIG_VERSION}.${GIT_COMMIT}")
             else()
@@ -1044,8 +1047,9 @@ endif()
 
 # z-dialect backend slimming: build stage3 with only the LLVM codegen backend.
 # Non-LLVM backends are excluded at compile time via `dev.env` (see src/dev.zig).
-# zig2 intentionally stays `full` (bootstrap safety: translated zig2.c keeps the
-# restricted symbol set it has today). Set to `full` to restore all backends.
+# zig2 intentionally stays at `core` (`stage1/config.zig.in` bakes `dev = .core`): the
+# restricted symbol set the translated zig2.c has today. This variable only narrows stage3;
+# set it to `full` to restore all backends there.
 set(ZIG_STAGE3_DEV_ENV "llvm_only" CACHE STRING "dev Env variant used to build stage3")
 list(APPEND ZIG_BUILD_ARGS -Ddev=${ZIG_STAGE3_DEV_ENV})
 

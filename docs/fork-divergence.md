@@ -315,7 +315,6 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 
 | 待核 | 由哪批回答 | 出处 |
 |---|---|---|
-| `-ofmt=c`（以及 LLVM 不支持的目标）在 `Compilation.create` 的 `link.File.open` 即触发 `dev.check` 的 `@panic`（`c_linker`），实测 `./zig build-obj -ofmt=c`；`Compilation/Config.zig` 的注释称“graceful errors below”，但那些错误只覆盖 `-femit-llvm-*` 形状。给干净诊断，还是 panic 即既定立场 | 8 | 批次 7 实测 |
 
 ## 6. 记录在哪
 
