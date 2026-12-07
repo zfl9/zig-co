@@ -2,9 +2,10 @@
 # check-format.sh -- check formatting with the compiler this tree built.
 #
 # A stock formatter does not know zcall/zfn/zfor and strips the quotes from @"zcall", leaving
-# source this fork cannot parse; formatting has exactly one judge. tests-reject/ is out of scope:
-# some cases there are intentionally unparsable and must be rejected by the compiler, not by
-# the formatter.
+# source this fork cannot parse; formatting has exactly one judge. The set is everything the build
+# compiles from source, `lib/std/` included because the fork owns a file there (`co.zig`), plus the
+# fork corpora. tests-reject/ is out of scope: some cases there are intentionally unparsable and
+# must be rejected by the compiler, not by the formatter.
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../lib/dir.sh
@@ -20,7 +21,7 @@ shopt -s globstar nullglob
 files=(
     "$PROJ_ROOT/build.zig"
     "$PROJ_ROOT"/src/**/*.zig
-    "$PROJ_ROOT"/lib/std/zig/**/*.zig
+    "$PROJ_ROOT"/lib/std/**/*.zig
     "$PROJ_ROOT"/work/source-ast/*.zig
     "$PROJ_ROOT"/tests/*.zig
     "$PROJ_ROOT"/tests-probe/**/*.zig
