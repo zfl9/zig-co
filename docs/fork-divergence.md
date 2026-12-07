@@ -313,11 +313,7 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 精读某批时出现的、属于后面批次文件的契约问题记在这里，读到负责的那批时回答；答完删行，
 结论写进承载它的文档（源码注释、`maintenance.md`、`port-checklist.md` 或 `open-issues.md`）。
 
-| 待核 | 由哪批回答 |
-|---|---|
-| `Zir.Inst.ForState.input_index` 的语义：AstGen 写入的是什么，Sema 怎样用它定位输入 | 2、3 |
-| `.field_call` 上的 `is_zcall` 转为 zcall 的路径（`Sema.zirZCallFromField`），以及它与普通 `.call` 分支的判定顺序 | 3 |
-| `z_resume_arg_ty`／`z_ctx_init_args_ty` 在 Sema 的求值时机与失败面（非 zfn、poison 类型、非 struct 的 ctx） | 3 |
+（当前无。）
 
 ## 6. 记录在哪
 

@@ -7,7 +7,22 @@
 
 ## 1. 当前 open 条目
 
-（无。）
+### zfn 类型表达式不带 zfn 语义
+
+- **现状**：`const T = zfn (u32) u32;`（以及 `*const zfn (u32) u32`）在类型位置被接受。
+  `@typeInfo(T)` 读到 `params = 1`、`return_type = DriveStatus`：既不是源码写的 `u32`，
+  也没有声明末尾的三个隐藏参数；它与 `@TypeOf(f)`（`params = 4`）不是同一个类型，
+  而 `AstGen.fnProtoExprInner` 的注释恰恰写着“与声明类型同一”。
+- **机理**：隐藏参数只在 `fnDeclInner` 追加，`fnProtoExprInner` 没有；`Sema.zirFunc` 的 zfn
+  返回类型改写（`getZDriveStatusType`）不看 `has_body`，无体 proto 也跟着改。两侧都置 `is_zfn`，
+  所以得到的是“机器返回 ＋ 源码参数”的混合类型。
+- **候选修法**：在 `fnProtoExprInner` 拒绝 `zfn` 类型表达式（如 `zfn cannot be used as a type`），
+  机器签名用 `@TypeOf(f)` 取；替代案是让类型表达式也追加隐藏参数（与反射口径一致），
+  但用户写下的 `u32` 会在类型里变成 `DriveStatus`。推荐前者：zfn 值不可调用、不可强转，
+  类型表达式没有第二个用途。
+- **验收与钉子**：落地时加 `tests-reject/rej-zfn-type-expression.zig` 钉诊断。若选替代案，
+  正例钉 `@TypeOf(f) == zfn (u32) u32` 且反射参数表一致。`parser_test.zig` 的 fmt 往返两案都不受影响
+  （`zig fmt` 不跑 AstGen），但拒绝后那条用例的注释要写明它只覆盖解析与打印。
 
 ## 2. 当前水线（唯一基准）
 
