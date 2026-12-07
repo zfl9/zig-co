@@ -361,9 +361,11 @@ zfn_user_ret_types_by_nav: std.AutoArrayHashMapUnmanaged(InternPool.Nav.Index, I
 /// can only refuse silently. Guard: comp.mutex, uncontended today (see `zfn_user_ret_types`).
 zcall_edges: std.AutoArrayHashMapUnmanaged(InternPool.Index, std.ArrayListUnmanaged(InternPool.Index)) = .empty,
 // Compilation-wide derived types, published by Sema during analysis and read after it. Most take
-// no lock; `z_task_ty` takes `comp.mutex` because codegen reads it. Each field's doc states its
-// publication order.
+// no lock; `z_task_ty` and `z_drive_status_ty` take `comp.mutex` because readers outside the
+// publishing site go through accessors (`zTaskType` for codegen, `publishedDriveStatusType` for
+// the pass). Each field's doc states its publication order.
 /// z-dialect: the `std.co.DriveStatus` type (lazily evaluated once, shared by all z_fns).
+/// Guarded by `comp.mutex`: `getZDriveStatusType` writes it, `publishedDriveStatusType` reads it.
 z_drive_status_ty: InternPool.Index = .none,
 /// z-dialect: the `@Task()` head type (lazily evaluated once, shared by all z_fns). `getZTypes`
 /// publishes it under `comp.mutex`; the analysis thread reads the slot directly when it only needs
@@ -4272,8 +4274,8 @@ pub const ZHiddenAbiTypes = struct {
     user_ret_ty: InternPool.Index,
 };
 
-/// z-dialect: all three hidden-parameter regions or nothing. Locks `comp.mutex` for all three
-/// lookups.
+/// z-dialect: all three hidden-parameter regions or nothing. Takes `comp.mutex` for each lookup
+/// through the accessors above.
 pub fn zHiddenAbiTypesOf(zcu: *Zcu, func_index: InternPool.Index) ?ZHiddenAbiTypes {
     return .{
         .task_ty = zcu.zTaskType() orelse return null,
