@@ -7,7 +7,37 @@
 
 ## 1. 当前 open 条目
 
-（无。）
+### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
+
+**当前状态：** 在指纹 `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf` 上，
+`tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig`、`...-optional-layout-crash.zig`、
+`...-error-set-layout-crash.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
+ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitCast` 都是 `rc=134`
+（SIGABRT）；第一份在 `-OReleaseFast` 下同样中止。`./zig ast-check` 返回 0，必须走到 Sema
+才现形。同一 auto-struct 数组改成运行期未知值反而编译通过，comptime 与 runtime 两条路径
+判决不一致。`abd65470...` 是复现所用 stage3 二进制的构建指纹；当前源码树已前进到
+`a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8`（`src/Zcu.zig` 仅注释改动），
+尚未重建，关条前须在新编译器上复验。本条只登记，未改 `src/`；§2 水线读数不变。
+
+**机理：** `zirBitcast` 的拒绝分支覆盖顶层的 `.error_set`、`.optional`、auto layout 的
+`.struct`／`.union`（`src/Sema.zig:12403`、`:12467`、`:12450`），但 `.array`／`.vector` 是
+无条件放行分支（`:12519-12520`），没有检查元素布局。`resolveLayout` 对数组只递归解析元素
+布局、不拒绝（`src/Type.zig:3642`），而 `Type.hasWellDefinedLayout` 对数组恰恰按元素判定
+（`:698`），对 auto struct、非 ptr-like optional、error set 都是 false。comptime 值进入
+`sema.bitCastVal`（`src/Sema.zig:33222`），撞上 `src/Sema/bitcast.zig:85` 的
+`assert(val_ty.hasWellDefinedLayout(zcu))`，把非法输入变成 SIGABRT。
+
+**边界：** 上游 0.15.2 基线有同一断言（`git --git-dir=.git-upstream` 的
+`src/Sema/bitcast.zig:85`），不是本 fork 引入；但本仓 `tests-reject/` 的契约是“优雅拒绝，
+不得崩溃”。本条只管布局漏拒，与 error set／enum 的 note 缺口、float↔int 的数值转换语义是
+三件事，后两者另行决策。
+
+**候选修法与验收：** 在 `zirBitcast` 对 `.array`／`.vector` 的 dest 与 operand 各查一次元素
+类型的 `hasWellDefinedLayout`，沿用现有 “does not have a guaranteed in-memory layout” 诊断
+优雅拒绝；不要把 `bitCastInner` 的断言改成兜底返回错误，那会让前端继续放行非法类型。修后
+三份 exhibit 转成 `tests-reject/rej-bitcast-array-<variant>-no-layout.zig`，用 `// error:`
+钉住诊断，`run-reject.sh` 全绿、`annot` 门 mismatch=0，`run-bug.sh` 空池（rc=2），
+`gates.sh` 默认全量绿；comptime 与 runtime 两条路径都不得再接受该形状。
 
 ## 2. 当前水线（唯一基准）
 
