@@ -4,7 +4,7 @@
 // rejecting the cast gracefully. A runtime-unknown value of the same types compiles, so the two
 // paths disagree.
 //
-// Reproduce with the stage3 binary built at source stamp abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf:
+// Reproduce with the stage3 binary built at source stamp 4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab:
 //   ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/global \
 //     ./zig build-exe -fno-emit-bin -O Debug \
 //       tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig

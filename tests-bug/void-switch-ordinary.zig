@@ -7,14 +7,12 @@
 // keeps "the pass invented the crash" and "the shape was already fatal" distinguishable.
 //
 // Reproduce with the stage3 binary built at source stamp
-// abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf:
+// 4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab:
 //   ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/global \
 //     ./zig build-exe -fno-emit-bin -O Debug tests-bug/void-switch-ordinary.zig
-// rc=134, with the stack starting at `airSwitchBr`, `src/codegen/llvm.zig:6817`
+// rc=134, with the stack starting at `airSwitchBr`, `src/codegen/llvm.zig:6818`
 // (`else => unreachable`). Before the move, `ZIG_CO_ALLOW_STALE=1 ./work/run-probe.sh
-// void-switch-ordinary` reported CRASH 1/1. The checked-out tree has since advanced to
-// a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8 through comment-only
-// `src/Zcu.zig` edits; recheck after the next build before closing.
+// void-switch-ordinary` reported CRASH 1/1.
 //
 // Repair route: port the upstream zero-bit fold (Sema folds a `onePossibleValue` operand into a
 // `loop`/`block` and emits `repeat` for `continue`; `switchCaseItemRange` becomes nullable), or

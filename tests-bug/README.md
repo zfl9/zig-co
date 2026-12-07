@@ -14,9 +14,8 @@ struct, non-pointer-like optional, error set); `zirBitcast` accepts the array an
 comptime-known value reaches the `hasWellDefinedLayout` assertion in `src/Sema/bitcast.zig:85`
 with rc=134. The same auto-struct array with a runtime-unknown value compiles, so the two paths
 disagree. `./zig ast-check` passes; each file header gives the `build-exe` command and the stage3
-binary's build stamp `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf`. The
-checked-out tree has since advanced to `a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8`
-through comment-only `src/Zcu.zig` edits; recheck after the next build before closing.
+binary's build stamp `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab`, where the
+pool reproduces (`crash=4/4`).
 
 `run-bug.sh` reports CRASH for these exhibits, which is the booked symptom. A booking clears by
 adding the element-layout guard in `zirBitcast`, promoting the cases to `tests-reject/` with pinned
@@ -24,7 +23,7 @@ diagnostics, and deleting the exhibits from this directory.
 
 `void-switch-ordinary.zig` moved here from `tests-probe/`, where it reported CRASH 1/1. Its
 zero-bit switch operand stays runtime in an ordinary function and panics in `airSwitchBr` at
-`src/codegen/llvm.zig:6817`; the behavior is upstream 0.15.2, not a lowering-pass invention, and
+`src/codegen/llvm.zig:6818`; the behavior is upstream 0.15.2, not a lowering-pass invention, and
 `tests/zst-loop-switch-*` pins the folded shape inside the pass. The file already asserts
 `machine() == 1`, so a fix promotes it to `tests/` unchanged rather than to `tests-reject/`.
 
