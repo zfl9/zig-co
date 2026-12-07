@@ -22,5 +22,11 @@ through comment-only `src/Zcu.zig` edits; recheck after the next build before cl
 adding the element-layout guard in `zirBitcast`, promoting the cases to `tests-reject/` with pinned
 diagnostics, and deleting the exhibits from this directory.
 
+`void-switch-ordinary.zig` moved here from `tests-probe/`, where it reported CRASH 1/1. Its
+zero-bit switch operand stays runtime in an ordinary function and panics in `airSwitchBr` at
+`src/codegen/llvm.zig:6817`; the behavior is upstream 0.15.2, not a lowering-pass invention, and
+`tests/zst-loop-switch-*` pins the folded shape inside the pass. The file already asserts
+`machine() == 1`, so a fix promotes it to `tests/` unchanged rather than to `tests-reject/`.
+
 An empty pool is not a green run: the engine reports `no cases matched in tests-bug/` with rc=2,
 which keeps a mistyped keyword from reading as a clean suite.

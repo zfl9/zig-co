@@ -39,6 +39,31 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 钉住诊断，`run-reject.sh` 全绿、`annot` 门 mismatch=0，`run-bug.sh` 空池（rc=2），
 `gates.sh` 默认全量绿；comptime 与 runtime 两条路径都不得再接受该形状。
 
+### 普通函数的零位 switch 操作数在后端 jump table 规划处崩溃
+
+**当前状态：** `tests-bug/void-switch-ordinary.zig` 从 `tests-probe/` 移入；在 stage3 构建指纹
+`abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf` 上 `CRASH rc=134`，栈首是
+`src/codegen/llvm.zig:6817 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
+`run-probe.sh void-switch-ordinary` 的 1/1 读数见 `work/log/run-probe-1207-145810`）。当前源码树
+指纹 `a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8` 尚未重建，关条前须复验。
+`tests/zst-loop-switch-*` 钉的是 z pass 内已折叠的同形状，两者仍可对照。
+
+**机理：** 带 `continue :sw` 的 switch 使操作数留在运行期；0.15.2 Sema 只拦 comptime-only 类型，
+零位运行期类型（`void`、`u0`、单变体 enum）照样发 `loop_switch_br`。后端 `airSwitchBr` 的 jump
+table 规划假定操作数有运行位且 case 列表非空：tag 白名单落到 `unreachable`，`lowerValue` 走到
+`Builder.intType(0)`，`switchCaseItemRange` 解包 null。上游自 0.16.0 起在 Sema 按
+`onePossibleValue` 折叠成 `loop`/`block`（`continue` 发 `repeat`），并让 `switchCaseItemRange` 返回
+`?[2]Value`（`docs/port-checklist.md` §9）。
+
+**边界：** z pass 的零位 loop switch 折叠（`singleValueRef`）本来就覆盖 zfn 体内这类操作数；
+本条是后端／上游形状，不是 pass 引入，不靠改测试期望消掉。`tests/zst-loop-switch-*` 继续作为
+pass 内正例。
+
+**候选修法与验收：** 把上游两处形状拉进来，或在本仓后端做等价折叠；不要把 `unreachable` 改成
+吞掉错误的兜底。修后该文件的 `machine()` 应返回 1（自带 `@panic` 断言），转正到
+`tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
+`gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf`

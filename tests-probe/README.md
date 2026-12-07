@@ -21,7 +21,6 @@ Shape probes (each header states its expected result or rejection):
 
 | file | purpose |
 |---|---|
-| `void-switch-ordinary.zig` | ordinary-function control: the backend's jump-table planning assumes a runtime-bits operand and a non-empty case list, so a zero-bit or `else`-only `loop_switch_br` panics; `tests/zst-loop-switch-*` pins the same shapes inside the pass |
 | `zcall-loop-reuse.zig` | a zcall site inside a `while` body is re-entered after each callee completes; the child frame is reused across iterations (foundation for a suspendable `next`) |
 | `zcall-while-condition.zig` | a zcall in a `while` condition, the `for_cond` analog: a resumed call continues into the branch that decides whether the body runs |
 
