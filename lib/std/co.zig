@@ -93,14 +93,14 @@ pub fn Task(comptime Context: type) type {
     const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
 
     return struct {
-        // The z lowering pass addresses these head fields by *name*: it resolves each reserved field and
-        // proves the resolved declaration index and the field's type against the layout constants
-        // in `src/z_lowering.zig` (`TaskHead.resolve`). Renaming or reordering a field
-        // here must be mirrored there; a mismatch fails lowering loudly instead of letting the
-        // pass address whichever field took over the old index. Zig's automatic layout stays free
-        // to place the fields (the pass never reads an offset: it measures the head and stores the
-        // frame offset inside it), and `tests/task-head-layout.zig` pins the head's size and
-        // alignment as a budget.
+        // The z lowering pass addresses these head fields by *name*: it resolves each reserved field
+        // and proves the resolved declaration index and the field's type against the layout constants
+        // in `src/z_lowering/TaskHead.zig` (`TaskHeadLayout`, checked by `TaskHead.resolve`).
+        // Renaming or reordering a field here must be mirrored there; a mismatch fails lowering
+        // loudly instead of letting the pass address whichever field took over the old index. Zig's
+        // automatic layout stays free to place the fields (the pass never reads an offset: it
+        // measures the head and stores the frame offset inside it), and `tests/task-head-layout.zig`
+        // pins the head's size and alignment as a budget.
 
         /// Task-lifetime user context (field 0): the whole `ZContext` body, read back
         /// as `@task().ctx`. The only head field user code may write; the five below are
@@ -136,8 +136,8 @@ pub fn Task(comptime Context: type) type {
         /// outlives its spawning scope, so the freeing side learns it only here -- the task
         /// pointer is the only handle a driver holds. The allocation alignment rides along
         /// in `alloc_align` (not derivable from the size alone).
-        /// 32 bits: the spawn lowering refuses an allocation past 4 GiB (`FrameTooLarge`) rather
-        /// than narrowing it, so no per-task frame comes near that.
+        /// 32 bits: the spawn lowering refuses an allocation of 4 GiB or more (`FrameTooLarge`)
+        /// rather than narrowing it, so no per-task frame comes near that.
         alloc_size: u32,
         /// Task state (z-dialect reserved): the aggregate at the task root. A nested zcall
         /// returns `DriveStatus` to its caller and does not rewrite this field; only the root
