@@ -1332,6 +1332,10 @@ pub const Call = struct {
 /// the range names members appended to `extra` later. `cleanup_len == 0` means the site had no
 /// live plain defer (an empty cleanup is never recorded) and `cleanup_off` is then meaningless.
 /// `setZCallCleanupRange` is the only writer of the pair.
+///
+/// Readers bound the range by the extra table's length before touching it (`z_lowering`'s views and
+/// the `types_resolved` checker do); both writers append the members first and point afterwards, so
+/// a live range sits at the tail it was written to and never overlaps a payload or a body.
 pub const ZCall = struct {
     /// The inner call's argument count: the user arguments, the hidden tail, and a method
     /// receiver.
@@ -1354,10 +1358,11 @@ pub const ZCall = struct {
 };
 
 /// z-dialect: re-point one `z_call`'s cancel cleanup at a replacement member range, in place. This
-/// is the only writer of the pair, and it writes below the payload the site was created with --
-/// inside the prefix an `AirSnapshot` copies -- so a rollback that restores `air_extra` restores the
-/// old range with it instead of needing a second ledger. The caller appends the replacement members
-/// first and then passes the live list, never a slice taken before that append.
+/// is the only writer of the pair, and the pair lives inside the payload the site was created
+/// with, which is itself below the length an `AirSnapshot` captures -- so a rollback that copies
+/// the old `air_extra` prefix back restores the old range with it instead of needing a second
+/// ledger. The caller appends the replacement members first and then passes the live list, never a
+/// slice taken before that append.
 pub fn setZCallCleanupRange(extra: *std.ArrayListUnmanaged(u32), payload: u32, range: ZCall.Cleanup) void {
     extra.items[payload + ZCall.wordOf("cleanup_off")] = range.off;
     extra.items[payload + ZCall.wordOf("cleanup_len")] = range.len;

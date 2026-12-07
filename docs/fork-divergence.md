@@ -315,7 +315,7 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 
 | 待核 | 由哪批回答 | 出处 |
 |---|---|---|
-| `Air.ZCall` 载荷（`inner_call`、`cleanup_*`）与 `setZCallCleanupRange`/`zCallCleanupRange` 的契约：发射器与回滚各自读哪一份，body 表与范围的重叠由谁保证 | 4 | 批次 3 `expandZCall`/`attachZCallCleanup` |
+| 非 LLVM 后端若真的选到一条带 z tag 的 body：`wantsLiveness` 的 `else => true` 会让 `Air.Liveness` 的 `unreachable` 先于后端的 z backstop 触发。后端 backstop 是否在 Liveness 之前，或这种组合在当前 `-fno-llvm` 语义下根本不可达 | 7 | 批次 4 `wantsLiveness`/`Liveness`/`Legalize` |
 | `Zcu`/`InternPool` 的 z 侧表（`func_return_override`、`zUserRetTypeOf` 的 decl/instance/shadow 键）在 `getFuncDecl`/`getFuncInstance`/`getFuncDeclIes` 三条路径上是否处处一致，`return_type` 是否处处取 override | 5 | 批次 3 `recordZUserRetType`/`getZDriveStatusType` |
 
 ## 6. 记录在哪
