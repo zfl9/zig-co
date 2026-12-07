@@ -32,19 +32,22 @@
 `AllocStorage.zig`、`PlacementAudit.zig`、`SpliceTables.zig`、`BodyPrologue.zig`、`Emitter.zig`、
 `OriginMarks.zig`（发射位置的归属标记）、`EmittedBody.zig`、`AirChecks.zig`、`TaskHead.zig`（task ABI 与尺寸测量）、`BodyPipeline.zig`、`Pass.zig`、`Diagnostics.zig`、
 `TaskDrive.zig`、`TaskSpawn.zig`、`InstLoc.zig`（构建计划与发射）。
-新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。纯 namespace 文件
-（`FailureChannel.zig`、`AirView.zig`、`TypeFacts.zig`、`TagSets.zig`、`Operands.zig`、`SpliceTables.zig`、`BodyPipeline.zig`、`TaskDrive.zig`、`TaskSpawn.zig`、`Pass.zig`）
-不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，再写 `Module.member`。
-`InstView.zig` 以 struct 为主角，文件顶层写 `const InstView = @This();`（不写 `pub`），typed 声明是它的成员。
+新增实现文件沿用 `docs/conventions.md` §7 的命名规则，并让门面可达。以 struct 为主角的文件把文件根当作该类型：
+顶层写 `const Foo = @This();`（不写 `pub`），字段与 decl 直接写在文件根，`InstView.zig`／`SlotLayout.zig` 即此形状。
+以纯过程集合为主角的文件不套 `pub const ... = struct`：文件根就是 namespace，import 方用文件 stem 作模块名，
+再写 `Module.member`，`FailureChannel.zig`／`AirView.zig`／`Operands.zig`／`Pass.zig` 都是这个形状。判据是文件的主角，
+不是一份文件清单；新增文件还要在门面 `test` 块里加一行 `@import`，否则它的 inline test 不进 `test-unit`
+（`test-registration` 门守这条），而源码读取门按目录自动发现整个集合，不需要另行登记。
 
 依赖方向是契约：`SlotLoads.zig` 依赖 `EmissionOrder.zig`／`SuspensionGraph.zig`／`SpliceTables.zig`／`PlanTables.zig`，由 `BodyPrologue.zig` 调用；`FailureChannel.zig` 是叶（只依赖上游），`InstSchema.zig` 是叶（`Air.zig` + `TagSets.zig`），`AirView.zig` 只依赖 `FailureChannel.zig` 及上游，`InstView.zig` 依赖 `AirView.zig`、`InstSchema.zig`、`TypeFacts.zig` 与 `FailureChannel.zig`；`TagSets.zig`、
 `SpillRecord.zig`、`InstTable.zig`、`UsersIndex.zig`、`SpliceTables.zig` 也是叶（后三者只向 `FailureChannel.zig` 取断言原语），它们不依赖任何 body／plan 模块。
-`Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
+`Operands.zig` 只向 `AirView.zig`／`InstView.zig`／`InstSchema.zig`／`InstTable.zig`／`TagSets.zig`／`FailureChannel.zig` 取依赖，
 `BodyTree.zig` 只向 `AirView.zig`／`InstView.zig`／`FailureChannel.zig`／`InstTable.zig` 取依赖；`EmissionOrder.zig` 拥有 `users` 索引的**实例**并负责建表，
 因此它向 `Operands.zig` 取依赖来填表，类型则直接来自 `UsersIndex.zig`；`SpillAnalysis.zig` 只向 `AirView.zig`／
 `EmissionOrder.zig`／`FailureChannel.zig`／`SuspensionGraph.zig`／`TagSets.zig`／`SpillRecord.zig`／`UsersIndex.zig` 取依赖。
-`InstTable.zig` 的两个查看方是 `SuspensionGraph.zig`（`pos_of` 的节点位置）与 `EmittedBody.zig`（提交门的定义可见性），
-两者都只读不建表，所以它们不因此获得 body／plan 层的任何依赖。
+`InstTable.zig` 的实例由拥有发射序的上层建表（`EmissionOrder.zig` 的三张表、`BodyTree.zig` 的 `body_of`），
+读侧是 `SuspensionGraph.zig`（`pos_of` 的节点位置）、`EmittedBody.zig`（提交门的定义可见性）、`Operands.zig`
+（`DefinitionVisibility`）与 `SlotLoads.zig`；读侧只查不建表，所以不因这一步获得 body／plan 层的任何依赖。
 新增模块不得让 `FailureChannel.zig` 反向 import pass 模块，也不得把 body／操作数读取塞回更低的层。
 
 读/写 × raw/typed 的四模块目标边界（`AirView`/`AirWriter`/`InstView`/`InstWriter` 的职责、API
