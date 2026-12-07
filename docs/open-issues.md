@@ -9,7 +9,7 @@
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
-**当前状态：** 在指纹 `07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上，
+**当前状态：** 在指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上，
 `tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig`、`...-optional-layout-crash.zig`、
 `...-error-set-layout-crash.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
 ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitCast` 都是 `rc=134`
@@ -20,9 +20,9 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 **机理：** `zirBitcast` 的拒绝分支覆盖顶层的 `.error_set`、`.optional`、auto layout 的
 `.struct`／`.union`（`src/Sema.zig:12403`、`:12467`、`:12450`、`:12513`），但 `.array`／`.vector`
 在两个 switch 里都是无条件放行分支（`:12455-12459`、`:12518-12522`），没有检查元素布局。`resolveLayout` 对数组只递归解析元素
-布局、不拒绝（`src/Type.zig:3642`），而 `Type.hasWellDefinedLayout` 对数组恰恰按元素判定
+布局、不拒绝（`src/Type.zig:3644`），而 `Type.hasWellDefinedLayout` 对数组恰恰按元素判定
 （`:698`），对 auto struct、非 ptr-like optional、error set 都是 false。comptime 值进入
-`sema.bitCastVal`（`src/Sema.zig:33222`），撞上 `src/Sema/bitcast.zig:85` 的
+`sema.bitCastVal`（`src/Sema.zig:33223`），撞上 `src/Sema/bitcast.zig:85` 的
 `assert(val_ty.hasWellDefinedLayout(zcu))`，把非法输入变成 SIGABRT。
 
 **边界：** 上游 0.15.2 基线有同一断言（`git --git-dir=.git-upstream` 的
@@ -40,7 +40,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 ### 普通函数的零位 switch 操作数在后端 jump table 规划处崩溃
 
 **当前状态：** `tests-bug/void-switch-ordinary.zig` 从 `tests-probe/` 移入；在 stage3 构建指纹
-`07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上 `CRASH rc=134`，栈首是
+`4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上 `CRASH rc=134`，栈首是
 `src/codegen/llvm.zig:6818 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
 `run-probe.sh void-switch-ordinary` 的 1/1 读数见 `work/log/run-probe-1207-145810`）。
 `tests/zst-loop-switch-*` 钉的是 z pass 内已折叠的同形状，两者仍可对照。
@@ -63,11 +63,15 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91`
+指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-07 收口）：全部读数在本指纹上取得。
+本水线（2026-12-07 收口）：全量读数在指纹 `07f25890` 上取得；`4cabff5e` 相对它只前进了一处
+`lib/std/zig/Zir.zig` 注释修正，按 `conventions.md` §2 的改动面匹配复跑了下面第二组，全量
+`run-tests`、`run-shape` 与发布档矩阵仍以 `07f25890` 的读数为准。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
+
+**指纹 `07f25890`（全量读数）**
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **813/813 PASS**；
@@ -83,4 +87,13 @@ pass 内正例。
   （`frame-bytes.py` 等；最近一次读数在指纹 `36f10d75`，口径见 `perf-baseline.md` §2.62）、
   以及按需的 `check-c-opt-flags.sh`（上游合并后跑）。本主题不改变帧版式与放置计数。
 
-适用范围：全部读数在本指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。
+**指纹 `4cabff5e`（注释修正后的复跑）**
+
+- `./work/build.sh` **BUILD OK**（增量；`gates.sh --preflight` 24/24）。
+- `./work/run-reject.sh` **147/147 REJECT**；`./work/run-unit.sh` **151/151 PASS**；
+  `./work/gates.sh` **pass=60 red=0 skip=0**。
+- `./work/run-bug.sh` **crash=4/4**；`./work/run-probe.sh void-switch-ordinary` 空池 rc=2。
+- `./work/run-tests.sh type-query iterator zfor` **40/40 PASS**（keyword 子集，按改动面匹配；
+  全量见上组）。
+
+适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。
