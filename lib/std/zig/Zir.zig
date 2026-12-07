@@ -2775,7 +2775,9 @@ pub const Inst = struct {
     /// This data is stored inside extra.
     pub const ForState = struct {
         operand: Ref,
-        /// Index of the operand in the `for` loop's input list.
+        /// Index of the operand in the `for` loop's input list. Sema reads it only to name that
+        /// input in diagnostics (`for_input` source location); the loop's behavior does not depend
+        /// on it.
         input_index: u32,
         /// Bit field; see `Flags`.
         flags: u32,
