@@ -165,8 +165,8 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    // z-dialect: the upstream u8 tag space is exhausted (251/256) and the z-dialect tags need slots
-    // beyond 255, so it widens to u16.
+    // z-dialect: upstream's tag list ends at `extended`, index 251, so four of the 256 u8 slots are
+    // free; the z-dialect adds fourteen tags, hence u16.
     // Port note: if upstream later widens or reclaims tags itself, this can be reverted. The
     // judgement lives here rather than in a document, because the revert is a code edit and the
     // condition is about code.
@@ -2026,7 +2026,7 @@ pub const Inst = struct {
 
         // Uncomment to view how many tag slots are available.
         //comptime {
-        //    @compileLog("ZIR tags left: ", 256 - @typeInfo(Tag).@"enum".fields.len);
+        //    @compileLog("ZIR tags left: ", 65536 - @typeInfo(Tag).@"enum".fields.len);
         //}
     };
 
@@ -2588,6 +2588,11 @@ pub const Inst = struct {
             payload_index: u32,
         },
 
+        /// z-dialect: the clone range of a `z_defer_cleanup`. Same `{index, len}` layout as
+        /// `.@"defer"`, and a distinct union field on purpose: the implicit union safety tag --
+        /// including the copy the ZIR cache rebuilds from `Tag.data_tags` -- then tells the two
+        /// instruction families apart, so reading one as the other trips the safety check instead
+        /// of silently reinterpreting the range.
         z_defer_cleanup: struct {
             index: u32,
             len: u32,

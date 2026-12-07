@@ -3971,10 +3971,11 @@ test "zig fmt: nosuspend" {
     );
 }
 
-// The dialect adds two keywords and one expression node, so each form they introduce needs a round
-// trip here: without these, a change to `Render` or the lexeme table could drop the `z` or lose the
-// prefix and nothing would notice. `zfn` reuses the `fn_proto` nodes and `zcall` reuses the
-// `defer`-like prefix shape, which is exactly why the round trip is the thing worth pinning.
+// The dialect adds three keywords (`zfn`, `zcall`, `zfor`) and one expression node (`zcall`), so
+// each form they introduce needs a round trip here: without these, a change to `Render` or the
+// lexeme table could drop the `z` or lose the prefix and nothing would notice. `zfn` reuses the
+// `fn_proto` nodes and `zcall` reuses the `defer`-like prefix shape, which is exactly why the round
+// trip is the thing worth pinning.
 test "zig fmt: zfn declaration" {
     try testCanonical(
         \\zfn square(x: u32) u32 {
