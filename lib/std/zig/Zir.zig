@@ -165,8 +165,9 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    // z-dialect: upstream's tag list ends at `extended`, index 251, so four of the 256 u8 slots are
-    // free; the z-dialect adds fourteen tags, hence u16.
+    // z-dialect: upstream 0.15.2's tag list ends at `extended`, index 251. This tree spends the four
+    // remaining u8 slots on the backported upstream tags (`for_state`/`for_cond`/`for_capture`/
+    // `type_query`) and adds ten more for the z dialect, so the enum widens to u16.
     // Port note: if upstream later widens or reclaims tags itself, this can be reverted. The
     // judgement lives here rather than in a document, because the revert is a code edit and the
     // condition is about code.
@@ -2024,9 +2025,9 @@ pub const Inst = struct {
             });
         };
 
-        // Uncomment to view how many tag slots are available.
+        // Uncomment to view how many tags the enum declares.
         //comptime {
-        //    @compileLog("ZIR tags left: ", 65536 - @typeInfo(Tag).@"enum".fields.len);
+        //    @compileLog("ZIR tags used: ", @typeInfo(Tag).@"enum".fields.len);
         //}
     };
 
