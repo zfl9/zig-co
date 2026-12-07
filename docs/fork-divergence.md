@@ -148,8 +148,8 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/link/MachO/Atom.zig` | +5/−2 | MachO x86_64 重定位放宽 |
-| `src/link/Dwarf.zig` | +4/−2 | aligned tuple 的 Dwarf 成员偏移/对齐 |
+| `src/link/MachO/Atom.zig` | +5/−2 | MachO x86_64 重定位放宽的 feature 门（`.x86_64_backend` → `.macho_linker`） |
+| `src/link/Dwarf.zig` | +4/−2 | aligned tuple 的 Dwarf 成员偏移/对齐改读 `fieldAlignment` |
 
 **F. 文档与上游 fixture（3 个，+81 / −13）**
 
