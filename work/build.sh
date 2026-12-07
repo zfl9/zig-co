@@ -61,8 +61,13 @@ Usage: build.sh [--full | --incremental] [--no-preflight]
                    (ZIG_CO_NO_PREFLIGHT=1 does the same).
   -h, --help       show this help.
 
-Before compiling, build.sh runs `gates.sh --preflight` when a stage3 compiler exists. A red
-preflight gate stops the build; a first build has no compiler to check with and skips it.
+Before compiling, build.sh runs `gates.sh --preflight` when a compiler exists that this tree's
+source tools accept. A red preflight gate stops the build. Two cases skip it instead, because the
+preflight cannot answer for a compiler that is not this tree's current fork build: a first build
+(no stage3), and a stage3 left over from an older fork revision (its version carries a different
+`+<marker>`, so every source-shape gate would red on the version guard, and refusing the build
+there would refuse the one command that produces a usable compiler). The gates run in full after
+the build either way.
 
 Logs land in work/log/build-<timestamp>.log (build.log symlink); poll
 work/log/build.pid to wait for a background run.
@@ -221,6 +226,11 @@ if [ "$NO_PREFLIGHT" = 1 ]; then
     echo "=== preflight skipped (--no-preflight) ==="
 elif [ ! -x "$STAGE3_ZIG" ]; then
     echo "=== preflight skipped: no stage3 compiler yet; run ./work/gates.sh after the build ==="
+elif ! ZIG_CO_ZIG="$STAGE3_ZIG" "$SCRIPT_DIR/source-ast/run.sh" --check-compiler >/dev/null 2>&1; then
+    # The installed stage3 is a compiler this build is about to replace (a different `+<marker>`),
+    # and the source-shape gates cannot read the source with it. The guard that says so lives in
+    # the bridge, so this call site holds no second copy of the marker.
+    echo "=== preflight skipped: stage3 ($("$STAGE3_ZIG" version)) is an older fork build; the gates run after it is rebuilt ==="
 else
     echo "=== preflight: gates.sh --preflight ==="
     preflight_rc=0

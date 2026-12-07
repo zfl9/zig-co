@@ -114,7 +114,9 @@ CMakeLists.txt bootstrap.c LICENSE .mailmap .gitattributes` 全是上游条目�
 
 - **编辑后三连**：`git diff` 自审（确认代码逻辑 OK）→ `./zig ast-check <单文件>`（排低级问题）
   → 再 build。build 自己先跑 `./work/gates.sh --preflight`（fmt/ast/tidy 与源码门）：红门直接停住，
-  不会给出假 `BUILD OK`；首次构建没有 stage3 时跳过，构建后仍要跑全量门。
+  不会给出假 `BUILD OK`；首次构建没有 stage3、或树上的 stage3 是更早 fork 代的产物时跳过（后者的
+  源码门会全部卡在 AST 桥的版本守卫上，在那里拒绝构建就拒绝了产生可用编译器的那条命令），
+  构建后仍要跑全量门。
   例外用 `./work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）跳过整份 preflight，全量门不受影响。
   批量标识符重命名走 `work/rename-identifiers.py`，见 §2.2。
 - **`work/run-<suite>.sh` 是该套件的入口，证据落在 `work/log/run-<suite>-<stamp>/`**——这是文件名的

@@ -19,7 +19,10 @@ up to `.git`) rather than by counting `..` levels, so moving a file does not sil
 ## Entries
 
 `build.sh` builds stage3, `gates.sh` runs the structural gates, and `run.sh` is the matrix engine
-rather than a suite entry. The `run-<suite>.sh` scripts name the suite they run: `run-tests.sh`,
+rather than a suite entry. `build.sh` calls `gates.sh --preflight` before compiling and skips it
+when the tree has no stage3 yet or the installed one is an older fork build (see
+`docs/build-guide.md` §2.1.1); a full `gates.sh` run is still what accepts the tree afterwards.
+The `run-<suite>.sh` scripts name the suite they run: `run-tests.sh`,
 `run-reject.sh`, `run-probe.sh`, `run-bug.sh`, `run-shape.sh` and `run-unit.sh` cover the standard
 loop. The two below drive corpora that need something the ordinary loop does not; their name is the
 corpus they drive, so `run-coroutine-cost.sh` has no `-probes` suffix.

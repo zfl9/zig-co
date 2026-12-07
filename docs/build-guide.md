@@ -118,6 +118,23 @@ work/build.sh --full       # 强制 cmake 全量（仅 bootstrap 链变更时需
 现算并追加（`--full` 通过 `-DZIG_STAGE3_VERSION_METADATA` 传入，增量通过 `-Dversion-metadata` 传入），
 因为写进 `stage3.args` 的值在 configure 期就冻住了，增量路径用它必然陈旧。
 
+### 2.1.1 编译前预检（preflight）
+
+`build.sh` 在编译前调用 `./work/gates.sh --preflight`：只跑源码形状与 lockstep 门（成员由
+`./work/gates.sh --list --preflight` 给出，判据见 `docs/conventions.md` §2）。红门直接停住，不会给出
+假 `BUILD OK`。
+
+预检只在**能对这台编译器作答**时运行，两种情形跳过并打印一行：
+
+- 首次构建：树里还没有 stage3；
+- 树上的 stage3 来自更早的 fork 代（版本串的 `+<marker>` 与当前树不一致，例如 `+ztask`→`+co`
+  改名之后）：源码门会全部卡在 AST 桥的版本守卫上，而在这里拒绝构建恰好拒绝掉产生可用编译器的
+  那条命令。判定问的是桥自己的守卫（`work/source-ast/run.sh --check-compiler`），`build.sh`
+  不另存一份 marker。
+
+跳过不是绿色判决：构建完成后仍要跑全量门（`./work/gates.sh`）。要手动跳过整份预检用
+`work/build.sh --no-preflight`（或 `ZIG_CO_NO_PREFLIGHT=1`）。
+
 **单模式（stage3 只保留 LLVM 后端；其余后端在 `.llvm_only` 下被排除；C 后端仅 bootstrap 使用）**：
 
 | 模式 | stage3 后端 | 输出 prefix | 用途 |
