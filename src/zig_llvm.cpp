@@ -74,8 +74,9 @@
 
 using namespace llvm;
 
-// z-dialect: the LLVM verifier stays on (the replacement gate after liveness removal; this flag
-// gates only two VerifierPass sites file-wide, with no other assertion overhead).
+// z-dialect: the LLVM verifier stays on (the backstop for z bodies, whose AIR liveness
+// verification is skipped; this flag gates only two VerifierPass sites file-wide, with no other
+// assertion overhead).
 static const bool assertions_on = true;
 
 LLVMTargetMachineRef ZigLLVMCreateTargetMachine(LLVMTargetRef T, const char *Triple,

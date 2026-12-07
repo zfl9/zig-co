@@ -4896,8 +4896,9 @@ pub const FuncGen = struct {
     /// Consumed AIR `.arg` ordinals (including skipped user args).
     z_arg_ordinal: u32 = 0,
     /// z-dialect inserted label: label id -> LLVM basic block (built lazily; `z_br`/`z_cond_br`
-    /// targets). Keyed by id, not by instruction: the same label can be deep-cloned into many
-    /// copies, so the id is the label's identity where an instruction is only one occurrence.
+    /// targets). Keyed by id, not by instruction: a jump carries only the id, and the label that
+    /// opens the block may not have been emitted yet, so the instruction index is not available
+    /// when the block is created. Ids are unique within a body (`EmittedBody` refuses a duplicate).
     z_label_blocks: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
 
     err_ret_trace: Builder.Value = .none,
@@ -5339,11 +5340,11 @@ pub const FuncGen = struct {
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
                 // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
-                // the other two being `br` and `repeat` (the pass rewrites those into `z_br`, so
-                // their arms only reach an ordinary or a failed body). This tag is not rewritten: a
-                // loop-switch `switch_dispatch` becomes a `z_cond_br` chain plus a `z_br` back to its
-                // head, so a body that still carries one is either an ordinary function (where the
-                // upstream silent stop is correct) or a failed one, whose compile has already
+                // the other two being `br` and `repeat`. The pass rewrites all three out of a
+                // lowered body: `emitBr`/`emitRepeat` lay a `z_br`, and `emitSwitchDispatch` lays its
+                // store plus a `z_br` back to the loop-switch head, where the `switch_br`
+                // re-dispatches. This arm therefore reaches only an ordinary function (where the
+                // upstream silent stop is correct) or a failed body, whose compile has already
                 // failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
                 .cond_br         => {
@@ -10075,7 +10076,7 @@ pub const FuncGen = struct {
         // narrowed); give undef (z lowering already rewrote their uses into frame loads, no
         // uses here; Liveness would tombstone; mustLower(.arg)=true so it still reaches
         // here, must handle explicitly).
-        // A z function always hides three leading params (AstGen appends them and an extern
+        // A z function always hides three trailing params (AstGen appends them and an extern
         // zfn is rejected in the frontend), so the boundary cannot underflow; the helper
         // asserts that where it is relied on, and 0 for an ordinary function keeps every
         // ordinary argument a real one.
