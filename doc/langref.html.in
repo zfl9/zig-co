@@ -4298,9 +4298,14 @@ pub fn print(self: *Writer, arg0: []const u8, arg1: i32) !void {
       <pre>{#syntax#}@alignOf(comptime T: type) comptime_int
 @alignOf(value: anytype) comptime_int{#endsyntax#}</pre>
       <p>
-      The operand may be a type or a value. A value queries its static type, exactly as if the call
-      were written as {#syntax#}@alignOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
-      and the type is used as-is (no dereference, coercion, or unwrapping).
+      The operand may be a type or a value. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@alignOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       This function returns the number of bytes that this type should be aligned to
@@ -4395,10 +4400,14 @@ comptime {
       <pre>{#syntax#}@bitOffsetOf(comptime T: type, comptime field_name: []const u8) comptime_int
 @bitOffsetOf(value: anytype, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
       <p>
-      The first operand may be a type or a value. A value queries its static type, exactly as if
-      the call were written as {#syntax#}@bitOffsetOf(@TypeOf(value), field_name){#endsyntax#};
-      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
-      unwrapping).
+      The first operand may be a type or a value. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@bitOffsetOf(@TypeOf(value), field_name){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       Returns the bit offset of a field relative to its containing struct.
@@ -4415,9 +4424,14 @@ comptime {
       <pre>{#syntax#}@bitSizeOf(comptime T: type) comptime_int
 @bitSizeOf(value: anytype) comptime_int{#endsyntax#}</pre>
       <p>
-      The operand may be a type or a value. A value queries its static type, exactly as if the call
-      were written as {#syntax#}@bitSizeOf(@TypeOf(value)){#endsyntax#}; the value is not
-      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      The operand may be a type or a value. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@bitSizeOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       This function returns the number of bits it takes to store {#syntax#}T{#endsyntax#} in memory if the type
@@ -4496,9 +4510,14 @@ comptime {
       <pre>{#syntax#}@offsetOf(comptime T: type, comptime field_name: []const u8) comptime_int
 @offsetOf(value: anytype, comptime field_name: []const u8) comptime_int{#endsyntax#}</pre>
       <p>
-      The first operand may be a type or a value. A value queries its static type, exactly as if
-      the call were written as {#syntax#}@offsetOf(@TypeOf(value), field_name){#endsyntax#}; the
-      value is not evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      The first operand may be a type or a value. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@offsetOf(@TypeOf(value), field_name){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       Returns the byte offset of a field relative to its containing struct.
@@ -4929,11 +4948,15 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       Given a type and the name of one of its fields, returns the type of that field.
       </p>
       <p>
-      The first operand may be a value instead of a type. A value queries its static type, exactly
-      as if the call were written as {#syntax#}@FieldType(@TypeOf(value), field_name){#endsyntax#};
-      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
-      unwrapping). This is what makes a dependent type such as
-      {#syntax#}fn f(x: anytype) @FieldType(x, "v"){#endsyntax#} work.
+      The first operand may be a value instead of a type. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@FieldType(@TypeOf(value), field_name){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping). This is what makes a
+      dependent type such as {#syntax#}fn f(x: anytype) @FieldType(x, "v"){#endsyntax#} work.
       </p>
       {#header_close#}
 
@@ -4977,10 +5000,14 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       matching {#syntax#}name{#endsyntax#}.
       </p>
       <p>
-      The first operand may be a value instead of a type. A value queries its static type, exactly
-      as if the call were written as {#syntax#}@hasDecl(@TypeOf(container), name){#endsyntax#}; the
-      value is not evaluated, and the type is used as-is (no dereference, coercion, or
-      unwrapping).
+      The first operand may be a value instead of a type. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@hasDecl(@TypeOf(container), name){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       {#code|test_hasDecl_builtin.zig#}
 
@@ -4992,10 +5019,14 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
 @hasField(container: anytype, comptime name: []const u8) bool{#endsyntax#}</pre>
       <p>Returns whether the field name of a struct, union, or enum exists.</p>
       <p>
-      The first operand may be a value instead of a type. A value queries its static type, exactly
-      as if the call were written as {#syntax#}@hasField(@TypeOf(container), name){#endsyntax#};
-      the value is not evaluated, and the type is used as-is (no dereference, coercion, or
-      unwrapping).
+      The first operand may be a value instead of a type. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@hasField(@TypeOf(container), name){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       The result is a compile time constant.
@@ -5515,9 +5546,14 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       <pre>{#syntax#}@sizeOf(comptime T: type) comptime_int
 @sizeOf(value: anytype) comptime_int{#endsyntax#}</pre>
       <p>
-      The operand may be a type or a value. A value queries its static type, exactly as if the call
-      were written as {#syntax#}@sizeOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
-      and the type is used as-is (no dereference, coercion, or unwrapping).
+      The operand may be a type or a value. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@sizeOf(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       This function returns the number of bytes it takes to store {#syntax#}T{#endsyntax#} in memory.
@@ -5842,9 +5878,14 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       Provides type reflection.
       </p>
       <p>
-      The operand may be a value instead of a type. A value queries its static type, exactly as if
-      the call were written as {#syntax#}@typeInfo(@TypeOf(value)){#endsyntax#}; the value is not
-      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      The operand may be a value instead of a type. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@typeInfo(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       <p>
       Type information of {#link|structs|struct#}, {#link|unions|union#}, {#link|enums|enum#}, and
@@ -5868,9 +5909,14 @@ fn cmpxchgWeakButNotAtomic(comptime T: type, ptr: *T, expected_value: T, new_val
       as part of the type name with a series of dots.
       </p>
       <p>
-      The operand may be a value instead of a type. A value queries its static type, exactly as if
-      the call were written as {#syntax#}@typeName(@TypeOf(value)){#endsyntax#}; the value is not
-      evaluated, and the type is used as-is (no dereference, coercion, or unwrapping).
+      The operand may be a value instead of a type. A value of type {#syntax#}type{#endsyntax#} is
+      resolved to the type it denotes (evaluating it at compile time when it is an
+      expression), so with {#syntax#}const T: type = u32{#endsyntax#} the operand
+      {#syntax#}T{#endsyntax#} asks about {#syntax#}u32{#endsyntax#}, not about
+      {#syntax#}type{#endsyntax#}. Any other value queries its static type, exactly as if
+      the call were written as
+      {#syntax#}@typeName(@TypeOf(value)){#endsyntax#}; the value is not evaluated,
+      and its type is used as-is (no dereference, coercion, or unwrapping).
       </p>
       {#header_close#}
 
