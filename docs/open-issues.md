@@ -9,19 +9,17 @@
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
-**当前状态：** 在指纹 `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf` 上，
+**当前状态：** 在指纹 `07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上，
 `tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig`、`...-optional-layout-crash.zig`、
 `...-error-set-layout-crash.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
 ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitCast` 都是 `rc=134`
 （SIGABRT）；第一份在 `-OReleaseFast` 下同样中止。`./zig ast-check` 返回 0，必须走到 Sema
 才现形。同一 auto-struct 数组改成运行期未知值反而编译通过，comptime 与 runtime 两条路径
-判决不一致。`abd65470...` 是复现所用 stage3 二进制的构建指纹；当前源码树已前进到
-`a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8`（`src/Zcu.zig` 仅注释改动），
-尚未重建，关条前须在新编译器上复验。本条只登记，未改 `src/`；§2 水线读数不变。
+判决不一致。本条只登记，未改 `src/`。
 
 **机理：** `zirBitcast` 的拒绝分支覆盖顶层的 `.error_set`、`.optional`、auto layout 的
-`.struct`／`.union`（`src/Sema.zig:12403`、`:12467`、`:12450`），但 `.array`／`.vector` 是
-无条件放行分支（`:12519-12520`），没有检查元素布局。`resolveLayout` 对数组只递归解析元素
+`.struct`／`.union`（`src/Sema.zig:12403`、`:12467`、`:12450`、`:12513`），但 `.array`／`.vector`
+在两个 switch 里都是无条件放行分支（`:12455-12459`、`:12518-12522`），没有检查元素布局。`resolveLayout` 对数组只递归解析元素
 布局、不拒绝（`src/Type.zig:3642`），而 `Type.hasWellDefinedLayout` 对数组恰恰按元素判定
 （`:698`），对 auto struct、非 ptr-like optional、error set 都是 false。comptime 值进入
 `sema.bitCastVal`（`src/Sema.zig:33222`），撞上 `src/Sema/bitcast.zig:85` 的
@@ -42,10 +40,9 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 ### 普通函数的零位 switch 操作数在后端 jump table 规划处崩溃
 
 **当前状态：** `tests-bug/void-switch-ordinary.zig` 从 `tests-probe/` 移入；在 stage3 构建指纹
-`abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf` 上 `CRASH rc=134`，栈首是
-`src/codegen/llvm.zig:6817 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
-`run-probe.sh void-switch-ordinary` 的 1/1 读数见 `work/log/run-probe-1207-145810`）。当前源码树
-指纹 `a546e17d2b8c6c3c3b26157630298e76b7df1e99581d946e215673994cef1cf8` 尚未重建，关条前须复验。
+`07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上 `CRASH rc=134`，栈首是
+`src/codegen/llvm.zig:6818 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
+`run-probe.sh void-switch-ordinary` 的 1/1 读数见 `work/log/run-probe-1207-145810`）。
 `tests/zst-loop-switch-*` 钉的是 z pass 内已折叠的同形状，两者仍可对照。
 
 **机理：** 带 `continue :sw` 的 switch 使操作数留在运行期；0.15.2 Sema 只拦 comptime-only 类型，
@@ -66,13 +63,13 @@ pass 内正例。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf`
+指纹 `07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-07 收口，`std.co`／`+co` 命名契约落地后的完整读数）：全部读数在本指纹上取得。
+本水线（2026-12-07 收口）：全部读数在本指纹上取得。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
-- `./work/build.sh` **BUILD OK**（增量，stage3 Debug；编译前 `gates.sh --preflight` 24/24）。
+- `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **813/813 PASS**；
   `./work/run-reject.sh` **147/147 REJECT**；`./work/run-unit.sh` **151/151 PASS**。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的声明顺序；

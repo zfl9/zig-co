@@ -308,6 +308,8 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 | 10 | 文档与 fixture | `doc/langref.html.in` +75/−10、`for.zig` +4/−2、`for_loop_error_union.zig` +2/−1 | langref 判词与实现一致；两个上游 fixture 的差异是措辞而非行为 |
 | 11 | 新文件 API 面 | `z_lowering.zig` 60 ＋ `z_lowering/` 41 个文件 25,268、`lib/std/co.zig` 195 | `lowerFnBody` 的调用契约（时机、失败通道、快照事务）；`maintenance.md` §1 的扩展清单；`std.co` 的公开面与 `ZContext` 钩子 |
 
+十一批已按本表在当前树上读完，跨批表为空；拉新上游基线后先按 §1 重测差异，再按同一顺序从左边重读。
+
 ### 跨批待核
 
 精读某批时出现的、属于后面批次文件的契约问题记在这里，读到负责的那批时回答；答完删行，
