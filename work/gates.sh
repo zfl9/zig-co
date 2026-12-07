@@ -605,6 +605,16 @@ gate call-result-load python3 "$G/check-call-result-load.py"
 # registered types. Losing that restatement is silent -- the program runs and the frames keep their
 # bytes -- and only the pre-optimization signature says it (work/gates/check-zfn-abi-attrs.py).
 gate zfn-abi-attrs python3 "$G/check-zfn-abi-attrs.py"
+# The two pre-optimization IR pins for behaviour that no program result can witness. Branch hints:
+# the prongs a `@branchHint` asked for survive the flattening as weights, the cold prong's marker
+# becomes an edge weight on a shared label, a lowered `try` matches its ordinary twin, and the
+# payload read stands on the success arm (work/gates/check-branch-hint.py). Debug records: the
+# lowered zfn's user parameters, frame-slot locals and hidden triple are named and homed, a source
+# collision suffixes the hidden group, and a stripped module carries none of it
+# (work/gates/check-zfn-debug-info.py). Both were hand tools while their shapes were settling; a
+# gate that never runs at closeout cannot catch a regression, so they join the default set.
+gate branch-hints python3 "$G/check-branch-hint.py"
+gate zfn-debug-info python3 "$G/check-zfn-debug-info.py"
 # Loop-carried reachability check: the spill set, the z instruction slot and the alloc promotion
 # each keep a value alive through a loop's back edge, and each is silent when it stops firing -- the
 # frame grows and every case still passes, which is how the hole they close went unnoticed. The

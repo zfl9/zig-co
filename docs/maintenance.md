@@ -865,7 +865,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 
 ### 2.4 验证
 
-`./work/build.sh`；`./work/run-tests.sh`（全量）、`run-reject`、`run-unit`、`gates.sh`；
-`python3 work/gates/check-zfn-debug-info.py`；`./work/probe-zfn-debug.sh`。放置门
+`./work/build.sh`；`./work/run-tests.sh`（全量）、`run-reject`、`run-unit`；`gates.sh` 的 `zfn-debug-info`
+门（默认全量成员；单跑用 `python3 work/gates/check-zfn-debug-info.py`）；`./work/probe-zfn-debug.sh`
+（需要 gdb）。放置门
 （`param-load`、`register-value-load`、`call-result-load`、`resume-value-load`、
 `value-container-load`、`alloc-load`）的读数必须不变；`zig fmt --check` 与 `work-tree` 干净。
