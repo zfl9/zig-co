@@ -33,6 +33,8 @@
 zfn name(params) T { body }
 ```
 - 语法 = 普通 fn + `zfn` 关键字标记；**签名与普通 fn 完全一致**（无隐参）
+- **类型只能经 `@TypeOf(f)` 取**：源码写 `zfn (params) T` 类型表达式是编译错。该类型带三个隐藏形参、
+  返回 `DriveStatus`，写下的 `T` 不属于它，可写的拼写只有值自己的类型。
 - **zfn 是普通 fn 的超集**：普通代码（计算/控制流/普通 call/defer/err 处理）全支持
 - **UserRet 必须在 spawn 点可解析**：UserRet 参与 ABI（`DriveStatus`）与帧布局（§2 的 root frame 尾随、§5.1 的
   spawn 分配式）。显式错误集声明时即定；**推断错误集（`!T`）亦支持**（具体与泛型）：

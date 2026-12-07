@@ -3985,7 +3985,9 @@ test "zig fmt: zfn declaration" {
     );
 }
 
-test "zig fmt: zfn pointer type" {
+test "zig fmt: zfn type expression" {
+    // `zig fmt` never runs AstGen, so this pins the lexical and rendering side only; the
+    // construct itself is rejected, pinned by `rej-zfn-type-expression`.
     try testCanonical(
         \\const Holder = struct {
         \\    cb: *const zfn (u32) u32,

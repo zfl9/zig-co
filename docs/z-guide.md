@@ -207,6 +207,7 @@ zfn session(ctx: *Ctx) u32 {
 
 * 空体 / 无体（`zfn` 必须含 `@yield`、`zcall` 或 `zfor` ✓）；`@yield` 与 `zcall`/`zfor` 混用 ✓；
   `inline` ✓；`export` ✓；变参 ✓；非默认调用约定 ✓；
+* 写成类型（`zfn (u32) u32`、`*const zfn (u32) u32`）✓ —— 类型只能经 `@TypeOf(f)` 取；
 * 取其地址 ✓ / 当作函数指针 ✓ / 把普通 `fn` 强转成 `zfn` ✓；
 * 返回的 **comptime-only** 或**无值**类型（`type`、`comptime_int`、`noreturn`、`error{}`）✓。
   推断错误集 `!T` 与显式错误集都是支持形状（spec §1.1）；只有与 `ZContext.Result` 不兼容时才在
@@ -336,8 +337,9 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 * 具体**驱动次数**（除测试钉子外 ✓）、生成的 IR/机器码形状、诊断文案与日志格式 ✓；
 * 编译期 codegen 的 liveness/deliveness 策略 ✓（含 z tag 的 body 用 deliveness、其余走上游 liveness ✓）——实现细节，别依赖其剪枝行为 ✓；
 * 跨版本 ABI ✓（本仓是给 0.15.2 的改造 ✓，别与上游二进制混用 ✓）。
-* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**源码签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `DriveStatus` ✓
-  （类型名以 `zfn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗。
+* `@typeName`/`@typeInfo` 看到的 `zfn` 类型是**机器签名** ✓：含 AstGen 追加的三个隐藏形参、返回 `DriveStatus` ✓
+  （类型名以 `zfn (` 开头，与普通 `fn (` 区分 ✓）；用户写的返回类型在编译器侧表里、不在类型里 ✗，
+  这个类型也没有可写的拼写 —— `zfn (…) T` 类型表达式是编译错，取它用 `@TypeOf(f)` ✓。
   error tracing 的前导 trace 指针是 `auto` 调用约定按构建配置补的机器参数（Debug 默认有，ReleaseFast/Small
   没有），不在 `@TypeOf`/`@typeInfo` 的参数表里 ✓。`Task.entry` 同一条边界：可读、不可调用 ✓。
 

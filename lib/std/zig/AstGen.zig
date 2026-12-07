@@ -1311,6 +1311,14 @@ fn fnProtoExpr(
         return astgen.failTok(some, "function type cannot have a name", .{});
     }
 
+    // z-dialect: a zfn's type carries the hidden task/frame/result tail and returns DriveStatus,
+    // while the written return type is the user signature that only the declaration registers. A
+    // written `zfn (u32) u32` would therefore denote a third type: neither what its text says nor
+    // what a zfn value has. The only spelling of the real type is `@TypeOf(f)`.
+    if (tree.tokenTag(fn_proto.ast.fn_token) == .keyword_zfn) {
+        return astgen.failNode(node, "zfn cannot be used as a type", .{});
+    }
+
     if (fn_proto.ast.align_expr.unwrap()) |align_expr| {
         return astgen.failNode(align_expr, "function type cannot have an alignment", .{});
     }
@@ -1445,9 +1453,9 @@ fn fnProtoExprInner(
         .is_var_args = is_var_args,
         .is_inferred_error = false,
         .is_noinline = false,
-        // z-dialect: the function type carries the zfn bit (identical to the declared type, used for
-        // assignment compatibility).
-        .is_zfn = tree.tokenTag(fn_proto.ast.fn_token) == .keyword_zfn,
+        // The zfn bit is only ever set on a declaration's function type: a written `zfn (…) T`
+        // type expression is rejected by `fnProtoExpr`, so a proto expression here is never one.
+        .is_zfn = false,
         .noalias_bits = noalias_bits,
 
         .proto_hash = undefined, // ignored for `body_gz == null`
