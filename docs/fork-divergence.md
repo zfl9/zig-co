@@ -313,7 +313,10 @@ API 面与契约（`maintenance.md` §1），不逐行读实现。结论落在 `
 精读某批时出现的、属于后面批次文件的契约问题记在这里，读到负责的那批时回答；答完删行，
 结论写进承载它的文档（源码注释、`maintenance.md`、`port-checklist.md` 或 `open-issues.md`）。
 
-（当前无。）
+| 待核 | 由哪批回答 | 出处 |
+|---|---|---|
+| `Air.ZCall` 载荷（`inner_call`、`cleanup_*`）与 `setZCallCleanupRange`/`zCallCleanupRange` 的契约：发射器与回滚各自读哪一份，body 表与范围的重叠由谁保证 | 4 | 批次 3 `expandZCall`/`attachZCallCleanup` |
+| `Zcu`/`InternPool` 的 z 侧表（`func_return_override`、`zUserRetTypeOf` 的 decl/instance/shadow 键）在 `getFuncDecl`/`getFuncInstance`/`getFuncDeclIes` 三条路径上是否处处一致，`return_type` 是否处处取 override | 5 | 批次 3 `recordZUserRetType`/`getZDriveStatusType` |
 
 ## 6. 记录在哪
 
