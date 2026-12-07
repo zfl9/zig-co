@@ -59,24 +59,28 @@
 | 上游文件 | 本仓改动面 | 钉子（缺了就会红 ✓） |
 |---|---|---|
 | `lib/std/zig/tokenizer.zig`、`lib/std/zig/Parse.zig` | 保留字表与 `keyword_for` 的全部入口都要成对加 `zfor`（表达式/类型/标签/语句四类）；`Parse` 不新增 AST tag（`for_full` 共用） ✓ | `./work/run-unit.sh`（`zig fmt: zfor` 往返） ✓、`tests-reject/rej-zfor-*` ✓ |
+| `lib/std/zig/Ast.zig`、`Ast/Render.zig`、`ZonGen.zig`、`AstRlAnnotate.zig`、`lib/std/std.zig` | 节点枚举、渲染、ZON keyword 表、高亮与 `pub const co` 都是纯注册面：上游加节点/关键字时逐个对齐 ✓ | `./work/run-unit.sh` ✓、`check-zon-z-keywords.sh` ✓ |
 | `lib/std/zig/Zir.zig` | Tag 枚举**只增** ✓（空间已升 `u16` ✓）；payload 结构体加字段 ✓；**`Data`/`FieldEnum` 锁步** ✓；`for_state`/`for_cond`/`for_capture` 三个 for 迭代器 tag 落在既有 `pl_node` 载荷上，`ForState`/`ForCapture` 是 extra 结构、不新增 `Data` 成员 ✓；`ForState.Flags` 只有 `is_inline`/`is_zfor`，`for_cond` 载荷换 `ForCond`（仍 `pl_node`） ✓；`type_query` 同样用 `pl_node`/`Block`，`data_tags`/`isNoReturn`/`isAlwaysVoid`/`findTrackableBody` 四处同步 ✓ | `work/gates/check-zir-data-lockstep.py` ✓ |
 | `lib/std/zig/AstGen.zig` | 5 处 MOD 容纳 ✓；`@spawn` 第 4 参真结果类型 ✓；`forExpr` 的 for 迭代器骨架（`for_state`/`for_cond`/`for_capture`），操作数以 `.rl = .none` 求值、flags 只有 `is_inline`/`is_zfor` ✓；`zfor` 分支（`noteZFor`、`cloneZDefers`、纯 range/`inline`/comptime 拒绝） ✓；十个类型查询 builtin 的操作数包进 `type_query` 块（`typeQueryOperand`/`typeOnlyOperand`/`rewindSourceCursor`） ✓ | `tests/spawn-ctx-init-{selfref,runtime-args}.zig` ✓、`tests-reject/rej-spawn-operand-count.zig` ✓、`tests-reject/rej-spawn-ctx-init-arg-type.zig` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests-reject/rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓ |
 | `lib/std/zig/BuiltinFn.zig` | 原语注册表 ✓（`@spawn` 用 `param_count = null` 自校验 3..4 ✓） | `work/instruments/spawn-result.py` ✓ |
 | `src/Sema.zig` | 5 处 MOD 容纳 ✓；`zirZSpawn`/`zirZCtxInitArgsTy` ✓；`ZContext.init` 签名校验 ✓；头/帧字段写守卫 ✓；`zirAsm` 的 inline-asm 操作数守卫（无运行期表示即拒，裸函数体值走 `&f`） ✓；结果位与任务字段的无值类型拒绝（`Type.isNoReturn`：`noreturn`／`error{}` 各三处，`failIfUserRetNoValue`／`failIfTaskFieldNoValue`） ✓；for 迭代器三 handler、`for_loop_states` 状态表、`allocLocal`／`optionalPayloadValue`，操作数类型（value 复制进 `iterator_slot`／pointer 借用 pointee）与接收者形式分开判定 ✓，`sema.code` 切换时同步换状态表 ✓；`zfor` 的循环形式/callee 配对、zfn `next` 的签名读取与隐藏参数补齐、`zirForCond` 的 zcall 路径、`attachZCallCleanup`（显式 `zcall` 与 `zfor` 条件共用） ✓；`zirTypeQuery`／`resolveTypeQueryOperand` 与十个类型查询 handler 的值操作数分派 ✓ | `tests-reject/rej-task-head-field-store.zig` ✓、`rej-task-state-payload-store.zig` ✓、`rej-spawn-ctx-*.zig` ✓、`rej-asm-*` ✓、`rej-*noreturn*` ✓、`rej-*empty-error-set*` ✓、`tests/iterator-*` ✓、`tests-reject/rej-for-*` ✓、`tests/zfor-*` ✓、`rej-zfor-*` ✓、`tests/type-query-value-operand.zig` ✓、`tests-reject/rej-type-query-generic-poison.zig` ✓ |
 | `src/InternPool.zig` | `FuncType` 加 `is_zfn` 位 ✓；z 面查询 ✓；推断错误集 zfn 的机器返回走 canonical 函数类型（`getFuncDeclIesMachineReturn`，与 declared-set 路径同序） ✓ | `tests/task-head-layout.zig` ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓、单测 ✓ |
-| `src/Type.zig` | 纯增（z ABI / 帧类型 ✓） | 单测 ✓、形状矩阵 metrics ✓ |
-| `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`/… ✓）；`Data` 成员 ✓ | `tests/**` ✓、锁步门 ✓ |
+| `src/Type.zig` | tuple 的逐字段声明对齐参与 `abiAlignmentInner`／`fieldAlignmentInner`／`structFieldOffset` 三处布局计算（零位字段也参与）；`fn (`／`zfn (` 打印按类型身份；`isZFn`／`zAbiHiddenStart` 纯增 ✓ | 单测 ✓、形状矩阵 metrics ✓、`tests/frame-align-*` ✓、`tests/zst-aligned-*` ✓ |
+| `src/Air.zig` | 新 Tag 只增 ✓（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` 与 lowering 插入的 `z_label`/`z_br`/`z_cond_br` ✓，`dbg_param_ptr` 是调试记录而非 z tag ✓）；`Data` 成员 ✓；四类 z 谓词（`isZFrontendTag`/`isZFnOnlyTag`/`isZInsertedTag`/`hasZTag`） ✓；`ZCall`/`ZSpawn`/`ZLabel`/`ZBr`/`ZCondBr` 载荷 ✓；`SwitchBr.hintBagCount` 与上游 `branch_hints_start` 的袋数/位宽必须同源 ✓ | `tests/**` ✓、锁步门 ✓ |
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓；`src/print_zir.zig` 另有 for 迭代器三 tag 的打印 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
-| `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；可见性与 `ret_ty` 容纳 ✓ | 形状矩阵 ✓ |
+| `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；UserRet 注册表（func key 与 nav key 两把）与 `zHiddenAbiTypesOf` 的缓存 ✓；体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` ✓ | 形状矩阵 ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓ |
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建 formal parameter（具名 local 单独暴露）✓） | `./work/run-tests.sh` 全量 ✓、`work/gates/check-dispatch-shape.py` ✓、门 `zfn-debug-info` ✓、`work/probe-zfn-debug.sh` ✓ |
-| `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig` | 占位 / 哨兵容纳 ✓ | 构建即验 ✓ |
+| `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`src/codegen/spirv/CodeGen.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig`、`src/zig_llvm.cpp` | 占位 / 哨兵容纳 ✓；`dbg_param_ptr` 与 `dbg_arg_inline` 同组透传（`info args` 而非 `info locals`） ✓ | 构建即验 ✓、门 `zfn-debug-info` ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | 手工 `work/gates/check-c-opt-flags.sh` ✓ |
 | `lib/compiler/build_runner.zig` | `zig build` 成功摘要默认 `.all`；帮助文本与默认值一致 ✓ | `work/gates/check-build-summary-default.sh` ✓ |
 | `lib/std/zig/parser_test.zig` | `zig fmt` 对 z 关键字（含 `zfor`）的往返回归 ✓ | `./work/run-unit.sh` ✓ |
+| `doc/langref.html.in` | 十个类型查询 builtin 的签名加了值操作数形式与判词（声明操作数不 deref、不做 peer coercion、不拆 optional/error union）✓ | `tests/type-query-value-operand.zig` ✓ |
+| `src/link/MachO/Atom.zig`、`src/link/Dwarf.zig` | MachO x86_64 重定位放宽与 aligned tuple 的 Dwarf 成员偏移/对齐 ✓；两处都是上游行为的局部修正，合并时逐 hunk 看 ✓ | `./work/run-cross-targets.sh` ✓ |
+| `CMakeLists.txt`、`build.zig` | 版本推导换成指纹注入、`dev` 与 LLVM 的默认值、编译单元与 stage3 目标 ✓；上游改动 §2 的 D 组时逐 hunk 合并，不要静默保留两份推导 ✓ | `./work/build.sh --full` ✓、`check-build-config.sh` ✓ |
 | `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
 
-**新增面 ✓**：A6 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
+**新增面 ✓**：新 ZIR 指令／原语 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + lowering pass ✓
 
 **上游 for fixture 是有意差异**：`test/cases/compile_errors/for.zig` 与
