@@ -11,25 +11,24 @@
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `7d6652900e548bb2c0153464e49d560223ca5c54b9fef9d75522eddc384c6a9d`
+指纹 `1fde55e2a88a26d8458d98bbacc888fea5880f01cd0e408d0531410cd5444858`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-06 收口，AllocStorage 的角色表按操作数收窄）：全部读数在本指纹上取得。
+本水线（2026-12-07 收口，`std.co`／`+co` 命名契约落地后的完整读数）：全部读数在本指纹上取得。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
-- `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
+- `./work/build.sh` **BUILD OK**（增量，stage3 Debug；编译前 `gates.sh --preflight` 24/24）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **813/813 PASS**；
   `./work/run-reject.sh` **146/146 REJECT**；`./work/run-unit.sh` **151/151 PASS**。
-- 结构门：`./work/gates.sh` **pass=58 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的声明顺序；
-  `zfn-debug-info` 与 `branch-hints` 是按需工具，不在默认 58 门里。
+- 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。门集合是 `./work/gates.sh --list` 的声明顺序；
+  `branch-hints` 与 `zfn-debug-info`（pre-opt IR 上的两道钉子）现在是默认成员。
 - 门牙齿：`./work/gates/sweep.sh` **pass=189 fail=0 skip=0**。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**。
 - 发布档全量：`-OReleaseFast` **812/812 PASS**、`-OReleaseSmall` **812/812 PASS**，`timeout=0`；
   safety-only 的 `resume-after-done-panics` 按 `// mode-scope: safety-only` 整例移出 plan（plan 头行
   与矩阵日志都列出该排除）；per-unit 编译预算按优化档推导（Debug 60 s，三档 Release 120 s）。
-- 内存／调度／LLVM 形状盘点与按需工具（`check-zfn-debug-info.py`、`probe-zfn-debug.sh`、
-  `check-branch-hint.py`、`frame-bytes.py`）未在本指纹复跑：本主题改的是 AllocStorage 的角色判定与
-  一条 `alloc-escape` 归因事件，新的放置由 `alloc-storage-reach` 的计数钉住；上一指纹 `36f10d75` 的
-  读数与仪器口径见 `perf-baseline.md` §2.62。
+- 未在本指纹复跑的面：`probe-zfn-debug.sh`（需要 gdb 的端到端探针）、帧字节与放置仪器
+  （`frame-bytes.py` 等；最近一次读数在指纹 `36f10d75`，口径见 `perf-baseline.md` §2.62）、
+  以及按需的 `check-c-opt-flags.sh`（上游合并后跑）。本主题不改变帧版式与放置计数。
 
 适用范围：全部读数在本指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。
