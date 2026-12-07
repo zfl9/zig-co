@@ -8874,8 +8874,8 @@ fn zirZCallFromField(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileEr
     const total_args = args_len + @intFromBool(callee == .method);
     try checkZCallArity(sema, block, callee_src, "zcall", callee_ty, total_args);
     const func_ty = try sema.checkCallArgumentCount(block, func, callee_src, callee_ty, total_args + z_hidden_param_count, callee == .method);
-    // Backstop: checkCallArgumentCount resolves a generic callee, and only a zfn may carry the tail
-    // this path just counted on.
+    // Backstop: `checkCallArgumentCount` returns the type `analyzeCall` will analyze against, and
+    // only a zfn may carry the hidden tail this path just counted on.
     if (!func_ty.isZFn(zcu)) {
         return sema.fail(block, callee_src, "zcall callee must be a zfn, found '{f}'", .{callee_ty.fmt(pt)});
     }
@@ -10032,7 +10032,10 @@ fn analyzeCall(
             try zcu.ensureFuncBodyAnalysisQueued(orig_fn_index);
         }
 
-        const call_tag_by_modifier: Air.Inst.Tag = switch (modifier) {
+        // z-dialect: inner zcall sites inside zfn always emit ordinary .call (outer UserRet-type
+        // z instructions wrapped by zirZCall/zirZSpawn per user return; operation only controls
+        // the zfn rejection exemption).
+        const call_tag: Air.Inst.Tag = switch (modifier) {
             .auto, .no_suspend => .call,
             .never_tail => .call_never_tail,
             .never_inline => .call_never_inline,
@@ -10042,10 +10045,6 @@ fn analyzeCall(
             .compile_time,
             => unreachable,
         };
-        // z-dialect: inner zcall sites inside zfn always emit ordinary .call (outer UserRet-type
-        // z instructions wrapped by zirZCall/zirZSpawn per user return; operation only controls
-        // the zfn rejection exemption).
-        const call_tag: Air.Inst.Tag = call_tag_by_modifier;
 
         try sema.air_extra.ensureUnusedCapacity(gpa, @typeInfo(Air.Call).@"struct".fields.len + runtime_args.len);
         const maybe_opv = try block.addInst(.{

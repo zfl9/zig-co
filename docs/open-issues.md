@@ -11,7 +11,7 @@
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `746c470931d5e18b4a4f85a50dc6f893d9fd208155a01c1e733c14dfc7219047`
+指纹 `abd65470c59ccbda5eb85a3d0ee025c22620eeb2a500128e5383efc27f8bffdf`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-07 收口，`std.co`／`+co` 命名契约落地后的完整读数）：全部读数在本指纹上取得。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
