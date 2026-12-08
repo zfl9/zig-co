@@ -427,6 +427,35 @@ spawn 点报错。
 语料。所以它可以与步骤 3／4 并行，但**读数要分步取**：折叠会先让部分层的参数消失，混在一起测就分不
 清收益归谁。
 
+**内部不变量审计："lowered zfn 只有三个 LLVM 参数"这条假设的落脚点。** 整条链路只有一个所有者：
+`Type.zAbiHiddenStart(is_zfn, count) = count - z_hidden_param_count`（隐藏三参**尾随**）与
+`codegen/llvm.zig` 的 `iterateParamTypes` 里那句 `zig_index = hidden_start` ——那是**唯一**的窄化点，
+注释写明“prototypes/args/calls 自然一致”。所以只要守住两条约束，改动就很小：
+
+1. **ABI 参数不使用新位置**：它们本来就在类型用户参数前缀里（声明顺序），只是不再被窄化掉；绝不把
+   它们追加到隐藏三参之后。否则 `zAbiHiddenStart` 及其全部消费者一起错（Sema 的 `checkZCallArity`、
+   `analyzeCall` 的 `trailing_undefs`、`CallSite.decode` 的 `user_arg_len`、`TaskSpawn`、
+   `BodyPipeline`）。
+2. **类型不变**：`fn_info.param_types` 仍是“用户参数 + 三参”，所以 `@typeInfo(@TypeOf(f))."fn".params`
+   的反射面、`isZFn` 判别位、以及所有 `len - 3` 的算术全部不动。变的是**机器原型窄化多少**。
+
+按这一点逐处对（凡写“不变”的都因为它是按索引/按 zig 参数空间算的）：
+
+| 位置 | 现状 | 改动 |
+|---|---|---|
+| `iterateParamTypes`（`zig_index = hidden_start`） | 丢掉全部用户参数 | 改为逐参判定：`frame_slot` 丢（同今天的 `no_bits` 臂）、`abi_arg` 留 |
+| `FuncGen.airArg`（`z_arg_ordinal` 步进） | 前导用户参数 -> 造 `undef`；隐藏三参 -> 真 LLVM 实参 | 按同一谓词：`frame_slot` 仍 `undef`，`abi_arg` 取 `self.args[…]` |
+| 发出的 call 的实参顺序 | `(task, frame, result)` | `(abi_user…, task, frame, result)`（与原型同序）；`Emitter.emitChildCall` 与站点 setup 改；root 无 `abi_arg` ⇒ `TaskSpawn` 不变 |
+| `z_hidden_llvm_args[]` 采集与 `assert(count == 3)` | 采集隐藏三参的 LLVM 实参序号 | 不变：它只计隐藏三参，序号自动后移 |
+| `addZfnHiddenParamAttrs`／`assertHiddenRegionsStayTyped` | 接受三个 LLVM 实参序号 | 不变（全按传进来的号） |
+| DWARF subroutine type（`first_param..last_param = 0..hidden_start`） | 描述**源码**签名（用户参数），三参作为局部变量 | 不变；它本来就在 zig 参数空间 |
+| 前导用户参数的 debug info | 无 LLVM 实参 ⇒ `airArg` 造 `undef`，记录无实际值 | **可改进**：`abi_arg` 现在有真实参，可以变成真正的形参 DI；`docs/discussions/2026-12-05-zfn-debug-info.md` 与相关钉子同批复核 |
+| `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)” 识别 zfn | 改成“参数表**以**隐藏三参结尾（或倒数三个），从尾部取序号” |
+| `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `abi_arg`（`.z_root` 只看 cc） |
+
+**结论：** 这条不变量不需要推翻，只需要把“**窄化掉全部用户参数**”改成“**窄化掉 `frame_slot` 的用户
+参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig 参数空间”而自动跟随。
+
 **收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
 前先给出普查读数（多少参数是 no-crossing、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
