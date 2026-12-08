@@ -74,14 +74,22 @@ pass 内正例。
 
 **判据：** ① caller body 的唯一 z 元素是一条 `zcall`，无 `zfor`、无 `@yield`；② 该站点是 body 最终
 `ret` 的操作数；③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
-④ callee 是 comptime 已知的直接调用，且是纯 leaf（`z_has_yield ∧ ¬z_has_call`）；⑤ callee 的 UserRet 与
-caller 的返回类型 `.eql`（Sema 侧判）。①②③④ 是源码形状；③ 的两半性质不同：plain 的 live 为空等价于
-“该站点本来就在 `cancel_guard_elided` 里”（cleanup child ⇔ clone 非空），errdefer 的 live 为空是**语义必需**
-（有 live errdefer 时 continuation 带 `is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，
-折叠后会在返回 error 值时跑）。⑤ 是类型同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集
-变宽，`error{OOM}!T` → `anyerror!T`），`ret` 的操作数就不是站点，`callTailShape` 落不到
-`.direct_return`，那类站点今天带 guard。站点之前的同步代码不受限制——实参与上下文预处理正是这类 body
-的用途。
+④ callee 是 comptime 已知的直接调用（**形状不限**：leaf、compositor，站点数不限）；⑤ callee 的 UserRet 与
+caller 的返回类型 `.eql`（Sema 侧判）。
+
+①②③④ 是源码形状；③ 的两半性质不同：plain 的 live 为空等价于“该站点本来就在 `cancel_guard_elided` 里”
+（cleanup child ⇔ clone 非空），errdefer 的 live 为空是**语义必需**（有 live errdefer 时 continuation 带
+`is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，折叠后会在返回 error 值时跑）。⑤ 是类型
+同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，`error{OOM}!T` → `anyerror!T`），
+`ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，那类站点今天带 guard。站点之前的
+同步代码不受限制——实参与上下文预处理正是这类 body 的用途。
+
+**callee 形状不限的原因：** 站点是被**替换**掉的，不是与 callee 并存，所以合并体的 z 元素集合就是 callee
+的全部 z 元素，而 callee 自己已通过 §1.1 的分类约束 ⇒ 不可能出现混用；**caller 的类变成 callee 的类**
+（leaf⇒leaf、compositor⇒compositor）。两条工程注意：折叠站点的 `recordZCallEdge` 必须保留（它使记录图
+成为帧嵌入图的超集，环检测与自递归尾 wrapper 的 “recursive zfn” 诊断无需新逻辑）；`z_tail_zcall` 要跟着
+**当前正在分析的 body** 保存/恢复（inline 期间 `sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体
+因此会自然折到不动点。
 
 **等价性：** 折叠的语义义务是“站点不存在后，取消路径上尾巴会执行”不改变可观察行为。这条义务靠**引用**
 pass 的既有裁定履行：满足判据的站点必然落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
@@ -90,22 +98,23 @@ pass 的既有裁定履行：满足判据的站点必然落进 `PlanTables.colle
 投递意味着两侧写同一位置同一值。**这是证明上的借用，不是定义**：guard 省列与折叠是两条独立轴
 （前者在仍存在的站点上省一条检查，后者删掉整层子帧与站点），各自有各自的收益，只是共享“该站点的
 取消切断在语义上是空的”这一个事实；因此源码级判据必须是 AIR 级省列判据的**子集**，由 probe 对账
-钉住（详见判定档 §5.1）。合并后 caller 的类从 compositor 变 leaf（不混用）；pass 全部从 AIR tag 派生，
+钉住（详见判定档 §5.1）。合并后 caller 的类变成 callee 的类（不混用）；pass 全部从 AIR tag 派生，
 不需要新输入，也不需要新 tag。
 
-**边界：** 只放纯 leaf callee——compositor callee 需要先修 `recordZCallEdge` 的 caller 归属
-（inline 分析期间 `sema.func_index` 是 callee）。多站点 caller 与“站点之后还有值操作”（结果投影）
-不放：前者撞 §1.1 的分类约束，后者不是等价变换（cut 会跳过的读与结果板 store 在折叠后会执行）。
-站点处有 live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，折叠后成立与否是一个新论证
-（合并体照常走正常退出、同一组 defer 跑一次，但要放弃“cleanup 读站点结果位置”这条现行语义）。
-要支持投影必须把站点边界结构化保留（一条新 AIR tag），不在本条内做。
+**边界：** 多站点 caller 与“站点之后还有值操作”（结果投影）不放：前者撞 §1.1 的分类约束（合并体会同时
+有 `@yield` 与 `z_call`），后者不是等价变换（cut 会跳过的读与结果板 store 在折叠后会执行）。站点处有
+live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，折叠后成立与否是一个新论证（合并体照常走
+正常退出、同一组 defer 跑一次，但要放弃“cleanup 读站点结果位置”这条现行语义）。要支持投影必须把站点
+边界结构化保留（一条新 AIR tag），不在本条内做。
 
-**候选修法与验收：** AstGen 记 `z_tail_zcall` 与 `z_has_yield`／`z_has_call`（`Zir.Inst.FuncFancy.Bits`
-的空位，`is_zfn` 旁）；③ 的两条 live 事实在站点处取（plain：让 `emitZDeferCleanup` 回报是否发出指令；
-errdefer：问一次作用域链的 `genDefers` 错误面那一族）。Sema 在 `expandZCall` 命中时走 `analyzeCall`
-的既有 inline 路径、不发射 `z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、
-`sema.z_last_zcall` 归零、尾随 `z_hidden_param_count` 个 undef 照旧传。收益是每层 `zcall` 的 params
-副本与 child 槽消失（本例 `frame-bytes`：`read` 112 → 约 72、`session` 128 → 约 88，参数 store 9 → 4）。
+**候选修法与验收：** AstGen 记 `z_tail_zcall` 一个 bit（`Zir.Inst.FuncFancy.Bits` 的空位，`is_zfn` 旁）；
+③ 的两条 live 事实在站点处取（plain：让 `emitZDeferCleanup` 回报是否发出指令；errdefer：问一次作用域链的
+`genDefers` 错误面那一族）。callee 形状不限 ⇒ 不需要发布 callee 的 shape bit。Sema 在 `expandZCall` 命中时
+走 `analyzeCall` 的既有 inline 路径、不发射 `z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、
+`sema.z_last_zcall` 归零、尾随 `z_hidden_param_count` 个 undef 照旧传；另两条：折叠站点的 `recordZCallEdge`
+保留（环检测不变），`z_tail_zcall` 跟着当前 body 保存/恢复（链式纯尾体折到不动点）。收益是整层被折叠体的
+`pc`/`params`/`locals` 与参数副本消失（leaf callee：本例 `frame-bytes` `read` 112 → 约 72、`session`
+128 → 约 88，参数 store 9 → 4；compositor callee：callee 自己的那三个字段消失，`child` union 宽度不变）。
 验收按 `frame-bytes` 的 `params`／`child` 组、`param-load` 计数与 `call-result-placement` 读数，不按墙钟；
 钉子见判定档 §9（正例、取消路径、UserRet 三形态 error union／大结构体／`void`、返回类型不一致与
 站点处 live errdefer 两个形状必须不折叠、站点前已退出块的 `defer` 不阻止折叠）。**本特性不新增诊断**：
