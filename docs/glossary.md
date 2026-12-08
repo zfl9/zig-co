@@ -86,7 +86,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| frame | lowered zfn 帧（尾随 task head 的元组）；root frame 尾随 head，child frame 内联在 caller 的 `child` 槽；槽区 = pc + params/locals/child（组序 = `FrameLayout` 的 rank） | `FrameLayout` / `zfn_frame_types` |
+| frame | lowered zfn 帧（尾随 task head 的匿名 tuple）：字段扁平排列为 pc、params、locals、child；root frame 尾随 head，child frame 内联在 caller 的 `child` 槽。`params`／`locals`／`child` 只是 `FrameLayout` 的逻辑分组窗口（`start_of`／`GroupWindow`），不形成嵌套结构；组序 = `FrameLayout` 的 rank | `FrameLayout` / `zfn_frame_types` |
 | slot | 帧/栈/task 的 `.done`/`.resuming` 载荷中的存储单元（字段或编号）；AIR 操作数字段、实参列表元素、输出参数不叫 slot | `FrameLayout.appendSlot` / `*_slot` |
 | locals（帧内局部组） | 帧里需要跨挂起保持身份的局部存储：用户 `var`（promotion 进来的 alloc）、编译器生成的局部（调用结果、值容器结果、`@yield` resume 值），以及被 spill 的寄存器值；loop-switch 操作数走 entry-zone stack alloca，不在本组。“局部”指**存储角色**（栈帧局部区的帧内对应物，编译器临时量与源码 `var` 同等对待），不是“只装用户变量”——同构于 `params`（只装需槽的参数）。每个槽由唯一一个判决产出，该判决就是 `FrameSlotSource`，所以组内字段数 = 五个来源计数之和（loop-switch 操作数不在词汇表里：它的槽是 entry-zone alloca，永不进帧）。与 `alloc_stack`（保住栈籍的那些）是 promotion 的两个结局 | `appendLocalSlot` / `FrameSlotSource` / `locals` |
 | prologue | 帧头派生：frame_ptr（bitcast 后的帧指针）/pc_ptr/base/result，以及按 reader 插入的 param field_ptr/load | zfn 体装配头 |
