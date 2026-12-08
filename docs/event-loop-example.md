@@ -356,7 +356,7 @@ task 仍落 `.canceled`。`on_finish` 看到的是业务层终态，不是 Req �
 | task 侧 | `expandCancelOne` 先读 `canceling`；已置位直接跳过；终态 `.done`/`.canceled` 也跳过 | 不重复 drive、不重复注入 `.task_cancel`、不改判终态 |
 | Req 侧 | `Req.cancel()` 在 `ticks_left == 0` 时直接返回；未 done 才清零并置 `canceled` | 不产生第二个 Result、不改写已就绪的 `.ok`、callback 仍恰好一次 |
 
-task 侧的前提同样是 `@cancel` 的前提：`t` 指向存活 task、不是当前 task 自己（自取消会重入 drive，是 UB），
+task 侧的前提同样是 `@cancel` 的前提：`t` 指向存活 task、不是当前 task 自己（自取消时目标处于 `.spawning`／`.resuming`，drive guard 直接 trap：安全档 panic，优化档 UB），
 且没有未同步的并发 drive。满足后，只有第一次对挂起任务的调用 drive 一次，从 `@yield` 点唤醒；
 `canceling` 已置位或 task 已终态时都是 no-op。所以即使 `.task_cancel` 真的走到第二次，
 `req.cancel()` 也是 no-op；反过来即使 `Req.cancel()` 被重复调用，task 侧的 latch 也保证只有一次 drive。

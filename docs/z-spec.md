@@ -519,7 +519,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 
 #### 5.5 @cancel(t, arg)
 
-**安全与幂等前提**：`t` 必须指向一个仍存活的 task，且不能是当前正在执行的 task 自己（自取消会重入 drive，是 UB）。
+**安全与幂等前提**：`t` 必须指向一个仍存活的 task，且不能是当前正在执行的 task 自己：自取消时目标处于 `.spawning`／`.resuming` 瞬时态，`@cancel` 展开开头的 drive guard 直接 trap，不会进入另一次 drive（安全档 panic，优化档 UB）。
 同一线程上未同步地并发驱动同一 task 也不成立：只有 `.yielded` 是 driver-visible 状态，`.spawning`／
 `.resuming` 是瞬时态，drive guard 会把它们当作 misuse。满足前提后，`@cancel` 是一次性的取消 latch：
 `canceling` 已置位（包括该 task 已在取消路径上）或 task 已终态时都是 no-op，不二次 drive、不重判终态；
