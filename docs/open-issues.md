@@ -75,15 +75,18 @@ AIR 并入调用者 body。pass 在 Sema 发射 AIR 之后运行，只消费 AIR
 body 展开进自己并消除这条 `zcall`，不需要用户声明 `inline zfn`。例：`foo -> helper -> inner`
 中，对 `helper` 里的 `inner` 站点，把 `inner` body 展开到 `helper`，`zcall` 消失。起步限制：被
 展开的 `inner` body **只含 `@yield`，不含 `zcall`**，避免把嵌套 child frame 与 dispatch 带进
-调用者。是否还要求 `helper` 只有一个 `zcall` 站点、`inner` 全编译只有一个调用点，待界定：前者
-决定调用者是否还保留 child zone，后者决定 body 复制规模。单站点也不等于零语义影响：`@yield`
-仍是一次真实挂起，结果位置与 cancel guard 仍在；是否安全、是否真省内存都待考证。
+调用者。最保守起点还把 `helper` 限定为只有一个 `zcall` 站点；`inner` 在其他站点的调用只影响
+body 复制规模，是否一并限制待后续界定。单站点也不等于零语义影响：`@yield` 仍是一次真实挂起，
+结果位置与 cancel guard 仍在；是否安全、是否真省内存都待考证。
 
-**保守子集：** 先从**没有 live defer / cleanup body** 的 tail-return 站点起步：`return zcall
-inner(args...);`；变体 `return zcall inner(args...).sub_field;` 列为待证候选——投影仍读调用结果，
-结果位置与 cancel guard 要单独核对。带 cleanup body 的站点不先放宽：cancel 路要执行 defer
-cleanup 并切断 tail（`docs/glossary.md` 的 cancel cleanup 行、`PlanTables.collectCallTails`），
-内联若把 cleanup 的归属或顺序搬错就是语义变化，而不只是形状不同。
+**最保守起点：** 同时要求 ① `helper` 很短且只有一个 `zcall` 站点；② 该站点没有 live defer /
+cleanup body；③ 最好是 `return zcall inner(args...);` 这类尾调用；④ callee 是 leaf zfn（body 只
+含 `@yield`）。这组条件把多站点分支、cleanup 顺序、嵌套 child frame 三类风险同时挡在外面，
+剩下的核心问题是合并后的 AIR 是否让 `@yield` 合法成为调用者的挂起点，以及语义是否等价。
+`return zcall inner(args...).sub_field;` 仍是待证变体：投影读调用结果，结果位置与 cancel guard
+要单独核对。带 cleanup body 的站点不先放宽：cancel 路要执行 defer cleanup 并切断 tail
+（`docs/glossary.md` 的 cancel cleanup 行、`PlanTables.collectCallTails`），搬错归属或顺序就是
+语义变化，而不只是形状不同。
 
 **收益：** 这类 helper 型 zfn 每层 child frame 的 `frame.params` 都是独立副本：zcall 的用户实参
 首入一次性 store 到该站点 child frame 的 params 槽（`docs/z-spec.md:461`），之后续点都按帧槽读；
