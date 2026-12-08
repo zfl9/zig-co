@@ -5,15 +5,14 @@
 //! and the methods on `@Task()`. Importing this module directly bypasses Sema's
 //! validation and the published type slots.
 //!
-//! `@Task()` is the head type Sema builds by instantiating
-//! `Task(ZContext, Result, ResumeArg)` from the validated root context and the payload
-//! types it derived from that context. The user handle is only `*@Task()`; there is no
-//! value form or variant. A task is one allocation: task head followed by the root
-//! frame, with the head carrying the alignment and byte length `Task.free` needs once
-//! the task settles to `.done` or `.canceled`. A zcall callee's frame is inlined in the
-//! caller's frame (`child` is a logical group of the flat frame tuple), so the chain
-//! stays in the same task allocation; the head at its base keeps the stable `@Task()`
-//! type.
+//! `@Task()` is the head type Sema builds by instantiating `Task(ZContext, Result, ResumeArg)`
+//! from the validated root context and the payload types it derived from that context.
+//! The user handle is only `*@Task()`; there is no value form or variant. A task is one
+//! allocation: task head followed by the root frame, with the head carrying the alignment
+//! and byte length `Task.free` needs once the task settles to `.done` or `.canceled`. A
+//! zcall callee's frame is inlined in the caller's frame (`child` is a logical group of
+//! the flat frame tuple), so the chain stays in the same task allocation; the head at
+//! its base keeps the stable `@Task()` type.
 //!
 //! A drive runs synchronously on the driver's thread and stack; this module creates
 //! no threads, takes no locks, and orders no drives, so concurrent drives of one task
@@ -71,19 +70,17 @@ pub const DefaultContext = struct {};
 pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeArgType: type) type {
     return struct {
         /// Payload type of `.done`, derived from `ZContext.Result` (`void` when absent).
-        /// Published so the application can check its declared result against the head
-        /// (tests/event-loop-task-contract.zig).
+        /// Published so the application can check its declared result against the head.
         pub const Result = ResultType;
         /// Payload type of `.resuming`, derived from `ZContext.ResumeArg` (`void` when
-        /// absent). Published so a library can check the resume value it injects
-        /// against the type `@yield()` returns (tests/lib/event_loop.zig).
+        /// absent). Published so a library can check the resume value it injects against
+        /// the type `@yield()` returns.
         pub const ResumeArg = ResumeArgType;
 
         // `TaskHead.resolve` in src/z_lowering/TaskHead.zig checks these reserved field
         // names, order and types against `TaskHeadLayout` and the AIR the pass writes;
         // renaming or reordering a field requires updating that table. Field placement is
-        // Zig's: the pass derives the frame offset from `alloc_align` at each drive, and
-        // tests/task-head-layout.zig pins the head's size and alignment.
+        // Zig's: the pass derives the frame offset from `alloc_align` at each drive.
 
         /// Inlined root `ZContext` body (field 0), read as `@task().ctx`. The only head
         /// field user code may write; stores to the five below are rejected while reads
