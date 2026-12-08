@@ -480,6 +480,14 @@ pub fn emitEntryDispatch(
     // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
     // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
     // as an address that came from anywhere.
+    //
+    // It stays a bare `unreach` in every optimize mode, unlike the drive guard's misuse arm
+    // (`TaskDrive.emitDriveGuard`), which asks `Sema.wantSafetyByMode`. The two arms are different
+    // classes of failure: this one reports a value only this pass writes, so it can only be hit by
+    // a pass bug or a memory corruption that is already UB elsewhere, while the guard reports a
+    // state a driver can hand in. A safety panic here would put a bounds check on every dispatch
+    // to describe a fault the pass itself would have committed; the mode question exists for
+    // caller-reachable misuse, not for a compiler-internal structural invariant.
     const out_of_range = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
     // The case values and jumps are built before the switch payload: the payload is written in one
     // reserved stretch, so nothing may append between its reserve and its last word.

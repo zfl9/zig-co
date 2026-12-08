@@ -473,9 +473,11 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 /// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
 /// observable. Every other site keeps the guard.
 ///
-/// The cancel prong is marked `.unlikely`, not `.cold`: `airZCondBr` drops `.cold` to no
-/// weights for a flattened branch (a cold marker would have to sit on a shared target block,
-/// which is not cold), while `.unlikely` reaches the backend as branch weights.
+/// The cancel prong is marked `.unlikely`, not `.cold`: a flattened `z_cond_br` cannot carry the
+/// cold operand bundle (the marker is block-scoped, and the arm's label is a block every jump that
+/// names the label shares), so the direction is all that survives -- `condBrHint` folds either
+/// spelling into the same `.then_likely`/`.else_likely`, and `airZCondBr` turns that into branch
+/// weights. `.unlikely` spells the surviving meaning directly instead of relying on the fold.
 /// `task_ty` comes from the site's caller, which reports a missing task type once for every
 /// read of that plan entry rather than once per guard.
 fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
