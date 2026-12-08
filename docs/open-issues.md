@@ -61,6 +61,46 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
+### 单 `zcall` 站点的短 zfn 无条件内联
+
+**现状：** `lib/std/zig/AstGen.zig:4316` 对 `inline zfn` 硬错；`src/z_lowering/Pass.zig:96-100`
+依赖这条保证：z 指令只能出现在 zfn body，pass 按 body 建 frame、dispatch、continuation 与
+cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。因此把 zfn body 塞进调用者不是 Sema 的局部
+优化，必须同时处理 pass 的 body/frame 不变量。
+
+**提议（未证）：** 初步设想是对一个“短”且只有一个 `zcall` 站点的 helper zfn，由 Sema 无条件
+内联，不需要用户声明 `inline zfn`。先界定“一个 `zcall` 站点”指**被内联函数体内只有一个 zcall
+指令**，还是**全编译只有一个调用点**——两者的 frame 与 continuation 后果不同。单站点只避免
+重复展开与多分支，**不等于零语义影响**：一处 `zcall` 仍是一次真实挂起，helper 的续点要并入
+调用者的 pc 表，结果位置与 cancel guard 仍在。是否安全、是否真省内存都待考证。
+
+**收益：** 这类 helper 型 zfn 每层 child frame 的 `frame.params` 都是独立副本：zcall 的用户实参
+首入一次性 store 到该站点 child frame 的 params 槽（`docs/z-spec.md:461`），之后续点都按帧槽读；
+只有 `typeHasOnePossibleValue` 的参数不占槽（`:257`／`:310`）。pass 不能消除这些 store/load——
+它们是跨 drive 恢复所需的持久状态，params 槽首入后永不重写（`:624`）。LLVM 侧 lowered zfn 虽
+因无 blockaddress／indirectbr 而可 inline（`src/z_lowering/AirWriter.zig:306`），但经隐藏 frame
+指针的 store/load 与 pc dispatch 仍由 ABI 固定，不能承诺把每层副本消掉。单站点内联若成立，
+直接收益是去掉这一层 child frame 的 params 槽及其带来的 frame size／align 增量；短 helper 场景
+下这是主要内存浪费。
+
+**未决语义：**
+
+- 单个 `zcall` 也要并进调用者的 segment／dispatch：helper 的续点、恢复值、跨挂起 locals 与
+  cancel cleanup 都变成调用者 frame 的新成员；child frame.params 消失的同时，调用者 frame 的
+  locals／spill 可能增长，净收益要实测而非假定。
+- 内联到普通 `fn` 会让 z 指令离开 zfn body，直接撞上 pass 断言；要说明 frame 归谁、pc／dispatch
+  归谁、结果位置与 cancel guard 如何落到调用者。
+- 多个 `zcall` 站点各有 continuation、结果投递、cancel tail 与 cleanup；内联会把多个挂起点并进
+  调用者的 segment 集合，可能改变 spill、`defer` cleanup 顺序、cancel 可见性与 `task.state`。
+  这是判断能否放开 `inline zfn` 语法限制的主要门槛。
+- 源码级 `inline` 还牵动 comptime／调用 ABI；若只放宽语法，至少应限定调用者也必须是 zfn，且
+  pass 能把 inlined 的 z tags 当作调用者 body 的一部分消化。
+
+**候选方向与验收：** 先做只读对照：在 `tests-probe/` 加单站点内联前后形状，比较
+`frame-bytes`、`call-result-placement`、`resume-value-load`、cancel cleanup 顺序与 `*@Task()`
+身份；再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
+实现前不改 `tests-reject/rej-zfn-inline.zig`；实现后按新口径转正/改钉，`gates.sh` 默认全量绿。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `b69687c88742fcbf6b14cfc238e6f3be6655b711ba1befbd80333dac7ed3fa1f`
