@@ -84,9 +84,11 @@ pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeAr
         /// Inlined root `ZContext` body (field 0), read as `@task().ctx`. The only head
         /// field user code may write; stores to the five below are rejected while reads
         /// stay legal, and `@task().canceling` observes a cancel request. `@spawn`
-        /// initializes it from the context type's field defaults: a field without one is
-        /// a compile error there, and a zero-sized body needs no store. Unlike the resume
-        /// payload, which each drive overwrites, this value lives from spawn to free.
+        /// initializes it before the first drive in one of two ways: `ZContext.init`
+        /// receives `&task.ctx` plus the spawn site's extra arguments, or, with no `init`,
+        /// the context type's field defaults apply (a field without one is a compile
+        /// error; a zero-sized body needs no store). Unlike the resume payload, which
+        /// each drive overwrites, this value lives from spawn to free.
         ctx: Context,
         /// Erased address of the lowered root zfn (reserved). `@spawn` writes it and the
         /// drive reads it, so the task carries its own identity. The source signature has
