@@ -222,17 +222,26 @@ union 那一套。
 的 5 个、`read` 的 4 个都是），它的值只需在进入该函数的那一次 drive 里存在：caller 在调用点已经把它
 拿在手上，按机器实参传即可，callee 序言直接用——**不占槽、不落盘、不需要 read-back**。
 
-判据要按 CFG 写，不能按运行时事件写：以 callee 的 `.arg` 定义为源，**每一个 reader 与它之间都
-没有挂起点跨越**（`SuspendCrossing.none`）。“首个挂起点之前”是它的直观说法，但两者不等价——循环体
-里跟在 `@yield` 之后的读，文本上可能在“首个挂起点之前”，却会在后续 drive 里重执行，仍需帧槽；以
-`.arg` 定义到 reader 的跨越分类为准就没有这个问题。它和寄存器值放置跑的是同一个分析
-（`SuspendCrossing`／`EmissionOrder`），不需要新表；也不要退成“读在 entry body”：一个 body 里可以有
-挂起点，单位是 segment。与 `paramNeedsSlot` 合并成一个更大的“这个参数怎么传”判定（同样跳过一个可能
-值的参数）。
+判据要按 CFG 写，不能按运行时事件或文本位置写：以 callee 的 `.arg` 定义为源，**每一个 reader 与它之间都
+没有挂起点跨越**（`SuspendCrossing.none`）。
+
+两个容易读错的地方，都以这条 CFG 判据为准：
+
+- **`zcall` 的 setup 段在挂起点之前**：展开顺序是“子帧 pc 重置 → store args → 标定恢复点 → call”
+  （`z-spec.md` §5.2），恢复点在 arg-store **之后**，所以一个参数被当作某个 `zcall` 的实参用掉，属于
+  “在首个挂起点之前”，**可以走 ABI 参数通道**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
+  一次拷贝（值从机器实参直接落进子帧槽，caller 侧不再需要自己的槽）。
+- **循环里的 `zcall` 不算**：它的 setup 在后续 drive 里会重执行（有循环回边），对参数来说就是“跨越了
+  挂起点” ⇒ 仍需帧槽。这正是“首个挂起点之前”只能当直观说法、判据必须看跨越的原因；同理，循环体里
+  跟在 `@yield` 之后的读也是这一类。
+
+它和寄存器值放置跑的是同一个分析（`SuspendCrossing`／`EmissionOrder`），不需要新表；也不要退成“读在
+entry body”：一个 body 里可以有挂起点，单位是 segment。与 `paramNeedsSlot` 合并成一个更大的“这个参数
+怎么传”判定（同样跳过一个可能值的参数）。
 
 **边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
 `@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
-args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 也要存 root 参数槽）。段落游标必须把
+args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 也要存 root 参数槽）。槽位游标必须把
 “走机器实参”的参数像今天的零宽度参数一样跳过，否则 `paramSlotFieldAt(slot_pos)` 会整体偏位；
 `assertPrologueSlotsWritten`、`param-load` 与 `check-param-load.py` 的计数口径、以及 `tests/` 与
 `tests-reject/` 里钉参数槽形状的用例都要同批跟改。callee 的事实按 func 实例发布（与
