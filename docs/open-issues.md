@@ -277,8 +277,21 @@ N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值�
 的那次读也在它自己的首个挂起点之前 ⇒ 它自己也不会保留槽。于是 callee 被 resume 时，caller 那边这个值
 在寄存器、槽、SSA 里都不存在——不是“不传”，是没有东西可传。而每个 zfn 只有一个 lowered body、一份固定
 签名 ⇒ 每条 call 都必须填满形参 ⇒ 拿不到值的那条路径只能填带类型的 `undef`（`pt.undefValue(param_ty)`，
-与 `zirZSpawn` 给三个隐藏参数填 `undef` 同一个写法）。若某天 caller 自己在后续 drive 仍持有它（它自己
-的读跨挂起 ⇒ 它保留自己的槽），续点那条 call 仍然应当填 `undef`：callee 不读，materialize 是纯浪费。
+与 `zirZSpawn` 给三个隐藏参数填 `undef` 同一个写法）。
+
+但规则的根据**不是“来源没槽”，而是“来源的定义在 entry 段”**，且第二条 call **不分情况**地填 `undef`：
+
+| 实参来源 | 续点上可不可得 | 第二条 call |
+|---|---|---|
+| caller 自己的 ABI 形参（同一判据传递 ⇒ 它自己也不留槽） | 不可得 | `undef` |
+| caller 自己的局部（读不跨挂起 ⇒ 不因 liveness 提升、不 spill） | 不可得 | `undef` |
+| caller 的局部因别的原因被提升（地址逃逸进可挂起的 callee 等） | 可得（在 caller 的帧里） | 仍填 `undef` |
+| 常量或入口段内的纯 SSA 值 | 可得 | 仍填 `undef` |
+
+后两行的理由是判据在 **callee 侧**（它不读）：materialize 是纯浪费，而按“能不能拿到”分情况等于把可用性
+变成第二个判据，与正确性无关。`undef` 按 callee 声明的形参类型构造（`CallArg.param_ty` 就是那个类型，
+不需要新查表）。自洽性检查：能进这条通道的实参其地址不会逃逸进 callee 的跨挂起读——否则 callee 的读集
+不满足 entry-only，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
 因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
 一个槽（ABI 通道对那个 callee 关闭，上一层照常传值、只是写进槽）。
 
