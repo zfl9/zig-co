@@ -336,7 +336,7 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何传参路径；而 callee
 自己的 body 仍按它自己发布的读集决定签名（供其他站点与 `@spawn` 用）。
 
-**未决：root 侧的 `entry` 统一性与“被 spawn”的判定时机。** 三条硬事实：① `TaskHead.resolve` 把
+**root 侧的 `entry` 统一性：为什么触发必须是静态的。** 三条硬事实：① `TaskHead.resolve` 把
 `entry` 硬校验为 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`，不符即
 `abortCompilation`；② `@Task()` 每次编译只有一个类型（`zcu.z_ctx_ty`），所以所有 root 的入口签名必须
 统一；③ spawn 的首驱**也**经这条 erased 3 参 call（不是直接调 body），所以首驱也带不了额外实参。
@@ -346,7 +346,7 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 drive 层零改动，对用户透明），但它把判决放到了一个**依赖发现顺序**的时刻上：一个 zcall 可以在文件 B
 里先把 callee 的 body 降下来（发布 `abi_arg`），而文件 C 的 `@spawn f` 还没被分析——反过来也一样。
 结果就是同一份源码在冷/热 cache 上可能得到**不同的签名与不同的代码**，与“判据不得依赖分析顺序/cache
-状态”相违（`frame-bytes` 读数也会跟着漂）。
+状态”相违（`frame-bytes` 读数也会跟着漂）——所以触发必须是静态的，候选如下表。
 
 **也不能靠“发现后重新降层、替换那份 AIR”收场。** 被改的 callee 的降层结果已被四类消费者吃掉：
 
@@ -365,14 +365,14 @@ call）；“谁被 spawn 过”是一条 caller → callee 的事实，在降�
 来自（a）它自己的 body，或（b）拓扑序上已完成的上游（callee／已发布的 `z_ctx_ty`／实例化时登记的
 UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行期的形态就是
 `Pass.lowerFnBody` 那句“zfn body lowered before Sema validated its context type”的自检）。所以触发必须是
-**静态**的。候选与代价：
+**静态**的。
 
 | 触发 | 静态？ | 代价 |
 |---|---|---|
-| **声明处 `callconv(.z_root)`**（仅此类 zfn 可作 task 入口） | 是 | 见下文候选一 |
-| **为 root 生成 3 参蹦床** | 是 | 见下文候选二 |
+| **声明处 `callconv(.z_root)`**（仅此类 zfn 可作 task 入口） | 是 | **取此条**（裁定与代价见本节末） |
+| **为 root 生成 3 参蹦床** | 是 | 不做；判词与重开判据在 `closed-issues.md` |
 | 类型触发（UserRet 等于 `ZContext.Result` 就视为潜在 root） | 是 | 零语法改动，但过保守；本语料 `Result = u32` 会把 `read`／`write` 一起封掉。可当“先把杠杆跑通”的临时判据，将来换标记时只换这一处 |
-| 新关键字（`root zfn`） | 是 | 语义同候选一，但词法/解析/关键字表面更大 |
+| 新关键字（`root zfn`） | 是 | 语义同 `callconv(.z_root)`，但词法/解析/关键字表面更大 |
 | 全模块 `@spawn` 预扫描 | 需先 AstGen 全部文件 | 贵；按名 over-approximate 会误伤同名函数 |
 | 保守“任何 zfn 都可能被 spawn” | 是 | 杠杆失效 |
 | 统一第 4 参 `args: ?*anyopaque`（staging 块） | 是 | head/spec 只改一次，但值仍走内存：store/load 数量不变，**只省帧槽** |
