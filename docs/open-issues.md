@@ -77,6 +77,12 @@ AIR 并入调用者 body。pass 在 Sema 发射 AIR 之后运行，只消费 AIR
 重复展开与多分支，**不等于零语义影响**：一处 `zcall` 仍是一次真实挂起，helper 的续点要并入
 调用者的 pc 表，结果位置与 cancel guard 仍在。是否安全、是否真省内存都待考证。
 
+**保守子集：** 先从**没有 live defer / cleanup body** 的 tail-return 站点起步：`return zcall
+inner(args...);`；变体 `return zcall inner(args...).sub_field;` 列为待证候选——投影仍读调用结果，
+结果位置与 cancel guard 要单独核对。带 cleanup body 的站点不先放宽：cancel 路要执行 defer
+cleanup 并切断 tail（`docs/glossary.md` 的 cancel cleanup 行、`PlanTables.collectCallTails`），
+内联若把 cleanup 的归属或顺序搬错就是语义变化，而不只是形状不同。
+
 **收益：** 这类 helper 型 zfn 每层 child frame 的 `frame.params` 都是独立副本：zcall 的用户实参
 首入一次性 store 到该站点 child frame 的 params 槽（`docs/z-spec.md:461`），之后续点都按帧槽读；
 只有 `typeHasOnePossibleValue` 的参数不占槽（`:257`／`:310`）。pass 不能消除这些 store/load——
