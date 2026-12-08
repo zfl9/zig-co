@@ -120,9 +120,11 @@ spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-res
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `ec22df533e192727eea8a03d1ce80feff473c831d1383ecfa500ac62d23484bd`
+指纹 `1529ca78404894bb73cb52f8adc4063d5b0b03b62deb72eb31676fa36d49b9bd`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-08 收口）：只整理了 `lib/std/co.zig` 的 ABI 注释，无逻辑改动。
+本水线（2026-12-08 收口）：只整理了 `lib/std/co.zig` 的 ABI 注释，无逻辑改动；下面的抽样读数在
+`ec22df533e192727eea8a03d1ce80feff473c831d1383ecfa500ac62d23484bd` 上取得，该指纹到本指纹之间
+只有 `lib/std/co.zig` 的注释提交（`lib/std/` 在指纹范围内，注释也会前进它）。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
