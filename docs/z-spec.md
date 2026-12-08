@@ -518,6 +518,13 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      = &task.state.done payload 槽直写，零 frame 布局依赖）
 
 #### 5.5 @cancel(t, arg)
+
+**安全与幂等前提**：`t` 必须指向一个仍存活的 task，且不能是当前正在执行的 task 自己（自取消会重入 drive，是 UB）。
+同一线程上未同步地并发驱动同一 task 也不成立：只有 `.yielded` 是 driver-visible 状态，`.spawning`／
+`.resuming` 是瞬时态，drive guard 会把它们当作 misuse。满足前提后，`@cancel` 是一次性的取消 latch：
+`canceling` 已置位（包括该 task 已在取消路径上）或 task 已终态时都是 no-op，不二次 drive、不重判终态；
+只有第一次对挂起任务的调用 drive 一次，从 `@yield` 点唤醒。
+
 1. `t.canceling = true`（若已 true → 幂等直接返回）
 2. 同 @resume 路径（store .resuming + 经 entry 调 lowered zfn 下潜；帧地址同样由 `t.alloc_align` 派生）
 3. **取消是协作式，leaf 两种感知方式**：

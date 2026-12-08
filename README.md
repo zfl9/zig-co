@@ -105,6 +105,7 @@
 | 想做什么 | 看哪 |
 |---|---|
 | 写 z 代码，或查哪些形状会被编译期拒绝 | `docs/z-guide.md` |
+| 看一个完整程序（事件循环库 + 应用、取消与释放） | `docs/event-loop-example.md` |
 | 看语言与 ABI 的**定义**（最高判据） | `docs/z-spec.md` |
 | 看**现在**的状态与剩余工作 | `docs/open-issues.md`（open）；已评估、不做的方向看 `docs/closed-issues.md` |
 | 看 fork 相对上游的完整差异 | `docs/fork-divergence.md` |

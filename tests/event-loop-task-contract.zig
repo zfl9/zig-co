@@ -12,17 +12,18 @@
 // ordinary synchronous calls.
 //
 // Library (lib/event_loop.zig): `connect`/`write`/`read`/`sleep` deliver a request's completion
-// through a callback. The resume value is the library's tagged `Result`: `.done` for a request
-// completion and `.canceled` for the business's `@cancel`. The callback parameter, the
-// `@resume`/`@cancel` argument, and the `@yield()` return value are that one type, which the
-// program adopts as `ZContext.ResumeArg`.
+// through a callback. The callback parameter is the request's one `Result`; the resume value is
+// the library's `ResumeArg`, a tagged union of `.req_done` (that Result) and `.task_cancel` (the
+// business's `@cancel`). `@yield()` returns the union, which the program adopts as
+// `ZContext.ResumeArg`.
 //
-// Cancellation is a business decision (`@cancel`) whose entire async reaction happens in the
-// library: the leaf withdraws the outstanding request, submits a cancellation request, yields
-// until it completes, and only then returns to the zcall site. The compiler then cuts the
-// caller's done path, the flow's cleanup runs, the task settles `.canceled`, and `on_finish`
-// observes the state. The canceled flow never sees any of it; the decision is taken elsewhere
-// in the program (here, by the watchdog flow), and the mechanism is entirely the library's.
+// Cancellation is a business decision (`@cancel(task, .task_cancel)`) whose entire async
+// reaction happens in the library: the leaf asks the loop to cancel its outstanding request,
+// keeps yielding until that request's one Result arrives (ok or canceled), and only then
+// returns to the zcall site. The compiler then cuts the caller's done path, the flow's cleanup
+// runs, the task settles `.canceled`, and `on_finish` observes the state. The canceled flow
+// never sees any of it; the decision is taken elsewhere in the program (here, by the watchdog
+// flow), and the mechanism is entirely the library's.
 //
 // Ownership follows the same split. The task is driven by the loop, not by the spawning scope,
 // so it must not carry pointers into main's stack: `init` receives the allocator and the
@@ -40,8 +41,8 @@ const EventLoop = @import("lib/event_loop.zig");
 pub const ZContext = struct {
     /// The business result: only the program chooses it.
     pub const Result = u32;
-    /// The loop's resume value, adopted as the task's resume argument.
-    pub const ResumeArg = EventLoop.Result;
+    /// The library's resume value, adopted as the task's resume argument.
+    pub const ResumeArg = EventLoop.ResumeArg;
 
     /// Values, not pointers into the spawning scope: the loop completes the task after that
     /// scope is gone, so `init` copies both into the head's ctx. `alloc` is what the terminal
@@ -82,7 +83,7 @@ comptime {
     const Head = @Task();
     const State = @FieldType(Head, "state");
     if (Head.Result != ZContext.Result) @compileError("@Task().Result disagrees with ZContext.Result");
-    if (Head.ResumeArg != EventLoop.Result) @compileError("@Task().ResumeArg disagrees with the event-loop resume value");
+    if (Head.ResumeArg != EventLoop.ResumeArg) @compileError("@Task().ResumeArg disagrees with the event-loop resume value");
     if (Head.Result != @FieldType(State, "done")) @compileError("@Task().Result disagrees with the .done payload");
     if (Head.ResumeArg != @FieldType(State, "resuming")) @compileError("@Task().ResumeArg disagrees with the .resuming payload");
 }
@@ -118,7 +119,7 @@ zfn victim(loop: *EventLoop.Loop) u32 {
 /// absorbs the cancellation; this flow only sees its own sleep return and then its own result.
 zfn watchdog(loop: *EventLoop.Loop, target: *@Task()) u32 {
     zcall EventLoop.sleep(loop, 2);
-    @cancel(target, EventLoop.cancel_arg);
+    @cancel(target, .task_cancel);
     return 1;
 }
 

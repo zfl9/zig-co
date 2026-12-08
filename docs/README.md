@@ -29,6 +29,7 @@
 | `failure-handling.md` | 失败处理：七种机制何时用＋按“谁能修”分档＋借用纪律＋fail-fast 原语与构建模式＋**诊断行保留清单**＋返回约定 |
 | `glossary.md` | 术语表（域/结构/帧值流/R 系词汇）；锚点由 `work/gates/check-glossary-anchors.py` 守护（挂在 `work/gates.sh`） |
 | `z-guide.md` ★ | **用户向指南**：怎么用、什么会被拒（全部有钉子）、运行期行为、不承诺项 |
+| `event-loop-example.md` | **用户向完整范例**：事件循环库 + 应用，覆盖核心 task/call 原语、`ResumeArg` 两路径、取消幂等与 `on_finish` 收尾；可执行代码是 `tests/lib/event_loop.zig` 与 `tests/event-loop-task-contract.zig` |
 | `perf-baseline.md` | **性能基线**（帧字节 / 分配对齐 / 发射指令数）：仪器口径、当前读数、供引用的 §2.x 读数锚点与帧版式/投递里程碑表、诚实边界；逐次实验过程归 git；**凡动帧版式/投递必追一行** |
 | `port-checklist.md` | **上游拉取/rebase 必走**：本仓触碰的上游文件与每处钉子（顶层布局 pin + 人肉项） |
 | `maintenance.md` | **fork 维护事项**：跨轮仍需遵守的维护面与同步清单；当前条目是 lowering pass 扩展契约（新增 tag／挂起点／容器／z 操作数时同步哪些表、注释、门与测试），新维护面按同一格式追加 |

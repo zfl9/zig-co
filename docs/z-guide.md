@@ -55,6 +55,9 @@ pub fn main() !void {
 更多可跑的形状见 `tests/` ✓：`basic-*.zig` ✓（最小原语）、`net-*.zig` ✓（事件循环/超时/取消）、
 `dogfood-task-pool-deadline.zig` ✓（任务池 + 截止期取消 ✓）、`zcall-*.zig` ✓（调用面）。
 
+把原语组合成真实程序的完整范例（事件循环库 + 应用、多任务、取消、`on_finish` 收尾）见
+`docs/event-loop-example.md` ✓；代码就是 `tests/event-loop-task-contract.zig` 与 `tests/lib/event_loop.zig`。
+
 ## 3. 声明钩子：`ZContext`
 
 在**root 文件**声明 ✓（**固定名字 + 运行时字段；下面四个 decl 之外的声明不是方言钩子** ✓）
@@ -119,7 +122,7 @@ pub const ZContext = struct {
 | `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
 | `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
-| `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；**终态任务 = no-op** ✓（不追溯改判 ✓） |
+| `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；前提：`t` 有效且不是当前 task 自己（自取消 = UB ✗），也不与其他 drive 未同步并发 ✗；`canceling` 已置位或终态任务 = no-op ✓（幂等，不追溯改判 ✓） |
 | `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
 | `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
 
@@ -350,5 +353,5 @@ drive** 内保证可用 —— 被调方在本次同步执行里读它没问题 
 ## 8. 参考
 
 `docs/z-spec.md`（spec ✓ 权威）· `docs/glossary.md`（术语 ✓）· `docs/open-issues.md`（当前待办与水线 ✓）·
-`docs/closed-issues.md`（已评估、不做的方向与重开判据 ✓）·
+`docs/closed-issues.md`（已评估、不做的方向与重开判据 ✓）· `docs/event-loop-example.md`（完整范例 ✓）·
 `tests/`（可跑的形状库 ✓）· `tests-reject/`（拒绝清单 ✓）。
