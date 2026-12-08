@@ -254,11 +254,41 @@ args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 
 `tests-reject/` 里钉参数槽形状的用例都要同批跟改。callee 的事实按 func 实例发布（与
 `zcu.zfn_frame_types` 同批），必须是 per-参数 bit 而不是整函数开关，否则一个跨挂起读就把整层打回原状。
 
+**站点形状必须变成两条 call。** 扁平化后的 body 里分支不携带值（`Air.ZBr = ZLabel = { id }`，跨 label
+的值必须经过 storage，这就是 `FrameSlotSource.value_container` 存在的理由），而续点 label 就在 call
+之前，于是单一 call 的两条前驱无法共用一个实参：带真实值的 call 在续点路径上定义不支配它（AIR 非法），
+带 `undef` 的 call 在 setup 路径上丢了值。所以按路径各发一条：
+
+```
+setup:    [算实参] → [子帧 pc 重置] → [store 占槽实参] → pc = R+1
+          call callee(task, frame, result, a1, a2)        ; 真实实参
+          检查 DriveStatus → yielded / done（跳 continuation 或 done）
+R (label): call callee(task, frame, result, undef, undef) ; setup 一律不重做
+          检查 DriveStatus → 同一个 continuation / done
+```
+
+两条 call 共用同一批 `(task, frame, result)`（都来自本 body 的 ABI 实参、`task.alloc_align` 派生的
+帧地址与 `ret_ptr`／`.rederived` 的结果位置，支配两处）与同一个 continuation/done label（控制合并靠
+label，合法）；只有 DriveStatus 检查需要重复。代价是每站点每次 drive 多一条 call 与一次比较，换来
+N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值放进 entry-zone stack（per-drive alloca）
+让 call 从那里读——两条路径都“有定义”，但 store/load 数量不变、只省帧字节，收益退化，不建议。
+
+**续点那条 call 填 `undef` 是唯一自洽的写法，不是退而求其次。** 同一判据沿链传递：上一层把值填进该实参
+的那次读也在它自己的首个挂起点之前 ⇒ 它自己也不会保留槽。于是 callee 被 resume 时，caller 那边这个值
+在寄存器、槽、SSA 里都不存在——不是“不传”，是没有东西可传。而每个 zfn 只有一个 lowered body、一份固定
+签名 ⇒ 每条 call 都必须填满形参 ⇒ 拿不到值的那条路径只能填带类型的 `undef`（`pt.undefValue(param_ty)`，
+与 `zirZSpawn` 给三个隐藏参数填 `undef` 同一个写法）。若某天 caller 自己在后续 drive 仍持有它（它自己
+的读跨挂起 ⇒ 它保留自己的槽），续点那条 call 仍然应当填 `undef`：callee 不读，materialize 是纯浪费。
+因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
+一个槽（ABI 通道对那个 callee 关闭，上一层照常传值、只是写进槽）。
+
 **收益与验收：** 每层省掉 entry-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 entry-only 部分。落地
 前先给出普查读数（多少参数是 entry-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
 `param-load` 计数；动 ABI 前必须有 `z-spec.md` §3.1／§5.1／§5.2 的条文改写、`tests/` 正例与
-`tests-reject/` 改钉清单。
+`tests-reject/` 改钉清单。钉子必须包含一条：leaf 在自己的 entry 段读参数、并至少挂起一次后仍用该值
+（值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
+能抽得出来。
 
 ## 2. 当前水线（唯一基准）
 
