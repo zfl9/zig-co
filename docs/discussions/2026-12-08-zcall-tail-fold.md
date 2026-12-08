@@ -68,7 +68,7 @@ lower 侧消不掉。
 | z 指令只在 zfn body | `Air.isZFnOnlyTag`（`z_yield`/`z_call`/`z_task`）＋ pass 的 `alwaysAssert(is_zfn, ...)` | 折叠只发生在 zfn body 内（`zcall` 的源码级前置条件），callee 也是 zfn；折叠不改变谁的 body 是 zfn |
 | 类不可混 | `z-spec.md` §1.1「分类约束」（zcall/zfor 与 `@yield` 混用＝编译错）、AstGen 的 fnDeclInner 尾部扫描、pass 的混用 abort | 判据要求 caller 的唯一 z 元素就是被折叠的 `zcall`、callee 是纯 leaf ⇒ 合并后 caller 只剩 `@yield`，类从 compositor 变 leaf，不混 |
 | 取消切断是**站点级**契约 | `z-spec.md` §5.5「取消切断边界」：只切 `zcall` 站点 done 路之后的尾巴，`@yield` 上没有 guard | 被折叠站点的 guard 本来就在 `PlanTables.collectCallTails` 的 `cancel_guard_elided` 里（§5 论证），cut 与 no-cut 可观察等价 |
-| cleanup body 是**站点处 scope 链**的快照 | AstGen `emitZDeferCleanup`（`len == 0` 不发指令）→ Sema `attachZCallCleanup` | 判据要求 body 内无 `defer`/`errdefer` ⇒ 该站点的 clone 为空，本来就没有 cleanup 要 splice |
+| cleanup body 是**站点处 scope 链**的快照 | AstGen `emitZDeferCleanup`（`len == 0` 不发指令）→ Sema `attachZCallCleanup`；`PlanTables.collectCallTails` 对“有 cleanup child”的站点一律保留 guard | 判据要求**站点处** live plain defer 为空 ⇒ cleanup child 不存在 ⇒ 该站点本来就在 `cancel_guard_elided` 里，不存在要 splice 的 cleanup |
 | 结果位置是 last-write 值 | `z-spec.md` §5.5「取消路径上的结果位置语义」 | 判据下站点投递形状恒为 `.result`（或 zero-width），两侧写**同一位置同一值**（§5） |
 | `@task()` 是同一个 task | 帧全部嵌在同一块分配里（`z-spec.md` §3.1、§5.1） | 折叠后 `z_task` 读 caller 的 task 参数，同一个 task；这是折叠成立的关键事实 |
 | 每个 zfn 仍要有自己的 lowered body 与 published frame | `CallSite.decode` 的 `zfn_frame_types` 查找 | 折叠是**站点级**决策：callee 自己的 body 照旧被分析、发布，可被 `@spawn` 与别的站点调用 |
@@ -93,7 +93,7 @@ fold_eligible(site) :=
 
 1. body 内 z 元素恰好一个，且是 `zcall`（无 `zfor`，无 `@yield`）；
 2. 该站点是 body 最终 `ret` 的操作数；
-3. body 内没有任何 `defer`/`errdefer` 语句（比“站点处无 live plain defer”更强：它排除掉“作用域已退出、但语句仍在函数里”的写法，见 §4.1）；
+3. **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描，见 §4.1）；
 4. 站点之前的同步代码不受限制——实参与上下文的预处理正是这类 body 的用途，也是它值得被折叠的原因。
 
 第 ⑤ 条是 Sema 侧的类型同一性：**两侧返回类型必须 `.eql`**。理由在 §5 前提 1：只要 `return` 处会
@@ -110,14 +110,25 @@ fold_eligible(site) :=
 路径（与 Lua 的纯尾调用同一口径：不满足条件就是普通调用）。因此本特性**不新增任何诊断**，也没有
 `tests-reject/` 新条目；想确认某形状到底折不折，看判据，不看报错。
 
-### 4.1 为什么“整函数无 defer/errdefer”就够
+### 4.1 为什么是“站点处的 live 集合”，不是“整函数无 defer”
 
-`@yield`/`zcall` 已被 AstGen 禁止在 `defer`/`errdefer` 体内；站点是 body 最终 `return` 的操作数，
-所以任何 `defer` 语句都只能写在站点之前（写在之后不可达）⇒ “整函数无 `defer`”蕴含“站点处 live plain
-defer 为空”，而前者只读语法，不读作用域链。反过来不成立：位于已退出嵌套块内的 `defer` 并不 live，
-但仍是一条 `defer` 语句——判据取强形式，是因为它不依赖作用域追踪就能判，且折叠的收益形状不受影响。
-`errdefer` 本来也不参与取消 cleanup（取消不是 error 退出），一并排除是为了让判据只依赖一条源码规则，
-而不是让读者去对照 §5.5 的例外。
+两条 live 判据性质不同，不能合并成一条整函数扫描：
+
+- **plain `defer`**：要求站点处 live plain defer 为空，等价于要求“这个站点本来就在 `cancel_guard_elided`
+  里”。`PlanTables.collectCallTails` 的第一道 veto 是“有 cleanup child 就保留 guard”，而 cleanup child
+  存在 ⇔ AstGen 在站点处克隆的 live plain defer 非空（`emitZDeferCleanup`：`len == 0` 就不发指令）。
+  于是 §5 的等价性引理可以直接引用 pass 的既有判定，不需要新论证。
+- **`errdefer`**：要求站点处 live errdefer 为空是**语义必需**，不是保守。站点处有 live `errdefer` 时，
+  最终 `ret` 之前会多出 `is_non_err` 条件分支与 errdefer 体系 ⇒ continuation 不是纯 return ⇒ 今天
+  guard **保留**。取消路径上，今天 guard 直接切，errdefer 分支不执行（`z-spec.md` §5.5：cleanup 只跑
+  plain defer）；折叠后没有 guard，body 走到 `ret`，返回的是 error union 且值为 error ⇒
+  **errdefer 会跑**。这是可观察差异。
+
+“整函数无 `defer`/`errdefer`”是这两条的**充分但过弱的近似**：站点是 body 最终 `ret` 的操作数，所以站点
+之后不可能再有 `defer` 语句（不可达），“站点 live 为空”自动蕴含“站点之后为空”；而过弱的那一半是站点
+之前**已退出块**里的 `defer`——它不在作用域链上，不该阻止折叠：
+`{ defer log(); use(x); } return zcall f(args);` 应当折叠。两条事实都在站点处可读：plain 的那一半就是
+`cloneZDefers` 本来要克隆的集合，errdefer 的那一半是 `genDefers` 错误面那一族的子集。
 
 ## 5. 等价性：为什么 cut 与 no-cut 在这条形状上不可区分
 
@@ -131,8 +142,9 @@ defer 为空”，而前者只读语法，不读作用域链。反过来不成�
    `.zero_width_direct_return`。
 2. **continuation 是纯 return**。判据保证站点之后只有那条 `ret`，外加 `arg`/`ret_ptr`/`dbg_*` 这些
    不落代码的记录 ⇒ `PlanTables.callContinuationIsPureReturn` 接受。
-3. **没有 cleanup child**。判据要求无 `defer`/`errdefer` ⇒ `collectCallTails` 那条“有 cleanup child
-   就保留 guard”的 veto 不触发。
+3. **没有 cleanup child**。判据要求站点处 live plain defer 为空 ⇒ `collectCallTails` 那条“有 cleanup
+   child 就保留 guard”的 veto 不触发；errdefer 的 live 为空则保证 continuation 里没有 `is_non_err`
+   分支（前提 2）。
 
 ⇒ 该站点落进 `cancel_guard_elided`：pass **今天就不发**那条 canceling 检查。于是两种写法的逐事件对照：
 
@@ -174,9 +186,11 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 
 ## 7. 实现清单
 
-1. **AstGen**：`ZFnScope` 加四项观察（站点计数 / 有无 `zfor` / 有无 `defer`-`errdefer` / 最终 `ret` 的
-   操作数是不是该站点），`fnDeclInner` 收尾合成 `z_tail_zcall` 一个 bit；同时把 `has_yield`/`has_call`
-   落到 `Zir.Inst.FuncFancy.Bits`（`is_zfn` 旁，`u22` 有空位）。这两个 bit 也是 callee“纯 leaf”的来源。
+1. **AstGen**：`ZFnScope` 加四项观察（站点计数 / 有无 `zfor` / 站点处 live plain defer 与 live errdefer
+   是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾合成 `z_tail_zcall` 一个 bit；同时把
+   `has_yield`/`has_call` 落到 `Zir.Inst.FuncFancy.Bits`（`is_zfn` 旁，`u22` 有空位）。这两个 bit 也是
+   callee“纯 leaf”的来源。live 集合在站点处取：plain 的那一半就是 `emitZDeferCleanup` 已经克隆的集合
+   （让它回报是否发出指令），errdefer 的那一半问一次作用域链（`genDefers` 错误面那一族）。
 2. **Sema `expandZCall`**：谓词命中时 `analyzeCall` 走既有 inline 路径，**不发射 `z_call`**，直接返回
    合并值。不能发射“没有 inner `.call` 的 `z_call`”：`CallSite.decode` 要求 payload 的 `inner_call`
    是一条 `.call`。
@@ -208,6 +222,10 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
   会把 callee 内部的站点记在 callee 名下，折叠后真实的 `caller → grandchild` 边漏记，环检测失效只表现
   为 pass 的 re-entry 兜底。放开前必须先修边归属。纯 leaf 的 callee 没有站点，所以本条不适用——这是
   “先只放 leaf”的工程理由。
+- **站点处有 live plain defer**：今天就不在 `cancel_guard_elided` 里（cleanup child），所以不在§5 引理的
+  适用面。它其实**仍然可能是等价的**（折叠后合并体照常走到正常退出，同一组 plain defer 以同一顺序跑
+  一次；被跳过的只有那条死 store），但那是一个新论证，而且会失去“cleanup 读站点结果位置”这条现行语义
+  （§5.5 的「取消路径上的结果位置语义」）。要放开它，先给出该形状的取消路径钉子与结果位置语义的裁定。
 - **多站点 caller**：判据要求站点数为 1；否则合并体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
 - **entry-only 参数改走机器实参**：另一条杠杆（把“读都在首次 resume 之前”的参数按机器实参传，不占槽、
   不落盘），改的是 ABI 与 `z-spec.md` §5.1／§5.2 的初始化步骤，登记在 `open-issues.md`。
@@ -227,6 +245,8 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 钉子：
 
 - `tests/zfn-tail-fold.zig`：正例。业务值断言＋折叠后被取消的路径仍产出同一终态。
+- 站点之前**已退出块**里的 `defer` 不阻止折叠（钉 §4.1 的精准度：它不在作用域链上）。
+- 站点处 live `errdefer` 的形状**不得**折叠，且取消路径上 errdefer 不跑（钉 §4.1 的语义必需项）。
 - `tests/zfn-tail-fold-cancel.zig`：取消落在被折叠 leaf 的挂起点上，业务读到 `.task_cancel`、请求被
   cancel、根终态 `.canceled`（钉住“协作不变、强制边界没被搬走”）。
 - UserRet 形态变体：error union / 大结构体 / `void` 各一例，钉 §5 前提 1（`.result` 与 zero-width），

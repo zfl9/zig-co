@@ -73,11 +73,15 @@ pass 内正例。
 条）。折叠 = 把该站点 callee 的 body 并入 caller、消掉那条 `z_call`。
 
 **判据：** ① caller body 的唯一 z 元素是一条 `zcall`，无 `zfor`、无 `@yield`；② 该站点是 body 最终
-`ret` 的操作数；③ body 内无 `defer`/`errdefer` 语句；④ callee 是 comptime 已知的直接调用，且是纯
-leaf（`z_has_yield ∧ ¬z_has_call`）；⑤ callee 的 UserRet 与 caller 的返回类型 `.eql`（Sema 侧判）。
-①②③④ 全部是源码形状；⑤ 是类型同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，
-`error{OOM}!T` → `anyerror!T`），`ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，
-那类站点今天带 guard。站点之前的同步代码不受限制——实参与上下文预处理正是这类 body 的用途。
+`ret` 的操作数；③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
+④ callee 是 comptime 已知的直接调用，且是纯 leaf（`z_has_yield ∧ ¬z_has_call`）；⑤ callee 的 UserRet 与
+caller 的返回类型 `.eql`（Sema 侧判）。①②③④ 是源码形状；③ 的两半性质不同：plain 的 live 为空等价于
+“该站点本来就在 `cancel_guard_elided` 里”（cleanup child ⇔ clone 非空），errdefer 的 live 为空是**语义必需**
+（有 live errdefer 时 continuation 带 `is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，
+折叠后会在返回 error 值时跑）。⑤ 是类型同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集
+变宽，`error{OOM}!T` → `anyerror!T`），`ret` 的操作数就不是站点，`callTailShape` 落不到
+`.direct_return`，那类站点今天带 guard。站点之前的同步代码不受限制——实参与上下文预处理正是这类 body
+的用途。
 
 **等价性：** 这条形状的站点本来就落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
 （`callTailShape` 得 `.direct_return`／`.zero_width_direct_return`，continuation 是纯 return，
@@ -88,18 +92,22 @@ AIR tag 派生，不需要新输入，也不需要新 tag。
 **边界：** 只放纯 leaf callee——compositor callee 需要先修 `recordZCallEdge` 的 caller 归属
 （inline 分析期间 `sema.func_index` 是 callee）。多站点 caller 与“站点之后还有值操作”（结果投影）
 不放：前者撞 §1.1 的分类约束，后者不是等价变换（cut 会跳过的读与结果板 store 在折叠后会执行）。
+站点处有 live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，折叠后成立与否是一个新论证
+（合并体照常走正常退出、同一组 defer 跑一次，但要放弃“cleanup 读站点结果位置”这条现行语义）。
 要支持投影必须把站点边界结构化保留（一条新 AIR tag），不在本条内做。
 
 **候选修法与验收：** AstGen 记 `z_tail_zcall` 与 `z_has_yield`／`z_has_call`（`Zir.Inst.FuncFancy.Bits`
-的空位，`is_zfn` 旁）；Sema 在 `expandZCall` 命中时走 `analyzeCall` 的既有 inline 路径、不发射
-`z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、`sema.z_last_zcall` 归零、尾随
-`z_hidden_param_count` 个 undef 照旧传。收益是每层 `zcall` 的 params 副本与 child 槽消失（本例
-`frame-bytes`：`read` 112 → 约 72、`session` 128 → 约 88，参数 store 9 → 4）。验收按
-`frame-bytes` 的 `params`／`child` 组、`param-load` 计数与 `call-result-placement` 读数，不按墙钟；
-钉子见判定档 §9（正例、取消路径、UserRet 三形态 error union／大结构体／`void`、返回类型不一致的形状
-必须不折叠）。**本特性不新增诊断**：不满足判据只是不折叠、走普通 `zcall` 路径，因此
-`tests-reject/rej-zfn-inline.zig` 不变（`inline zfn` 仍然非法——`cc = .inline` 会拿走折叠必须保留的
-runtime body）。落地时同批把判据写进 `z-spec.md`（§1.1 分类约束旁与 §5.2）。
+的空位，`is_zfn` 旁）；③ 的两条 live 事实在站点处取（plain：让 `emitZDeferCleanup` 回报是否发出指令；
+errdefer：问一次作用域链的 `genDefers` 错误面那一族）。Sema 在 `expandZCall` 命中时走 `analyzeCall`
+的既有 inline 路径、不发射 `z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、
+`sema.z_last_zcall` 归零、尾随 `z_hidden_param_count` 个 undef 照旧传。收益是每层 `zcall` 的 params
+副本与 child 槽消失（本例 `frame-bytes`：`read` 112 → 约 72、`session` 128 → 约 88，参数 store 9 → 4）。
+验收按 `frame-bytes` 的 `params`／`child` 组、`param-load` 计数与 `call-result-placement` 读数，不按墙钟；
+钉子见判定档 §9（正例、取消路径、UserRet 三形态 error union／大结构体／`void`、返回类型不一致与
+站点处 live errdefer 两个形状必须不折叠、站点前已退出块的 `defer` 不阻止折叠）。**本特性不新增诊断**：
+不满足判据只是不折叠、走普通 `zcall` 路径，因此 `tests-reject/rej-zfn-inline.zig` 不变（`inline zfn`
+仍然非法——`cc = .inline` 会拿走折叠必须保留的 runtime body）。落地时同批把判据写进 `z-spec.md`
+（§1.1 分类约束旁与 §5.2）。
 
 ### cancel cleanup body 的块级冷标记（cold label）
 
