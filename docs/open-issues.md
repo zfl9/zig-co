@@ -22,7 +22,7 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 在两个 switch 里都是无条件放行分支（`:12455-12459`、`:12518-12522`），没有检查元素布局。`resolveLayout` 对数组只递归解析元素
 布局、不拒绝（`src/Type.zig:3644`），而 `Type.hasWellDefinedLayout` 对数组恰恰按元素判定
 （`:698`），对 auto struct、非 ptr-like optional、error set 都是 false。comptime 值进入
-`sema.bitCastVal`（`src/Sema.zig:33223`），撞上 `src/Sema/bitcast.zig:85` 的
+`sema.bitCastVal`（`src/Sema.zig:33222`），撞上 `src/Sema/bitcast.zig:85` 的
 `assert(val_ty.hasWellDefinedLayout(zcu))`，把非法输入变成 SIGABRT。
 
 **边界：** 上游 0.15.2 基线有同一断言（`git --git-dir=.git-upstream` 的
