@@ -120,23 +120,26 @@ spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-res
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `1529ca78404894bb73cb52f8adc4063d5b0b03b62deb72eb31676fa36d49b9bd`
+指纹 `84311afbece90e250195970b6b2245c296c8c64d7ed2953a2f8485d65b2cb2e6`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-08 收口）：只整理了 `lib/std/co.zig` 的 ABI 注释，无逻辑改动；下面的抽样读数在
-`ec22df533e192727eea8a03d1ce80feff473c831d1383ecfa500ac62d23484bd` 上取得，该指纹到本指纹之间
-只有 `lib/std/co.zig` 的注释提交（`lib/std/` 在指纹范围内，注释也会前进它）。
+本水线（2026-12-08 收口）：drive guard 的失败臂改按 safety mode 定型（`call panic; unreach`；
+后端无 `.panic_fn` 或 panic 声明缺失时退 `.trap`，与 `Sema.safetyPanic` 同路；无 safety 时裸
+`unreach`），三行决定表由 `test-unit` 的 `guardFailureArm` 表钉住，panic/trap 臂带 cold 提示；
+`pc` 派发的越界臂仍是裸 `unreach`，注释写清它是编译器不变量而非 caller 可触发的 misuse。
+新增 `tests/resume-after-done-setrt.zig` 钉 `@setRuntimeSafety` 对该 guard 不生效。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
-- 注释改动按 keyword 抽样：`./work/run-tests.sh event-loop-task-contract task-head-layout`
-  **6/6 PASS**；`./work/run-reject.sh zcontext` **9/9 REJECT**；
-  `./work/gates.sh --quick` **pass=38 red=0 skip=0**。
+- Debug 全量：`./work/run-tests.sh` **815/815 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
+  `./work/run-unit.sh` **152/152 PASS**。
+- 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。其中 `mode-scope` 把两条 safety-only 用例
+  双向验过（Debug PASS、`-OReleaseFast` RUNFAIL），`branch-hints` 与 `dispatch-shape` 仍绿。
 
 上一指纹 `b69687c88742fcbf6b14cfc238e6f3be6655b711ba1befbd80333dac7ed3fa1f`（纯实例化模板落地）
 的全量读数：`run-tests` **814/814 PASS**、`run-reject` **147/147 REJECT**、`run-unit` **151/151 PASS**、
 `gates.sh` **pass=60 red=0 skip=0**、`run-coroutine-cost.sh head-ctx-growth` **ran=1 failed=0**
-（`root @Task()=24 template=24`）。注释改动不动行为，这些读数没有在本指纹重跑。
+（`root @Task()=24 template=24`）。
 
 未跑的面：`run-shape.sh`、`-OReleaseFast`／`-OReleaseSmall` 全量、`gates/sweep.sh`、
 `probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、帧字节与放置仪器，以及按需的
