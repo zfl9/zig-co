@@ -72,6 +72,10 @@ pass 内正例。
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
 - Debug 批量口径：全量 `./work/run-tests.sh` **814/814 PASS**；
   `./work/run-reject.sh` **147/147 REJECT**；`./work/run-unit.sh` **151/151 PASS**。
+- 本轮语料改动按 keyword 复跑：`./work/run-tests.sh event-loop-task-contract` **1/1 PASS**
+  （应用与库两个视角：库的 `Loop`/`Req`/`Result` 提供 `connect`/`write`/`read`/`sleep`，
+  `Result` 是 `.done`/`.canceled` tagged union；业务 `@cancel` 后 leaf 异步取消请求，task 落
+  `.canceled`；应用侧只 `zcall`，`on_finish` 校验终态并释放 task）。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
 - 协程成本探针：`./work/run-coroutine-cost.sh head-ctx-growth` **ran=1 failed=0**
   （首行 `root @Task()=24 template=24`，模板实例与 `@Task()` 的头大小一致）。

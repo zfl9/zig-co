@@ -130,7 +130,7 @@ pub const ZContext = struct {
 > 模板自己不按名读取声明），Sema 按名查它、lowering pass 按字段名解析任务头；单独改它而不重建
 > 编译器是非法用法 ✗（字段改名或重排会被 pass 拒降，声明缺失会让 `@Task()` 构造失败）。
 > `@Task().Result` 与 `@Task().ResumeArg` 是这两个载荷类型在用户面的出口，库代码可据此做编译期
-> 自检（钉子 `tests/co-task-type-decls.zig` ✓）。句柄自带的 `free` 与 `from_ctx` 直接经 `@Task()` 用即可 ——
+> 自检（钉子 `tests/event-loop-task-contract.zig` ✓）。句柄自带的 `free` 与 `from_ctx` 直接经 `@Task()` 用即可 ——
 > `task.free(alloc)`、`const task: *@Task() = .from_ctx(ctx);` 或 `@Task().from_ctx(ctx)`，
 > 都不需要 import `std.co` ✓（钉子 `tests/task-ctx-recover-small-align.zig` ✓ 同时覆盖两条
 > `from_ctx` 写法，`tests/task-ctx-refcount.zig` ✓ 钉回推结果就是活任务）。
