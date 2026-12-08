@@ -165,9 +165,10 @@ pub const Inst = struct {
 
     /// These names are used directly as the instruction names in the text format.
     /// See `data_field_map` for a list of which `Data` fields are used by each `Tag`.
-    // z-dialect: upstream 0.15.2's tag list ends at `extended`, index 251. This tree spends the four
-    // remaining u8 slots on the backported upstream tags (`for_state`/`for_cond`/`for_capture`/
-    // `type_query`) and adds ten more for the z dialect, so the enum widens to u16.
+    // z-dialect: upstream 0.15.2's tag list ends at `extended`, index 251 (252 tags, so a u8 enum
+    // has room for four more). This tree adds fourteen: the four backported upstream tags
+    // (`for_state`/`for_cond`/`for_capture`/`type_query`, inserted in upstream order) and ten z tags
+    // appended after `extended`. 266 entries overflow u8, so the enum widens to u16.
     // Port note: if upstream later widens or reclaims tags itself, this can be reverted. The
     // judgement lives here rather than in a document, because the revert is a code edit and the
     // condition is about code.
