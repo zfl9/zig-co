@@ -239,6 +239,13 @@ union 那一套。
 entry body”：一个 body 里可以有挂起点，单位是 segment。与 `paramNeedsSlot` 合并成一个更大的“这个参数
 怎么传”判定（同样跳过一个可能值的参数）。
 
+判据落在 **callee 侧**，别与 caller 侧混：resume 不重跑 setup，续点只用 `(task, frame, result)` ——
+三个值都从 caller 自己的 ABI 实参、`task.alloc_align` 派生的帧地址、与 `ret_ptr`／`.rederived` 的
+结果位置步骤得来，**不读 `children.c{k}.params`**。所以“值改走机器实参”不需要 caller 多留任何东西；
+而子帧那些槽能不能不建，只取决于 callee 是否在后续 drive 里还读它们。反过来，若 caller 自己在站点
+之后还要读自己的参数，那是 caller 自己参数的槽问题，与子帧 params 无关，值照样能走机器实参传给
+callee。
+
 **边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
 `@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
 args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 也要存 root 参数槽）。槽位游标必须把
