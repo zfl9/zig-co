@@ -19,9 +19,9 @@
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。`drive primitive` 是其中 `z_spawn`／`z_resume`／`z_cancel` 的语义子集，按 drive/segment 语义另立词条 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | 编译器与 `std.co` 之间的按名契约层：Sema 发现并校验 root `ZContext`，发布 `Result`／`ResumeArg`／任务头类型，lowering 按字段名解析任务头并验 `TaskHeadLayout`；`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc` 是实现锚点，用户面只经 z primitive 与 `@Task()` 方法访问。与 `zfn ABI` 的机器调用约定分工 | `lib/std/co.zig`；`Sema.getZTypes`；`TaskHead.resolve` |
 | `z coroutine runtime` | 用户态职责：发起 drive、持有 `*@Task()` 句柄、在 `.done`／`.canceled` 后释放 task。编译器与 std 只提供 ABI 类型、lowered zfn 状态机和 `Task.free`；不创建线程、不调度、不自动释放 | `docs/z-spec.md` §5；`docs/z-guide.md` §6；`Task.free` |
-| `task handle` | `@Task()` 给出任务头**类型**，`@task()` 只在 zfn 内给出 `*@Task()`；只有指针句柄，没有值形式或变体，`free`／`from_ctx` 挂在该类型上 | `docs/z-guide.md` §3；`tests/task-pointer.zig` |
+| `z task handle` | `@Task()` 给出任务头**类型**，`@task()` 只在 zfn 内给出 `*@Task()`；只有指针句柄，没有值形式或变体，`free`／`from_ctx` 挂在该类型上 | `docs/z-guide.md` §3；`tests/task-pointer.zig` |
 | `Result` / `ResumeArg` | root `ZContext` 的两个类型名，逐名回退到 `void`；分别进 `Task.state.done`／`.resuming` 载荷并跨帧边界。库内自检读 `@Task().Result`／`@Task().ResumeArg` 的口子也归这条 | `Sema.getZTypes`；`lib/std/co.zig` |
-| `ZContext hooks (init / on_finish)` | `init` 在 `@spawn` 构造自引用 ctx；`on_finish` 在终态路线上先提交 `.done`／`.canceled` tag 再调用，pass 之后不再访问 task。`Task.free` 的前提是终态，不局限于钩子内部 | `docs/z-spec.md` §1.3.1／§5.1；`Task.free` |
+| `ZContext hooks (init / on_finish)` | `init` 是 `@spawn` 的上下文构造器：分配后、首驱前以 `*@This()` 与可选的 spawn 实参元组调用；缺省时取 `ZContext` 的字段默认值。`on_finish` 是终态钩子：pass 在每条终态路线上先提交 `.done`／`.canceled` tag 再调用它，之后不再访问 task。`Task.free` 的前提是终态，不局限于钩子内部 | `docs/z-spec.md` §1.3.1／§5.1；`Task.free` |
 
 ## 流水线划分（两相 ＋ 两族展开）
 
