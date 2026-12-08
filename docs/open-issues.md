@@ -118,6 +118,83 @@ spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-res
 再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
 实现前不改 `tests-reject/rej-zfn-inline.zig`；实现后按新口径转正/改钉，`gates.sh` 默认全量绿。
 
+### cancel cleanup body 的块级冷标记（cold label）
+
+**现状：** 取消路径的冷信息只有边级权重：`Emitter.emitCancelGuard` 把 cancel 臂标成 `.unlikely`，展平后
+`airZCondBr` 把它折成 `!prof` 权重。块级 `cold` 由 `WipFunction.callIntrinsicAssumeCold()` 发射
+（`call void @llvm.assume(i1 true) ["cold"]`），只出现在“该分支自己拥有目标块”的位置：plain `cond_br` 的
+冷臂（`airCondBr` 新建 Then/Else 块）、`switch_br` 的冷 case/else（case 块由 switch 新建）、`try` 的错误
+路径（`try_cold` tag）。`z_cond_br`/`z_br` 的目标是可能被多条边共享的 `z_label`，所以只折成权重。
+
+**为什么 cleanup body 可标：** ① 静态单入口——只由该站点自己的 cancel guard 命名（pc 派发只跳续点，
+`Emitter.emitCancelGuard` 是 `bodyLabel(cleanup_body)` 的唯一读者）；② 运行期至多进一个——`canceling`
+latch 只允许一次 cancel drive，cleanup 尾部落到本 body 的 done 出口后即进入 `.canceled` 终态，正常完成
+路径永不执行；③ defer 的 clone 彼此独立——每个 `zcall` 站点的 live-defer 范围在 Sema 侧就克隆成旁路
+sub-block 写进该站点自己的 `z_call` payload（`Sema.attachZCallCleanup`），`BodyTree.addBody` 按出现建表，
+每个 clone 一个 body id、一个 label、一个基本块，标冷只影响自己那块，不波及同名 defer 的其他 clone。
+
+**作用域（原理）：** 标记是块内的一条 `llvm.assume` 调用。LLVM 的布局与频率单位是 basic block：从 label
+（或函数入口）到 terminator（`br`/`ret`/`unreachable`/`switch`…）为止；LangRef 说 assume 的 operand bundle
+断言的是 **call location** 的属性。下一个 `z_label` 开新块，标记不延续、不污染后续块。
+
+**前提在本工具链（LLVM 20.1.8）上未成立：** 该版本不消费 `llvm.assume` 的 `"cold"` bundle。
+- 源码：`lib/Analysis/BranchProbabilityInfo.cpp` 的冷块判据是“块内存在带 `cold` 函数／callsite 属性的
+  调用”；LLVM 20 里 `"cold"` bundle 的唯一去处是 `lib/Transforms/Utils/AssumeBundleBuilder.cpp` 的
+  `isUsefullToPreserve`（知识保留清单），没有布局消费者。
+- 实测块频：`opt-20 -passes='print<block-freq>'` 下 bundle 不改变块频（冷块 0.5）；把同一条 assume 改成
+  `call void @llvm.assume(i1 true) #0`（`#0 = { cold }`）后，热块 0.94、冷块 **0.059**。
+- 实测布局：两份只差 `@branchHint(.cold)` 的 Zig 函数在 `-OReleaseFast` 下被 ICF 折成同一份机器码
+  （`plain_loop: jmp cold_loop`），即分支级 cold 当前对布局无影响。
+- panic 块被外提来自 panic 函数自身的函数属性（`lib/std/debug.zig` 顶部 `@branchHint(.cold)` →
+  `func.setBranchHint` → LLVM fn attr `cold` → cold-call 判据），不是 assume。上游同样受影响，本 fork 继承。
+
+**判据（不按“谁造的 label”分类）：** 冷目标必须只有一个入口且该入口就是这条冷边，等价于“per-occurrence
+AIR body label 且不是 loop body”。
+- label 来源不止 continuation：`FlatPlan.build` 给每个 AIR body 出现一个 label（`:124`）、每个 body
+  container 一个 join label（`:145`）、每个挂起点一个 continuation label（`:151`）；emitter 另有
+  done/yield（`:220/222`）、每站点 yielded-edge（`:671`）、loop-switch head（`:786`）、局部续点（`:1143`），
+  以及 guard/gate 自己追加的臂 body。所以“上游 body vs pass 造”读不出来。
+- 但 pass 目前发 `.cold` 只有三处，目标全是 per-occurrence body：`emitCondBrArm`（源码 hint，含
+  if/and/or/orelse/catch/while/for 的臂）、`emitTryArm`（`try_cold` 的 else 臂）、`emitDriveGuard`（失败
+  臂）。`BodyTree.addBody` 每次出现一个新 id → 单入口由构造保证。cancel guard 用 `.unlikely`，目标可能
+  是 cleanup body 也可能是共享 `done_label`。所以先加断言即可，不需要剥离逻辑；loop body 不满足（`repeat`
+  回边）。
+- **switch 缺口：** zfn body 内的 user `switch` 被展平成 `switch_br` + 每条 case 一个单跳 trampoline，
+  `airSwitchBr` 的 cold 标记落在 trampoline 块而不是真正的 case body；要覆盖它需要 label 级编码或
+  `z_br` 带 hint（AIR 变化），本条目先不纳入。
+
+**提议（两步；第 1 步独立有价值）：**
+1. **让标记生效：** `lib/std/zig/llvm/Builder.zig` 的 `callIntrinsicAssumeCold` 改成给 assume 调用带
+   callsite `cold` 属性（`callInner(..., .{ .cold = true }, ...)`），去掉 `Instruction.Call` 的
+   `has_op_bundle_cold` 写出路径；`src/codegen/llvm.zig` 的 `airCondBr`／`airSwitchBr`／`lowerTry` 调用点不
+   变。验证：`print<block-freq>` 块频、`llc` 汇编块序、产物尺寸；`work/gates/check-branch-hint.py` 现在
+   数的是 bundle（并钉着“展平后的 cold 只剩权重”），要改成数 callsite 属性，`tests/zfn-branch-hint.zig`
+   的 lowered cold 期望同步。这是对**上游文件**的首次改动：按 `port-checklist.md` 加
+   `lib/std/zig/llvm/Builder.zig` 一行（改动面＋钉子），并更新 `fork-divergence.md` §2 的计数。
+2. **让 cold 落到 label（`z_cond_br` 冷 prong）：** 不需要 AIR schema 变化——`airZCondBr` 遇 cold prong 把
+   目标 label 记进 `FuncGen` 的集合，`airZLabel` 进入该块时发标记；自托管 x86_64 忽略。emitter 加
+   “cold 目标必须是 per-occurrence body 且非 loop body”断言；cleanup body 的冷边若要利用，就把它的
+   `.unlikely` 升成 `.cold`（同样单入口）。覆盖：cleanup body、zfn 内 if/and/or/orelse/catch/while/for 的
+   cold 臂、`try_cold` 错误臂、drive guard 失败臂（safe 档）。
+
+**边界：** 无 cleanup 的站点（含 `cancel_guard_elided`）冷臂目标是共享的 `done_label`——正常完成也从这里
+退出，除了多入口，它本身就是热块，不得标冷（冷边只能以权重表达）。drive guard 的臂按 build mode 分开：
+无 safety 时臂内只有 `unreach`，取边即 UB，优化器可证边死并整块删掉（ReleaseFast 下
+`if (x == 7) unreachable;` 的 cmp 与臂一起消失），没有可放置的代码；有 safety 时臂是 `call panic;
+unreach`，是真实的冷调用，普通函数体里已被 panic 的函数属性外提，zfn body 内只剩权重——若要统一形状，
+它是同一个冷标记的第二个候选，但收益小于 cleanup body。loop body 与共享 label（continuation／join／
+yielded-edge／done／yield）一律不标。
+
+**收益与验收：** 块级 cold 影响 `BlockFrequencyInfo`／`MachineBlockPlacement`（冷区放置、块内调用的内联
+成本）；即使标记生效，1:2000 的边权已给出低块频，增量仍属二阶，必须用读数支撑：`print<block-freq>` 块频
+对比、汇编块序、产物尺寸（`llvm-size` 或构建产物字节）在 `perf-baseline.md` 追一行；帧版式不变，帧字节
+仪器不受影响。IR 形状钉子（cleanup 块与冷臂块带 `cold` 属性，共享 `done_label` 与无 cleanup 站点没有）。
+复跑面：`air-data-lockstep`、`tag-placement`、`walk`、`branch-hints`、`dispatch-shape`。
+
+**替代编码：** 若需要 label 级 cold（例如覆盖上面 switch 的 case body），可把 `Air.ZLabel` 载荷从
+`{ id }` 扩为 `{ id, cold }`（`InstView` 的 `ty_pl_z_label` 解码同步）；那是 AIR schema 变化，只在
+“edge 记冷”表达不了同一信息时才值得做。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `84311afbece90e250195970b6b2245c296c8c64d7ed2953a2f8485d65b2cb2e6`
