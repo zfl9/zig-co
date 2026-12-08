@@ -65,8 +65,11 @@ pass 内正例。
 
 **现状：** `lib/std/zig/AstGen.zig:4316` 对 `inline zfn` 硬错；`src/z_lowering/Pass.zig:96-100`
 依赖这条保证：z 指令只能出现在 zfn body，pass 按 body 建 frame、dispatch、continuation 与
-cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。因此把 zfn body 塞进调用者不是 Sema 的局部
-优化，必须同时处理 pass 的 body/frame 不变量。
+cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。设想中的内联发生在 **Sema**：把 callee 的
+AIR 并入调用者 body。pass 在 Sema 发射 AIR 之后运行，只消费 AIR，看不到 inline 标记，也不需要
+理解 inline；内联策略、收益与合法性都必须在合并后的 AIR 上判定。要证明的是这份 AIR 满足 pass
+既有不变量（z tags 的 owner、call-site／result／cancel payload、单 body 的 frame 布局与 segment
+分类），而不是给 pass 增加新能力。
 
 **提议（未证）：** 初步设想是对一个“短”且只有一个 `zcall` 站点的 helper zfn，由 Sema 无条件
 内联，不需要用户声明 `inline zfn`。先界定“一个 `zcall` 站点”指**被内联函数体内只有一个 zcall
@@ -85,9 +88,10 @@ cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。因此把 zfn body �
 
 **未决语义：**
 
-- 单个 `zcall` 也要并进调用者的 segment／dispatch：helper 的续点、恢复值、跨挂起 locals 与
-  cancel cleanup 都变成调用者 frame 的新成员；child frame.params 消失的同时，调用者 frame 的
-  locals／spill 可能增长，净收益要实测而非假定。
+- 单个 `zcall` 也要并进调用者的 segment／dispatch：合并后的 AIR 里，helper 的续点、恢复值、
+  跨挂起 locals 与 cancel cleanup 都成为调用者 body 的成员，pass 会按这**一个 body** 重算 frame
+  与 dispatch。要证明 zcall payload、结果位置与 cancel cleanup 在该 body 中仍可解码、不冲突；
+  child frame.params 消失的同时，调用者 frame 的 locals／spill 可能增长，净收益要实测。
 - 内联到普通 `fn` 会让 z 指令离开 zfn body，直接撞上 pass 断言；要说明 frame 归谁、pc／dispatch
   归谁、结果位置与 cancel guard 如何落到调用者。
 - 多个 `zcall` 站点各有 continuation、结果投递、cancel tail 与 cleanup；内联会把多个挂起点并进
@@ -96,9 +100,11 @@ cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。因此把 zfn body �
 - 源码级 `inline` 还牵动 comptime／调用 ABI；若只放宽语法，至少应限定调用者也必须是 zfn，且
   pass 能把 inlined 的 z tags 当作调用者 body 的一部分消化。
 
-**候选方向与验收：** 先做只读对照：在 `tests-probe/` 加单站点内联前后形状，比较
-`frame-bytes`、`call-result-placement`、`resume-value-load`、cancel cleanup 顺序与 `*@Task()`
-身份；再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
+**候选方向与验收：** 先在 `tests-probe/` 做只读对照，用 pre-opt AIR／门事实检查合并后的 AIR
+是否仍是合法 zfn body：z tag owner、call-site 解码、result location、cancel cleanup、segment／
+spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-result-placement`、
+`resume-value-load` 的读数。**核心判据是 AIR 形状对 pass 合法且语义等价**，不是“pass 支持 inline”。
+再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
 实现前不改 `tests-reject/rej-zfn-inline.zig`；实现后按新口径转正/改钉，`gates.sh` 默认全量绿。
 
 ## 2. 当前水线（唯一基准）
