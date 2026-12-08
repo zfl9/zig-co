@@ -10,7 +10,8 @@
 //! form or variant. A task is one allocation: task head followed by the root frame,
 //! with the head carrying the alignment and byte length `Task.free` needs once the
 //! task settles to `.done` or `.canceled`. A zcall callee's child frame is inlined
-//! in the caller's frame, still inside that task.
+//! in the caller's `child` frame slot, so the chain stays in the same task allocation;
+//! the head at its base keeps the stable `@Task()` type.
 //!
 //! A drive runs synchronously on the driver's thread and stack; this module creates
 //! no threads, takes no locks, and orders no drives, so concurrent drives of one task
