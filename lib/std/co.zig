@@ -1,46 +1,34 @@
 //! Compiler-facing ABI for the z dialect; not a user library.
 //!
-//! Every declaration here is an implementation anchor that Sema or the lowering pass
-//! resolves by name: `Task`, `DefaultContext`, `DriveStatus` and `spawn_alloc` are
-//! looked up in `std.co`, and the lowering pass checks the head fields against
-//! `TaskHeadLayout`. User code reaches this machinery through the builtins
-//! (`@Task()`, `@task()`, `@spawn()`, `@yield()`, `@resume()`, `@cancel()`) and
-//! through the methods on the task type (`free`, `from_ctx`). Importing this module
-//! or instantiating `Task` directly bypasses Sema's validation and the published
-//! type slots; only compiler-side instruments may do that to measure layout.
+//! Sema resolves the declarations here by name; the lowering pass resolves the task
+//! head's reserved fields by name. User code uses the z builtins and the methods on
+//! `@Task()`. Importing this module directly bypasses Sema's validation and the
+//! published type slots.
 //!
-//! `@Task()` is built by Sema instantiating this file's `Task` generic per the
-//! root `ZContext`.
-//! Single shape only: only `*@Task()` (erased); no value types, no variants. The frame
-//! trails the head in one allocation: `@spawn` allocates `alignForward(head_size,
-//! alloc_align) + frame_size`, and the head carries the alignment and the length, so a
-//! task that outlives its spawning scope can still free its own bytes (`Task.free`).
-//! The task is that whole allocation (head plus root frame); `@Task()` names only the head type.
-//! A zcall callee's frame is inlined into its caller's `child` slot and stays in the same task.
+//! `@Task()` is the type Sema builds by instantiating `Task` from the root context.
+//! The user handle is only `*@Task()`; there is no value form or variant. A task is
+//! one allocation: task head followed by the root frame, with the head carrying the
+//! alignment and byte length needed to free it after its spawn site returns. A zcall
+//! callee's child frame is inlined in the caller's frame, still inside that task.
 //!
-//! A drive is synchronous: it runs on the driver's own thread and stack, and nothing here creates
-//! a thread, takes a lock, or orders two drives, so driving one task concurrently is undefined
-//! behaviour. Different drives of the same task may run on different threads; the runtime does not
-//! require thread affinity. The thread context is sampled where an expression is evaluated -- a
-//! call site's setup, a spawn point, a resume or cancel argument -- and that sampled value then
-//! lives in task storage, so a later drive reads the value, not the thread it came from. A
-//! `threadlocal` destination is the other side of that line: it is a place, so the drive that
-//! performs the store derives its address, and the instance written is that drive's thread's.
+//! A drive runs synchronously on the driver's thread and stack; this module creates
+//! no threads, takes no locks, and orders no drives, so concurrent drives of one task
+//! are undefined behaviour. Drives of one task may run on different threads. The
+//! execution context is sampled at the evaluation point and stored in the task; later
+//! drives read the stored value. A `threadlocal` destination is a place, so the drive
+//! that stores it derives its address on that drive's thread.
 
 const debug = @import("debug.zig");
 const mem = @import("mem.zig");
 
-/// Spawn allocation helper: Sema emits the call with the size and the alignment as
-/// placeholders and the pass backfills both. Returns an error union; Sema emits the
-/// native try owning the error path and the pass consumes only success values. The pass
-/// never hand-makes cross-type error returns (error lowering belongs to Sema).
+/// Sema emits this call with size and alignment as placeholders; the pass backfills
+/// them. The returned error union belongs to Sema's `try`, and the pass consumes only
+/// the success value.
 ///
-/// The alignment argument carries max(@alignOf(@Task()), @alignOf(frame)): one allocation
-/// holds the head and the trailing frame, and the head is reached through a `*Task` that
-/// claims the task's natural alignment, so a byte-alignment promise is not enough. The
-/// address returned is the allocation base, so `@ptrCast` on the task pointer reaches the
-/// bytes `Task.free` hands back; the head carries the alignment and the length it passes
-/// back.
+/// The allocation holds the task head and its trailing frame, so the alignment is
+/// `max(@alignOf(@Task()), @alignOf(frame))`; a byte-alignment promise is not enough.
+/// The result is the allocation base: the task pointer reaches the same bytes that
+/// `Task.free` hands back using the head's stored length and alignment.
 pub fn spawn_alloc(
     allocator: mem.Allocator,
     size: usize,
@@ -54,14 +42,8 @@ pub fn spawn_alloc(
     return base[0..size];
 }
 
-/// What one drive of a lowered zfn returns.
-///
-/// A zcall chain drives each callee's lowered zfn in turn, so this status is
-/// per call, not the task's lifecycle state. A nested `yielded` is propagated
-/// by the caller's zcall site; only the root drive turns that propagation into
-/// `Task.state.yielded`. A nested `done` hands the child result back to its
-/// caller, which continues; only the root drive settles the task's terminal
-/// state.
+/// Return status from one lowered zfn call. A zcall chain drives each callee in turn,
+/// so each call returns its own status; only the root drive settles `Task.state`.
 pub const DriveStatus = enum {
     /// This call suspended at a yield. The caller stores its own pc and returns
     /// `yielded` as well, so the result bubbles up the zcall chain to the root
@@ -73,63 +55,47 @@ pub const DriveStatus = enum {
     done,
 };
 
-/// Root context used when the compilation declares no `ZContext`. Carrying the two
-/// type declarations here lets the template read them unconditionally; Sema checks
-/// user-declared contexts before instantiation.
+/// Context type used when the root declares no `ZContext`. `Result` and `ResumeArg`
+/// fall back per name to the declarations here; Sema validates user contexts before
+/// instantiation and rejects a private name rather than falling back.
 ///
-/// Sema recognizes exactly four declaration names on the root `ZContext`: `Result` and
-/// `ResumeArg` (types, each falling back per name to the matching declaration here) plus
-/// `init` and `on_finish` (optional hooks). The contract is read from more than one file -- Sema
-/// at each z site and this template inside the standard library -- so every declaration is either
-/// `pub` or absent. Sema rejects a private one, even when the z site sits in the root file, rather
-/// than letting one reader see it and the other fall back. This type declares no hooks on purpose:
-/// without a user context there is no constructor call and no terminal call, while a context that
-/// declares either hook is validated by Sema and consumed by lowering. Any other declaration name
-/// is ordinary Zig and never activates dialect behavior.
+/// Sema recognizes exactly four root names: `Result`, `ResumeArg`, `init`, `on_finish`.
+/// This type declares no hooks, so no constructor or terminal call runs. Other names
+/// are ordinary Zig and do not activate dialect behavior.
 pub const DefaultContext = struct {
     pub const Result = void;
     pub const ResumeArg = void;
 };
 
-/// Template from which the compiler builds `@Task()`. Sema passes the `ZContext`
-/// body, or `DefaultContext` when the root declares none. `Result` and `ResumeArg`
-/// are optional declarations of that context: each one falls back on its own, so a
-/// context may declare either, both, or neither. Sema rejects a non-public declaration
-/// before this template is instantiated, so the `@hasDecl` fallback here answers an
-/// absent name only.
+/// Template Sema instantiates to build `@Task()` from the validated root context
+/// type, or `DefaultContext` when the root declares none. Direct calls are
+/// compiler-side layout instrumentation; user code names the result through
+/// `@Task()`. `Result` and `ResumeArg` fall back per name, and Sema rejects a
+/// private declaration before instantiation, so `@hasDecl` here only answers absence.
 pub fn Task(comptime Context: type) type {
     const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
     const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
 
     return struct {
-        // The z lowering pass addresses these head fields by *name*: it resolves each reserved field
-        // and proves the resolved declaration index and the field's type against the layout constants
-        // in `src/z_lowering/TaskHead.zig` (`TaskHeadLayout`, checked by `TaskHead.resolve`).
-        // Renaming or reordering a field here must be mirrored there; a mismatch fails lowering
-        // loudly instead of letting the pass address whichever field took over the old index. Zig's
-        // automatic layout stays free to place the fields (the pass never reads an offset: it
-        // measures the head and stores the frame offset inside it), and `tests/task-head-layout.zig`
-        // pins the head's size and alignment as a budget.
+        // The lowering pass resolves reserved head fields by name and checks their types
+        // against `TaskHeadLayout` in `src/z_lowering/TaskHead.zig`; rename or reorder
+        // requires updating that table. Layout stays Zig's choice: the pass measures the
+        // head and stores the frame offset in it, while `tests/task-head-layout.zig` pins
+        // the head's size and alignment.
 
-        /// Task-lifetime user context (field 0): the whole `ZContext` body, read back
-        /// as `@task().ctx`. The only head field user code may write; the five below are
-        /// z-dialect reserved (a store to one is a compile error, reads stay legal:
-        /// `@task().canceling` is how a zfn observes a cancel request). Not the per-resume
-        /// event context -- that is `ResumeArg`, fresh on every drive; this one lives as
-        /// long as the task, spawn to free, carried inline so one allocation holds head,
-        /// payload, and frame. `@spawn` initializes it from the body's default field
-        /// values, so a field without a default is a compile error there; a zero-sized
-        /// body needs no store and gets none.
+        /// Inlined root `ZContext` body (field 0), read as `@task().ctx`. The only head
+        /// field user code may write; the five below are reserved (reads legal, stores
+        /// rejected), and `@task().canceling` observes a cancel request. Unlike `ResumeArg`,
+        /// which is fresh per drive, this value lives from spawn to free. `@spawn` initializes
+        /// it from field defaults; a field without one is a compile error there, and a
+        /// zero-sized body needs no store.
         ctx: Context,
-        /// Drive entry (z-dialect reserved): erased address of the lowered zfn that implements
-        /// the root zfn. `@spawn` writes it, the drive build loads it, so the task carries its own
-        /// identity and a driver needs no spawn chain in scope. A hand-written literal missing it
-        /// is a compile error of its own (no default declared). The source signature is always the
-        /// three erased parameters below; a build with error tracing prepends a trace pointer at
-        /// the machine calling convention, so the emitted form can have four. The field is readable
-        /// for observation (for example, comparing function pointers), but calling through it is
-        /// not a supported user channel: it bypasses the drive state machine, the resume protocol
-        /// and the cancel guard, which is undefined behaviour.
+        /// Erased address of the lowered root zfn (reserved). `@spawn` writes it and the
+        /// drive reads it, so the task carries its own identity. The source signature is
+        /// three erased parameters; error tracing may prepend one at the machine calling
+        /// convention. Reading the field is allowed (for example, comparing function
+        /// pointers); calling through it bypasses the drive state machine and the cancel
+        /// guard, so it is undefined behaviour.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus,
         /// Allocation alignment (z-dialect reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold just
@@ -172,17 +138,11 @@ pub fn Task(comptime Context: type) type {
         canceling: bool,
 
         /// Recover the task whose head holds this context -- the inverse of `@task().ctx`.
-        /// `@fieldParentPtr` subtracts the real comptime offset, so this tracks the field order
-        /// automatically; `@ptrCast` would not, because `ctx` does not sit at offset 0 -- the head
-        /// fields that precede it grow with `Result`. `@alignCast` restates the head's alignment,
-        /// which every live task satisfies.
-        ///
-        /// The const is discarded on purpose, the way C's `container_of` does: the argument must be
-        /// the `ctx` field of a live task, and such a value is always mutable -- `@spawn`
-        /// allocated it, the context `init` writes it, and user code may write it. A
-        /// `*const Context` is the caller's read-only view, not an immutable object. Recovering
-        /// from any other context -- a standalone copy, or one whose task was already freed -- is
-        /// undefined behaviour.
+        /// `@fieldParentPtr` uses the real comptime offset (`ctx` is not at offset 0);
+        /// `@alignCast` restates the alignment every live task has. The `@constCast` is
+        /// the documented `container_of` recovery: the argument must be the `ctx` field
+        /// of a live task, which is mutable because `@spawn` allocated it. Recovering
+        /// from any other context is undefined behaviour.
         pub fn from_ctx(ctx: *const Context) *@This() {
             return @alignCast(@fieldParentPtr("ctx", @constCast(ctx)));
         }
