@@ -72,8 +72,9 @@ pass 内正例。
 **方案：** 模板改成 `pub fn Task(comptime Context: type, comptime ResultType: type, comptime
 ResumeArgType: type) type`，内部不再有 `@hasDecl`／`DefaultContext` 读取、root import 或状态检测，
 只负责 `return struct { ... }`；结构体里导出 `pub const Result = ResultType;`、
-`pub const ResumeArg = ResumeArgType;`，字段与 state payload 用这两个参数。参数名不要叫
-`Result`／`ResumeArg`，否则与结构体里的同名 decl 自指。Sema 在 `:8046` 把已推导并校验过的三个
+`pub const ResumeArg = ResumeArgType;`，字段与 state payload 继续写 `Result`／`ResumeArg`。
+只把模板参数改名为 `ResultType`／`ResumeArgType`，不要叫 `Result`／`ResumeArg`，否则与结构体里的
+同名 decl 自指。Sema 在 `:8046` 把已推导并校验过的三个
 类型一起传入，`:8042` 的注释同步。`DefaultContext` 可简化为 `pub const DefaultContext = struct {};`——
 它仍是按名查找的缺省 context 类型，但两个类型 decl 不再有读者。
 
