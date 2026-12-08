@@ -457,28 +457,19 @@ spawn 点报错。
 `frame_slot` 的用户参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig
 参数空间”而自动跟随。
 
-**未决：同一目标的两种分解**（用户裁定 2026-12-08：先都记录，明天决议）。
+**裁定（用户裁定，2026-12-08）：取窄化方案。** 三种形态放在三条轴上比：
 
-- **窄化方案（本节审计的形状）**：原型 = `(abi_user…, task, frame, result)`；谁上 ABI 由
-  `ParamPassing` 决定，所以需要跨模块发布 `abi_arg` 事实，调用点按参数分别判定。
-- **全量 ABI（不窄化）**：原型恒为 `(user…, task, frame, result)`，只对 `.z_root` 窄化到三参；“哪些
-  参数进帧”变成 callee 自己的 on-demand 决定。
+| 形态 | 机器参数寄存器 | `frame.params` 字节 + store/load | 跨模块事实 |
+|---|---|---|---|
+| 固定三参（今天的基线，不是选项） | 最小（恒 3） | 最大：每个占槽参数 1 槽 + 1 store + ≥1 load | 无 |
+| **窄化（取此条）** | ∝ `abi_arg` 数 | ∝ `frame_slot` 数（`no-crossing` 的参数归零） | `abi_arg` 每参一档 + 一个计数的门 |
+| 全量 ABI（不窄化） | ∝ **全部用户参数**（每次 resume 那条 call 也要为它们占 `undef` 位） | 只 ∝ 跨挂起参数（store 移到 callee 的 entry 臂） | 无 |
 
-两者的得失：
-
-| | 窄化方案 | 全量 ABI |
-|---|---|---|
-| 需发布的跨模块事实 | `abi_arg` 每参一档（新表 + 门） | **无**（只看 cc）；帧槽由 callee 自己算 |
-| 调用点 | setup 逐参选通道；续体对 `abi_arg` 填 `undef` | setup 全传真值；续体**无条件**全填 `undef`（续点 dispatch 不读实参） |
-| child `params` 槽的写入者 | caller（今天的行为） | callee 的 entry 臂（caller 不再写） |
-| 机器 ABI | 只多出 `abi_arg` 那几个 | 每个非 root 的每个用户参数都进实参（寄存器压力） |
-| 新增行为面 | 小 | 大：用户参数的聚合 ABI 规则（`byval`／`byref`／逐参属性）首次生效 |
-| prologue | 从帧槽读参数（今天） | 新增 entry 臂的 store；`assertPrologueSlotsWritten`／`param-load` 口径翻面 |
-| `.z_root` 与 drive 层 | 不变 | 不变 |
-
-决议时的判据：若窄化方案的实际改动面确实只有“`iterateParamTypes` + `airArg` + LLVM 门 + debug-info
-面”，则取窄化；若实现中发现别处又冒出“参数表等于三参”的假设（即审计漏项），则全量 ABI 的“无跨模块
-事实”优势开始兑价。
+窄化与全量在**内存轴**上等价（`no-crossing` 的参数两边都是 0 槽 0 store/load），差别在**寄存器轴**：
+ABI 位置是**每次 call**都要占的，而 `frame.params` 只在首入写一次，所以把参数放进 ABI 要按“每 call ×
+每参数”付寄存器，而省下的槽只按“首入一次”付——全量 ABI 把这条算反了。窄化只需额外一个发布表，而那条
+窄化本身只有 `iterateParamTypes` + `airArg` 两处。⇒ 取窄化；全量 ABI 的重开判据：若实现中发现窄化必须
+动到“`iterateParamTypes` + `airArg` + LLVM 门 + debug-info 面”之外的东西（审计漏项），再回来重算这笔账。
 
 **收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
