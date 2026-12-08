@@ -5,12 +5,12 @@
 //! `@Task()`. Importing this module directly bypasses Sema's validation and the
 //! published type slots.
 //!
-//! `@Task()` is the type Sema builds by instantiating `Task` from the root context.
-//! The user handle is only `*@Task()`; there is no value form or variant. A task is
-//! one allocation: task head followed by the root frame, with the head carrying the
-//! alignment and byte length `Task.free` needs once the task settles to `.done` or
-//! `.canceled`. A zcall callee's child frame is inlined in the caller's frame,
-//! still inside that task.
+//! `@Task()` is the head type Sema builds by instantiating `Task` with the
+//! compiled context. The user handle is only `*@Task()`; there is no value
+//! form or variant. A task is one allocation: task head followed by the root frame,
+//! with the head carrying the alignment and byte length `Task.free` needs once the
+//! task settles to `.done` or `.canceled`. A zcall callee's child frame is inlined
+//! in the caller's frame, still inside that task.
 //!
 //! A drive runs synchronously on the driver's thread and stack; this module creates
 //! no threads, takes no locks, and orders no drives, so concurrent drives of one task
