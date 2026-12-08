@@ -61,62 +61,45 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### 在 `zcall` 站点无条件内联只含 `@yield` 的 callee
+### 纯尾 `zcall` 的站点折叠（隐式判定）
 
-**现状：** `lib/std/zig/AstGen.zig:4316` 对 `inline zfn` 硬错；`src/z_lowering/Pass.zig:96-100`
-依赖这条保证：z 指令只能出现在 zfn body，pass 按 body 建 frame、dispatch、continuation 与
-cancel guard，并用 `alwaysAssert(is_zfn, ...)` 自审。设想中的内联发生在 **Sema**：把 callee 的
-AIR 并入调用者 body。pass 在 Sema 发射 AIR 之后运行，只消费 AIR，看不到 inline 标记，也不需要
-理解 inline；内联策略、收益与合法性都必须在合并后的 AIR 上判定。要证明的是这份 AIR 满足 pass
-既有不变量（z tags 的 owner、call-site／result／cancel payload、单 body 的 frame 布局与 segment
-分类），而不是给 pass 增加新能力。
+**现状：** 未实现。判定档在 `docs/discussions/2026-12-08-zcall-tail-fold.md`（读数、等价性论证、
+实现清单与踩坑）。折叠点只能是 **Sema**：pass 只消费 AIR，看不到标记也不需要理解它；而且 callee
+的未-lowering AIR 在 pass 里不存在——`CallSite.decode` 必须先 `ensureFuncBodyUpToDate(callee)` 取
+帧类型才能定 child 槽，那一步已经把 callee 的 body 就地 lowering 成状态机。
 
-**提议（未证）：** 内联发生在 `zcall` 站点（`zcall` 只能出现在 zfn 内）：调用者把该站点的 callee
-body 展开进自己并消除这条 `zcall`，不需要用户声明 `inline zfn`。例：`foo -> helper -> inner`
-中，对 `helper` 里的 `inner` 站点，把 `inner` body 展开到 `helper`，`zcall` 消失。起步限制：被
-展开的 `inner` body **只含 `@yield`，不含 `zcall`**，避免把嵌套 child frame 与 dispatch 带进
-调用者。最保守起点还把 `helper` 限定为只有一个 `zcall` 站点；`inner` 在其他站点的调用只影响
-body 复制规模，是否一并限制待后续界定。单站点也不等于零语义影响：`@yield` 仍是一次真实挂起，
-结果位置与 cancel guard 仍在；是否安全、是否真省内存都待考证。
+**裁定（用户裁定，2026-12-08）：** 判据放在 `zcall` 站点，由编译器**隐式、确定性**执行；不加
+关键字、不加内置函数，也不在注册处标记（否决理由见 `closed-issues.md` 的「在声明处标记 zfn 内联」
+条）。折叠 = 把该站点 callee 的 body 并入 caller、消掉那条 `z_call`。
 
-**最保守起点：** 同时要求 ① `helper` 很短且只有一个 `zcall` 站点；② 该站点没有 live defer /
-cleanup body；③ 最好是 `return zcall inner(args...);` 这类尾调用；④ callee 是 leaf zfn（body 只
-含 `@yield`）。这组条件把多站点分支、cleanup 顺序、嵌套 child frame 三类风险同时挡在外面，
-剩下的核心问题是合并后的 AIR 是否让 `@yield` 合法成为调用者的挂起点，以及语义是否等价。
-`return zcall inner(args...).sub_field;` 仍是待证变体：投影读调用结果，结果位置与 cancel guard
-要单独核对。带 cleanup body 的站点不先放宽：cancel 路要执行 defer cleanup 并切断 tail
-（`docs/glossary.md` 的 cancel cleanup 行、`PlanTables.collectCallTails`），搬错归属或顺序就是
-语义变化，而不只是形状不同。
+**判据：** ① caller body 的唯一 z 元素是一条 `zcall`，无 `zfor`、无 `@yield`；② 该站点是 body 最终
+`ret` 的操作数；③ body 内无 `defer`/`errdefer` 语句；④ callee 是 comptime 已知的直接调用，且是纯
+leaf（`z_has_yield ∧ ¬z_has_call`）；⑤ callee 的 UserRet 与 caller 的返回类型 `.eql`（Sema 侧判）。
+①②③④ 全部是源码形状；⑤ 是类型同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，
+`error{OOM}!T` → `anyerror!T`），`ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，
+那类站点今天带 guard。站点之前的同步代码不受限制——实参与上下文预处理正是这类 body 的用途。
 
-**收益：** 这类 helper 型 zfn 每层 child frame 的 `frame.params` 都是独立副本：zcall 的用户实参
-首入一次性 store 到该站点 child frame 的 params 槽（`docs/z-spec.md:461`），之后续点都按帧槽读；
-只有 `typeHasOnePossibleValue` 的参数不占槽（`:257`／`:310`）。pass 不能消除这些 store/load——
-它们是跨 drive 恢复所需的持久状态，params 槽首入后永不重写（`:624`）。LLVM 侧 lowered zfn 虽
-因无 blockaddress／indirectbr 而可 inline（`src/z_lowering/AirWriter.zig:306`），但经隐藏 frame
-指针的 store/load 与 pc dispatch 仍由 ABI 固定，不能承诺把每层副本消掉。单站点内联若成立，
-直接收益是去掉这一层 child frame 的 params 槽及其带来的 frame size／align 增量；短 helper 场景
-下这是主要内存浪费。
+**等价性：** 这条形状的站点本来就落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
+（`callTailShape` 得 `.direct_return`／`.zero_width_direct_return`，continuation 是纯 return，
+无 cleanup child），而 `z-spec.md` §5.5 步骤 4 已授权该形状下 cut 与 no-cut 可观察等价；`.result`
+投递意味着两侧写同一位置同一值。合并后 caller 的类从 compositor 变 leaf（不混用）；pass 全部从
+AIR tag 派生，不需要新输入，也不需要新 tag。
 
-**未决语义：**
+**边界：** 只放纯 leaf callee——compositor callee 需要先修 `recordZCallEdge` 的 caller 归属
+（inline 分析期间 `sema.func_index` 是 callee）。多站点 caller 与“站点之后还有值操作”（结果投影）
+不放：前者撞 §1.1 的分类约束，后者不是等价变换（cut 会跳过的读与结果板 store 在折叠后会执行）。
+要支持投影必须把站点边界结构化保留（一条新 AIR tag），不在本条内做。
 
-- 展开后 `inner` 的 `@yield` 成为调用者 body 的挂起点：调用者的 pc 表、segment 分类、resume
-  value 放置与 cancel guard tail 都要重算；`inner` 的 params／locals 变成调用者 frame 的
-  locals／spill。要证明合并后的 AIR 在一个 body 内自洽；child frame.params 消失的同时，调用者
-  frame 可能增长，净收益要实测。
-- 内联到普通 `fn` 会让 z 指令离开 zfn body，直接撞上 pass 断言；要说明 frame 归谁、pc／dispatch
-  归谁、结果位置与 cancel guard 如何落到调用者。
-- `inner` 若含 `zcall`，展开会把嵌套 child frame、continuation、结果投递、cancel tail 与
-  cleanup 一并带进调用者；起步明确排除。更宽放开时，多站点会改变 spill、`defer` cleanup 顺序、
-  cancel 可见性与 `task.state`，这是判断能否放开 `inline zfn` 语法限制的主要门槛。
-- 源码级 `inline` 还牵动 comptime／调用 ABI；若只放宽语法，至少应限定调用者也必须是 zfn，且
-  pass 能把 inlined 的 z tags 当作调用者 body 的一部分消化。
-
-**候选方向与验收：** 先在 `tests-probe/` 对“只含 `@yield`、无 cleanup body 的 `inner`”做只读
-对照，用 pre-opt AIR／门事实检查合并后的 AIR 是否仍是合法 zfn body：z tag owner、call-site 解码、result location、cancel cleanup、segment／
-spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-result-placement`、
-`resume-value-load` 的读数。**核心判据是 AIR 形状对 pass 合法且语义等价**，不是“pass 支持 inline”。
-再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
-实现前不改 `tests-reject/rej-zfn-inline.zig`；实现后按新口径转正/改钉，`gates.sh` 默认全量绿。
+**候选修法与验收：** AstGen 记 `z_tail_zcall` 与 `z_has_yield`／`z_has_call`（`Zir.Inst.FuncFancy.Bits`
+的空位，`is_zfn` 旁）；Sema 在 `expandZCall` 命中时走 `analyzeCall` 的既有 inline 路径、不发射
+`z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、`sema.z_last_zcall` 归零、尾随
+`z_hidden_param_count` 个 undef 照旧传。收益是每层 `zcall` 的 params 副本与 child 槽消失（本例
+`frame-bytes`：`read` 112 → 约 72、`session` 128 → 约 88，参数 store 9 → 4）。验收按
+`frame-bytes` 的 `params`／`child` 组、`param-load` 计数与 `call-result-placement` 读数，不按墙钟；
+钉子见判定档 §9（正例、取消路径、UserRet 三形态 error union／大结构体／`void`、返回类型不一致的形状
+必须不折叠）。**本特性不新增诊断**：不满足判据只是不折叠、走普通 `zcall` 路径，因此
+`tests-reject/rej-zfn-inline.zig` 不变（`inline zfn` 仍然非法——`cc = .inline` 会拿走折叠必须保留的
+runtime body）。落地时同批把判据写进 `z-spec.md`（§1.1 分类约束旁与 §5.2）。
 
 ### cancel cleanup body 的块级冷标记（cold label）
 
@@ -194,6 +177,33 @@ yielded-edge／done／yield）一律不标。
 **替代编码：** 若需要 label 级 cold（例如覆盖上面 switch 的 case body），可把 `Air.ZLabel` 载荷从
 `{ id }` 扩为 `{ id, cold }`（`InstView` 的 `ty_pl_z_label` 解码同步）；那是 AIR schema 变化，只在
 “edge 记冷”表达不了同一信息时才值得做。
+
+### entry-only 用户参数改走机器实参（减少每层 `frame.params` 落盘）
+
+**现状：** 未实现，候选讨论项。lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参只有帧
+这一个通道（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
+store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSite.appendUserParamStores`、
+`TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。它与「纯尾 `zcall`
+的站点折叠」是两条独立杠杆：折叠消掉**一层**，本条消掉**同一层里**不必跨挂起活着的那些参数。
+
+**机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在
+首次 resume 之前**（`tests/event-loop-task-contract.zig` 里 `request` 的 5 个、`read` 的 4 个都是），
+它的值只需在那一次 drive 里存在：caller 在调用点已经把它拿在手上，按机器实参传即可，callee 序言
+直接用——**不占槽、不落盘、不需要 read-back**。判据是 per-callee、per-参数的事实（“这个参数的读是否
+跨挂起”），按 `SuspendCrossing` 的 segment 分类算，与 `paramNeedsSlot` 合并成一个更大的“这个参数怎么
+传”判定。
+
+**边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
+`@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
+args → frame.params 槽”，要一并改；`tests/` 与 `tests-reject/` 里钉参数槽形状的用例要重新分类。callee
+的事实按 func 实例发布（与 `zcu.zfn_frame_types` 同批），必须是 per-参数 bit 而不是整函数开关，否则
+一个跨挂起读就把整层打回原状。
+
+**收益与验收：** 每层省掉 entry-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
+属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 entry-only 部分。落地
+前先给出普查读数（多少参数是 entry-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
+`param-load` 计数；动 ABI 前必须有 `z-spec.md` §3.1／§5.1／§5.2 的条文改写、`tests/` 正例与
+`tests-reject/` 改钉清单。
 
 ## 2. 当前水线（唯一基准）
 
