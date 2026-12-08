@@ -627,6 +627,7 @@ pub fn emitTerminalSequence(
             is_canceling_inst.toRef(),
             &.{ canceled_state_inst, done_then_br_inst },
             &.{ done_state_inst, done_else_br_inst },
+            .{},
         );
         try AirWriter.setBlockBody(sema, done_block_inst, &.{done_cond_inst});
         try outer_else.appendSlice(sema.gpa, &.{ cancel_ptr_inst, is_canceling_inst, done_block_inst });
@@ -648,6 +649,7 @@ pub fn emitTerminalSequence(
         sequence.is_yielded_inst.toRef(),
         &.{ yielded_state_inst, yield_br_inst },
         outer_else.items,
+        .{},
     );
     try AirWriter.setBlockBody(sema, sequence.outer_block_inst, &.{outer_cond_inst});
     assertNoTaskAccessAfterHook(

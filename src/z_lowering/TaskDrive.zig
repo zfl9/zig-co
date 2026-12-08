@@ -214,17 +214,44 @@ fn emitSequence(
 /// the `Task` type from its own decode, so no side table is involved.
 ///
 /// Membership: the field pointer, its load, the tag read and the wrapping `block` join `out`. The
-/// panic call, the sealing `unreach`, the join branch and the dual-arm branch do not -- they are
-/// reachable through that block's body, and rooting them here as well would duplicate them into a
-/// second body and strand the arms.
+/// panic call, the failure terminator (`unreach` or `trap`), the join branch and the dual-arm branch
+/// do not -- they are reachable through that block's body, and rooting them here as well would
+/// duplicate them into a second body and strand the arms.
 ///
-/// The panic is a `call` the pass builds, followed by `unreach`, never a bare `unreach`. At the LLVM
-/// layer a bare `unreach` is a single `unreachable` instruction with no call, and LLVM keeps a panic
-/// path only after seeing `call panic; unreachable`; a block holding nothing but the terminator may
-/// be pruned as unreachable (the guard probes prove this by passing: a terminal re-drive landing in
-/// such a block is silently skipped). Isomorphic with `Sema.zirUnreachable`, which picks
-/// `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer that decides it
-/// comes from `Sema.wantSafetyByMode`, and the call below says what the pass cannot honor.
+/// The failure arm is one of three shapes, all chosen by the same mode answer a source
+/// `unreachable` asks (`Sema.analyzeUnreachable`). Safety on with a usable panic function emits the
+/// panic call and seals the arm with `unreach`: at the LLVM layer a bare `unreach` is a single
+/// `unreachable` instruction with no call, and LLVM keeps a panic path only after seeing
+/// `call panic; unreachable` (the guard probes prove this by passing: a terminal re-drive landing in
+/// a block holding nothing but the terminator is silently skipped). Safety on without one -- a
+/// backend lacking `.panic_fn`, or a missing `reachedUnreachable` declaration -- emits `trap`, the
+/// fallback `Sema.safetyPanic` itself takes (an abort is still a definition, while `unreach` would
+/// hand the misuse to UB). Safety off emits the bare `unreach` the mode promises. Isomorphic with
+/// `Sema.zirUnreachable`, which picks `safetyPanic(.reached_unreachable)` when `wantSafety` is set;
+/// the mode answer comes from `Sema.wantSafetyByMode`, and only the panic/trap arm carries the
+/// cold marker -- an edge into `unreach` is already dead to the optimizer, so the unsafe build
+/// needs none. The arm keeps `.cold` (the spelling upstream's safety branches use) rather than
+/// `.unlikely`: a drive site in an ordinary body keeps a plain `cond_br`, where the backend turns
+/// the marker into the cold operand bundle, while a site inside a zfn body is flattened into
+/// `z_cond_br`, where the bundle cannot sit on the shared label block and the marker folds into the
+/// same branch weights `.unlikely` would ask for (`condBrHint`).
+/// Shape of the drive guard's failure arm, one row for each (mode, backend) combination the guard
+/// can see. `trap` is the row `Sema.safetyPanic` itself falls back to when the backend cannot carry
+/// a panic call: an abort is still a definition of the misuse, while `unreach` would hand it to UB.
+const GuardFailureArm = enum {
+    /// `call panic; unreach`.
+    panic,
+    /// A bare `trap`.
+    trap,
+    /// The bare `unreach` an unsafe mode promises.
+    unreach,
+};
+
+fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
+    if (!want_safety) return .unreach;
+    return if (have_panic_fn) .panic else .trap;
+}
+
 fn emitDriveGuard(
     writer: *AirWriter,
     pt: Zcu.PerThread,
@@ -239,7 +266,7 @@ fn emitDriveGuard(
     // every other safety decision asks: `Sema.wantSafetyByMode` owns the answer. The pass cannot
     // take the finer-grained route -- a `Block` carries `@setRuntimeSafety` and the comptime
     // short-circuit, and the pass has neither, so a drive inside a `@setRuntimeSafety(false)` scope
-    // is still guarded.
+    // is still guarded (`tests/resume-after-done-setrt.zig` pins that limitation).
     const want_safety = Sema.wantSafetyByMode(zcu.optimizeMode());
     const state_ptr_inst = try writer.appendStructFieldPtr(
         Air.internedToRef((try TypeFacts.naturalPtrType(pt, drive_inputs.state_union_ty)).toIntern()),
@@ -281,12 +308,32 @@ fn emitDriveGuard(
         try zcu.ensureFuncBodyAnalysisQueued(ip.unwrapCoercedFunc(panic_fn_idx));
         break :blk try writer.appendCall(Air.internedToRef(panic_fn_idx), &.{});
     };
-    const guard_unreach_inst = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    // The arm's shape and its hint come from the split the doc above states.
+    var guard_arm: [2]Air.Inst.Index = undefined;
+    var guard_arm_len: usize = 0;
+    switch (guardFailureArm(want_safety, guard_panic_call != null)) {
+        .unreach => {
+            guard_arm[0] = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+            guard_arm_len = 1;
+        },
+        .panic => {
+            guard_arm[0] = FailureChannel.requirePresent(guard_panic_call, "the panic arm was selected without a panic call", .{});
+            guard_arm[1] = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+            guard_arm_len = 2;
+        },
+        .trap => {
+            // `trap` is a terminator, so this arm needs no seal.
+            guard_arm[0] = try writer.appendInst(.{ .tag = .trap, .data = .{ .no_op = {} } });
+            guard_arm_len = 1;
+        },
+    }
     const guard_join_br = try writer.appendBr(guard_block, .void_value);
-    const guard_cond_br = if (guard_panic_call) |panic_call|
-        try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{ panic_call, guard_unreach_inst })
-    else
-        try writer.appendCondBr(guard_is_yielded.toRef(), &.{guard_join_br}, &.{guard_unreach_inst});
+    const guard_cond_br = try writer.appendCondBr(
+        guard_is_yielded.toRef(),
+        &.{guard_join_br},
+        guard_arm[0..guard_arm_len],
+        if (want_safety) Air.CondBr.BranchHints{ .false = .cold } else .{},
+    );
     try AirWriter.setBlockBody(sema, guard_block, &.{guard_cond_br});
     try out.append(gpa, guard_block);
     return state_ptr_inst;
@@ -556,7 +603,7 @@ fn expandCancelOne(
     try gate_arm.append(gpa, store_true_inst);
     try gate_arm.appendSlice(gpa, sequence.items);
     try gate_arm.append(gpa, try writer.appendBr(gate_block_inst, .void_value));
-    const gate_cond_inst = try writer.appendCondBr(is_terminal_inst.toRef(), &.{gate_skip_br_inst}, gate_arm.items);
+    const gate_cond_inst = try writer.appendCondBr(is_terminal_inst.toRef(), &.{gate_skip_br_inst}, gate_arm.items, .{});
     try AirWriter.setBlockBody(sema, gate_block_inst, &.{gate_cond_inst});
     var else_arm: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer else_arm.deinit(gpa);
@@ -564,7 +611,7 @@ fn expandCancelOne(
         state_ptr_inst,   state_value_inst, state_tag_inst,  is_done_inst,
         is_canceled_inst, is_terminal_inst, gate_block_inst, outer_else_br_inst,
     });
-    const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items);
+    const outer_cond_inst = try writer.appendCondBr(is_canceling_inst.toRef(), &.{then_br_inst}, else_arm.items, .{});
     try AirWriter.setBlockBody(sema, outer_block_inst, &.{outer_cond_inst});
     var cancel_prefix: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
     defer cancel_prefix.deinit(gpa);
@@ -575,10 +622,20 @@ fn expandCancelOne(
 
 test "the drive guard's safety decision follows the build mode" {
     // The pass has no `Block`, so the mode default is the whole answer it gets; this pins the
-    // direction a mistaken flip would break. The scope override the pass cannot see is covered by
-    // `tests/setrt-cross.zig`, which runs a `@setRuntimeSafety` body end to end.
+    // direction a mistaken flip would break. The scope override the pass cannot see is pinned by
+    // `tests/resume-after-done-setrt.zig`, which re-drives inside `@setRuntimeSafety(false)`.
     try std.testing.expect(Sema.wantSafetyByMode(.Debug));
     try std.testing.expect(Sema.wantSafetyByMode(.ReleaseSafe));
     try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseFast));
     try std.testing.expect(!Sema.wantSafetyByMode(.ReleaseSmall));
+}
+
+test "the drive guard's failure arm follows the mode and the backend" {
+    // A backend without `.panic_fn` (arm, powerpc, sparc64, wasm, spirv) cannot carry the panic
+    // call, and safety builds there must still abort: `trap`, the row `Sema.safetyPanic` takes.
+    // `unreach` on that row would turn a misuse into UB exactly where the mode asked for a report.
+    try std.testing.expectEqual(GuardFailureArm.unreach, guardFailureArm(false, false));
+    try std.testing.expectEqual(GuardFailureArm.unreach, guardFailureArm(false, true));
+    try std.testing.expectEqual(GuardFailureArm.panic, guardFailureArm(true, true));
+    try std.testing.expectEqual(GuardFailureArm.trap, guardFailureArm(true, false));
 }

@@ -401,13 +401,19 @@ pub fn appendZCondBr(
 
 /// Append cond_br (branch bodies need exclusive extra; re-entry arms always end
 /// with br to converge, a structural requirement).
+///
+/// `branch_hints` travels to the payload unchanged. A cold arm passes `.cold`: in an ordinary body
+/// the backend turns the marker into the cold operand bundle, and where the emitter flattens the
+/// branch into `z_cond_br` the bundle cannot sit on the shared label block, so `condBrHint` folds
+/// the marker into the same branch weights `.unlikely` would ask for (`Emitter.emitCondBrArm`).
 pub fn appendCondBr(
     writer: *AirWriter,
     cond: Air.Inst.Ref,
     then_body: []const Air.Inst.Index,
     else_body: []const Air.Inst.Index,
+    branch_hints: Air.CondBr.BranchHints,
 ) Zcu.SemaError!Air.Inst.Index {
-    const payload = try writer.appendCondPayload(then_body, else_body, .{});
+    const payload = try writer.appendCondPayload(then_body, else_body, branch_hints);
     return writer.appendInst(.{ .tag = .cond_br, .data = .{ .pl_op = .{
         .operand = cond,
         .payload = payload,
