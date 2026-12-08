@@ -129,8 +129,8 @@ spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-res
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
-- 注释改动按 keyword 抽样：`./work/run-tests.sh co-task-type-decls event-loop-task-contract
-  task-head-layout` **6/6 PASS**；`./work/run-reject.sh zcontext` **9/9 REJECT**；
+- 注释改动按 keyword 抽样：`./work/run-tests.sh event-loop-task-contract task-head-layout`
+  **6/6 PASS**；`./work/run-reject.sh zcontext` **9/9 REJECT**；
   `./work/gates.sh --quick` **pass=38 red=0 skip=0**。
 
 上一指纹 `b69687c88742fcbf6b14cfc238e6f3be6655b711ba1befbd80333dac7ed3fa1f`（纯实例化模板落地）
