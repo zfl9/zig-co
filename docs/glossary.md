@@ -8,7 +8,7 @@
 
 ## 分层词（语言 / 模型 / 原语 / ABI / 用户态）
 
-五个词按层级使用，互不替代：`z dialect` 是语言扩展，`z coroutine` 是这套扩展定义的执行模型，
+这些词按层级使用，互不替代：`z dialect` 是语言扩展，`z coroutine` 是这套扩展定义的执行模型，
 `z primitive` 是模型对用户暴露的关键字与 builtin，`z coroutine ABI` 是围绕模型的完整 ABI 契约，
 `std.co` 只是它在标准库侧的载体，`z coroutine runtime` 是用户代码承担的驱动职责。
 
