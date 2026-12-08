@@ -292,6 +292,18 @@ N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值�
 变成第二个判据，与正确性无关。`undef` 按 callee 声明的形参类型构造（`CallArg.param_ty` 就是那个类型，
 不需要新查表）。自洽性检查：能进这条通道的实参其地址不会逃逸进 callee 的跨挂起读——否则 callee 的读集
 不满足 entry-only，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
+
+最直接的对照样本（也是 `alloc` 進不进帧的两条动因）：
+
+```zig
+var a: u32 = 0;
+zcall foo(&a);   // 地址逃逸 ⇒ a 进帧（FrameSlotSource.alloc，reason=address_escape）：
+                 // callee 可能挂起，指针得在后续 drive 仍指向有效字节
+zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 进 foo 的 params 槽
+```
+
+`a` 的放置是两条独立判据的析取：地址逃逸（`AllocStorage` 的 useRole／escape）与读跨挂起
+（`SuspendCrossing`）；而指针形参自己是否保留槽只看 callee 的读集。两者不在同一层，互不推导。
 因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
 一个槽（ABI 通道对那个 callee 关闭，上一层照常传值、只是写进槽）。
 
