@@ -61,6 +61,41 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
+### 在 `@Task()` 类型上公开 `Result`／`ResumeArg`
+
+**建议：** `lib/std/co.zig:92-93` 把 `Result`、`ResumeArg` 写成 `Task(comptime Context)` 函数体的
+局部常量，放在 `return struct {` 之前，所以实例化出的 `@Task()` 头类型没有这两个声明。把这两行
+移进返回的结构体并改为 `pub const` 即可：
+
+```zig
+pub fn Task(comptime Context: type) type {
+    return struct {
+        pub const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
+        pub const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
+        // 字段类型与 state 的 payload 仍写 Result / ResumeArg
+    };
+}
+```
+
+容器作用域的声明与字段顺序无关；`src/Sema.zig:7944 getZTypes` 仍直接从 root `ZContext` 按名推导
+两个类型并单独实例化模板（`:8042`），所以这是给 `@Task()` 增加两个只读别名，不改契约发现、
+`TaskHead.resolve` 的字段名与布局，也不改 `z-spec.md` §1.3.1 的四个钩子。
+
+**动机：** 一个编译只有一个 root `ZContext`，库只能约定 root 写
+`pub const ZContext = struct { pub const ResumeArg = xx_lib.ResumeArg; };`。库的 leaf zfn 又必须按
+自己的 callback 参数类型写 `@yield()` 的返回值；公开 `@Task().ResumeArg` 后，库内可写
+`comptime` 自检（例如 `@Task().ResumeArg == CallbackArg`，不一致就 `@compileError`），不必假定
+root 一定照约定写。`Result` 同理，便于库核对回调结果类型。
+
+**边界与验收：** 这两个 decl 只反映已推导出的类型，不变成新钩子、不参与 `@hasDecl` 回退。落地
+时加 `tests/co-task-type-decls.zig`，断言 `@Task().Result == ZContext.Result`、
+`@Task().ResumeArg == xx_lib.ResumeArg`，并 pin 一条不一致即 `@compileError` 的自检；
+`pub-visibility` 门会要求别的文件真的引用这两个新 `pub`，所以该 pin 必须读它们。跑
+`run-tests.sh` 的相应关键字子集与 `gates.sh` 全量，`docs/z-guide.md` §3 补库内自检写法。
+该形状已用 `work/tmp/scratch/task-decls-shape-probe.zig` 在 stage3 构建指纹
+`07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上验过（rc=0），
+尚未改 `lib/std/co.zig`。
+
 ## 2. 当前水线（唯一基准）
 
 指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab`
