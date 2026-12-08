@@ -209,21 +209,31 @@ yielded-edge／done／yield）一律不标。
 **现状：** 未实现，候选讨论项。lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参只有帧
 这一个通道（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
 store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSite.appendUserParamStores`、
-`TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。它与「纯尾 `zcall`
-的站点折叠」是两条独立杠杆：折叠消掉**一层**，本条消掉**同一层里**不必跨挂起活着的那些参数。
+`TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。
+
+它是**参数开销的第二个杠杆**，与「纯尾 `zcall` 的站点折叠」互补而不重叠：折叠改的是**层数**（整个被
+折叠体的参数通道消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要帧
+通道**。两者叠起来的效果是：链路折到一层，那一层里只在入口用的参数也不再花钱。这也对应参数区
+（`params`）现在是帧里唯一还没被按需机制碰到的大块：`pc`/`locals`/`child` 已有 promotion／spill／
+union 那一套。
 
 **机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在
 首次 resume 之前**（`tests/event-loop-task-contract.zig` 里 `request` 的 5 个、`read` 的 4 个都是），
 它的值只需在那一次 drive 里存在：caller 在调用点已经把它拿在手上，按机器实参传即可，callee 序言
-直接用——**不占槽、不落盘、不需要 read-back**。判据是 per-callee、per-参数的事实（“这个参数的读是否
-跨挂起”），按 `SuspendCrossing` 的 segment 分类算，与 `paramNeedsSlot` 合并成一个更大的“这个参数怎么
-传”判定。
+直接用——**不占槽、不落盘、不需要 read-back**。
+
+判据就是现成的：以 callee 的 `.arg` 定义为源，**每一个 reader 的 `SuspendCrossing` 都是 `none`**（即没有
+reader 被挂起点与入口隔开）。它和寄存器值放置跑的是同一个分析（`SuspendCrossing`／`EmissionOrder`），
+不需要新表；不要用“在读 entry body”这种粗粒度说法——一个 body 里可以有挂起点，单位是 segment。与
+`paramNeedsSlot` 合并成一个更大的“这个参数怎么传”判定（同样跳过一个可能值的参数）。
 
 **边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
 `@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
-args → frame.params 槽”，要一并改；`tests/` 与 `tests-reject/` 里钉参数槽形状的用例要重新分类。callee
-的事实按 func 实例发布（与 `zcu.zfn_frame_types` 同批），必须是 per-参数 bit 而不是整函数开关，否则
-一个跨挂起读就把整层打回原状。
+args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 也要存 root 参数槽）。段落游标必须把
+“走机器实参”的参数像今天的零宽度参数一样跳过，否则 `paramSlotFieldAt(slot_pos)` 会整体偏位；
+`assertPrologueSlotsWritten`、`param-load` 与 `check-param-load.py` 的计数口径、以及 `tests/` 与
+`tests-reject/` 里钉参数槽形状的用例都要同批跟改。callee 的事实按 func 实例发布（与
+`zcu.zfn_frame_types` 同批），必须是 per-参数 bit 而不是整函数开关，否则一个跨挂起读就把整层打回原状。
 
 **收益与验收：** 每层省掉 entry-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 entry-only 部分。落地
