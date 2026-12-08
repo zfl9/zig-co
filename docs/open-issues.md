@@ -61,25 +61,32 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### 在 `@Task()` 类型上公开 `Result`／`ResumeArg`
+### 把 `std.co.Task` 收成纯实例化模板并公开 `Result`／`ResumeArg`
 
-**建议：** `lib/std/co.zig:92-93` 把 `Result`、`ResumeArg` 写成 `Task(comptime Context)` 函数体的
-局部常量，放在 `return struct {` 之前，所以实例化出的 `@Task()` 头类型没有这两个声明。把这两行
-移进返回的结构体并改为 `pub const` 即可：
+**现状与冗余：** Sema 在 `src/Sema.zig:8023`／`:8027` 从 root `ZContext` 逐名推导 `Result`、`ResumeArg`，
+回退 `void` 并校验 pub／可持有，然后 `:8046` 只把 `Context` 传给 `std.co.Task`。模板又在
+`lib/std/co.zig:92-93` 用 `@hasDecl` 做一遍同样的逐名回退。两处目前读同一声明、结果一致，
+但派生逻辑写了两遍；模板返回的结构体也没有这两个 decl，用户态拿不到
+`@Task().Result`／`@Task().ResumeArg`。
 
-```zig
-pub fn Task(comptime Context: type) type {
-    return struct {
-        pub const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
-        pub const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
-        // 字段类型与 state 的 payload 仍写 Result / ResumeArg
-    };
-}
-```
+**方案：** 模板改成 `pub fn Task(comptime Context: type, comptime ResultType: type, comptime
+ResumeArgType: type) type`，内部不再有 `@hasDecl`／`DefaultContext` 读取、root import 或状态检测，
+只负责 `return struct { ... }`；结构体里导出 `pub const Result = ResultType;`、
+`pub const ResumeArg = ResumeArgType;`，字段与 state payload 用这两个参数。参数名不要叫
+`Result`／`ResumeArg`，否则与结构体里的同名 decl 自指。Sema 在 `:8046` 把已推导并校验过的三个
+类型一起传入，`:8042` 的注释同步。`DefaultContext` 可简化为 `pub const DefaultContext = struct {};`——
+它仍是按名查找的缺省 context 类型，但两个类型 decl 不再有读者。
 
-容器作用域的声明与字段顺序无关；`src/Sema.zig:7944 getZTypes` 仍直接从 root `ZContext` 按名推导
-两个类型并单独实例化模板（`:8042`），所以这是给 `@Task()` 增加两个只读别名，不改契约发现、
-`TaskHead.resolve` 的字段名与布局，也不改 `z-spec.md` §1.3.1 的四个钩子。
+**模板为何留在 std：** `from_ctx`（`lib/std/co.zig:177`）与 `free`（`:186`）是普通 Zig 方法，
+`@fieldParentPtr`／契约型 `@constCast`／`rawFree` 都写在语言里；Sema 自己造类型就得手写 AIR，
+或重走一遍 AST→AstGen→Sema。字段布局同样交给 Zig，pass 只按名验 `TaskHead.resolve`。
+Sema 仍独占发现、pub 校验、逐名回退、类型合法性、hook 签名、类型槽发布与重入顺序；
+`std.co` 只承载标准库侧的锚点。
+
+**边界：** 新 decl 只反映已推导出的类型，不变成新钩子、不参与 `@hasDecl` 回退；私有 root decl
+仍由 Sema 硬错，不能让模板的 `@hasDecl` 把“存在但私有”误判为“不存在”。当前模块注释写的是
+“instantiating `Task` with the compiled context”，只有完成上述重构后才可以改成
+`Task(ZContext, ResumeArg, Result)`。
 
 **动机：** 一个编译只有一个 root `ZContext`，库只能约定 root 写
 `pub const ZContext = struct { pub const ResumeArg = xx_lib.ResumeArg; };`。库的 leaf zfn 又必须按
@@ -87,13 +94,14 @@ pub fn Task(comptime Context: type) type {
 `comptime` 自检（例如 `@Task().ResumeArg == CallbackArg`，不一致就 `@compileError`），不必假定
 root 一定照约定写。`Result` 同理，便于库核对回调结果类型。
 
-**边界与验收：** 这两个 decl 只反映已推导出的类型，不变成新钩子、不参与 `@hasDecl` 回退。落地
-时加 `tests/co-task-type-decls.zig`，断言 `@Task().Result == ZContext.Result`、
+**验收：** 加 `tests/co-task-type-decls.zig`，断言 `@Task().Result == ZContext.Result`、
 `@Task().ResumeArg == xx_lib.ResumeArg`，并 pin 一条不一致即 `@compileError` 的自检；
-`pub-visibility` 门会要求别的文件真的引用这两个新 `pub`，所以该 pin 必须读它们。跑
-`run-tests.sh` 的相应关键字子集与 `gates.sh` 全量，`docs/z-guide.md` §3 补库内自检写法。
-该形状已用 `work/tmp/scratch/task-decls-shape-probe.zig` 在 stage3 构建指纹
-`07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上验过（rc=0），
+`pub-visibility` 门要求别的文件真的引用这两个新 `pub`，所以该 pin 必须读它们。同步更新
+`tests-probe/coroutine-cost/head-ctx-growth.zig` 的直接实例化、`docs/z-guide.md` §3 与任务句柄边界段、
+`docs/z-spec.md:106`／`:110`、`tests-reject/rej-zcontext-result-not-pub.zig:4` 与 `lib/std/co.zig`
+模块注释。跑 `run-tests.sh` 的相应关键字子集与 `gates.sh` 全量。移入结构体的 decl 形状已用
+`work/tmp/scratch/task-decls-shape-probe.zig` 在 stage3 构建指纹
+`07f25890cba90c4b3dda57c4b3efb6bc9956e593eaa19dd2ab49f689711b0a91` 上验过（rc=0）；
 尚未改 `lib/std/co.zig`。
 
 ## 2. 当前水线（唯一基准）
