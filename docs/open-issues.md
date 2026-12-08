@@ -382,6 +382,11 @@ UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行
 与 `ZContext.Result` eql”，加上 cc 后是“既是 `.z_root`，UserRet 又与 Result eql”，两者都静态、都在
 spawn 点报错。
 
+名字取 `.z_root` 而不是 `.z_entry`：`entry` 在本仓已被四个东西占着（`Task.entry` 这个 head 里的运行期
+字段、entry-zone 栈区、`no-crossing` 定义里的 entry segment、`SuspensionGraph.driveRootsAtOrBefore` 的
+`entry_root`），而 `root zfn`／`root frame` 是 `docs/glossary.md` 的术语表正条（`:52`／`:47`），`root`
+在这棵树里只有一个含义；诊断串也可直接用术语表原话（`"only a root zfn can be the target of @spawn"`）。
+
 派生的要点（实现时逐条对）：
 
 - **AstGen**：`zfn must use auto calling convention` 改为“只接受 `auto` 或 `.z_root`”，其余仍拒。
