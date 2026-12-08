@@ -61,7 +61,7 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### 单 `zcall` 站点的短 zfn 无条件内联
+### 在 `zcall` 站点无条件内联只含 `@yield` 的 callee
 
 **现状：** `lib/std/zig/AstGen.zig:4316` 对 `inline zfn` 硬错；`src/z_lowering/Pass.zig:96-100`
 依赖这条保证：z 指令只能出现在 zfn body，pass 按 body 建 frame、dispatch、continuation 与
@@ -71,11 +71,13 @@ AIR 并入调用者 body。pass 在 Sema 发射 AIR 之后运行，只消费 AIR
 既有不变量（z tags 的 owner、call-site／result／cancel payload、单 body 的 frame 布局与 segment
 分类），而不是给 pass 增加新能力。
 
-**提议（未证）：** 初步设想是对一个“短”且只有一个 `zcall` 站点的 helper zfn，由 Sema 无条件
-内联，不需要用户声明 `inline zfn`。先界定“一个 `zcall` 站点”指**被内联函数体内只有一个 zcall
-指令**，还是**全编译只有一个调用点**——两者的 frame 与 continuation 后果不同。单站点只避免
-重复展开与多分支，**不等于零语义影响**：一处 `zcall` 仍是一次真实挂起，helper 的续点要并入
-调用者的 pc 表，结果位置与 cancel guard 仍在。是否安全、是否真省内存都待考证。
+**提议（未证）：** 内联发生在 `zcall` 站点（`zcall` 只能出现在 zfn 内）：调用者把该站点的 callee
+body 展开进自己并消除这条 `zcall`，不需要用户声明 `inline zfn`。例：`foo -> helper -> inner`
+中，对 `helper` 里的 `inner` 站点，把 `inner` body 展开到 `helper`，`zcall` 消失。起步限制：被
+展开的 `inner` body **只含 `@yield`，不含 `zcall`**，避免把嵌套 child frame 与 dispatch 带进
+调用者。是否还要求 `helper` 只有一个 `zcall` 站点、`inner` 全编译只有一个调用点，待界定：前者
+决定调用者是否还保留 child zone，后者决定 body 复制规模。单站点也不等于零语义影响：`@yield`
+仍是一次真实挂起，结果位置与 cancel guard 仍在；是否安全、是否真省内存都待考证。
 
 **保守子集：** 先从**没有 live defer / cleanup body** 的 tail-return 站点起步：`return zcall
 inner(args...);`；变体 `return zcall inner(args...).sub_field;` 列为待证候选——投影仍读调用结果，
@@ -94,20 +96,20 @@ cleanup 并切断 tail（`docs/glossary.md` 的 cancel cleanup 行、`PlanTables
 
 **未决语义：**
 
-- 单个 `zcall` 也要并进调用者的 segment／dispatch：合并后的 AIR 里，helper 的续点、恢复值、
-  跨挂起 locals 与 cancel cleanup 都成为调用者 body 的成员，pass 会按这**一个 body** 重算 frame
-  与 dispatch。要证明 zcall payload、结果位置与 cancel cleanup 在该 body 中仍可解码、不冲突；
-  child frame.params 消失的同时，调用者 frame 的 locals／spill 可能增长，净收益要实测。
+- 展开后 `inner` 的 `@yield` 成为调用者 body 的挂起点：调用者的 pc 表、segment 分类、resume
+  value 放置与 cancel guard tail 都要重算；`inner` 的 params／locals 变成调用者 frame 的
+  locals／spill。要证明合并后的 AIR 在一个 body 内自洽；child frame.params 消失的同时，调用者
+  frame 可能增长，净收益要实测。
 - 内联到普通 `fn` 会让 z 指令离开 zfn body，直接撞上 pass 断言；要说明 frame 归谁、pc／dispatch
   归谁、结果位置与 cancel guard 如何落到调用者。
-- 多个 `zcall` 站点各有 continuation、结果投递、cancel tail 与 cleanup；内联会把多个挂起点并进
-  调用者的 segment 集合，可能改变 spill、`defer` cleanup 顺序、cancel 可见性与 `task.state`。
-  这是判断能否放开 `inline zfn` 语法限制的主要门槛。
+- `inner` 若含 `zcall`，展开会把嵌套 child frame、continuation、结果投递、cancel tail 与
+  cleanup 一并带进调用者；起步明确排除。更宽放开时，多站点会改变 spill、`defer` cleanup 顺序、
+  cancel 可见性与 `task.state`，这是判断能否放开 `inline zfn` 语法限制的主要门槛。
 - 源码级 `inline` 还牵动 comptime／调用 ABI；若只放宽语法，至少应限定调用者也必须是 zfn，且
   pass 能把 inlined 的 z tags 当作调用者 body 的一部分消化。
 
-**候选方向与验收：** 先在 `tests-probe/` 做只读对照，用 pre-opt AIR／门事实检查合并后的 AIR
-是否仍是合法 zfn body：z tag owner、call-site 解码、result location、cancel cleanup、segment／
+**候选方向与验收：** 先在 `tests-probe/` 对“只含 `@yield`、无 cleanup body 的 `inner`”做只读
+对照，用 pre-opt AIR／门事实检查合并后的 AIR 是否仍是合法 zfn body：z tag owner、call-site 解码、result location、cancel cleanup、segment／
 spill、frame-bytes、`*@Task()` 身份；同时比较 `frame-bytes`、`call-result-placement`、
 `resume-value-load` 的读数。**核心判据是 AIR 形状对 pass 合法且语义等价**，不是“pass 支持 inline”。
 再决定是只做“无 z 指令 callee 的普通 inline”、允许 `inline zfn → zfn caller`，还是更宽。
