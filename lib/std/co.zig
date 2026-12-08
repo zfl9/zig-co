@@ -8,8 +8,9 @@
 //! `@Task()` is the type Sema builds by instantiating `Task` from the root context.
 //! The user handle is only `*@Task()`; there is no value form or variant. A task is
 //! one allocation: task head followed by the root frame, with the head carrying the
-//! alignment and byte length needed to free it after its spawn site returns. A zcall
-//! callee's child frame is inlined in the caller's frame, still inside that task.
+//! alignment and byte length `Task.free` needs once the task settles to `.done` or
+//! `.canceled`. A zcall callee's child frame is inlined in the caller's frame,
+//! still inside that task.
 //!
 //! A drive runs synchronously on the driver's thread and stack; this module creates
 //! no threads, takes no locks, and orders no drives, so concurrent drives of one task
