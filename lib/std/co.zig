@@ -1,7 +1,7 @@
 //! Compiler-facing z coroutine ABI; not a user library.
 //!
 //! Sema resolves the declarations here by name; the lowering pass resolves the task
-//! head's reserved fields by name. User code uses the z builtins and the methods on
+//! head's reserved fields by name. User code uses z primitives and the methods on
 //! `@Task()`. Importing this module directly bypasses Sema's validation and the
 //! published type slots.
 //!
