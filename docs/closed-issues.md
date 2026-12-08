@@ -147,6 +147,22 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 **重开判据：** 给出一个**必须不折叠**的纯尾 `zcall` 站点——判据允许折叠，但折叠带来可观察差异或可测的帧字节损失（举证含源码、折叠前后 `frame-bytes` 的 `params`／`child` 组与 `param-load` 读数）；或给出同一 callee 的两条路径必须**一折一不折**、而判据无法区分的形状（那会把“折叠是站点级属性”这条前提推翻）。
 
+### 为 root zfn 生成 3 参蹦床（替代声明处的角色标记）
+
+**判词与依据：** **不做：为它引入的编译器接缝比它省下的帧字节贵。** 蹦床（`head.entry → trampoline →
+body(task, frame, result, undef...)`）本可以让 root 自己的 no-crossing 参数也走 ABI，但降层结果在
+本仓**不落库**：`analyzeFnBodyInner` 把 `air` 直接塞进 `codegen_func` job 然后释放，所以投递一份合成
+函数的 body 需要 `InternPool.Func`（`zir_body_inst` 是 `TrackedInst`）、`Nav`（`semantics` 靠
+`funcInfo(f).owner_nav` 拿 `fqn`／linkage）与一条绕过 `ensureFuncBodyUpToDate` 的“已降层 body”通道，
+都在 Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直接调 body。代价面上它换到的
+只是**root 自己的参数**（每任务 1–2 个，不在每站点、每挂起的路径上）。现行裁定用声明处的角色标记
+（`callconv(.z_root)`，见 `open-issues.md` 的「no-crossing 用户参数改走机器实参」条），而 `TaskHead`／
+`TaskSpawn`／`TaskDrive` 一行不动。
+
+**重开判据：** 给出读数证明 root 自己的参数构成了可测损失（同一语料下 `frame-bytes` 的 `params` 组中
+root 帧占可观察比重，且它们不能在用户侧改用指针／`ctx` 消除）；或编译器有了一个与任务无关的
+“pass 生成函数”通道（那时蹦床不再是新机制，重算代价后再提）。
+
 ## 编译优化与后端
 
 ### LLVM 后端 `todo(` 的四族真臂
