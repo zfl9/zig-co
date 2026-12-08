@@ -345,7 +345,26 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 drive 层零改动，对用户透明），但它把判决放到了一个**依赖发现顺序**的时刻上：一个 zcall 可以在文件 B
 里先把 callee 的 body 降下来（发布 `abi_arg`），而文件 C 的 `@spawn f` 还没被分析——反过来也一样。
 结果就是同一份源码在冷/热 cache 上可能得到**不同的签名与不同的代码**，与“判据不得依赖分析顺序/cache
-状态”相违（`frame-bytes` 读数也会跟着漂）。所以触发必须是**静态**的。候选与代价：
+状态”相违（`frame-bytes` 读数也会跟着漂）。
+
+**也不能靠“发现后重新降层、替换那份 AIR”收场。** 被改的 callee 的降层结果已被四类消费者吃掉：
+
+1. 它自己的每个 `zcall` 站点——参数 store 的槽序号（`paramSlotFieldAt(slot_pos)`）、child call 的
+   实参个数、子帧 pc 槽偏移，都要逐站点重写；
+2. 每个 caller 的帧——child 槽**内嵌**该帧类型 ⇒ 帧字节/对齐改变，逐级上溯整个 zcall 反向可达集；
+3. 每个 `@spawn` 站点——`alloc_size` 是**编进 spawner AIR 的常量**（`alignForward(@sizeOf(@Task()), A)
+   + frame_size(f)`），跨 body 的常量重写；
+4. **codegen 已处理的 body**——`ensureFuncBodyUpToDate` 在 codegen 里也会被调，lowered AIR 很可能
+   已经进了 LLVM，**不可撤销**。
+
+根本原因不是工作量：**这是一条逆向依赖**。降层的依赖方向是 callee → caller，而且靠**顺序**强制
+（`CallSite.decode` 先 `ensureFuncBodyUpToDate(callee)`，然后才读 `zfn_frame_types`、定 child 槽、发
+call）；“谁被 spawn 过”是一条 caller → callee 的事实，在降层序里是**回边**——与框架环判定否掉的那种
+环同型。可写成一条通用判据：**降层的输入必须在降层那一刻已经完整**，任一 `lowerFnBody` 读的事实只能
+来自（a）它自己的 body，或（b）拓扑序上已完成的上游（callee／已发布的 `z_ctx_ty`／实例化时登记的
+UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行期的形态就是
+`Pass.lowerFnBody` 那句“zfn body lowered before Sema validated its context type”的自检）。所以触发必须是
+**静态**的。候选与代价：
 
 | 触发 | 静态？ | 代价 |
 |---|---|---|
