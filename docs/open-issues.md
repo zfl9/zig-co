@@ -91,11 +91,14 @@ caller 的返回类型 `.eql`（Sema 侧判）。
 **当前正在分析的 body** 保存/恢复（inline 期间 `sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体
 因此会自然折到不动点。
 
-**等价性：** 折叠的语义义务是“站点不存在后，取消路径上尾巴会执行”不改变可观察行为。这条义务靠**引用**
-pass 的既有裁定履行：满足判据的站点必然落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
-（`callTailShape` 得 `.direct_return`／`.zero_width_direct_return`，continuation 是纯 return，
-无 cleanup child），而 `z-spec.md` §5.5 步骤 4 已授权该形状下 cut 与 no-cut 可观察等价；`.result`
-投递意味着两侧写同一位置同一值。**这是证明上的借用，不是定义**：guard 省列与折叠是两条独立轴
+**等价性：** 折叠是一个纯拼接：caller 在站点处不提供任何 z 元素也不提供任何 defer 逻辑（判据 ① 与 ③）
+⇒ 合并体的 z 元素**种类与数量与 callee 完全相同**，“语义无变化”化简为*callee 的 body 在 caller 的帧里
+跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*；与今天跑在子帧里、结果由 callee 的 `ret`
+写同一位置相比，只差帧与落地。这条语义义务靠**引用** pass 的既有裁定履行：满足判据的站点必然落进
+`PlanTables.collectCallTails` 的 `cancel_guard_elided`（`callTailShape` 得 `.direct_return`／
+`.zero_width_direct_return`，continuation 是纯 return，无 cleanup child），而 `z-spec.md` §5.5 步骤 4
+已授权该形状下 cut 与 no-cut 可观察等价；`.result` 投递意味着两侧写同一位置同一值。**这是证明上的借用，
+不是定义**：guard 省列与折叠是两条独立轴
 （前者在仍存在的站点上省一条检查，后者删掉整层子帧与站点），各自有各自的收益，只是共享“该站点的
 取消切断在语义上是空的”这一个事实；因此源码级判据必须是 AIR 级省列判据的**子集**，由 probe 对账
 钉住（详见判定档 §5.1）。合并后 caller 的类变成 callee 的类（不混用）；pass 全部从 AIR tag 派生，

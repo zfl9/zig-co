@@ -15,7 +15,7 @@
 |---|---|
 | 纯尾 `zcall` | 站点是所在 body 最终 `ret` 的操作数（站点与 `ret` 之间没有值操作、分支、容器） |
 | 纯尾体 | 唯一 z 元素是纯尾 `zcall` 的 zfn body |
-| 纯尾折叠 | 把该站点的 callee body 并入 caller、消掉那条 `z_call` AIR 指令 |
+| 纯尾折叠 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
 | `z_tail_zcall` | AstGen 对“这个 body 是纯尾体”的判定结果，随 `Zir.Inst.FuncFancy.Bits` 落地，供 Sema 读 |
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
@@ -107,6 +107,12 @@ fold_eligible(site) :=
 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` 槽）整个消失；compositor 消失的是它自己的
 `pc`/`params`/`locals`，它的 children 并进 caller 的 child union（union 宽度不变）。
 
+**拼接不变量：** 判据 ① 与 ③ 合起来说的是“caller 在站点处不提供任何 z 元素，也不提供任何 defer
+逻辑”，所以折叠是一个纯拼接：合并体的 z 元素**种类与数量与 callee 完全相同**（caller 贡献 0，被替换的
+站点也不留），两者只在帧与结果落地上不同。这把“语义无变化”化简成一句可检验的话：*callee 的 body 在
+caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*；今天它只是跑在子帧里，结果
+由 callee 的 `ret` 直接写同一个位置。
+
 这不是“优化开关”，是**确定性的语义**：同一份源码在任何优化档、任何数据类型下判决相同，不依赖
 类型布局、读者计数或数据流。与 Lua 的纯尾调用同构：那里是不涨栈，这里是**帧字节不随纯尾体层数增长**
 （`@spawn` 的分配尺寸随帧走，所以它经分配失败这一条路径对用户可见）。
@@ -153,7 +159,8 @@ fold_eligible(site) :=
 
 ⇒ 满足判据的站点**必然**落进 `cancel_guard_elided`。这是由判据推出的**子集关系**，不是折叠的合法性
 定义（关系见 §5.1）：因此折叠的等价性可以直接引用 `z-spec.md` §5.5 步骤 4 的既有授权，不必为取消
-路径再立一条引理。于是两种写法的逐事件对照：
+路径再立一条引理。更直接的说法是 §4 的拼接不变量：合并体就是 callee 的 body，所以“折叠前后等价”只剩
+两件事要核——body 跑在哪个帧、结果由哪条 `ret` 落地。逐事件对照如下：
 
 | 事件 | 不折叠（今天） | 折叠后 |
 |---|---|---|
@@ -244,6 +251,10 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
    超集（`F→C→…` 对应折叠后的 `F→…`），环检测（含自递归尾 wrapper 的 “recursive zfn” 诊断）无需新逻辑。
 10. **不需要“合并体不混用”自检**：不混由构造保证（caller 无 `@yield`、站点被替换、callee 自身已过 §1.1），
    在 Sema 再加一道只是重复 AstGen 的源码扫描。
+11. **拼接不变量的可选自检**：折叠时对 `child_block.instructions`（callee body 在这次 inline 分析里发出的
+   指令）做一次 z tag 普查，再与合并后 caller 的新增指令对账——两者必须逐 tag 相等。它把 §4 的拼接
+   不变量从“描述”变成“检查”，也抽得到 merge 路径将来多插或少插一条 z 指令的情况（O(body) 一次，与
+   折叠次数同阶）。
 
 ## 8. 本次不做（边界与后续放宽）
 
@@ -273,6 +284,8 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   槽消失、`Req` 的 48 B 进 caller 的 locals），`session` 128 → 约 88。compositor callee 的读数形状不同：
   消失的是 callee 自己的 `pc`/`params`/`locals`，`child` 组的宽度（union）不变——两种形态各取一份。
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
+- z 普查（§4 拼接不变量）：折叠后的 `read` 与 `request` 自己的 body 逐 tag 相等（`z_yield`/`z_task` 各几
+  条就还是几条）；数量不同就是 merge 路径出了问题，而两个 body 的帧读数都会正常、看不出异常。
 - `call-result-placement`：`request` 站点的 `stack`/`frame` 档随站点消失；`read` 侧不变。
 - `run-coroutine-cost.sh`：per-resume 少一层间接调用，作附带读数。
 - 集合关系：折叠候选集合 ⊆ `cancel_guard_elided`（§5.1 的子集关系）。这条不靠折叠前后读数，而靠
