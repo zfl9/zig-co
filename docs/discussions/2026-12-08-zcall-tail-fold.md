@@ -20,7 +20,7 @@
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
 
-lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参**只有帧这一个通道**
+lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参**只有帧这一条传参路径**
 （`z-spec.md` §3.1「隐藏参数的存储契约」）。于是每一层 `zcall` 都发生一次单向拷贝：
 caller 把 callee 的每个占槽实参 store 进 `children.c{k}.params`，callee 的序言再按槽 load 回来
 （`CallSite.appendUserParamStores`；`TypeFacts.paramNeedsSlot` 只放行有运行期位且多值的参数，
@@ -49,7 +49,7 @@ lower 侧消不掉。
 
 `pc`/`locals`/`child` 三组已经有按需机制（`pc` 按挂起点数收窄、locals 的 promotion 与值级 spill、
 child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：每个占槽参数无条件 store 一次、load 至少
-一次。降低它的开销需要两条杠杆，本档讲第一条（减少**层数**），第二条（减少每层的**帧通道参数**）登在
+一次。降低它的开销需要两条杠杆，本档讲第一条（减少**层数**），第二条（减少每层走帧的**参数**）登在
 `open-issues.md`：两者不重叠——折叠后，被折叠体的实参已经不跨帧边界；剩下的层再谈哪些参数仍需帧槽。
 
 ## 2. 为什么只能在 Sema 折叠
@@ -305,10 +305,10 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 - **多站点 caller**：判据要求站点数为 1；否则合并体同时有 `@yield` 与 `z_call`，撞 §1.1 的分类约束。
 - **多级折叠的限制**：链式纯尾体会自然折到不动点（§6），不做深度上限；若哪天需要，它是一条**新的资源边界**
   （编译期展开量），不属于本条判据。
-- **entry-only 参数改走机器实参**：参数开销的第二个杠杆。把“所有 reader 与入口之间没有挂起点”
-  （`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数按机器实参传，不占槽、不落盘；改的是 ABI 与
-  `z-spec.md` §5.1／§5.2 的初始化步骤，登在 `open-issues.md`。与本档的折叠叠加时收益不重叠：折叠消掉
-  一层的参数通道，本条消掉剩下各层里那些参数。
+- **first-suspend-only 参数改走机器实参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义之间
+  没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数按机器实参传，不占槽、
+  不落盘；改的是 ABI 与 `z-spec.md` §5.1／§5.2 的初始化步骤，登在 `open-issues.md`。与本档的折叠叠加
+  时收益不重叠：折叠消掉一层的传参路径，本条消掉剩下各层里那些参数。
 - **声明处标记**：见 `closed-issues.md`。`tests-reject/rej-zfn-inline.zig` 继续有效——`inline zfn`
   仍然非法（`cc = .inline` 会拿走 runtime body，而折叠恰恰要保留它）。
 

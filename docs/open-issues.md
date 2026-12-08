@@ -204,18 +204,29 @@ yielded-edge／done／yield）一律不标。
 `{ id }` 扩为 `{ id, cold }`（`InstView` 的 `ty_pl_z_label` 解码同步）；那是 AIR schema 变化，只在
 “edge 记冷”表达不了同一信息时才值得做。
 
-### entry-only 用户参数改走机器实参（减少每层 `frame.params` 落盘）
+### first-suspend-only 用户参数改走机器实参（减少每层 `frame.params` 落盘）
+
+**术语：** `first-suspend-only` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
+`.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。它不能写成
+“entry-only”：那听起来是“在发射序的入口区域”，而一个文本上早早出现、却被循环回边重执行的读会因此被
+误收；判据是**流程上的切分**，不是位置。
+
+命名建议（实现时按此落，避免一词多义）：事实用 `first_suspend_only`（bit／字段）；发布表用
+`zcu.zfn_first_suspend_only`（func 实例 → 参数位集，与 `zfn_frame_types` 同批）；三态决定用
+`ParamPassing = enum { none, abi_arg, frame_slot }` 与 `ParamPassing.decide`，与
+`AllocStorage.decidePlacement` 同形；参数传递路径在散文里叫“走 `frame.params` 路径”或“走 ABI 实参
+路径”，不用“通道”（那个词在 `FailureChannel` 里已归失败报告）。
 
 **现状：** 未实现，候选讨论项。lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参只有帧
-这一个通道（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
+这一条传参路径（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
 store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSite.appendUserParamStores`、
 `TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。
 
 它是**参数开销的第二个杠杆**，与「纯尾 `zcall` 的站点折叠」互补而不重叠：折叠改的是**层数**（整个被
-折叠体的参数通道消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要帧
-通道**。两者叠起来的效果是：链路折到一层，那一层里只在入口用的参数也不再花钱。这也对应参数区
-（`params`）现在是帧里唯一还没被按需机制碰到的大块：`pc`/`locals`/`child` 已有 promotion／spill／
-union 那一套。
+折叠体的传参路径消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要走
+`frame.params` 路径**（而不是 ABI 实参路径）。两者叠起来的效果是：链路折到一层，那一层里
+first-suspend-only 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
+块：`pc`/`locals`/`child` 已有 promotion／spill／union 那一套。
 
 **机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在该
 函数自己的首个挂起点（`@yield` 或 `zcall`）之前**（`tests/event-loop-task-contract.zig` 里 `request`
@@ -228,8 +239,8 @@ union 那一套。
 两个容易读错的地方，都以这条 CFG 判据为准：
 
 - **`zcall` 的 setup 段在挂起点之前**：展开顺序是“子帧 pc 重置 → store args → 标定恢复点 → call”
-  （`z-spec.md` §5.2），恢复点在 arg-store **之后**，所以一个参数被当作某个 `zcall` 的实参用掉，属于
-  “在首个挂起点之前”，**可以走 ABI 参数通道**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
+  （`z-spec.md` §5.2），恢复点在 arg-store **之后**，所以一个参数被当作某个 `zcall` 的实参用掉，仍属于
+  first-suspend-only，**可以走 ABI 实参路径**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
   一次拷贝（值从机器实参直接落进子帧槽，caller 侧不再需要自己的槽）。
 - **循环里的 `zcall` 不算**：它的 setup 在后续 drive 里会重执行（有循环回边），对参数来说就是“跨越了
   挂起点” ⇒ 仍需帧槽。这正是“首个挂起点之前”只能当直观说法、判据必须看跨越的原因；同理，循环体里
@@ -290,8 +301,8 @@ N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值�
 
 后两行的理由是判据在 **callee 侧**（它不读）：materialize 是纯浪费，而按“能不能拿到”分情况等于把可用性
 变成第二个判据，与正确性无关。`undef` 按 callee 声明的形参类型构造（`CallArg.param_ty` 就是那个类型，
-不需要新查表）。自洽性检查：能进这条通道的实参其地址不会逃逸进 callee 的跨挂起读——否则 callee 的读集
-不满足 entry-only，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
+不需要新查表）。自洽性检查：能走这条路径的实参其地址不会逃逸进 callee 的跨挂起读——否则 callee 的读集
+不满足 first-suspend-only，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
 
 最直接的对照样本（也是 `alloc` 進不进帧的两条动因）：
 
@@ -305,7 +316,7 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 `a` 的放置是两条独立判据的析取：地址逃逸（`AllocStorage` 的 useRole／escape）与读跨挂起
 （`SuspendCrossing`）；而指针形参自己是否保留槽只看 callee 的读集。两者不在同一层，互不推导。
 因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
-一个槽（ABI 通道对那个 callee 关闭，上一层照常传值、只是写进槽）。
+一个槽（ABI 实参路径对那个 callee 关闭，上一层照常传值、只是写进槽）。
 
 **改动面（四块，缺一块就跑不起来）：**
 
@@ -315,18 +326,18 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
    也不走 ABI，直接从类型合成）。
 2. **lowered 签名**：三个隐藏参数之后追加“first-suspend-only 的用户参数”（按声明顺序）。`Task.entry`
    的调用面与 spec §3 的签名描述也随之改。
-3. **caller 站点分两条 call**：setup 那条把所有参数按各自通道填进（frame 或 ABI，每参数恰好一条）；
-   续体那条的 ABI 参数一律 `undef`。
+3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或 ABI 实参，每参数
+   恰好一条）；续体那条的 ABI 参数一律 `undef`。
 4. **drive 层同样的分裂**：`@spawn` 首驱传真实值（今天存 root frame.params 的那一步），`@resume`／
    `@cancel` 经 `t.entry` 的重驱一律 `undef`。不做这块，root zfn 有 first-suspend-only 参数时会在
    重驱上读到垃圾。
 
-与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何参数通道；而 callee
+与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何传参路径；而 callee
 自己的 body 仍按它自己发布的读集决定签名（供其他站点与 `@spawn` 用）。
 
-**收益与验收：** 每层省掉 entry-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
-属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 entry-only 部分。落地
-前先给出普查读数（多少参数是 entry-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
+**收益与验收：** 每层省掉 first-suspend-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
+属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 first-suspend-only 部分。落地
+前先给出普查读数（多少参数是 first-suspend-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
 `param-load` 计数；动 ABI 前必须有 `z-spec.md` §3.1／§5.1／§5.2 的条文改写、`tests/` 正例与
 `tests-reject/` 改钉清单。钉子必须包含一条：leaf 在自己的 entry 段读参数、并至少挂起一次后仍用该值
 （值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
