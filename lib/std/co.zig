@@ -1,4 +1,4 @@
-//! Compiler-facing z coroutine ABI; not a user library.
+//! Standard-library side of the z coroutine ABI; not a user library.
 //!
 //! Sema resolves the declarations here by name; the lowering pass resolves the task
 //! head's reserved fields by name. User code uses z primitives and the methods on
