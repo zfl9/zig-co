@@ -204,18 +204,19 @@ yielded-edge／done／yield）一律不标。
 `{ id }` 扩为 `{ id, cold }`（`InstView` 的 `ty_pl_z_label` 解码同步）；那是 AIR schema 变化，只在
 “edge 记冷”表达不了同一信息时才值得做。
 
-### first-suspend-only 用户参数改走机器实参（减少每层 `frame.params` 落盘）
+### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
-**术语：** `first-suspend-only` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
+**术语：** `no-crossing` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。它不能写成
 “entry-only”：那听起来是“在发射序的入口区域”，而一个文本上早早出现、却被循环回边重执行的读会因此被
 误收；判据是**流程上的切分**，不是位置。
 
-命名建议（实现时按此落，避免一词多义）：事实用 `first_suspend_only`（bit／字段）；发布表用
-`zcu.zfn_first_suspend_only`（func 实例 → 参数位集，与 `zfn_frame_types` 同批）；三态决定用
-`ParamPassing = enum { none, abi_arg, frame_slot }` 与 `ParamPassing.decide`，与
-`AllocStorage.decidePlacement` 同形；参数传递路径在散文里叫“走 `frame.params` 路径”或“走 ABI 实参
-路径”，不用“通道”（那个词在 `FailureChannel` 里已归失败报告）。
+命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, abi_arg, frame_slot }` 发布（与 `AllocStorage.decidePlacement`
+同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
+`zfn_frame_types` 同批）——用一个三态枚举发布，就不必再另立一个取反的布尔（`!no_crossing` 这种双重
+否定在用例处很难读）。散文里叫“走 `frame.params` 路径”或“走 ABI 实参路径”，不用“通道”（那个词在
+`FailureChannel` 里已归失败报告）；`no-route` 与 `no-crossing` 构成对仗：前者不占任何传递路径，后者
+不跨挂起。
 
 **现状：** 未实现，候选讨论项。lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参只有帧
 这一条传参路径（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
@@ -225,7 +226,7 @@ store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSit
 它是**参数开销的第二个杠杆**，与「纯尾 `zcall` 的站点折叠」互补而不重叠：折叠改的是**层数**（整个被
 折叠体的传参路径消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要走
 `frame.params` 路径**（而不是 ABI 实参路径）。两者叠起来的效果是：链路折到一层，那一层里
-first-suspend-only 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
+no-crossing 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
 块：`pc`/`locals`/`child` 已有 promotion／spill／union 那一套。
 
 **机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在该
@@ -240,7 +241,7 @@ first-suspend-only 的参数也不再花钱。这也对应参数区（`params`�
 
 - **`zcall` 的 setup 段在挂起点之前**：展开顺序是“子帧 pc 重置 → store args → 标定恢复点 → call”
   （`z-spec.md` §5.2），恢复点在 arg-store **之后**，所以一个参数被当作某个 `zcall` 的实参用掉，仍属于
-  first-suspend-only，**可以走 ABI 实参路径**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
+  no-crossing，**可以走 ABI 实参路径**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
   一次拷贝（值从机器实参直接落进子帧槽，caller 侧不再需要自己的槽）。
 - **循环里的 `zcall` 不算**：它的 setup 在后续 drive 里会重执行（有循环回边），对参数来说就是“跨越了
   挂起点” ⇒ 仍需帧槽。这正是“首个挂起点之前”只能当直观说法、判据必须看跨越的原因；同理，循环体里
@@ -302,7 +303,7 @@ N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值�
 后两行的理由是判据在 **callee 侧**（它不读）：materialize 是纯浪费，而按“能不能拿到”分情况等于把可用性
 变成第二个判据，与正确性无关。`undef` 按 callee 声明的形参类型构造（`CallArg.param_ty` 就是那个类型，
 不需要新查表）。自洽性检查：能走这条路径的实参其地址不会逃逸进 callee 的跨挂起读——否则 callee 的读集
-不满足 first-suspend-only，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
+不满足 no-crossing，该参数本来就会保留槽，所以 spec §6.7 支持的“指针实参跨挂起使用”不受影响。
 
 最直接的对照样本（也是 `alloc` 進不进帧的两条动因）：
 
@@ -320,24 +321,46 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 
 **改动面（四块，缺一块就跑不起来）：**
 
-1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布“这个参数是否
-   first-suspend-only”，与 `zcu.zfn_frame_types` 同批发布、同一时刻可读（`CallSite.decode` 的
-   `ensureFuncBodyUpToDate` 之后）；只对占槽参数有意义（`typeHasOnePossibleValue` 的参数既不走 frame
-   也不走 ABI，直接从类型合成）。
-2. **lowered 签名**：三个隐藏参数之后追加“first-suspend-only 的用户参数”（按声明顺序）。`Task.entry`
-   的调用面与 spec §3 的签名描述也随之改。
+1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布 `ParamPassing`
+   （`no_route`／`abi_arg`／`frame_slot`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
+   （`CallSite.decode` 的 `ensureFuncBodyUpToDate` 之后）。
+2. **lowered 签名**：三个隐藏参数之后追加“走 `abi_arg` 的用户参数”（按声明顺序）。`Task.entry` 的
+   调用面与 spec §3 的签名描述也随之改。
 3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或 ABI 实参，每参数
    恰好一条）；续体那条的 ABI 参数一律 `undef`。
-4. **drive 层同样的分裂**：`@spawn` 首驱传真实值（今天存 root frame.params 的那一步），`@resume`／
-   `@cancel` 经 `t.entry` 的重驱一律 `undef`。不做这块，root zfn 有 first-suspend-only 参数时会在
-   重驱上读到垃圾。
+4. **drive 层**：`@spawn` 首驱与 `@resume`／`@cancel` 的重驱**都**经 head 的 erased 3 参 `entry`
+   （`TaskSpawn` 的 `appendCall(head.entry_val_inst, …)` 就是首驱），所以这一块的形状由下文那个未决项
+   决定。
 
 与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何传参路径；而 callee
 自己的 body 仍按它自己发布的读集决定签名（供其他站点与 `@spawn` 用）。
 
-**收益与验收：** 每层省掉 first-suspend-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
-属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 first-suspend-only 部分。落地
-前先给出普查读数（多少参数是 first-suspend-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
+**未决：root 侧的 `entry` 统一性与“被 spawn”的判定时机。** 三条硬事实：① `TaskHead.resolve` 把
+`entry` 硬校验为 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`，不符即
+`abortCompilation`；② `@Task()` 每次编译只有一个类型（`zcu.z_ctx_ty`），所以所有 root 的入口签名必须
+统一；③ spawn 的首驱**也**经这条 erased 3 参 call（不是直接调 body），所以首驱也带不了额外实参。
+⇒ root zfn 一旦把参数放进 ABI，`head.entry` 就表达不了它。
+
+“一旦被 `@spawn` 用过就关闭 ABI 参数路径”这个方向是对的（zcall 只认 callee 发布的事实，head 与
+drive 层零改动，对用户透明），但它把判决放到了一个**依赖发现顺序**的时刻上：一个 zcall 可以在文件 B
+里先把 callee 的 body 降下来（发布 `abi_arg`），而文件 C 的 `@spawn f` 还没被分析——反过来也一样。
+结果就是同一份源码在冷/热 cache 上可能得到**不同的签名与不同的代码**，与“判据不得依赖分析顺序/cache
+状态”相违（`frame-bytes` 读数也会跟着漂）。所以触发必须是**静态**的。候选与代价：
+
+| 触发 | 静态？ | 代价 |
+|---|---|---|
+| 声明标记（如 `root zfn`，即“此函数可作 task 入口”） | 是 | 语言面新增；但把 `entry`／`@Task()` 的统一性变成结构事实，`@spawn` 非 root 可直接静态拒 |
+| 类型触发（代 UserRet 等于 `ZContext.Result` 就视为潜在 root） | 是 | 过保守；本语料 `Result = u32`，`read`／`write` 全被封 ⇒ 收益大幅缩水 |
+| 全模块 `@spawn` 预扫描 | 需先 AstGen 全部文件 | 贵；按名 over-approximate 会误伤同名函数 |
+| 保守“任何 zfn 都可能被 spawn” | 是 | 杠杆失效 |
+| pass 生成 3 参适配函数 | 是 | 需要一条“pass 生成新函数”的通道（今天只能就地重写 body） |
+| 统一第 4 参 `args: ?*anyopaque`（staging 块） | 是 | head/spec 只改一次，但值仍走内存：store/load 数量不变，**只省帧槽** |
+
+待裁定项：接受哪一条触发（或先只做非 root 形状、把 root 的参数留在帧里）。
+
+**收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
+属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
+前先给出普查读数（多少参数是 no-crossing、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
 `param-load` 计数；动 ABI 前必须有 `z-spec.md` §3.1／§5.1／§5.2 的条文改写、`tests/` 正例与
 `tests-reject/` 改钉清单。钉子必须包含一条：leaf 在自己的 entry 段读参数、并至少挂起一次后仍用该值
 （值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
