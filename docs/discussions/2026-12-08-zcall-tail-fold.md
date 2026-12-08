@@ -146,7 +146,9 @@ fold_eligible(site) :=
    child 就保留 guard”的 veto 不触发；errdefer 的 live 为空则保证 continuation 里没有 `is_non_err`
    分支（前提 2）。
 
-⇒ 该站点落进 `cancel_guard_elided`：pass **今天就不发**那条 canceling 检查。于是两种写法的逐事件对照：
+⇒ 满足判据的站点**必然**落进 `cancel_guard_elided`。这是由判据推出的**子集关系**，不是折叠的合法性
+定义（关系见 §5.1）：因此折叠的等价性可以直接引用 `z-spec.md` §5.5 步骤 4 的既有授权，不必为取消
+路径再立一条引理。于是两种写法的逐事件对照：
 
 | 事件 | 不折叠（今天） | 折叠后 |
 |---|---|---|
@@ -169,6 +171,26 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 `placeCallResults` 当前的目标选择。若将来为某类结果引入新的 `CallResultTarget` 形态，使该站点不再落
 `.result`，pass 会给这条站点发 guard，而折叠后没有站点可发——论证即失效。§9 的 UserRet 变体钉子钉住
 这些前提；判据写进 spec 时把这两项依赖一并写明。
+
+### 5.1 与 pass 的 guard 省列是什么关系
+
+两条**独立的轴**，收益不在同一个度量上：
+
+| | 裁的是 | 收益 | 作用对象 |
+|---|---|---|---|
+| pass 的 guard 省列（`collectCallTails` → `cancel_guard_elided`） | 一条**仍然存在**的站点上那条 `canceling` 检查要不要发 | 少一次 `canceling` load 与一条 `z_cond_br`（块频、代码尺寸） | 站点级、指令级 |
+| 纯尾折叠 | 整层子帧与那条站点要不要存在 | 一层帧（params 槽与 child 槽嵌套）、一层参数 store/load、一层 dispatch | 帧／ABI 级 |
+
+两者可以各自成立：纯尾形状但 callee 是 compositor 的站点**不折叠、但照样省 guard**；反过来，不在
+省列集合里的站点（例如站点处有 live plain defer）原则上也能折叠，只是要另立一条取消论证——本判据
+刻意不进去（见 §8）。折叠删掉站点后，那条站点的省列输入就消失了，省列自身的覆盖面因此少一项，
+其余站点不受影响。
+
+它俩共享的是**同一个语义事实**——“该站点的取消切断在语义上是空的”——只是两个消费者：pass 在已经
+存在的 AIR 上问它，只删检查；Sema 在 AIR 还不存在时用源码形状问它，删整层。因此**源码级判据必须是
+AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ ⇒ `callTailShape` 非空；③ 的 plain 半边
+⇒ 无 cleanup child；② ⇒ `callContinuationIsPureReturn` 接受），但它靠 probe 钉住而不是靠口头保证：
+折叠候选集合 ⊆ `cancel_guard_elided`（见 §9）。
 
 ## 6. 折叠后的 body 与 pass 不变量
 
@@ -241,6 +263,9 @@ OOM 是可分辨的，而“可能做”的优化允许编译器给出两种内�
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
 - `call-result-placement`：`request` 站点的 `stack`/`frame` 档随站点消失；`read` 侧不变。
 - `run-coroutine-cost.sh`：per-resume 少一层间接调用，作附带读数。
+- 集合关系：折叠候选集合 ⊆ `cancel_guard_elided`（§5.1 的子集关系）。这条不靠折叠前后读数，而靠
+  probe 在同一份体上分别取“源码判据命中的站点”与“`cancel_guard_elided` 的站点”后对账：两份清单
+  只能前者含于后者，多一个少一个都是判据漂移。
 
 钉子：
 

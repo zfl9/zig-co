@@ -83,11 +83,15 @@ caller 的返回类型 `.eql`（Sema 侧判）。①②③④ 是源码形状；
 `.direct_return`，那类站点今天带 guard。站点之前的同步代码不受限制——实参与上下文预处理正是这类 body
 的用途。
 
-**等价性：** 这条形状的站点本来就落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
+**等价性：** 折叠的语义义务是“站点不存在后，取消路径上尾巴会执行”不改变可观察行为。这条义务靠**引用**
+pass 的既有裁定履行：满足判据的站点必然落进 `PlanTables.collectCallTails` 的 `cancel_guard_elided`
 （`callTailShape` 得 `.direct_return`／`.zero_width_direct_return`，continuation 是纯 return，
 无 cleanup child），而 `z-spec.md` §5.5 步骤 4 已授权该形状下 cut 与 no-cut 可观察等价；`.result`
-投递意味着两侧写同一位置同一值。合并后 caller 的类从 compositor 变 leaf（不混用）；pass 全部从
-AIR tag 派生，不需要新输入，也不需要新 tag。
+投递意味着两侧写同一位置同一值。**这是证明上的借用，不是定义**：guard 省列与折叠是两条独立轴
+（前者在仍存在的站点上省一条检查，后者删掉整层子帧与站点），各自有各自的收益，只是共享“该站点的
+取消切断在语义上是空的”这一个事实；因此源码级判据必须是 AIR 级省列判据的**子集**，由 probe 对账
+钉住（详见判定档 §5.1）。合并后 caller 的类从 compositor 变 leaf（不混用）；pass 全部从 AIR tag 派生，
+不需要新输入，也不需要新 tag。
 
 **边界：** 只放纯 leaf callee——compositor callee 需要先修 `recordZCallEdge` 的 caller 归属
 （inline 分析期间 `sema.func_index` 是 callee）。多站点 caller 与“站点之后还有值操作”（结果投影）
