@@ -1,4 +1,4 @@
-//! Compiler-facing ABI for the z dialect; not a user library.
+//! Compiler-facing ABI for the z coroutine runtime; not a user library.
 //!
 //! Sema resolves the declarations here by name; the lowering pass resolves the task
 //! head's reserved fields by name. User code uses the z builtins and the methods on
@@ -98,7 +98,8 @@ pub fn Task(comptime Context: type) type {
         /// pointers); calling through it bypasses the drive state machine and the cancel
         /// guard, so it is undefined behaviour.
         entry: *const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus,
-        /// Allocation alignment (z-dialect reserved): `max(@alignOf(@Task()), @alignOf(frame))`.
+        /// Allocation alignment (reserved by the z coroutine runtime):
+        /// `max(@alignOf(@Task()), @alignOf(frame))`.
         /// Only `@spawn` writes it (only it knows the frame); `@resume`/`@cancel` hold just
         /// the task pointer, keyed by zfn signature rather than frame, so the alignment
         /// cannot be rederived there. The frame offset is
@@ -107,19 +108,19 @@ pub fn Task(comptime Context: type) type {
         /// 16 bits: the value is a power of two, so 32768 is the largest alignment it can hold;
         /// `@spawn` refuses a frame that needs more (a compile error, not a run-time trap).
         alloc_align: u16,
-        /// Allocation size (z-dialect reserved): byte length of the one allocation holding head
-        /// and frame. `Allocator.free` takes the length (unlike C's `free`), and a task
-        /// outlives its spawning scope, so the freeing side learns it only here -- the task
-        /// pointer is the only handle a driver holds. The allocation alignment rides along
-        /// in `alloc_align` (not derivable from the size alone).
+        /// Allocation size (reserved by the z coroutine runtime): byte length of the one
+        /// allocation holding head and frame. `Allocator.free` takes the length (unlike C's
+        /// `free`), and a task outlives its spawning scope, so the freeing side learns it
+        /// only here -- the task pointer is the only handle a driver holds. The allocation
+        /// alignment rides along in `alloc_align` (not derivable from the size alone).
         /// 32 bits: the spawn lowering refuses an allocation of 4 GiB or more (`FrameTooLarge`)
         /// rather than narrowing it, so no per-task frame comes near that.
         alloc_size: u32,
-        /// Task state (z-dialect reserved): the aggregate at the task root. A nested zcall
-        /// returns `DriveStatus` to its caller and does not rewrite this field; only the root
-        /// drive settles it. The `*-ing` variants are transient drive states; the `*-ed` variants
-        /// are stable and driver-visible. `.done` carries the root result, so this union's size
-        /// follows `Result`.
+        /// Task state (reserved by the z coroutine runtime): the aggregate at the task root.
+        /// A nested zcall returns `DriveStatus` to its caller and does not rewrite this field;
+        /// only the root drive settles it. The `*-ing` variants are transient drive states;
+        /// the `*-ed` variants are stable and driver-visible. `.done` carries the root result,
+        /// so this union's size follows `Result`.
         state: union(enum) {
             /// First drive (transient, driver-invisible; the spawn head is its only writer,
             /// no payload: a first drive carries no continuation).
