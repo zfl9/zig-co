@@ -91,10 +91,12 @@ caller 的返回类型 `.eql`（Sema 侧判）。
 **当前正在分析的 body** 保存/恢复（inline 期间 `sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体
 因此会自然折到不动点。
 
-**等价性：** 折叠是一个纯拼接：caller 在站点处不提供任何 z 元素也不提供任何 defer 逻辑（判据 ① 与 ③）
-⇒ 合并体的 z 元素**种类与数量与 callee 完全相同**，“语义无变化”化简为*callee 的 body 在 caller 的帧里
-跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*；与今天跑在子帧里、结果由 callee 的 `ret`
-写同一位置相比，只差帧与落地。这条语义义务靠**引用** pass 的既有裁定履行：满足判据的站点必然落进
+**等价性：** 折叠是一个纯拼接，而且只**prepend**、不**append**：判据 ① 与 ③ 说的是 caller 在站点处不提供
+任何 z 元素也不提供任何 defer 逻辑（后缀与 defer clone 都不存在）⇒ 合并体就是“caller 的同步前缀 +
+callee 的 body 原样”。因此 z 元素的**种类与数量与 callee 完全相同**，挂起点顺序也相同；“语义无变化”
+化简为*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*，
+与今天跑在子帧里、结果由 callee 的 `ret` 写同一位置相比，只差帧与落地。这条语义义务靠**引用** pass 的
+既有裁定履行：满足判据的站点必然落进
 `PlanTables.collectCallTails` 的 `cancel_guard_elided`（`callTailShape` 得 `.direct_return`／
 `.zero_width_direct_return`，continuation 是纯 return，无 cleanup child），而 `z-spec.md` §5.5 步骤 4
 已授权该形状下 cut 与 no-cut 可观察等价；`.result` 投递意味着两侧写同一位置同一值。**这是证明上的借用，

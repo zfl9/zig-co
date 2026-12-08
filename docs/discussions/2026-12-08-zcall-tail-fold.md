@@ -92,7 +92,7 @@ fold_eligible(site) :=
 
 1. body 内 z 元素恰好一个，且是 `zcall`（无 `zfor`，无 `@yield`）；
 2. 该站点是 body 最终 `ret` 的操作数；
-3. **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描，见 §4.1）；
+3. **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描，见 §4.2）；
 4. 站点之前的同步代码不受限制——实参与上下文的预处理正是这类 body 的用途，也是它值得被折叠的原因。
 
 第 ⑤ 条是 Sema 侧的类型同一性：**两侧返回类型必须 `.eql`**。理由在 §5 前提 1：只要 `return` 处会
@@ -113,6 +113,35 @@ fold_eligible(site) :=
 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*；今天它只是跑在子帧里，结果
 由 callee 的 `ret` 直接写同一个位置。
 
+### 4.1 等价刻画：只 prepend，不 append
+
+“拼接”不区分前插与后接，而**后接那一半正是判据 ② 与 ③ 排除掉的东西**。折叠后的形状是：
+
+```
+折叠前：caller = [同步前缀] → store args→child.params → call callee → [caller 的后缀]
+折叠后：caller = [同步前缀] + [callee body 原样]
+```
+
+- **prepend 的只有 caller 的同步前缀**：它相对 callee body 的副作用顺序不变；消失的只有往
+  `child.params` 的那次 store（帧内部写，不可观察）。
+- **没有 append**：判据 ② 保证无 tail 逻辑，判据 ③ 保证无 defer clone（AstGen 在站点后那条
+  `z_defer_cleanup` 本来也不发）；callee 自己的 `ret` 变成“把值交给 caller 的 `ret`”，而那正是 `.result`
+  投递今天已经在做的事。
+
+由此三条可检验的不变量，比单纯的 z 普查更完整：
+
+| 不变量 | 为什么成立 | 怎么测 |
+|---|---|---|
+| z 元素的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 逐 tag 对账 |
+| 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
+| 切断目标重合 | 无后缀 ⇒ “切到合并体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径钉子 |
+
+第三条是 §5 取消论证的干净版本：callee body 内部的切断点、顺序与 cleanup 集合一个没动，只是切断的出口从
+callee 的 `ret` 变成 caller 的 `ret`（canceling 下那次 store 是 `z-spec.md` §5.5 已裁定为 dead 的写）。
+收益也从这条刻画直接读出来：**实参不必跨帧边界**——今天前缀算出的值要 store 进子帧 params、再由 callee
+序言 load 回来；折叠后它们就是 callee body 直接用的 SSA 值（跨挂起时由 spill 分析停进 caller 的帧，与
+原先占 params 槽等价，少一次拷贝）。
+
 这不是“优化开关”，是**确定性的语义**：同一份源码在任何优化档、任何数据类型下判决相同，不依赖
 类型布局、读者计数或数据流。与 Lua 的纯尾调用同构：那里是不涨栈，这里是**帧字节不随纯尾体层数增长**
 （`@spawn` 的分配尺寸随帧走，所以它经分配失败这一条路径对用户可见）。
@@ -121,7 +150,7 @@ caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller �
 路径（与 Lua 的纯尾调用同一口径：不满足条件就是普通调用）。因此本特性**不新增任何诊断**，也没有
 `tests-reject/` 新条目；想确认某形状到底折不折，看判据，不看报错。
 
-### 4.1 为什么是“站点处的 live 集合”，不是“整函数无 defer”
+### 4.2 为什么是“站点处的 live 集合”，不是“整函数无 defer”
 
 两条 live 判据性质不同，不能合并成一条整函数扫描：
 
@@ -286,6 +315,8 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
 - z 普查（§4 拼接不变量）：折叠后的 `read` 与 `request` 自己的 body 逐 tag 相等（`z_yield`/`z_task` 各几
   条就还是几条）；数量不同就是 merge 路径出了问题，而两个 body 的帧读数都会正常、看不出异常。
+- 挂起点顺序（§4.1 第二条不变量）：折叠后的 `suspend_points` 与 callee 自己的逐项同序（前缀无挂起，
+  所以它不参与编号）。
 - `call-result-placement`：`request` 站点的 `stack`/`frame` 档随站点消失；`read` 侧不变。
 - `run-coroutine-cost.sh`：per-resume 少一层间接调用，作附带读数。
 - 集合关系：折叠候选集合 ⊆ `cancel_guard_elided`（§5.1 的子集关系）。这条不靠折叠前后读数，而靠
@@ -298,8 +329,8 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 - compositor callee 一例（callee 有两个站点）：折叠后取消落在其中一个站点的挂起点上，必须从该站点切断整个
   合并体的尾巴（不是只切 callee 那半），终态与不折叠时一致。
 - 链式纯尾 wrapper（`F → C → D`，C 也是纯尾体）一例：折到 D，且 D 的帧直接挂在 F 下。
-- 站点之前**已退出块**里的 `defer` 不阻止折叠（钉 §4.1 的精准度：它不在作用域链上）。
-- 站点处 live `errdefer` 的形状**不得**折叠，且取消路径上 errdefer 不跑（钉 §4.1 的语义必需项）。
+- 站点之前**已退出块**里的 `defer` 不阻止折叠（钉 §4.2 的精准度：它不在作用域链上）。
+- 站点处 live `errdefer` 的形状**不得**折叠，且取消路径上 errdefer 不跑（钉 §4.2 的语义必需项）。
 - `tests/zfn-tail-fold-cancel.zig`：取消落在被折叠 leaf 的挂起点上，业务读到 `.task_cancel`、请求被
   cancel、根终态 `.canceled`（钉住“协作不变、强制边界没被搬走”）。
 - UserRet 形态变体：error union / 大结构体 / `void` 各一例，钉 §5 前提 1（`.result` 与 zero-width），
