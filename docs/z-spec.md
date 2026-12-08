@@ -336,7 +336,10 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
-  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）
+  静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）；
+  后者是行为面的钉子：`tests/resume-after-done-panics.zig` ✓ 钉 mode 方向，
+  `tests/resume-after-done-setrt.zig` ✓ 钉 scope 不生效。后端无 `panic_fn` 时退 `.trap`
+  （与 `Sema.safetyPanic` 同路：必 abort，不是 UB）
 
 #### 4.1 隐藏参数的存储契约
 
