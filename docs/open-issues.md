@@ -217,15 +217,18 @@ store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSit
 （`params`）现在是帧里唯一还没被按需机制碰到的大块：`pc`/`locals`/`child` 已有 promotion／spill／
 union 那一套。
 
-**机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在
-首次 resume 之前**（`tests/event-loop-task-contract.zig` 里 `request` 的 5 个、`read` 的 4 个都是），
-它的值只需在那一次 drive 里存在：caller 在调用点已经把它拿在手上，按机器实参传即可，callee 序言
-直接用——**不占槽、不落盘、不需要 read-back**。
+**机理：** 参数槽存在的前提是“callee 在任意一次 drive 上都可能需要它”。但一个参数如果**全部读都在该
+函数自己的首个挂起点（`@yield` 或 `zcall`）之前**（`tests/event-loop-task-contract.zig` 里 `request`
+的 5 个、`read` 的 4 个都是），它的值只需在进入该函数的那一次 drive 里存在：caller 在调用点已经把它
+拿在手上，按机器实参传即可，callee 序言直接用——**不占槽、不落盘、不需要 read-back**。
 
-判据就是现成的：以 callee 的 `.arg` 定义为源，**每一个 reader 的 `SuspendCrossing` 都是 `none`**（即没有
-reader 被挂起点与入口隔开）。它和寄存器值放置跑的是同一个分析（`SuspendCrossing`／`EmissionOrder`），
-不需要新表；不要用“在读 entry body”这种粗粒度说法——一个 body 里可以有挂起点，单位是 segment。与
-`paramNeedsSlot` 合并成一个更大的“这个参数怎么传”判定（同样跳过一个可能值的参数）。
+判据要按 CFG 写，不能按运行时事件写：以 callee 的 `.arg` 定义为源，**每一个 reader 与它之间都
+没有挂起点跨越**（`SuspendCrossing.none`）。“首个挂起点之前”是它的直观说法，但两者不等价——循环体
+里跟在 `@yield` 之后的读，文本上可能在“首个挂起点之前”，却会在后续 drive 里重执行，仍需帧槽；以
+`.arg` 定义到 reader 的跨越分类为准就没有这个问题。它和寄存器值放置跑的是同一个分析
+（`SuspendCrossing`／`EmissionOrder`），不需要新表；也不要退成“读在 entry body”：一个 body 里可以有
+挂起点，单位是 segment。与 `paramNeedsSlot` 合并成一个更大的“这个参数怎么传”判定（同样跳过一个可能
+值的参数）。
 
 **边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
 `@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
