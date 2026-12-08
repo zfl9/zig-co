@@ -406,6 +406,27 @@ spawn 点报错。
 另一条零语法退路仍可作临时判据：类型触发（UserRet 等于 `ZContext.Result` 就视为潜在 root）。静态、
 顺序无关，但本语料 `Result = u32` 会把 `read`／`write` 一起封掉；将来换标记时**只换这一处判据**。
 
+**实现顺序（前两步先做，两条杠杆的改动面几乎不相交）：**
+
+1. **`callconv(.z_root)`，独立可落**：`CallingConvention` 成员 + 各处按 `.auto` 分类 + AstGen 放行 +
+   `@spawn` 双校验 + 语料迁移 + spec §1.1／§5.1 + `rej-*` 重钉。除新增诊断外**行为不变** ⇒ 全量矩阵
+   应保持绿；先做它，后面那个大 diff 就不会混进语料迁移的噪声。
+2. **只读地发布 `ParamPassing`**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填 `ParamPassing`
+   → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… state=…` 日志与对其计数的
+   门（形状比照 `param-load` / `check-param-load.py`）。此刻所有占槽参数仍是 `frame_slot`，功能零变化，
+   但它**就是普查读数**（多少参数是 no-crossing、能省多少 B 与多少 store），也是回退点。
+3. **签名与站点（第一次真实功能变化）**：`FrameSignature` 追加 ABI 参数 → `FrameLayout` 与
+   `paramSlotFieldAt` 跳过 `abi_arg` → `CallSite.appendUserParamStores` 跳过 → prologue 从 ABI 实参
+   取值 → `Emitter.emitChildCall` 拆 setup／续体两条 call（后者 ABI 参数填 `undef`）→ `param-load` 与
+   `check-param-load.py` 的口径跟改。这一步**不要**混进折叠，失败才可归因。
+4. **验收与钉子**：用步骤 2 的读数当基线，对比 `frame-bytes` 的 `params`／`child` 组与 `param-load`
+   计数；钉子按本条“收益与验收”那几条（`undef` 误填、`&a` 负向对照、`.z_root` 的 root 参数仍走帧）。
+
+**纯尾折叠在这条线之外**：它的改动面是 AstGen（`z_tail_zcall` bit）与 `Sema.expandZCall`／`analyzeCall`，
+不碰 `PlanTables`／`FrameSignature`／`FrameLayout`／`CallSite`／`Emitter` ——两者唯一共享的是 spec 条文与
+语料。所以它可以与步骤 3／4 并行，但**读数要分步取**：折叠会先让部分层的参数消失，混在一起测就分不
+清收益归谁。
+
 **收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
 前先给出普查读数（多少参数是 no-crossing、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
