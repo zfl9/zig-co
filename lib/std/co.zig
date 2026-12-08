@@ -1,4 +1,13 @@
-//! Task header type of the z coroutine runtime.
+//! Compiler-facing ABI for the z dialect; not a user library.
+//!
+//! Every declaration here is an implementation anchor that Sema or the lowering pass
+//! resolves by name: `Task`, `DefaultContext`, `DriveStatus` and `spawn_alloc` are
+//! looked up in `std.co`, and the lowering pass checks the head fields against
+//! `TaskHeadLayout`. User code reaches this machinery through the builtins
+//! (`@Task()`, `@task()`, `@spawn()`, `@yield()`, `@resume()`, `@cancel()`) and
+//! through the methods on the task type (`free`, `from_ctx`). Importing this module
+//! or instantiating `Task` directly bypasses Sema's validation and the published
+//! type slots; only compiler-side instruments may do that to measure layout.
 //!
 //! `@Task()` is built by Sema instantiating this file's `Task` generic per the
 //! root `ZContext`.
