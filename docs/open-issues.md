@@ -307,6 +307,23 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
 一个槽（ABI 通道对那个 callee 关闭，上一层照常传值、只是写进槽）。
 
+**改动面（四块，缺一块就跑不起来）：**
+
+1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布“这个参数是否
+   first-suspend-only”，与 `zcu.zfn_frame_types` 同批发布、同一时刻可读（`CallSite.decode` 的
+   `ensureFuncBodyUpToDate` 之后）；只对占槽参数有意义（`typeHasOnePossibleValue` 的参数既不走 frame
+   也不走 ABI，直接从类型合成）。
+2. **lowered 签名**：三个隐藏参数之后追加“first-suspend-only 的用户参数”（按声明顺序）。`Task.entry`
+   的调用面与 spec §3 的签名描述也随之改。
+3. **caller 站点分两条 call**：setup 那条把所有参数按各自通道填进（frame 或 ABI，每参数恰好一条）；
+   续体那条的 ABI 参数一律 `undef`。
+4. **drive 层同样的分裂**：`@spawn` 首驱传真实值（今天存 root frame.params 的那一步），`@resume`／
+   `@cancel` 经 `t.entry` 的重驱一律 `undef`。不做这块，root zfn 有 first-suspend-only 参数时会在
+   重驱上读到垃圾。
+
+与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何参数通道；而 callee
+自己的 body 仍按它自己发布的读集决定签名（供其他站点与 `@spawn` 用）。
+
 **收益与验收：** 每层省掉 entry-only 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 entry-only 部分。落地
 前先给出普查读数（多少参数是 entry-only、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
