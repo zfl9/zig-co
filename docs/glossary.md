@@ -15,7 +15,7 @@
 | 词 | 定义 | 锚点 |
 |---|---|---|
 | `z dialect` | 本 fork 在官方 Zig 之上增加的语言扩展：新关键字、builtin 与配套类型／求值规则（`zfn`／`zcall`／`zfor`／`@spawn`／`@yield`／`@resume`／`@cancel`／`@task`／`@Task` 等）。它描述语言面，不指 lowering pass 或用户态驱动 | `docs/z-spec.md` §1；`src/AstGen.zig` 的 z token 分派 |
-| `z coroutine` | `z dialect` 定义的可挂起执行模型：源形态是 `zfn`，一次 `@spawn` 得到一个 task，drive 推进执行，`@yield` 挂起，`@resume`／`@cancel` 接续或进入终态。它是模型名，不是类型名或某条 AIR 指令 | `docs/z-spec.md` §1；本表 `zfn` 行 |
+| `z coroutine` | 可自由挂起/恢复的执行模型（挂起点为 `zcall`／`@yield`）：由用户代码驱动、无自有栈的协程。编译器把 `zfn` lowering 为单个机器函数，状态放在显式帧中，恢复点由 pc／`switch` 分派；drive 在驱动者的普通栈上执行，挂起时不保存栈。源形态是 `zfn`，一次 `@spawn` 得到一个 task | `docs/z-spec.md` §1／§4；本表 `lowered zfn`／`frame`／`dispatch`／`z coroutine runtime` 行 |
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。`drive primitive` 是其中 `z_spawn`／`z_resume`／`z_cancel` 的语义子集，按 drive/segment 语义另立词条 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | 围绕 z coroutine 的完整 ABI 契约：任务头布局与保留字段、`zfn ABI` 的隐藏参数与 `DriveStatus` 返回、`Result`／`ResumeArg` 载荷与终态，以及 root `ZContext` 的按名发现、校验与发布。`std.co` 只承载其中标准库侧的一部分 | `docs/z-spec.md` §1／§5；`Sema.getZTypes`；`TaskHead.resolve`；`lib/std/co.zig` |
 | `std.co` | 标准库侧的 ABI 命名空间，承载 z coroutine ABI 的部分实现锚点：`Task`／`DefaultContext`／`DriveStatus`／`spawn_alloc`。Sema 从中按名取这些声明，lowering 按 `Task` 的字段名解析任务头并校验布局常量；用户面只经 z primitive 与 `@Task()` 方法访问 | `lib/std/std.zig` `pub const co`；`lib/std/co.zig` |
