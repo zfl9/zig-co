@@ -7986,9 +7986,10 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     const ctx_ref: ?Air.Inst.Ref = try sema.lookupZDeclVal(block, src, root_ns, str_task_context);
 
     // Look up the std template before choosing the context: an absent root declaration uses
-    // `DefaultContext`, whose Result and ResumeArg are both void. Keeping ResumeArg void means
-    // `@yield()` can be written as a statement without a discard. Both sides fall back per
-    // declaration, so a context may declare either one without having to declare the other.
+    // `DefaultContext`, which declares neither type, so both derivations below fall back to
+    // void. Keeping ResumeArg void means `@yield()` can be written as a statement without a
+    // discard. Each name falls back on its own, so a context may declare either one without
+    // having to declare the other.
     const std_file = (pt.doImport(file_scope, "std") catch {
         return sema.fail(block, src, "the z dialect requires the standard library (std.co)", .{});
     }).file;
@@ -8040,9 +8041,14 @@ fn getZTypes(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!ZTypes {
     try failIfTaskFieldNoValue(sema, block, src, ctx_ns, "ResumeArg", resume_arg_ty);
 
     // Instantiate std.co.Task (memoized by InternPool; the fast path above returns the
-    // published tuple, so repeat calls are cheap). The template derives Result and ResumeArg from
-    // Context, so only the context is passed.
-    const task_args_buf = [1]Air.Inst.Ref{Air.internedToRef(ctx_ty.toIntern())};
+    // published tuple, so repeat calls are cheap). The derivation above is the only one: the
+    // template stores the three types it is handed and exposes the payload types as
+    // `@Task().Result` and `@Task().ResumeArg`, reading no declaration off `Context`.
+    const task_args_buf = [3]Air.Inst.Ref{
+        Air.internedToRef(ctx_ty.toIntern()),
+        Air.internedToRef(result_ty.toIntern()),
+        Air.internedToRef(resume_arg_ty.toIntern()),
+    };
     const task_ref = try sema.analyzeCall(block, task_fn_ref, task_fn_ty, src, src, .auto, false, .{ .resolved = .{ .src = src, .args = &task_args_buf } }, null, .call);
     const task_val = try sema.resolveValue(task_ref) orelse
         return sema.fail(block, src, "failed to build @Task() type", .{});
@@ -29900,12 +29906,12 @@ fn failPrivateNamespaceDecl(
 }
 
 /// z-dialect: look up one declaration of the compilation contract -- the root `ZContext`, its
-/// `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The contract has readers in different
-/// files: Sema at each z site, and `std.co.Task` inside the standard library. A name is
+/// `Result`/`ResumeArg`, and the `init`/`on_finish` hooks. The declarations live in the root
+/// file, while the z sites that read them may sit in any file of the compilation. A name is
 /// therefore either public or absent. The same-file accessibility rule is not enough: a private
-/// declaration would be visible to Sema when the z construct sits in the root file and invisible
-/// to the template, which would then disagree with Sema about the task head's payloads. A private
-/// declaration is a hard error here, not a fallback, so the two readers can never split.
+/// declaration would be visible to a z site in the root file and invisible to one in an
+/// imported file, so whether a program compiled would depend on where the z construct happened
+/// to sit. A private declaration is a hard error here, not a fallback.
 fn lookupZDecl(
     sema: *Sema,
     block: *Block,

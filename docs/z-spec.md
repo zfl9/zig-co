@@ -103,17 +103,17 @@ pub const ZContext = struct {
 
 #### 1.3.1 编译器按名发现的声明
 
-一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。契约的读者不只在 root 文件里：`Sema` 在每个 z 站点读取，`std.co.Task` 模板在标准库内读取，所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在 root 文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——两侧读同一个公开声明，头与 `Sema` 的类型推导才不会分叉。缺少名字才按下表取缺省；`std.co.Task` 模板按 `@hasDecl` 读两个类型名，两侧都按名、不按声明顺序。
+一个编译只有一个生效的上下文，且只认**编译根模块**里的 `ZContext`；被 `@import` 的模块中的同名声明不参与契约。声明在 root 文件里，而读它的 z 站点可以出现在任意文件：`Sema` 在每个 z 站点读取，并把推导出的 context 与两个载荷类型一起交给 `std.co.Task` 实例化。所以每个名字要么是 `pub` 声明、要么缺省。私有声明（即使在 root 文件里可访问）一律报 `'<name>' is not marked 'pub'`，不按缺省处理——否则 root 文件里的 z 站点看得见、被 import 文件里的 z 站点看不见，同一份程序能否编译会取决于站点位置。缺少名字才按下表取缺省。实例化出的 `@Task()` 结构体把两个类型导出为 `Result`／`ResumeArg`，库代码可据此做编译期自检。
 
 | 名字 | 缺省 | 编译器要求的形态 | 发现者 / 消费者 |
 |---|---|---|---|
-| `ZContext` | 无声明 ⇒ `std.co.DefaultContext`（两个类型均为 `void`，无钩子） | 编译根里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTypes`；其命名空间是下四项的查找范围 |
-| `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | `pub` 类型声明；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；模板同名读取 |
-| `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | `pub` 类型声明；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；模板同名读取 |
+| `ZContext` | 无声明 ⇒ `std.co.DefaultContext`（它不声明两个类型名，逐名回退后均为 `void`，无钩子） | 编译根里的 `pub` 结构体；本体是 `@task().ctx` 的运行时载荷 | `Sema.getZTypes`；其命名空间是下四项的查找范围 |
+| `Result` | 缺少该 decl ⇒ `void`（逐声明回退，不要求与 `ResumeArg` 同时声明） | `pub` 类型声明；必须可跨帧持有值（拒 comptime-only、`noreturn`、`error{}`，见下文） | `Sema.getZTypes` 校验；`@spawn` 目标的 user 返回类型门；`task.state.done` 的载荷；`@Task().Result`（库内自检） |
+| `ResumeArg` | 缺少该 decl ⇒ `void`（同样逐声明回退） | `pub` 类型声明；约束同上 | `task.state.resuming` 载荷；`@yield` 的返回值与 `@resume`／`@cancel` 的实参类型；`@Task().ResumeArg`（库内自检） |
 | `init` | 无该 decl ⇒ 取上下文类型的默认字段值（等价 `Context{}`），不是空壳钩子 | `pub` 普通函数 `fn (*@This(), ...) void`：首参精确为 `*@This()`，其余为位置运行时形参，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并把函数值与余下形参交给 spawn 头；第 4 个 `@spawn` 实参元组在分配后、首驱前转发给它 |
 | `on_finish` | 无该 decl ⇒ 不插入终态调用 | `pub` 普通函数 `fn (*@This(), *@Task()) void`：两参精确匹配，禁 `comptime`／泛型／变参／`zfn` | `Sema.getZContract` 校验并发布 nav + 指针类型；lowering pass 在每条终态路线上先提交 tag、再调它，之后不再访问 task（语义见 §5.1） |
 
-除了根声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点，不是用户可替换的钩子；钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。
+除了根声明与这四个可选 decl，`ZContext` 里其他 `pub` 声明都只是普通 Zig，不会激活方言行为。编译器还会先从 `std` 按名取 `co` 命名空间，再从中取 `Task`／`DefaultContext`（`DriveStatus`／`spawn_alloc` 同样按名取），但那是实现模板的锚点，不是用户可替换的钩子；钩子由 Sema 校验后发布给 pass，pass 自己不重新查名、不重读签名。`Task` 是纯实例化模板 `Task(Context, Result, ResumeArg)`：Sema 传入已推导并校验过的三个类型，模板不再按名读取任何声明。
 
 `Result` 与 `ResumeArg` 都跨帧边界：前者存在任务头的完成态里，后者由 driver 写进 payload 再被挂起体
 读回，所以两者都必须**能持有值**，zfn 自身的 user 返回值同理。两类拒绝，机理各一句话：

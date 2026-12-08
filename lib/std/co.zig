@@ -5,8 +5,9 @@
 //! `@Task()`. Importing this module directly bypasses Sema's validation and the
 //! published type slots.
 //!
-//! `@Task()` is the head type Sema builds by instantiating `Task` with the
-//! compiled context. The user handle is only `*@Task()`; there is no value
+//! `@Task()` is the head type Sema builds by instantiating
+//! `Task(ZContext, Result, ResumeArg)` from the validated root context and the two
+//! types it derived from that context. The user handle is only `*@Task()`; there is no value
 //! form or variant. A task is one allocation: task head followed by the root frame,
 //! with the head carrying the alignment and byte length `Task.free` needs once the
 //! task settles to `.done` or `.canceled`. A zcall callee's child frame is inlined
@@ -57,28 +58,34 @@ pub const DriveStatus = enum {
     done,
 };
 
-/// Context type used when the root declares no `ZContext`. `Result` and `ResumeArg`
-/// fall back per name to the declarations here; Sema validates user contexts before
-/// instantiation and rejects a private name rather than falling back.
+/// Context type used when the root declares no `ZContext`. It declares neither
+/// `Result` nor `ResumeArg`, so Sema's per-name derivation falls back to `void` for
+/// both and the head carries no result or resume payload.
 ///
 /// Sema recognizes exactly four root names: `Result`, `ResumeArg`, `init`, `on_finish`.
 /// This type declares no hooks, so no constructor or terminal call runs. Other names
 /// are ordinary Zig and do not activate dialect behavior.
-pub const DefaultContext = struct {
-    pub const Result = void;
-    pub const ResumeArg = void;
-};
+pub const DefaultContext = struct {};
 
-/// Template Sema instantiates to build `@Task()` from the validated root context
-/// type, or `DefaultContext` when the root declares none. Direct calls are
-/// compiler-side layout instrumentation; user code names the result through
-/// `@Task()`. `Result` and `ResumeArg` fall back per name, and Sema rejects a
-/// private declaration before instantiation, so `@hasDecl` here only answers absence.
-pub fn Task(comptime Context: type) type {
-    const Result = if (@hasDecl(Context, "Result")) Context.Result else DefaultContext.Result;
-    const ResumeArg = if (@hasDecl(Context, "ResumeArg")) Context.ResumeArg else DefaultContext.ResumeArg;
-
+/// Template Sema instantiates to build `@Task()`: the validated root context type
+/// (or `DefaultContext` when the root declares none) and the two types Sema derived
+/// from that context's declarations. The template reads no declarations from
+/// `Context`; it stores both types as `Result` and `ResumeArg` and uses them for the
+/// head's state payloads. Direct calls are compiler-side layout instrumentation;
+/// user code names the result through `@Task()`.
+pub fn Task(comptime Context: type, comptime ResultType: type, comptime ResumeArgType: type) type {
     return struct {
+        /// The root result type the compiler derived from `ZContext.Result` (`void`
+        /// when the context declares none). `.done` carries a value of this type, so
+        /// library code reads `@Task().Result` to check its callback result against
+        /// the type the task head stores.
+        pub const Result = ResultType;
+        /// The resume-argument type the compiler derived from `ZContext.ResumeArg`
+        /// (`void` when the context declares none). `.resuming` carries a value of
+        /// this type, so library code reads `@Task().ResumeArg` to check the type its
+        /// callback receives from `@yield()`.
+        pub const ResumeArg = ResumeArgType;
+
         // The lowering pass resolves reserved head fields by name and checks their types
         // against `TaskHeadLayout` in `src/z_lowering/TaskHead.zig`; rename or reorder
         // requires updating that table. Layout stays Zig's choice: the pass measures the

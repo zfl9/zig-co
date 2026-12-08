@@ -70,8 +70,8 @@ pub const ZContext = struct {
 * 只认**编译根模块**里的那一份 —— 与 `std_options` 同理：被 `@import` 的模块里再声明一份**不会生效**，
   也**不报错**（只是被忽略）✓；编译器只按 `Result`／`ResumeArg`／`init`／`on_finish` 四个名字发现契约，
   逐项缺省、签名校验与消费者见 `z-spec.md` §1.3.1 ✓；`ZContext` 本体与这四个名字都必须是 `pub`
-  声明或直接缺省：契约同时被 Sema 与 `std.co.Task` 读取，私有声明（即使在 root 文件里）一律报
-  `'<name>' is not marked 'pub'`，不会被当成缺省 ✓；
+  声明或直接缺省：声明在 root 文件里，读它的是任意文件里的 z 站点，私有声明（即使在 root 文件里）
+  一律报 `'<name>' is not marked 'pub'`，不会被当成缺省 ✓；
 * 结构体本体会**内联**进 `Task.ctx` ✓（可经 `@task().ctx` 读 ✓，不是指针 ✓）；
 * `@spawn` 时该字段有两种成形方式，由 `ZContext` **有没有 `init`** 决定：
   * **无 `init`** ⇒ 以该类型的**默认字段值**初始化 ✓（等价于 `Context{}` ✓，在**首次驱动之前**就已写入 ✓）；
@@ -126,9 +126,11 @@ pub const ZContext = struct {
 > **任务句柄的用户面边界** ✓：`@Task()` 是取**任务结构体类型**的内置接口，`@task()` 是取当前 zfn
 > 任务指针（`*@Task()`）的内置接口；嵌套 `zcall` 里 `@task()` 仍返回根任务，钉子
 > `tests/task-pointer.zig` ✓。两者都不需要经过标准库，用户代码**不应引用标准库里的 Task 模板** ✗：
-> `std.co.Task` 是编译器实例化 `@Task()` 用的泛型模板，Sema 按名查它、lowering pass 按字段名
-> 解析任务头；单独改它而不重建编译器是非法用法 ✗（字段改名或重排会被 pass 拒降，声明缺失会让
-> `@Task()` 构造失败）。句柄自带的 `free` 与 `from_ctx` 直接经 `@Task()` 用即可 ——
+> `std.co.Task` 是编译器实例化 `@Task()` 用的纯实例化模板（Sema 传入 context 与两个载荷类型，
+> 模板自己不按名读取声明），Sema 按名查它、lowering pass 按字段名解析任务头；单独改它而不重建
+> 编译器是非法用法 ✗（字段改名或重排会被 pass 拒降，声明缺失会让 `@Task()` 构造失败）。
+> `@Task().Result` 与 `@Task().ResumeArg` 是这两个载荷类型在用户面的出口，库代码可据此做编译期
+> 自检（钉子 `tests/co-task-type-decls.zig` ✓）。句柄自带的 `free` 与 `from_ctx` 直接经 `@Task()` 用即可 ——
 > `task.free(alloc)`、`const task: *@Task() = .from_ctx(ctx);` 或 `@Task().from_ctx(ctx)`，
 > 都不需要 import `std.co` ✓（钉子 `tests/task-ctx-recover-small-align.zig` ✓ 同时覆盖两条
 > `from_ctx` 写法，`tests/task-ctx-refcount.zig` ✓ 钉回推结果就是活任务）。
