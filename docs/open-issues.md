@@ -368,14 +368,43 @@ UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行
 
 | 触发 | 静态？ | 代价 |
 |---|---|---|
-| 声明标记（如 `root zfn`，即“此函数可作 task 入口”） | 是 | 语言面新增；但把 `entry`／`@Task()` 的统一性变成结构事实，`@spawn` 非 root 可直接静态拒 |
-| 类型触发（代 UserRet 等于 `ZContext.Result` 就视为潜在 root） | 是 | 过保守；本语料 `Result = u32`，`read`／`write` 全被封 ⇒ 收益大幅缩水 |
+| **声明处 `callconv(.z_root)`**（仅此类 zfn 可作 task 入口） | 是 | 见下文候选一 |
+| **为 root 生成 3 参蹦床** | 是 | 见下文候选二 |
+| 类型触发（UserRet 等于 `ZContext.Result` 就视为潜在 root） | 是 | 零语法改动，但过保守；本语料 `Result = u32` 会把 `read`／`write` 一起封掉。可当“先把杠杆跑通”的临时判据，将来换标记时只换这一处 |
+| 新关键字（`root zfn`） | 是 | 语义同候选一，但词法/解析/关键字表面更大 |
 | 全模块 `@spawn` 预扫描 | 需先 AstGen 全部文件 | 贵；按名 over-approximate 会误伤同名函数 |
 | 保守“任何 zfn 都可能被 spawn” | 是 | 杠杆失效 |
-| pass 生成 3 参适配函数 | 是 | 需要一条“pass 生成新函数”的通道（今天只能就地重写 body） |
 | 统一第 4 参 `args: ?*anyopaque`（staging 块） | 是 | head/spec 只改一次，但值仍走内存：store/load 数量不变，**只省帧槽** |
 
-待裁定项：接受哪一条触发（或先只做非 root 形状、把 root 的参数留在帧里）。
+**两个候选，待评估**（用户裁定 2026-12-08：先都记下，后续评估取一个）。
+
+**候选一：声明处 `callconv(.z_root)`**——仅此类 zfn 可作 task 入口。
+
+- 静态、不可变：降层时 `func_ty_info.cc` 已定型 ⇒ 零新事实、零顺序敏感，直接满足“降层输入必须完整”。
+- `@spawn` 校验 cc 即可静态拒掉非 root ⇒ 不存在“未标记却被 spawn”的漏网，`entry`／`@Task()` 的 3 参
+  统一性从“所有 zfn 同签名”变成**结构事实**；`TaskSpawn`／`TaskDrive`／`TaskHead` 一行不动。
+- 顺带修掉一个隐性坑：今天“能不能 spawn”隐式等于“UserRet 是否恰好等于 `ZContext.Result`”，
+  语义靠巧合、诊断落在 spawn 点。
+- 代价：`std.builtin.CallingConvention`（上游共享文件，`port-checklist.md` 加 pin）加一成员；它被
+  `Type.zig`／codegen／target 的 exhaustive switch 分类，修法统一是“按 `.auto` 处理”，编译器会点名
+  每一处；AstGen 的 `zfn must use auto calling convention` 放行该值；`@spawn` 新增静态拒（预期
+  `rej-*` 首错漂移、`annot` 门要重钉）；语料迁移（所有被 spawn 的 zfn 加标记，含 `tests/lib/`）。
+- 保留的损失：root 自己的参数仍走帧（本例 1–2 个）。
+
+**候选二：为 root 生成 3 参蹦床**——`head.entry → trampoline → body(task, frame, result, undef...)`。
+
+- 优点：零语言面、零语料迁移；且 ABI 参数对**所有** zfn 可用（含 root），优化面最大。
+- 代价（今天核过的事实）：lowered AIR **不落库**——`analyzeFnBodyInner` 直接把 `air` 塞进
+  `codegen_func` job 然后释放；要投递一个合成函数的 body，需要 `InternPool.Func`（`zir_body_inst` 是
+  `TrackedInst`，指向某条 ZIR `func` 指令）+ `Nav`（`semantics` 靠 `funcInfo(f).owner_nav` 才拿到
+  `fqn`／linkage）+ 一条绕过 `ensureFuncBodyUpToDate` 的“已降层 body”通道。这是 Func／Nav／AnalUnit／
+  codegen 接缝上的新机制，碰的是结构性最热的一段。
+- 附带改动：`@spawn` 首驱必须改成**直接调 body**（带真实值），因为蹦床只能填 `undef`——即
+  `TaskSpawn` 也要动。
+- 与候选一不互斥：有蹦床就不需要标记；有标记就只剩“root 自己的参数留在帧”这一处损失。
+
+评估时该看的两个量：**语言面（上游共享文件的 owner 谁付）vs 编译器内部接缝（Func／Nav 合成的风险）**；
+以及“root 自己的参数留在帧”是否值得为它引入蹦床。在拍定之前，本条实现只能停在“待裁定”。
 
 **收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
