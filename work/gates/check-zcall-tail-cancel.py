@@ -14,10 +14,13 @@ This gate reads the pre-optimization IR of three pins:
   * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
   * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
 
-A kept guard branch carries either the synthesized weights `{1, 2000}` (the cancel prong is
-`.unlikely`, the continuation `.likely`) or, when the arm has its own cleanup body, the cold marker
-at the cleanup label's entry and no weights. The shared `done_label` of a site with no cleanup
-keeps `.unlikely`/weights: the normal exit also enters it.
+A kept guard branch carries the arm form its site implies, and the gate asserts that form rather
+than "one of the two hints". A site with a live plain defer gives the cancel arm its own cleanup
+body: the marker stands at that label's entry (`llvm.assume` with the `cold` callsite attribute)
+and the edge carries no weights. A site without one targets the shared `done_label`, where the
+normal exit also enters the block, so only the synthesized `{1, 2000}` weights are safe (the cancel
+prong `.unlikely`, the continuation `.likely`). Pinning the form is what keeps either rule from
+sliding back into the other.
 
 Blind spots, by construction:
   * it reads three cases, so a site shape only another program reaches is not covered;
@@ -51,17 +54,20 @@ WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
 ATTR_GROUP = re.compile(r"^attributes #(\d+) = \{([^}]*)\}", re.M)
 ASSUME = re.compile(r"^call void @llvm\.assume\(i1 true\)(?: #(\d+))?")
 CANCEL_WEIGHTS = [1, 2000]
+# The two arm forms a kept guard can take, named by what the IR must carry.
+WEIGHTS_ARM = "weights"
+MARKER_ARM = "marker"
 
-# case -> {function: keeps_guard}
+# case -> {function: (keeps_guard, arm form)}
 EXPECT = {
     "zcall-tail-cancel-pure": {
-        "scalar_tail": False,
-        "aggregate_tail": False,
-        "empty_tail": False,
-        "root_pure": True,
+        "scalar_tail": (False, None),
+        "aggregate_tail": (False, None),
+        "empty_tail": (False, None),
+        "root_pure": (True, WEIGHTS_ARM),
     },
-    "zcall-tail-cancel-cleanup": {"worker": True},
-    "zcall-tail-effect": {"worker": True},
+    "zcall-tail-cancel-cleanup": {"worker": (True, MARKER_ARM)},
+    "zcall-tail-effect": {"worker": (True, WEIGHTS_ARM)},
 }
 
 
@@ -145,8 +151,9 @@ def guard_shape(
     field: int,
     weights: dict[int, list[int]],
     groups: dict[int, str],
+    form: str | None,
 ) -> tuple[int, list[str]]:
-    """Count the function's cancel-guard loads and report any unhinted guard branch."""
+    """Count the function's cancel-guard loads and check each guard branch's arm form."""
     body = function_body(ir, symbol, ir_path)
     cancel_ptr = re.compile(
         r"^\s*(" + VALUE + r") = getelementptr\b[^\n]*\bptr (" + VALUE + r"), i32 0, i32 " + str(field) + r"\b"
@@ -163,22 +170,42 @@ def guard_shape(
             cancel_loads.add(match.group(1))
 
     faults: list[str] = []
-    branches = 0
     for line in body.splitlines():
         match = BR_COND.match(line)
         if match is None or match.group(1) not in cancel_loads:
             continue
-        branches += 1
+        # A pure-return site must keep no guard at all; `main` faults on the load count, and there
+        # is no arm form to check here.
+        if form is None:
+            continue
+        target = match.group(2)
+        marker = cold_marker_at(body, target, groups)
         prof = PROF.search(line)
+        if form == MARKER_ARM:
+            if prof is not None:
+                faults.append(
+                    f"{symbol}: cleanup arm carries branch weights, want the cold marker instead: {line.strip()}"
+                )
+            if not marker:
+                faults.append(
+                    f"{symbol}: cleanup arm has no cold marker at {target}: the defer's label is not marked cold"
+                )
+            continue
         if prof is None:
-            if cold_marker_at(body, match.group(2), groups):
-                continue
-            faults.append(f"{symbol}: guard branch has no branch weights and no cold marker: {line.strip()}")
+            faults.append(
+                f"{symbol}: guard branch has no branch weights, want {CANCEL_WEIGHTS}: a site with no "
+                "cleanup body keeps the edge weights"
+            )
             continue
         values = weights.get(int(prof.group(1)))
         if values != CANCEL_WEIGHTS:
             faults.append(
                 f"{symbol}: guard branch weights {values}, want {CANCEL_WEIGHTS}: {line.strip()}"
+            )
+        if marker:
+            faults.append(
+                f"{symbol}: cancel target {target} carries a cold marker, but the arm has no cleanup "
+                "body of its own: the normal exit enters that block too"
             )
     return len(cancel_loads), faults
 
@@ -198,10 +225,10 @@ def main() -> int:
         weights = branch_weights(ir)
         groups = {int(match.group(1)): match.group(2) for match in ATTR_GROUP.finditer(ir)}
         field = cancel_field(ir)
-        for name, keeps_guard in expected.items():
-            loads, function_faults = guard_shape(ir, f"{case}.{name}", ir_path, field, weights, groups)
+        for name, (keeps_guard, form) in expected.items():
+            loads, function_faults = guard_shape(ir, f"{case}.{name}", ir_path, field, weights, groups, form)
             faults.extend(function_faults)
-            print(f"{case}.{name}: cancel_loads={loads} keeps_guard={keeps_guard}")
+            print(f"{case}.{name}: cancel_loads={loads} keeps_guard={keeps_guard} arm={form}")
             if keeps_guard and loads == 0:
                 faults.append(f"{case}.{name}: no cancel guard, but the site has an observable tail or cleanup")
             if not keeps_guard and loads != 0:

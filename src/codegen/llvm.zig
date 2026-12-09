@@ -1623,6 +1623,19 @@ pub const Object = struct {
             try pcs_variable.setInitializer(init_val, &o.builder);
         }
 
+        // z-dialect inserted label: `airZLabel` consumes a cold marker when it opens the marked
+        // block, so a body that lowered every label leaves the set empty. A leftover entry means
+        // the marker names a label the lowering never reached -- the label was opened before the
+        // jump that records it (the marker is missing from the IR), or not at all. The layout that
+        // keeps this true is the emitter's (each child body is emitted after its branch), so a hit
+        // means that placement slid, not that the program is unusual.
+        if (fg.cold_z_labels.count() != 0) {
+            std.debug.panic(
+                "z lowering contract violation: {d} cold z_label marker(s) recorded but never emitted",
+                .{fg.cold_z_labels.count()},
+            );
+        }
+
         try fg.wip.finish();
     }
 
@@ -6378,7 +6391,10 @@ pub const FuncGen = struct {
     /// into the label block; the following instructions land in the new block. On an
     /// already-terminated block, only move the cursor (the label marks the target the
     /// preceding static jump names, so no extra branch is emitted). No idempotence
-    /// special case: a re-emitted label simply becomes the cursor again.
+    /// special case: a re-emitted label simply becomes the cursor again. A cold marker is
+    /// the one per-label fact: `airZCondBr` recorded it for this id, so it is emitted here
+    /// and consumed, and the end-of-body check in `updateFunc` refuses any entry the
+    /// lowering never reached.
     fn airZLabel(self: *FuncGen, inst: Air.Inst.Index) !void {
         const ty_pl = self.air.instructions.items(.data)[@intFromEnum(inst)].ty_pl;
         const extra = self.air.extraData(Air.ZLabel, ty_pl.payload).data;
@@ -6390,8 +6406,9 @@ pub const FuncGen = struct {
         self.wip.cursor = .{ .block = bb };
         // A cold prong records its target when the jump is lowered; the target's `z_label` opens
         // the block later (the emitter places child bodies after their branch), so the marker
-        // stands at the head of a block no other edge enters.
-        if (self.cold_z_labels.contains(extra.id)) {
+        // stands at the head of a block no other edge enters. Consuming the entry is what lets the
+        // end-of-body check prove every recorded marker was emitted.
+        if (self.cold_z_labels.fetchRemove(extra.id)) |_| {
             _ = try self.wip.callIntrinsicAssumeCold();
         }
     }
