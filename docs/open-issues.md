@@ -167,6 +167,12 @@ trampoline 消失。完成后 lowered body 的控制流 tag 只剩 `z_label`/`z_
 re-dispatch，则从 `Air.Inst.Tag` 删除。普通 AIR 指令（load/store/call/arith）不变，`z_call`/
 `z_yield` 仍按挂起点展开；`loop`/`repeat` 是源 AIR 结构，emitter 仍把它们降成 `z_br`/`z_label`。
 
+**硬约束（用户裁定）：** `switch_br` 只能换成 `z_switch_br`；禁止用 `z_cond_br` 链/决策树做 interim
+或 fallback。那是性能倒退：O(N)/O(log N) 比较，丢掉 `switch`/jump table/范围/权重。`z_switch_br` 未
+实现时保留今天的 `switch_br`；实现后 `Emitter.emitSwitch` 若无法生成 `z_switch_br`，按 fail-fast
+拒绝，不得降级成 `z_cond_br` 链。`switch_dispatch` 是 re-dispatch，不是多路原语；用 `z_br` 回 head
+或 `z_switch_br` 重发 case 标签都可以，但同样不得改成比较链。
+
 **控制流载体（完成后）：** `z_label`（标签）+ `z_br`（跳转）+ `z_cond_br`（二路）+ `z_switch_br`
 （多路）构成任意扁平 CFG 的终结子集合；顺序是同一 body 内的 fall-through（无 tag），循环是
 `z_label` + 回边（无专用 `z_loop` tag），`continue`/`break` 是边。`z_call`/`z_yield` 是挂起点，
@@ -200,7 +206,9 @@ re-dispatch；`switch_dispatch` 退场）；`src/codegen/llvm.zig` `airZSwitchBr
 `fork-divergence.md`；门 `air-data`/`walk`/`tag-placement`/`dispatch-shape`/`branch-hints`。
 `zTerminatorFollowedByLabel` 的 arm 列表加 `z_switch_br`，`work/gates/check-terminator-arms.py` 的
 计数同步；`z_switch_br` 的 codegen 是 `switch` terminator，case/else 直接指向 `z_label` 块，块尾就是
-`switch`，不需要额外 `br`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注释、
+`switch`，不需要额外 `br`。禁止 compare-chain fallback：`Emitter.emitSwitch` 无法生成 `z_switch_br`
+时 fail-fast；`dispatch-shape` 断言多 case switch 仍 lower 成 `switch`；`z_switch_br` 的 case/else
+labels 直接进 `switch`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注释、
 `AirWriter.appendSwitchBr`、`FrameLayout.emitEntryDispatch`、`Emitter.emitSwitch`/
 `emitSwitchDispatch` 的注释。
 
@@ -211,7 +219,9 @@ tag 只有 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，不再出现 `switch_br`
 的块是 case body 的 `z_label`，IR 里没有 `Case`/`Default` trampoline；`print<block-freq>` 冷块在
 case body；`branch-hints` 门加“marker 所在块 == case body label”的断言；`z_switch_br` 后的
 `z_label` 通过 `zTerminatorFollowedByLabel`，`check-terminator-arms.py` 绿；`z_switch_br` 块尾是
-`switch`，没有多余的 `br`。
+`switch`，没有多余的 `br`。IR 形状钉子：多 case 的 zfn switch（source/entry/loop）在 LLVM IR 里是
+`switch`，不是 `icmp`+`br` 链；`dispatch-shape` 或新门断言 lowered AIR 不出现由 `switch_br` 展开的
+`z_cond_br` 链；`z_switch_br` 的 case items/ranges/hints 原样进 `switch`。
 
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
