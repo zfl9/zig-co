@@ -130,7 +130,7 @@
 | RSS／任务（200k 同时存活） | 二次幂类：minimal 32／medium 64／big 2048；glibc 47／47／1071；GPA-Debug 131／163／2148 | 请求字节 25／40／1056；大帧的 size-class 取整远大于任何帧版式收益 |
 | 语料内存 | 1,420 帧，请求 **41.33 B**，二次幂 **57.04 B**，glibc **56.28 B**；padding 3.4 B/帧（地板 2.8、可回收 0.6） | locals 进帧 1,164／10,992（10.6%）；register-value direct 9,062／9,411（96.3%）。帧版式重排收益仍 ≤4% |
 | 编译期静态量 | 形状矩阵 7272／11682／4321；低优化 IR 7,684 loads（frame 3,844／alloca 1,332／other 2,508） | `pc` 每 lowered zfn 恰好一条 load（1,417 条）；`other` 是工具无法归根的指针，不是已证实的浪费 |
-| LLVM 边界 | 跨 `-M` 的 `zcall` 子调用仍被内联，仅首驱保留一次 `comp` 调用；strip 与 ReleaseSmall 下 zfn 调试记录消失，加记录前后 `-fstrip`／ReleaseSmall 整个二进制逐字节相同、Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同（§2.61） | `noalias`、含挂起点的自然环两个"不做"裁定的重开判据不变；cold 块级落点已落地为 callsite 属性 + `z_label` 标记（switch trampoline 的 case body 残项见 `open-issues.md` 的 `z_switch_br` 候选） |
+| LLVM 边界 | 跨 `-M` 的 `zcall` 子调用仍被内联，仅首驱保留一次 `comp` 调用；strip 与 ReleaseSmall 下 zfn 调试记录消失，加记录前后 `-fstrip`／ReleaseSmall 整个二进制逐字节相同、Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同（§2.61） | `noalias`、含挂起点的自然环两个"不做"裁定的重开判据不变；cold 块级落点已落地为 callsite 属性 + `z_label` 标记（switch trampoline 的 case body 残项见 `open-issues.md` 的 `z_switch_br` 统一 switch 候选） |
 
 发布档矩阵与在账 bug 不重复在本行记数：Debug 808/808、ReleaseFast 807/808、
 ReleaseSmall 与 `-OReleaseFast -fstrip` 各 804/808，三条真红已经进入 `tests-bug/`。
