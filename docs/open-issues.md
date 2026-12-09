@@ -181,7 +181,10 @@ AIR。
 内联进 `switch_br` 的 case 切片会把 switch lowering 和 emitter 的 body walk 缠在一起。entry PC
 dispatch 是 `switch_br`，loop re-dispatch 是另一套 `switch_dispatch` 的 `.br` lowering；统一成
 `z_switch_br` 后 codegen 只有一条 switch 路径、cold 标记只有一条落点，也顺手满足“lowered body 全
-z*”的边界。
+z*”的边界。`switch_br` 不用 `z_cond_br` 链/决策树 desugar：语义上可以，但会退化成 O(N)/O(log N)
+比较，丢掉 `switch`/jump table/范围/权重，`switch_br` 一律换 `z_switch_br`。`switch_dispatch` 可以
+用 `z_br` 回 head（语义等价，但会重跑 head 的 switch）；候选选择 `z_switch_br` 重发同一组 case
+标签，保留 direct dispatch 并统一形状。
 
 **落地清单（候选）：** `src/Air.zig` 新 tag + `ZSwitchBr` 载荷（case items/ranges + label、else
 label、hint 袋；可复用 `SwitchBr.Case` 的 items/ranges 与 hint 编码）；`AirWriter.appendZSwitchBr`；
@@ -194,16 +197,21 @@ re-dispatch；`switch_dispatch` 退场）；`src/codegen/llvm.zig` `airZSwitchBr
 容器表；`InstSchema`/`AllocStorage`/`FailureChannel`/`PlacementAudit`/`BodyPipeline` 的
 `switch_dispatch` 形态；`switch_dispatch` 只服务 z 时从 `Air.Inst.Tag` 删除；`z-spec.md` 的跳转拼写
 清单（若仍列 `z_label`/`z_br`/`z_cond_br`）；`port-checklist.md` 的 `src/Air.zig` 行与
-`fork-divergence.md`；门 `air-data`/`walk`/`tag-placement`/`dispatch-shape`/`branch-hints`。实现时同步
-`Air.zig` 的 `z_label`/`z_br` 注释、`AirWriter.appendSwitchBr`、`FrameLayout.emitEntryDispatch`、
-`Emitter.emitSwitch`/`emitSwitchDispatch` 的注释。
+`fork-divergence.md`；门 `air-data`/`walk`/`tag-placement`/`dispatch-shape`/`branch-hints`。
+`zTerminatorFollowedByLabel` 的 arm 列表加 `z_switch_br`，`work/gates/check-terminator-arms.py` 的
+计数同步；`z_switch_br` 的 codegen 是 `switch` terminator，case/else 直接指向 `z_label` 块，块尾就是
+`switch`，不需要额外 `br`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注释、
+`AirWriter.appendSwitchBr`、`FrameLayout.emitEntryDispatch`、`Emitter.emitSwitch`/
+`emitSwitchDispatch` 的注释。
 
 **验收：** 帧版式/行为不变；`run-tests`/`run-reject`/`run-unit`/`gates` 全绿；lowered body 的控制流
 tag 只有 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，不再出现 `switch_br`/`loop_switch_br`/
 `switch_dispatch`；entry PC dispatch、user switch、loop switch、loop re-dispatch 四条路径各有一条
 `z_switch_br`；新钉子覆盖 zfn switch 的冷 case/else、loop switch、零位 folded switch：cold marker
 的块是 case body 的 `z_label`，IR 里没有 `Case`/`Default` trampoline；`print<block-freq>` 冷块在
-case body；`branch-hints` 门加“marker 所在块 == case body label”的断言。
+case body；`branch-hints` 门加“marker 所在块 == case body label”的断言；`z_switch_br` 后的
+`z_label` 通过 `zTerminatorFollowedByLabel`，`check-terminator-arms.py` 绿；`z_switch_br` 块尾是
+`switch`，没有多余的 `br`。
 
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
