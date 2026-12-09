@@ -430,8 +430,9 @@ spawn 点报错。
    `@spawn` 双校验 + 语料迁移 + spec §1.1／§4／§5.1 + `rej-*` 重钉。除新增诊断外**行为不变** ⇒ 全量矩阵
    应保持绿；先做它，后面那个大 diff 就不会混进语料迁移的噪声。
 2. **只读地发布 `ParamPassing`**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填 `ParamPassing`
-   → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… state=…` 日志与对其计数的
-   门（形状比照 `param-load` / `check-param-load.py`）。此刻所有占槽参数仍是 `frame_arg`，功能零变化，
+   → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… crossing=… passing=…` 日志与
+   对其计数的门（形状比照 `param-load` / `check-param-load.py`；门同时断言 `crossing=none ⇒
+   passing=machine_arg`，`no_route` 除外）。此刻所有占槽参数仍是 `frame_arg`，功能零变化，
    但它**就是普查读数**（多少参数是 no-crossing、能省多少 B 与多少 store），也是回退点。
 3. **签名与站点（第一次真实功能变化）**：`FrameSignature` 追加机器参数 → `FrameLayout` 与
    `paramSlotFieldAt` 跳过 `machine_arg` → `CallSite.appendUserParamStores` 跳过 → prologue 从机器实参
