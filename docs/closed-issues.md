@@ -129,7 +129,7 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 **判词与依据：** **不做：取样点属于语言语义，不属于 lowering。** `z-spec.md` §6.9 把线程上下文固定在**求值点**上——值是求值点的结果，place 在施加操作的那次 drive 派生。重求值等于推翻 §6.2 的参数不可变与“表达式求值一次”，并让 `zcall f(x++)` 这类代码的语义无法推理。缺判据的那一半（place 的派生被提前到挂起之前）已按 §6.4 的第四种取得方式实现，与实参求值无关。
 
-**重开判据：** 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-value.zig`、`tests/spawn-threadlocal-frozen-arg.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
+**重开判据：** 先有用户裁定改掉 §6.2 的参数不可变（或 ABI 改成每 drive 重放实参求值），并把 `tests/zcall-threadlocal-frozen-arg.zig`、`tests/spawn-threadlocal-frozen-arg.zig` 的预期重新裁定。单独“跨线程结果看着怪”不构成重开理由。
 
 ### 在 lowering 里区分“被折进使用点的绑定”与 place，或让 frontend 不折
 
@@ -151,12 +151,12 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 **判词与依据：** **不做：为它引入的编译器接缝比它省下的帧字节贵。** 蹦床（`head.entry → trampoline →
 body(task, frame, result, undef...)`）本可以让 root 自己的 no-crossing 参数也走 ABI，但降层结果在
-本仓**不落库**：`analyzeFnBodyInner` 把 `air` 直接塞进 `codegen_func` job 然后释放，所以投递一份合成
+本仓**不落库**：`analyzeFnBody` 把 `air` 直接塞进 `codegen_func` job（`analyzeFnBodyInner` 只返回它），所以投递一份合成
 函数的 body 需要 `InternPool.Func`（`zir_body_inst` 是 `TrackedInst`）、`Nav`（`semantics` 靠
 `funcInfo(f).owner_nav` 拿 `fqn`／linkage）与一条绕过 `ensureFuncBodyUpToDate` 的“已降层 body”通道，
 都在 Func／Nav／AnalUnit／codegen 接缝上；并且 `@spawn` 首驱要改成直接调 body。代价面上它换到的
 只是**root 自己的参数**（每任务 1–2 个，不在每站点、每挂起的路径上）。现行裁定用声明处的角色标记
-（`callconv(.z_root)`，见 `open-issues.md` 的「no-crossing 用户参数改走机器实参」条），而 `TaskHead`／
+（`callconv(.zroot)`，见 `open-issues.md` 的「no-crossing 用户参数改走机器实参」条），而 `TaskHead`／
 `TaskSpawn`／`TaskDrive` 一行不动。
 
 **重开判据：** 给出读数证明 root 自己的参数构成了可测损失（同一语料下 `frame-bytes` 的 `params` 组中
