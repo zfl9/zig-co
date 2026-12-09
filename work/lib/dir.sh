@@ -247,31 +247,6 @@ zig_co_use_cache() {
     ZIG_LOCAL_CACHE_DIR="$(zig_co_cache "$1")" || return 1
     ZIG_GLOBAL_CACHE_DIR="$(zig_co_cache "$global_key")" || return 1
 }
-
-# zig_co_root_cache_strays [root]
-#
-# Print the cache directory a compiler left at the tree root, if any; nothing printed means clean.
-# The one name that can look like a cache there is `.zig-cache`: a hand-run `./zig fmt` or
-# `ast-check` creates it, so its presence is allowed as long as nothing but `tmp/` is under it.
-# Entries under `o/`, `h/` or `z/` mean a real compile wrote there, and every compile this tree
-# starts is supposed to be pointed at work/cache by the exported variables. The compiler's global
-# cache has no name beside the sources: with ZIG_GLOBAL_CACHE_DIR unset it goes to the host's
-# app-data directory, never to the tree root.
-#
-# build.sh warns about the name; the work-tree gate does not judge it, because an editor-driven
-# compile (ZLS build-on-save, default local cache, cwd at the tree root) writes the same name
-# without any script here starting it, so the tree cannot tell the two producers apart.
-zig_co_root_cache_strays() {
-    local root="${1:-$PROJ_ROOT}" leftover
-    if [ -d "$root/.zig-cache" ]; then
-        leftover="$(find "$root/.zig-cache" -mindepth 1 -maxdepth 1 ! -name tmp -print -quit 2>/dev/null)"
-        if [ -n "$leftover" ]; then
-            printf '%s\n' ".zig-cache"
-        fi
-    fi
-    return 0
-}
-
 # The compiler this tree built, unless ZIG_CO_ZIG names another one (a cross build, a stock binary).
 zig_co_zig() {
     printf '%s' "${ZIG_CO_ZIG:-$PROJ_ROOT/zig}"

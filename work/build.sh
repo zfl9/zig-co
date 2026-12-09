@@ -354,15 +354,9 @@ fi
 
 # The tree root belongs to upstream, and .zig-cache is the one cache name a compile can leave
 # there: an empty tmp/ shell is a hand-run `./zig fmt`/`ast-check` visitor (and the upstream ignore
-# lines must stay because of it), while entries under o/, h/ or z/ mean the exports above stopped
-# reaching a compile and the caches moved back out of work/cache. An editor-driven compile writes the
-# same shape, which is why this is a warning and not a verdict (the work-tree gate does not judge the
-# name). The predicate lives in lib/dir.sh.
-while IFS= read -r stray; do
-    [ -n "$stray" ] || continue
-    echo "WARNING: $stray reappeared at the tree root: the cache exports are not reaching the" >&2
-    echo "  build chain. Remove it and check ZIG_LOCAL_CACHE_DIR/ZIG_GLOBAL_CACHE_DIR." >&2
-done < <(zig_co_root_cache_strays "$ZIG_SRC")
+# lines must stay because of it). An editor-driven compile (ZLS build-on-save, default local cache,
+# cwd at the tree root) writes the same entries, so presence there is not evidence about this
+# script's exports; the cache-role check in the work-tree gate covers the script side.
 
 # The root `./zig` is the fork's front door: the docs, the gates and every hand command name it, and
 # upstream's ignore rules own that path (a plain build drops its product there), so a fresh clone has
