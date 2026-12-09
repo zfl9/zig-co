@@ -22,21 +22,21 @@ A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` 
 `cold` callsite attribute (the group text is `{ cold }`), so the gate counts that call too. The
 attribute is block-scoped because the call sits in the destination block, so only a prong whose
 destination block the rewrite creates solely for it can carry the marker: a master `switch_br`
-builds one block per case and keeps its cold prong (the wide switch asserts both sides carry it),
-while a flattened `z_cond_br` targets a `z_label` whose entry block every jump naming that label
-shares, so the backend attaches no marker there. The flattened form is not left unhinted: the cold
-prong's direction travels as a weight instead (`then_cold` asks for {1, 2000}, `else_cold` for
-{2000, 1}), which is edge-level and safe on a shared block. The gate therefore asserts two
-different things for the two forms -- an ordinary `if` keeps one cold marker and no weights, a
-lowered `if` keeps no cold marker and the cold-directed weight -- so an implementation that either
-drops the hint or copies the marker onto a shared block fails here.
+builds one block per case and keeps its cold prong (the wide switch asserts both sides carry it).
+A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
+marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
+child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
+thing for both forms -- one cold marker and no weights -- while a label the emitter refuses to
+mark (the no-cleanup cancel arm's shared `done_label`) keeps the direction as `.unlikely`'s
+weight. An implementation that either drops the hint or copies the marker onto a shared block
+fails here.
 
 A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
 (then = the error path), while the pass's lowered form tests `is_non_err` (then = the
 continuation), so the ordinary twin's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
 both. The pairs `ordinary_try`/`hinted_try`, the by-reference payload pair and the cold pair pin
-that inversion; the cold pair adds the no-marker rule (a lowered cold arm keeps the direction as a
-weight). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
+that inversion; the cold pair adds the label-marker rule (a lowered cold arm marks its child body's
+label). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
 prong the say -- on both the ordinary and the flattened form.
 
 The payload read is the other half of a try. Before the try's branch is the wrong place for it:
@@ -343,25 +343,25 @@ def main() -> int:
     if hinted_wide_edges != ordinary_wide_edges:
         faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary twin's {ordinary_wide_edges}")
 
-    # Cold is a block marker on an ordinary `cond_br`, and a direction on a flattened one. The
-    # ordinary `if` is the positive control for the marker; the lowered `if` has no block of its
-    # own for it, so it must carry the cold prong's direction as a weight instead of nothing.
+    # Cold is a block marker on both forms. The ordinary `if` creates the arm block; the lowered
+    # `if` records the target label and marks the child body's entry, so both carry one marker and
+    # no weights. The ordinary form is the positive control for the marker.
     if ordinary_cold_if_edges != ([], []):
         faults.append(
             f"ordinary_cold_if: edges {ordinary_cold_if_edges}, want ([], []): a cold prong carries "
             "no weights on an ordinary cond_br"
         )
-    if hinted_cold_if_edges != ([[1, 2000]], []):
+    if hinted_cold_if_edges != ([], []):
         faults.append(
-            f"hinted_cold_if: edges {hinted_cold_if_edges}, want ([[1, 2000]], []): the flattened "
-            "cond_br dropped the cold prong's direction (cold then prong weighs 1, the other 2000)"
+            f"hinted_cold_if: edges {hinted_cold_if_edges}, want ([], []): a cold prong is a block "
+            "marker, not a weight"
         )
     if ordinary_cold_if_cold != 1:
         faults.append(f"ordinary_cold_if: {ordinary_cold_if_cold} cold markers, want 1: the frontend dropped the hint")
-    if hinted_cold_if_cold != 0:
+    if hinted_cold_if_cold != 1:
         faults.append(
-            f"hinted_cold_if: {hinted_cold_if_cold} cold markers, want 0: a flattened cond_br has no "
-            "block of its own for the assume; its direction is a weight instead"
+            f"hinted_cold_if: {hinted_cold_if_cold} cold markers, want 1: the flattened cond_br "
+            "dropped the label-level marker"
         )
     if ordinary_wide_cold != 1:
         faults.append(f"ordinary_wide_switch: {ordinary_wide_cold} cold markers, want 1: the frontend dropped the hint")
@@ -372,25 +372,24 @@ def main() -> int:
         )
 
     # Both prongs asking for cold: one edge carries one hint, so the collapse rule decides and the
-    # then prong wins. The ordinary form keeps the marker on that prong; the flattened form keeps
-    # the decision as the weight.
+    # then prong wins. Both forms keep the marker on that prong.
     if ordinary_both_cold_edges != ([], []):
         faults.append(f"ordinary_both_cold_if: edges {ordinary_both_cold_edges}, want ([], [])")
-    if hinted_both_cold_edges != ([[1, 2000]], []):
+    if hinted_both_cold_edges != ([], []):
         faults.append(
-            f"hinted_both_cold_if: edges {hinted_both_cold_edges}, want ([[1, 2000]], []): both-cold "
-            "collapse must keep the then prong's direction"
+            f"hinted_both_cold_if: edges {hinted_both_cold_edges}, want ([], []): both-cold collapse "
+            "leaves a marker, not a weight"
         )
     if ordinary_both_cold_cold != 1:
         faults.append(f"ordinary_both_cold_if: {ordinary_both_cold_cold} cold markers, want 1 (the then prong)")
-    if hinted_both_cold_cold != 0:
-        faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold markers, want 0 on a flattened branch")
+    if hinted_both_cold_cold != 1:
+        faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold markers, want 1 on the then prong's label")
 
     # A `try` is the same comparison seen from the other side. The ordinary twin's `lowerTry` tests
     # `is_err`, so its then prong (the error path) weighs 1; the lowered try tests `is_non_err` and
     # puts the continuation on the then prong, so the same error edge now weighs 1 on the else side.
-    # A `try_cold` may not keep the block marker once flattened, so it keeps the direction: the
-    # error side is the else prong at 1.
+    # A `try_cold` marks the error body's label: the error side is the else prong, and its block
+    # carries the marker instead of a weight.
     if ordinary_try_edges != ([[1, 2000]], []):
         faults.append(f"ordinary_try: edges {ordinary_try_edges}, want ([[1, 2000]], []): error side weighs 1")
     if hinted_try_edges != ([[2000, 1]], []):
@@ -400,15 +399,15 @@ def main() -> int:
         )
     if ordinary_try_cold_edges != ([], []):
         faults.append(f"ordinary_try_cold: edges {ordinary_try_cold_edges}, want ([], []): cold is a block marker")
-    if hinted_try_cold_edges != ([[2000, 1]], []):
+    if hinted_try_cold_edges != ([], []):
         faults.append(
-            f"hinted_try_cold: edges {hinted_try_cold_edges}, want ([[2000, 1]], []): the flattened cold "
-            "arm dropped the error edge's direction"
+            f"hinted_try_cold: edges {hinted_try_cold_edges}, want ([], []): a cold arm is a block "
+            "marker, not a weight"
         )
     if ordinary_try_cold_cold != 1:
         faults.append(f"ordinary_try_cold: {ordinary_try_cold_cold} cold markers, want 1: the frontend dropped the hint")
-    if hinted_try_cold_cold != 0:
-        faults.append(f"hinted_try_cold: {hinted_try_cold_cold} cold markers, want 0 on a flattened try arm")
+    if hinted_try_cold_cold != 1:
+        faults.append(f"hinted_try_cold: {hinted_try_cold_cold} cold markers, want 1 on the error body's label")
     if ordinary_try_aggregate_edges != ([[1, 2000]], []):
         faults.append(f"ordinary_try_aggregate: edges {ordinary_try_aggregate_edges}, want ([[1, 2000]], [])")
     if hinted_try_aggregate_edges != ([[2000, 1]], []):

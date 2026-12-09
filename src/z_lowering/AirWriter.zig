@@ -402,11 +402,10 @@ pub fn appendZCondBr(
 /// Append cond_br (branch bodies need exclusive extra; re-entry arms always end
 /// with br to converge, a structural requirement).
 ///
-/// `branch_hints` travels to the payload unchanged. A cold arm passes `.cold`: in an ordinary body
-/// the backend turns the marker into the assume call's `cold` callsite attribute, and where the
-/// emitter flattens the branch into `z_cond_br` the marker cannot sit on the shared label block, so
-/// `condBrHint` folds it into the same branch weights `.unlikely` would ask for
-/// (`Emitter.emitCondBrArm`).
+/// `branch_hints` travels to the payload unchanged. A cold arm passes `.cold`: the backend marks
+/// the cold destination's block, either directly (an ordinary `cond_br` creates the arm block) or
+/// by recording the target label for `airZLabel` (a flattened `z_cond_br`); only per-occurrence
+/// child bodies get `.cold`, so the marker never lands on a shared label (`Emitter.emitCondBrArm`).
 pub fn appendCondBr(
     writer: *AirWriter,
     cond: Air.Inst.Ref,

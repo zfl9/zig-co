@@ -167,6 +167,15 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
     return self.plan.body_label_of.items[body_id];
 }
 
+/// A cold marker is emitted at its target label's entry, so that block must be entered only by
+/// the cold edge. The pass attaches `.cold` only to per-occurrence child bodies; a loop body's
+/// head would re-run the marker on every iteration, and a shared continuation/join/done label
+/// would mark a block the normal path also enters.
+fn assertColdLabelTarget(self: *const Emitter, body_id: u32) void {
+    const kind = self.body_tree.bodyKind(body_id);
+    alwaysAssert(kind == .then_body or kind == .else_body or kind == .try_body or kind == .cleanup_body, "cold marker target is not a per-occurrence body: body={d} kind={s}", .{ body_id, @tagName(kind) });
+}
+
 /// Lay down the reads that belong where an instruction is used. A stand-in the lowering created
 /// is not a body member, so `appendWithLoads` has to call this for it too.
 ///
@@ -473,11 +482,10 @@ fn emitDeliveryRoot(self: *Emitter, root: DeliveryRoot) Zcu.SemaError!Air.Inst.R
 /// tail still translates a set flag to `.canceled`, so skipping the load changes nothing
 /// observable. Every other site keeps the guard.
 ///
-/// The cancel prong is marked `.unlikely`, not `.cold`: a flattened `z_cond_br` cannot carry the
-/// cold marker (it is block-scoped, and the arm's label is a block every jump that names the label
-/// shares), so the direction is all that survives -- `condBrHint` folds either
-/// spelling into the same `.then_likely`/`.else_likely`, and `airZCondBr` turns that into branch
-/// weights. `.unlikely` spells the surviving meaning directly instead of relying on the fold.
+/// The cancel prong is `.cold` when the arm has its own cleanup body: that body's label is
+/// single-entry (the site's cancel edge is its only reader), so the marker can stand at the head
+/// of the cleanup block. With no cleanup the arm targets the shared `done_label`, which the normal
+/// exit also enters; there the direction travels as `.unlikely`'s weight instead.
 /// `task_ty` comes from the site's caller, which reports a missing task type once for every
 /// read of that plan entry rather than once per guard.
 fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, continuation_label: u32) FailureChannel.Error!void {
@@ -490,7 +498,11 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, contin
         self.bodyLabel(body_id)
     else
         self.done_label;
-    const cancel_hints: Air.ZCondBr.BranchHints = .{ .then_prong = .unlikely, .else_prong = .likely };
+    const cancel_hints: Air.ZCondBr.BranchHints = if (cleanup_body != null)
+        .{ .then_prong = .cold, .else_prong = .likely }
+    else
+        .{ .then_prong = .unlikely, .else_prong = .likely };
+    if (cleanup_body) |body_id| self.assertColdLabelTarget(body_id);
     try self.emitted_body.append(self.gpa, try self.writer.appendZCondBr(
         cancel.load_inst.toRef(),
         cancel_label,
@@ -1095,8 +1107,9 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
 ///
 /// The instruction is a terminator, and its arms continue after it, which is this body's own
 /// continuation -- the same one the member loop would have reached, so both arms are emitted
-/// with the caller's `join` rather than a join of their own. The source branch's prong hints
-/// move onto the jump: they are what the flattened form has instead of the arms' bodies.
+/// with the caller's `join` rather than a join of their own. The likelihood hints move onto the
+/// jump as weights; a cold prong is recorded on the child body's label and marked at its entry, so
+/// the flattened form keeps the block-level marker.
 fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.Error!void {
     const then_id = self.body_tree.childBodyId(inst, .then_body, .none) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-then-body"));
@@ -1112,6 +1125,8 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
     }
     // The prong hints travel as values: a view may not be held across the append below.
     const source_hints = source.branch_hints;
+    if (source_hints.true == .cold) self.assertColdLabelTarget(then_id);
+    if (source_hints.false == .cold) self.assertColdLabelTarget(else_id);
     const branch = try self.writer.appendZCondBr(
         cond,
         self.bodyLabel(then_id),
@@ -1160,6 +1175,7 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
         .try_cold, .try_ptr_cold => .{ .then_prong = .likely, .else_prong = .cold },
         else => abortCompilation("a non-try instruction reached the try arm: tag={s}", .{@tagName(tag)}),
     };
+    if (tag == .try_cold or tag == .try_ptr_cold) self.assertColdLabelTarget(try_body_id);
     const branch = try self.writer.appendZCondBr(
         lowered.flag_inst.toRef(),
         cont,

@@ -5,12 +5,12 @@
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
 // weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
-// the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong past the
-// first ten-prong hint bag, so both the packing boundary and the block-level marker are exercised.
-// A flattened branch has no block for that marker, so its cold prong keeps the direction as a
-// weight instead; the cold forms here pin that downgrade on an `if` and on `try`/`try_cold`, where
-// the try branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides
-// swapped. Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
+// the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong
+// past the first ten-prong hint bag, so both the packing boundary and the block-level marker are
+// exercised. A flattened branch records the cold target label and marks that child body's entry,
+// so the cold forms here pin the same marker on an `if` and on `try`/`try_cold`, where the try
+// branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides swapped.
+// Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
 // The loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin is the value
 // control, because the backend's loop-switch jump table does not carry the case weights.
 const std = @import("std");
@@ -57,7 +57,7 @@ zfn hinted_cold_if(x: u32) u32 {
 
 // Both prongs ask for cold. One LLVM conditional edge carries one hint, so the collapse rule has to
 // decide: the then prong wins, the same precedence an ordinary `cond_br` already applies. The
-// lowered form has no block to put either marker on, so it keeps the decision as a weight.
+// lowered form marks the then prong's label, matching the ordinary collapse.
 fn ordinary_both_cold_if(x: u32) u32 {
     if (x == 0) {
         @branchHint(.cold);
@@ -82,9 +82,9 @@ zfn hinted_both_cold_if(x: u32) u32 {
 // A `try` and a `try_cold` pair. The ordinary twin lowers through the backend's own `lowerTry`,
 // whose error edge is the unlikely prong of an `is_err` test; the lowered form branches on
 // `is_non_err` instead, so its continuation is the then prong and its error edge the else one.
-// Both shapes must carry the source edge; the cold twin cannot carry the marker's block and keeps
-// the direction as a weight. These zfns return an error union while the file's `Result` is `u32`,
-// so they are reached through `zcall` (the `Result` gate only constrains `@spawn` targets).
+// Both shapes must carry the source edge; the cold twin marks the error body's label. These zfns
+// return an error union while the file's `Result` is `u32`, so they are reached through `zcall`
+// (the `Result` gate only constrains `@spawn` targets).
 const Reject = error{Reject};
 
 fn ordinary_fallible(x: u32) Reject!u32 {

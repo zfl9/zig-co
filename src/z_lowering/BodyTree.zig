@@ -210,6 +210,12 @@ pub fn childBodyId(self: *const BodyTree, owner: Air.Inst.Index, body_kind: Body
     return null;
 }
 
+/// Kind of a walked body. The emitter's cold-label invariant names the target's shape; the private
+/// `BodyInfo` stays private so a reader cannot borrow the owner/key fields by accident.
+pub fn bodyKind(self: *const BodyTree, body_id: u32) BodyKind {
+    return self.bodies.items[body_id].body_kind;
+}
+
 /// Register every body of one function: the main body, every child a walked body owns, and every
 /// cancel cleanup (which no container references, so the entry-rooted walk alone cannot reach it).
 pub fn scanBodies(

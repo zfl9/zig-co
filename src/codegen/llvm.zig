@@ -4901,6 +4901,11 @@ pub const FuncGen = struct {
     /// when the block is created. Ids are unique within a body (`EmittedBody` refuses a duplicate).
     z_label_blocks: std.AutoHashMapUnmanaged(u32, Builder.Function.Block.Index) = .{},
 
+    /// z-dialect inserted label: label id -> the label's entry block must carry the cold marker
+    /// (a flattened `z_cond_br` cold prong). The pass attaches `.cold` only to per-occurrence
+    /// child bodies, so `airZLabel` can emit the marker once at the block entry.
+    cold_z_labels: std.AutoHashMapUnmanaged(u32, void) = .{},
+
     err_ret_trace: Builder.Value = .none,
 
     /// This data structure is used to implement breaking to blocks.
@@ -4987,6 +4992,7 @@ pub const FuncGen = struct {
         }
         self.switch_dispatch_info.deinit(gpa);
         self.z_label_blocks.deinit(gpa);
+        self.cold_z_labels.deinit(gpa);
     }
 
     fn todo(self: *FuncGen, comptime format: []const u8, args: anytype) Error {
@@ -6382,6 +6388,12 @@ pub const FuncGen = struct {
             _ = try self.wip.br(bb);
         }
         self.wip.cursor = .{ .block = bb };
+        // A cold prong records its target when the jump is lowered; the target's `z_label` opens
+        // the block later (the emitter places child bodies after their branch), so the marker
+        // stands at the head of a block no other edge enters.
+        if (self.cold_z_labels.contains(extra.id)) {
+            _ = try self.wip.callIntrinsicAssumeCold();
+        }
     }
 
     /// z-dialect: `z_br(id)` lowering = static direct jump (`br label[id]`; every
@@ -6397,13 +6409,11 @@ pub const FuncGen = struct {
 
     /// z-dialect: `z_cond_br(cond, then_label, else_label)` lowering = static conditional jump
     /// (`brCond(cond, label[then], label[else])`) carrying the prong hints of the branch the pass
-    /// flattened. `likely`/`unlikely` travel as `!prof` weights. A cold prong cannot travel that
-    /// way: its marker is an `llvm.assume` that belongs at the prong's entry block, and a label's
-    /// entry block is shared with every other jump that names it. Instead the edge keeps the
-    /// prong's direction as a weight (cold prong 1, other prong 2000): `!prof` is edge-level and
-    /// therefore safe on a shared block, while the marker's layout benefit is what this shape
-    /// gives up. The downgrade is the same for a user `@branchHint(.cold)` and for an arm the pass
-    /// synthesized, so neither loses the information entirely.
+    /// flattened. `likely`/`unlikely` travel as `!prof` weights. A cold prong is a block marker:
+    /// the target label is recorded here and `airZLabel` emits the assume at that block's entry.
+    /// The emitter only attaches `.cold` to per-occurrence child bodies, so the entry block has
+    /// one incoming edge and the marker is as local as a fresh arm block; a shared label (the
+    /// no-cleanup cancel arm's `done_label`) keeps `.unlikely` and its weight.
     fn airZCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
         const pl_op = self.air.instructions.items(.data)[@intFromEnum(inst)].pl_op;
         const extra = self.air.extraData(Air.ZCondBr, pl_op.payload).data;
@@ -6413,16 +6423,18 @@ pub const FuncGen = struct {
         then_bb.ptr(&self.wip).incoming += 1;
         else_bb.ptr(&self.wip).incoming += 1;
         const hint = condBrHint(extra.branch_hints.then_prong, extra.branch_hints.else_prong);
+        switch (hint) {
+            // `condBrHint` gives the then prong the say when both prongs ask for cold; the marker
+            // is recorded on that one label, matching the ordinary `cond_br` collapse.
+            .then_cold => try self.cold_z_labels.put(self.gpa, extra.then_label, {}),
+            .else_cold => try self.cold_z_labels.put(self.gpa, extra.else_label, {}),
+            else => {},
+        }
         _ = try self.wip.brCond(cond, then_bb, else_bb, switch (hint) {
-            .none => .none,
+            .none, .then_cold, .else_cold => .none,
             .unpredictable => .unpredictable,
             .then_likely => .then_likely,
             .else_likely => .else_likely,
-            // The cold prong's weight is what survives of the marker: `condBrHint` already gave
-            // the then prong the say when both prongs ask for cold, so a then_cold edge here is
-            // then=1/else=2000 and an else_cold edge is then=2000/else=1.
-            .then_cold => .else_likely,
-            .else_cold => .then_likely,
         });
     }
 

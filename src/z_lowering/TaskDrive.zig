@@ -248,11 +248,10 @@ fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
 /// which picks `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer comes
 /// from `Sema.wantSafetyByMode`, and only the panic/trap arm carries the cold marker -- an edge into
 /// `unreach` is already dead to the optimizer, so the unsafe build needs none. The arm keeps `.cold`
-/// (the spelling upstream's safety branches use) rather than `.unlikely`: a drive site in an
-/// ordinary body keeps a plain `cond_br`, where the backend turns the marker into the cold operand
-/// bundle, while a site inside a zfn body is flattened into `z_cond_br`, where the bundle cannot sit
-/// on the shared label block and the marker folds into the same branch weights `.unlikely` would
-/// ask for (`condBrHint`).
+/// (the spelling upstream's safety branches use) rather than `.unlikely`: the guard is a plain
+/// `cond_br` appended to the emitted body, so the backend creates the arm's block and marks it (the
+/// assume carries the `cold` callsite attribute); `.unlikely` would only weigh the edge and lose the
+/// block-level marker.
 fn emitDriveGuard(
     writer: *AirWriter,
     pt: Zcu.PerThread,
