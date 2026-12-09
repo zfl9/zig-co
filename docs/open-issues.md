@@ -72,9 +72,9 @@ pass 内正例。
 关键字、不加内置函数，也不在注册处标记（否决理由见 `closed-issues.md` 的「在声明处标记 zfn 内联」
 条）。折叠 = 把该站点 callee 的 body 并入 caller、消掉那条 `z_call`。
 
-**判据：** ① caller body 的唯一**挂起类** z 元素是一条源码 `zcall`，无 `zfor`、无 `@yield`（`zfor` 的
-隐式 `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数）；② 该站点是 body 最终 `ret` 的操作数；
-③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
+**判据：** ① caller body 的**挂起类** z 元素（`zcall`、`zfor`、`@yield`）只有一条源码 `zcall`，无 `zfor`、无
+`@yield`（`zfor` 的隐式 `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数）；② 该站点是 body 最终
+`ret` 的操作数；③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
 ④ callee 是 comptime 已知的直接调用（**形状不限**：leaf、compositor，站点数不限）；⑤ callee 的 UserRet 与
 caller 的返回类型 `.eql`（Sema 侧判）。
 
@@ -333,8 +333,8 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布 `ParamPassing`
    （`no_route`／`machine_arg`／`frame_arg`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
    （`CallSite.decode` 的 `ensureFuncBodyUpToDate` 之后）。
-2. **lowered 签名**：三个隐藏参数之后追加“走 `machine_arg` 的用户参数”（按声明顺序）；`callconv(.zroot)`
-   的 zfn 恒不产生任何 `machine_arg`（见下文裁定）。
+2. **lowered 签名**：用户参数前缀里保留走 `machine_arg` 的用户参数（按声明顺序；隐藏三参仍尾随，绝不把
+   它们挪到三参之后）；`callconv(.zroot)` 的 zfn 恒不产生任何 `machine_arg`（见下文裁定）。
 3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或机器实参，每参数
    恰好一条）；续体那条的机器参数一律 `undef`。
 4. **drive 层：一行不改**。`@spawn` 首驱与 `@resume`／`@cancel` 的重驱都经 head 的 erased 3 参 `entry`
@@ -415,7 +415,9 @@ spawn 点报错。
 - **代价**：`std.builtin.CallingConvention`（上游共享文件，`port-checklist.md` 加 pin）加一成员，且它
   被 `Type.zig`／codegen／target 的 exhaustive switch 分类——修法统一是“按 `.auto` 处理”，编译器会
   点名每一处；语料迁移（所有被 spawn 的 zfn 加标记，含 `tests/lib/`）；spec §1.1（声明形式与签名措辞）、
-  §4（反射：root zfn 的 `calling_convention` 不再是 `auto`）、§5.1（spawn 前置条件）同批改。
+  §4（反射：root zfn 的 `calling_convention` 不再是 `auto`）、§5.1（spawn 前置条件）、§5.2（zcall 不读
+  cc，只看 callee 的参数事实）同批改；`lib/std/builtin.zig` 首次进入上游改动面 ⇒ 同批更新
+  `fork-divergence.md` 的 §1 总账与 §2 分组计数。
 - **保留的损失**：root 自己的参数仍走帧（本例 1–2 个），这是选本方案的已知取舍；要消掉它得走
   “为 root 生成 3 参蹦床”那条（判词与重开判据在 `closed-issues.md`）。
 

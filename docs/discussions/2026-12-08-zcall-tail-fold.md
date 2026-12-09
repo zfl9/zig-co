@@ -319,7 +319,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   （编译期展开量），不属于本条判据。
 - **no-crossing 参数改走机器实参**：参数开销的第二个杠杆。把“每个 reader 与 `.arg` 定义之间
   没有挂起点跨越”（`SuspendCrossing.none`，与寄存器值放置同一个分析）的参数按机器实参传，不占槽、
-  不落盘；改的是 ABI 与 `z-spec.md` §5.1／§5.2 的初始化步骤，登在 `open-issues.md`。与本档的折叠叠加
+  不落盘；改的是机器签名与 `z-spec.md` §3.1／§4／§5.1／§5.2 的条文，登在 `open-issues.md`。与本档的折叠叠加
   时收益不重叠：折叠消掉一层的传参路径，本条消掉剩下各层里那些参数。
 - **声明处标记**：见 `closed-issues.md`。`tests-reject/rej-zfn-inline.zig` 继续有效——`inline zfn`
   仍然非法（`cc = .inline` 会拿走 runtime body，而折叠恰恰要保留它）。
