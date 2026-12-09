@@ -14,9 +14,10 @@ This gate reads the pre-optimization IR of three pins:
   * `tests/zcall-tail-cancel-cleanup.zig` -- a live `defer` keeps the guard;
   * `tests/zcall-tail-effect.zig` -- `return zcall callee() + bump()` keeps the guard.
 
-Every kept guard branch must carry the synthesized weights `{1, 2000}`: the cancel prong is
-`.unlikely` and the continuation `.likely`. `.cold` is not usable here: `airZCondBr` maps it to no
-weights, and a cold marker would have to sit on a shared target block.
+A kept guard branch carries either the synthesized weights `{1, 2000}` (the cancel prong is
+`.unlikely`, the continuation `.likely`) or, when the arm has its own cleanup body, the cold marker
+at the cleanup label's entry and no weights. The shared `done_label` of a site with no cleanup
+keeps `.unlikely`/weights: the normal exit also enters it.
 
 Blind spots, by construction:
   * it reads three cases, so a site shape only another program reaches is not covered;
@@ -47,6 +48,8 @@ LOAD_BOOL = re.compile(r"^\s*(" + VALUE + r") = load i1, ptr (" + VALUE + r")\b"
 BR_COND = re.compile(r"^\s*br i1 (" + VALUE + r"), label %([^\s,]+), label %([^\s,]+)")
 PROF = re.compile(r"!prof !(\d+)")
 WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
+ATTR_GROUP = re.compile(r"^attributes #(\d+) = \{([^}]*)\}", re.M)
+ASSUME = re.compile(r"^call void @llvm\.assume\(i1 true\)(?: #(\d+))?")
 CANCEL_WEIGHTS = [1, 2000]
 
 # case -> {function: keeps_guard}
@@ -116,14 +119,34 @@ def branch_weights(ir: str) -> dict[int, list[int]]:
     return weights
 
 
+def cold_marker_at(body: str, label: str, groups: dict[int, str]) -> bool:
+    """Whether the named block opens with an assume carrying the cold callsite attribute."""
+    lines = body.splitlines()
+    for index, line in enumerate(lines):
+        if line.strip() != label + ":":
+            continue
+        for instruction in lines[index + 1:]:
+            stripped = instruction.strip()
+            if not stripped:
+                continue
+            match = ASSUME.match(stripped)
+            if match is None:
+                return False
+            group = match.group(1)
+            return group is not None and re.search(r"\bcold\b", groups.get(int(group), "")) is not None
+        return False
+    return False
+
+
 def guard_shape(
     ir: str,
     symbol: str,
     ir_path: Path,
     field: int,
     weights: dict[int, list[int]],
+    groups: dict[int, str],
 ) -> tuple[int, list[str]]:
-    """Count the function's cancel-guard loads and report any guard branch without the hint."""
+    """Count the function's cancel-guard loads and report any unhinted guard branch."""
     body = function_body(ir, symbol, ir_path)
     cancel_ptr = re.compile(
         r"^\s*(" + VALUE + r") = getelementptr\b[^\n]*\bptr (" + VALUE + r"), i32 0, i32 " + str(field) + r"\b"
@@ -148,7 +171,9 @@ def guard_shape(
         branches += 1
         prof = PROF.search(line)
         if prof is None:
-            faults.append(f"{symbol}: guard branch has no branch weights: {line.strip()}")
+            if cold_marker_at(body, match.group(2), groups):
+                continue
+            faults.append(f"{symbol}: guard branch has no branch weights and no cold marker: {line.strip()}")
             continue
         values = weights.get(int(prof.group(1)))
         if values != CANCEL_WEIGHTS:
@@ -171,9 +196,10 @@ def main() -> int:
             sys.exit(f"the IR was not written to {ir_path}: is the engine still asked for the pre module?")
         ir = ir_path.read_text(errors="replace")
         weights = branch_weights(ir)
+        groups = {int(match.group(1)): match.group(2) for match in ATTR_GROUP.finditer(ir)}
         field = cancel_field(ir)
         for name, keeps_guard in expected.items():
-            loads, function_faults = guard_shape(ir, f"{case}.{name}", ir_path, field, weights)
+            loads, function_faults = guard_shape(ir, f"{case}.{name}", ir_path, field, weights, groups)
             faults.extend(function_faults)
             print(f"{case}.{name}: cancel_loads={loads} keeps_guard={keeps_guard}")
             if keeps_guard and loads == 0:

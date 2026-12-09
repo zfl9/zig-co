@@ -273,12 +273,17 @@ def is_preheader(body: str, block: str) -> bool:
     return bool(block_branch_targets(body, block) & back_edge_targets(body))
 
 
+COLD_MARKER = re.compile(r"^call void @llvm\.assume\(i1 true\)(?: #\d+)?")
+
+
 def cleanup_entry_block(body: str, targets: set[str]) -> str | None:
     """The block holding the cleanup body's first instruction.
 
     The cancel guard branches to a block that may only forward into the body (`br label %...`), as
     a conditional cleanup does: the entry load would be spliced in front of the body's first member,
-    which is in the block the forwarding chain reaches, not in the target itself.
+    which is in the block the forwarding chain reaches, not in the target itself. A cold cleanup
+    arm carries the marker call at its label's entry; the marker is not body work, so the forwarder
+    test skips it.
     """
     lines = body.splitlines()
     for start_block in sorted(targets):
@@ -290,7 +295,10 @@ def cleanup_entry_block(body: str, targets: set[str]) -> str | None:
             if span is None:
                 return None
             start, end = span
-            instructions = [line.strip() for line in lines[start + 1:end] if line.strip()]
+            instructions = [
+                line.strip() for line in lines[start + 1:end]
+                if line.strip() and COLD_MARKER.match(line.strip()) is None
+            ]
             if not instructions:
                 return block
             if len(instructions) == 1 and instructions[0].startswith("br label %"):
