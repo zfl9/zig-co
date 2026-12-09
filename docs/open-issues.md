@@ -154,7 +154,7 @@ sub-block 写进该站点自己的 `z_call` payload（`Sema.attachZCallCleanup`�
 （或函数入口）到 terminator（`br`/`ret`/`unreachable`/`switch`…）为止；LangRef 说 assume 的 operand bundle
 断言的是 **call location** 的属性。下一个 `z_label` 开新块，标记不延续、不污染后续块。
 
-**前提在本工具链（LLVM 20.1.8）上未成立：** 该版本不消费 `llvm.assume` 的 `"cold"` bundle。
+**前提在本工具链（LLVM 20.1.8，实测 2026-12-08）上未成立：** 该版本不消费 `llvm.assume` 的 `"cold"` bundle。
 - 源码：`lib/Analysis/BranchProbabilityInfo.cpp` 的冷块判据是“块内存在带 `cold` 函数／callsite 属性的
   调用”；LLVM 20 里 `"cold"` bundle 的唯一去处是 `lib/Transforms/Utils/AssumeBundleBuilder.cpp` 的
   `isUsefullToPreserve`（知识保留清单），没有布局消费者。
@@ -167,10 +167,9 @@ sub-block 写进该站点自己的 `z_call` payload（`Sema.attachZCallCleanup`�
 
 **判据（不按“谁造的 label”分类）：** 冷目标必须只有一个入口且该入口就是这条冷边，等价于“per-occurrence
 AIR body label 且不是 loop body”。
-- label 来源不止 continuation：`FlatPlan.build` 给每个 AIR body 出现一个 label（`:124`）、每个 body
-  container 一个 join label（`:145`）、每个挂起点一个 continuation label（`:151`）；emitter 另有
-  done/yield（`:220/222`）、每站点 yielded-edge（`:671`）、loop-switch head（`:786`）、局部续点（`:1143`），
-  以及 guard/gate 自己追加的臂 body。所以“上游 body vs pass 造”读不出来。
+- label 来源不止 continuation：`FlatPlan.build` 给每个 AIR body 出现一个 label、每个 body container 一个
+  join label、每个挂起点一个 continuation label；emitter 另有 done/yield label、每站点 yielded-edge、
+  loop-switch head、局部续点，以及 guard/gate 自己追加的臂 body。所以“上游 body vs pass 造”读不出来。
 - 但 pass 目前发 `.cold` 只有三处，目标全是 per-occurrence body：`emitCondBrArm`（源码 hint，含
   if/and/or/orelse/catch/while/for 的臂）、`emitTryArm`（`try_cold` 的 else 臂）、`emitDriveGuard`（失败
   臂）。`BodyTree.addBody` 每次出现一个新 id → 单入口由构造保证。cancel guard 用 `.unlikely`，目标可能
@@ -186,8 +185,8 @@ AIR body label 且不是 loop body”。
    `has_op_bundle_cold` 写出路径；`src/codegen/llvm.zig` 的 `airCondBr`／`airSwitchBr`／`lowerTry` 调用点不
    变。验证：`print<block-freq>` 块频、`llc` 汇编块序、产物尺寸；`work/gates/check-branch-hint.py` 现在
    数的是 bundle（并钉着“展平后的 cold 只剩权重”），要改成数 callsite 属性，`tests/zfn-branch-hint.zig`
-   的 lowered cold 期望同步。这是对**上游文件**的首次改动：按 `port-checklist.md` 加
-   `lib/std/zig/llvm/Builder.zig` 一行（改动面＋钉子），并更新 `fork-divergence.md` §2 的计数。
+   的 lowered cold 期望同步。这是 `lib/std/zig/llvm/Builder.zig` 首次进入上游改动面：按
+   `port-checklist.md` 加一行（改动面＋钉子），并更新 `fork-divergence.md` 的 §1 总账与 §2 分组计数。
 2. **让 cold 落到 label（`z_cond_br` 冷 prong）：** 不需要 AIR schema 变化——`airZCondBr` 遇 cold prong 把
    目标 label 记进 `FuncGen` 的集合，`airZLabel` 进入该块时发标记；自托管 x86_64 忽略。emitter 加
    “cold 目标必须是 per-occurrence body 且非 loop body”断言；cleanup body 的冷边若要利用，就把它的
@@ -215,9 +214,8 @@ yielded-edge／done／yield）一律不标。
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
 **术语：** `no-crossing` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
-`.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。它不能写成
-“entry-only”：那听起来是“在发射序的入口区域”，而一个文本上早早出现、却被循环回边重执行的读会因此被
-误收；判据是**流程上的切分**，不是位置。
+`.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
+切分**，不是文本位置：读在源码里写得早、却被循环回边重执行时，它仍跨了挂起点，不能进这一档。
 
 命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, abi_arg, frame_slot }` 发布（与 `AllocStorage.decidePlacement`
 同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
