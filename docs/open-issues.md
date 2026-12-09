@@ -273,6 +273,24 @@ case body；`branch-hints` 门加“marker 所在块 == case body label”的断
 `switch`，不是 `icmp`+`br` 链；`dispatch-shape` 或新门断言 lowered AIR 不出现由 `switch_br` 展开的
 `z_cond_br` 链；`z_switch_br` 的 case items/ranges/hints 原样进 `switch`。
 
+### cold 标记的记录与消费之间补断言（加固）
+
+**现状：** `FuncGen.cold_z_labels` 在 `airZCondBr` 记下冷目标的 label，`airZLabel` 打开该块时发
+`llvm.assume`。生效前提是“该 label 的 `z_label` 在 branch 之后才被发射”，今天由三个站点各自保证
+（`Emitter.emitCondBrArm`／`emitTryArm`／`emitCancelGuard` 都是先 append branch、再 `emitBody` 子体），
+但两处代码之间没有断言：将来谁把子体提前发射，标记就静默缺失，只有 `branch-hints` 钉住的形状会红。
+条目本身也不消费：`contains` 命中后不删，重复 label 会再发一条 assume（`EmittedBody` 拒绝重复 label，
+今天到不了，但那是另一条不变量在兜）。
+
+**做法：**（1）`airZLabel` 改用 `fetchRemove` 消费条目；（2）`airZCondBr` 记录前
+`alwaysAssert(!self.z_label_blocks.contains(label))`，把“记录晚于块创建”变成 fail-fast，
+`airZLabel` 的 docstring 同时补上 cold 标记这个例外（它今天写的是“No idempotence special
+case”）；（3）`work/gates/check-zcall-tail-cancel.py` 接受冷标记时，另一侧（continuation）仍要断言
+`.likely` 的权重，与 `check-branch-hint.py` 的 ordinary 对照对齐——今天只判“有标记即可”，权重丢了也绿。
+
+**验收：** 行为不变（只把静默路径变成断言）；`branch-hints`／`param-load`／`zcall-tail-cancel` 三门
+继续绿；keyword 子集跑 `branch try cancel` 即可（纯加固，不动 AIR 形状与帧版式）。
+
 ### loop switch re-dispatch 的直接分发（候选）
 
 **现状：** zfn 的 loop switch 头部用 `switch_br`（`z_switch_br` 落地后）做初始分发；`continue`
@@ -592,29 +610,33 @@ spawn 点报错。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `c61d5538aac7314436a1d3e89667e956c3ccc43e648e3099aec73b2af357dbf8`
+指纹 `01ab46df9a6735fff8b23b69c2c2e96be7476823addb1adbc92e5659bae26b18`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-09 收口）：cold 块级标记两步落地——`llvm.assume` 的 `"cold"` operand bundle 换成
-callsite `cold` 属性（LLVM 20 只消费后者）；`z_cond_br` 冷 prong 由 pass 的 per-occurrence body 断言 +
-`airZLabel` 在 label 入口发标记，shared `done_label` 仍走权重；cleanup body 的取消冷边升为 `.cold`。
-switch trampoline 由 label-based `z_switch_br` 统一 zfn 体 switch 的候选从源头消除（open 条目）。上一水线（2026-12-08）的 drive guard 失败臂改按
-safety mode 定型（`call panic; unreach`；后端无 `.panic_fn` 或 panic 声明缺失时退 `.trap`，与
-`Sema.safetyPanic` 同路；无 safety 时裸 `unreach`），三行决定表由 `test-unit` 的 `guardFailureArm`
-表钉住；`pc` 派发的越界臂仍是裸 `unreach`，注释写清它是编译器不变量而非 caller 可触发的 misuse。
-新增 `tests/resume-after-done-setrt.zig` 钉 `@setRuntimeSafety` 对该 guard 不生效。
+本水线（2026-12-09 注释同步）：源码注释与词表跟已落地的 cold 标记对齐——`Emitter.emitTryArm` 的
+try 冷臂、`Air.ZCondBr` 的载荷注、`glossary` 的 cancel guard 行。本次只改注释，行为不变，所以全量
+读数沿用上一指纹（报数口径 = 上一轮全量 + 本轮子集）。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug；`gates.sh --preflight` 24/24）。
-- Debug 全量：`./work/run-tests.sh` **815/815 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
-  `./work/run-unit.sh` **152/152 PASS**。
-- 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。其中 `mode-scope` 把两条 safety-only 用例
-  双向验过（Debug PASS、`-OReleaseFast` RUNFAIL）；`branch-hints` 数 callsite `cold` 属性，
-  `param-load` 与 `zcall-tail-cancel` 钉住 cleanup 冷边的新形状，`dispatch-shape` 仍绿。
+- 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**；`branch-hints`（callsite `cold` 属性）、
+  `param-load` 与 `zcall-tail-cancel`（cleanup 冷边）正是本次对齐的对象。
+- 矩阵：keyword 子集 `branch try cancel` **77/77 PASS**；未跑的模式不隐含通过。
 
-上一指纹 `84311afbece90e250195970b6b2245c296c8c64d7ed2953a2f8485d65b2cb2e6`（drive guard 失败臂
+上一指纹 `c61d5538aac7314436a1d3e89667e956c3ccc43e648e3099aec73b2af357dbf8`（cold 块级标记两步
+落地）的全量读数：`run-tests` **815/815 PASS**、`run-reject` **147/147 REJECT**、`run-unit`
+**152/152 PASS**、`gates.sh` **pass=60 red=0 skip=0**。实现要点：`llvm.assume` 的 `"cold"` operand
+bundle 换成 callsite `cold` 属性（LLVM 20 只消费后者）；`z_cond_br` 冷 prong 由 pass 的
+per-occurrence body 断言 + `airZLabel` 在 label 入口发标记，shared `done_label` 仍走权重；cleanup
+body 的取消冷边升为 `.cold`；switch trampoline 的 case body 落点仍是 open 条目（`z_switch_br` 候选）。
+
+再上一指纹 `84311afbece90e250195970b6b2245c296c8c64d7ed2953a2f8485d65b2cb2e6`（drive guard 失败臂
 定型）的全量读数：`run-tests` **815/815 PASS**、`run-reject` **147/147 REJECT**、`run-unit`
-**152/152 PASS**、`gates.sh` **pass=60 red=0 skip=0**。
+**152/152 PASS**、`gates.sh` **pass=60 red=0 skip=0**。实现要点：失败臂按 safety mode 定型
+（`call panic; unreach`；后端无 `.panic_fn` 或 panic 声明缺失时退 `.trap`，与 `Sema.safetyPanic`
+同路；无 safety 时裸 `unreach`），三行决定表由 `test-unit` 的 `guardFailureArm` 表钉住；`pc` 派发的
+越界臂仍是裸 `unreach`，注释写清它是编译器不变量而非 caller 可触发的 misuse；
+`tests/resume-after-done-setrt.zig` 钉 `@setRuntimeSafety` 对该 guard 不生效。
 
 未跑的面：`run-shape.sh`、`-OReleaseFast`／`-OReleaseSmall` 全量、`gates/sweep.sh`、
 `probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、帧字节与放置仪器，以及按需的
