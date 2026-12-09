@@ -1145,9 +1145,10 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
 /// continuation: the error arm has no consumer for the payload, and every consumer is emitted
 /// after this arm, so the continuation dominates them all. A set flag means the operand holds no
 /// error, so the continuation is the path that carries the value on. The branch keeps the source
-/// tag's hint: the success side is likely, and the error side is unlikely (or cold, which the
-/// backend downgrades to the same weight because a shared label has no block for the marker). The
-/// error path is a body that returns, so its delivery is the walk's usual `ret` rewrite.
+/// tag's hint: the success side is likely, and the error side is unlikely or cold. A cold error
+/// body's label carries the assume at its entry, and `assertColdLabelTarget` proves the target is
+/// a per-occurrence body, so the block has one incoming edge. The error path is a body that
+/// returns, so its delivery is the walk's usual `ret` rewrite.
 fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureChannel.Error!void {
     const lowered = self.plan.lowered_try_of.get(inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-try-lowered"));

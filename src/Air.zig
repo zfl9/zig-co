@@ -1410,11 +1410,11 @@ pub const ZLabel = struct {
 /// z-dialect `z_br` payload: a `ZLabel` alias, so one payload type serves both label-carrying
 /// instructions instead of two identical structs.
 pub const ZBr = ZLabel;
-/// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand =
-/// cond). `then_label`/`else_label` are label numbers assigned by the pass, the same space
-/// `ZLabel.id` draws from. `branch_hints` keeps the prong hints of the `.cond_br` the jump
-/// replaces; a jump the pass synthesizes states its own hint (`emitCancelGuard` marks the cancel
-/// prong `.unlikely` and the continuation `.likely`).
+/// z-dialect `z_cond_br` payload (stored in extra, passed via `pl_op.payload`; operand = cond).
+/// `then_label`/`else_label` are label numbers assigned by the pass, the same space `ZLabel.id`
+/// draws from. `branch_hints` keeps the prong hints of the `.cond_br` the jump replaces; a jump
+/// the pass synthesizes states its own hint: `emitCancelGuard` marks the cancel prong `.cold`
+/// when the arm owns a cleanup body and `.unlikely` otherwise, with the continuation `.likely`.
 pub const ZCondBr = struct {
     then_label: u32,
     else_label: u32,
