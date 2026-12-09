@@ -139,10 +139,11 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
 
 **边界：** 非 zfn body 的 pass 只展开 `@spawn`/`@resume`/`@cancel`，其余 AIR 原地保留；那里的
 `switch_br`/`loop_switch_br`/`switch_dispatch` 和普通 codegen（`airSwitchDispatch`/
-`lowerSwitchDispatch`）不动。普通 fn 的 lowered body 不出现任何 `z_*` 指令：`z_label`/`z_br`/
-`z_cond_br`（以及候选 `z_switch_br`）只允许在 zfn body，`TagSets`/
-`work/gates/check-tag-placement.py` 约束放置；`Air.isZFrontendTag` 兜底未展开的 `z_call`/
-`z_yield`/`z_task`/`z_spawn`/`z_resume`/`z_cancel`。只有 zfn body 被完整重写为扁平 CFG：
+`lowerSwitchDispatch`）不动。普通 fn 的 lowered body 不出现任何 `z_*` 指令（frontend + inserted）：`z_label`/`z_br`/
+`z_cond_br`（以及候选 `z_switch_br`）只允许在 zfn body；`z_switch_br` 落地时加进
+`Air.isZInsertedTag`，AIR boundary check 的普通 fn 检查用该集合而不是硬编码三标签，不能漏；
+`TagSets`/`work/gates/check-tag-placement.py` 约束放置；`Air.isZFrontendTag` 兜底未展开的
+`z_call`/`z_yield`/`z_task`/`z_spawn`/`z_resume`/`z_cancel`。只有 zfn body 被完整重写为扁平 CFG：
 `z_label`/`z_br`/`z_cond_br`/`z_switch_br` + 原有 `ret`/`unreach`/`trap`；不得残留
 `switch_br`/`loop_switch_br`/`switch_dispatch`（也不得残留 `br`/`cond_br`/`switch`/`loop`/
 `repeat`）。
@@ -166,7 +167,8 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
 因此 lowered body 的控制流 tag 还不是全 z*：user switch/loop switch/entry PC dispatch 仍是
 `switch_br`；loop re-dispatch 已经是 `z_br`；`switch_dispatch` 不在 z lowered body 里。普通 fn 的
 lowered body 目前已经满足无 `z_*`（`TagSets`/`check-tag-placement.py` 约束；`Air.isZFrontendTag`
-兜底）；zfn 还差这三处 `switch_br`。
+兜底）；`z_switch_br` 落地时加进 `isZInsertedTag`，否则普通 fn 的 no-z_* 检查会漏。zfn 还差这三处
+`switch_br`。
 
 **候选（用户同意方向，未实现）：** 新增 label-based `z_switch_br`（`z_cond_br` 的多路版），让 zfn
 lowered body 的**开关主体**走同一个 tag：
@@ -222,7 +224,9 @@ label、hint 袋；可复用 `SwitchBr.Case` 的 items/ranges 与 hint 编码）
 标记）；
 `TagSets`、`Air.print`、`types_resolved`、`Liveness`、`Legalize`、`EmittedBody.check`/walk 的终结子/
 容器表；`TagSets`/`isZInsertedTag` 把 `z_switch_br` 归为 z-inserted，`work/gates/
-check-tag-placement.py` 断言它只出现在 zfn body；`InstSchema`/`AllocStorage`/`FailureChannel`/`PlacementAudit`/`BodyPipeline` 的
+check-tag-placement.py` 断言它只出现在 zfn body；AIR boundary check 的普通 fn no-z_* 用
+`Air.isZFrontendTag`/`Air.isZInsertedTag`，`z_switch_br` 加进 `isZInsertedTag` 后自动覆盖（不要另写
+硬编码三标签）；zfn 的 allowlist 显式列 `z_switch_br`；`InstSchema`/`AllocStorage`/`FailureChannel`/`PlacementAudit`/`BodyPipeline` 的
 `switch_dispatch` 形态保留（源 tag/普通函数 codegen）；`Emitter.emitSwitchDispatch` 的 z 改写保留；
 普通函数的 `airSwitchDispatch`/`lowerSwitchDispatch` 不动；direct re-dispatch 及其
 `switch_dispatch_info` 键见单独候选；`z-spec.md` 的跳转拼写
@@ -255,8 +259,9 @@ labels 直接进 `switch`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注�
 三处 `switch_br` 是预期红，`z_switch_br` 落地后转绿；zfn lowered body 的控制流 tag 只有
 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，出口只有 `ret`/`unreach`/`trap`；不再
 出现 `switch_br`/`loop_switch_br`/`switch_dispatch`（也不出现 `br`/`cond_br`/`switch`/`loop`/
-`repeat`）；普通 fn 的 lowered body 无 `z_*`，`z_switch_br` 只出现在 zfn body，`tag-placement`/
-`check-tag-placement.py` 绿；非 zfn body 的普通 AIR 不变；
+`repeat`）；普通 fn 的 lowered body 无 `z_*`（frontend + inserted，含 `z_switch_br`；用
+`isZFrontendTag`/`isZInsertedTag` 检查，不硬编码），`z_switch_br` 只出现在 zfn body，
+`tag-placement`/`check-tag-placement.py` 绿；非 zfn body 的普通 AIR 不变；
 `switch_dispatch` 本来就不在 z lowered body（源 tag 已改写成 `z_br` head）；普通函数的
 `switch_dispatch` codegen 不变；entry PC dispatch、user switch、loop switch 三条路径各有一条
 `z_switch_br`；loop re-dispatch 保持 `z_br` 回 head；`store_filled`（无 store、有 head load）/
