@@ -30,6 +30,7 @@
 | 每任务请求字节（头＋帧＋size-class） | **41.33／57.04（二次幂）／56.28（glibc）** | 2026-12-06，`36f10d75`，1,420 帧；头 `alloc_align` 已落地为 u16。与 2026-11-06 的 647 例口径不同，不能直接相减 |
 | 宽体 `zfn` 编译时间（仅这两个形状） | arms-400 **2.79／3.16 s**；seq-400 **2.82／2.88 s** | 2026-10-18，`1fc4a77b`；全新 cache、`-fno-emit-bin`，同形 ordinary 对照约 2.53 s |
 | 直接 `zcall` 的 caller 形状 | **AIR 57 条／513 B，优化前 IR 24 条** | 2026-11-08，`93edc616`，`tests/zcall-param-frame-transfer.zig`；修前快照见 §2.12／§2.20 |
+| 块级 cold 标记（callsite `cold` + `z_label` 落点） | `ordinary_cold_if` 冷块 **0.058823**（父 1.0）；`hinted_cold_if` 冷 label **0.029411**（父 0.5）；旧 bundle **0.5**（无效果），过渡权重 **0.00024988** | 2026-12-09，`892123fa`，Debug，`tests/zfn-branch-hint.zig`，`opt-20 -passes='print<block-freq>'`；帧版式不变；汇编块序与产物尺寸未单独重测（二阶） |
 | 放置与读回 census | `call-result-placement` **438／85／281／72**（total／direct／stack／frame）；`call-result-load` **332／491／385**（行／uses／loads）；`spill-load`（现 `register-value-load`）**347／440／390**；`payload-load`（现 `resume-value-load` 的 direct 半边）**25／30／29**；`param-load-placement` **24 preheader／30 prologue**（逐 reader 的旧口径，见上方事件名注记） | 2026-11-29，`67b3d17c`，750 例，Debug；事件名取当时拼写，现行名见上方注记；门 `call-result-load`／`register-value-load`／`resume-value-load`／`param-load` 逐例钉住（当时门名 `spill-load`／`payload-load`）；判词见 `maintenance.md` 与 `closed-issues.md` |
 | `hasCycleWithinDrive` 查询成本 | **1976 次查询／1362 个函数体／35,178 个节点访问**，744 例 | 2026-11-29，`56685816`，Debug；每体 median 1、max 64，不是编译热点，强连通分量表无收益 |
 | 低优化 IR 的槽位 load 普查（pre-opt） | **7,684 loads／6,245 行**（frame 3,844／alloca 1,332／other 2,508；无读者 load 1,480） | 2026-12-06，`36f10d75`，808 个模块／1,417 个 lowered zfn，Debug；`slot-load-census.py` 的 CAST 正则缺捕获组曾让此行无法测（`919ce6e0` 修复）；`other` 是工具无法归根的指针形状，不等于浪费 |
@@ -129,7 +130,7 @@
 | RSS／任务（200k 同时存活） | 二次幂类：minimal 32／medium 64／big 2048；glibc 47／47／1071；GPA-Debug 131／163／2148 | 请求字节 25／40／1056；大帧的 size-class 取整远大于任何帧版式收益 |
 | 语料内存 | 1,420 帧，请求 **41.33 B**，二次幂 **57.04 B**，glibc **56.28 B**；padding 3.4 B/帧（地板 2.8、可回收 0.6） | locals 进帧 1,164／10,992（10.6%）；register-value direct 9,062／9,411（96.3%）。帧版式重排收益仍 ≤4% |
 | 编译期静态量 | 形状矩阵 7272／11682／4321；低优化 IR 7,684 loads（frame 3,844／alloca 1,332／other 2,508） | `pc` 每 lowered zfn 恰好一条 load（1,417 条）；`other` 是工具无法归根的指针，不是已证实的浪费 |
-| LLVM 边界 | 跨 `-M` 的 `zcall` 子调用仍被内联，仅首驱保留一次 `comp` 调用；strip 与 ReleaseSmall 下 zfn 调试记录消失，加记录前后 `-fstrip`／ReleaseSmall 整个二进制逐字节相同、Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同（§2.61） | `noalias`、含挂起点的自然环、cold 块级落点三个"不做"裁定的重开判据不变 |
+| LLVM 边界 | 跨 `-M` 的 `zcall` 子调用仍被内联，仅首驱保留一次 `comp` 调用；strip 与 ReleaseSmall 下 zfn 调试记录消失，加记录前后 `-fstrip`／ReleaseSmall 整个二进制逐字节相同、Debug／ReleaseSafe／ReleaseFast 的 `.text`／`.eh_frame` 逐字节相同（§2.61） | `noalias`、含挂起点的自然环两个"不做"裁定的重开判据不变；cold 块级落点已落地为 callsite 属性 + `z_label` 标记（switch trampoline 的 case body 残项见 `open-issues.md`） |
 
 发布档矩阵与在账 bug 不重复在本行记数：Debug 808/808、ReleaseFast 807/808、
 ReleaseSmall 与 `-OReleaseFast -fstrip` 各 804/808，三条真红已经进入 `tests-bug/`。

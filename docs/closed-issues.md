@@ -179,14 +179,6 @@ root 帧占可观察比重，且它们不能在用户侧改用指针／`ctx` 消
 
 **重开判据：** 真实负载（一次 drive 内多轮、条件挂起）测得可追的墙钟回退，并给出同机配对读数；或语料出现净收益 >0 且每 drive 多轮的常态形状。**只认墙钟与配对读数，不认静态条数**。
 
-### zfn 内的 `@branchHint` 的 prong 落点
-
-**判词与依据：** **不做：`cold` 的块级 per-edge 落点。** `likely`／`unlikely`／`unpredictable` 以 `!prof` 权重保留。`cold` 的块级标记是 `llvm.assume` bundle，只有“仅被该边进入”的块才能承载：master `switch_br` 每 case 一个块，带得完整；扁平化的 `z_cond_br` 指向的 `z_label` 入口块被所有同名跳转共享，而后端没有单前驱证明，挂上去会把无关路径一起标冷。扁平侧的冷方向不丢：`airZCondBr` 把 `then_cold`／`else_cold` 降级为边权重（冷 prong 1、另一侧 2000），边级信息挂在共享块上安全；代价是丢掉冷块布局与 `cold` assume，不是丢掉“哪条边极不可能”。
-
-要正确落点得加 per-edge thunk 块＋inserted tag，或 pass 侧前驱证明＋载荷位；收益是冷块布局，不是正确性。边界与理由在 `work/gates/check-branch-hint.py` 的 docstring，形状钉在 `tests/zfn-branch-hint.zig`（`hinted_cold_if`／`hinted_both_cold_if`／`hinted_try_cold` 钉住降级方向，wide switch 钉住仍能承载 bundle 的 master switch），手工工具 `check-branch-hint.py` 读 pre-opt IR。
-
-**重开判据：** 上游给 `cond_br` 的边提供块级落点，或本 pass 愿意付 per-edge thunk 块＋前驱证明的代价并给出同机读数，或语料出现只有 `z_cond_br` 上的 cold prong 的常态形状。“反正只是个提示”不算重开理由。
-
 ## 帧槽与 load 放置
 
 ### 帧内槽位复用（多个槽共享同一段帧字节）
