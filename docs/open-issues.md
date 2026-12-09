@@ -217,11 +217,13 @@ yielded-edge／done／yield）一律不标。
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
 切分**，不是文本位置：读在源码里写得早、却被循环回边重执行时，它仍跨了挂起点，不能进这一档。
 
-命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, machine_arg, frame_slot }` 发布（与 `AllocStorage.decidePlacement`
+命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, machine_arg, frame_arg }` 发布（与 `AllocStorage.decidePlacement`
 同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
 `zfn_frame_types` 同批）——用一个三态枚举发布，就不必再另立一个取反的布尔（`!no_crossing` 这种双重
-否定在用例处很难读）。档名取 `machine_arg`（机器实参），与本节的正文同词：`ABI` 在本仓已指 zfn 的
-三个隐藏参数（`task`/`frame`/`result`），参数通道不借这个词；`native` 会与 native target 混淆。散文里叫
+否定在用例处很难读）。三档都是**传递路径**名：`machine_arg` 走机器实参列表，`frame_arg` 走
+`frame.params` 的一个槽（槽本身仍叫 param slot，`_slot` 继续只表示版式单元）。`machine` 与本节的正文
+同词；`ABI` 在本仓已指 zfn 的三个隐藏参数（`task`/`frame`/`result`），传递路径不借这个词，`native` 会与
+native target 混淆；`frame_slot` 这个拼法在源码里已被 `SpillAnalysis.frame_slot_type_ids` 占用。散文里叫
 “走 `frame.params` 路径”或“走机器实参路径”，不用“通道”（那个词在 `FailureChannel` 里已归失败报告）；
 `no-route` 与 `no-crossing` 构成对仗：前者不占任何传递路径，后者不跨挂起。
 
@@ -329,7 +331,7 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 **改动面（四块，缺一块就跑不起来）：**
 
 1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布 `ParamPassing`
-   （`no_route`／`machine_arg`／`frame_slot`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
+   （`no_route`／`machine_arg`／`frame_arg`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
    （`CallSite.decode` 的 `ensureFuncBodyUpToDate` 之后）。
 2. **lowered 签名**：三个隐藏参数之后追加“走 `machine_arg` 的用户参数”（按声明顺序）；`callconv(.zroot)`
    的 zfn 恒不产生任何 `machine_arg`（见下文裁定）。
@@ -405,8 +407,8 @@ spawn 点报错。
   `zcall` 的判定与折叠照常发生（见「纯尾 `zcall` 的站点折叠」条）。
 - **`zcall` 不看 cc**：`.zroot` 只标 task 入口资格，不限制这个 zfn 作为别的 zfn 的 callee；`zcall` 只
   按 callee 发布的 `ParamPassing` 事实决定实参走哪条通道（`.zroot` 的 callee 要有 erased 3 参入口，
-  因此它的参数全是 `frame_slot`）。它的 lowered body 与帧照旧发布。
-- **`ParamPassing.decide`**：`.zroot` 的 zfn 恒不产生 `machine_arg`（它的每个占槽参数都是 `frame_slot`，
+  因此它的参数全是 `frame_arg`）。它的 lowered body 与帧照旧发布。
+- **`ParamPassing.decide`**：`.zroot` 的 zfn 恒不产生 `machine_arg`（它的每个占槽参数都是 `frame_arg`，
   因为它只能有 3 参入口）——这条只看 cc，与它的 body 读集无关。
 - **`isZFn` 仍是唯一 zfn 判别位**：cc 是正交的角色标记，不得拿 cc 当 zfn 谓词（也不另建旁表）。
 - **不变的面**：`TaskHead`／`TaskSpawn`／`TaskDrive`／`@Task()` 的统一性、spec §3 的三参描述。
@@ -427,7 +429,7 @@ spawn 点报错。
    应保持绿；先做它，后面那个大 diff 就不会混进语料迁移的噪声。
 2. **只读地发布 `ParamPassing`**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填 `ParamPassing`
    → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… state=…` 日志与对其计数的
-   门（形状比照 `param-load` / `check-param-load.py`）。此刻所有占槽参数仍是 `frame_slot`，功能零变化，
+   门（形状比照 `param-load` / `check-param-load.py`）。此刻所有占槽参数仍是 `frame_arg`，功能零变化，
    但它**就是普查读数**（多少参数是 no-crossing、能省多少 B 与多少 store），也是回退点。
 3. **签名与站点（第一次真实功能变化）**：`FrameSignature` 追加机器参数 → `FrameLayout` 与
    `paramSlotFieldAt` 跳过 `machine_arg` → `CallSite.appendUserParamStores` 跳过 → prologue 从机器实参
@@ -457,8 +459,8 @@ spawn 点报错。
 
 | 位置 | 现状 | 改动 |
 |---|---|---|
-| `iterateParamTypes`（`zig_index = hidden_start`） | 丢掉全部用户参数 | 改为逐参判定：`frame_slot` 丢（同今天的 `no_bits` 臂）、`machine_arg` 留 |
-| `FuncGen.airArg`（`z_arg_ordinal` 步进） | 前导用户参数 -> 造 `undef`；隐藏三参 -> 真 LLVM 实参 | 按同一谓词：`frame_slot` 仍 `undef`，`machine_arg` 取 `self.args[…]` |
+| `iterateParamTypes`（`zig_index = hidden_start`） | 丢掉全部用户参数 | 改为逐参判定：`frame_arg` 丢（同今天的 `no_bits` 臂）、`machine_arg` 留 |
+| `FuncGen.airArg`（`z_arg_ordinal` 步进） | 前导用户参数 -> 造 `undef`；隐藏三参 -> 真 LLVM 实参 | 按同一谓词：`frame_arg` 仍 `undef`，`machine_arg` 取 `self.args[…]` |
 | 发出的 call 的实参顺序 | `(task, frame, result)` | `(machine_arg…, task, frame, result)`（与原型同序）；`Emitter.emitChildCall` 与站点 setup 改；root 无 `machine_arg` ⇒ `TaskSpawn` 不变 |
 | `z_hidden_llvm_args[]` 采集与 `assert(count == 3)` | 采集隐藏三参的 LLVM 实参序号 | 不变：它只计隐藏三参，序号自动后移 |
 | `addZfnHiddenParamAttrs`／`assertHiddenRegionsStayTyped` | 接受三个 LLVM 实参序号 | 不变（全按传进来的号） |
@@ -468,7 +470,7 @@ spawn 点报错。
 | `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `machine_arg`（`.zroot` 只看 cc） |
 
 **结论（审计层面）：** 这条不变量不需要推翻，只需把“**窄化掉全部用户参数**”改成“**窄化掉
-`frame_slot` 的用户参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig
+`frame_arg` 的用户参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig
 参数空间”而自动跟随。
 
 **裁定（用户裁定，2026-12-08）：取窄化方案。** 三种形态放在三条轴上比：
@@ -476,7 +478,7 @@ spawn 点报错。
 | 形态 | 机器参数寄存器 | `frame.params` 字节 + store/load | 跨模块事实 |
 |---|---|---|---|
 | 固定三参（今天的基线，不是选项） | 最小（恒 3） | 最大：每个占槽参数 1 槽 + 1 store + ≥1 load | 无 |
-| **窄化（取此条）** | ∝ `machine_arg` 数 | ∝ `frame_slot` 数（`no-crossing` 的参数归零） | `machine_arg` 每参一档 + 一个计数的门 |
+| **窄化（取此条）** | ∝ `machine_arg` 数 | ∝ `frame_arg` 数（`no-crossing` 的参数归零） | `machine_arg` 每参一档 + 一个计数的门 |
 | 全量机器实参（不窄化） | ∝ **全部用户参数**（每次 resume 那条 call 也要为它们占 `undef` 位） | 只 ∝ 跨挂起参数（store 移到 callee 的 entry 臂） | 无 |
 
 窄化与全量在**内存轴**上等价（`no-crossing` 的参数两边都是 0 槽 0 store/load），差别在**寄存器轴**：
