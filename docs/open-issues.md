@@ -146,8 +146,9 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
   else 是 `unreach`。
 - loop re-dispatch：源 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写为 store 下一个操作数
   + `z_br` 到 head（`store_filled` 时只发 `z_br`，零位操作数无 store）；z lowered body 里没有
-  `switch_dispatch`。普通函数的 `switch_dispatch` 才走 codegen 的 `airSwitchDispatch`/
-  `lowerSwitchDispatch`（comptime 直接 br / jump table / switch 到 case 块）。
+  `switch_dispatch`。`store_filled` 和零位这两条已经实现，`z_switch_br` 改造不得移除。普通函数的
+  `switch_dispatch` 才走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`（comptime 直接 br /
+  jump table / switch 到 case 块）。
 - `switch_br` 的 case body 是内联体，不能以 label 为目标，所以每个 case 都有一条 `z_br` 接缝；到
   LLVM 层就是 `Case` 块 → `z_br` 目标块的蹦床，cold 标记停在蹦床上。
 
@@ -160,9 +161,9 @@ lowered body 的**开关主体**走同一个 tag：
   `label`（+ hint），else = `label`；case body 仍是 `.case_body`/`.switch_else_body` 的 label；
 - entry PC dispatch：`FrameLayout.emitEntryDispatch` 发 `z_switch_br`，case 标签就是 entry label 和
   各 continuation label，else 是一个只含 `unreach` 的 `z_label`；
-- loop re-dispatch：当前已是 store + `z_br` head（`switch_dispatch` 源 tag 已被改写）；候选可选地把
-  这个 `z_br` 换成 `z_switch_br`，复用 head 的 case 标签，保留普通 codegen `lowerSwitchDispatch` 的
-  direct dispatch 优化；不改也已经是 z*。`switch_dispatch` 是上游/普通函数的 tag，保留；普通函数的
+- loop re-dispatch：当前已是 store + `z_br` head（`switch_dispatch` 源 tag 已被改写）；
+  `store_filled` 跳过 store、零位操作数无 store 这两条已实现，必须保留；direct `z_switch_br` 分发是
+  单独的候选条目，不属于本条的必需范围。`switch_dispatch` 是上游/普通函数的 tag，保留；普通函数的
   `airSwitchDispatch`/`lowerSwitchDispatch` 不动。
 
 这样 AIR 层没有“内联 case 体 → child label”的接缝，codegen 的 case block 直接是
@@ -184,16 +185,16 @@ emitter 仍把它们降成 `z_br`/`z_label`。
 `z_label` + 回边（无专用 `z_loop` tag），`continue`/`break` 是边。`z_call`/`z_yield` 是挂起点，
 `@spawn`/`@resume`/`@cancel` 是同步驱动原语，不在终结子集合里；`zfor` 是源级循环，其 AIR 仍是
 `zcall` + 边。zfn lowered body 的 user switch、loop switch、entry PC dispatch 统一为 `z_switch_br`；loop
-re-dispatch 是 `z_br` 回 head（可选 `z_switch_br` direct）；`switch_dispatch` 是源/普通函数 tag，已被
-z 路径改写，不在 lowered body。控制流 tag 集合是 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`。
+re-dispatch 保持 `z_br` 回 head（direct `z_switch_br` 版本见单独候选）；`switch_dispatch` 是源/普通函数
+tag，已被 z 路径改写，不在 lowered body。控制流 tag 集合是 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`。
 
 **为什么不是其他方案：** `airSwitchBr` 的 coalescing 只有 ~20 行，但只覆盖“单跳 case 体”，且保留
 `switch_br`+`z_br` 双层模型；`Air.ZLabel.cold`/`z_br` hint 只移动标记，蹦床还在；把 child body
 内联进 `switch_br` 的 case 切片会把 switch lowering 和 emitter 的 body walk 缠在一起。entry PC
 dispatch 是 `switch_br`；loop re-dispatch 在 z 路径已经是 `z_br` 回 head（普通函数的
-`switch_dispatch` 才走 `lowerSwitchDispatch` 的 direct dispatch），候选可选地把它换成 `z_switch_br`
-保留 direct dispatch。统一成 `z_switch_br` 后 codegen 只有一条 switch 路径、cold 标记只有一条落点，
-也顺手满足“lowered body 全 z*”的边界。`switch_br` 不用 `z_cond_br` 链/决策树 desugar：语义上可以，但会退化成 O(N)/O(log N)
+`switch_dispatch` 才走 `lowerSwitchDispatch` 的 direct dispatch），direct `z_switch_br` 版本见单独
+候选，本条保持 `z_br` head。统一成 `z_switch_br` 后 codegen 只有一条 switch 路径、cold 标记只有一条
+落点，也顺手满足“lowered body 全 z*”的边界。`switch_br` 不用 `z_cond_br` 链/决策树 desugar：语义上可以，但会退化成 O(N)/O(log N)
 比较，丢掉 `switch`/jump table/范围/权重，`switch_br` 一律换 `z_switch_br`。`switch_dispatch` 可以
 用 `z_br` 回 head（语义等价，但会重跑 head 的 switch）；候选选择 `z_switch_br` 重发同一组 case
 标签，保留 direct dispatch 并统一形状。
@@ -201,15 +202,15 @@ dispatch 是 `switch_br`；loop re-dispatch 在 z 路径已经是 `z_br` 回 hea
 **落地清单（候选）：** `src/Air.zig` 新 tag + `ZSwitchBr` 载荷（case items/ranges + label、else
 label、hint 袋；可复用 `SwitchBr.Case` 的 items/ranges 与 hint 编码）；`AirWriter.appendZSwitchBr`；
 `Emitter.emitSwitch`（`switch_br`/`loop_switch_br`/folded 三条）；`FrameLayout.emitEntryDispatch`
-（PC switch；else 的 `unreach` 放进一个 `z_label`）；`Emitter.emitSwitchDispatch`（loop
-re-dispatch；`switch_dispatch` 退场）；`src/codegen/llvm.zig` `airZSwitchBr`（case blocks =
-`getZLabelBlock(label)`；复用 `lowerSwitchDispatch`/jump table/loop switch/权重；cold labels →
-`cold_z_labels`；`airZLabel` 发标记）；`switch_dispatch_info` 改以 head 的 `z_switch_br` 为键；
+（PC switch；else 的 `unreach` 放进一个 `z_label`）；`Emitter.emitSwitchDispatch` 保持现有的 store/`store_filled`/零位/`z_br` head 行为（本条不改）；
+`src/codegen/llvm.zig` `airZSwitchBr`（case blocks = `getZLabelBlock(label)`；复用
+`lowerSwitchDispatch`/jump table/loop switch/权重；cold labels → `cold_z_labels`；`airZLabel` 发
+标记）；
 `TagSets`、`Air.print`、`types_resolved`、`Liveness`、`Legalize`、`EmittedBody.check`/walk 的终结子/
 容器表；`InstSchema`/`AllocStorage`/`FailureChannel`/`PlacementAudit`/`BodyPipeline` 的
 `switch_dispatch` 形态保留（源 tag/普通函数 codegen）；`Emitter.emitSwitchDispatch` 的 z 改写保留；
-若采用 direct re-dispatch，`switch_dispatch_info` 以 head 的 `z_switch_br` 为键，普通函数的
-`airSwitchDispatch`/`lowerSwitchDispatch` 不动；`z-spec.md` 的跳转拼写
+普通函数的 `airSwitchDispatch`/`lowerSwitchDispatch` 不动；direct re-dispatch 及其
+`switch_dispatch_info` 键见单独候选；`z-spec.md` 的跳转拼写
 清单（若仍列 `z_label`/`z_br`/`z_cond_br`）；`port-checklist.md` 的 `src/Air.zig` 行与
 `fork-divergence.md`；门 `air-data`/`walk`/`tag-placement`/`dispatch-shape`/`branch-hints`。
 `zTerminatorFollowedByLabel` 的 arm 列表加 `z_switch_br`，`work/gates/check-terminator-arms.py` 的
@@ -222,16 +223,42 @@ labels 直接进 `switch`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注�
 
 **验收：** 帧版式/行为不变；`run-tests`/`run-reject`/`run-unit`/`gates` 全绿；lowered body 的控制流
 tag 只有 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，不再出现 `switch_br`/`loop_switch_br`；
-`switch_dispatch` 本来就不在 z lowered body（源 tag 已改写成 `z_br` head；若采用 direct re-dispatch，
-则是 `z_switch_br`）；普通函数的 `switch_dispatch` codegen 不变；entry PC dispatch、user switch、
-loop switch 三条路径各有一条 `z_switch_br`；loop re-dispatch 是 `z_br` 回 head（可选 `z_switch_br`
-direct）；新钉子覆盖 zfn switch 的冷 case/else、loop switch、零位 folded switch：cold marker
+`switch_dispatch` 本来就不在 z lowered body（源 tag 已改写成 `z_br` head）；普通函数的
+`switch_dispatch` codegen 不变；entry PC dispatch、user switch、loop switch 三条路径各有一条
+`z_switch_br`；loop re-dispatch 保持 `z_br` 回 head；`store_filled`/零位路径的现有测试/门继续绿
+（不得退化）；direct 版本见单独候选；新钉子覆盖 zfn switch 的冷 case/else、loop switch、零位 folded switch：cold marker
 的块是 case body 的 `z_label`，IR 里没有 `Case`/`Default` trampoline；`print<block-freq>` 冷块在
 case body；`branch-hints` 门加“marker 所在块 == case body label”的断言；`z_switch_br` 后的
 `z_label` 通过 `zTerminatorFollowedByLabel`，`check-terminator-arms.py` 绿；`z_switch_br` 块尾是
 `switch`，没有多余的 `br`。IR 形状钉子：多 case 的 zfn switch（source/entry/loop）在 LLVM IR 里是
 `switch`，不是 `icmp`+`br` 链；`dispatch-shape` 或新门断言 lowered AIR 不出现由 `switch_br` 展开的
 `z_cond_br` 链；`z_switch_br` 的 case items/ranges/hints 原样进 `switch`。
+
+### loop switch re-dispatch 的直接分发（候选）
+
+**现状：** zfn 的 loop switch 头部用 `switch_br`（`z_switch_br` 落地后）做初始分发；`continue`
+对应的源 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到
+head，head 从槽位 load 后重新 switch。两条优化已经实现，必须保留：
+- `store_filled`：callee 已把结果写进槽位，store 跳过，只发 `z_br` head；
+- 零位操作数：无槽位/无 store，只发 `z_br` head（head 的 fold 决定 case）。
+
+普通函数的 `switch_dispatch` 走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`，已经有 direct
+dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blocks；z pass 目前没有用这条路径。
+
+**候选（未实现）：** `z_switch_br` 落地后，把 z pass 的 `z_br` head 换成 `z_switch_br` 直接分发：
+- 非 `store_filled`：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
+- `store_filled`：不 store，从槽位 load 出 dispatch 值，做 `z_switch_br`；
+- 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch；
+- `switch_dispatch_info` 以 head 的 `z_switch_br` 为键，复用 `lowerSwitchDispatch`/jump table/权重；
+- case 标签直接是 case body 的 `z_label`，去掉 `Case` trampoline；cold 标记落在 case body。
+
+**不做什么：** 不改普通函数的 `airSwitchDispatch`/`lowerSwitchDispatch`；不把 `switch_dispatch` 从
+`Air.Inst.Tag` 删除（普通函数仍用）；不把 switch 改成 `z_cond_br` 比较链（硬约束）；不移除
+`store_filled`/零位操作数的现有优化。
+
+**验收：** `store_filled`/零位路径的现有测试/门继续绿；direct re-dispatch 的 LLVM IR 是
+`switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
+`run-unit`/`gates` 全绿；帧版式/行为不变。
 
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
