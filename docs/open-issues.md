@@ -72,8 +72,9 @@ pass 内正例。
 关键字、不加内置函数，也不在注册处标记（否决理由见 `closed-issues.md` 的「在声明处标记 zfn 内联」
 条）。折叠 = 把该站点 callee 的 body 并入 caller、消掉那条 `z_call`。
 
-**判据：** ① caller body 的唯一 z 元素是一条 `zcall`，无 `zfor`、无 `@yield`；② 该站点是 body 最终
-`ret` 的操作数；③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
+**判据：** ① caller body 的唯一**挂起类** z 元素是一条源码 `zcall`，无 `zfor`、无 `@yield`（`zfor` 的
+隐式 `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数）；② 该站点是 body 最终 `ret` 的操作数；
+③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
 ④ callee 是 comptime 已知的直接调用（**形状不限**：leaf、compositor，站点数不限）；⑤ callee 的 UserRet 与
 caller 的返回类型 `.eql`（Sema 侧判）。
 
@@ -82,18 +83,24 @@ caller 的返回类型 `.eql`（Sema 侧判）。
 `is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，折叠后会在返回 error 值时跑）。⑤ 是类型
 同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，`error{OOM}!T` → `anyerror!T`），
 `ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，那类站点今天带 guard。站点之前的
-同步代码不受限制——实参与上下文预处理正是这类 body 的用途。
+同步代码不受限制——实参与上下文预处理正是这类 body 的用途。前缀里可以有 `@spawn`／`@resume`／`@cancel`／
+`@task` 这些同步驱动原语（不产生挂起点，`@task` 只是当前隐藏 task 指针参数的占位），红线只有不能再有
+第二个挂起点。
 
-**callee 形状不限的原因：** 站点是被**替换**掉的，不是与 callee 并存，所以合并体的 z 元素集合就是 callee
-的全部 z 元素，而 callee 自己已通过 §1.1 的分类约束 ⇒ 不可能出现混用；**caller 的类变成 callee 的类**
-（leaf⇒leaf、compositor⇒compositor）。两条工程注意：折叠站点的 `recordZCallEdge` 必须保留（它使记录图
-成为帧嵌入图的超集，环检测与自递归尾 wrapper 的 “recursive zfn” 诊断无需新逻辑）；`z_tail_zcall` 要跟着
-**当前正在分析的 body** 保存/恢复（inline 期间 `sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体
-因此会自然折到不动点。
+**callee 形状不限的原因：** 站点是被**替换**掉的，不是与 callee 并存，所以合并体的挂起类 z 元素集合就是
+callee 的全部挂起类 z 元素（前缀的 `@spawn`／`@resume`／`@cancel`／`@task` 是同步驱动原语，照常留在
+合并体里），而 callee 自己已通过 §1.1 的分类约束 ⇒ 不可能出现混用；**caller 的类变成 callee 的类**
+（leaf⇒leaf、compositor⇒compositor）。折叠对 callee 透明：callee 的 body、帧类型与调用约定都不变，改写
+的是 caller 的 body；callee 自己的 lowered body 照旧发布，仍可作 `@spawn` 目标或被别的站点调用。两条工程
+注意：折叠站点的 `recordZCallEdge` 必须保留（它使记录图成为帧嵌入图的超集，环检测与自递归尾 wrapper 的
+“recursive zfn” 诊断无需新逻辑）；`z_tail_zcall` 要跟着**当前正在分析的 body** 保存/恢复（inline 期间
+`sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体因此会自然折到不动点。判定按分析根独立进行：
+同一个 zfn 作为别的根时重新判定，结论只由源码形状与类型同一性决定。
 
 **等价性：** 折叠是一个纯拼接，而且只**prepend**、不**append**：判据 ① 与 ③ 说的是 caller 在站点处不提供
-任何 z 元素也不提供任何 defer 逻辑（后缀与 defer clone 都不存在）⇒ 合并体就是“caller 的同步前缀 +
-callee 的 body 原样”。因此 z 元素的**种类与数量与 callee 完全相同**，挂起点顺序也相同；“语义无变化”
+任何**挂起类** z 元素也不提供任何 defer 逻辑（后缀与 defer clone 都不存在）⇒ 合并体就是“caller 的同步
+前缀 + callee 的 body 原样”。因此**挂起类** z 元素（`z_yield`／`z_call`）的种类与数量与 callee 完全相同，
+挂起点顺序也相同；前缀的驱动原语不是挂起点，不参与 `suspend_points` 编号。“语义无变化”
 化简为*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*，
 与今天跑在子帧里、结果由 callee 的 `ret` 写同一位置相比，只差帧与落地。这条语义义务靠**引用** pass 的
 既有裁定履行：满足判据的站点必然落进
@@ -114,7 +121,8 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，折叠�
 
 **候选修法与验收：** AstGen 记 `z_tail_zcall` 一个 bit（`Zir.Inst.FuncFancy.Bits` 的空位，`is_zfn` 旁）；
 ③ 的两条 live 事实在站点处取（plain：让 `emitZDeferCleanup` 回报是否发出指令；errdefer：问一次作用域链的
-`genDefers` 错误面那一族）。callee 形状不限 ⇒ 不需要发布 callee 的 shape bit。Sema 在 `expandZCall` 命中时
+`genDefers` 错误面那一族）。站点计数只数源码 `zcall` 站点，`zfor` 的隐式 `zcall` 站点由“有无 `zfor`”
+独立排除（只靠站点计数会把它漏掉）。callee 形状不限 ⇒ 不需要发布 callee 的 shape bit。Sema 在 `expandZCall` 命中时
 走 `analyzeCall` 的既有 inline 路径、不发射 `z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、
 `sema.z_last_zcall` 归零、尾随 `z_hidden_param_count` 个 undef 照旧传；另两条：折叠站点的 `recordZCallEdge`
 保留（环检测不变），`z_tail_zcall` 跟着当前 body 保存/恢复（链式纯尾体折到不动点）。收益是整层被折叠体的
