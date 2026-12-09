@@ -135,23 +135,45 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
 仍然非法——`cc = .inline` 会拿走内联必须保留的 runtime body）。落地时同批把判据写进 `z-spec.md`
 （§1.1 分类约束旁与 §5.2）。
 
-### switch_br 的 z-br 蹦床上的冷标记（case body 落点）
+### 用 label-based `z_switch_br` 替代 `switch_br` + 单跳 `z_br`（候选）
 
-**现状：** cold 的块级落点已分两步落地：`llvm.assume` 的 `"cold"` operand bundle 换成 callsite
-`cold` 属性（LLVM 20 只认后者）；`z_cond_br` 冷 prong 由 pass 的 per-occurrence body 断言 +
-`airZLabel` 在 label 入口发标记，shared `done_label` 仍走 `.unlikely` 权重。master `switch_br` 的
-冷 case/else 仍标在 switch 建的 per-case 块（trampoline）；真正的 case body 在 trampoline 用
-`z_br` 跳过去的 `z_label` 里，标记没有跟过去。
+**现状：** 当前 AIR 没有 `z_switch_br`。zfn 体内的 user switch 仍由 pass 发上游 `switch_br`，每个
+case body 是一元素 `z_br` 指向 `.case_body`/`.switch_else_body` 的 label（`Emitter.emitSwitch` 的
+`plan_bodies`/`else_jump`）。`switch_br` 的 case body 是内联体，不能以 label 为目标，所以这条 `z_br`
+是“内联 case 体 → 独立 body label”的接缝；到 LLVM 层就多出一个 `Case` 块 → `z_br` 目标块的蹦床，
+cold 标记停在蹦床而不是 case body。
 
-**为什么停在 trampoline：** `airSwitchBr` 的冷 hint 是 case 级；trampoline 是 per-case 单入口块，
-所以标记本身有效，但它不是 case body。要把标记落到 body，需要 `Air.ZLabel` 载荷加 `cold` 位
-（`InstView` 的 `ty_pl_z_label` 解码同步）或 `z_br` 带 hint；这是 AIR schema 变化，提案把它列为本
-条目的后续，先不纳入。
+**候选（用户同意方向，未实现）：** 新增 label-based `z_switch_br`（`z_cond_br` 的多路版）。case
+载荷 = items/ranges + `label`（+ hint），else = `label`；`Emitter.emitSwitch` 直接发它，case body 仍
+是 `.case_body`/`.switch_else_body` 的 label。这样 AIR 层没有“内联 case 体 → child label”的接缝，
+codegen 的 case block 直接是 `getZLabelBlock(label)`，cold hint 进 `cold_z_labels`，`airZLabel` 在
+case body 入口发标记；trampoline 消失，`switch_br`/`loop_switch_br`/零位 folded switch 三条路径
+一并覆盖。
 
-**候选修法与验收：** 复用 `FuncGen.cold_z_labels`：`airSwitchBr` 的冷 case trampoline 末尾 `z_br`
-带 cold（或 `ZLabel.cold`）→ `airZLabel` 发标记；`walk`/`tag-placement`/`branch-hints` 门；钉子加
-一个 zfn 内 user switch 的 case body 块频对比（`print<block-freq>`），确认标记在 body 而非
-trampoline。
+**控制流载体（完成后）：** `z_label`（标签）+ `z_br`（跳转）+ `z_cond_br`（二路）+ `z_switch_br`
+（多路）构成任意扁平 CFG 的终结子集合；顺序是同一 body 内的 fall-through（无 tag），循环是
+`z_label` + 回边（无专用 `z_loop` tag），`continue`/`break` 是边。`z_call`/`z_yield` 是挂起点，
+`@spawn`/`@resume`/`@cancel` 是同步驱动原语，不在终结子集合里；`zfor` 是源级循环，其 AIR 仍是
+`zcall` + 边。上游 `switch_br`/`loop_switch_br` 只留在普通 AIR；zfn 体的 switch 改用 `z_switch_br`。
+
+**为什么不是其他方案：** `airSwitchBr` 的 coalescing 只有 ~20 行，但只覆盖“单跳 case 体”，且保留
+`switch_br`+`z_br` 双层模型；`Air.ZLabel.cold`/`z_br` hint 只移动标记，蹦床还在；把 child body
+内联进 `switch_br` 的 case 切片会把 switch lowering 和 emitter 的 body walk 缠在一起。用户选择从
+源头换 tag。
+
+**落地清单（候选）：** `src/Air.zig` 新 tag + `ZSwitchBr` 载荷（case items/ranges + label、else
+label、hint 袋；可复用 `SwitchBr.Case` 的 items/ranges 与 hint 编码）；`AirWriter.appendZSwitchBr`；
+`Emitter.emitSwitch`（`switch_br`/`loop_switch_br`/folded 三条）；`src/codegen/llvm.zig`
+`airZSwitchBr`（case blocks = `getZLabelBlock(label)`；复用 `lowerSwitchDispatch`/jump table/loop
+switch/权重；cold labels → `cold_z_labels`；`airZLabel` 发标记）；`TagSets`、`Air.print`、
+`types_resolved`、`Liveness`、`Legalize`、`EmittedBody.check`/walk 的终结子/容器表；`z-spec.md` 的
+跳转拼写清单（若仍列 `z_label`/`z_br`/`z_cond_br`）；`port-checklist.md` 的 `src/Air.zig` 行与
+`fork-divergence.md`；门 `air-data`/`walk`/`tag-placement`/`dispatch-shape`/`branch-hints`。
+
+**验收：** 帧版式/行为不变；`run-tests`/`run-reject`/`run-unit`/`gates` 全绿；新钉子覆盖 zfn switch
+的冷 case/else、loop switch、零位 folded switch：cold marker 的块是 case body 的 `z_label`，IR 里
+没有 `Case`/`Default` trampoline；`print<block-freq>` 冷块在 case body；`branch-hints` 门加“marker
+所在块 == case body label”的断言。
 
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
@@ -448,7 +470,7 @@ spawn 点报错。
 本水线（2026-12-09 收口）：cold 块级标记两步落地——`llvm.assume` 的 `"cold"` operand bundle 换成
 callsite `cold` 属性（LLVM 20 只消费后者）；`z_cond_br` 冷 prong 由 pass 的 per-occurrence body 断言 +
 `airZLabel` 在 label 入口发标记，shared `done_label` 仍走权重；cleanup body 的取消冷边升为 `.cold`。
-switch trampoline 的 case body 落点留作 open 残项。上一水线（2026-12-08）的 drive guard 失败臂改按
+switch trampoline 由 label-based `z_switch_br` 候选从源头消除（open 条目）。上一水线（2026-12-08）的 drive guard 失败臂改按
 safety mode 定型（`call panic; unreach`；后端无 `.panic_fn` 或 panic 声明缺失时退 `.trap`，与
 `Sema.safetyPanic` 同路；无 safety 时裸 `unreach`），三行决定表由 `test-unit` 的 `guardFailureArm`
 表钉住；`pc` 派发的越界臂仍是裸 `unreach`，注释写清它是编译器不变量而非 caller 可触发的 misuse。
