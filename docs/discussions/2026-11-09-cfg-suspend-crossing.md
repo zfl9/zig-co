@@ -96,8 +96,9 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 
 ### 3.1 为什么 placement 不能移到扁平化之后
 
-在扁平 AIR 上建图确实更简单（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 把控制流显式化），
-但「先扁平化、再定放置」在本 IR 里有三个硬约束，不是工程量问题：
+在扁平 AIR 上建图确实更简单（`z_label`/`z_br`/`z_cond_br` 把控制流显式化；`switch_br` 的
+case 体仍是内联体，经一条 `z_br` 进入 case body 的 label），但「先扁平化、再定放置」在本 IR 里有
+三个硬约束，不是工程量问题：
 
 1. **槽索引烧进了 `field_ptr` 指令。** 帧是发射前固定的 tuple 类型；promotion 进来的 local 把
    每个 use 重定向到 `field_ptr(frame, slot)`。放置后移意味着这些指令要事后创建并插进
