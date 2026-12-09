@@ -217,12 +217,13 @@ yielded-edge／done／yield）一律不标。
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
 切分**，不是文本位置：读在源码里写得早、却被循环回边重执行时，它仍跨了挂起点，不能进这一档。
 
-命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, abi_arg, frame_slot }` 发布（与 `AllocStorage.decidePlacement`
+命名建议（实现时按此落，避免一词多义）：事实用 `ParamPassing = enum { no_route, machine_arg, frame_slot }` 发布（与 `AllocStorage.decidePlacement`
 同形，决策函数 `ParamPassing.decide`），表名 `zcu.zfn_param_passing`（func 实例 → 每参数一档，与
 `zfn_frame_types` 同批）——用一个三态枚举发布，就不必再另立一个取反的布尔（`!no_crossing` 这种双重
-否定在用例处很难读）。散文里叫“走 `frame.params` 路径”或“走 ABI 实参路径”，不用“通道”（那个词在
-`FailureChannel` 里已归失败报告）；`no-route` 与 `no-crossing` 构成对仗：前者不占任何传递路径，后者
-不跨挂起。
+否定在用例处很难读）。档名取 `machine_arg`（机器实参），与本节的正文同词：`ABI` 在本仓已指 zfn 的
+三个隐藏参数（`task`/`frame`/`result`），参数通道不借这个词；`native` 会与 native target 混淆。散文里叫
+“走 `frame.params` 路径”或“走机器实参路径”，不用“通道”（那个词在 `FailureChannel` 里已归失败报告）；
+`no-route` 与 `no-crossing` 构成对仗：前者不占任何传递路径，后者不跨挂起。
 
 **现状：** 未实现，候选讨论项。lowered zfn 的机器签名固定为 `(task, frame, result)`，用户实参只有帧
 这一条传参路径（`z-spec.md` §3.1「隐藏参数的存储契约」），所以每层 `zcall` 都把 callee 的每个占槽实参
@@ -231,7 +232,7 @@ store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSit
 
 它是**参数开销的第二个杠杆**，与「纯尾 `zcall` 的站点折叠」互补而不重叠：折叠改的是**层数**（整个被
 折叠体的传参路径消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要走
-`frame.params` 路径**（而不是 ABI 实参路径）。两者叠起来的效果是：链路折到一层，那一层里
+`frame.params` 路径**（而不是机器实参路径）。两者叠起来的效果是：链路折到一层，那一层里
 no-crossing 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
 块：`pc`/`locals`/`child` 已有 promotion／spill／union 那一套。
 
@@ -247,7 +248,7 @@ no-crossing 的参数也不再花钱。这也对应参数区（`params`）现在
 
 - **`zcall` 的 setup 段在挂起点之前**：展开顺序是“子帧 pc 重置 → store args → 标定恢复点 → call”
   （`z-spec.md` §5.2），恢复点在 arg-store **之后**，所以一个参数被当作某个 `zcall` 的实参用掉，仍属于
-  no-crossing，**可以走 ABI 实参路径**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
+  no-crossing，**可以走机器实参路径**；而它在 setup 里的那种 store 恰好就是本杠杆要去掉的那
   一次拷贝（值从机器实参直接落进子帧槽，caller 侧不再需要自己的槽）。
 - **循环里的 `zcall` 不算**：它的 setup 在后续 drive 里会重执行（有循环回边），对参数来说就是“跨越了
   挂起点” ⇒ 仍需帧槽。这正是“首个挂起点之前”只能当直观说法、判据必须看跨越的原因；同理，循环体里
@@ -258,13 +259,13 @@ entry body”：一个 body 里可以有挂起点，单位是 segment。与 `par
 怎么传”判定（同样跳过一个可能值的参数）。
 
 判据落在 **callee 侧**，别与 caller 侧混：resume 不重跑 setup，续点只用 `(task, frame, result)` ——
-三个值都从 caller 自己的 ABI 实参、`task.alloc_align` 派生的帧地址、与 `ret_ptr`／`.rederived` 的
+三个值都从 caller 自己的机器实参、`task.alloc_align` 派生的帧地址、与 `ret_ptr`／`.rederived` 的
 结果位置步骤得来，**不读 `children.c{k}.params`**。所以“值改走机器实参”不需要 caller 多留任何东西；
 而子帧那些槽能不能不建，只取决于 callee 是否在后续 drive 里还读它们。反过来，若 caller 自己在站点
 之后还要读自己的参数，那是 caller 自己参数的槽问题，与子帧 params 无关，值照样能走机器实参传给
 callee。
 
-**边界：** 改的是 ABI 与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
+**边界：** 改的是机器签名与初始化步骤，不是局部优化：`FrameSignature` 的签名形状、prologue 的参数来源、
 `@spawn` 的首入存参（`z-spec.md` §5.1 步骤 4）与 `zcall` 展开的步骤 2（§5.2）都明文写的是“store
 args → frame.params 槽”，要一并改；`root` 的帧同样受益（spawn 也要存 root 参数槽）。槽位游标必须把
 “走机器实参”的参数像今天的零宽度参数一样跳过，否则 `paramSlotFieldAt(slot_pos)` 会整体偏位；
@@ -285,7 +286,7 @@ R (label): call callee(task, frame, result, undef, undef) ; setup 一律不重�
           检查 DriveStatus → 同一个 continuation / done
 ```
 
-两条 call 共用同一批 `(task, frame, result)`（都来自本 body 的 ABI 实参、`task.alloc_align` 派生的
+两条 call 共用同一批 `(task, frame, result)`（都来自本 body 的机器实参、`task.alloc_align` 派生的
 帧地址与 `ret_ptr`／`.rederived` 的结果位置，支配两处）与同一个 continuation/done label（控制合并靠
 label，合法）；只有 DriveStatus 检查需要重复。代价是每站点每次 drive 多一条 call 与一次比较，换来
 N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值放进 entry-zone stack（per-drive alloca）
@@ -301,7 +302,7 @@ N 条 store + N 条 load + N 个槽位。另一条“单 call”编码是把值�
 
 | 实参来源 | 续点上可不可得 | 第二条 call |
 |---|---|---|
-| caller 自己的 ABI 形参（同一判据传递 ⇒ 它自己也不留槽） | 不可得 | `undef` |
+| caller 自己的机器形参（同一判据传递 ⇒ 它自己也不留槽） | 不可得 | `undef` |
 | caller 自己的局部（读不跨挂起 ⇒ 不因 liveness 提升、不 spill） | 不可得 | `undef` |
 | caller 的局部因别的原因被提升（地址逃逸进可挂起的 callee 等） | 可得（在 caller 的帧里） | 仍填 `undef` |
 | 常量或入口段内的纯 SSA 值 | 可得 | 仍填 `undef` |
@@ -323,20 +324,20 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 `a` 的放置是两条独立判据的析取：地址逃逸（`AllocStorage` 的 useRole／escape）与读跨挂起
 （`SuspendCrossing`）；而指针形参自己是否保留槽只看 callee 的读集。两者不在同一层，互不推导。
 因此这条参数的活区间整段落在“链上各层的 entry 段”内；任何一层在自己首个挂起点之后读它，就在那一层钉
-一个槽（ABI 实参路径对那个 callee 关闭，上一层照常传值、只是写进槽）。
+一个槽（机器实参路径对那个 callee 关闭，上一层照常传值、只是写进槽）。
 
 **改动面（四块，缺一块就跑不起来）：**
 
 1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布 `ParamPassing`
-   （`no_route`／`abi_arg`／`frame_slot`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
+   （`no_route`／`machine_arg`／`frame_slot`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
    （`CallSite.decode` 的 `ensureFuncBodyUpToDate` 之后）。
-2. **lowered 签名**：三个隐藏参数之后追加“走 `abi_arg` 的用户参数”（按声明顺序）；`callconv(.zroot)`
-   的 zfn 恒不产生任何 `abi_arg`（见下文裁定）。
-3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或 ABI 实参，每参数
-   恰好一条）；续体那条的 ABI 参数一律 `undef`。
+2. **lowered 签名**：三个隐藏参数之后追加“走 `machine_arg` 的用户参数”（按声明顺序）；`callconv(.zroot)`
+   的 zfn 恒不产生任何 `machine_arg`（见下文裁定）。
+3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或机器实参，每参数
+   恰好一条）；续体那条的机器参数一律 `undef`。
 4. **drive 层：一行不改**。`@spawn` 首驱与 `@resume`／`@cancel` 的重驱都经 head 的 erased 3 参 `entry`
-   （`TaskSpawn` 的 `appendCall(head.entry_val_inst, …)` 就是首驱），而 `.zroot` 的 zfn 永远不带 ABI
-   参数 ⇒ `TaskHead`／`TaskSpawn`／`TaskDrive` 与 `@Task()` 的统一性全部维持原样，spec §3 的
+   （`TaskSpawn` 的 `appendCall(head.entry_val_inst, …)` 就是首驱），而 `.zroot` 的 zfn 永远只有隐藏三参
+   （不带机器实参）⇒ `TaskHead`／`TaskSpawn`／`TaskDrive` 与 `@Task()` 的统一性全部维持原样，spec §3 的
    `(task, frame, result)` 描述也不需改。
 
 与折叠不冲突也不重叠：折叠后，被折叠体的参数变成 caller 的 SSA 值，根本不经过任何传参路径；而 callee
@@ -346,11 +347,11 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 `entry` 硬校验为 `*const fn (*anyopaque, *anyopaque, ?*anyopaque) DriveStatus`，不符即
 `abortCompilation`；② `@Task()` 每次编译只有一个类型（`zcu.z_ctx_ty`），所以所有 root 的入口签名必须
 统一；③ spawn 的首驱**也**经这条 erased 3 参 call（不是直接调 body），所以首驱也带不了额外实参。
-⇒ root zfn 一旦把参数放进 ABI，`head.entry` 就表达不了它。
+⇒ root zfn 一旦把参数放进机器实参列表，`head.entry` 就表达不了它。
 
-“一旦被 `@spawn` 用过就关闭 ABI 参数路径”这个方向是对的（zcall 只认 callee 发布的事实，head 与
+“一旦被 `@spawn` 用过就关闭机器实参路径”这个方向是对的（zcall 只认 callee 发布的事实，head 与
 drive 层零改动，对用户透明），但它把判决放到了一个**依赖发现顺序**的时刻上：一个 zcall 可以在文件 B
-里先把 callee 的 body 降下来（发布 `abi_arg`），而文件 C 的 `@spawn f` 还没被分析——反过来也一样。
+里先把 callee 的 body 降下来（发布 `machine_arg`），而文件 C 的 `@spawn f` 还没被分析——反过来也一样。
 结果就是同一份源码在冷/热 cache 上可能得到**不同的签名与不同的代码**，与“判据不得依赖分析顺序/cache
 状态”相违（`frame-bytes` 读数也会跟着漂）——所以触发必须是静态的，候选如下表。
 
@@ -369,7 +370,7 @@ drive 层零改动，对用户透明），但它把判决放到了一个**依赖
 call）；“谁被 spawn 过”是一条 caller → callee 的事实，在降层序里是**回边**——与框架环判定否掉的那种
 环同型。可写成一条通用判据：**降层的输入必须在降层那一刻已经完整**，任一 `lowerFnBody` 读的事实只能
 来自（a）它自己的 body，或（b）拓扑序上已完成的上游（callee／已发布的 `z_ctx_ty`／实例化时登记的
-UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行期的形态就是
+UserRet）；晚发现的 caller→callee 事实不能参与机器签名的决定（运行期的形态就是
 `Pass.lowerFnBody` 那句“zfn body lowered before Sema validated its context type”的自检）。所以触发必须是
 **静态**的。
 
@@ -402,7 +403,10 @@ spawn 点报错。
   预期 `rej-*` 首错漂移 ⇒ `annot` 门重钉。
 - **与纯尾折叠正交**：`.zroot` 只标 task 入口角色，不改变 body 形状；被标记的 zfn 作为 caller 时，纯尾
   `zcall` 的判定与折叠照常发生（见「纯尾 `zcall` 的站点折叠」条）。
-- **`ParamPassing.decide`**：`.zroot` 的 zfn 恒不产生 `abi_arg`（它的每个占槽参数都是 `frame_slot`，
+- **`zcall` 不看 cc**：`.zroot` 只标 task 入口资格，不限制这个 zfn 作为别的 zfn 的 callee；`zcall` 只
+  按 callee 发布的 `ParamPassing` 事实决定实参走哪条通道（`.zroot` 的 callee 要有 erased 3 参入口，
+  因此它的参数全是 `frame_slot`）。它的 lowered body 与帧照旧发布。
+- **`ParamPassing.decide`**：`.zroot` 的 zfn 恒不产生 `machine_arg`（它的每个占槽参数都是 `frame_slot`，
   因为它只能有 3 参入口）——这条只看 cc，与它的 body 读集无关。
 - **`isZFn` 仍是唯一 zfn 判别位**：cc 是正交的角色标记，不得拿 cc 当 zfn 谓词（也不另建旁表）。
 - **不变的面**：`TaskHead`／`TaskSpawn`／`TaskDrive`／`@Task()` 的统一性、spec §3 的三参描述。
@@ -425,9 +429,9 @@ spawn 点报错。
    → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… state=…` 日志与对其计数的
    门（形状比照 `param-load` / `check-param-load.py`）。此刻所有占槽参数仍是 `frame_slot`，功能零变化，
    但它**就是普查读数**（多少参数是 no-crossing、能省多少 B 与多少 store），也是回退点。
-3. **签名与站点（第一次真实功能变化）**：`FrameSignature` 追加 ABI 参数 → `FrameLayout` 与
-   `paramSlotFieldAt` 跳过 `abi_arg` → `CallSite.appendUserParamStores` 跳过 → prologue 从 ABI 实参
-   取值 → `Emitter.emitChildCall` 拆 setup／续体两条 call（后者 ABI 参数填 `undef`）→ `param-load` 与
+3. **签名与站点（第一次真实功能变化）**：`FrameSignature` 追加机器参数 → `FrameLayout` 与
+   `paramSlotFieldAt` 跳过 `machine_arg` → `CallSite.appendUserParamStores` 跳过 → prologue 从机器实参
+   取值 → `Emitter.emitChildCall` 拆 setup／续体两条 call（后者机器参数填 `undef`）→ `param-load` 与
    `check-param-load.py` 的口径跟改。这一步**不要**混进折叠，失败才可归因。
 4. **验收与钉子**：用步骤 2 的读数当基线，对比 `frame-bytes` 的 `params`／`child` 组与 `param-load`
    计数；钉子按本条“收益与验收”那几条（`undef` 误填、`&a` 负向对照、`.zroot` 的 root 参数仍走帧）。
@@ -442,7 +446,7 @@ spawn 点报错。
 `codegen/llvm.zig` 的 `iterateParamTypes` 里那句 `zig_index = hidden_start` ——那是**唯一**的窄化点，
 注释写明“prototypes/args/calls 自然一致”。所以只要守住两条约束，改动就很小：
 
-1. **ABI 参数不使用新位置**：它们本来就在类型用户参数前缀里（声明顺序），只是不再被窄化掉；绝不把
+1. **机器参数不使用新位置**：它们本来就在类型用户参数前缀里（声明顺序），只是不再被窄化掉；绝不把
    它们追加到隐藏三参之后。否则 `zAbiHiddenStart` 及其全部消费者一起错（Sema 的 `checkZCallArity`、
    `analyzeCall` 的 `trailing_undefs`、`CallSite.decode` 的 `user_arg_len`、`TaskSpawn`、
    `BodyPipeline`）。
@@ -453,15 +457,15 @@ spawn 点报错。
 
 | 位置 | 现状 | 改动 |
 |---|---|---|
-| `iterateParamTypes`（`zig_index = hidden_start`） | 丢掉全部用户参数 | 改为逐参判定：`frame_slot` 丢（同今天的 `no_bits` 臂）、`abi_arg` 留 |
-| `FuncGen.airArg`（`z_arg_ordinal` 步进） | 前导用户参数 -> 造 `undef`；隐藏三参 -> 真 LLVM 实参 | 按同一谓词：`frame_slot` 仍 `undef`，`abi_arg` 取 `self.args[…]` |
-| 发出的 call 的实参顺序 | `(task, frame, result)` | `(abi_user…, task, frame, result)`（与原型同序）；`Emitter.emitChildCall` 与站点 setup 改；root 无 `abi_arg` ⇒ `TaskSpawn` 不变 |
+| `iterateParamTypes`（`zig_index = hidden_start`） | 丢掉全部用户参数 | 改为逐参判定：`frame_slot` 丢（同今天的 `no_bits` 臂）、`machine_arg` 留 |
+| `FuncGen.airArg`（`z_arg_ordinal` 步进） | 前导用户参数 -> 造 `undef`；隐藏三参 -> 真 LLVM 实参 | 按同一谓词：`frame_slot` 仍 `undef`，`machine_arg` 取 `self.args[…]` |
+| 发出的 call 的实参顺序 | `(task, frame, result)` | `(machine_arg…, task, frame, result)`（与原型同序）；`Emitter.emitChildCall` 与站点 setup 改；root 无 `machine_arg` ⇒ `TaskSpawn` 不变 |
 | `z_hidden_llvm_args[]` 采集与 `assert(count == 3)` | 采集隐藏三参的 LLVM 实参序号 | 不变：它只计隐藏三参，序号自动后移 |
 | `addZfnHiddenParamAttrs`／`assertHiddenRegionsStayTyped` | 接受三个 LLVM 实参序号 | 不变（全按传进来的号） |
 | DWARF subroutine type（`first_param..last_param = 0..hidden_start`） | 描述**源码**签名（用户参数），三参作为局部变量 | 不变；它本来就在 zig 参数空间 |
-| 前导用户参数的 debug info | 无 LLVM 实参 ⇒ `airArg` 造 `undef`，记录无实际值 | **可改进**：`abi_arg` 现在有真实参，可以变成真正的形参 DI；`docs/discussions/2026-12-05-zfn-debug-info.md` 与相关钉子同批复核 |
+| 前导用户参数的 debug info | 无 LLVM 实参 ⇒ `airArg` 造 `undef`，记录无实际值 | **可改进**：`machine_arg` 现在有真实实参，可以变成真正的形参 DI；`docs/discussions/2026-12-05-zfn-debug-info.md` 与相关钉子同批复核 |
 | `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)” 识别 zfn | 改成“参数表**以**隐藏三参结尾（或倒数三个），从尾部取序号” |
-| `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `abi_arg`（`.zroot` 只看 cc） |
+| `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `machine_arg`（`.zroot` 只看 cc） |
 
 **结论（审计层面）：** 这条不变量不需要推翻，只需把“**窄化掉全部用户参数**”改成“**窄化掉
 `frame_slot` 的用户参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig
@@ -472,19 +476,20 @@ spawn 点报错。
 | 形态 | 机器参数寄存器 | `frame.params` 字节 + store/load | 跨模块事实 |
 |---|---|---|---|
 | 固定三参（今天的基线，不是选项） | 最小（恒 3） | 最大：每个占槽参数 1 槽 + 1 store + ≥1 load | 无 |
-| **窄化（取此条）** | ∝ `abi_arg` 数 | ∝ `frame_slot` 数（`no-crossing` 的参数归零） | `abi_arg` 每参一档 + 一个计数的门 |
-| 全量 ABI（不窄化） | ∝ **全部用户参数**（每次 resume 那条 call 也要为它们占 `undef` 位） | 只 ∝ 跨挂起参数（store 移到 callee 的 entry 臂） | 无 |
+| **窄化（取此条）** | ∝ `machine_arg` 数 | ∝ `frame_slot` 数（`no-crossing` 的参数归零） | `machine_arg` 每参一档 + 一个计数的门 |
+| 全量机器实参（不窄化） | ∝ **全部用户参数**（每次 resume 那条 call 也要为它们占 `undef` 位） | 只 ∝ 跨挂起参数（store 移到 callee 的 entry 臂） | 无 |
 
 窄化与全量在**内存轴**上等价（`no-crossing` 的参数两边都是 0 槽 0 store/load），差别在**寄存器轴**：
-ABI 位置是**每次 call**都要占的，而 `frame.params` 只在首入写一次，所以把参数放进 ABI 要按“每 call ×
-每参数”付寄存器，而省下的槽只按“首入一次”付——全量 ABI 把这条算反了。窄化只需额外一个发布表，而那条
-窄化本身只有 `iterateParamTypes` + `airArg` 两处。⇒ 取窄化；全量 ABI 的重开判据：若实现中发现窄化必须
+机器实参位置是**每次 call**都要占的，而 `frame.params` 只在首入写一次，所以把参数放进机器实参要按
+“每 call × 每参数”付寄存器，而省下的槽只按“首入一次”付——全量机器实参把这条算反了。窄化只需额外一个
+发布表，而那条窄化本身只有 `iterateParamTypes` + `airArg` 两处。⇒ 取窄化；全量机器实参的重开判据：若
+实现中发现窄化必须
 动到“`iterateParamTypes` + `airArg` + LLVM 门 + debug-info 面”之外的东西（审计漏项），再回来重算这笔账。
 
 **收益与验收：** 每层省掉 no-crossing 参数的槽与 store/load（上述语料里每请求 9 条 store/load 全部
 属于这一类）。与折叠叠加时收益不重叠但互补：折叠消掉一层，本条消掉剩下各层的 no-crossing 部分。落地
 前先给出普查读数（多少参数是 no-crossing、省多少 B 与多少 store），用 `frame-bytes` 的 `params` 组与
-`param-load` 计数；动 ABI 前必须有 `z-spec.md` §3.1／§5.1／§5.2 的条文改写、`tests/` 正例与
+`param-load` 计数；动机器签名前必须有 `z-spec.md` §3.1／§4／§5.1／§5.2 的条文改写、`tests/` 正例与
 `tests-reject/` 改钉清单。钉子必须包含一条：leaf 在自己的 entry 段读参数、并至少挂起一次后仍用该值
 （值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
 能抽得出来。
