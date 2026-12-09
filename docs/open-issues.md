@@ -330,12 +330,12 @@ zcall foo(a);    // 值语义 ⇒ a 留栈（alloc_stack），只有值被 copy 
 1. **callee 发布 per-参数事实**：按 func 实例（泛型不同实例的读集可能不同）发布 `ParamPassing`
    （`no_route`／`abi_arg`／`frame_slot`），与 `zcu.zfn_frame_types` 同批发布、同一时刻可读
    （`CallSite.decode` 的 `ensureFuncBodyUpToDate` 之后）。
-2. **lowered 签名**：三个隐藏参数之后追加“走 `abi_arg` 的用户参数”（按声明顺序）；`callconv(.z_root)`
+2. **lowered 签名**：三个隐藏参数之后追加“走 `abi_arg` 的用户参数”（按声明顺序）；`callconv(.zroot)`
    的 zfn 恒不产生任何 `abi_arg`（见下文裁定）。
 3. **caller 站点分两条 call**：setup 那条把所有参数按各自路径填进（`frame.params` 或 ABI 实参，每参数
    恰好一条）；续体那条的 ABI 参数一律 `undef`。
 4. **drive 层：一行不改**。`@spawn` 首驱与 `@resume`／`@cancel` 的重驱都经 head 的 erased 3 参 `entry`
-   （`TaskSpawn` 的 `appendCall(head.entry_val_inst, …)` 就是首驱），而 `.z_root` 的 zfn 永远不带 ABI
+   （`TaskSpawn` 的 `appendCall(head.entry_val_inst, …)` 就是首驱），而 `.zroot` 的 zfn 永远不带 ABI
    参数 ⇒ `TaskHead`／`TaskSpawn`／`TaskDrive` 与 `@Task()` 的统一性全部维持原样，spec §3 的
    `(task, frame, result)` 描述也不需改。
 
@@ -375,37 +375,41 @@ UserRet）；晚发现的 caller→callee 事实不能参与 ABI 决定（运行
 
 | 触发 | 静态？ | 代价 |
 |---|---|---|
-| **声明处 `callconv(.z_root)`**（仅此类 zfn 可作 task 入口） | 是 | **取此条**（裁定与代价见本节末） |
+| **声明处 `callconv(.zroot)`**（仅此类 zfn 可作 task 入口） | 是 | **取此条**（裁定与代价见本节末） |
 | **为 root 生成 3 参蹦床** | 是 | 不做；判词与重开判据在 `closed-issues.md` |
 | 类型触发（UserRet 等于 `ZContext.Result` 就视为潜在 root） | 是 | 零语法改动，但过保守；本语料 `Result = u32` 会把 `read`／`write` 一起封掉。可当“先把杠杆跑通”的临时判据，将来换标记时只换这一处 |
-| 新关键字（`root zfn`） | 是 | 语义同 `callconv(.z_root)`，但词法/解析/关键字表面更大 |
+| 新关键字（`root zfn`） | 是 | 语义同 `callconv(.zroot)`，但词法/解析/关键字表面更大 |
 | 全模块 `@spawn` 预扫描 | 需先 AstGen 全部文件 | 贵；按名 over-approximate 会误伤同名函数 |
 | 保守“任何 zfn 都可能被 spawn” | 是 | 杠杆失效 |
 | 统一第 4 参 `args: ?*anyopaque`（staging 块） | 是 | head/spec 只改一次，但值仍走内存：store/load 数量不变，**只省帧槽** |
 
-**裁定（用户裁定，2026-12-08）：取候选一，`callconv(.z_root)`。** 理由：综合改动量最小、对用户代码
+**裁定（用户裁定，2026-12-08）：取候选一，`callconv(.zroot)`。** 理由：综合改动量最小、对用户代码
 起**显式标注**作用、摩擦最低；并且给 `@spawn` 增加了**第二个校验维度**——今天只判“目标 root 的 UserRet
-与 `ZContext.Result` eql”，加上 cc 后是“既是 `.z_root`，UserRet 又与 Result eql”，两者都静态、都在
+与 `ZContext.Result` eql”，加上 cc 后是“既是 `.zroot`，UserRet 又与 Result eql”，两者都静态、都在
 spawn 点报错。
 
-名字取 `.z_root` 而不是 `.z_entry`：`entry` 在本仓已被四个东西占着（`Task.entry` 这个 head 里的运行期
-字段、entry-zone 栈区、`no-crossing` 定义里的 entry segment、`SuspensionGraph.driveRootsAtOrBefore` 的
-`entry_root`），而 `root zfn`／`root frame` 是 `docs/glossary.md` 的术语表正条（`:52`／`:47`），`root`
-在这棵树里只有一个含义；诊断串也可直接用术语表原话（`"only a root zfn can be the target of @spawn"`）。
+名字取 `.zroot`：用户面的 z 关键字与 builtin 都连写（`zcall`／`zfn`／`@spawn`），marker 与它们
+同一风格；`root` 在本仓是术语表正条（`root zfn`／`root frame`），一个含义；`entry` 已被四个活概念
+占用（`Task.entry` 这个 head 里的运行期字段、entry-zone 栈区、`no-crossing` 定义里的 entry segment、
+`SuspensionGraph.driveRootsAtOrBefore` 的 `entry_root`），所以 marker 不用 `entry` 系。诊断串直接用
+术语表原话（`"only a root zfn can be the target of @spawn"`）。
 
 派生的要点（实现时逐条对）：
 
-- **AstGen**：`zfn must use auto calling convention` 改为“只接受 `auto` 或 `.z_root`”，其余仍拒。
-- **`@spawn` 前置条件**：`callee.cc == .z_root` **且** UserRet 与 Result eql（两条各自独立诊断）；
+- **AstGen**：`zfn must use auto calling convention` 改为“只接受 `auto` 或 `.zroot`”，其余仍拒；普通
+  `fn` 写 `.zroot` 一律拒（只有 zfn 能用这个角色标记），报文归 `rej-*` 重钉。
+- **`@spawn` 前置条件**：`callee.cc == .zroot` **且** UserRet 与 Result eql（两条各自独立诊断）；
   预期 `rej-*` 首错漂移 ⇒ `annot` 门重钉。
-- **`ParamPassing.decide`**：`.z_root` 的 zfn 恒不产生 `abi_arg`（它的每个占槽参数都是 `frame_slot`，
+- **与纯尾折叠正交**：`.zroot` 只标 task 入口角色，不改变 body 形状；被标记的 zfn 作为 caller 时，纯尾
+  `zcall` 的判定与折叠照常发生（见「纯尾 `zcall` 的站点折叠」条）。
+- **`ParamPassing.decide`**：`.zroot` 的 zfn 恒不产生 `abi_arg`（它的每个占槽参数都是 `frame_slot`，
   因为它只能有 3 参入口）——这条只看 cc，与它的 body 读集无关。
 - **`isZFn` 仍是唯一 zfn 判别位**：cc 是正交的角色标记，不得拿 cc 当 zfn 谓词（也不另建旁表）。
 - **不变的面**：`TaskHead`／`TaskSpawn`／`TaskDrive`／`@Task()` 的统一性、spec §3 的三参描述。
 - **代价**：`std.builtin.CallingConvention`（上游共享文件，`port-checklist.md` 加 pin）加一成员，且它
   被 `Type.zig`／codegen／target 的 exhaustive switch 分类——修法统一是“按 `.auto` 处理”，编译器会
-  点名每一处；语料迁移（所有被 spawn 的 zfn 加标记，含 `tests/lib/`）；spec §1.1（声明形式）与
-  §5.1（spawn 前置条件）同批改。
+  点名每一处；语料迁移（所有被 spawn 的 zfn 加标记，含 `tests/lib/`）；spec §1.1（声明形式与签名措辞）、
+  §4（反射：root zfn 的 `calling_convention` 不再是 `auto`）、§5.1（spawn 前置条件）同批改。
 - **保留的损失**：root 自己的参数仍走帧（本例 1–2 个），这是选本方案的已知取舍；要消掉它得走
   “为 root 生成 3 参蹦床”那条（判词与重开判据在 `closed-issues.md`）。
 
@@ -414,8 +418,8 @@ spawn 点报错。
 
 **实现顺序（前两步先做，两条杠杆的改动面几乎不相交）：**
 
-1. **`callconv(.z_root)`，独立可落**：`CallingConvention` 成员 + 各处按 `.auto` 分类 + AstGen 放行 +
-   `@spawn` 双校验 + 语料迁移 + spec §1.1／§5.1 + `rej-*` 重钉。除新增诊断外**行为不变** ⇒ 全量矩阵
+1. **`callconv(.zroot)`，独立可落**：`CallingConvention` 成员 + 各处按 `.auto` 分类 + AstGen 放行 +
+   `@spawn` 双校验 + 语料迁移 + spec §1.1／§4／§5.1 + `rej-*` 重钉。除新增诊断外**行为不变** ⇒ 全量矩阵
    应保持绿；先做它，后面那个大 diff 就不会混进语料迁移的噪声。
 2. **只读地发布 `ParamPassing`**：用现成的 `SuspendCrossing` 算每个 `.arg` 的读集 → 填 `ParamPassing`
    → 与 `zfn_frame_types` 同批发布 → 加一条 `param-crossing: func=… def=… state=…` 日志与对其计数的
@@ -426,7 +430,7 @@ spawn 点报错。
    取值 → `Emitter.emitChildCall` 拆 setup／续体两条 call（后者 ABI 参数填 `undef`）→ `param-load` 与
    `check-param-load.py` 的口径跟改。这一步**不要**混进折叠，失败才可归因。
 4. **验收与钉子**：用步骤 2 的读数当基线，对比 `frame-bytes` 的 `params`／`child` 组与 `param-load`
-   计数；钉子按本条“收益与验收”那几条（`undef` 误填、`&a` 负向对照、`.z_root` 的 root 参数仍走帧）。
+   计数；钉子按本条“收益与验收”那几条（`undef` 误填、`&a` 负向对照、`.zroot` 的 root 参数仍走帧）。
 
 **纯尾折叠在这条线之外**：它的改动面是 AstGen（`z_tail_zcall` bit）与 `Sema.expandZCall`／`analyzeCall`，
 不碰 `PlanTables`／`FrameSignature`／`FrameLayout`／`CallSite`／`Emitter` ——两者唯一共享的是 spec 条文与
@@ -457,7 +461,7 @@ spawn 点报错。
 | DWARF subroutine type（`first_param..last_param = 0..hidden_start`） | 描述**源码**签名（用户参数），三参作为局部变量 | 不变；它本来就在 zig 参数空间 |
 | 前导用户参数的 debug info | 无 LLVM 实参 ⇒ `airArg` 造 `undef`，记录无实际值 | **可改进**：`abi_arg` 现在有真实参，可以变成真正的形参 DI；`docs/discussions/2026-12-05-zfn-debug-info.md` 与相关钉子同批复核 |
 | `work/gates/check-zfn-abi-attrs.py` | 按“参数表 == 隐藏三参 (+trace)” 识别 zfn | 改成“参数表**以**隐藏三参结尾（或倒数三个），从尾部取序号” |
-| `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `abi_arg`（`.z_root` 只看 cc） |
+| `TaskHead.entry` 的 3 参校验、`@Task()` 唯一性 | 硬校验三参 | 不变：root 永远无 `abi_arg`（`.zroot` 只看 cc） |
 
 **结论（审计层面）：** 这条不变量不需要推翻，只需把“**窄化掉全部用户参数**”改成“**窄化掉
 `frame_slot` 的用户参数**”——点就在 `iterateParamTypes` 与 `airArg` 两处，其余全部因为“按索引/按 zig
