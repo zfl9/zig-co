@@ -205,6 +205,23 @@ fn emitSequence(
     return sequence;
 }
 
+/// Shape of the drive guard's failure arm, one row for each (mode, backend) combination the guard
+/// can see. `trap` is the row `Sema.safetyPanic` itself falls back to when the backend cannot carry
+/// a panic call: an abort is still a definition of the misuse, while `unreach` would hand it to UB.
+const GuardFailureArm = enum {
+    /// `call panic; unreach`.
+    panic,
+    /// A bare `trap`.
+    trap,
+    /// The bare `unreach` an unsafe mode promises.
+    unreach,
+};
+
+fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
+    if (!want_safety) return .unreach;
+    return if (have_panic_fn) .panic else .trap;
+}
+
 /// Drive guard: a drive proceeds only from `.yielded` (resume and cancel agree; the cancel path's
 /// already-set skip branches live in `expandCancelOne`). Every other state -- `.spawning`,
 /// `.resuming`, `.done`, `.canceled` -- traps the way a source-level `unreachable` does.
@@ -223,35 +240,19 @@ fn emitSequence(
 /// panic call and seals the arm with `unreach`: at the LLVM layer a bare `unreach` is a single
 /// `unreachable` instruction with no call, and LLVM keeps a panic path only after seeing
 /// `call panic; unreachable` (the guard probes prove this by passing: a terminal re-drive landing in
-/// a block holding nothing but the terminator is silently skipped). Safety on without one -- a
-/// backend lacking `.panic_fn`, or a missing `reachedUnreachable` declaration -- emits `trap`, the
-/// fallback `Sema.safetyPanic` itself takes (an abort is still a definition, while `unreach` would
-/// hand the misuse to UB). Safety off emits the bare `unreach` the mode promises. Isomorphic with
-/// `Sema.zirUnreachable`, which picks `safetyPanic(.reached_unreachable)` when `wantSafety` is set;
-/// the mode answer comes from `Sema.wantSafetyByMode`, and only the panic/trap arm carries the
-/// cold marker -- an edge into `unreach` is already dead to the optimizer, so the unsafe build
-/// needs none. The arm keeps `.cold` (the spelling upstream's safety branches use) rather than
-/// `.unlikely`: a drive site in an ordinary body keeps a plain `cond_br`, where the backend turns
-/// the marker into the cold operand bundle, while a site inside a zfn body is flattened into
-/// `z_cond_br`, where the bundle cannot sit on the shared label block and the marker folds into the
-/// same branch weights `.unlikely` would ask for (`condBrHint`).
-/// Shape of the drive guard's failure arm, one row for each (mode, backend) combination the guard
-/// can see. `trap` is the row `Sema.safetyPanic` itself falls back to when the backend cannot carry
-/// a panic call: an abort is still a definition of the misuse, while `unreach` would hand it to UB.
-const GuardFailureArm = enum {
-    /// `call panic; unreach`.
-    panic,
-    /// A bare `trap`.
-    trap,
-    /// The bare `unreach` an unsafe mode promises.
-    unreach,
-};
-
-fn guardFailureArm(want_safety: bool, have_panic_fn: bool) GuardFailureArm {
-    if (!want_safety) return .unreach;
-    return if (have_panic_fn) .panic else .trap;
-}
-
+/// a block holding nothing but the terminator is silently skipped). Safety on without a usable
+/// panic call emits `trap`: either the backend lacks `.panic_fn`, the row `Sema.safetyPanic` traps
+/// on itself, or the `reachedUnreachable` declaration is missing, where Sema fails the analysis and
+/// the pass cannot. An abort is still a definition, while `unreach` would hand the misuse to UB.
+/// Safety off emits the bare `unreach` the mode promises. Isomorphic with `Sema.zirUnreachable`,
+/// which picks `safetyPanic(.reached_unreachable)` when `wantSafety` is set; the mode answer comes
+/// from `Sema.wantSafetyByMode`, and only the panic/trap arm carries the cold marker -- an edge into
+/// `unreach` is already dead to the optimizer, so the unsafe build needs none. The arm keeps `.cold`
+/// (the spelling upstream's safety branches use) rather than `.unlikely`: a drive site in an
+/// ordinary body keeps a plain `cond_br`, where the backend turns the marker into the cold operand
+/// bundle, while a site inside a zfn body is flattened into `z_cond_br`, where the bundle cannot sit
+/// on the shared label block and the marker folds into the same branch weights `.unlikely` would
+/// ask for (`condBrHint`).
 fn emitDriveGuard(
     writer: *AirWriter,
     pt: Zcu.PerThread,
