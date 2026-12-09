@@ -145,7 +145,8 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
 - entry PC dispatch：`FrameLayout.emitEntryDispatch` 发 `switch_br`，case body 同样是单跳 `z_br`，
   else 是 `unreach`。
 - loop re-dispatch：源 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写为 store 下一个操作数
-  + `z_br` 到 head（`store_filled` 时只发 `z_br`，零位操作数无 store）；z lowered body 里没有
+  + `z_br` 到 head（`store_filled` 时只发 `z_br`，head 仍要 load 槽位；零位操作数无
+  slot/store/head load/比较，head 只有 fold 的 `z_br`）；z lowered body 里没有
   `switch_dispatch`。`store_filled` 和零位这两条已经实现，`z_switch_br` 改造不得移除。普通函数的
   `switch_dispatch` 才走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`（comptime 直接 br /
   jump table / switch 到 case 块）。
@@ -225,8 +226,8 @@ labels 直接进 `switch`。实现时同步 `Air.zig` 的 `z_label`/`z_br` 注�
 tag 只有 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`，不再出现 `switch_br`/`loop_switch_br`；
 `switch_dispatch` 本来就不在 z lowered body（源 tag 已改写成 `z_br` head）；普通函数的
 `switch_dispatch` codegen 不变；entry PC dispatch、user switch、loop switch 三条路径各有一条
-`z_switch_br`；loop re-dispatch 保持 `z_br` 回 head；`store_filled`/零位路径的现有测试/门继续绿
-（不得退化）；direct 版本见单独候选；新钉子覆盖 zfn switch 的冷 case/else、loop switch、零位 folded switch：cold marker
+`z_switch_br`；loop re-dispatch 保持 `z_br` 回 head；`store_filled`（无 store、有 head load）/
+零位（无 slot/store/load/比较）路径的现有测试/门继续绿（不得退化）；direct 版本见单独候选；新钉子覆盖 zfn switch 的冷 case/else、loop switch、零位 folded switch：cold marker
 的块是 case body 的 `z_label`，IR 里没有 `Case`/`Default` trampoline；`print<block-freq>` 冷块在
 case body；`branch-hints` 门加“marker 所在块 == case body label”的断言；`z_switch_br` 后的
 `z_label` 通过 `zTerminatorFollowedByLabel`，`check-terminator-arms.py` 绿；`z_switch_br` 块尾是
@@ -240,7 +241,8 @@ case body；`branch-hints` 门加“marker 所在块 == case body label”的断
 对应的源 `switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到
 head，head 从槽位 load 后重新 switch。两条优化已经实现，必须保留：
 - `store_filled`：callee 已把结果写进槽位，store 跳过，只发 `z_br` head；
-- 零位操作数：无槽位/无 store，只发 `z_br` head（head 的 fold 决定 case）。
+- 零位操作数：无槽位，无 store，也无 head load/比较；只发 `z_br` head，head 只有 fold 的
+  `z_br`（或零 case 的 else `z_br`）。
 
 普通函数的 `switch_dispatch` 走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`，已经有 direct
 dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blocks；z pass 目前没有用这条路径。
@@ -248,7 +250,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 **候选（未实现）：** `z_switch_br` 落地后，把 z pass 的 `z_br` head 换成 `z_switch_br` 直接分发：
 - 非 `store_filled`：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
 - `store_filled`：不 store，从槽位 load 出 dispatch 值，做 `z_switch_br`；
-- 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch；
+- 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch，也不 load/比较；
 - `switch_dispatch_info` 以 head 的 `z_switch_br` 为键，复用 `lowerSwitchDispatch`/jump table/权重；
 - case 标签直接是 case body 的 `z_label`，去掉 `Case` trampoline；cold 标记落在 case body。
 
@@ -256,7 +258,8 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 `Air.Inst.Tag` 删除（普通函数仍用）；不把 switch 改成 `z_cond_br` 比较链（硬约束）；不移除
 `store_filled`/零位操作数的现有优化。
 
-**验收：** `store_filled`/零位路径的现有测试/门继续绿；direct re-dispatch 的 LLVM IR 是
+**验收：** `store_filled`（无 store、有 head load）/零位（无 slot/store/load/比较）路径的现有测试/
+门继续绿；direct re-dispatch 的 LLVM IR 是
 `switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
 `run-unit`/`gates` 全绿；帧版式/行为不变。
 
