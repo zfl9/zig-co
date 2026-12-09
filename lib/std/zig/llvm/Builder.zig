@@ -5036,8 +5036,7 @@ pub const Function = struct {
             };
             pub const Info = packed struct(u32) {
                 call_conv: CallConv,
-                has_op_bundle_cold: bool,
-                _: u21 = undefined,
+                _: u22 = undefined,
             };
         };
 
@@ -6001,7 +6000,7 @@ pub const WipFunction = struct {
         args: []const Value,
         name: []const u8,
     ) Allocator.Error!Value {
-        return self.callInner(kind, call_conv, function_attributes, ty, callee, args, name, false);
+        return self.callInner(kind, call_conv, function_attributes, ty, callee, args, name);
     }
 
     fn callInner(
@@ -6013,7 +6012,6 @@ pub const WipFunction = struct {
         callee: Value,
         args: []const Value,
         name: []const u8,
-        has_op_bundle_cold: bool,
     ) Allocator.Error!Value {
         const ret_ty = ty.functionReturn(self.builder);
         assert(ty.isFunction(self.builder));
@@ -6039,7 +6037,6 @@ pub const WipFunction = struct {
             .data = self.addExtraAssumeCapacity(Instruction.Call{
                 .info = .{
                     .call_conv = call_conv,
-                    .has_op_bundle_cold = has_op_bundle_cold,
                 },
                 .attributes = function_attributes,
                 .ty = ty,
@@ -6088,15 +6085,18 @@ pub const WipFunction = struct {
 
     pub fn callIntrinsicAssumeCold(self: *WipFunction) Allocator.Error!Value {
         const intrinsic = try self.builder.getIntrinsic(.assume, &.{});
+        var cold_attributes = [_]Attribute.Index{try self.builder.attr(.cold)};
+        const function_attributes = try self.builder.fnAttrs(&.{
+            try self.builder.attrs(&cold_attributes),
+        });
         return self.callInner(
             .normal,
             CallConv.default,
-            .none,
+            function_attributes,
             intrinsic.typeOf(self.builder),
             intrinsic.toValue(self.builder),
             &.{try self.builder.intValue(.i1, 1)},
             "",
-            true,
         );
     }
 
@@ -9917,9 +9917,6 @@ pub fn print(self: *Builder, w: *Writer) (Writer.Error || Allocator.Error)!void 
                             });
                         }
                         try w.writeByte(')');
-                        if (extra.data.info.has_op_bundle_cold) {
-                            try w.writeAll(" [ \"cold\"() ]");
-                        }
                         const call_function_attributes = extra.data.attributes.func(self);
                         if (call_function_attributes != .none) try w.print(" #{d}", .{
                             (try attribute_groups.getOrPutValue(
@@ -14649,10 +14646,6 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         => |kind| {
                             var extra = func.extraDataTrail(Function.Instruction.Call, data);
 
-                            if (extra.data.info.has_op_bundle_cold) {
-                                try function_block.writeAbbrev(FunctionBlock.ColdOperandBundle{});
-                            }
-
                             const call_conv = extra.data.info.call_conv;
                             const args = extra.trail.next(extra.data.args_len, Value, &func);
                             try function_block.writeAbbrevAdapted(FunctionBlock.Call{
@@ -14675,10 +14668,6 @@ pub fn toBitcode(self: *Builder, allocator: Allocator, producer: Producer) bitco
                         .@"tail call fast",
                         => |kind| {
                             var extra = func.extraDataTrail(Function.Instruction.Call, data);
-
-                            if (extra.data.info.has_op_bundle_cold) {
-                                try function_block.writeAbbrev(FunctionBlock.ColdOperandBundle{});
-                            }
 
                             const call_conv = extra.data.info.call_conv;
                             const args = extra.trail.next(extra.data.args_len, Value, &func);

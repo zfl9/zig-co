@@ -4,8 +4,8 @@
 // returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
-// weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` with a
-// `"cold"` operand bundle -- and the wide switch puts its eleventh case and its else prong past the
+// weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
+// the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong past the
 // first ten-prong hint bag, so both the packing boundary and the block-level marker are exercised.
 // A flattened branch has no block for that marker, so its cold prong keeps the direction as a
 // weight instead; the cold forms here pin that downgrade on an `if` and on `try`/`try_cold`, where

@@ -19,22 +19,23 @@ is the runtime value control, because the backend's loop-switch lowering uses a 
 not carry the case weights.
 
 A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` carrying the
-`"cold"` operand bundle, so the gate counts that call too. The bundle is block-scoped, so only a
-prong whose destination block the rewrite creates solely for it can carry the marker: a master
-`switch_br` builds one block per case and keeps its cold prong (the wide switch asserts both sides
-carry it), while a flattened `z_cond_br` targets a `z_label` whose entry block every jump naming
-that label also shares, so the backend attaches no bundle there. The flattened form is not left
-unhinted: the cold prong's direction travels as a weight instead (`then_cold` asks for {1, 2000},
-`else_cold` for {2000, 1}), which is edge-level and safe on a shared block. The gate therefore
-asserts two different things for the two forms -- an ordinary `if` keeps one bundle and no weights,
-a lowered `if` keeps no bundle and the cold-directed weight -- so an implementation that either
+`cold` callsite attribute (the group text is `{ cold }`), so the gate counts that call too. The
+attribute is block-scoped because the call sits in the destination block, so only a prong whose
+destination block the rewrite creates solely for it can carry the marker: a master `switch_br`
+builds one block per case and keeps its cold prong (the wide switch asserts both sides carry it),
+while a flattened `z_cond_br` targets a `z_label` whose entry block every jump naming that label
+shares, so the backend attaches no marker there. The flattened form is not left unhinted: the cold
+prong's direction travels as a weight instead (`then_cold` asks for {1, 2000}, `else_cold` for
+{2000, 1}), which is edge-level and safe on a shared block. The gate therefore asserts two
+different things for the two forms -- an ordinary `if` keeps one cold marker and no weights, a
+lowered `if` keeps no cold marker and the cold-directed weight -- so an implementation that either
 drops the hint or copies the marker onto a shared block fails here.
 
 A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
 (then = the error path), while the pass's lowered form tests `is_non_err` (then = the
 continuation), so the ordinary twin's {1, 2000} appears as {2000, 1} and the error side weighs 1 in
 both. The pairs `ordinary_try`/`hinted_try`, the by-reference payload pair and the cold pair pin
-that inversion; the cold pair adds the no-bundle rule (a lowered cold arm keeps the direction as a
+that inversion; the cold pair adds the no-marker rule (a lowered cold arm keeps the direction as a
 weight). Two prongs that both ask for cold pin the collapse rule -- `condBrHint` gives the then
 prong the say -- on both the ordinary and the flattened form.
 
@@ -52,7 +53,7 @@ Blind spots, by construction:
   * the loop switch's own ordinary twin is not the IR reference: the backend's loop-switch path uses a
     jump table and does not carry the case weights, so the gate compares the lowered loop switch to
     `ordinary_switch`, whose case list and hints it reuses;
-  * it asserts the presence or absence of the cold bundle, not how the optimizer later places the
+  * it asserts the presence or absence of the cold marker, not how the optimizer later places the
     block;
   * a wide switch's second hint bag is covered for items and the else prong, not for ranges (a
     range case's hint travels on the backend's own range-test branch);
@@ -89,9 +90,12 @@ WEIGHTS = re.compile(r'^!(\d+) = !\{!"branch_weights"([^}]*)\}$', re.M)
 COND_PROF = re.compile(r"^\s*br i1 .*? !prof !(\d+)", re.M)
 # A multi-line `switch` carries its metadata on the closing bracket line.
 SWITCH_PROF = re.compile(r"^\s*\], !prof !(\d+)", re.M)
-# The backend prints a cold prong as an assume with an operand bundle (the bundle text is written
-# verbatim by the builder). `.cold` emits no branch weights, so this call is its only trace.
+# The backend prints a cold prong as an assume carrying the `cold` callsite attribute. The
+# attribute group is printed once at module level, so a marker is a `#N` reference in the body
+# plus the group text at the end; `.cold` emits no branch weights, so this call is its only trace.
 COLD_BUNDLE = '[ "cold"() ]'
+COLD_ATTR_GROUP = re.compile(r"^attributes #(\d+) = \{([^}]*)\}", re.M)
+ASSUME = re.compile(r"call void @llvm\.assume\(i1 true\)(?: #(\d+))?")
 
 
 def function_bodies(ir: str) -> dict[str, str]:
@@ -129,9 +133,18 @@ def edges(
     return conds, switches
 
 
-def cold_bundles(name: str, body: str) -> int:
+def attribute_groups(ir: str) -> dict[int, str]:
+    """Map each printed attribute group to its body text."""
+    return {int(match.group(1)): match.group(2) for match in COLD_ATTR_GROUP.finditer(ir)}
+
+
+def cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
     """Count the cold markers in one function's body."""
-    count = body.count(COLD_BUNDLE)
+    count = 0
+    for match in ASSUME.finditer(body):
+        group = match.group(1)
+        if group is not None and re.search(r"\bcold\b", groups.get(int(group), "")):
+            count += 1
     print(f"{name}: cold={count}")
     return count
 
@@ -259,6 +272,9 @@ def main() -> int:
     if missing:
         sys.exit(f"missing functions {missing} in {IR_PATH}: the case shape changed (found {sorted(bodies)})")
     metadata = branch_weights(ir)
+    groups = attribute_groups(ir)
+    if COLD_BUNDLE in ir:
+        sys.exit("the IR still carries a cold operand bundle: the writer kept the old encoding")
 
     ordinary_if_edges = edges("ordinary_if", bodies["ordinary_if"], metadata)
     hinted_if_edges = edges("hinted_if", bodies["hinted_if"], metadata)
@@ -277,14 +293,14 @@ def main() -> int:
     hinted_loop_edges = edges("hinted_loop_switch", bodies["hinted_loop_switch"], metadata)
     ordinary_wide_edges = edges("ordinary_wide_switch", bodies["ordinary_wide_switch"], metadata)
     hinted_wide_edges = edges("hinted_wide_switch", bodies["hinted_wide_switch"], metadata)
-    ordinary_cold_if_cold = cold_bundles("ordinary_cold_if", bodies["ordinary_cold_if"])
-    hinted_cold_if_cold = cold_bundles("hinted_cold_if", bodies["hinted_cold_if"])
-    ordinary_both_cold_cold = cold_bundles("ordinary_both_cold_if", bodies["ordinary_both_cold_if"])
-    hinted_both_cold_cold = cold_bundles("hinted_both_cold_if", bodies["hinted_both_cold_if"])
-    ordinary_try_cold_cold = cold_bundles("ordinary_try_cold", bodies["ordinary_try_cold"])
-    hinted_try_cold_cold = cold_bundles("hinted_try_cold", bodies["hinted_try_cold"])
-    ordinary_wide_cold = cold_bundles("ordinary_wide_switch", bodies["ordinary_wide_switch"])
-    hinted_wide_cold = cold_bundles("hinted_wide_switch", bodies["hinted_wide_switch"])
+    ordinary_cold_if_cold = cold_markers("ordinary_cold_if", bodies["ordinary_cold_if"], groups)
+    hinted_cold_if_cold = cold_markers("hinted_cold_if", bodies["hinted_cold_if"], groups)
+    ordinary_both_cold_cold = cold_markers("ordinary_both_cold_if", bodies["ordinary_both_cold_if"], groups)
+    hinted_both_cold_cold = cold_markers("hinted_both_cold_if", bodies["hinted_both_cold_if"], groups)
+    ordinary_try_cold_cold = cold_markers("ordinary_try_cold", bodies["ordinary_try_cold"], groups)
+    hinted_try_cold_cold = cold_markers("hinted_try_cold", bodies["hinted_try_cold"], groups)
+    ordinary_wide_cold = cold_markers("ordinary_wide_switch", bodies["ordinary_wide_switch"], groups)
+    hinted_wide_cold = cold_markers("hinted_wide_switch", bodies["hinted_wide_switch"], groups)
 
     faults: list[str] = []
     # Positive controls: the frontend still attaches the hints to the ordinary twins. Without these,
@@ -315,7 +331,7 @@ def main() -> int:
 
     # The wide switch has eleven cases and an else prong, so the eleventh case and the else prong
     # live in the second hint bag: case 10 asks for `likely` (2000), the else prong for `cold`
-    # (1000, the same weight as `none`, which is why the bundle count below carries the marker).
+    # (1000, the same weight as `none`, which is why the cold marker count below carries it).
     wide_weights = [1000, 1] + [1000] * 9 + [2000]
     if ordinary_wide_edges[0] != []:
         faults.append(f"ordinary_wide_switch: cond edges {ordinary_wide_edges[0]}, want none")
@@ -341,17 +357,17 @@ def main() -> int:
             "cond_br dropped the cold prong's direction (cold then prong weighs 1, the other 2000)"
         )
     if ordinary_cold_if_cold != 1:
-        faults.append(f"ordinary_cold_if: {ordinary_cold_if_cold} cold bundles, want 1: the frontend dropped the hint")
+        faults.append(f"ordinary_cold_if: {ordinary_cold_if_cold} cold markers, want 1: the frontend dropped the hint")
     if hinted_cold_if_cold != 0:
         faults.append(
-            f"hinted_cold_if: {hinted_cold_if_cold} cold bundles, want 0: a flattened cond_br has no "
+            f"hinted_cold_if: {hinted_cold_if_cold} cold markers, want 0: a flattened cond_br has no "
             "block of its own for the assume; its direction is a weight instead"
         )
     if ordinary_wide_cold != 1:
-        faults.append(f"ordinary_wide_switch: {ordinary_wide_cold} cold bundles, want 1: the frontend dropped the hint")
+        faults.append(f"ordinary_wide_switch: {ordinary_wide_cold} cold markers, want 1: the frontend dropped the hint")
     if hinted_wide_cold != 1:
         faults.append(
-            f"hinted_wide_switch: {hinted_wide_cold} cold bundles, want 1: the master switch lost the "
+            f"hinted_wide_switch: {hinted_wide_cold} cold markers, want 1: the master switch lost the "
             "else prong's cold assume"
         )
 
@@ -366,9 +382,9 @@ def main() -> int:
             "collapse must keep the then prong's direction"
         )
     if ordinary_both_cold_cold != 1:
-        faults.append(f"ordinary_both_cold_if: {ordinary_both_cold_cold} cold bundles, want 1 (the then prong)")
+        faults.append(f"ordinary_both_cold_if: {ordinary_both_cold_cold} cold markers, want 1 (the then prong)")
     if hinted_both_cold_cold != 0:
-        faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold bundles, want 0 on a flattened branch")
+        faults.append(f"hinted_both_cold_if: {hinted_both_cold_cold} cold markers, want 0 on a flattened branch")
 
     # A `try` is the same comparison seen from the other side. The ordinary twin's `lowerTry` tests
     # `is_err`, so its then prong (the error path) weighs 1; the lowered try tests `is_non_err` and
@@ -390,9 +406,9 @@ def main() -> int:
             "arm dropped the error edge's direction"
         )
     if ordinary_try_cold_cold != 1:
-        faults.append(f"ordinary_try_cold: {ordinary_try_cold_cold} cold bundles, want 1: the frontend dropped the hint")
+        faults.append(f"ordinary_try_cold: {ordinary_try_cold_cold} cold markers, want 1: the frontend dropped the hint")
     if hinted_try_cold_cold != 0:
-        faults.append(f"hinted_try_cold: {hinted_try_cold_cold} cold bundles, want 0 on a flattened try arm")
+        faults.append(f"hinted_try_cold: {hinted_try_cold_cold} cold markers, want 0 on a flattened try arm")
     if ordinary_try_aggregate_edges != ([[1, 2000]], []):
         faults.append(f"ordinary_try_aggregate: edges {ordinary_try_aggregate_edges}, want ([[1, 2000]], [])")
     if hinted_try_aggregate_edges != ([[2000, 1]], []):
