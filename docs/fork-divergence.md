@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **46 个上游文件，+6,259 / −344** |
+| **代码面** | **46 个上游文件，+6,276 / −344** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -57,17 +57,17 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 |---|---|
 | 修改的上游文件 | **46** |
 | 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,365 行） |
-| 上游侵入 | **+6,259 / −344** |
-| 新增总量 | 25,592 + 6,259 = **31,851 行** |
-| lowering 占比 | (60 + 25,365) / 31,851 = **79.8%** |
-| 改写强度 | 344 / (6,259 + 344) = **5.2%** |
+| 上游侵入 | **+6,276 / −344** |
+| 新增总量 | 25,592 + 6,276 = **31,868 行** |
+| lowering 占比 | (60 + 25,365) / 31,868 = **79.8%** |
+| 改写强度 | 344 / (6,276 + 344) = **5.2%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
 有删除的文件 **31** 个，删除总计 344 行；其余 **15** 个文件是**纯加法**。
 
-读数时点：2026-12-09，上游 pin `e4cbd752`，HEAD `892123fa`，树指纹 `c61d5538`，命令
+读数时点：2026-12-09，上游 pin `e4cbd752`，HEAD `ae01e50b`，树指纹 `75ab3cc8`，命令
 （`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -115,11 +115,11 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Air/Liveness.zig` | +16/−0 | `z_` tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +6/−0 | 同上 |
 
-**C. 后端（11 个，+742 / −109）**
+**C. 后端（11 个，+759 / −109）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +663/−72 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br` 的平坦 CFG）；`CondBrHint` 折叠（冷落点走 `FuncGen.cold_z_labels` + `airZLabel`）；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`）；zfn 的运行时调试记录（`airDbgParamPtr`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`）；`iterateParamTypes` 重构 |
+| `src/codegen/llvm.zig` | +680/−72 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br` 的平坦 CFG）；`CondBrHint` 折叠（冷落点走 `FuncGen.cold_z_labels` + `airZLabel`，条目由 `airZLabel` 的 `fetchRemove` 消费、`updateFunc` 在体末断言无残留）；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`）；zfn 的运行时调试记录（`airDbgParamPtr`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`）；`iterateParamTypes` 重构 |
 | `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记从 `llvm.assume` 的 `"cold"` operand bundle 改为 callsite `cold` 属性（`fnAttrs` 建组；文本与 bitcode 两条写出路径同步）；`Instruction.Call.Info` 去掉 `has_op_bundle_cold`，`ir.zig` 的 `ColdOperandBundle` abbrev 保留但不再写 |
 | `src/codegen/aarch64/Select.zig` | +14/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |
