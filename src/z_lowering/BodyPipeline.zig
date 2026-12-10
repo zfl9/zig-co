@@ -757,6 +757,7 @@ const BodyEmission = struct {
             .gpa = gpa,
             .failures = self.failures,
         });
+        EmittedBody.assertZFnFlatControl(sema, self.emitted_body.items);
         // The placement was decided before the spawn prologue and the emitter's appends existed; this
         // is the same invariant asserted again on the body the backend will see. `try` belongs to the
         // operand walk's allocation failure, not to the assertion.

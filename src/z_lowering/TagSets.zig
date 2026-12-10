@@ -218,6 +218,13 @@ pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
     return contains(&body_container, tag);
 }
 
+/// True for a source control-flow tag: a body container, or a branch/jump the emitter rewrites
+/// before a body is laid down. A lowered body carries none of these -- its control flow is the
+/// label graph -- so the zfn boundary can reject every one by name.
+pub fn isSourceControl(tag: Air.Inst.Tag) bool {
+    return isBodyContainer(tag) or tag == .br or tag == .repeat or tag == .switch_dispatch;
+}
+
 /// True for a tag that can be the definition side of a cross-suspend value: everything outside
 /// `container` and `non_register`.
 ///
@@ -266,4 +273,21 @@ fn isEmittedDebugRecord(tag: Air.Inst.Tag) bool {
 /// out for the same reason it stays out of `reads_nothing`.
 pub fn readsNothing(tag: Air.Inst.Tag) bool {
     return contains(&reads_nothing, tag);
+}
+
+test "source control names the tags the emitter rewrites" {
+    try std.testing.expect(isSourceControl(.block));
+    try std.testing.expect(isSourceControl(.loop));
+    try std.testing.expect(isSourceControl(.cond_br));
+    try std.testing.expect(isSourceControl(.switch_br));
+    try std.testing.expect(isSourceControl(.loop_switch_br));
+    try std.testing.expect(isSourceControl(.br));
+    try std.testing.expect(isSourceControl(.repeat));
+    try std.testing.expect(isSourceControl(.switch_dispatch));
+    try std.testing.expect(!isSourceControl(.z_label));
+    try std.testing.expect(!isSourceControl(.z_br));
+    try std.testing.expect(!isSourceControl(.z_cond_br));
+    try std.testing.expect(!isSourceControl(.z_switch_br));
+    try std.testing.expect(!isSourceControl(.ret));
+    try std.testing.expect(!isSourceControl(.unreach));
 }

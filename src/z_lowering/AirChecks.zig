@@ -297,18 +297,27 @@ pub fn assertLowered(sema: *const Sema) void {
     assertBodyShape(sema, AirView.mainBodyRef(sema).get(), 0);
 }
 
-/// Walk one laid-down body and its containers, checking that every member names an instruction the
-/// AIR table actually holds and that every fixed container decodes through `childBodies` -- the
-/// same helper the success-path asserts use, so this tripwire and those asserts cannot drift apart.
-/// A switch stores variable-width case records instead of fixed slots, so it expands through the
-/// typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. `depth` is the
-/// recursion budget:
-/// past `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and
-/// a malformed body would otherwise recurse without bound.
-fn assertBodyShape(
+/// What one body walk is looking for: the shape of every member, or the absence of the lowering's
+/// inserted tags in an ordinary body. The recursion is shared because both questions need the same
+/// container expansion; only the per-member test differs.
+const BodyWalk = enum { shape, ordinary_clean };
+
+/// Walk one laid-down body and its containers. In `.shape` mode every member must name an
+/// instruction the AIR table holds and every fixed container must decode through `childBodies` --
+/// the same helper the success-path asserts use, so this tripwire and those asserts cannot drift
+/// apart. A switch stores variable-width case records instead of fixed slots, so it expands through
+/// the typed `payloadAs(.pl_op_switch)` here exactly as that helper's own callers do. A z switch
+/// carries labels rather than nested bodies, but its case table still has variable width; walking
+/// the cases proves every window the backend reads. In `.ordinary_clean` mode a member carrying an
+/// inserted z tag is the violation, and the walk still descends through source containers and
+/// switch case bodies so a nested leak is caught too. `depth` is the recursion budget: past
+/// `max_body_nesting` the walk stops, because the walkers report runaway nesting themselves and a
+/// malformed body would otherwise recurse without bound.
+fn walkBodies(
     sema: *const Sema,
     body: []const Air.Inst.Index,
     depth: usize,
+    mode: BodyWalk,
 ) void {
     // The nesting limit is the body tree's (`max_body_nesting` refuses past it); this is the
     // runaway-recursion backstop for a body that never went through the body-tree walk.
@@ -322,18 +331,21 @@ fn assertBodyShape(
         // bounds deeper in).
         if (idx >= inst_count) abortCompilation("body member {d} out of range (air len {d})", .{ idx, inst_count });
         const tag = tags[idx];
+        if (mode == .ordinary_clean and Air.isZInsertedTag(tag))
+            abortCompilation("ordinary function body carries the inserted z instruction {s}: inst={d}", .{
+                @tagName(tag), idx,
+            });
         // The fixed-layout containers decode through the same helper the success-path asserts use,
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
-        // that helper expand it. A z switch carries labels rather than nested bodies, but its case
-        // table still has variable width; walking the cases proves every window the backend reads.
+        // that helper expand it.
         if (tag == .switch_br or tag == .loop_switch_br) {
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |switch_case| {
-                assertBodyShape(sema, switch_case.body.get(), depth + 1);
+                walkBodies(sema, switch_case.body.get(), depth + 1, mode);
             }
-            assertBodyShape(sema, switch_payload.cases.elseBody().get(), depth + 1);
+            walkBodies(sema, switch_payload.cases.elseBody().get(), depth + 1, mode);
             continue;
         }
         if (tag == .z_switch_br) {
@@ -348,7 +360,7 @@ fn assertBodyShape(
         // rather than by the emitter reading past the table.
         if (tag == .z_call) {
             if (InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup) |cleanup_body| {
-                assertBodyShape(sema, cleanup_body.get(), depth + 1);
+                walkBodies(sema, cleanup_body.get(), depth + 1, mode);
             }
             continue;
         }
@@ -360,10 +372,27 @@ fn assertBodyShape(
             ),
             .decoded => |decoded| for (decoded.bodies) |maybe_child| {
                 const child = maybe_child orelse continue;
-                assertBodyShape(sema, child.get(), depth + 1);
+                walkBodies(sema, child.get(), depth + 1, mode);
             },
         }
     }
+}
+
+fn assertBodyShape(
+    sema: *const Sema,
+    body: []const Air.Inst.Index,
+    depth: usize,
+) void {
+    walkBodies(sema, body, depth, .shape);
+}
+
+/// Assert an ordinary function's body carries none of the tags the lowering inserts. A z label or
+/// z jump in an ordinary body would mean the pass laid down flat control flow for a function that
+/// never entered the zfn pipeline, and the backend would read a pc/label graph with no frame. The
+/// exit verdict already reports surviving frontend z tags; this check names the inserted family,
+/// which only the lowering can produce.
+pub fn assertOrdinaryBodyClean(sema: *const Sema) void {
+    walkBodies(sema, AirView.mainBodyRef(sema).get(), 0, .ordinary_clean);
 }
 
 test "decodeMainBody widens corrupt header words before slicing" {

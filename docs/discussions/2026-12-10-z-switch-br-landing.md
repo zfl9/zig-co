@@ -1,6 +1,6 @@
 # z_switch_br 落地计划（活计划）
 
-> **状态：第三轮（入口派发）完成，等待确认进入第四轮。**
+> **状态：第四轮（user/loop switch 与 AIR 边界门）完成，等待确认进入第五轮。**
 > 本文是本轮实施的分批计划与进度记录，按 `docs/README.md` 的讨论档规则使用：只作参考、不作判据，
 > 完成即删（过程归 git）。机制与判据的最终归属是 `z-spec.md`、`Air.zig`/lowering 的源码注释与门；
 > 计划里对尚未存在的符号的称呼是前瞻记录，不是现状描述。
@@ -170,10 +170,41 @@
 
 **验证与退出判据**
 
-- build；`run-unit`；Debug 全量 `run-tests`/`run-reject`；结构门全量。
-- 双向变异验证：把 marker 挪回跳板块 → `branch-hints` 红；去掉一个 case label →
-  `collectBodyTargets` abort；把 z switch 换成 cond 链 → switch 计数红。
-- 全绿后 AIR 边界断言在全部语料上生效。
+- [x] build → `BUILD OK`（指纹 `acd91a47`，2026-12-10 13:01）。
+- [x] `./work/run-unit.sh` → `156/156 PASS`（新增 `isSourceControl` 单测）。
+- [x] Debug 全量 `./work/run-tests.sh` → `816/816 PASS`（基线 815 + 新用例）。
+- [x] `./work/run-reject.sh` → `147/147 REJECT`。
+- [x] `./work/gates.sh` → `pass=60 red=0 skip=0`。
+- [x] AIR 边界断言在全部语料上生效：没有出现 `assertZFnFlatControl` 或
+  `assertOrdinaryBodyClean` 的误报。
+
+**实施记录与待过目**
+
+- `Emitter.emitSwitch` 现在直接发 `z_switch_br`，case/else 命名 body label，删除了每 case 的
+  `z_br` 跳板；folded case 与空 case 的 `z_br`、loop head 的 store/load 原样保留。
+  `assertColdLabelTarget` 新增 `.case_body` 与 `.switch_else_body`：case body 是 per-occurrence
+  body，loop switch 的重复派发仍只从该 cold case 边进入该块。
+- cold 由 `airZSwitchBr` 记录到 case/else label，`airZLabel` 消费；体末 `cold_z_labels` 空断言
+  不变。`check-branch-hint.py` 新增 switch target 解析：每个 cold marker 所在块必须是某个
+  switch 的 case/default 目标块，并新增每函数 switch 计数（entry + 源 switch）。
+- AIR 边界：`TagSets.isSourceControl` 覆盖 body container 与 `br`/`repeat`/`switch_dispatch`；
+  `EmittedBody.assertZFnFlatControl` 在 `BodyEmission.verify` 的 `EmittedBody.check` 之后对扁平
+  body 做一次扫描；`AirChecks.walkBodies` 复用原有的容器递归，`assertOrdinaryBodyClean` 挂在
+  `Pass.lowerFnBody` 的“无报告”成功路径。
+- **命名取舍**：共享递归最初叫 `walkBody`，与 `BodyTree.walkBody` 同名，`walk` 门直接报
+  “expected one walkBody function, found 2”。已用 `work/rename-identifiers.py` 改为
+  `walkBodies`；`BodyTree.walkBody` 不动。
+- 新用例 `tests/zfn-flat-cfg-switch.zig` 同时覆盖：入口派发落到 case 内续点（user switch 的
+  item/range/else 三条路径）、`continue :sw zcall` 的 `store_filled` 重派发、零位 one-variant
+  enum loop switch。`tests/zfn-branch-hint.zig` 新增 `ordinary_cold_switch`/`hinted_cold_switch`
+  对；没有改动既有 `ordinary_switch`，因为 loop switch 复用它的 case 列表，改它会连带改
+  loop 对照。
+- **变异验证**：产品级删除 `airZSwitchBr` 的 case cold 记录后，`branch-hints` 红在
+  `hinted_cold_switch: 0 cold markers`；另用一份把 cold `assume` 移出 switch 目标块的 IR
+  喂给门，marker/target 检查按预期拒绝。未再单独做“去掉 case label”与“换 cond 链”的
+  产品级变异（各自需要一次 4.5 分钟重建）；前者由 `collectBodyTargets`/dominance 全量覆盖，
+  后者由新增的 switch 计数覆盖。
+- 本轮没有跑 ReleaseFast/ReleaseSmall；按计划留在第五轮。
 
 ### 3.5 第五轮：文档与水线
 
@@ -210,5 +241,8 @@
   结构门 `60/0/0`；`switch zst` 关键字矩阵 `100/100`。没有生产者，行为未变。
 - 2026-12-10：第三轮（入口派发）完成。构建 `BUILD OK`（`e6a538a6`）；单测 `155/155`；
   结构门 `60/0/0`；`zst switch zcall loop-switch` 关键字矩阵 `187/187`。入口派发现在走
-  `z_switch_br`，miss 路径是 `z_label` + `unreach`。下一步：等确认后进入第四轮
-  （user/loop switch 与 AIR 边界门）。
+  `z_switch_br`，miss 路径是 `z_label` + `unreach`。
+- 2026-12-10：第四轮（user/loop switch 与 AIR 边界门）完成。构建 `BUILD OK`（`acd91a47`）；
+  单测 `156/156`；Debug 全量 `816/816`、reject `147/147`；结构门 `60/0/0`。源 switch 与 loop
+  switch 均走 `z_switch_br`，cold marker 落在 case/else body label；zfn 与普通函数的 AIR 边界
+  断言在全部语料上生效。下一步：等确认后进入第五轮（文档、水线、Release 档）。

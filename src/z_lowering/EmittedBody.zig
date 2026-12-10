@@ -16,6 +16,7 @@ const InstView = @import("./InstView.zig");
 const Operands = @import("./Operands.zig");
 const SlotLayout = @import("./SlotLayout.zig");
 const SuspensionGraph = @import("./SuspensionGraph.zig");
+const TagSets = @import("./TagSets.zig");
 const TaskHead = @import("./TaskHead.zig");
 const TypeFacts = @import("./TypeFacts.zig");
 const DefinitionVisibility = Operands.DefinitionVisibility;
@@ -745,6 +746,25 @@ pub fn check(options: CheckOptions) FailureChannel.Error!void {
         .failures = options.failures,
     };
     return checker.verify();
+}
+
+/// Assert the flat-control boundary of a lowered zfn body: no source control-flow tag survives.
+/// The emitter rewrites containers, `br`, `repeat` and `switch_dispatch` into the label graph, so
+/// one of them reaching this point means a body kind escaped the walk or an arm carried the
+/// instruction verbatim. The backend would then read a source body in a frame-shaped function,
+/// which is a miscompile rather than a rejection; abort instead.
+///
+/// The scan is flat on purpose: a source container is itself the violation, so there is no child
+/// body to descend into. The lowered exit pair's native `ret`, `trap` and `unreach` are not source
+/// control and stay legal.
+pub fn assertZFnFlatControl(sema: *const Sema, body: []const Air.Inst.Index) void {
+    for (body) |inst| {
+        const tag = AirView.tagOf(sema, inst);
+        if (TagSets.isSourceControl(tag))
+            abortCompilation("lowered zfn body still carries source control {s}: inst={d}", .{
+                @tagName(tag), @intFromEnum(inst),
+            });
+    }
 }
 
 /// Assert the stack-local placement on the body the backend will see.
