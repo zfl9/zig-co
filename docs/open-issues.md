@@ -455,7 +455,7 @@ spawn 点报错。
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `acd91a4736476e06b777dbe35e95cf0f8342fb63c4dce08c34519e6c79076c42`
+指纹 `851c2372ecde21a7f56a410e26a68e7b5c9af79ab89af1c2f401d25e93673181`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-10 label-based `z_switch_br` 收口）：zfn lowered body 的 entry PC dispatch、user
 switch 与 loop switch head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`，
@@ -468,7 +468,7 @@ source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`�
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
 - Debug 全量：`./work/run-tests.sh` **816/816 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
-  `./work/run-unit.sh` **156/156 PASS**。
+  `./work/run-unit.sh` **157/157 PASS**。
 - `-OReleaseFast` 全量：`./work/run-tests.sh` **814/814 PASS**；`./work/run-reject.sh`
   **147/147 REJECT**（2 例由 safety-off mode scope 移出，未编译）。
 - `-OReleaseSmall` 全量：`./work/run-tests.sh` **814/814 PASS**；`./work/run-reject.sh`

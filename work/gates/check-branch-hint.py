@@ -2,11 +2,11 @@
 """Check that a lowered zfn keeps the branch hints of the source it was lowered from.
 
 `@branchHint` is not a runtime value: `Air.CondBr` and `Air.SwitchBr` carry the hint per prong, and
-the pass rewrites a `cond_br` into `z_cond_br` compare links and a `switch_br` into a switch whose
-case bodies jump to labels. A hint dropped during either rewrite changes nothing a test can
-observe -- the same arms run, the same values come back -- so only the pre-optimization IR shows
-it: with the hint dropped, the ordinary twin's branch carries `!prof` branch_weights and the lowered
-one carries none for that edge.
+the pass rewrites a `cond_br` into `z_cond_br` compare links and a `switch_br` into a `z_switch_br`
+whose cases name the case-body labels directly. A hint dropped during either rewrite changes
+nothing a test can observe -- the same arms run, the same values come back -- so only the
+pre-optimization IR shows it: with the hint dropped, the ordinary twin's branch carries `!prof`
+branch_weights and the lowered one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one ordinary and one lowered shape for each source form
 the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
@@ -23,8 +23,9 @@ A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` 
 attribute is block-scoped because the call sits in the destination block, so only a prong whose
 destination block the rewrite creates solely for it can carry the marker: a `z_switch_br` names the
 case or else body label, and the marker is consumed when that label opens its block. The gate also
-asserts that every cold marker's block is one of the switch's targets, so a marker left on a jump
-pad would fail even though the case still runs.
+asserts that every cold marker's block is a dispatch target -- a switch case/default, or a
+range-test `br i1` target -- so a marker left on a jump pad would fail even though the case still
+runs.
 A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
 marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
 child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
@@ -171,6 +172,7 @@ def cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
 
 SWITCH_HEAD = re.compile(r"^\s*switch .* label %([\w.$]+) \[$", re.M)
 SWITCH_CASE_TARGET = re.compile(r"^\s*i\d+\s+[^,]+,\s+label %([\w.$]+)", re.M)
+COND_BR_TARGET = re.compile(r"^\s*br i1 .*?, label %([\w.$]+), label %([\w.$]+)", re.M)
 
 
 def switch_count(body: str) -> int:
@@ -179,9 +181,14 @@ def switch_count(body: str) -> int:
 
 
 def switch_targets(body: str) -> set[str]:
-    """Collect the default and case labels of every switch in one function body."""
-    lines = body.splitlines()
+    """Collect switch case/default labels and range-test branch targets.
+
+    A range case does not go through a `switch` case entry: `lowerSwitchDispatch` tests it with
+    `br i1` from the range block. A cold range prong therefore marks a conditional-branch target,
+    not a switch target. Both families are dispatch targets; a jump pad is neither.
+    """
     targets: set[str] = set()
+    lines = body.splitlines()
     index = 0
     while index < len(lines):
         head = SWITCH_HEAD.match(lines[index])
@@ -196,6 +203,8 @@ def switch_targets(body: str) -> set[str]:
                 targets.add(case.group(1))
             index += 1
         index += 1
+    for branch in COND_BR_TARGET.finditer(body):
+        targets.update(branch.groups())
     return targets
 
 
