@@ -322,16 +322,15 @@ fn setSwitchHint(words: []u32, index: usize, hint: std.builtin.BranchHint) void 
     words[index / Air.SwitchBr.hints_per_bag] |= @as(u32, @intCast(@intFromEnum(hint))) << shift;
 }
 
-// z-dialect only: append an upstream `switch_br` whose case bodies are one jump each. A user
-// `switch_br` reaches codegen with the source's items, ranges and hints, the same dispatch a
-// ordinary function has;
-// the entry dispatch hands in dense pc constants, a `z_br` per continuation and no hints. The
-// caller builds every body before this call: emitting one appends to `air_extra`, and a growing
-// append inside the stretch below would land in the middle of this switch's cases (reserve
-// once, then write with `Assume` calls only). Nothing here takes a block address or an indirect
-// branch, which is what keeps a lowered zfn inlinable: LLVM counts both as never-inline
-// patterns. Invariant: every statically-known target takes z_br / z_cond_br; the switch is the
-// only dynamic form.
+// z-dialect only: append an upstream `switch_br` with inline case bodies. The z emitter no
+// longer calls this -- a user/loop switch and the entry dispatch go through `appendZSwitchBr`
+// over labels -- but `InstWriter.replaceSwitchArm`'s unit test uses it to build a source switch
+// whose arms can be rewritten; both paths share `appendSwitchPayload`, so the case header cannot
+// drift between the producer and the rewriter.
+//
+// The caller builds every body before this call: emitting one appends to `air_extra`, and a
+// growing append inside the stretch below would land in the middle of this switch's cases
+// (reserve once, then write with `Assume` calls only).
 pub fn appendSwitchBr(
     writer: *AirWriter,
     operand: Air.Inst.Ref,
@@ -346,10 +345,10 @@ pub fn appendSwitchBr(
     } } });
 }
 
-/// Write one complete `Air.SwitchBr` payload and return its offset. New switches
-/// (`appendSwitchBr`) and rewritten arms (`InstWriter.replaceSwitchArm`) share this encoder, so a
-/// case header cannot be laid out by one caller and read by the other with a different width.
-/// Every list is caller-owned; the reservation below must not move the words it later copies.
+/// Write one complete `Air.SwitchBr` payload and return its offset. The test fixture
+/// (`appendSwitchBr`) and `InstWriter.replaceSwitchArm` share this encoder, so a case header
+/// cannot be laid out by one caller and read by the other with a different width. Every list is
+/// caller-owned; the reservation below must not move the words it later copies.
 pub fn appendSwitchPayload(
     writer: *AirWriter,
     cases: []const SwitchCasePlan,

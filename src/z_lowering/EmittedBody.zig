@@ -6,6 +6,7 @@ const Sema = @import("../Sema.zig");
 const Type = @import("../Type.zig");
 const Zcu = @import("../Zcu.zig");
 const AirView = @import("./AirView.zig");
+const AirWriter = @import("./AirWriter.zig");
 const BodyTree = @import("./BodyTree.zig");
 const EmissionOrder = @import("./EmissionOrder.zig");
 const OriginMarks = @import("./OriginMarks.zig");
@@ -1511,4 +1512,33 @@ test "an empty emitted body is refused at the exit-pair check" {
     };
     try std.testing.expectError(error.ZLoweringFail, emitted.verify());
     try std.testing.expectEqualStrings("emit-verify-exit-pair", sink.first.?.debugDetail());
+}
+
+test "the z switch edge walk adds every case and else label" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+
+    const cases = [_]AirWriter.ZSwitchCasePlan{
+        .{ .items = &.{}, .ranges = &.{}, .label = 1, .hint = .none },
+        .{ .items = &.{}, .ranges = &.{}, .label = 2, .hint = .none },
+    };
+    const inst = try writer.appendZSwitchBr(@enumFromInt(9), &cases, 3, .none);
+    const body = [_]Air.Inst.Index{inst};
+
+    var label_block: std.AutoHashMapUnmanaged(u32, u32) = .empty;
+    defer label_block.deinit(gpa);
+    try label_block.put(gpa, 1, 1);
+    try label_block.put(gpa, 2, 2);
+    try label_block.put(gpa, 3, 3);
+
+    var out: std.ArrayListUnmanaged(u32) = .empty;
+    defer out.deinit(gpa);
+    try collectBodyTargets(&sema, &body, &label_block, gpa, &out, null);
+    try std.testing.expectEqualSlices(u32, &.{ 1, 2, 3 }, out.items);
 }
