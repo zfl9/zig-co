@@ -71,7 +71,7 @@
 | `src/Air/print.zig`、`Air/types_resolved.zig`、`Air/Liveness.zig`、`src/print_zir.zig` | 打印 / 校验 / 活性 / IR 打印容纳 ✓；`src/print_zir.zig` 另有 for 迭代器三 tag 的打印 ✓ | 单测 ✓、`./work/run-reject.sh` ✓ |
 | `src/Zcu.zig`、`src/Zcu/PerThread.zig` | `frame_ty_of` 查询表 ✓；UserRet 注册表（func key 与 nav key 两把）与 `zHiddenAbiTypesOf` 的缓存 ✓；体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` ✓ | 形状矩阵 ✓、`tests/zfn-inferred-errset-same-signature.zig` ✓ |
 | `src/codegen/llvm.zig` | **风险最高** ✓（本仓改过多次 ✓，例如把四处 ABI 收窄并为一处 ✓、hidden 三参不建 formal parameter（具名 local 单独暴露）✓、`cold_z_labels` 的冷标记（记录→`airZLabel` 消费→`updateFunc` 体末断言）✓、`airZSwitchBr` 的 case/else 直接指向 `z_label` 块（冷标记记录到 case/else label，jump table/权重复用 `lowerSwitchDispatch`）✓） | `./work/run-tests.sh` 全量 ✓、`work/gates/check-dispatch-shape.py` ✓、门 `zfn-debug-info` ✓、门 `zcall-tail-cancel` ✓、门 `branch-hints` ✓、`work/probe-zfn-debug.sh` ✓ |
-| `lib/std/zig/llvm/Builder.zig` | cold 标记从 `llvm.assume` 的 `"cold"` operand bundle 改为 callsite `cold` 属性（`fnAttrs` 建组；文本与 bitcode 两条写出路径同步）；`Instruction.Call.Info` 去掉 `has_op_bundle_cold`，`lib/std/zig/llvm/ir.zig` 的 `ColdOperandBundle` abbrev 保留但不再写 ✓ | 门 `branch-hints`（`check-branch-hint.py` 数 callsite 属性）✓、`tests/zfn-branch-hint.zig` ✓、`./work/run-tests.sh` 全量 ✓ |
+| `lib/std/zig/llvm/Builder.zig` | cold 标记从 `llvm.assume` 的 `"cold"` operand bundle 改为 callsite `cold` 属性（`fnAttrs` 建组；文本与 bitcode 两条写出路径同步）；`Instruction.Call.Info` 去掉 `has_op_bundle_cold`，`lib/std/zig/llvm/ir.zig` 的 `ColdOperandBundle` abbrev 保留但不再写 ✓；载体写法只在“该代 LLVM 有消费者”时有效，换 LLVM 代际要复测（见下表后的「跨 LLVM 代际的复测」条） | 门 `branch-hints`（`check-branch-hint.py` 数 callsite 属性）✓、`tests/zfn-branch-hint.zig` ✓、`./work/run-tests.sh` 全量 ✓ |
 | `src/arch/*/CodeGen.zig`、`src/codegen/c.zig`、`src/codegen/spirv/CodeGen.zig`、`aarch64/Select.zig`、`src/Air/Legalize.zig`、`src/zig_llvm.cpp` | 占位 / 哨兵容纳 ✓；`dbg_param_ptr` 与 `dbg_arg_inline` 同组透传（`info args` 而非 `info locals`） ✓ | 构建即验 ✓、门 `zfn-debug-info` ✓ |
 | `src/dev.zig`、`src/Compilation/Config.zig`、`src/main.zig` | Env/Feature 门控 ✓（上游新增 `Feature` 必须逐条显式归类 ✓：`.llvm_only` 的 `else` 委托 `.full` 是 Env 委托惯用法，非漏网 ✓）、`use_llvm`/`use_lld` 强制位 ✓、CLI 静默忽略 ✓ | 构建 ✓ |
 | `src/Compilation.zig` | C/C++ 优化级别转发（`zig cc -O*` 到 Clang；模块模式映射）✓ | 手工 `work/gates/check-c-opt-flags.sh` ✓ |
@@ -81,6 +81,14 @@
 | `src/link/MachO/Atom.zig`、`src/link/Dwarf.zig` | MachO x86_64 重定位放宽的 feature 门改为 `.macho_linker`：`hasLldSupport(.macho)` 为假，LLVM-only 构建仍走自托管 MachO 链接器，放宽是活路径 ✓；aligned tuple 的 Dwarf 成员偏移/对齐改读 `fieldAlignment`，与 `structFieldOffset` 同一套 floor 语义（该文件只服务自托管对象写入，LLVM-only 构建走不到，靠逐行对表而非运行验证）✓；合并时逐 hunk 看 ✓ | `./work/run-cross-targets.sh --suite macos`（`got_load` 案例走 `relaxGotLoad`，TLV 由 Debug/ReleaseSafe 的 panic 路径覆盖）✓ |
 | `CMakeLists.txt`、`build.zig` | 版本推导换成指纹注入（祖先 tag 只允许不新于本仓版本：本仓 patch 停在上游最新 tag 上，所以 equality 是正常形状 ✓）、`dev` 与 LLVM 的默认值、编译单元与 stage3 目标 ✓；上游改动 §2 的 D 组时逐 hunk 合并，不要静默保留两份推导 ✓ | `./work/build.sh --full` ✓、`check-build-config.sh` ✓ |
 | `src/z_lowering.zig` + `src/z_lowering/`、`lib/std/co.zig`（均为本仓新文件 ✓） | z 面本体与用户态 API ✓（门面 + 内部目录 ✓） | `./work/run-tests.sh` 全量 ✓ |
+
+**跨 LLVM 代际的复测（不在门上）**：cold 标记的效力不归本仓管——它成立的前提是该代 LLVM 从
+`llvm.assume` 上读出这个属性（LLVM 20 的 BPI/BFI 不读 `"cold"` operand bundle，症状就是冷块频率与
+父块同频）。换 LLVM 代际时手工复测一次：`--verbose-llvm-ir` 编 `tests/zfn-branch-hint.zig` 取 pre-opt IR，
+用系统 `opt`（本仓不附带，与 stage3 同代，如 `opt-20`）跑 `-passes='print<block-freq>'`，
+`ordinary_cold_if` 的冷块要低于父块一个数量级（读数与命令见 `perf-baseline.md` 的块级 cold 行）；
+同频即该代不再消费这个形态，`Builder.callIntrinsicAssumeCold` 的载体要与门 `branch-hints` 的形态断言、
+`perf-baseline.md` 的读数同批重定。
 
 **新增面 ✓**：新 ZIR 指令／原语 ⇒ `Zir.zig` ✓ + `AstGen.zig` ✓ + `BuiltinFn.zig` ✓ + `Sema.zig` ✓ +
 `print_zir.zig` ✓；帧 / ABI 收敛 ⇒ `Type.zig` ✓ + `InternPool.zig` ✓ + `codegen/llvm.zig` ✓ + lowering pass ✓
