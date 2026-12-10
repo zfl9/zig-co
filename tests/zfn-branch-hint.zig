@@ -8,7 +8,9 @@
 // the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong
 // past the first ten-prong hint bag, so both the packing boundary and the block-level marker are
 // exercised. The cold switch pair pins that the marker stands in the block the switch names, not in
-// a separate jump pad. A flattened branch records the cold target label and marks that child body's entry,
+// a separate jump pad, and it holds one cold item prong and one cold range prong, because the two
+// reach their block through different dispatch shapes (a switch case, and the range test's `br i1`).
+// A flattened branch records the cold target label and marks that child body's entry,
 // so the cold forms here pin the same marker on an `if` and on `try`/`try_cold`, where the try
 // branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides swapped.
 // Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
@@ -178,10 +180,11 @@ zfn hinted_switch(x: u32) u32 {
     }
 }
 
-// A cold switch case. The marker is block-scoped, so a direct `z_switch_br` must name the case
-// body's label as the marker's block; a jump pad or a shared label would either move the assume or
-// apply it to a block the normal path enters. The ordinary twin is the positive control for the
-// marker.
+// A cold switch case and a cold range case. The marker is block-scoped, so a direct `z_switch_br`
+// must name the case body's label as the marker's block; a jump pad or a shared label would either
+// move the assume or apply it to a block the normal path enters. The range prong is tested in the
+// range block, so its target is a conditional-branch destination rather than a switch case; the
+// pair covers both families. The ordinary twin is the positive control for the marker.
 fn ordinary_cold_switch(x: u32) u32 {
     switch (x) {
         0 => return 10,
@@ -189,7 +192,11 @@ fn ordinary_cold_switch(x: u32) u32 {
             @branchHint(.cold);
             return 11;
         },
-        else => return 12,
+        2...3 => {
+            @branchHint(.cold);
+            return 12;
+        },
+        else => return 13,
     }
 }
 
@@ -201,7 +208,11 @@ zfn hinted_cold_switch(x: u32) u32 {
             @branchHint(.cold);
             return 11;
         },
-        else => return 12,
+        2...3 => {
+            @branchHint(.cold);
+            return 12;
+        },
+        else => return 13,
     }
 }
 
@@ -375,7 +386,8 @@ pub fn main() !void {
     try expectOrdinary(ordinary_switch(five), 1);
     try expectOrdinary(ordinary_cold_switch(zero), 10);
     try expectOrdinary(ordinary_cold_switch(one), 11);
-    try expectOrdinary(ordinary_cold_switch(other), 12);
+    try expectOrdinary(ordinary_cold_switch(in_range), 12);
+    try expectOrdinary(ordinary_cold_switch(other), 13);
     try expectOrdinary(ordinary_loop_switch(zero), 4);
     try expectOrdinary(ordinary_loop_switch(one), 4);
     try expectOrdinary(ordinary_loop_switch(in_range), 4);
@@ -400,7 +412,8 @@ pub fn main() !void {
     try expectTask(alloc, hinted_switch, five, 1);
     try expectTask(alloc, hinted_cold_switch, zero, 10);
     try expectTask(alloc, hinted_cold_switch, one, 11);
-    try expectTask(alloc, hinted_cold_switch, other, 12);
+    try expectTask(alloc, hinted_cold_switch, in_range, 12);
+    try expectTask(alloc, hinted_cold_switch, other, 13);
     try expectTask(alloc, hinted_loop_switch, zero, 4);
     try expectTask(alloc, hinted_loop_switch, one, 4);
     try expectTask(alloc, hinted_loop_switch, in_range, 4);

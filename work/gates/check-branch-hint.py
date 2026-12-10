@@ -10,8 +10,9 @@ branch_weights and the lowered one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one ordinary and one lowered shape for each source form
 the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
-case and a range case), a cold switch case, an eleven-case `switch` whose last case and else prong
-land in the second packed hint bag, and a loop switch whose head re-dispatches through `continue :sw`.
+case and a range case), a cold switch case together with a cold range case, an eleven-case `switch`
+whose last case and else prong land in the second packed hint bag, and a loop switch whose head
+re-dispatches through `continue :sw`.
 Both sides are asserted. The ordinary side is the positive control: it proves the frontend still attaches the hint, so
 a parse that silently finds nothing cannot read as success. The lowered side is the subject. The
 loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin (`ordinary_loop_switch`)
@@ -25,7 +26,8 @@ destination block the rewrite creates solely for it can carry the marker: a `z_s
 case or else body label, and the marker is consumed when that label opens its block. The gate also
 asserts that every cold marker's block is a dispatch target -- a switch case/default, or a
 range-test `br i1` target -- so a marker left on a jump pad would fail even though the case still
-runs.
+runs. The cold switch pair holds both target families so neither half of that set can be dropped
+silently: the item prong is a switch case, the range prong a conditional-branch destination.
 A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
 marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
 child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
@@ -209,11 +211,13 @@ def switch_targets(body: str) -> set[str]:
 
 
 def switch_cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
-    """Assert every cold marker stands in a switch target block, and count them.
+    """Assert every cold marker stands in a dispatch-target block, and count them.
 
     A direct `z_switch_br` names the case or else body label, so the marker is consumed at that
     block. A marker in any other block would mean the rewrite still routes the prong through a
-    separate pad, or that the assume landed before the label the switch names.
+    separate pad, or that the assume landed before the label the switch names. A range prong's
+    block is entered from the range test rather than from a switch case, which is why the target
+    set holds conditional-branch destinations too; the case keeps one cold prong of each family.
     """
     count, markers = cold_marker_blocks(name, body, groups)
     targets = switch_targets(body)
@@ -428,19 +432,19 @@ def main() -> int:
     if hinted_wide_edges != ordinary_wide_edges:
         faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary twin's {ordinary_wide_edges}")
 
-    # A cold switch case: cold is a block marker, not a weight, so neither form carries `!prof` on
-    # the switch. Only the marker count and the marker's block distinguish the prong, and the
-    # lowered switch must keep both on the case body label it names.
+    # A cold switch case and a cold range case: cold is a block marker, not a weight, so neither
+    # form carries `!prof` on the switch. Only the marker count and each marker's block distinguish
+    # the prongs, and the lowered switch must keep both on the case body labels it names.
     if ordinary_cold_switch_edges != ([], []):
         faults.append(f"ordinary_cold_switch: edges {ordinary_cold_switch_edges}, want ([], []): cold is a block marker")
     if hinted_cold_switch_edges != ordinary_cold_switch_edges:
         faults.append(f"hinted_cold_switch: edges {hinted_cold_switch_edges}, want the ordinary twin's {ordinary_cold_switch_edges}")
-    if ordinary_cold_switch_cold != 1:
-        faults.append(f"ordinary_cold_switch: {ordinary_cold_switch_cold} cold markers, want 1")
-    if hinted_cold_switch_cold != 1:
+    if ordinary_cold_switch_cold != 2:
+        faults.append(f"ordinary_cold_switch: {ordinary_cold_switch_cold} cold markers, want 2 (item and range)")
+    if hinted_cold_switch_cold != 2:
         faults.append(
-            f"hinted_cold_switch: {hinted_cold_switch_cold} cold markers, want 1 on the case body's label "
-            "the z switch names"
+            f"hinted_cold_switch: {hinted_cold_switch_cold} cold markers, want 2 (item and range) on the "
+            "case body labels the z switch names"
         )
 
     # Every lowered zfn has one entry dispatch plus one switch per source switch. A compare chain,
