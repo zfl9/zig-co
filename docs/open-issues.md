@@ -15,15 +15,15 @@
 
 **机理：** `Sema.analyzeRet` 在 `block.wantSafety()` 时选 `.ret_safe`。上游 `airRet(..., safety=true)` 在结果由 `ret_ptr` 承载时检查 operand 是否为 undefined：是则 `callMemSet(0xaa)` 填结果区，并在 valgrind 模式下通知。zfn 的用户结果不是函数返回槽，而是 `result: ?*T` 参数；`emitRet` 的普通 `store` 没有这层填充。普通值上 `store` 与 `store_safe` 生成相同 LLVM store，因此只有 `return undefined` 且结果有运行期比特时可观察。
 
-**边界：** `ret_load` 的结果已经在结果位置，不需要再 store，不属于本条。零位结果没有字节，也不触发。不要把 `checkExitPair` 放开；修的是结果投递，不是允许残留 `.ret_safe`。
+**边界：** `ret_load` 的结果已经在结果位置，不需要再 store，不属于本条。零位结果没有字节，也不触发。不要把 `checkExitPair` 放开；修的是结果投递，不是允许残留 `.ret_safe`。源 `.ret_safe` 已经是 `Sema.analyzeRet` 按所在 block 的 safety 做过的判决；修法必须沿用这个 tag，不能改用 `Sema.wantSafetyByMode` 重新判断，否则会丢掉 `@setRuntimeSafety` scope。
 
-**候选修法与验收：** 为 `AirWriter` 增加 `appendStoreSafe`（或等价 helper），`emitRet` 在源 tag 为 `.ret_safe` 且确实要 store 时发 `.store_safe`。加一个 zfn 返回运行期 `undefined` 的用例；`tests/zst-empty-enum-uses.zig` 只覆盖零位，不覆盖本条。验收需要能在 IR 看到 `0xaa` 填充（或在 `-fvalgrind` 下看到 mark），并跑全量 `run-tests`/`run-reject`/`run-unit`/`gates`。
+**候选修法与验收：** 为 `AirWriter` 增加 `appendStoreSafe`（或等价 helper），`emitRet` 在源 tag 为 `.ret_safe` 且确实要 store 时发 `.store_safe`；不要把所有 pass 合成的 frame/spill store 都改成 `store_safe`。加一个 zfn 返回运行期 `undefined` 的用例；`tests/zst-empty-enum-uses.zig` 只覆盖零位，不覆盖本条。验收需要能在 IR 看到 `0xaa` 填充（或在 `-fvalgrind` 下看到 mark），并跑全量 `run-tests`/`run-reject`/`run-unit`/`gates`。
 
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
 **优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
 
-**当前状态：** `Air.CondBr.BranchHints` 除 `.true`/`.false` 外还带 `then_cov`/`else_cov`；`Emitter.emitCondBrArm` 只把两个 branch hint 写进 `Air.ZCondBr.BranchHints`，而 `ZCondBr` 没有 coverage 字段。普通 fn 的 `airCondBr` 在 `genBodyDebugScope(..., then_cov/else_cov)` 里发 counter 与 pc；zfn 没有对应发射点。无测试。
+**当前状态：** `Air.CondBr.BranchHints` 除 `.true`/`.false` 外还带 `then_cov`/`else_cov`，这两个 coverage point 也是 Sema 附着在源 `CondBr` 上的判决；`Emitter.emitCondBrArm` 只把两个 branch hint 写进 `Air.ZCondBr.BranchHints`，而 `ZCondBr` 没有 coverage 字段。普通 fn 的 `airCondBr` 在 `genBodyDebugScope(..., then_cov/else_cov)` 里发 counter 与 pc；zfn 没有对应发射点。无测试。
 
 **机理：** `CoveragePoint.poi` 的发射会在目标 block 入口读 fuzz counter，并为 sancov 取一个 pc（普通 `cond_br` 的 arm block 或 entry block 地址）。扁平化后目标变成 `z_label`，当前 `airZCondBr`/`airZLabel` 不记录也不发射 coverage point，所以 zfn 的 `if`/`cond_br` 在 `-ffuzz` 下丢失分支覆盖。`z_switch_br` 没有 coverage 字段；本条只针对 `CondBr`。
 
