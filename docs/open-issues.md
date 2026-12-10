@@ -7,6 +7,30 @@
 
 ## 1. 当前 open 条目
 
+### zfn 的 `ret_safe` 被折叠成普通结果 store，安全模式丢失 `0xaa` 填充
+
+**优先级：高。** 普通 fn 的 `ret_safe` 保持原样；差异只在 zfn 的结果投递。
+
+**当前状态：** 未修，无测试。`Emitter.emitRet` 把 `.ret`、`.ret_safe`、`.ret_load` 走同一条投递路径：有运行期结果且不是 call site 时发普通 `store` 到 `result` 指针，再 `z_br done`；最终退出是共享的两个 `.ret`。`EmittedBody.checkExitPair` 拒绝残留的 `.ret_safe`，所以该 tag 必须在这里被消费。
+
+**机理：** `Sema.analyzeRet` 在 `block.wantSafety()` 时选 `.ret_safe`。上游 `airRet(..., safety=true)` 在结果由 `ret_ptr` 承载时检查 operand 是否为 undefined：是则 `callMemSet(0xaa)` 填结果区，并在 valgrind 模式下通知。zfn 的用户结果不是函数返回槽，而是 `result: ?*T` 参数；`emitRet` 的普通 `store` 没有这层填充。普通值上 `store` 与 `store_safe` 生成相同 LLVM store，因此只有 `return undefined` 且结果有运行期比特时可观察。
+
+**边界：** `ret_load` 的结果已经在结果位置，不需要再 store，不属于本条。零位结果没有字节，也不触发。不要把 `checkExitPair` 放开；修的是结果投递，不是允许残留 `.ret_safe`。
+
+**候选修法与验收：** 为 `AirWriter` 增加 `appendStoreSafe`（或等价 helper），`emitRet` 在源 tag 为 `.ret_safe` 且确实要 store 时发 `.store_safe`。加一个 zfn 返回运行期 `undefined` 的用例；`tests/zst-empty-enum-uses.zig` 只覆盖零位，不覆盖本条。验收需要能在 IR 看到 `0xaa` 填充（或在 `-fvalgrind` 下看到 mark），并跑全量 `run-tests`/`run-reject`/`run-unit`/`gates`。
+
+### zfn 扁平化丢失 `CondBr` 的 coverage point
+
+**优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
+
+**当前状态：** `Air.CondBr.BranchHints` 除 `.true`/`.false` 外还带 `then_cov`/`else_cov`；`Emitter.emitCondBrArm` 只把两个 branch hint 写进 `Air.ZCondBr.BranchHints`，而 `ZCondBr` 没有 coverage 字段。普通 fn 的 `airCondBr` 在 `genBodyDebugScope(..., then_cov/else_cov)` 里发 counter 与 pc；zfn 没有对应发射点。无测试。
+
+**机理：** `CoveragePoint.poi` 的发射会在目标 block 入口读 fuzz counter，并为 sancov 取一个 pc（普通 `cond_br` 的 arm block 或 entry block 地址）。扁平化后目标变成 `z_label`，当前 `airZCondBr`/`airZLabel` 不记录也不发射 coverage point，所以 zfn 的 `if`/`cond_br` 在 `-ffuzz` 下丢失分支覆盖。`z_switch_br` 没有 coverage 字段；本条只针对 `CondBr`。
+
+**取舍：** 可以给 `ZCondBr` 增加 `then_cov`/`else_cov`，在 `airZCondBr` 把 coverage 记到目标 label，`airZLabel` 在块入口发射与 `genBody` 相同的 fuzz 片段；但 sancov 的 pc 会用 `blockaddress`，而 zfn 路径目前刻意避免 `blockaddress`/`indirectbr` 以保留内联（`check-dispatch-shape` 也检查这一点）。因此要么只在 `-ffuzz` 下接受该构造并调整门，要么明确记录 zfn 不支持 coverage。
+
+**验收：** 若补上，`-ffuzz` 下 zfn 的 `if` 应与普通 twin 产生同量的 counter/pc，且 `check-branch-hint`/`check-dispatch-shape` 的边界同步更新；若不支持，把边界写进 `z-spec.md` 并用门或测试固定，避免以后被误认为已保留。
+
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
 **优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确，但不排在 fork 自身回归之前。**
