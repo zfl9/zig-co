@@ -489,13 +489,14 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `851c2372ecde21a7f56a410e26a68e7b5c9af79ab89af1c2f401d25e93673181`
+指纹 `2156336cd6a8b2f19b8781e9d360f1e69b57bb4e9bd24ed210f9201d08b705f8`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-10 label-based `z_switch_br` 收口）：zfn lowered body 的 entry PC dispatch、user
 switch 与 loop switch head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`，
 不再有每 case 的跳板块；loop re-dispatch 仍是 store + `z_br` 回 head，`store_filled` 与零位操作数
 两条捷径保留。cold hint 记录到 case/else label，由 `airZLabel` 在该块入口消费；`branch-hints` 门
-断言 marker 块是 switch 的目标块。AIR 边界由 `EmittedBody.assertZFnFlatControl`（zfn 扁平 body 无
+断言 marker 块是派发目标块（switch 的 case/default，或 range 测试的 `br i1` 目标），且两种落点
+各有一个 cold prong 钉住。AIR 边界由 `EmittedBody.assertZFnFlatControl`（zfn 扁平 body 无
 source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`）双向守住。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
@@ -509,9 +510,9 @@ source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`�
   **147/147 REJECT**（同上）。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
 
-上一指纹 `75ab3cc81ce939cab3efcb03881e9cad54ec1816e82e46b0aeba29f9b410c292`（z switch 改造前的
-cold 标记加固）：Debug `815/815`、`147/147`、`152/152`，结构门 `60/0/0`；该读数保留用于对照。
-更早的水线与过程归 git。
+上一指纹 `851c2372ecde21a7f56a410e26a68e7b5c9af79ab89af1c2f401d25e93673181`（`z_switch_br`
+载体落地）：Debug `816/816`、`147/147`、`157/157`；ReleaseFast `814/814`、`147/147`；
+ReleaseSmall `814/814`、`147/147`；结构门 `60/0/0`。更早的水线与过程归 git。
 
 未跑的面：`run-shape.sh`、`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
 帧字节与放置仪器，以及按需的 `check-c-opt-flags.sh`。本主题不改变帧版式与放置计数；这些模式的
