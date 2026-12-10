@@ -220,5 +220,5 @@ test "the frontend-tag predicate splits the fork's tags into exactly the fronten
         if (is_frontend_tag) frontend_tags += 1 else inserted_count += 1;
     }
     try std.testing.expectEqual(@as(usize, 6), frontend_tags);
-    try std.testing.expectEqual(@as(usize, 3), inserted_count);
+    try std.testing.expectEqual(@as(usize, 4), inserted_count);
 }

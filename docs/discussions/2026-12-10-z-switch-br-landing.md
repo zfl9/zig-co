@@ -1,6 +1,6 @@
 # z_switch_br 落地计划（活计划）
 
-> **状态：基线复现中。**
+> **状态：第二轮（载体落地）完成，等待确认进入第三轮。**
 > 本文是本轮实施的分批计划与进度记录，按 `docs/README.md` 的讨论档规则使用：只作参考、不作判据，
 > 完成即删（过程归 git）。机制与判据的最终归属是 `z-spec.md`、`Air.zig`/lowering 的源码注释与门；
 > 计划里对尚未存在的符号的称呼是前瞻记录，不是现状描述。
@@ -74,8 +74,30 @@
 
 **验证与退出判据**
 
-- build；`./work/run-unit.sh`；`./work/gates.sh`；`./work/run-tests.sh switch zst`。
-- 行为零变化：没有生产者，发射体与矩阵读数与基线相同。
+- [x] build → `BUILD OK`（指纹 `30f74c57`，2026-12-10 11:08）。
+- [x] `./work/run-unit.sh` → `155/155 PASS`（新增 3 个：z 载荷词数、z 载荷往返、z 视图解码）。
+- [x] `./work/gates.sh` → `pass=60 red=0 skip=0`。
+- [x] `./work/run-tests.sh switch zst` → `100/100 PASS`。
+- [x] 行为零变化：没有生产者，发射体与矩阵读数与基线相同。
+
+**实施记录与待过目**
+
+- `ZSwitchBr.Case` 把 `label` 放在三词 header 内（与 `SwitchBr.Case` 的 `body_len` 同宽），
+  后面只跟 items 与 ranges，没有独立的尾随 label 词；因此 case-table 走法与源 switch 同形。
+  `UnwrappedSwitch`/`Switch` 的 `body` 在 label 档为空、`label` 在 body 档为 0。
+- `switchPayloadFits` 保持原签名；新增 `zSwitchPayloadFits`，两者共用一个按 `SwitchKind`
+  参数化的核心。`InstView.Switch` 增加 `kind`/`else_label`，`elseBody`/`elseLabel` 各自拒绝
+  另一种载荷。
+- **待过目**：`pub-visibility` 闸把四个新声明（`ZSwitchCasePlan`、`appendZSwitchBr`、
+  `appendZSwitchPayload`、`zSwitchPayloadFits`）的 `pub` 去掉了，因为本轮没有外部调用者。
+  第四轮 emitter 落地时，`ZSwitchCasePlan` 与 `appendZSwitchBr` 需要重新加 `pub`；
+  `appendZSwitchPayload` 仍只由 `appendZSwitchBr` 调用，`zSwitchPayloadFits` 仍只在 `InstView` 内。
+- **待过目**：`codegen/llvm.zig` 的 `genBody` 有一个只用于保持 switch 穷尽的 `z_switch_br =>
+  unreachable` 臂；第三轮入口派发落地时替换成真正的 `airZSwitchBr` 臂。
+- `Air.zig` 的注释计数从“nine tags / three inserted”改为“ten tags / four inserted”；
+  各后端与 `Air.Liveness` 的两处列表、`Verify`、`Legalize` 都加入了新 tag。
+- 门更新：`check-air-data-lockstep.py` 的 `PAYLOAD_DATA_FORMS`、
+  `check-walk-lockstep.py` 的 `PAYLOAD_FORM_FOR_COMPOSITE`、`role-coverage-allowlist.txt`。
 
 ### 3.3 第三轮：入口派发改用 z_switch_br
 
@@ -160,4 +182,6 @@
 - 2026-12-10：第一轮（基线复现）完成。构建 `BUILD OK`（`75ab3cc8`）；结构门
   `pass=60 red=0 skip=0`；Debug 矩阵 `815/815 PASS`、`147/147 REJECT`、`152/152 PASS`，
   与 `docs/open-issues.md` 的水线一致。
-  下一步：等确认后进入第二轮（载体落地）。
+- 2026-12-10：第二轮（载体落地）完成。构建 `BUILD OK`（`30f74c57`）；单测 `155/155`；
+  结构门 `60/0/0`；`switch zst` 关键字矩阵 `100/100`。没有生产者，行为未变。
+  下一步：等确认后进入第三轮（入口派发）。

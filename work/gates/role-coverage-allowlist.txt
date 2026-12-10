@@ -141,6 +141,7 @@ unreach # flow
 # --- fork-tag
 z_br # fork-tag
 z_cond_br # fork-tag
+z_switch_br # fork-tag
 z_label # fork-tag
 z_task # fork-tag
 z_yield # fork-tag

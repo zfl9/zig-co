@@ -356,8 +356,9 @@ fn OperandWalker(comptime access: enum { read_only, writable }) type {
                 .pl_op_cond_br,
                 .pl_op_try,
                 .pl_op_switch,
+                .pl_op_z_switch,
                 // z label/jump records carry only label ids and prong hints; the conditional's
-                // operand rides the `pl_op` member, which `visitDataHalf` walks.
+                // and switch's operand rides the `pl_op` member, which `visitDataHalf` walks.
                 .ty_pl_z_label,
                 .ty_pl_z_br,
                 .pl_op_z_cond_br,

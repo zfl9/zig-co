@@ -263,6 +263,7 @@ pub fn analyze(isel: *Select, air_body: []const Air.Inst.Index) !void {
         .z_label,
         .z_br,
         .z_cond_br,
+        .z_switch_br,
         => unreachable,
         .ret_ptr => {
             const ty = air_data[@intFromEnum(air_inst_index)].ty;

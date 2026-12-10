@@ -971,6 +971,12 @@ pub const Inst = struct {
         /// so a flattened body keeps the profile metadata an ordinary function gets. Uses the `pl_op`
         /// field (operand = cond) with the `ZCondBr` payload. Result type = noreturn.
         z_cond_br,
+        /// `z_switch_br(cond, [items] => label, ..., else_label)`: static multi-way jump terminator
+        /// (built by z lowering). Same as `.switch_br` minus the inline bodies: every case names a
+        /// `z_label` id, and the source's items, ranges and prong hints travel unchanged so the
+        /// backend lays down the same dispatch an ordinary function gets. Uses the `pl_op` field
+        /// (operand = cond) with the `ZSwitchBr` payload. Result type = noreturn.
+        z_switch_br,
 
         pub fn fromCmpOp(op: std.math.CompareOperator, optimized: bool) Tag {
             switch (op) {
@@ -1428,6 +1434,30 @@ pub const ZCondBr = struct {
         _: u26 = 0,
     };
 };
+/// z-dialect `z_switch_br` payload (stored in extra, passed via `pl_op.payload`; operand = cond).
+/// The label-based counterpart of `SwitchBr`: a case names a `z_label` id in place of an inline
+/// body, so a lowered body's switch edges stay flat. Trailing:
+/// * 0. `BranchHint` for each `cases_len + 1`, bit-packed into `u32` elems such that each `u32`
+///      contains up to 10x `BranchHint`. LSBs are first case. Final hint is `else`.
+/// * 1. `Case` for each `cases_len`, each followed by its item refs and `(lo, hi)` range pairs.
+pub const ZSwitchBr = struct {
+    cases_len: u32,
+    else_label: u32,
+
+    /// Trailing:
+    /// * item: Inst.Ref // for each `items_len`
+    /// * { range_start: Inst.Ref, range_end: Inst.Ref } // for each `ranges_len`
+    pub const Case = struct {
+        items_len: u32,
+        ranges_len: u32,
+        label: u32,
+    };
+
+    /// The hint encoding is `SwitchBr`'s: one three-bit prong, ten per bag word, else last.
+    pub const hint_bits = SwitchBr.hint_bits;
+    pub const hints_per_bag = SwitchBr.hints_per_bag;
+    pub const hintBagCount = SwitchBr.hintBagCount;
+};
 /// This data is stored inside extra, with two sets of trailing `Inst.Ref`:
 /// * 0. the then body, according to `then_body_len`.
 /// * 1. the else body, according to `else_body_len`.
@@ -1841,6 +1871,7 @@ pub fn typeOfIndex(air: *const Air, inst: Air.Inst.Index, ip: *const InternPool)
         // upstream br/cond_br).
         .z_br,
         .z_cond_br,
+        .z_switch_br,
         .ret,
         .ret_safe,
         .ret_load,
@@ -1987,7 +2018,8 @@ pub const NullTerminatedString = enum(u32) {
 /// keep one; an ordinary function that keeps one reports it as an unlowered z instruction. The pass's
 /// reporter counts these, its success-path assert rejects them, and codegen reports the unlowered
 /// instruction instead of emitting a call to a zfn ABI it cannot see. The inserted
-/// `z_label`/`z_br`/`z_cond_br` are not frontend tags: those are what the pass leaves *for* codegen.
+/// `z_label`/`z_br`/`z_cond_br`/`z_switch_br` are not frontend tags: those are what the pass leaves
+/// *for* codegen.
 /// The enum and the two predicates below group these by scope, not by cause: the zfn-only
 /// constructs first, then the ones any body may carry. (`z_yield` is the primitive suspension; a
 /// `zcall` suspends only because the callee it inlines reaches one.)
@@ -1995,7 +2027,7 @@ pub const NullTerminatedString = enum(u32) {
 /// These two sets are also what the codegen backstops enumerate as `unreachable`, and that is the
 /// reason the lists exist at all: the x86_64, wasm, riscv64, sparc64, C and aarch64-select backends,
 /// both `Air.Liveness` switches and its verifier each spell out the frontend and inserted sets
-/// (nine tags), while the LLVM backend names the frontend tags alone because it gives the three
+/// (ten tags), while the LLVM backend names the frontend tags alone because it gives the four
 /// inserted tags real arms.
 /// A z tag added here has to be added to those nine lists too; one left behind panics the first time
 /// a body reaches it, which is what makes the duplication tolerable rather than dangerous.
@@ -2030,7 +2062,7 @@ fn isZAnyBodyTag(tag: Inst.Tag) bool {
 /// z-dialect: whether the tag is one the lowering leaves behind on purpose, for codegen to lay down.
 pub fn isZInsertedTag(tag: Inst.Tag) bool {
     return switch (tag) {
-        .z_label, .z_br, .z_cond_br => true,
+        .z_label, .z_br, .z_cond_br, .z_switch_br => true,
         else => false,
     };
 }
@@ -2075,6 +2107,7 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
         .z_label,
         .z_br,
         .z_cond_br,
+        .z_switch_br,
         .@"try",
         .try_cold,
         .try_ptr,
@@ -2288,13 +2321,21 @@ pub fn mustLower(air: Air, inst: Air.Inst.Index, ip: *const InternPool) bool {
     };
 }
 
+/// One switch payload decoded into a common case walk. `kind` says what a case's jump target is:
+/// `.body` carries an inline `SwitchBr` body window, `.label` names a `ZSwitchBr` label id. A
+/// case's `body` is empty for `.label`, and its `label` is 0 for `.body`.
 pub const UnwrappedSwitch = struct {
     air: *const Air,
     operand: Inst.Ref,
     cases_len: u32,
     else_body_len: u32,
+    /// The `else` target of a `.label` view; 0 for `.body`.
+    else_label: u32,
     branch_hints_start: u32,
     cases_start: u32,
+    kind: Kind,
+
+    pub const Kind = enum { body, label };
 
     /// Asserts that `case_idx < us.cases_len`.
     pub fn getHint(us: UnwrappedSwitch, case_idx: u32) std.builtin.BranchHint {
@@ -2303,6 +2344,12 @@ pub const UnwrappedSwitch = struct {
     }
     pub fn getElseHint(us: UnwrappedSwitch) std.builtin.BranchHint {
         return us.getHintInner(us.cases_len);
+    }
+    /// The `else` target of a label-kind payload, which `unwrapZSwitch` builds. A body-kind view
+    /// has no label, so asking one is a caller bug.
+    pub fn elseLabel(us: UnwrappedSwitch) u32 {
+        assert(us.kind == .label);
+        return us.else_label;
     }
     fn getHintInner(us: UnwrappedSwitch, idx: u32) std.builtin.BranchHint {
         const bag = us.air.extra.items[us.branch_hints_start..][idx / SwitchBr.hints_per_bag];
@@ -2313,6 +2360,7 @@ pub const UnwrappedSwitch = struct {
     pub fn iterateCases(us: UnwrappedSwitch) CaseIterator {
         return .{
             .air = us.air,
+            .kind = us.kind,
             .cases_len = us.cases_len,
             .else_body_len = us.else_body_len,
             .next_case = 0,
@@ -2321,6 +2369,7 @@ pub const UnwrappedSwitch = struct {
     }
     pub const CaseIterator = struct {
         air: *const Air,
+        kind: Kind,
         cases_len: u32,
         else_body_len: u32,
         next_case: u32,
@@ -2331,16 +2380,47 @@ pub const UnwrappedSwitch = struct {
             const idx = it.next_case;
             it.next_case += 1;
 
-            const extra = it.air.extraData(SwitchBr.Case, it.extra_index);
-            var extra_index = extra.end;
-            const items: []const Inst.Ref = @ptrCast(it.air.extra.items[extra_index..][0..extra.data.items_len]);
+            const Header = struct {
+                end: usize,
+                items_len: u32,
+                ranges_len: u32,
+                tail_len: u32,
+                label: u32,
+            };
+            const header: Header = switch (it.kind) {
+                .body => blk: {
+                    const extra = it.air.extraData(SwitchBr.Case, it.extra_index);
+                    break :blk .{
+                        .end = extra.end,
+                        .items_len = extra.data.items_len,
+                        .ranges_len = extra.data.ranges_len,
+                        .tail_len = extra.data.body_len,
+                        .label = 0,
+                    };
+                },
+                .label => blk: {
+                    const extra = it.air.extraData(ZSwitchBr.Case, it.extra_index);
+                    break :blk .{
+                        .end = extra.end,
+                        .items_len = extra.data.items_len,
+                        .ranges_len = extra.data.ranges_len,
+                        .tail_len = 0,
+                        .label = extra.data.label,
+                    };
+                },
+            };
+            var extra_index = header.end;
+            const items: []const Inst.Ref = @ptrCast(it.air.extra.items[extra_index..][0..header.items_len]);
             extra_index += items.len;
             // TODO: ptrcast from []const Inst.Ref to []const [2]Inst.Ref when supported
             const ranges_ptr: [*]const [2]Inst.Ref = @ptrCast(it.air.extra.items[extra_index..]);
-            const ranges: []const [2]Inst.Ref = ranges_ptr[0..extra.data.ranges_len];
+            const ranges: []const [2]Inst.Ref = ranges_ptr[0..header.ranges_len];
             extra_index += ranges.len * 2;
-            const body: []const Inst.Index = @ptrCast(it.air.extra.items[extra_index..][0..extra.data.body_len]);
-            extra_index += body.len;
+            const body: []const Inst.Index = switch (it.kind) {
+                .body => @ptrCast(it.air.extra.items[extra_index..][0..header.tail_len]),
+                .label => &[_]Inst.Index{},
+            };
+            extra_index += header.tail_len;
             it.extra_index = @intCast(extra_index);
 
             return .{
@@ -2348,11 +2428,13 @@ pub const UnwrappedSwitch = struct {
                 .items = items,
                 .ranges = ranges,
                 .body = body,
+                .label = header.label,
             };
         }
         /// Only valid to call once all cases have been iterated, i.e. `next` returns `null`.
-        /// Returns the body of the "default" (`else`) case.
+        /// Returns the body of the "default" (`else`) case; a label-kind iterator has no body.
         pub fn elseBody(it: *CaseIterator) []const Inst.Index {
+            assert(it.kind == .body);
             assert(it.next_case == it.cases_len);
             return @ptrCast(it.air.extra.items[it.extra_index..][0..it.else_body_len]);
         }
@@ -2360,7 +2442,10 @@ pub const UnwrappedSwitch = struct {
             idx: u32,
             items: []const Inst.Ref,
             ranges: []const [2]Inst.Ref,
+            /// The inline body members for `.body`; empty for `.label`.
             body: []const Inst.Index,
+            /// The `z_label` id for `.label`; 0 for `.body`.
+            label: u32,
         };
     };
 };
@@ -2379,8 +2464,33 @@ pub fn unwrapSwitch(air: *const Air, switch_inst: Inst.Index) UnwrappedSwitch {
         .operand = pl_op.operand,
         .cases_len = extra.data.cases_len,
         .else_body_len = extra.data.else_body_len,
+        .else_label = 0,
         .branch_hints_start = @intCast(extra.end),
         .cases_start = @intCast(extra.end + @as(usize, hint_bag_count)),
+        .kind = .body,
+    };
+}
+
+/// Decode a `z_switch_br` payload into the label-carrying view: the same case walk as
+/// `unwrapSwitch`, with each case naming a `z_label` id and no else body.
+pub fn unwrapZSwitch(air: *const Air, switch_inst: Inst.Index) UnwrappedSwitch {
+    const inst = air.instructions.get(@intFromEnum(switch_inst));
+    switch (inst.tag) {
+        .z_switch_br => {},
+        else => unreachable, // assertion failure
+    }
+    const pl_op = inst.data.pl_op;
+    const extra = air.extraData(ZSwitchBr, pl_op.payload);
+    const hint_bag_count = ZSwitchBr.hintBagCount(extra.data.cases_len);
+    return .{
+        .air = air,
+        .operand = pl_op.operand,
+        .cases_len = extra.data.cases_len,
+        .else_body_len = 0,
+        .else_label = extra.data.else_label,
+        .branch_hints_start = @intCast(extra.end),
+        .cases_start = @intCast(extra.end + @as(usize, hint_bag_count)),
+        .kind = .label,
     };
 }
 

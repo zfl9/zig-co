@@ -688,11 +688,11 @@ pub fn categorizeOperand(
         },
         // z-dialect: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts
         // such a body on the LLVM backend, the only one this build compiles in, so a hit below is
-        // a broken invariant rather than a path: the inserted `z_label`/`z_br`/`z_cond_br` are the
-        // pass's flat label control flow graph, which this module does not model, and an unlowered
-        // z instruction only reaches codegen when analysis already failed. Fail loud if the
+        // a broken invariant rather than a path: the inserted `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
+        // are the pass's flat label control flow graph, which this module does not model, and an
+        // unlowered z instruction only reaches codegen when analysis already failed. Fail loud if the
         // invariant breaks.
-        .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br => unreachable,
+        .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br, .z_switch_br => unreachable,
     }
 }
 
@@ -992,11 +992,11 @@ fn analyzeInst(
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
         // z-dialect: no body carrying a z tag is analyzed here. `codegen.wantsLiveness` exempts
         // such a body on the LLVM backend, the only one this build compiles in, so a hit below is
-        // a broken invariant rather than a path: the inserted `z_label`/`z_br`/`z_cond_br` are the
-        // pass's flat label control flow graph, which this module does not model, and an unlowered
-        // z instruction only reaches codegen when analysis already failed. Fail loud if the
+        // a broken invariant rather than a path: the inserted `z_label`/`z_br`/`z_cond_br`/`z_switch_br`
+        // are the pass's flat label control flow graph, which this module does not model, and an
+        // unlowered z instruction only reaches codegen when analysis already failed. Fail loud if the
         // invariant breaks.
-        .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br => unreachable,
+        .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br, .z_switch_br => unreachable,
 
         .trap,
         .unreach,

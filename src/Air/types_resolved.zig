@@ -195,6 +195,20 @@ fn checkBody(air: Air, body: []const Air.Inst.Index, zcu: *Zcu) bool {
             .z_cond_br => {
                 if (!checkRef(data.pl_op.operand, zcu)) return false;
             },
+            // z-dialect: z_switch_br checks the cond operand and every case's items/ranges; the
+            // case labels are id immediates.
+            .z_switch_br => {
+                const z_switch = air.unwrapZSwitch(inst);
+                if (!checkRef(z_switch.operand, zcu)) return false;
+                var it = z_switch.iterateCases();
+                while (it.next()) |case| {
+                    for (case.items) |item| if (!checkRef(item, zcu)) return false;
+                    for (case.ranges) |range| {
+                        if (!checkRef(range[0], zcu)) return false;
+                        if (!checkRef(range[1], zcu)) return false;
+                    }
+                }
+            },
 
             .block,
             .loop,

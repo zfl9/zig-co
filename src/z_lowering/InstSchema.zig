@@ -60,7 +60,7 @@ pub const DataForm = enum {
 /// carry their trailing Ref/mask windows; the block/try/cond forms carry their body index
 /// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies;
 /// the z call form carries the site's cancel-cleanup range, an index window that may be
-/// empty; and the three z label/jump forms carry their label ids and prong hints, no references.
+/// empty; and the four z label/jump forms carry their label ids and prong hints, no references.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
 pub const PayloadForm = enum {
@@ -90,6 +90,7 @@ pub const PayloadForm = enum {
     pl_op_z_cond_br,
     pl_op_try,
     pl_op_switch,
+    pl_op_z_switch,
 };
 
 comptime {
@@ -363,6 +364,7 @@ const rows = [_]Row{
     .{ .tag = .work_group_size, .data_form = .pl_op },
     .{ .tag = .work_group_id, .data_form = .pl_op },
     .{ .tag = .z_cond_br, .data_form = .pl_op, .payload_form = .pl_op_z_cond_br },
+    .{ .tag = .z_switch_br, .data_form = .pl_op, .payload_form = .pl_op_z_switch },
 
     // dbg_stmt
     .{ .tag = .dbg_stmt, .data_form = .dbg_stmt },
@@ -457,7 +459,7 @@ comptime {
             .ty_pl_block,
             .ty_pl_dbg_inline_block,
             => .ty_pl,
-            .pl_op_cond_br, .pl_op_z_cond_br, .pl_op_try, .pl_op_switch => .pl_op,
+            .pl_op_cond_br, .pl_op_z_cond_br, .pl_op_z_switch, .pl_op_try, .pl_op_switch => .pl_op,
         };
         if (expected) |expected_data_form| {
             if (row.data_form != expected_data_form) {
@@ -507,6 +509,7 @@ test "payload forms name the extra records and windows the walk decodes" {
     try std.testing.expectEqual(PayloadForm.ty_pl_z_label, payloadForm(.z_label));
     try std.testing.expectEqual(PayloadForm.ty_pl_z_br, payloadForm(.z_br));
     try std.testing.expectEqual(PayloadForm.pl_op_z_cond_br, payloadForm(.z_cond_br));
+    try std.testing.expectEqual(PayloadForm.pl_op_z_switch, payloadForm(.z_switch_br));
     try std.testing.expectEqual(PayloadForm.ty_pl_aggregate, payloadForm(.aggregate_init));
     try std.testing.expectEqual(PayloadForm.ty_pl_asm, payloadForm(.assembly));
     try std.testing.expectEqual(PayloadForm.ty_pl_shuffle_one, payloadForm(.shuffle_one));

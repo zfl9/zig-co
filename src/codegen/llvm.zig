@@ -5408,6 +5408,10 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
+                // The tag exists before its producer does: the lowering pass starts emitting
+                // z_switch_br at the entry dispatch in the next change. Until then this arm only
+                // keeps the switch exhaustive, and reaching it is a layer disagreement.
+                .z_switch_br      => unreachable,
                 .ret             => {
                     try self.airRet(inst, false);
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;

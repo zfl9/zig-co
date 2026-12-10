@@ -292,8 +292,9 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // z-dialect: nothing here needs legalizing, for one of two reasons. The frontend z instructions
             // (`Air.isZFrontendTag`) are expanded by the pass before Legalize runs, so one reaching
             // this point means analysis already failed and it passes through unchanged. The label,
-            // branch and conditional branch (`Air.isZInsertedTag`) are the flat label control flow
-            // graph the lowering inserts for codegen, and a terminator has nothing to legalize.
+            // branch, conditional branch and switch (`Air.isZInsertedTag`) are the flat label
+            // control flow graph the lowering inserts for codegen, and a terminator has nothing to
+            // legalize.
             .z_yield,
             .z_call,
             .z_task,
@@ -303,6 +304,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             .z_label,
             .z_br,
             .z_cond_br,
+            .z_switch_br,
             => {},
             inline .add,
             .add_optimized,

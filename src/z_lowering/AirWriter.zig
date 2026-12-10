@@ -262,10 +262,19 @@ pub const SwitchCasePlan = struct {
     hint: std.builtin.BranchHint,
 };
 
+/// One case of a `z_switch_br`: the values that select it, the label its arm starts at, and the
+/// source prong's hint. No body list: the label names an already-built body.
+const ZSwitchCasePlan = struct {
+    items: []const Air.Inst.Ref,
+    ranges: []const [2]Air.Inst.Ref,
+    label: u32,
+    hint: std.builtin.BranchHint,
+};
+
 /// The extra items of a switch case header, in field order. The struct has no guaranteed
 /// in-memory layout, so the fields are widened one at a time instead of reinterpreted.
-fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"struct".fields.len]u32 {
-    const fields = @typeInfo(Air.SwitchBr.Case).@"struct".fields;
+fn caseHeaderWords(comptime Case: type, case: Case) [@typeInfo(Case).@"struct".fields.len]u32 {
+    const fields = @typeInfo(Case).@"struct".fields;
     var items: [fields.len]u32 = undefined;
     inline for (fields, 0..) |field, index| items[index] = @field(case, field.name);
     return items;
@@ -274,11 +283,28 @@ fn caseHeaderWords(case: Air.SwitchBr.Case) [@typeInfo(Air.SwitchBr.Case).@"stru
 /// Count every word the one-reservation switch payload writes. A lost range word would shift
 /// every later case, so the reservation and the writer share this one count.
 fn switchPayloadWordCount(cases: []const SwitchCasePlan, else_body_len: usize) usize {
-    const case_header_len = caseHeaderWords(.{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
+    const case_header_len = caseHeaderWords(Air.SwitchBr.Case, .{ .items_len = 0, .ranges_len = 0, .body_len = 0 }).len;
     const hint_bags: usize = Air.SwitchBr.hintBagCount(@intCast(cases.len));
     var words: usize = @typeInfo(Air.SwitchBr).@"struct".fields.len + hint_bags + else_body_len;
     for (cases) |case| {
         words += case_header_len + case.items.len + case.ranges.len * 2 + case.body.len;
+    }
+    return words;
+}
+
+/// Count every word the one-reservation z switch payload writes: two header words, the hint bags,
+/// and per case its three-word header plus items and ranges. The label lives in the header, so
+/// there is no else table behind the cases.
+fn zSwitchPayloadWordCount(cases: []const ZSwitchCasePlan) usize {
+    const case_header_len = caseHeaderWords(Air.ZSwitchBr.Case, .{
+        .items_len = 0,
+        .ranges_len = 0,
+        .label = 0,
+    }).len;
+    const hint_bags: usize = Air.ZSwitchBr.hintBagCount(@intCast(cases.len));
+    var words: usize = @typeInfo(Air.ZSwitchBr).@"struct".fields.len + hint_bags;
+    for (cases) |case| {
+        words += case_header_len + case.items.len + case.ranges.len * 2;
     }
     return words;
 }
@@ -350,7 +376,7 @@ pub fn appendSwitchPayload(
     for (cases, 0..) |case, index| setSwitchHint(hint_words, index, case.hint);
     setSwitchHint(hint_words, cases.len, else_hint);
     for (cases) |case| {
-        sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(.{
+        sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(Air.SwitchBr.Case, .{
             .items_len = @intCast(case.items.len),
             .ranges_len = @intCast(case.ranges.len),
             .body_len = @intCast(case.body.len),
@@ -365,6 +391,64 @@ pub fn appendSwitchPayload(
     // existing nets check capacity and trailing bounds, neither of which sees a gap, so the
     // stretch is measured here instead.
     alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "switch payload got a gap", .{});
+    return payload;
+}
+
+// z-dialect only: append a `z_switch_br` whose cases name labels the emitter already opened. The
+// source's items, ranges and hints are copied unchanged, so the backend lays down the same dispatch
+// an ordinary function gets. `cases` must be non-empty: an empty case list is a `z_br` to the else
+// label, which the emitter builds directly.
+fn appendZSwitchBr(
+    writer: *AirWriter,
+    operand: Air.Inst.Ref,
+    cases: []const ZSwitchCasePlan,
+    else_label: u32,
+    else_hint: std.builtin.BranchHint,
+) Zcu.SemaError!Air.Inst.Index {
+    alwaysAssert(cases.len != 0, "z switch needs at least one case", .{});
+    const payload = try writer.appendZSwitchPayload(cases, else_label, else_hint);
+    return writer.appendInst(.{ .tag = .z_switch_br, .data = .{ .pl_op = .{
+        .operand = operand,
+        .payload = payload,
+    } } });
+}
+
+/// Write one complete `Air.ZSwitchBr` payload and return its offset. Every list is caller-owned;
+/// the reservation happens before any such list is read, so a growing `air_extra` cannot move the
+/// words being copied. Only `Assume` appends run after the reservation.
+fn appendZSwitchPayload(
+    writer: *AirWriter,
+    cases: []const ZSwitchCasePlan,
+    else_label: u32,
+    else_hint: std.builtin.BranchHint,
+) Zcu.SemaError!u32 {
+    const sema = writer.sema;
+    for (cases) |case| {
+        assertOwned(Air.Inst.Ref, sema, case.items);
+        assertOwned([2]Air.Inst.Ref, sema, case.ranges);
+    }
+    const payload_words = zSwitchPayloadWordCount(cases);
+    const hint_bags: usize = Air.ZSwitchBr.hintBagCount(@intCast(cases.len));
+    const first_word = sema.air_extra.items.len;
+    try sema.air_extra.ensureUnusedCapacity(sema.gpa, payload_words);
+    const payload = sema.addExtraAssumeCapacity(Air.ZSwitchBr{
+        .cases_len = @intCast(cases.len),
+        .else_label = else_label,
+    });
+    sema.air_extra.appendNTimesAssumeCapacity(0, hint_bags);
+    const hint_words = sema.air_extra.items[sema.air_extra.items.len - hint_bags ..];
+    for (cases, 0..) |case, index| setSwitchHint(hint_words, index, case.hint);
+    setSwitchHint(hint_words, cases.len, else_hint);
+    for (cases) |case| {
+        sema.air_extra.appendSliceAssumeCapacity(&caseHeaderWords(Air.ZSwitchBr.Case, .{
+            .items_len = @intCast(case.items.len),
+            .ranges_len = @intCast(case.ranges.len),
+            .label = case.label,
+        }));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.items));
+        sema.air_extra.appendSliceAssumeCapacity(@ptrCast(case.ranges));
+    }
+    alwaysAssert(sema.air_extra.items.len == first_word + payload_words, "z switch payload got a gap", .{});
     return payload;
 }
 
@@ -590,6 +674,67 @@ test "switch payload word count pins each case span" {
     };
     // Header (2) + one hint bag + else body (1) + case words (4 + 7 + 10).
     try std.testing.expectEqual(@as(usize, 25), switchPayloadWordCount(&cases, 1));
+}
+
+test "z switch payload word count pins header, bags and case spans" {
+    const one_range = [_][2]Air.Inst.Ref{.{ .none, .none }};
+    const cases = [_]ZSwitchCasePlan{
+        .{ .items = &.{}, .ranges = &.{}, .label = 1, .hint = .none },
+        .{ .items = &.{.none}, .ranges = &one_range, .label = 2, .hint = .none },
+    };
+    // Header (2) + one hint bag + case words (3 + 5).
+    try std.testing.expectEqual(@as(usize, 12), zSwitchPayloadWordCount(&cases));
+
+    var bag_cases: [10]ZSwitchCasePlan = undefined;
+    for (&bag_cases) |*case| case.* = .{ .items = &.{}, .ranges = &.{}, .label = 0, .hint = .none };
+    // Nine cases plus the else prong fit one bag; the tenth case starts a second.
+    try std.testing.expectEqual(@as(usize, 30), zSwitchPayloadWordCount(bag_cases[0..9]));
+    try std.testing.expectEqual(@as(usize, 34), zSwitchPayloadWordCount(bag_cases[0..10]));
+}
+
+test "z switch payload round-trips labels, windows and hints" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.gpa = gpa;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+    var writer: AirWriter = .{ .sema = &sema };
+
+    const item = [_]Air.Inst.Ref{@enumFromInt(3)};
+    const range = [_][2]Air.Inst.Ref{.{ @enumFromInt(4), @enumFromInt(5) }};
+    const cases = [_]ZSwitchCasePlan{
+        .{ .items = &item, .ranges = &range, .label = 6, .hint = .likely },
+        .{ .items = &.{}, .ranges = &.{}, .label = 8, .hint = .unlikely },
+    };
+    const inst = try writer.appendZSwitchBr(@enumFromInt(9), &cases, 10, .cold);
+
+    // 2 header + 1 bag + (3 + 1 + 2) + 3 = 12 words. The bag packs likely (1), unlikely (2)
+    // and the else cold (3).
+    try std.testing.expectEqualSlices(u32, &.{
+        2, 10, 209,
+        1, 1,  6,
+        3, 4,  5,
+        0, 0,  8,
+    }, sema.air_extra.items);
+    try std.testing.expectEqual(Air.Inst.Tag.z_switch_br, sema.air_instructions.items(.tag)[@intFromEnum(inst)]);
+
+    const air = AirView.of(&sema);
+    const z_switch = air.unwrapZSwitch(inst);
+    try std.testing.expectEqual(@as(u32, 10), z_switch.elseLabel());
+    try std.testing.expectEqual(std.builtin.BranchHint.cold, z_switch.getElseHint());
+    var it = z_switch.iterateCases();
+    const first = it.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 6), first.label);
+    try std.testing.expectEqual(@as(u32, 1), first.items.len);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(3)), first.items[0]);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(4)), first.ranges[0][0]);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges[0][1]);
+    try std.testing.expectEqual(@as(u32, 0), first.body.len);
+    const second = it.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 8), second.label);
+    try std.testing.expect(it.next() == null);
 }
 
 test "switch hint bags include the else prong" {

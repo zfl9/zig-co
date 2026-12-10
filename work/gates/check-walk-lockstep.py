@@ -283,6 +283,7 @@ PAYLOAD_FORM_FOR_BODY = {
 PAYLOAD_FORM_FOR_COMPOSITE = {
     "switch_br": "pl_op_switch",
     "loop_switch_br": "pl_op_switch",
+    "z_switch_br": "pl_op_z_switch",
 }
 
 

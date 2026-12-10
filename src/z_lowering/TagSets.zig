@@ -8,7 +8,7 @@ const Air = @import("../Air.zig");
 /// quietly loses a member -- is decided in one place instead of drifting apart at the call sites.
 /// The comptime audit below turns both mistakes into build errors, and a tag `Air.Inst.Tag` gains
 /// on an upstream merge stops the build until it is placed in the set it belongs to.
-pub const count: usize = 222;
+pub const count: usize = 223;
 
 /// Audit tables are indexed by tag value and sized from the enum itself, so a count mismatch still
 /// reaches the dedicated check at the end of the comptime block instead of an out-of-bounds error.

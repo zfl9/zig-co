@@ -209,6 +209,7 @@ PAYLOAD_DATA_FORMS = {
     "pl_op_cond_br": "pl_op",
     "pl_op_try": "pl_op",
     "pl_op_switch": "pl_op",
+    "pl_op_z_switch": "pl_op",
 }
 
 

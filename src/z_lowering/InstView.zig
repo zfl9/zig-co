@@ -205,7 +205,27 @@ fn payload(self: InstView) Payload {
                     .off = pl_op.payload,
                     .cases_len = switch_extra.data.cases_len,
                     .else_body_len = switch_extra.data.else_body_len,
+                    .else_label = 0,
                     .extra_len = self.sema.air_extra.items.len,
+                    .kind = .body,
+                },
+            } };
+        },
+        .pl_op_z_switch => blk: {
+            const pl_op = self.plOp();
+            assertZSwitchPayloadFits(self.sema, self.inst);
+            const switch_extra = AirView.headerOf(self.sema, Air.ZSwitchBr, self.inst, pl_op.payload);
+            break :blk .{ .pl_op_z_switch = .{
+                .operand = pl_op.operand,
+                .cases = .{
+                    .sema = self.sema,
+                    .inst = self.inst,
+                    .off = pl_op.payload,
+                    .cases_len = switch_extra.data.cases_len,
+                    .else_body_len = 0,
+                    .else_label = switch_extra.data.else_label,
+                    .extra_len = self.sema.air_extra.items.len,
+                    .kind = .label,
                 },
             } };
         },
@@ -346,6 +366,7 @@ fn fixedHeader(self: InstView) ?AuditWindow {
         .pl_op_cond_br,
         .pl_op_try,
         .pl_op_switch,
+        .pl_op_z_switch,
         => null,
         .ty_pl_bin => headerWindow(self.tyPl().payload, Air.Bin),
         .pl_op_bin => headerWindow(self.plOp().payload, Air.Bin),
@@ -410,6 +431,13 @@ fn forEachAuditWindow(self: InstView, ctx: anytype, comptime visit: anytype) !vo
                 try visit(ctx, indexWindow(case.body));
             }
             try visit(ctx, indexWindow(decoded.cases.elseBody()));
+        },
+        .pl_op_z_switch => |decoded| {
+            var cases = decoded.cases.caseCursor();
+            while (cases.next()) |case| {
+                try visit(ctx, refWindow(case.items, .non_operand_ref));
+                try visit(ctx, refWindow(case.ranges, .non_operand_ref));
+            }
         },
         .pl_op_call_args => |decoded| try visit(ctx, refWindow(decoded.args, .operand_ref)),
         .ty_pl_z_spawn => |decoded| try visit(ctx, refWindow(decoded.init_args, .operand_ref)),
@@ -510,42 +538,97 @@ pub fn switchFold(sema: *Sema, inst: Air.Inst.Index) Zcu.SemaError!SwitchFold {
     return if (first_carrying != null) .refuse_valueless else .none;
 }
 
+/// The two payload layouts a switch case walk serves: an upstream `SwitchBr` whose cases carry
+/// inline bodies, and a `ZSwitchBr` whose cases name labels.
+const SwitchKind = enum { body, label };
+
 /// Whether one switch payload's header, hint bags, every case record (header, items, ranges,
 /// body) and the else body all lie inside `air_extra`.
 ///
 /// The typed `Switch` re-parses the case table from the live store, so the complete payload is
-/// proven here before the handle is made. The walk follows `Air.SwitchBr`'s stated layout: two
-/// header words, `hintBagCount` bag words, one `Air.SwitchBr.Case` plus its trailing words per
-/// case, then the else body.
+/// proven here before the handle is made. The walk follows the declared layout: two header words,
+/// `hintBagCount` bag words, one case header plus its trailing words per case, then the else body
+/// for a body payload. A label payload has no else body: its else target is a header word, and
+/// each case's target is a header word too.
 pub fn switchPayloadFits(sema: *const Sema, payload_off: u32) bool {
+    return switchPayloadFitsKind(sema, payload_off, .body);
+}
+
+/// The `z_switch_br` counterpart of `switchPayloadFits`; the walk is the same, with a label in
+/// each case header and no else body behind the table.
+fn zSwitchPayloadFits(sema: *const Sema, payload_off: u32) bool {
+    return switchPayloadFitsKind(sema, payload_off, .label);
+}
+
+fn switchPayloadFitsKind(sema: *const Sema, payload_off: u32, kind: SwitchKind) bool {
     const air = AirView.of(sema);
     const live = air.extra.items.len;
-    if (!AirView.windowFits(live, payload_off, AirView.headerWordCount(Air.SwitchBr))) return false;
-    const switch_br = air.extraData(Air.SwitchBr, payload_off);
-    const cases_len: usize = switch_br.data.cases_len;
-    const bag_count: usize = Air.SwitchBr.hintBagCount(switch_br.data.cases_len);
-    var cursor: usize = switch_br.end;
+    const header_words = switch (kind) {
+        .body => AirView.headerWordCount(Air.SwitchBr),
+        .label => AirView.headerWordCount(Air.ZSwitchBr),
+    };
+    if (!AirView.windowFits(live, payload_off, header_words)) return false;
+    const cases_len: usize = switch (kind) {
+        .body => air.extraData(Air.SwitchBr, payload_off).data.cases_len,
+        .label => air.extraData(Air.ZSwitchBr, payload_off).data.cases_len,
+    };
+    const bag_count: usize = Air.SwitchBr.hintBagCount(@intCast(cases_len));
+    var cursor: usize = payload_off + header_words;
     if (!AirView.windowFits(live, cursor, bag_count)) return false;
     cursor += bag_count;
-    const case_header_len = AirView.headerWordCount(Air.SwitchBr.Case);
+    const case_header_len = switch (kind) {
+        .body => AirView.headerWordCount(Air.SwitchBr.Case),
+        .label => AirView.headerWordCount(Air.ZSwitchBr.Case),
+    };
+    const Header = struct {
+        end: usize,
+        items_len: u32,
+        ranges_len: u32,
+        body_len: u32,
+    };
     for (0..cases_len) |_| {
         if (!AirView.windowFits(live, cursor, case_header_len)) return false;
-        const case_header = air.extraData(Air.SwitchBr.Case, cursor);
-        cursor = case_header.end;
-        const items_len: usize = case_header.data.items_len;
+        const header: Header = switch (kind) {
+            .body => blk: {
+                const case_header = air.extraData(Air.SwitchBr.Case, cursor);
+                break :blk .{
+                    .end = case_header.end,
+                    .items_len = case_header.data.items_len,
+                    .ranges_len = case_header.data.ranges_len,
+                    .body_len = case_header.data.body_len,
+                };
+            },
+            .label => blk: {
+                const case_header = air.extraData(Air.ZSwitchBr.Case, cursor);
+                break :blk .{
+                    .end = case_header.end,
+                    .items_len = case_header.data.items_len,
+                    .ranges_len = case_header.data.ranges_len,
+                    .body_len = 0,
+                };
+            },
+        };
+        cursor = header.end;
+        const items_len: usize = header.items_len;
         if (!AirView.windowFits(live, cursor, items_len)) return false;
         cursor += items_len;
         // Divide before multiplying: on a 32-bit host a `ranges_len` near 2^31 would wrap the
         // `usize` product back into a window that looks valid.
-        const ranges_len: usize = case_header.data.ranges_len;
+        const ranges_len: usize = header.ranges_len;
         if (ranges_len > (live - cursor) / 2) return false;
         const ranges_word_count = ranges_len * 2;
         cursor += ranges_word_count;
-        const body_len: usize = case_header.data.body_len;
+        const body_len: usize = header.body_len;
         if (!AirView.windowFits(live, cursor, body_len)) return false;
         cursor += body_len;
     }
-    return AirView.windowFits(live, cursor, switch_br.data.else_body_len);
+    return switch (kind) {
+        .body => blk: {
+            const else_body_len: usize = air.extraData(Air.SwitchBr, payload_off).data.else_body_len;
+            break :blk AirView.windowFits(live, cursor, else_body_len);
+        },
+        .label => true,
+    };
 }
 
 /// Decode one fixed container's child bodies without aborting on a bad window. The header is
@@ -871,19 +954,24 @@ const SwitchCase = struct {
     items: RefWindow,
     ranges: RefWindow,
     body: IndexWindow,
+    /// The case's `z_label` id for a label payload; 0 for a body payload.
+    label: u32,
 };
 
 /// A switch payload decoded from its header. `caseCursor` re-parses the case table from the live
-/// `air_extra`; the whole payload was checked by `switchPayloadFits` when this handle was made, and
-/// `assertLive` trips if a rollback shortened the table afterwards. This is a handle, not a
-/// snapshot: do not bind slices from it across an append.
+/// `air_extra`; the whole payload was checked by `switchPayloadFits` or `zSwitchPayloadFits` when
+/// this handle was made, and `assertLive` trips if a rollback shortened the table afterwards. This
+/// is a handle, not a snapshot: do not bind slices from it across an append.
 const Switch = struct {
     sema: *const Sema,
     inst: Air.Inst.Index,
     off: u32,
     cases_len: u32,
     else_body_len: u32,
+    /// The `else` target for a label payload; 0 for a body payload.
+    else_label: u32,
     extra_len: usize,
+    kind: SwitchKind,
 
     /// One case's windows in table order. `next` re-reads the case header, so a shortened table
     /// fails loud, and the shared prefix is walked once instead of once per case.
@@ -910,8 +998,15 @@ const Switch = struct {
             });
     }
 
+    fn headerWordCount(self: Switch) usize {
+        return switch (self.kind) {
+            .body => AirView.headerWordCount(Air.SwitchBr),
+            .label => AirView.headerWordCount(Air.ZSwitchBr),
+        };
+    }
+
     fn hintsStart(self: Switch) usize {
-        return @as(usize, self.off) + AirView.headerWordCount(Air.SwitchBr);
+        return @as(usize, self.off) + self.headerWordCount();
     }
 
     fn caseStart(self: Switch) usize {
@@ -925,14 +1020,31 @@ const Switch = struct {
     }
 
     fn readCase(self: Switch, cursor: usize) SwitchCaseRecord {
-        const case_words = AirView.headerWordCount(Air.SwitchBr.Case);
-        AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
-        const case_extra = AirView.of(self.sema).extraData(Air.SwitchBr.Case, cursor);
-        return .{
-            .end = case_extra.end,
-            .items_len = case_extra.data.items_len,
-            .ranges_len = case_extra.data.ranges_len,
-            .body_len = case_extra.data.body_len,
+        return switch (self.kind) {
+            .body => blk: {
+                const case_words = AirView.headerWordCount(Air.SwitchBr.Case);
+                AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
+                const case_extra = AirView.of(self.sema).extraData(Air.SwitchBr.Case, cursor);
+                break :blk .{
+                    .end = case_extra.end,
+                    .items_len = case_extra.data.items_len,
+                    .ranges_len = case_extra.data.ranges_len,
+                    .body_len = case_extra.data.body_len,
+                    .label = 0,
+                };
+            },
+            .label => blk: {
+                const case_words = AirView.headerWordCount(Air.ZSwitchBr.Case);
+                AirView.assertExtraWindowFits(self.sema, self.inst, cursor, case_words);
+                const case_extra = AirView.of(self.sema).extraData(Air.ZSwitchBr.Case, cursor);
+                break :blk .{
+                    .end = case_extra.end,
+                    .items_len = case_extra.data.items_len,
+                    .ranges_len = case_extra.data.ranges_len,
+                    .body_len = 0,
+                    .label = case_extra.data.label,
+                };
+            },
         };
     }
 
@@ -946,7 +1058,7 @@ const Switch = struct {
         const ranges = borrowWindow(Air.Inst.Ref, self.sema, self.inst, ranges_start, ranges_words);
         const body_start = ranges_start + ranges_words;
         const body = AirView.borrowBody(self.sema, body_start, case.body_len);
-        return .{ .index = index, .items = items, .ranges = ranges, .body = body };
+        return .{ .index = index, .items = items, .ranges = ranges, .body = body, .label = case.label };
     }
 
     /// Start of the next case record, from the header the caller already read.
@@ -991,11 +1103,21 @@ const Switch = struct {
 
     pub fn elseBody(self: Switch) IndexWindow {
         self.assertLive();
+        if (self.kind != .body)
+            abortCompilation("switch else body requested from a label payload (off={d})", .{self.off});
         var cursor = self.caseStart();
         var case_idx: u32 = 0;
         while (case_idx < self.cases_len) : (case_idx += 1)
             cursor = nextCaseStart(self.readCase(cursor));
         return AirView.borrowBody(self.sema, cursor, self.else_body_len);
+    }
+
+    /// The `else` target of a label payload. A body payload has no label.
+    pub fn elseLabel(self: Switch) u32 {
+        self.assertLive();
+        if (self.kind != .label)
+            abortCompilation("switch else label requested from a body payload (off={d})", .{self.off});
+        return self.else_label;
     }
 };
 
@@ -1004,6 +1126,7 @@ const SwitchCaseRecord = struct {
     items_len: u32,
     ranges_len: u32,
     body_len: u32,
+    label: u32,
 };
 
 /// The merged payload view. A tag with a fixed extra record, a trailing Ref/mask window, a simple
@@ -1145,6 +1268,10 @@ const Payload = union(InstSchema.PayloadForm) {
         operand: Air.Inst.Ref,
         cases: Switch,
     },
+    pl_op_z_switch: struct {
+        operand: Air.Inst.Ref,
+        cases: Switch,
+    },
 };
 
 /// The two tables a decoded payload word can come from: the active `Air.Inst.Data` member or the
@@ -1196,6 +1323,18 @@ fn assertSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
         });
 }
 
+/// Prove a complete `z_switch_br` payload fits before the typed `Switch` reads it.
+fn assertZSwitchPayloadFits(sema: *const Sema, inst: Air.Inst.Index) void {
+    const inst_tag = AirView.tagOf(sema, inst);
+    if (inst_tag != .z_switch_br)
+        abortCompilation("z switch payload expected, found {s}: inst={d}", .{ @tagName(inst_tag), @intFromEnum(inst) });
+    const payload_off = dataAs(sema, inst, .pl_op).payload;
+    if (!zSwitchPayloadFits(sema, payload_off))
+        abortCompilation("z switch payload outside extra: inst={d} off={d} live={d}", .{
+            @intFromEnum(inst), payload_off, sema.air_extra.items.len,
+        });
+}
+
 /// Forms whose extra windows hold operand references. Body/switch forms are excluded before the
 /// typed decode: Sema reserves an unlabeled block's slot with `tag = .block` and `data = undefined`
 /// before the block is filled, and `scanMissedRefs` walks every slot, so decoding those forms would
@@ -1213,6 +1352,7 @@ fn hasExtraOperandRef(form: InstSchema.PayloadForm) bool {
         .pl_op_cond_br,
         .pl_op_try,
         .pl_op_switch,
+        .pl_op_z_switch,
         => false,
         .ty_pl_bin,
         .pl_op_bin,
@@ -1938,6 +2078,65 @@ test "switch payload validation covers the header, hint bags, cases, and else bo
     huge.air_instructions = sema.air_instructions;
     huge.air_extra = header_only;
     try std.testing.expect(!switchPayloadFits(&huge, 0));
+}
+
+test "payload decodes z switch cases and labels" {
+    const gpa = std.testing.allocator;
+    var sema: Sema = undefined;
+    sema.air_instructions = .{};
+    sema.air_extra = .empty;
+    defer sema.air_instructions.deinit(gpa);
+    defer sema.air_extra.deinit(gpa);
+
+    // cases_len=2, else_label=9, one hint bag: likely, unlikely, cold. Case 0 carries one item
+    // and one range with label 4; case 1 carries one range with label 8.
+    try sema.air_extra.appendSlice(gpa, &.{
+        2, 9, // ZSwitchBr
+        209, // hints: case 0 likely (1), case 1 unlikely (2), else cold (3)
+        1, 1, 4, // case 0: one item, one range, label 4
+        7, // item
+        5, 6, // range
+        0, 1, 8, // case 1: no items, one range, label 8
+        10, 11, // range
+    });
+    try sema.air_instructions.append(gpa, .{ .tag = .z_switch_br, .data = .{ .pl_op = .{
+        .operand = @enumFromInt(12),
+        .payload = 0,
+    } } });
+    try std.testing.expect(zSwitchPayloadFits(&sema, 0));
+
+    const z_switch = payloadAs(&sema, @enumFromInt(0), .pl_op_z_switch);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(12)), z_switch.operand);
+    try std.testing.expectEqual(@as(u32, 2), z_switch.cases.casesLen());
+    try std.testing.expectEqual(std.builtin.BranchHint.likely, z_switch.cases.hint(0));
+    try std.testing.expectEqual(std.builtin.BranchHint.unlikely, z_switch.cases.hint(1));
+    try std.testing.expectEqual(std.builtin.BranchHint.cold, z_switch.cases.elseHint());
+    try std.testing.expectEqual(@as(u32, 9), z_switch.cases.elseLabel());
+
+    var cases = z_switch.cases.caseCursor();
+    const first = cases.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 1), first.items.len);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(7)), first.items.get()[0]);
+    try std.testing.expectEqual(@as(u32, 2), first.ranges.len);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(5)), first.ranges.get()[0]);
+    try std.testing.expectEqual(@as(Air.Inst.Ref, @enumFromInt(6)), first.ranges.get()[1]);
+    try std.testing.expectEqual(@as(u32, 0), first.body.len);
+    try std.testing.expectEqual(@as(u32, 4), first.label);
+
+    const second = cases.next() orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(@as(u32, 0), second.items.len);
+    try std.testing.expectEqual(@as(u32, 2), second.ranges.len);
+    try std.testing.expectEqual(@as(u32, 8), second.label);
+    try std.testing.expect(cases.next() == null);
+
+    // Every proper prefix cuts a declared window, so none may pass.
+    var cut: usize = 0;
+    while (cut < sema.air_extra.items.len) : (cut += 1) {
+        var shorter: Sema = undefined;
+        shorter.air_instructions = sema.air_instructions;
+        shorter.air_extra = .{ .items = sema.air_extra.items[0..cut] };
+        try std.testing.expect(!zSwitchPayloadFits(&shorter, 0));
+    }
 }
 
 test "payload decodes z label and jump records" {

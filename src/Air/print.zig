@@ -315,6 +315,8 @@ const Writer = struct {
 
             .z_cond_br => try w.writeZCondBr(s, inst),
 
+            .z_switch_br => try w.writeZSwitchBr(s, inst),
+
             .dbg_var_ptr,
             .dbg_var_val,
             .dbg_arg_inline,
@@ -815,6 +817,32 @@ const Writer = struct {
         if (extra.branch_hints.else_prong != .none) {
             try s.print(" ({s})", .{@tagName(extra.branch_hints.else_prong)});
         }
+    }
+
+    fn writeZSwitchBr(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
+        const z_switch = w.air.unwrapZSwitch(inst);
+        try w.writeOperand(s, inst, 0, z_switch.operand);
+        var it = z_switch.iterateCases();
+        while (it.next()) |case| {
+            try s.writeAll(", [");
+            for (case.items, 0..) |item, item_i| {
+                if (item_i != 0) try s.writeAll(", ");
+                try w.writeInstRef(s, item, false);
+            }
+            for (case.ranges, 0..) |range, range_i| {
+                if (range_i != 0 or case.items.len != 0) try s.writeAll(", ");
+                try w.writeInstRef(s, range[0], false);
+                try s.writeAll("...");
+                try w.writeInstRef(s, range[1], false);
+            }
+            try s.writeAll("] ");
+            const hint = z_switch.getHint(case.idx);
+            if (hint != .none) try s.print(".{s} ", .{@tagName(hint)});
+            try s.print("=> l{d}", .{case.label});
+        }
+        const else_hint = z_switch.getElseHint();
+        try s.print(", else => l{d}", .{z_switch.elseLabel()});
+        if (else_hint != .none) try s.print(" ({s})", .{@tagName(else_hint)});
     }
 
     fn writeZCall(w: *Writer, s: *std.io.Writer, inst: Air.Inst.Index) Error!void {
