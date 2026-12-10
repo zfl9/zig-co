@@ -96,8 +96,9 @@ spill 改写顺序与验证器（如 `loadRedirect` 把 load 摆在读之前）�
 
 ### 3.1 为什么 placement 不能移到扁平化之后
 
-在扁平 AIR 上建图确实更简单（`z_label`/`z_br`/`z_cond_br` 把控制流显式化；`switch_br` 的
-case 体仍是内联体，经一条 `z_br` 进入 case body 的 label），但「先扁平化、再定放置」在本 IR 里有
+在扁平 AIR 上建图确实更简单（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 把控制流显式化；
+lowered body 的 `z_switch_br` 直接命名 case body 的 label，未 lower 的源 `switch_br` 的 case 体
+仍是内联体），但「先扁平化、再定放置」在本 IR 里有
 三个硬约束，不是工程量问题：
 
 1. **槽索引烧进了 `field_ptr` 指令。** 帧是发射前固定的 tuple 类型；promotion 进来的 local 把
@@ -151,7 +152,7 @@ CFG = f(EmissionOrder.order, BodyTree, plan.body_label_of / join_label_of / cont
 | `block` / `inline` | body 首位；body 末尾 → `join_label_of[container]`（即 enclosing body 的续点） |
 | `loop` | body 首位；body 末尾（`repeat` 或耗尽）→ **loop body 自己的 label**（回边） |
 | `cond_br` | then 首位、else 首位；两臂末尾 → enclosing 的 join |
-| `switch_br` / `loop_switch_br` | 每个 case 首位、else 首位；末尾 → join |
+| `switch_br` / `loop_switch_br` / `z_switch_br` | 每个 case 首位、else 首位；末尾 → join |
 | `switch_dispatch` | loop switch head 本身（head 读的是 dispatch 写进槽的值，不是当初的操作数；见 §3.4） |
 | `try` 四 tag | flag 替身 → {payload 替身（成功路，紧跟分支后的 continuation）、try body 首位（错误路）}；payload 替身与 try body 末尾 → join |
 | `br` | 目标 block 的 `join_label_of`，即它所在 enclosing body 的续点 |

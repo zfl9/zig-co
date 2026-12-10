@@ -162,7 +162,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `check-tag-placement.py` 与 `TagSets.non_register`：emitter 不当作寄存器值的 tag 必须有专属臂或进入
   拒降名单；`TagSets` 里两条 debug 臂的镜像表必须与对应集合相等，否则编译期钉子会被静默拆掉；
   `check-terminator-arms.py` 管 no-return 臂是否补了 follower label。
-- emitter 的 origin mark：新臂只要 append 一个**转移**（`z_br`/`z_cond_br`/`switch_br`）就必须让那个位置
+- emitter 的 origin mark：新臂只要 append 一个**转移**（`z_br`/`z_cond_br`/`z_switch_br`）就必须让那个位置
   归属到写出它的 AIR 指令。成员循环与 `emitTryArm` 的 stand-in 各自开 run；body 标签与 join 标签是
   framing（`markFraming`），因为它们的前驱是“哪条臂跳进来”加 drive 的 dispatch，不是发射在它们前面的那条
   run。归属错了不会静默：`assertGraphEdges` 会把那条转移配到错的派生边上而 ICE。

@@ -1133,7 +1133,7 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
 - **tag 声明顺序按作用域分组**：`z_yield`／`z_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body），
   然后 `z_spawn`／`z_resume`／`z_cancel`（`Air.isZAnyBodyTag`，任何 body）；ZIR 辅助类型随后
   （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`／`z_defer_cleanup`）；pass 生成的
-  `z_label`／`z_br`／`z_cond_br` 最后（`Air.isZInsertedTag`）。按 payload/打印器分组的 switch 臂保持组内序。
+  `z_label`／`z_br`／`z_cond_br`／`z_switch_br` 最后（`Air.isZInsertedTag`）。按 payload/打印器分组的 switch 臂保持组内序。
 - **常量跨文件单源**：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；`Type.isZFn`／`FuncType.is_zfn` 是唯一判别位，不另建旁表。
 

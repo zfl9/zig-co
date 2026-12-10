@@ -50,13 +50,14 @@ zfn name(params) T { body }
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
 
 > **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；lowering 的
-> head 把初始操作数存进 entry-zone stack 槽并开 label，随后用与普通 `switch_br` 相同的 master
-> `switch_br` 派发；`switch_dispatch` 存下一个操作数并跳回 head。操作数是 `zcall` 结果时，子调用的
-> 写就是这次 store（结果直接落在该槽），dispatch 只剩跳回；该放置只在该结果的读取都在同一次 drive 内
+> head 把初始操作数存进 entry-zone stack 槽并开 label，随后用 label-based `z_switch_br` 派发，
+> case/else 直接命名 case body 的 `z_label`；`switch_dispatch` 存下一个操作数并用 `z_br` 跳回 head。
+> 操作数是 `zcall` 结果时，子调用的写就是这次 store（结果直接落在该槽），dispatch 只剩跳回；
+> 该放置只在该结果的读取都在同一次 drive 内
 > 时成立，跨一步挂起时结果改走 frame 槽、dispatch 恢复 store。case hints 与 else hint 都随
-> switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。上游普通 fn 的同一
-> 指令仍由后端按原生 case block ＋ jump table/switch 发射，不受影响。纯 VM dispatch（无
-> suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
+> switch payload 保留；不引入 `blockaddress`/`indirectbr`，lowered zfn 仍可内联。user switch 与
+> loop switch 的 head 都走 `z_switch_br`，上游普通 fn 的同一指令仍由后端按原生 case block ＋
+> jump table/switch 发射，不受影响。纯 VM dispatch（无 suspend/zcall）应写普通 fn：zfn 至少需要一个 z 元素，且只有普通 fn 保留 direct-threading。用
 > `blockaddress`/`indirectbr` 复刻上游跳表不作为默认路径（会牺牲内联）。
 
 #### 1.2 原语（全部独立 ZIR tag）
@@ -253,7 +254,7 @@ Frame(f) = {
     pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `suspend_points` 顺序 ✓）
                // **位宽自适应**：按挂起点数取 u8/u16/u32（见 §3.1）；首入 = 0；
                // @yield/调用结果就绪时写常量（一条 store），
-               // 全程无分支：入口恒 `switch(pc)`（无 blockaddress、无 indirectbr ✓）
+               // 全程无分支：入口恒 `z_switch_br(pc)`（LLVM 层是 `switch`；无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（**按需**：只给不止一个可能值的运行期参数，判据见 §3.1）
                // 首入一次性 store
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
@@ -331,7 +332,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
   内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）
-- 入口 dispatch：**恒稠密 `switch(frame.pc)`**（无首入分支、零特殊技巧；`blockaddress` 与
+- 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
@@ -696,7 +697,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 > 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
 
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用标准 `switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
 **命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`publishedTaskType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 
@@ -704,7 +705,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 ## 2. 恢复点与值级数据流
 
-suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 `switch(pc)` 与 `z_label`／`z_br`／`z_cond_br`，不新增跳转原语，也不使用 `blockaddress`／`indirectbr`。
+suspend 点落在指令边界；lowering 保持 body 结构，在挂起点就地切分：head 尾写 `pc` 并返回，后半成为带 label 的恢复块。恢复块可嵌在任意 `if`／循环／`try` 内；同一 consumer 含多个 suspend 时迭代切分并保持求值序。动态入口只有稠密 pc 派发（`z_switch_br` → LLVM `switch(pc)`）与 `z_label`／`z_br`／`z_cond_br`／`z_switch_br`，不新增跳转原语，也不使用 `blockaddress`／`indirectbr`。
 
 ### 2.1 值级 spill 判据
 
