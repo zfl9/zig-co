@@ -2307,8 +2307,8 @@ fn genBody(cg: *CodeGen, body: []const Air.Inst.Index) InnerError!void {
         try cg.inst_tracking.ensureUnusedCapacity(cg.gpa, 1);
         switch (air_tags[@intFromEnum(inst)]) {
             // z-dialect: unreachable here. Unlowered z instructions are reported or already expanded; the inserted
-            // `z_label`/`z_br`/`z_cond_br` are the pass's flat control flow graph, implemented
-            // by LLVM alone (this build compiles every other backend out).
+            // `z_label`/`z_br`/`z_cond_br`/`z_switch_br` are the pass's flat control flow graph,
+            // implemented by LLVM alone (this build compiles every other backend out).
             .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br, .z_switch_br => unreachable,
 
             .select => try cg.airSelect(inst),

@@ -1789,8 +1789,8 @@ fn genInst(cg: *CodeGen, inst: Air.Inst.Index) InnerError!void {
         .inferred_alloc, .inferred_alloc_comptime => unreachable,
 
         // z-dialect: unreachable here. Unlowered z instructions are reported or already expanded; the inserted
-        // `z_label`/`z_br`/`z_cond_br` are the pass's flat control flow graph, implemented
-        // by LLVM alone (this build compiles every other backend out).
+        // `z_label`/`z_br`/`z_cond_br`/`z_switch_br` are the pass's flat control flow graph,
+        // implemented by LLVM alone (this build compiles every other backend out).
         .z_yield, .z_call, .z_task, .z_spawn, .z_resume, .z_cancel, .z_label, .z_br, .z_cond_br, .z_switch_br => unreachable,
 
         .add => cg.airBinOp(inst, .add),

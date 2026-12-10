@@ -164,8 +164,8 @@ fn reportDecodeNote(
 /// names another surviving frontend tag first, because those tags name the constructs whose
 /// expansion the body needed, while a leftover `z_task` is only the value-shaped rewrite that did
 /// not happen. `z_task` is named only when nothing else survived. The inserted
-/// `z_label`/`z_br`/`z_cond_br` are the ones that do not count: they are what the pass leaves
-/// *for* codegen.
+/// `z_label`/`z_br`/`z_cond_br`/`z_switch_br` are the ones that do not count: they are what the
+/// pass leaves *for* codegen.
 pub const UnloweredScan = struct {
     count: usize,
     /// The tag the report names as its subject: the first frontend instruction other than

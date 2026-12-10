@@ -58,9 +58,11 @@ pub const DataForm = enum {
 /// normal case); the other members name a fixed extra record whose references, together with the
 /// `Data` fields, form the payload. The call, spawn, aggregate, assembly and shuffle forms also
 /// carry their trailing Ref/mask windows; the block/try/cond forms carry their body index
-/// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies;
-/// the z call form carries the site's cancel-cleanup range, an index window that may be
-/// empty; and the four z label/jump forms carry their label ids and prong hints, no references.
+/// windows; the switch forms carry the case tables, their non-operand item/range refs and bodies
+/// (`pl_op_z_switch` holds a label in place of each body); the z call form carries the site's
+/// cancel-cleanup range, an index window that may be empty; and the three pure label/jump records
+/// (`ty_pl_z_label`, `ty_pl_z_br`, `pl_op_z_cond_br`) carry label ids and prong hints, no
+/// references.
 /// `payloadForm` is the only query consumers use; the comptime audit below ties each non-`data`
 /// form to the `DataForm` that can carry it.
 pub const PayloadForm = enum {

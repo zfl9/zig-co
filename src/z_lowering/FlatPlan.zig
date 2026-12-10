@@ -100,10 +100,12 @@ fn pcSlotType(suspend_point_count: usize) Type {
 /// Assign labels and suspend-point ordinals by scanning the body tree in body id order, then record
 /// the operand walk's blind spots in the same AIR. The scan is deterministic but it is not emission
 /// order, and the plan does not need it to be: a label is a unique name handed to the emitter, never
-/// a position, and what the rest of the pass consumes is the count -- labels dense over
-/// [0, label_count) with none spare, because the emitter numbers its own blocks from `label_count`
-/// on. Its first two are its done and yield exits; every further one is a site-local block (a
-/// cancel guard, a yielded edge, a loop-switch head, a continuation).
+/// a position, and what the rest of the pass consumes is the count -- the plan's own labels are
+/// dense over [0, label_count), and the ids above them are structural, so nothing may assume the
+/// plan's range and the body's range are the same. Emission takes three of those structural ids:
+/// `done` at `label_count`, `yield` at `label_count + 1`, and the entry dispatch's miss arm at
+/// `label_count + 2` (`BodyPipeline.emit`). The emitter's site-local blocks start at
+/// `label_count + 3`: a cancel guard, a yielded edge, a loop-switch head, a continuation.
 ///
 /// `lowered_try_of` is the stand-in provenance the session owns: empty on the first build, and
 /// preserved across the reset that follows a spawn expansion, where the stand-ins are already in
