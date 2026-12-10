@@ -489,7 +489,7 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `2156336cd6a8b2f19b8781e9d360f1e69b57bb4e9bd24ed210f9201d08b705f8`
+指纹 `7c9d982f98de12d510848698257e2298b3b389dbe845f3d268d0cbc9f1301f87`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-10 label-based `z_switch_br` 收口）：zfn lowered body 的 entry PC dispatch、user
 switch 与 loop switch head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`，
@@ -510,8 +510,8 @@ source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`�
   **147/147 REJECT**（同上）。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
 
-上一指纹 `851c2372ecde21a7f56a410e26a68e7b5c9af79ab89af1c2f401d25e93673181`（`z_switch_br`
-载体落地）：Debug `816/816`、`147/147`、`157/157`；ReleaseFast `814/814`、`147/147`；
+上一指纹 `2156336cd6a8b2f19b8781e9d360f1e69b57bb4e9bd24ed210f9201d08b705f8`（`z_switch_br`
+收口后的注释清扫与门钉）：Debug `816/816`、`147/147`、`157/157`；ReleaseFast `814/814`、`147/147`；
 ReleaseSmall `814/814`、`147/147`；结构门 `60/0/0`。更早的水线与过程归 git。
 
 未跑的面：`run-shape.sh`、`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、

@@ -117,6 +117,23 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 - 出现一个可归因到当前特化的实际损失：同机配对 IR／帧字节读数显示 cleanup reader 的保守放置值得改，或一个缺陷被证明源于 `.cleanup_body` 的表示；或
 - `collectCallTails` 的守卫省略被移除或统一，使 Sema 合成全部站点的 guard 不再丢动态次数。
 
+### 把 switch 视图的 `body`/`label` 合成 tagged union
+
+**判词与依据：** **不做：要加固的是上游类型，而误读还没有发生的地方。** `body` 与 `label` 只在
+`Air.UnwrappedSwitch` 与 `InstView.Switch` 这两张合并视图里并存；payload 本身按 tag 类型安全
+（`SwitchBr.Case.body_len` 对 `ZSwitchBr.Case.label`），fork 的消费者各按 tag 走自己的解码器，没有
+一处同时处理两种 kind。union 能防的只有“取错解码器之后再读对方的字段”，而那一步今天要么不存在，
+要么会被 `InstView` 的 always-on 拒绝先抓到。代价则落在 `Air.zig` 这个上游文件上：`Case` 是上游
+类型，读 `case.body` 的是各后端自己的 switch 臂与打印器，union 会把它们逐个改成带标签的读法——
+`fork-divergence.md` 的 backstop 行因此从几行变成一整段，上游合并时这段冲突也不再是机械重放。
+契约本身已有钉子：`InstView` 的单测双向 pin 住 kind 与对方的字段（body 载荷 `label == 0`、z 载荷
+`body.len == 0`），`Air.UnwrappedSwitch` 的同一契约写在它的文档注释里。
+
+**重开判据：** 出现一个必须同时消费 `switch_br` 与 `z_switch_br` 的调用点——共享的走查、打印或统计，
+使“按 tag 分派”不再是唯一写法；或上游给 `SwitchBr` 家族也加了 label 式载荷，两种 kind 落进同一个
+上游 walk；或一次真实的跨 kind 误读被定位到 `Case` 的合成字段上（给出站点与它会造成的错误 AIR）。
+仅“union 更类型安全”或“少一个恒为 0 的字段”不构成重开理由。
+
 ## 语言语义与内部契约
 
 ### 内部容量上界当成工作量上界
