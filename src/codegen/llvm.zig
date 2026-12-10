@@ -5361,8 +5361,8 @@ pub const FuncGen = struct {
                 // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
                 // the other two being `br` and `repeat`. The pass rewrites all three out of a
                 // lowered body: `emitBr`/`emitRepeat` lay a `z_br`, and `emitSwitchDispatch` lays its
-                // store plus a `z_br` back to the loop-switch head, where the `switch_br`
-                // re-dispatches. This arm therefore reaches only an ordinary function (where the
+                // store plus a `z_br` back to the loop-switch head, which re-dispatches with
+                // `z_switch_br`. This arm therefore reaches only an ordinary function (where the
                 // upstream silent stop is correct) or a failed body, whose compile has already
                 // failed.
                 .switch_dispatch => return self.airSwitchDispatch(inst),
