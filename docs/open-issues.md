@@ -9,6 +9,8 @@
 
 ### `@bitCast` 对元素无布局的数组漏拒，comptime 值触发编译器断言
 
+**优先级：稍低（上游既有 bug，不是本 fork 引入）；修法明确，但不排在 fork 自身回归之前。**
+
 **当前状态：** 在指纹 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上，
 `tests-bug/bug-bitcast-array-auto-struct-layout-crash.zig`、`...-optional-layout-crash.zig`、
 `...-error-set-layout-crash.zig` 三份 exhibit 稳定复现编译器中止：auto-layout struct、非
@@ -39,6 +41,8 @@ ptr-like optional、`anyerror` 作数组元素时，`[1]T → [1]u16` 的 `@bitC
 
 ### 普通函数的零位 switch 操作数在后端 jump table 规划处崩溃
 
+**优先级：稍低（上游既有 bug，不是本 pass 引入）；先按上游形状修，不为它改测试期望。**
+
 **当前状态：** `tests-bug/void-switch-ordinary.zig` 从 `tests-probe/` 移入；在 stage3 构建指纹
 `4cabff5ea9a99ba2c8b3923efec6380efae6423f1b479527f4cf132973e162ab` 上 `CRASH rc=134`，栈首是
 `src/codegen/llvm.zig:6818 airSwitchBr` 的 tag 白名单 `else => unreachable`（移动前
@@ -62,6 +66,8 @@ pass 内正例。
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
 ### 纯尾 `zcall` 的站点内联（隐式判定）
+
+**主题：`frame.params` 优化面。** 本条与「no-crossing 用户参数改走机器实参」互补：本条消层，后者消每层剩余的槽／store／load；两者可以叠加。
 
 **现状：** 未实现。判定档在 `docs/discussions/2026-12-08-zcall-tail-inline.md`（读数、等价性论证、
 实现清单与踩坑）。内联点只能是 **Sema**：pass 只消费 AIR，看不到标记也不需要理解它；而且 callee
@@ -135,37 +141,9 @@ live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联�
 仍然非法——`cc = .inline` 会拿走内联必须保留的 runtime body）。落地时同批把判据写进 `z-spec.md`
 （§1.1 分类约束旁与 §5.2）。
 
-### loop switch re-dispatch 的直接分发（候选）
-
-**现状：** zfn 的 loop switch 头部用 `z_switch_br` 做初始分发；`continue` 对应的源
-`switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到 head，
-head 从槽位 load 后重新派发。两条优化已经实现，必须保留：
-- `store_filled`：callee 已把结果写进槽位，store 跳过，只发 `z_br` head；
-- 零位操作数：无槽位，无 store，也无 head load/比较；只发 `z_br` head，head 只有 fold 的
-  `z_br`（或零 case 的 else `z_br`）。
-
-普通函数的 `switch_dispatch` 走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`，已经有 direct
-dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blocks；z pass 目前没有用这条路径。
-
-**候选（未实现）：** 把 `switch_dispatch` 的 `store + z_br` 回 head 改成在 dispatch 点直接发
-`z_switch_br`：
-- 非 `store_filled`：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
-- `store_filled`：不 store，从槽位 load 出 dispatch 值，做 `z_switch_br`；
-- 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch，也不 load/比较；
-- `switch_dispatch_info` 以 dispatch 点的 `z_switch_br` 为键，复用 `lowerSwitchDispatch`/jump table/权重；
-- case 标签直接是 case body 的 `z_label`，去掉 `Case` trampoline；cold 标记落在 case body。
-
-**不做什么：** 非 zfn body 只展开 `@spawn`/`@resume`/`@cancel`，其余 AIR 原地保留；不改普通函数的
-`airSwitchDispatch`/`lowerSwitchDispatch`；不把 `switch_dispatch` 从 `Air.Inst.Tag` 删除（普通函数仍
-用）；不把 zfn 的 switch 改成 `z_cond_br` 比较链（硬约束）；不移除 `store_filled`/零位操作数的现有
-优化。
-
-**验收：** `store_filled`（无 store、有 head load）/零位（无 slot/store/load/比较）路径的现有测试/
-门继续绿；direct re-dispatch 的 LLVM IR 是
-`switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
-`run-unit`/`gates` 全绿；帧版式/行为不变。
-
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
+
+**主题：`frame.params` 优化面。** 本条与「纯尾 `zcall` 的站点内联」互补：内联消层，本条消每层剩余的槽／store／load；两者可以叠加。
 
 **术语：** `no-crossing` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
@@ -452,6 +430,38 @@ spawn 点报错。
 `tests-reject/` 改钉清单。钉子必须包含一条：leaf 在自己的 entry 段读参数、并至少挂起一次后仍用该值
 （值必须仍是原值）——`undef` 若被误填到 setup 那条 call 上，行为是静默错值而不是报错，只有这条用例
 能抽得出来。
+
+### loop switch re-dispatch 的直接分发（候选）
+
+**优先级：稍低（低于 `frame.params` 两条候选）。** 收益只在 loop switch 的 `continue` 重派发路径；先保留现有 `store_filled`／零位捷径。
+
+**现状：** zfn 的 loop switch 头部用 `z_switch_br` 做初始分发；`continue` 对应的源
+`switch_dispatch` 由 `Emitter.emitSwitchDispatch` 改写成 store 下一个操作数 + `z_br` 到 head，
+head 从槽位 load 后重新派发。两条优化已经实现，必须保留：
+- `store_filled`：callee 已把结果写进槽位，store 跳过，只发 `z_br` head；
+- 零位操作数：无槽位，无 store，也无 head load/比较；只发 `z_br` head，head 只有 fold 的
+  `z_br`（或零 case 的 else `z_br`）。
+
+普通函数的 `switch_dispatch` 走 codegen 的 `airSwitchDispatch`/`lowerSwitchDispatch`，已经有 direct
+dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blocks；z pass 目前没有用这条路径。
+
+**候选（未实现）：** 把 `switch_dispatch` 的 `store + z_br` 回 head 改成在 dispatch 点直接发
+`z_switch_br`：
+- 非 `store_filled`：store 下一个操作数到槽位，用操作数（或从槽位 load）做 `z_switch_br` 的 operand；
+- `store_filled`：不 store，从槽位 load 出 dispatch 值，做 `z_switch_br`；
+- 零位/零 case/folded：保持 `z_br` head（或 folded case 的 `z_br`），不生成 switch，也不 load/比较；
+- `switch_dispatch_info` 以 dispatch 点的 `z_switch_br` 为键，复用 `lowerSwitchDispatch`/jump table/权重；
+- case 标签直接是 case body 的 `z_label`，去掉 `Case` trampoline；cold 标记落在 case body。
+
+**不做什么：** 非 zfn body 只展开 `@spawn`/`@resume`/`@cancel`，其余 AIR 原地保留；不改普通函数的
+`airSwitchDispatch`/`lowerSwitchDispatch`；不把 `switch_dispatch` 从 `Air.Inst.Tag` 删除（普通函数仍
+用）；不把 zfn 的 switch 改成 `z_cond_br` 比较链（硬约束）；不移除 `store_filled`/零位操作数的现有
+优化。
+
+**验收：** `store_filled`（无 store、有 head load）/零位（无 slot/store/load/比较）路径的现有测试/
+门继续绿；direct re-dispatch 的 LLVM IR 是
+`switch`/jump table，不是比较链；cold marker 在 case body 的 `z_label`；`run-tests`/`run-reject`/
+`run-unit`/`gates` 全绿；帧版式/行为不变。
 
 ## 2. 当前水线（唯一基准）
 
