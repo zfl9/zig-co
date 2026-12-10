@@ -2020,6 +2020,11 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expectEqual(std.builtin.BranchHint.likely, switch_inst.cases.hint(0));
             try std.testing.expectEqual(std.builtin.BranchHint.unlikely, switch_inst.cases.hint(1));
             try std.testing.expectEqual(std.builtin.BranchHint.likely, switch_inst.cases.elseHint());
+            // The two payload kinds share this view, so the kind word is the only thing that makes
+            // the unused half of each case meaningful: a body payload is `.body` and its cases
+            // carry no label. A decoder that reports the wrong kind turns every `elseLabel()` call
+            // into an abort instead of a decode, which is why the mapping is pinned here.
+            try std.testing.expectEqual(SwitchKind.body, switch_inst.cases.kind);
 
             var cases = switch_inst.cases.caseCursor();
             const first = cases.next() orelse return error.TestUnexpectedResult;
@@ -2031,11 +2036,13 @@ test "payload decodes switch cases and the else body" {
             try std.testing.expectEqual(@as(u32, 2), first.body.len);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(6)), first.body.get()[0]);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(7)), first.body.get()[1]);
+            try std.testing.expectEqual(@as(u32, 0), first.label);
 
             const second = cases.next() orelse return error.TestUnexpectedResult;
             try std.testing.expectEqual(@as(u32, 0), second.items.len);
             try std.testing.expectEqual(@as(u32, 0), second.ranges.len);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(8)), second.body.get()[0]);
+            try std.testing.expectEqual(@as(u32, 0), second.label);
             try std.testing.expect(cases.next() == null);
 
             const else_body = switch_inst.cases.elseBody();
@@ -2112,6 +2119,8 @@ test "payload decodes z switch cases and labels" {
     try std.testing.expectEqual(std.builtin.BranchHint.unlikely, z_switch.cases.hint(1));
     try std.testing.expectEqual(std.builtin.BranchHint.cold, z_switch.cases.elseHint());
     try std.testing.expectEqual(@as(u32, 9), z_switch.cases.elseLabel());
+    // The body payload's mirror: this kind is `.label`, and its cases carry no body.
+    try std.testing.expectEqual(SwitchKind.label, z_switch.cases.kind);
 
     var cases = z_switch.cases.caseCursor();
     const first = cases.next() orelse return error.TestUnexpectedResult;
