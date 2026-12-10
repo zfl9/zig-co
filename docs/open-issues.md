@@ -7,6 +7,110 @@
 
 ## 1. 当前 open 条目
 
+### lowered zfn body 里残留 Sema 的 `@intFromFloat` 安全 `block`，`is_zfn` 不能用作平坦体的判据
+
+**优先级：高。** 这条形状是「lowered zfn body 平坦、不含 source control」的反例，也是 `genBody` 终止符约定
+（12 个 consult 各自的作用）无法按 tag 分类的原因；在定性之前，以 `is_zfn` 为判据的 codegen 侧断言都不成立。
+
+**背景：** 本条从「`zTerminatorFollowedByLabel` 是否死代码」这一问题展开。它不是死代码：平坦体除三个插入跳转外，
+还保留三个原生终止符（`ret` 出口对、`trap`、`unreach` 派发 miss），它们后面紧跟下一个 body 的 `z_label`，
+少了这一步就会在第一条 `unreach` 处截断整个函数。12 个 consult 中真正决定「继续走还是停」的就是这六个；
+另六个（`cond_br`/`switch_br`/`loop_switch_br`/`loop`/`ret_safe`/`ret_load`）在平坦主 body 里不构成路径。
+由此产生两个需求：一是注释与派生文档（`zTerminatorFollowedByLabel` 的 docstring、
+`check-terminator-arms.py` 的 docstring、`docs/maintenance.md`，以及 `docs/port-checklist.md` 与
+`docs/fork-divergence.md` 的 `codegen/llvm.zig` 行）写清这六/六划分（`.cond_br` 臂上「两臂都以终止符结尾」
+那段描述的是不存在的 lowered-body 形状）；二是把另六个的「不构成路径」做成 fail-loud。后者要求一个能区分「函数是 zfn」与
+「正在走 zfn 的平坦主 body」的判据，而这条形状正是它不成立的原因（见下）。
+
+**当前状态：** 两例在 Debug 矩阵里 PASS（单独复跑各 `1/1 PASS`）；语料里至少两例的 lowered zfn **主 body 顶层**
+带一个 Sema 生成的 `block`：
+
+- `tests/zcall-f64-result-combine-cross.zig` 的 `root`（`zcall f(f64)` 之后 `@intFromFloat`）；
+- `tests/zfn-anytype-two-params-cross.zig` 的 `root`（`x + @as(u32, @intFromFloat(y)) + …`）。
+
+`--verbose-air` 读出的 `root` codegen AIR 里，主 body 列表直接是：
+
+```
+  %13 = block(u32, {
+    %61 = cmp_lte(%21, <f64, -1>)
+    %62 = cmp_gte(%21, <f64, 4294967296>)
+    %63 = bool_or(%61, %62)
+    %64 = cond_br(%63, cold {
+      %65 = call(<fn () noreturn, (function 'integerPartOutOfBounds')>, [])
+      %66 = unreach()
+    }, {
+      %67 = int_from_float(u32, %21)
+      %68 = br(%13, %67)
+    })
+  })
+```
+
+`Air.print` 把子 body 缩进嵌套打印，所以 `%13` 是 **top-level 成员**；它的子 body 成员编号是 `61..68`，
+都排在 pass 自己输出（`16..60`）之后。`-OReleaseFast` 下安全检查被删，同一函数没有这个 `block`
+（直接 `int_from_float`），所以这个形状**只在安全模式现形**，`release-lowering` 一类档位看不见。
+
+**判据约束（`is_zfn` 不可用作平坦体判据）：** 按 tag 分类、`is_zfn` 为真时只接受上述六个终止符的写法不成立：
+codegen 会带着 `is_zfn == true` 递归进入 zfn 的嵌套 source body（`airBlock` → `lowerBlock` → `genBody`），
+那里的 `cond_br` 是合法源控制，只是不在平坦主 body 里。该写法在两例上直接触发 panic（报文属于该写法，
+不在树里）：
+
+```
+thread N panic: z lowering contract violation: lowered body carries the source terminator .cond_br
+  at genBody (.cond_br) -> zTerminatorFollowedByLabel
+```
+
+因此「12 个 consult 里 6 个不是路径（`cond_br`/`switch_br`/`loop_switch_br`/`loop`/`ret_safe`/`ret_load`）」
+这个结论只对**平坦主 body**这一层成立，对嵌套 source body 不成立；断言「走的是平坦主 body」只能以
+「当前 list 是 main body」为判据。
+
+**既有缺口（隐性）评估：** 形状本身与 `z_switch_br` 的插入指令无关：它是 Sema 为 `@intFromFloat` 合成的
+安全检查，两例在树上的编译与运行都正常，没有观察到 wrong code。它暴露的是两处「契约与实现不符」的候选，
+都不影响当前产物，影响的是自检能否兜住未来的形状：
+
+1. **pass 侧自检的时点或覆盖**：`EmittedBody.assertZFnFlatControl` 的注释声称 lowered body 里“不再有 source
+   control 标签”，而 `%13` 是主 body 顶层成员、`.block` 又在 `TagSets.isSourceControl` 内。若它在 `verify` 时
+   确实看不到 `%13`，这条成功路径自检的保证就弱于它写下的判词；若 codegen 读到的 main body 不是
+   `emitted_body`，问题更大一层。两种都不影响当前产物，影响的是「自检能不能兜住未来的形状」。
+2. **codegen 侧契约的适用范围**：`zTerminatorFollowedByLabel` 的注释把「zfn body 里非 `z_label` 的 follower
+   一律按 lowering bug 中止」写成了对**整个 zfn** 成立；实际只对平坦主 body 成立——嵌套 source body 里的
+   `cond_br` 是合法源控制，而那时 `is_zfn` 仍为真。这些嵌套 body 的终止符恰好都是各自 body 的最后一条，
+   所以 follower 检查先返回 false、不触发 panic；终止符一旦不是最后一条，同一处就会以「terminator followed
+   by …（expected .z_label）」的报文中止，而真实原因是「这里是嵌套 source body」而不是「follower 不是 label」。
+   这正是「按 tag 分类 + `is_zfn`」不能用的原因：判据必须是「正在走平坦主 body」，不是「函数是 zfn」。
+
+**待查（三个问题）：**
+
+1. `%13` 为什么没被 pass 的 `EmittedBody.assertZFnFlatControl` 拒？它跑在 `self.emitted_body.items` 上、
+   在 `setMainBody` 之前，而 `.block` 属于 `TagSets.isSourceControl`。两种可能：(a) verify 时 `%13`
+   还不在 `emitted_body` 里，它是在 verify 之后才进 main body、并把子 body 重新指向 `61..68`；
+   (b) codegen 读到的 main body 不是 `emitted_body`。抓手：在 `assertZFnFlatControl` 里印所见 tag，
+   在 `setMainBody` 前后各印一次 main body 长度与 tag 序列。
+2. 与 `--debug-log z_lowering` 的矛盾读数：`plan: func=… air_len=16`、`body-tree: … bodies=1`、
+   `emit: … bodies=1`，且没有 rollback 行；但最终指令表 69 条、含一个 8 成员子 body。
+   是否存在「pass 收尾之后仍向同一 `sema.air_*` 追加并改写 main block 头」的路径——
+   比如 `zcall` 切块续体的第二次分析，或 `@intFromFloat` 安全检查晚于 hook 生成？
+3. 定性：这个形状是**被接受**（「平坦」只指控制流边，Sema 合成的值 `block` 保留）还是**pass 漏网**。
+   若是接受：`z-spec.md` 与 `genBody` 的注释要把边界写准（哪些容器可能留在 lowered body 里、
+   `zTerminatorFollowedByLabel` 必须容忍嵌套 source body），docstring 也不能再写「lowered body 不含
+   source control」；若要做分类断言，判据必须是「平坦主 body」而不是 `is_zfn`。若是漏网：修在 pass
+   （展开或拒绝），codegen 侧的断言仍以主 body 为界。
+
+**复现命令**（Debug；安全模式才有该 `block`）：
+
+```sh
+ZIG_LOCAL_CACHE_DIR=work/cache/local ZIG_GLOBAL_CACHE_DIR=work/cache/global \
+  ./zig build-exe tests/zcall-f64-result-combine-cross.zig -fllvm --verbose-air \
+  --debug-log z_lowering --name repro -femit-bin=work/tmp/scratch/repro
+```
+
+**边界：** 本条不是 wrong-code 报案——两例在树上的 Debug 矩阵中 PASS（单独复跑各 `1/1 PASS`）。
+它说的是「lowered body 的形状前提」与「codegen 终止符约定的判据」两件事；在待查 1、2 查清前不要
+把 `genBody` 的 12 个臂改形。
+
+**顺带缺口：** `tests/` 里没有 zfn 内的 `@trap()`（`@trap` 在语料中完全缺席），所以 `trap` 作为
+lowered body 的终止符没有用例钉住；补一个小例（`if (x == 0) @trap();` 于 `@yield()` 之后、
+不取该分支）即可，与本条的定性无关。
+
 ### zfn 的 `ret_safe` 被折叠成普通结果 store，安全模式丢失 `0xaa` 填充
 
 **优先级：高。** 普通 fn 的 `ret_safe` 保持原样；差异只在 zfn 的结果投递。
