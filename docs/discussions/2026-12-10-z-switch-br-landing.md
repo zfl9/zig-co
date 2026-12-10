@@ -1,0 +1,163 @@
+# z_switch_br 落地计划（活计划）
+
+> **状态：基线复现中。**
+> 本文是本轮实施的分批计划与进度记录，按 `docs/README.md` 的讨论档规则使用：只作参考、不作判据，
+> 完成即删（过程归 git）。机制与判据的最终归属是 `z-spec.md`、`Air.zig`/lowering 的源码注释与门；
+> 计划里对尚未存在的符号的称呼是前瞻记录，不是现状描述。
+
+## 1. 决定（用户裁定，2026-12-10）
+
+1. **每层一个 switch 视图，两种 target**：`Air.UnwrappedSwitch` 与 `InstView.Switch` 增加
+   `kind: enum { body, label }`；case 同时带 `body`（body 档）与 `label`（label 档），按 kind 生效的
+   契约写在声明处。不为 z 载荷复制第二份 case-table 解析器。
+2. **入口派发的 miss label**：`miss_label = plan.label_count + 2`（`done = +0`、`yield = +1`），
+   emitter 自己的 label 从 `plan.label_count + 3` 起。`FlatPlan.label_count` 仍只表示
+   body/join/continuation 三类稠密 label。
+3. **Release 档在收口批次跑**：user/loop switch 与 AIR 边界门落地时跑 Debug 全量 + 结构门；
+   文档与水线批次跑 `-OReleaseFast`、`-OReleaseSmall` 全量（大切片里程碑）。
+4. **共享 decl 直接绑定，不写转发壳**：`pub const hint_bits = SwitchBr.hint_bits;`、
+   `pub const hints_per_bag = SwitchBr.hints_per_bag;`、
+   `pub const hintBagCount = SwitchBr.hintBagCount;`（Zig 的 fn/type 都是一等 decl，没有 self 参数）。
+
+## 2. 硬约束（不得违反）
+
+- 不用 `z_cond_br` 链/决策树给 switch 兜底；生成不了 `z_switch_br` 就 fail-fast。
+  不引入 `blockaddress` / `indirectbr`。
+- 普通函数保留源码 `switch_br`；只有 zfn lowered body 换成 `z_switch_br`。
+- 保留 loop switch 两条捷径：`store_filled`（不 store，head 仍 load）与零位操作数
+  （无 slot/store/head load/比较）。
+- 源 switch 的 items、ranges、逐 case hint 与 else hint 原样保留，包含十 prong 的 hint 袋边界。
+- 一个源 switch 在 IR 里仍是一个 `switch`（jump table 允许）；不得退化成比较链。
+- cold 仍是块级 marker；落点从跳板块改为 case body 的 `z_label` 块。
+
+## 3. 分批与进度
+
+每批完成后的动作：更新本文状态 → 向用户报告 → 等点头后进入下一批。
+
+### 3.1 第一轮：基线复现
+
+**动作**
+
+- `./work/build.sh` 把 stage3 对齐到拉取后的源码。
+- 复现 `docs/open-issues.md` 的水线读数。
+
+**验证与退出判据**
+
+- [x] `./work/build.sh` → `BUILD OK`，版本串 `0.15.2+co.75ab3cc8...`（2026-12-10 10:32）。
+- [x] `./work/gates.sh` → `pass=60 red=0 skip=0`。
+- [x] `./work/run-tests.sh` → `815/815 PASS`。
+- [x] `./work/run-reject.sh` → `147/147 REJECT`。
+- [x] `./work/run-unit.sh` → `152/152 PASS`。
+
+### 3.2 第二轮：载体落地（无生产者）
+
+**提交**：`feat(air): add the label-based z switch carrier`。
+
+**内容**
+
+- `src/Air.zig`：`z_switch_br` 追加在 `z_cond_br` 之后；`Air.ZSwitchBr` 载荷（header
+  `cases_len`/`else_label`；`Case{items_len, ranges_len, label}`；hint 编码用上面的 const 绑定）；
+  `typeOf` 归 noreturn；`mustLower`；`isZInsertedTag` 第四个成员；注释里的 9 → 10。
+- `Air.UnwrappedSwitch` 的 kind 扩展 + `unwrapZSwitch` + `elseLabel`；`Air.print` 的
+  `writeZSwitchBr`。
+- `src/z_lowering/InstSchema.zig`：`PayloadForm.pl_op_z_switch`、schema row、form 映射。
+- `src/z_lowering/InstView.zig`：kind 扩展、`pl_op_z_switch` 解码、audit windows、
+  `zSwitchPayloadFits`；`Operands` 的跳过组加新 form。
+- `src/z_lowering/AirWriter.zig`：`ZSwitchCasePlan`、`appendZSwitchBr` 与一次预留的编码器；
+  hint 打包复用。
+- 全枚举点：`Air/types_resolved`、`Air/Liveness`（2 处）、`Air/Liveness/Verify`、
+  `Air/Legalize`、`arch/{x86_64,wasm,riscv64,sparc64}/CodeGen`、`aarch64/Select`、`c`、
+  `Diagnostics` 的 inserted 计数 3 → 4。
+- `work/gates/role-coverage-allowlist.txt`：`z_switch_br # fork-tag`。
+- 单测：载荷往返（labels、items、ranges、跨十 prong 的 hint 袋）、两种 kind 的解析、
+  inserted tag 计数。
+
+**验证与退出判据**
+
+- build；`./work/run-unit.sh`；`./work/gates.sh`；`./work/run-tests.sh switch zst`。
+- 行为零变化：没有生产者，发射体与矩阵读数与基线相同。
+
+### 3.3 第三轮：入口派发改用 z_switch_br
+
+**提交**：`feat(lowering): lower the entry dispatch to z_switch_br`（codegen 共享件与生产者可以
+拆成两个提交）。
+
+**内容**
+
+- `src/codegen/llvm.zig`：从 `airSwitchBr` 抽出
+  `buildSwitchDispatch(view, case_blocks, is_dispatch_loop)`；`lowerSwitchDispatch(view, info)`；
+  新增 `airZSwitchBr`（case block = `getZLabelBlock(label)`，cold 记录到 case/else label）；
+  `genBody` 的 `z_switch_br` 臂 consult `zTerminatorFollowedByLabel`。
+- `src/z_lowering/FrameLayout.zig`：`emitEntryDispatch` 发 `z_switch_br`（直接 label），
+  miss label + `unreach` 一并返回。
+- `src/z_lowering/BodyPipeline.zig`：miss label 编号；四条派发指令的 append 顺序。
+- `src/z_lowering/EmittedBody.zig`：`collectBodyTargets` 的 `z_switch_br` 臂；
+  `AirChecks.assertBodyShape` 解码 z 载荷。
+- `work/gates/check-terminator-arms.py`：consult 计数 11 → 12，docstring 同步。
+
+**验证与退出判据**
+
+- build；`./work/run-tests.sh zst switch zcall loop-switch`；结构门
+  `branch-hints`/`dispatch-shape`/`terminator-arms` + 全量；`run-unit`。
+- 每个 lowered zfn 的入口派发都是 `z_switch_br`；入口不再有 `switch_br`；IR 里仍恰好有一个
+  派发 `switch`。
+
+### 3.4 第四轮：user/loop switch 与 AIR 边界门
+
+**提交**：`feat(lowering): lower user and loop switches to z_switch_br`；
+`feat(lowering): assert the flat control boundary on lowered bodies`。
+
+**内容**
+
+- `Emitter.emitSwitch`：case/else 直接命名 body label；删除每 case 的 `z_br` 跳板；保留
+  fold/空 case 的 `z_br` 与 loop head 的 store/load。
+- cold：`airZSwitchBr` 记录 case/else label，`airZLabel` 消费（体末残留断言不变）。
+- `TagSets.isSourceControl`；`EmittedBody.assertZFnFlatControl`；
+  `AirChecks.assertOrdinaryClean`（复用并重构 body 递归遍历），在 `Pass.lowerFnBody` 的
+  “无报告成功路径”上挂接。
+- `tests/zfn-branch-hint.zig`：普通 switch 对加一个 cold case；门断言
+  “marker 所在块 == switch 的 case/else 目标块”与每函数 switch 计数（entry + 源 switch）。
+- 新用例 `tests/zfn-flat-cfg-switch.zig`：同一份 AIR 覆盖 entry 派发（resume 后进入 case 内续点）、
+  user switch（items + ranges + else）、loop switch（重派发 + `store_filled` + 零位），严格断言。
+- `work/gates/check-branch-hint.py` 的 marker/target 与计数；`check-walk-lockstep.py` 的
+  composite row；`check-dispatch-shape.py` 的 docstring。
+
+**验证与退出判据**
+
+- build；`run-unit`；Debug 全量 `run-tests`/`run-reject`；结构门全量。
+- 双向变异验证：把 marker 挪回跳板块 → `branch-hints` 红；去掉一个 case label →
+  `collectBodyTargets` abort；把 z switch 换成 cond 链 → switch 计数红。
+- 全绿后 AIR 边界断言在全部语料上生效。
+
+### 3.5 第五轮：文档与水线
+
+**提交**：`docs: record the z switch carrier and close the open item`。
+
+**内容**
+
+- `docs/z-spec.md`（两处派发描述与跳转拼写）、`docs/glossary.md`（insert/dispatch/pc 行）、
+  `docs/conventions.md` §8.11 的 tag 顺序、`docs/port-checklist.md`、
+  `docs/fork-divergence.md`（按新指纹重测）、`docs/maintenance.md` 的 origin mark 列表、
+  `docs/discussions/2026-11-09-cfg-suspend-crossing.md` 的现行机制描述。
+- `docs/open-issues.md`：删除本条，保留 direct re-dispatch 候选，写新水线。
+- 本文完成后删除（规则已进承载文档）。
+
+**验证与退出判据**
+
+- Debug 全量 + 结构门全量；`-OReleaseFast`、`-OReleaseSmall` 全量。
+- 读数写进提交信息与水线；等点头后 push。
+
+## 4. 风险与停止条件
+
+- `collectBodyTargets` 漏边 → dominance 假阴性；必须与入口派发同批落地。
+- cold marker 落到共享 label → 契约违反；由 `branch-hints` 的“marker 块 == 目标块”断言抓。
+- label id 与 emitter 自分配 label 相撞 → `scanBlocks` duplicate 红；编号按决定 2 复核。
+- hint 袋第 10/11 prong 边界 → wide-switch pin 必须保持绿。
+- 上游全枚举 switch 有漏改 → 编译错误（预期反馈，不静默）。
+
+## 5. 当前状态
+
+- 2026-12-10：第一轮（基线复现）完成。构建 `BUILD OK`（`75ab3cc8`）；结构门
+  `pass=60 red=0 skip=0`；Debug 矩阵 `815/815 PASS`、`147/147 REJECT`、`152/152 PASS`，
+  与 `docs/open-issues.md` 的水线一致。
+  下一步：等确认后进入第二轮（载体落地）。
