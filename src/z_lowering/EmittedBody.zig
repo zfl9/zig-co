@@ -48,14 +48,14 @@ gpa: std.mem.Allocator,
 failures: *FailureChannel.FailureSink,
 
 /// Collect the blocks a flat block hands control to: the label a `z_br` names, both labels of a
-/// `z_cond_br`, the case targets of the entry dispatch, or simply the next block when the block
-/// runs off its end.
+/// `z_cond_br`, every case and else label of a `z_switch_br`, or simply the next block when the
+/// block runs off its end.
 ///
-/// The scan never meets a source branch, because the emitter rewrites every one of them: a `br` and
-/// a `repeat` become a `z_br` at emission, and a `switch_dispatch` becomes a store plus a jump. A
-/// source control-flow tag arriving here would mean the body does not match what this graph
-/// assumes, and the fallthrough below is the only answer the scan gives without asking -- which is
-/// what makes that rewrite a precondition rather than an optimisation.
+/// The scan never meets a source control form, because the emitter rewrites every one of them: a
+/// `br` and a `repeat` become a `z_br` at emission, a `cond_br` a `z_cond_br`, a
+/// `switch_br`/`loop_switch_br` a `z_switch_br`, and a `switch_dispatch` a store plus a jump. One
+/// arriving here is refused below, because the fallthrough is the only other answer the scan gives
+/// -- which is what makes that rewrite a precondition rather than an optimisation.
 fn collectBlockTargets(
     sema: *const Sema,
     body: []const Air.Inst.Index,
@@ -74,14 +74,12 @@ fn collectBlockTargets(
 }
 
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
-/// `z_cond_br`, the case targets of an inline switch, the case and else labels of a z switch, or
-/// `fallthrough_block` when the list runs off its end without a terminator.
+/// `z_cond_br`, the case and else labels of a `z_switch_br`, or `fallthrough_block` when the list
+/// runs off its end without a terminator.
 ///
-/// The flat-body scan and the switch-arm scan ask the same question of the same shapes; the only
-/// difference is what follows the list, which the caller names. A switch's case body lives in
-/// `air_extra` rather than the flat body, and control leaving it continues inside the switch, so it
-/// has no successor of its own (`fallthrough_block = null`). One scan also keeps the two callers
-/// from disagreeing about which tags are terminators or about the source-branch precondition below.
+/// The list is the flat body's own members. Every source arm is a label in that body by the time
+/// this runs, so there is no second list to walk; the switches this scan reads are the inserted z
+/// one, whose targets are labels rather than nested bodies.
 fn collectBodyTargets(
     sema: *const Sema,
     members: []const Air.Inst.Index,
@@ -101,21 +99,9 @@ fn collectBodyTargets(
                 try appendBranchTarget(label_block, cond.then_label, gpa, out);
                 return appendBranchTarget(label_block, cond.else_label, gpa, out);
             },
-            // A switch a laid-down body carries: the entry dispatch, or a user switch the emitter
-            // kept as one. Its case bodies live in `air_extra` (one jump each), so the block scan
-            // cannot see the branches inside them: without this edge the case paths leave the
-            // graph, and a definition a case can bypass passes as a dominator.
-            .switch_br, .loop_switch_br => {
-                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
-                var case_it = switch_payload.cases.caseCursor();
-                while (case_it.next()) |case| {
-                    try collectBodyTargets(sema, case.body.get(), label_block, gpa, out, null);
-                }
-                return collectBodyTargets(sema, switch_payload.cases.elseBody().get(), label_block, gpa, out, null);
-            },
             // A lowered zfn switch names its arms' labels directly. Every arm is a block in this
             // same flat body, so the scan adds the labels without descending; missing one would
-            // drop the arm's path from the graph exactly as a missing case body would.
+            // drop the arm's path from the graph.
             .z_switch_br => {
                 const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
                 var case_it = switch_payload.cases.caseCursor();
@@ -123,11 +109,11 @@ fn collectBodyTargets(
                 return appendBranchTarget(label_block, switch_payload.cases.elseLabel(), gpa, out);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
-            // The emitter rewrites every source branch: `br` and `repeat` become a `z_br`,
-            // `cond_br` becomes a `z_cond_br`, and `switch_dispatch` becomes a store plus a jump.
-            // One surviving here means the emitted body does not match what this graph assumes, and
-            // the fallthrough would answer for it with an edge the body does not have.
-            .br, .cond_br, .repeat, .switch_dispatch => abortCompilation(
+            // The emitter rewrites every source control form into the label graph (see the doc
+            // comment above). One surviving here means the emitted body does not match what this
+            // graph assumes, and the fallthrough would answer for it with an edge the body does
+            // not have.
+            .br, .cond_br, .repeat, .switch_dispatch, .switch_br, .loop_switch_br => abortCompilation(
                 "an emitted body still carries the source control instruction {s}",
                 .{@tagName(AirView.tagOf(sema, inst))},
             ),
@@ -750,10 +736,11 @@ pub fn check(options: CheckOptions) FailureChannel.Error!void {
 }
 
 /// Assert the flat-control boundary of a lowered zfn body: no source control-flow tag survives.
-/// The emitter rewrites containers, `br`, `repeat` and `switch_dispatch` into the label graph, so
-/// one of them reaching this point means a body kind escaped the walk or an arm carried the
-/// instruction verbatim. The backend would then read a source body in a frame-shaped function,
-/// which is a miscompile rather than a rejection; abort instead.
+/// The emitter rewrites containers (the `cond_br` and switch forms among them), `br`, `repeat` and
+/// `switch_dispatch` into the label graph, so one of them reaching this point means a body kind
+/// escaped the walk or an arm carried the instruction verbatim. The backend would then read a
+/// source body in a frame-shaped function, which is a miscompile rather than a rejection; abort
+/// instead.
 ///
 /// The scan is flat on purpose: a source container is itself the violation, so there is no child
 /// body to descend into. The lowered exit pair's native `ret`, `trap` and `unreach` are not source
