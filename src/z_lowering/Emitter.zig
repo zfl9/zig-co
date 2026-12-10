@@ -31,7 +31,7 @@ const FrameAccess = FrameLayout.FrameAccess;
 const LoadsBefore = SpliceTables.LoadsBefore;
 const ResultPointer = FrameLayout.ResultPointer;
 const StoreByDef = SpliceTables.StoreByDef;
-const SwitchCasePlan = AirWriter.SwitchCasePlan;
+const ZSwitchCasePlan = AirWriter.ZSwitchCasePlan;
 const TaskHeadLayout = TaskHead.TaskHeadLayout;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -170,10 +170,16 @@ fn bodyLabel(self: *const Emitter, body_id: u32) u32 {
 /// A cold marker is emitted at its target label's entry, so that block must be entered only by
 /// the cold edge. The pass attaches `.cold` only to per-occurrence child bodies; a loop body's
 /// head would re-run the marker on every iteration, and a shared continuation/join/done label
-/// would mark a block the normal path also enters.
+/// would mark a block the normal path also enters. A switch case body is per-occurrence even when
+/// the switch itself sits in a labeled loop: its label is the dispatch target the cold prong names.
 fn assertColdLabelTarget(self: *const Emitter, body_id: u32) void {
     const kind = self.body_tree.bodyKind(body_id);
-    alwaysAssert(kind == .then_body or kind == .else_body or kind == .try_body or kind == .cleanup_body, "cold marker target is not a per-occurrence body: body={d} kind={s}", .{ body_id, @tagName(kind) });
+    alwaysAssert(
+        kind == .then_body or kind == .else_body or kind == .try_body or kind == .cleanup_body or
+            kind == .case_body or kind == .switch_else_body,
+        "cold marker target is not a per-occurrence body: body={d} kind={s}",
+        .{ body_id, @tagName(kind) },
+    );
 }
 
 /// Lay down the reads that belong where an instruction is used. A stand-in the lowering created
@@ -744,11 +750,11 @@ const SwitchPlan = struct {
 
 /// Lay down a source switch, in the shape its re-entry needs.
 ///
-/// A regular `switch_br` and a `loop_switch_br` are both emitted as one `switch_br` over the
-/// source's items, ranges and prong hints, with a `z_br` to each case label as that case's
-/// body; codegen then sees the same dispatch (and the same weights) an ordinary function's switch
-/// gives it, instead of an O(N) compare chain whose recovery into a switch or range check is
-/// LLVM's decision.
+/// A regular `switch_br` and a `loop_switch_br` are both emitted as one `z_switch_br` over the
+/// source's items, ranges and prong hints, whose cases name the body labels directly. Codegen then
+/// sees the same dispatch (and the same weights) an ordinary function's switch gives it, instead
+/// of an O(N) compare chain whose recovery into a switch or range check is LLVM's decision; the
+/// per-case jump pads are gone, so a cold prong's marker stands at its body label.
 ///
 /// A `loop_switch_br` cannot read its operand once where the switch stands: a
 /// `continue :label <operand>` re-enters the same dispatch. The head stores the initial operand
@@ -793,7 +799,7 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
     // where the switch stands: the head stores the initial operand into the entry-zone
     // slot the plan gave this switch, opens the label its `switch_dispatch`
     // instructions jump back to, and reads a fresh load of that slot there. The switch the
-    // head emits is the same `switch_br` a regular switch uses.
+    // head emits is the same `z_switch_br` a regular switch uses.
     if (AirView.tagOf(self.sema, inst) == .loop_switch_br) {
         const head_label = self.next_label;
         self.next_label += 1;
@@ -823,28 +829,27 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         // only an else body and a loop switch whose case list is empty both land here.
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(switch_plan.else_body_id)));
     } else {
-        // Both tags use one `switch_br`: a regular switch reads its operand where it stands,
+        // Both tags use one `z_switch_br`: a regular switch reads its operand where it stands,
         // and a loop switch reads the load the head laid down. The head's back edge makes the
         // switch re-execute, so a `continue` needs no second copy of the case plan.
-        const plan_cases = try self.gpa.alloc(SwitchCasePlan, switch_plan.cases.items.len);
+        const plan_cases = try self.gpa.alloc(ZSwitchCasePlan, switch_plan.cases.items.len);
         defer self.gpa.free(plan_cases);
-        // The jumps are built before the switch payload: that payload is written in one reserved
-        // stretch. Each case body is one jump, so the body words are a one-element slice of this
-        // array.
-        const plan_bodies = try self.gpa.alloc(Air.Inst.Index, switch_plan.cases.items.len);
-        defer self.gpa.free(plan_bodies);
-        for (plan_cases, switch_plan.cases.items, 0..) |*plan_case, case, index| {
-            plan_bodies[index] = try self.writer.appendZBr(self.bodyLabel(case.body_id));
+        for (plan_cases, switch_plan.cases.items) |*plan_case, case| {
+            if (case.hint == .cold) self.assertColdLabelTarget(case.body_id);
             plan_case.* = .{
                 .items = switch_plan.case_items.items[case.item_start..][0..case.item_count],
                 .ranges = switch_plan.case_ranges.items[case.range_start..][0..case.range_count],
-                .body = plan_bodies[index..][0..1],
+                .label = self.bodyLabel(case.body_id),
                 .hint = case.hint,
             };
         }
-        const else_jump = try self.writer.appendZBr(self.bodyLabel(switch_plan.else_body_id));
-        const else_body = [_]Air.Inst.Index{else_jump};
-        try self.emitted_body.append(self.gpa, try self.writer.appendSwitchBr(switch_operand, plan_cases, &else_body, switch_plan.else_hint));
+        if (switch_plan.else_hint == .cold) self.assertColdLabelTarget(switch_plan.else_body_id);
+        try self.emitted_body.append(self.gpa, try self.writer.appendZSwitchBr(
+            switch_operand,
+            plan_cases,
+            self.bodyLabel(switch_plan.else_body_id),
+            switch_plan.else_hint,
+        ));
     }
     for (switch_plan.cases.items) |case| {
         try self.emitBody(case.body_id, join);

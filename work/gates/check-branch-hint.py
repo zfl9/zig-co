@@ -10,9 +10,9 @@ one carries none for that edge.
 
 The case (`tests/zfn-branch-hint.zig`) holds one ordinary and one lowered shape for each source form
 the pass rewrites: an `if` (`Air.CondBr`), a user `switch` (`Air.SwitchBr` with items, a multi-item
-case and a range case), an eleven-case `switch` whose last case and else prong land in the second
-packed hint bag, and a loop switch whose head re-dispatches through `continue :sw`. Both sides are
-asserted. The ordinary side is the positive control: it proves the frontend still attaches the hint, so
+case and a range case), a cold switch case, an eleven-case `switch` whose last case and else prong
+land in the second packed hint bag, and a loop switch whose head re-dispatches through `continue :sw`.
+Both sides are asserted. The ordinary side is the positive control: it proves the frontend still attaches the hint, so
 a parse that silently finds nothing cannot read as success. The lowered side is the subject. The
 loop switch reuses `ordinary_switch`'s case list and hints; its own ordinary twin (`ordinary_loop_switch`)
 is the runtime value control, because the backend's loop-switch lowering uses a jump table and does
@@ -21,8 +21,10 @@ not carry the case weights.
 A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` carrying the
 `cold` callsite attribute (the group text is `{ cold }`), so the gate counts that call too. The
 attribute is block-scoped because the call sits in the destination block, so only a prong whose
-destination block the rewrite creates solely for it can carry the marker: a master `switch_br`
-builds one block per case and keeps its cold prong (the wide switch asserts both sides carry it).
+destination block the rewrite creates solely for it can carry the marker: a `z_switch_br` names the
+case or else body label, and the marker is consumed when that label opens its block. The gate also
+asserts that every cold marker's block is one of the switch's targets, so a marker left on a jump
+pad would fail even though the case still runs.
 A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
 marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
 child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
@@ -30,6 +32,10 @@ thing for both forms -- one cold marker and no weights -- while a label the emit
 mark (the no-cleanup cancel arm's shared `done_label`) keeps the direction as `.unlikely`'s
 weight. An implementation that either drops the hint or copies the marker onto a shared block
 fails here.
+
+Every lowered switch pair also pins its instruction count: one entry dispatch plus one switch per
+source switch. A compare chain, a second dispatch per `continue`, or a lost entry switch changes
+the count even when the weights happen to match.
 
 A `try` is the same edge read from the other side: the ordinary backend's `lowerTry` tests `is_err`
 (then = the error path), while the pass's lowered form tests `is_non_err` (then = the
@@ -138,14 +144,78 @@ def attribute_groups(ir: str) -> dict[int, str]:
     return {int(match.group(1)): match.group(2) for match in COLD_ATTR_GROUP.finditer(ir)}
 
 
+def cold_marker_blocks(
+    name: str,
+    body: str,
+    groups: dict[int, str],
+) -> tuple[int, set[str]]:
+    """Count one function's cold markers and name the blocks that carry them."""
+    blocks = block_lines(body)
+    markers: set[str] = set()
+    count = 0
+    for index, line in enumerate(body.splitlines()):
+        for match in ASSUME.finditer(line):
+            group = match.group(1)
+            if group is not None and re.search(r"\bcold\b", groups.get(int(group), "")):
+                count += 1
+                markers.add(blocks[index])
+    print(f"{name}: cold={count} blocks={sorted(markers)}")
+    return count, markers
+
+
 def cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
     """Count the cold markers in one function's body."""
-    count = 0
-    for match in ASSUME.finditer(body):
-        group = match.group(1)
-        if group is not None and re.search(r"\bcold\b", groups.get(int(group), "")):
-            count += 1
-    print(f"{name}: cold={count}")
+    count, _ = cold_marker_blocks(name, body, groups)
+    return count
+
+
+SWITCH_HEAD = re.compile(r"^\s*switch .* label %([\w.$]+) \[$", re.M)
+SWITCH_CASE_TARGET = re.compile(r"^\s*i\d+\s+[^,]+,\s+label %([\w.$]+)", re.M)
+
+
+def switch_count(body: str) -> int:
+    """Count the LLVM switch instructions in one function body."""
+    return len(re.findall(r"^\s*switch ", body, re.M))
+
+
+def switch_targets(body: str) -> set[str]:
+    """Collect the default and case labels of every switch in one function body."""
+    lines = body.splitlines()
+    targets: set[str] = set()
+    index = 0
+    while index < len(lines):
+        head = SWITCH_HEAD.match(lines[index])
+        if head is None:
+            index += 1
+            continue
+        targets.add(head.group(1))
+        index += 1
+        while index < len(lines) and not lines[index].strip().startswith("]"):
+            case = SWITCH_CASE_TARGET.match(lines[index])
+            if case is not None:
+                targets.add(case.group(1))
+            index += 1
+        index += 1
+    return targets
+
+
+def switch_cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
+    """Assert every cold marker stands in a switch target block, and count them.
+
+    A direct `z_switch_br` names the case or else body label, so the marker is consumed at that
+    block. A marker in any other block would mean the rewrite still routes the prong through a
+    separate pad, or that the assume landed before the label the switch names.
+    """
+    count, markers = cold_marker_blocks(name, body, groups)
+    targets = switch_targets(body)
+    if not targets:
+        sys.exit(f"{name}: no switch carries the cold marker: the shape changed")
+    stray = markers - targets
+    if stray:
+        sys.exit(
+            f"{name}: cold marker in {sorted(stray)}, not a switch target "
+            f"{sorted(targets)}: the marker moved off the dispatch target"
+        )
     return count
 
 
@@ -263,6 +333,8 @@ def main() -> int:
         "hinted_try_aggregate",
         "ordinary_switch",
         "hinted_switch",
+        "ordinary_cold_switch",
+        "hinted_cold_switch",
         "ordinary_loop_switch",
         "hinted_loop_switch",
         "ordinary_wide_switch",
@@ -290,6 +362,8 @@ def main() -> int:
     hinted_try_aggregate_edges = edges("hinted_try_aggregate", bodies["hinted_try_aggregate"], metadata)
     ordinary_switch_edges = edges("ordinary_switch", bodies["ordinary_switch"], metadata)
     hinted_switch_edges = edges("hinted_switch", bodies["hinted_switch"], metadata)
+    ordinary_cold_switch_edges = edges("ordinary_cold_switch", bodies["ordinary_cold_switch"], metadata)
+    hinted_cold_switch_edges = edges("hinted_cold_switch", bodies["hinted_cold_switch"], metadata)
     hinted_loop_edges = edges("hinted_loop_switch", bodies["hinted_loop_switch"], metadata)
     ordinary_wide_edges = edges("ordinary_wide_switch", bodies["ordinary_wide_switch"], metadata)
     hinted_wide_edges = edges("hinted_wide_switch", bodies["hinted_wide_switch"], metadata)
@@ -299,8 +373,10 @@ def main() -> int:
     hinted_both_cold_cold = cold_markers("hinted_both_cold_if", bodies["hinted_both_cold_if"], groups)
     ordinary_try_cold_cold = cold_markers("ordinary_try_cold", bodies["ordinary_try_cold"], groups)
     hinted_try_cold_cold = cold_markers("hinted_try_cold", bodies["hinted_try_cold"], groups)
-    ordinary_wide_cold = cold_markers("ordinary_wide_switch", bodies["ordinary_wide_switch"], groups)
-    hinted_wide_cold = cold_markers("hinted_wide_switch", bodies["hinted_wide_switch"], groups)
+    ordinary_cold_switch_cold = switch_cold_markers("ordinary_cold_switch", bodies["ordinary_cold_switch"], groups)
+    hinted_cold_switch_cold = switch_cold_markers("hinted_cold_switch", bodies["hinted_cold_switch"], groups)
+    ordinary_wide_cold = switch_cold_markers("ordinary_wide_switch", bodies["ordinary_wide_switch"], groups)
+    hinted_wide_cold = switch_cold_markers("hinted_wide_switch", bodies["hinted_wide_switch"], groups)
 
     faults: list[str] = []
     # Positive controls: the frontend still attaches the hints to the ordinary twins. Without these,
@@ -342,6 +418,37 @@ def main() -> int:
         )
     if hinted_wide_edges != ordinary_wide_edges:
         faults.append(f"hinted_wide_switch: edges {hinted_wide_edges}, want the ordinary twin's {ordinary_wide_edges}")
+
+    # A cold switch case: cold is a block marker, not a weight, so neither form carries `!prof` on
+    # the switch. Only the marker count and the marker's block distinguish the prong, and the
+    # lowered switch must keep both on the case body label it names.
+    if ordinary_cold_switch_edges != ([], []):
+        faults.append(f"ordinary_cold_switch: edges {ordinary_cold_switch_edges}, want ([], []): cold is a block marker")
+    if hinted_cold_switch_edges != ordinary_cold_switch_edges:
+        faults.append(f"hinted_cold_switch: edges {hinted_cold_switch_edges}, want the ordinary twin's {ordinary_cold_switch_edges}")
+    if ordinary_cold_switch_cold != 1:
+        faults.append(f"ordinary_cold_switch: {ordinary_cold_switch_cold} cold markers, want 1")
+    if hinted_cold_switch_cold != 1:
+        faults.append(
+            f"hinted_cold_switch: {hinted_cold_switch_cold} cold markers, want 1 on the case body's label "
+            "the z switch names"
+        )
+
+    # Every lowered zfn has one entry dispatch plus one switch per source switch. A compare chain,
+    # a second dispatch per source switch, or a lost entry switch changes these counts.
+    switch_counts = {
+        "ordinary_switch": 1,
+        "hinted_switch": 2,
+        "ordinary_cold_switch": 1,
+        "hinted_cold_switch": 2,
+        "ordinary_wide_switch": 1,
+        "hinted_wide_switch": 2,
+        "hinted_loop_switch": 2,
+    }
+    for name, want in switch_counts.items():
+        got = switch_count(bodies[name])
+        if got != want:
+            faults.append(f"{name}: {got} switch instructions, want {want}: the dispatch shape changed")
 
     # Cold is a block marker on both forms. The ordinary `if` creates the arm block; the lowered
     # `if` records the target label and marks the child body's entry, so both carry one marker and

@@ -1,13 +1,14 @@
 // Branch hints must survive lowering. `@branchHint` sits on the AIR `cond_br`/`switch_br` prongs;
-// the pass lowers a `cond_br` to `z_cond_br` and re-emits a `switch_br` as a switch whose case
-// bodies jump to labels. A hint dropped on either path is invisible at run time: the program still
-// returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
+// the pass lowers a `cond_br` to `z_cond_br` and re-emits a `switch_br` as `z_switch_br`, whose
+// cases name the case-body labels directly. A hint dropped on either path is invisible at run time:
+// the program still returns the right value and only the LLVM branch metadata is missing. This case runs every hinted
 // shape, so the matrix still proves they are correct programs, and it is the pin the branch-hints
 // gate compiles to read the pre-optimization IR: each lowered branch must carry the same `!prof`
 // weights as its ordinary twin. A `cold` prong is not a weight -- it is an `llvm.assume` carrying
 // the `cold` callsite attribute -- and the wide switch puts its eleventh case and its else prong
 // past the first ten-prong hint bag, so both the packing boundary and the block-level marker are
-// exercised. A flattened branch records the cold target label and marks that child body's entry,
+// exercised. The cold switch pair pins that the marker stands in the block the switch names, not in
+// a separate jump pad. A flattened branch records the cold target label and marks that child body's entry,
 // so the cold forms here pin the same marker on an `if` and on `try`/`try_cold`, where the try
 // branch tests `is_non_err`, so the lowered edge is the ordinary one with its sides swapped.
 // Two prongs that both ask for cold exercise the collapse rule (the then prong wins).
@@ -174,6 +175,33 @@ zfn hinted_switch(x: u32) u32 {
             @branchHint(.likely);
             return 4;
         },
+    }
+}
+
+// A cold switch case. The marker is block-scoped, so a direct `z_switch_br` must name the case
+// body's label as the marker's block; a jump pad or a shared label would either move the assume or
+// apply it to a block the normal path enters. The ordinary twin is the positive control for the
+// marker.
+fn ordinary_cold_switch(x: u32) u32 {
+    switch (x) {
+        0 => return 10,
+        1 => {
+            @branchHint(.cold);
+            return 11;
+        },
+        else => return 12,
+    }
+}
+
+zfn hinted_cold_switch(x: u32) u32 {
+    @yield();
+    switch (x) {
+        0 => return 10,
+        1 => {
+            @branchHint(.cold);
+            return 11;
+        },
+        else => return 12,
     }
 }
 
@@ -345,6 +373,9 @@ pub fn main() !void {
     try expectOrdinary(ordinary_switch(other), 4);
     try expectOrdinary(ordinary_switch(in_range), 3);
     try expectOrdinary(ordinary_switch(five), 1);
+    try expectOrdinary(ordinary_cold_switch(zero), 10);
+    try expectOrdinary(ordinary_cold_switch(one), 11);
+    try expectOrdinary(ordinary_cold_switch(other), 12);
     try expectOrdinary(ordinary_loop_switch(zero), 4);
     try expectOrdinary(ordinary_loop_switch(one), 4);
     try expectOrdinary(ordinary_loop_switch(in_range), 4);
@@ -367,6 +398,9 @@ pub fn main() !void {
     try expectTask(alloc, hinted_switch, other, 4);
     try expectTask(alloc, hinted_switch, in_range, 3);
     try expectTask(alloc, hinted_switch, five, 1);
+    try expectTask(alloc, hinted_cold_switch, zero, 10);
+    try expectTask(alloc, hinted_cold_switch, one, 11);
+    try expectTask(alloc, hinted_cold_switch, other, 12);
     try expectTask(alloc, hinted_loop_switch, zero, 4);
     try expectTask(alloc, hinted_loop_switch, one, 4);
     try expectTask(alloc, hinted_loop_switch, in_range, 4);
