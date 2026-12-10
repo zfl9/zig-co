@@ -686,13 +686,23 @@ const BodyEmission = struct {
                 .{@intFromEnum(suspend_point)},
             ));
         }
+        // A dispatch miss is a structural invariant, not a program shape; the plan leaves label
+        // `label_count + 2` for it (done is `+0`, yield `+1`) and the emitter's own labels start
+        // past it.
+        const miss_label = self.session.plan.label_count + 2;
         const entry = try FrameLayout.emitEntryDispatch(
             &self.writer,
             self.frame_access.pc_ptr_inst.toRef(),
             self.base_refs.pc_ty,
             dispatch_labels.items,
+            miss_label,
         );
-        try self.emitted_body.appendSlice(gpa, &.{ entry.pc_load_inst, entry.dispatch_inst });
+        try self.emitted_body.appendSlice(gpa, &.{
+            entry.pc_load_inst,
+            entry.dispatch_inst,
+            entry.miss_label_inst,
+            entry.miss_unreach_inst,
+        });
         try self.emitted_body.append(gpa, try self.writer.appendZLabel(entry_label));
         // Recursive emission: the prologue has laid down the shared material, and the walk lays
         // down the bodies from the plan. Every step runs under the caller's snapshot, so a failure
@@ -713,7 +723,7 @@ const BodyEmission = struct {
             .child_slot = child_slot,
             .done_label = self.session.plan.label_count,
             .yield_label = self.session.plan.label_count + 1,
-            .next_label = self.session.plan.label_count + 2,
+            .next_label = self.session.plan.label_count + 3,
             .tables = self.tables,
             .layout = &self.slot_layout,
             .emitted_body = &self.emitted_body,

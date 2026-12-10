@@ -6,7 +6,7 @@ away leaves the instructions the pass placed after it unemitted. That is a trunc
 rejection: the function still compiles and the follower label block is simply never filled, which is
 why the rule needs a gate instead of a review habit.
 
-Eleven arms consult `zTerminatorFollowedByLabel` and return only when it says no. Three do not, each
+Twelve arms consult `zTerminatorFollowedByLabel` and return only when it says no. Three do not, each
 with its reason written beside it: `br` and `repeat` carry no same-body followers in the shapes the
 pass produces, and `switch_dispatch` is rewritten away in every body that could still carry one. The
 split is a rule the compiler does not enforce -- a new no-return arm compiles fine with the wrong
@@ -46,7 +46,7 @@ CALLSITE = "zTerminatorFollowedByLabel(air_tags, body, i)"
 # The arms that emit a terminator and return without asking whether the pass inserted a label
 # behind it. Each one's justification is written beside the arm itself.
 SKIPPING_TAGS = {"br", "repeat", "switch_dispatch"}
-CONSULTING_COUNT = 11
+CONSULTING_COUNT = 12
 
 
 def main() -> int:

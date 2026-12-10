@@ -72,8 +72,8 @@ fn collectBlockTargets(
 }
 
 /// Collect the blocks of one laid-down instruction list: the label a `z_br` names, both labels of a
-/// `z_cond_br`, the case targets of a switch, or `fallthrough_block` when the list runs off its end
-/// without a terminator.
+/// `z_cond_br`, the case targets of an inline switch, the case and else labels of a z switch, or
+/// `fallthrough_block` when the list runs off its end without a terminator.
 ///
 /// The flat-body scan and the switch-arm scan ask the same question of the same shapes; the only
 /// difference is what follows the list, which the caller names. A switch's case body lives in
@@ -110,6 +110,15 @@ fn collectBodyTargets(
                     try collectBodyTargets(sema, case.body.get(), label_block, gpa, out, null);
                 }
                 return collectBodyTargets(sema, switch_payload.cases.elseBody().get(), label_block, gpa, out, null);
+            },
+            // A lowered zfn switch names its arms' labels directly. Every arm is a block in this
+            // same flat body, so the scan adds the labels without descending; missing one would
+            // drop the arm's path from the graph exactly as a missing case body would.
+            .z_switch_br => {
+                const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
+                var case_it = switch_payload.cases.caseCursor();
+                while (case_it.next()) |case| try appendBranchTarget(label_block, case.label, gpa, out);
+                return appendBranchTarget(label_block, switch_payload.cases.elseLabel(), gpa, out);
             },
             .ret, .ret_safe, .ret_load, .unreach, .trap => return,
             // The emitter rewrites every source branch: `br` and `repeat` become a `z_br`,

@@ -264,7 +264,7 @@ pub const SwitchCasePlan = struct {
 
 /// One case of a `z_switch_br`: the values that select it, the label its arm starts at, and the
 /// source prong's hint. No body list: the label names an already-built body.
-const ZSwitchCasePlan = struct {
+pub const ZSwitchCasePlan = struct {
     items: []const Air.Inst.Ref,
     ranges: []const [2]Air.Inst.Ref,
     label: u32,
@@ -398,7 +398,7 @@ pub fn appendSwitchPayload(
 // source's items, ranges and hints are copied unchanged, so the backend lays down the same dispatch
 // an ordinary function gets. `cases` must be non-empty: an empty case list is a `z_br` to the else
 // label, which the emitter builds directly.
-fn appendZSwitchBr(
+pub fn appendZSwitchBr(
     writer: *AirWriter,
     operand: Air.Inst.Ref,
     cases: []const ZSwitchCasePlan,

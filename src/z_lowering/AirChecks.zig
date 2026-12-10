@@ -325,7 +325,8 @@ fn assertBodyShape(
         // The fixed-layout containers decode through the same helper the success-path asserts use,
         // so this tripwire and those asserts cannot drift apart. A switch stores variable-width
         // case records instead of fixed-width entries and is expanded here, exactly as the callers of
-        // that helper expand it.
+        // that helper expand it. A z switch carries labels rather than nested bodies, but its case
+        // table still has variable width; walking the cases proves every window the backend reads.
         if (tag == .switch_br or tag == .loop_switch_br) {
             const switch_payload = InstView.payloadAs(sema, inst, .pl_op_switch);
             var case_iter = switch_payload.cases.caseCursor();
@@ -333,6 +334,13 @@ fn assertBodyShape(
                 assertBodyShape(sema, switch_case.body.get(), depth + 1);
             }
             assertBodyShape(sema, switch_payload.cases.elseBody().get(), depth + 1);
+            continue;
+        }
+        if (tag == .z_switch_br) {
+            const switch_payload = InstView.payloadAs(sema, inst, .pl_op_z_switch);
+            var case_iter = switch_payload.cases.caseCursor();
+            while (case_iter.next()) |_| {}
+            _ = switch_payload.cases.elseLabel();
             continue;
         }
         // A cancel cleanup is not a container body: its range lives in the site's payload and an

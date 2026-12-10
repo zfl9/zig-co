@@ -1,6 +1,6 @@
 # z_switch_br 落地计划（活计划）
 
-> **状态：第二轮（载体落地）完成，等待确认进入第三轮。**
+> **状态：第三轮（入口派发）完成，等待确认进入第四轮。**
 > 本文是本轮实施的分批计划与进度记录，按 `docs/README.md` 的讨论档规则使用：只作参考、不作判据，
 > 完成即删（过程归 git）。机制与判据的最终归属是 `z-spec.md`、`Air.zig`/lowering 的源码注释与门；
 > 计划里对尚未存在的符号的称呼是前瞻记录，不是现状描述。
@@ -119,10 +119,34 @@
 
 **验证与退出判据**
 
-- build；`./work/run-tests.sh zst switch zcall loop-switch`；结构门
-  `branch-hints`/`dispatch-shape`/`terminator-arms` + 全量；`run-unit`。
-- 每个 lowered zfn 的入口派发都是 `z_switch_br`；入口不再有 `switch_br`；IR 里仍恰好有一个
-  派发 `switch`。
+- [x] build → `BUILD OK`（指纹 `e6a538a6`，2026-12-10 12:07）。
+- [x] `./work/run-tests.sh zst switch zcall loop-switch` → `187/187 PASS`。
+- [x] `./work/gates.sh` → `pass=60 red=0 skip=0`（`branch-hints`、`dispatch-shape`、
+  `terminator-arms` 均在其中）。
+- [x] `./work/run-unit.sh` → `155/155 PASS`。
+- [x] 每个 lowered zfn 的入口派发都是 `z_switch_br`；AIR 里入口不再有 `switch_br`；LLVM IR
+  里仍恰好有一个派发 `switch`。
+
+**实施记录与待过目**
+
+- 共享件按计划抽出：`buildSwitchDispatch(switch_inst, view, case_blocks, is_dispatch_loop)`
+  负责手动 jump table 与 branch weights；`lowerSwitchDispatch(view, cond_ref, info)` 只做派发
+  本身。`switch_inst` 仍随参数走，因为手动 jump table 的全局变量名要按指令编号取唯一值；
+  `case_blocks` 的分配留在 `airSwitchBr`，这样 `loop_switch_br` 的初始派发与 re-dispatch
+  继续共享同一组 block。
+- **发现并记录的耦合**：`lowerSwitchDispatch` 在结束时会停在最后一个 range-else block；没有
+  range 时它就是 else prong 的 block。普通 body switch 随后会逐个 case 重设 cursor，而 z 派发
+  没有内联 body，下一条 AIR 指令就是 miss `z_label`。若不恢复 cursor，`airZLabel` 会看到空的
+  else block，在 miss 的 `unreach` 之后再发一条自指 `br`，LLVM reader 以
+  `Invalid instruction with no BB` 拒绝。`airZSwitchBr` 现在保存并恢复派发 block。备选方案是让
+  `lowerSwitchDispatch` 自己恢复 cursor，但那会改到 loop re-dispatch 的共用路径，未采用。
+- miss label 编号按决定 2：`plan.label_count + 2`，emitter 自分配从 `+3` 起；`EmittedBody.check`
+  只多看到一个普通 label，其余编号未动。
+- `pub-visibility` 闸现在看到真实调用者，`ZSwitchCasePlan` 与 `appendZSwitchBr` 恢复 `pub`；
+  `appendZSwitchPayload`、`zSwitchPayloadFits` 仍保持私有。
+- `airZSwitchBr` 已经按 case/else 的 hint 记录 cold label，但本轮入口派发的 hint 全是 `.none`，
+  所以这条路径要等第四轮 user switch 才开始产生 marker。
+- 本轮没有重跑全量 Debug 矩阵；全量与 Release 档按计划在第四、第五轮跑。
 
 ### 3.4 第四轮：user/loop switch 与 AIR 边界门
 
@@ -184,4 +208,7 @@
   与 `docs/open-issues.md` 的水线一致。
 - 2026-12-10：第二轮（载体落地）完成。构建 `BUILD OK`（`30f74c57`）；单测 `155/155`；
   结构门 `60/0/0`；`switch zst` 关键字矩阵 `100/100`。没有生产者，行为未变。
-  下一步：等确认后进入第三轮（入口派发）。
+- 2026-12-10：第三轮（入口派发）完成。构建 `BUILD OK`（`e6a538a6`）；单测 `155/155`；
+  结构门 `60/0/0`；`zst switch zcall loop-switch` 关键字矩阵 `187/187`。入口派发现在走
+  `z_switch_br`，miss 路径是 `z_label` + `unreach`。下一步：等确认后进入第四轮
+  （user/loop switch 与 AIR 边界门）。

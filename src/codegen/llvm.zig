@@ -5408,10 +5408,14 @@ pub const FuncGen = struct {
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
                     return;
                 },
-                // The tag exists before its producer does: the lowering pass starts emitting
-                // z_switch_br at the entry dispatch in the next change. Until then this arm only
-                // keeps the switch exhaustive, and reaching it is a layer disagreement.
-                .z_switch_br      => unreachable,
+                // z-dialect inserted multi-way jump: every arm target is a label the pass already
+                // opened, so the block has no inline followers of its own and the next instruction
+                // is the miss label (or, in a user switch, another arm's label).
+                .z_switch_br      => {
+                    try self.airZSwitchBr(inst);
+                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    return;
+                },
                 .ret             => {
                     try self.airRet(inst, false);
                     if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
@@ -6359,13 +6363,13 @@ pub const FuncGen = struct {
     /// aborts the build rather than dropping the instructions behind it (a dropped label would
     /// otherwise surface only as an unterminated basic block).
     ///
-    /// Eleven arms in `genBody` consult this, each with the same two lines -- `if (...) continue;`
-    /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_cond_br`, `ret`,
-    /// `ret_safe`, `ret_load`, `trap` and `unreach`. Three no-return arms deliberately skip it --
-    /// `br`, `repeat` and `switch_dispatch` -- each with its reason written beside the arm. The
-    /// count is stated here because `work/gates/check-terminator-arms.py` counts it back against
-    /// the source: an arm added without the call would leave the pass's followers unemitted, and
-    /// the result is a truncated body rather than a rejection.
+    /// Twelve arms in `genBody` consult this, each with the same two lines -- `if (...) continue;`
+    /// then `return`: `cond_br`, `switch_br`, `loop_switch_br`, `loop`, `z_br`, `z_cond_br`,
+    /// `z_switch_br`, `ret`, `ret_safe`, `ret_load`, `trap` and `unreach`. Three no-return arms
+    /// deliberately skip it -- `br`, `repeat` and `switch_dispatch` -- each with its reason written
+    /// beside the arm. The count is stated here because `work/gates/check-terminator-arms.py`
+    /// counts it back against the source: an arm added without the call would leave the pass's
+    /// followers unemitted, and the result is a truncated body rather than a rejection.
     fn zTerminatorFollowedByLabel(
         self: *FuncGen,
         tags: []const Air.Inst.Tag,
@@ -6468,7 +6472,7 @@ pub const FuncGen = struct {
 
     fn lowerSwitchDispatch(
         self: *FuncGen,
-        switch_inst: Air.Inst.Index,
+        switch_br: Air.UnwrappedSwitch,
         cond_ref: Air.Inst.Ref,
         dispatch_info: SwitchDispatchInfo,
     ) !void {
@@ -6476,7 +6480,6 @@ pub const FuncGen = struct {
         const pt = self.ng.pt;
         const zcu = pt.zcu;
         const cond_ty = self.typeOf(cond_ref);
-        const switch_br = self.air.unwrapSwitch(switch_inst);
 
         if (try self.air.value(cond_ref, pt)) |cond_val| {
             // Comptime-known dispatch. Iterate the cases to find the correct
@@ -6659,7 +6662,8 @@ pub const FuncGen = struct {
     fn airSwitchDispatch(self: *FuncGen, inst: Air.Inst.Index) !void {
         const br = self.air.instructions.items(.data)[@intFromEnum(inst)].br;
         const dispatch_info = self.switch_dispatch_info.get(br.block_inst).?;
-        return self.lowerSwitchDispatch(br.block_inst, br.operand, dispatch_info);
+        const switch_br = self.air.unwrapSwitch(br.block_inst);
+        return self.lowerSwitchDispatch(switch_br, br.operand, dispatch_info);
     }
 
     fn airCondBr(self: *FuncGen, inst: Air.Inst.Index) !void {
@@ -6798,23 +6802,20 @@ pub const FuncGen = struct {
         return fg.wip.extractValue(err_union, &.{offset}, "");
     }
 
-    fn airSwitchBr(self: *FuncGen, inst: Air.Inst.Index, is_dispatch_loop: bool) !void {
+    /// Build the dispatch plan for a switch: the jump table (loop switches only), the branch
+    /// weights, and the caller's case blocks. A z switch passes `is_dispatch_loop = false`, so it
+    /// lowers through `lowerSwitchDispatch`'s own `switch` and takes the same weights the source
+    /// hints ask for.
+    fn buildSwitchDispatch(
+        self: *FuncGen,
+        switch_inst: Air.Inst.Index,
+        switch_br: Air.UnwrappedSwitch,
+        case_blocks: []Builder.Function.Block.Index,
+        is_dispatch_loop: bool,
+    ) !SwitchDispatchInfo {
         const o = self.ng.object;
         const pt = self.ng.pt;
         const zcu = pt.zcu;
-
-        const switch_br = self.air.unwrapSwitch(inst);
-
-        // For `loop_switch_br`, we need these BBs prepared ahead of time to generate dispatches.
-        // For `switch_br`, they allow us to sometimes generate better IR by sharing a BB between
-        // scalar and range cases in the same prong.
-        // +1 for `else` case. This is not the same as the LLVM `else` prong, as that may first contain
-        // conditionals to handle ranges.
-        const case_blocks = try self.gpa.alloc(Builder.Function.Block.Index, switch_br.cases_len + 1);
-        defer self.gpa.free(case_blocks);
-        // We set incoming as 0 for now, and increment it as we construct dispatches.
-        for (case_blocks[0 .. case_blocks.len - 1]) |*b| b.* = try self.wip.block(0, "Case");
-        case_blocks[case_blocks.len - 1] = try self.wip.block(0, "Default");
 
         // There's a special case here to manually generate a jump table in some cases.
         //
@@ -6898,7 +6899,7 @@ pub const FuncGen = struct {
             const table_val = try o.builder.arrayConst(table_llvm_ty, table_elems);
 
             const table_variable = try o.builder.addVariable(
-                try o.builder.strtabStringFmt("__jmptab_{d}", .{@intFromEnum(inst)}),
+                try o.builder.strtabStringFmt("__jmptab_{d}", .{@intFromEnum(switch_inst)}),
                 table_llvm_ty,
                 .default,
             );
@@ -6981,11 +6982,28 @@ pub const FuncGen = struct {
             break :weights @enumFromInt(@intFromEnum(tuple));
         };
 
-        const dispatch_info: SwitchDispatchInfo = .{
+        return .{
             .case_blocks = case_blocks,
             .switch_weights = weights,
             .jmp_table = jmp_table,
         };
+    }
+
+    fn airSwitchBr(self: *FuncGen, inst: Air.Inst.Index, is_dispatch_loop: bool) !void {
+        const switch_br = self.air.unwrapSwitch(inst);
+
+        // For `loop_switch_br`, we need these BBs prepared ahead of time to generate dispatches.
+        // For `switch_br`, they allow us to sometimes generate better IR by sharing a BB between
+        // scalar and range cases in the same prong.
+        // +1 for `else` case. This is not the same as the LLVM `else` prong, as that may first contain
+        // conditionals to handle ranges.
+        const case_blocks = try self.gpa.alloc(Builder.Function.Block.Index, switch_br.cases_len + 1);
+        defer self.gpa.free(case_blocks);
+        // We set incoming as 0 for now, and increment it as we construct dispatches.
+        for (case_blocks[0 .. case_blocks.len - 1]) |*b| b.* = try self.wip.block(0, "Case");
+        case_blocks[case_blocks.len - 1] = try self.wip.block(0, "Default");
+
+        const dispatch_info = try self.buildSwitchDispatch(inst, switch_br, case_blocks, is_dispatch_loop);
 
         if (is_dispatch_loop) {
             try self.switch_dispatch_info.putNoClobber(self.gpa, inst, dispatch_info);
@@ -6996,7 +7014,7 @@ pub const FuncGen = struct {
 
         // Generate the initial dispatch.
         // If this is a simple `switch_br`, this is the only dispatch.
-        try self.lowerSwitchDispatch(inst, switch_br.operand, dispatch_info);
+        try self.lowerSwitchDispatch(switch_br, switch_br.operand, dispatch_info);
 
         // Iterate the cases and generate their bodies.
         var it = switch_br.iterateCases();
@@ -7014,6 +7032,36 @@ pub const FuncGen = struct {
         } else {
             _ = try self.wip.@"unreachable"();
         }
+    }
+
+    /// z-dialect: `z_switch_br` lowering. The cases name label ids, so the dispatch targets are the
+    /// label blocks themselves; there are no inline case bodies to emit here, because the emitter
+    /// laid every arm down after its own `z_label` in the flat body. The dispatch is the same LLVM
+    /// `switch` an ordinary body switch gets, with the pass's items, ranges and hints unchanged.
+    /// A cold prong records its target label here and `airZLabel` emits the assume at that block's
+    /// entry, the same per-label marker the conditional jump uses.
+    fn airZSwitchBr(self: *FuncGen, inst: Air.Inst.Index) !void {
+        const switch_br = self.air.unwrapZSwitch(inst);
+
+        const case_blocks = try self.gpa.alloc(Builder.Function.Block.Index, switch_br.cases_len + 1);
+        defer self.gpa.free(case_blocks);
+        var it = switch_br.iterateCases();
+        while (it.next()) |case| {
+            case_blocks[case.idx] = try self.getZLabelBlock(case.label);
+            if (switch_br.getHint(case.idx) == .cold) try self.cold_z_labels.put(self.gpa, case.label, {});
+        }
+        const else_label = switch_br.elseLabel();
+        case_blocks[case_blocks.len - 1] = try self.getZLabelBlock(else_label);
+        if (switch_br.getElseHint() == .cold) try self.cold_z_labels.put(self.gpa, else_label, {});
+
+        const dispatch_info = try self.buildSwitchDispatch(inst, switch_br, case_blocks, false);
+        // `lowerSwitchDispatch` leaves the cursor at the last range-else block. A z switch's
+        // dispatch has no inline arms to emit, and its follower is the miss label: restoring the
+        // switch block keeps `airZLabel` on the already-terminated path, where it only moves the
+        // cursor to the target block.
+        const dispatch_block = self.wip.cursor.block;
+        try self.lowerSwitchDispatch(switch_br, switch_br.operand, dispatch_info);
+        self.wip.cursor = .{ .block = dispatch_block };
     }
 
     fn switchCaseItemRange(self: *FuncGen, switch_br: Air.UnwrappedSwitch) [2]Value {

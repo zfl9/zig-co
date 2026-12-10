@@ -10,7 +10,7 @@ const InstView = @import("./InstView.zig");
 const AirWriter = @import("./AirWriter.zig");
 const FailureChannel = @import("./FailureChannel.zig");
 const TypeFacts = @import("./TypeFacts.zig");
-const SwitchCasePlan = AirWriter.SwitchCasePlan;
+const ZSwitchCasePlan = AirWriter.ZSwitchCasePlan;
 const Alignment = InternPool.Alignment;
 const abortCompilation = FailureChannel.abortCompilation;
 const alwaysAssert = FailureChannel.alwaysAssert;
@@ -459,13 +459,17 @@ pub fn emitResultPointer(
     return .{ .ref = result_ptr_cast.toRef(), .insts = .{ optional_value, result_ptr_cast } };
 }
 
-/// Entry dispatch material: load the program counter and switch on it. The label that follows
-/// the dispatch is the caller's (first entry lands on label 0).
+/// Entry dispatch material: load the program counter and switch on it. The dispatch names one
+/// label per entry (the body's first entry lands on label 0); the out-of-range arm lands on
+/// `miss_label`, whose `z_label` and `unreach` this function lays down. The label after the miss
+/// arm -- the first entry's `z_label` -- is the caller's.
 ///
-/// Not exported: its one consumer reads the two instructions directly (see `BodyPipeline.emit`).
+/// Not exported: its one consumer reads the four instructions directly (see `BodyPipeline.emit`).
 const EntryDispatch = struct {
     pc_load_inst: Air.Inst.Index,
     dispatch_inst: Air.Inst.Index,
+    miss_label_inst: Air.Inst.Index,
+    miss_unreach_inst: Air.Inst.Index,
 };
 
 pub fn emitEntryDispatch(
@@ -473,9 +477,28 @@ pub fn emitEntryDispatch(
     pc_ptr_ref: Air.Inst.Ref,
     pc_ty: Type,
     target_labels: []const u32,
+    miss_label: u32,
 ) Zcu.SemaError!EntryDispatch {
     const sema = writer.sema;
     const pc_load_inst = try writer.appendLoad(Air.internedToRef(pc_ty.toIntern()), pc_ptr_ref);
+    // The case values are built before the switch payload: the payload is written in one reserved
+    // stretch, so nothing may append between its reserve and its last word.
+    const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
+    defer sema.gpa.free(case_values);
+    const cases = try sema.gpa.alloc(ZSwitchCasePlan, target_labels.len);
+    defer sema.gpa.free(cases);
+    for (target_labels, 0..) |target_label, index| {
+        const case_int = try sema.pt.intValue(pc_ty, index);
+        case_values[index] = Air.internedToRef(case_int.toIntern());
+        cases[index] = .{
+            .items = case_values[index..][0..1],
+            .ranges = &.{},
+            .label = target_label,
+            .hint = .none,
+        };
+    }
+    const dispatch_inst = try writer.appendZSwitchBr(pc_load_inst.toRef(), cases, miss_label, .none);
+    const miss_label_inst = try writer.appendZLabel(miss_label);
     // The out-of-range path is unreachable: the pass is the only writer of the pc, it stores zero
     // for the entry and a suspend ordinal one past a suspend point for a resume, so every load is
     // a listed case. Claiming that is what lets the optimizer bound the pc instead of treating it
@@ -488,29 +511,13 @@ pub fn emitEntryDispatch(
     // state a driver can hand in. A safety panic here would put a bounds check on every dispatch
     // to describe a fault the pass itself would have committed; the mode question exists for
     // caller-reachable misuse, not for a compiler-internal structural invariant.
-    const out_of_range = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
-    // The case values and jumps are built before the switch payload: the payload is written in one
-    // reserved stretch, so nothing may append between its reserve and its last word.
-    const case_values = try sema.gpa.alloc(Air.Inst.Ref, target_labels.len);
-    defer sema.gpa.free(case_values);
-    const cases = try sema.gpa.alloc(SwitchCasePlan, target_labels.len);
-    defer sema.gpa.free(cases);
-    const case_bodies = try sema.gpa.alloc(Air.Inst.Index, target_labels.len);
-    defer sema.gpa.free(case_bodies);
-    for (target_labels, 0..) |target_label, index| {
-        const case_int = try sema.pt.intValue(pc_ty, index);
-        case_values[index] = Air.internedToRef(case_int.toIntern());
-        case_bodies[index] = try writer.appendZBr(target_label);
-        cases[index] = .{
-            .items = case_values[index..][0..1],
-            .ranges = &.{},
-            .body = case_bodies[index..][0..1],
-            .hint = .none,
-        };
-    }
-    const else_body = [_]Air.Inst.Index{out_of_range};
-    const dispatch_inst = try writer.appendSwitchBr(pc_load_inst.toRef(), cases, &else_body, .none);
-    return .{ .pc_load_inst = pc_load_inst, .dispatch_inst = dispatch_inst };
+    const miss_unreach_inst = try writer.appendInst(.{ .tag = .unreach, .data = .{ .no_op = {} } });
+    return .{
+        .pc_load_inst = pc_load_inst,
+        .dispatch_inst = dispatch_inst,
+        .miss_label_inst = miss_label_inst,
+        .miss_unreach_inst = miss_unreach_inst,
+    };
 }
 
 /// Prove a frame's prologue wrote the program counter and one parameter slot per stored parameter,
