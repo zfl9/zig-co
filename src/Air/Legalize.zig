@@ -299,7 +299,7 @@ fn legalizeBody(l: *Legalize, body_start: usize, body_len: usize) Error!void {
             // The rewrites below replace an instruction in place and append the new body, so the
             // enclosing list keeps its order -- the order the pass laid a lowered zfn's followers
             // down in. A rewrite that inserted into the parent list would invalidate the codegen
-            // follower rule (`zTerminatorFollowedByLabel` in `codegen/llvm.zig`).
+            // follower rule (`hasZLabelFollower` in `codegen/llvm.zig`).
             .z_yield,
             .z_call,
             .z_task,

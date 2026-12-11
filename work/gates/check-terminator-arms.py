@@ -6,7 +6,7 @@ away leaves the instructions the pass placed after it unemitted. That is a trunc
 rejection: the function still compiles and the follower label block is simply never filled, which is
 why the rule needs a gate instead of a review habit.
 
-Twelve arms consult `zTerminatorFollowedByLabel` and return only when it says no. Only six of the
+Twelve arms consult `hasZLabelFollower` and return only when it says no. Only six of the
 consulting tags can stand in the flat main body -- `z_br`, `z_cond_br`, `z_switch_br`, `ret`,
 `trap` and `unreach` -- and those are the six whose answer decides between continuing and stopping.
 The other six (`cond_br`, `switch_br`, `loop_switch_br`, `loop`, `ret_safe`, `ret_load`) are source
@@ -46,7 +46,7 @@ from zig_source_ast_client import SourceAstError, SourceText, load_file  # noqa:
 FUNCTION = "genBody"
 DIRECT_ARM = re.compile(r"^ {16}\.(\w+)\s+=>\s+return self\.air\w+\(inst\),$")
 BARE_RETURN = re.compile(r"^\s+return;$")
-CALLSITE = "zTerminatorFollowedByLabel(air_tags, body, i)"
+CALLSITE = "hasZLabelFollower(air_tags, body, i)"
 
 # The arms that emit a terminator and return without asking whether the pass inserted a label
 # behind it. Each one's justification is written beside the arm itself.

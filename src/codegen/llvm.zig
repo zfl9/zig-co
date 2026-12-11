@@ -41,7 +41,7 @@ const Error = error{ OutOfMemory, CodegenFail };
 /// z-dialect: an `expand_*` feature here rewrites one instruction into a `block`. For a lowered
 /// zfn the pass has already run, so that `block` lands in the flat main body and codegen walks a
 /// nested source body it did not lay down. Those bodies keep upstream's terminator rule;
-/// `zTerminatorFollowedByLabel` keys on the main body, not on `is_zfn`. The two
+/// `hasZLabelFollower` keys on the main body, not on `is_zfn`. The two
 /// `int_from_float_safe` entries are the whole set today; a new entry adds the same shape.
 pub fn legalizeFeatures(_: *const std.Target) ?*const Air.Legalize.Features {
     return comptime &.initMany(&.{
@@ -5363,7 +5363,7 @@ pub const FuncGen = struct {
                 // Instructions that are known to always be `noreturn` based on their tag.
                 .br              => return self.airBr(inst),
                 .repeat          => return self.airRepeat(inst),
-                // z-dialect: one of the three no-return arms that skip `zTerminatorFollowedByLabel`,
+                // z-dialect: one of the three no-return arms that skip `hasZLabelFollower`,
                 // the other two being `br` and `repeat`. The pass rewrites all three out of a
                 // lowered body: `emitBr`/`emitRepeat` lay a `z_br`, and `emitSwitchDispatch` lays its
                 // store plus a `z_br` back to the loop-switch head, which re-dispatches with
@@ -5379,7 +5379,7 @@ pub const FuncGen = struct {
                     // example) or an ordinary function. Both are upstream-shaped: the terminator
                     // ends the list and returning is the answer, which is what the follower check
                     // reports for a non-main body.
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 // z-dialect: the three source containers below are rewritten out of the flat main
@@ -5388,17 +5388,17 @@ pub const FuncGen = struct {
                 // an ordinary body and for a legalizer-added nested body alike.
                 .switch_br       => {
                     try self.airSwitchBr(inst, false);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .loop_switch_br  => {
                     try self.airSwitchBr(inst, true);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .loop            => {
                     try self.airLoop(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 // z-dialect inserted label: a terminator in the flat main body may be followed by
@@ -5406,16 +5406,16 @@ pub const FuncGen = struct {
                 // genBody skipping everything, leaving the follower label blocks empty -> broken
                 // module). With no followers, return (the block is already terminated). In that
                 // body nothing but a label the pass inserts may follow, which is what
-                // zTerminatorFollowedByLabel asserts; a legalizer-added nested body is outside
+                // hasZLabelFollower asserts; a legalizer-added nested body is outside
                 // that rule and returns upstream-style.
                 .z_br             => {
                     try self.airZBr(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .z_cond_br        => {
                     try self.airZCondBr(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 // z-dialect inserted multi-way jump: every arm target is a label the pass already
@@ -5423,12 +5423,12 @@ pub const FuncGen = struct {
                 // is the miss label (or, in a user switch, another arm's label).
                 .z_switch_br      => {
                     try self.airZSwitchBr(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .ret             => {
                     try self.airRet(inst, false);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .ret_safe        => {
@@ -5436,13 +5436,13 @@ pub const FuncGen = struct {
                     // z-dialect: not a flat-main-body tag (the pass delivers a zfn's result through
                     // its own exit pair, whose exits are the native `ret`s above), so the follower
                     // check is inert for the ordinary and legalizer-added bodies that carry it.
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .ret_load        => {
                     try self.airRetLoad(inst);
                     // Same as `ret_safe` above.
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
 
@@ -5453,12 +5453,12 @@ pub const FuncGen = struct {
                 // Same criterion as ret above: the flat main body only.
                 .trap => {
                     try self.airTrap(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
                 .unreach => {
                     try self.airUnreach(inst);
-                    if (self.zTerminatorFollowedByLabel(air_tags, body, i)) continue;
+                    if (self.hasZLabelFollower(air_tags, body, i)) continue;
                     return;
                 },
 
@@ -6416,7 +6416,7 @@ pub const FuncGen = struct {
     /// `work/gates/check-terminator-arms.py` counts it back against the source: an arm added
     /// without the call would leave the pass's followers unemitted, and the result is a truncated
     /// body rather than a rejection.
-    fn zTerminatorFollowedByLabel(
+    fn hasZLabelFollower(
         self: *FuncGen,
         tags: []const Air.Inst.Tag,
         body: []const Air.Inst.Index,
