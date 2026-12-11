@@ -251,10 +251,11 @@ zfn 返回类型那条另带一句说明为什么。`Result`／`ResumeArg` 缺�
 
 ```zig
 Frame(f) = {
-    pc,        // 程序计数器：**稠密序号**（0 = 入口；k+1 = 第 k 个挂起点，序 = `suspend_points` 顺序 ✓）
-               // **位宽自适应**：按挂起点数取 u8/u16/u32（见 §3.1）；首入 = 0；
+    pc,        // 程序计数器：**entry label 与各 continuation label 的逻辑地址**（稠密标签地址空间：
+               // 0 = entry label；k+1 = 第 k 个挂起点的续点 label，序 = `suspend_points` 顺序 ✓）
+               // **位宽自适应**：按最大地址（挂起点数）取 u8/u16/u32（见 §3.1）；首入 = 0；
                // @yield/调用结果就绪时写常量（一条 store），
-               // 全程无分支：入口恒 `z_switch_br(pc)`（LLVM 层是 `switch`；无 blockaddress、无 indirectbr ✓）
+               // 全程无分支：入口恒 `z_switch_br(pc)` 解码到 label（LLVM 层是 `switch`；无 blockaddress、无 indirectbr ✓）
     params,    // user params 槽（**按需**：只给不止一个可能值的运行期参数，判据见 §3.1）
                // 首入一次性 store
     locals,    // 帧内局部存储（**按需**：栈层成立就不进这里，见 §3.1）：用户 `var` 与编译器生成的
@@ -269,6 +270,12 @@ Frame(f) = {
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §1 §5.2 与 result 指针模型条）
 ```
+
+**pc 是逻辑地址**：`pc` 的取值空间是 `0..N`（`N = suspend_points.items.len`）。地址 `0` 对应 entry
+label，地址 `k+1` 对应第 k 个挂起点（`suspend_points` 顺序）的 continuation label；`emitEntryDispatch`
+为每个地址发一个 case，case 目标直接是该 `z_label`，表外落到 `unreach` miss arm。地址空间稠密且每个地址
+恰有一个 label，所以宽度只需容纳最大地址 `N`（`pcSlotType`），入口 dispatch 就是把这个地址解码成
+label 的稠密 `switch`。
 
 #### 3.1 帧内提升判据与帧版式不变量（判据裁定：发射序 CFG 的跨挂起可达性，2026-11-09）
 
@@ -306,7 +313,7 @@ optional/聚合载体、直接 `@intFromPtr`↔`@ptrFromInt` 的 bitcast 往返�
 
 **帧版式不变量**：`pc` 恒为 field 0（派发与单测依赖）；其后按 `params → locals → child` **组秩递增**
 （`assertLayout` 断言：存在组按秩单调、非空、缺席组起点未设）；每个槽按**自身自然对齐**声明；
-`pc` 位宽自适应（按挂起点数取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
+`pc` 位宽自适应（按最大地址、即挂起点数，取 u8/u16/u32）；帧起始偏移 = `alignForward(@sizeOf(@Task()), alloc_align)`、对齐 = `frame_align(f)`。
 
 **`params` 的成员判据**：只给**声明运行期参数**里 `typeHasOnePossibleValue` 为 null 的那些，与 callee
 body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param_types` 去掉末尾三个隐藏参数
@@ -340,7 +347,7 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
   `tests/zfn-ret-safe-fill.zig`（`mode-scope: safety-only`）。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
-  pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号
+  pc 初始化/重置 = 0（entry label 的逻辑地址 ✓，caller 直接写），@yield/调用结果就绪后 = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）
 - 重复 resume 已终态（done/canceled）→ 入口 unreachable（UB，配对违反）；
   门卫合成与否只看函数级 optimizeMode（Debug/ReleaseSafe 进 panic，ReleaseFast/Small
   静默 UB）——`@setRuntimeSafety` 细粒度开关暂不识别（局限：z 指令未载 safety 位，真需时再加）；
@@ -404,7 +411,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 2. `alloc(u8, alignForward(@sizeOf(@Task()), A) + frame_size(f))` ← **size 与对齐均占位，pass 回写**（`A` 的口径见上文）
 3. 初始化 @Task() 头（canceling=false、state=.spawning、entry=callee 擦除地址、
    alloc_align=`A`、alloc_size=`alignForward(@sizeOf(@Task()), A) + frame_size(f)`）+ Frame.pc = 0
-   （入口的稠密序号，整数零，caller 直接写）
+   （entry label 的逻辑地址，整数零，caller 直接写）
 4. **构造 ctx 字段**（两分岔，由上下文声明决定）：
    - 无 `init` ⇒ 取上下文类型的**默认字段值**（等价 `Context{}`；某字段无默认值则编译错）✓
      —— 此时 `@spawn` **不接第 4 参** ✓
@@ -466,12 +473,12 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
     ② 归零方需自持 `allocator`（用 arena 时把 arena 指针一并存进 ctx）
 
 #### 5.2 zcall 展开（compositor 内；重驱语义＝§5.4.2 下潜的机械实现）
-1. 子帧（children.c{k}）pc 重置 = 0（入口的稠密序号；整数零，无地址命名问题；
+1. 子帧（children.c{k}）pc 重置 = 0（entry label 的逻辑地址；整数零，caller 直接写；
    **首入一次性**——恢复点标定位于其后，见下；每次重驱都重置则子无限重启，§5.4 整体不成立）
 2. **store args → children.c{k}.params 槽**（首入一次性；只存占槽参数，见 §3.1；参数不可变——args 表达式求值一次；
    z_task 侧为每次重传（调用实参语义），纯表达式不可区分，有副作用者以一次为准，属有意改进）
 3. **恢复点标定（位于 call 之前、arg-store 之后）**＋call callee 的 lowered zfn（AIR 层恒三参 `(task, frame, result)`，user args 只经 `children.c{k}.params` 传递，单值参数除外（见 §3.1）；传 result_ptr = 该站点的结果位置，见下条）：
-   - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点的稠密序号（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
+   - callee `.yielded` → **caller 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）→ return .yielded**（级联挂起）
    - callee `.done` → 读 result_ptr 指向处（callee 已 store）→ 作 zcall 表达式值 → 继续执行
    （注：「恢复点在 call 之前」指「参数就绪之后」，不是整个表达式之后——否则子永不推进，
    与 §5.4.2 矛盾。该位置与 z_task `zcall` 宏逐字同构，见下注。）
@@ -505,7 +512,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
 #### 5.3 leaf 的 @yield 展开
-1. 存自己 frame.pc = 该恢复点的稠密序号（`suspend_ordinal + 1`；序号按 `plan.suspend_points` 的顺序编）
+1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
 3. 恢复点（label）处醒来：**读 task.state.resuming 作 @yield 表达式值**（**不切 tag**：`.resuming` 存留整个 drive，见 §6.5）→ 继续执行
 4. **挂起不执行 defer**：yield 不是作用域退出；本次挂起不跑当前作用域的
