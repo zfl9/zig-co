@@ -24,10 +24,11 @@ A `cold` prong is not a weight on an ordinary `cond_br`: it is an `llvm.assume` 
 attribute is block-scoped because the call sits in the destination block, so only a prong whose
 destination block the rewrite creates solely for it can carry the marker: a `z_switch_br` names the
 case or else body label, and the marker is consumed when that label opens its block. The gate also
-asserts that every cold marker's block is a dispatch target -- a switch case/default, or a
-range-test `br i1` target -- so a marker left on a jump pad would fail even though the case still
-runs. The cold switch pair holds both target families so neither half of that set can be dropped
-silently: the item prong is a switch case, the range prong a conditional-branch destination.
+asserts that every cold marker's block is a dispatch target -- a switch case/default, or the
+range-test chain's `br i1` destination -- so a marker left on a jump pad would fail even though
+the case still runs. The cold switch pair holds both target families so neither half of that set
+can be dropped silently: the item prong is a switch case, the range prong a destination of the
+range test the switch's else block starts.
 A flattened `z_cond_br` targets a `z_label`; the backend records the cold target and emits the
 marker when `airZLabel` opens that block, and the emitter only attaches `.cold` to per-occurrence
 child bodies, so the marker never lands on a shared block. The gate therefore asserts the same
@@ -183,21 +184,31 @@ def switch_count(body: str) -> int:
 
 
 def switch_targets(body: str) -> set[str]:
-    """Collect switch case/default labels and range-test branch targets.
+    """Collect the labels a switch dispatch can enter: case entries and the range-test chain.
 
     A range case does not go through a `switch` case entry: `lowerSwitchDispatch` tests it with
-    `br i1` from the range block. A cold range prong therefore marks a conditional-branch target,
-    not a switch target. Both families are dispatch targets; a jump pad is neither.
+    `br i1` from the switch's else block, and chains further range cases through that branch's
+    false arm. Only the conditionals in that chain are dispatch targets; an unrelated conditional
+    branch elsewhere in the function (an `if` arm, a jump pad reached by a condition) is not, and
+    accepting every `br i1` destination would let a marker that moved onto such a block pass.
     """
-    targets: set[str] = set()
     lines = body.splitlines()
+    blocks = block_lines(body)
+    # The conditional terminator of each block, in body order.
+    conditionals: dict[str, tuple[str, str]] = {}
+    for branch in COND_BR_TARGET.finditer(body):
+        index = body[: branch.start()].count("\n")
+        conditionals[blocks[index]] = branch.groups()
+
+    targets: set[str] = set()
     index = 0
     while index < len(lines):
         head = SWITCH_HEAD.match(lines[index])
         if head is None:
             index += 1
             continue
-        targets.add(head.group(1))
+        default = head.group(1)
+        targets.add(default)
         index += 1
         while index < len(lines) and not lines[index].strip().startswith("]"):
             case = SWITCH_CASE_TARGET.match(lines[index])
@@ -205,8 +216,15 @@ def switch_targets(body: str) -> set[str]:
                 targets.add(case.group(1))
             index += 1
         index += 1
-    for branch in COND_BR_TARGET.finditer(body):
-        targets.update(branch.groups())
+        # The range chain starts in the switch's else block; the true arm is the range case body
+        # and the false arm is the next range test (or the true else prong).
+        block = default
+        seen: set[str] = set()
+        while block in conditionals and block not in seen:
+            seen.add(block)
+            then, else_ = conditionals[block]
+            targets.update((then, else_))
+            block = else_
     return targets
 
 
@@ -217,7 +235,7 @@ def switch_cold_markers(name: str, body: str, groups: dict[int, str]) -> int:
     block. A marker in any other block would mean the rewrite still routes the prong through a
     separate pad, or that the assume landed before the label the switch names. A range prong's
     block is entered from the range test rather than from a switch case, which is why the target
-    set holds conditional-branch destinations too; the case keeps one cold prong of each family.
+    set follows the dispatch's range-test chain; the case keeps one cold prong of each family.
     """
     count, markers = cold_marker_blocks(name, body, groups)
     targets = switch_targets(body)
