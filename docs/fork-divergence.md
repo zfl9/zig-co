@@ -47,7 +47,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 
 | 账目 | 内容 |
 |---|---|
-| **代码面** | **46 个上游文件，+6,549 / −371** |
+| **代码面** | **46 个上游文件，+6,566 / −371** |
 | 内容 MOD（顶层） | `.gitignore`：上游原 22 行逐字不动 ＋ fork 段（git 只读根 `.gitignore`，无法让位） |
 | 纯改名（0 行改动） | `.github/**` → `.github-upstream/**`（7 文件）、`README.md` → `README-upstream.md`（1 文件） |
 
@@ -56,18 +56,18 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,870 行） |
-| 上游侵入 | **+6,549 / −371** |
-| 新增总量 | 26,097 + 6,549 = **32,646 行** |
-| lowering 占比 | (60 + 25,870) / 32,646 = **79.4%** |
-| 改写强度 | 371 / (6,549 + 371) = **5.4%** |
+| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,874 行） |
+| 上游侵入 | **+6,566 / −371** |
+| 新增总量 | 26,101 + 6,566 = **32,667 行** |
+| lowering 占比 | (60 + 25,874) / 32,667 = **79.4%** |
+| 改写强度 | 371 / (6,566 + 371) = **5.4%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
 
 有删除的文件 **31** 个，删除总计 371 行；其余 **15** 个文件是**纯加法**。
 
-读数时点：2026-12-11，上游 pin `e4cbd752`，源码 HEAD `e2f6d984`（本档提交前；`docs/` 不参与该 diff），树指纹 `17fb22f1`，命令
+读数时点：2026-12-11，上游 pin `e4cbd752`，源码 HEAD `36e9881b`（本档提交前；`docs/` 不参与该 diff），树指纹 `a602d734`，命令
 （`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh
@@ -98,7 +98,7 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `lib/std/std.zig` | +5/−0 | `pub const co` |
 | `lib/std/zig/Ast/Render.zig` | +1/−0 | 打印 |
 
-**B. 语义 / IR（12 个，+4,089 / −113）**
+**B. 语义 / IR（12 个，+4,098 / −113）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
@@ -109,17 +109,17 @@ git --git-dir=.git-upstream --work-tree=. diff --numstat 0.15.2 -- $UP \
 | `src/Air/print.zig` | +116/−2 | `z_` 指令（含 `z_switch_br` 的 case/else label）与 `dbg_param_ptr` 的 AIR 打印 |
 | `src/Type.zig` | +56/−6 | tuple 布局、`fn (` 打印、`zAbiHiddenStart` |
 | `src/Air/types_resolved.zig` | +67/−0 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的类型解析 |
-| `src/Zcu/PerThread.zig` | +37/−2 | 体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` 迁入 |
+| `src/Zcu/PerThread.zig` | +41/−2 | 体内 `fn_ret_ty` 换 UserRet、lowering 挂点、`wantsLiveness` 迁入；legalize 是 pass 后唯一 AIR 重写的注释 |
 | `src/Compilation/Config.zig` | +29/−0 | 强制 LLVM / LLD |
-| `src/Air/Legalize.zig` | +20/−2 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的合法化豁免 |
+| `src/Air/Legalize.zig` | +25/−2 | `z_` tag（含 `z_switch_br`）与 `dbg_param_ptr` 的合法化豁免；原位替换/追加子体的 z-dialect 注释（父列表顺序是 codegen follower 规则的前提） |
 | `src/Air/Liveness.zig` | +16/−0 | `z_` tag 与 `dbg_param_ptr` 的 `unreachable` |
 | `src/Air/Liveness/Verify.zig` | +6/−0 | 同上 |
 
-**C. 后端（11 个，+871 / −129）**
+**C. 后端（11 个，+879 / −129）**
 
 | 文件 | ± | 内容 |
 |---|---|---|
-| `src/codegen/llvm.zig` | +791/−92 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的平坦 CFG；`zTerminatorFollowedByLabel` 以 `Air.getMainBody()` 的 body 身份为界，`Air.Legalize` 在 pass 之后追加的嵌套 source body 走上游 return）；`airZSwitchBr` 把 case/else 直接映射到 `z_label` 块并复用 `buildSwitchDispatch` 的 jump table/循环 switch/权重（派发后恢复 cursor，避免空 else 块上的自指 `br`）；`CondBrHint`/switch case 的冷落点走 `FuncGen.cold_z_labels` + `airZLabel`，条目由 `airZLabel` 的 `fetchRemove` 消费、`updateFunc` 在体末断言无残留；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`）；zfn 的运行时调试记录（`airDbgParamPtr`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`）；`iterateParamTypes` 重构 |
+| `src/codegen/llvm.zig` | +799/−92 | `z_` 指令的实现（`z_label`/`z_br`/`z_cond_br`/`z_switch_br` 的平坦 CFG；`zTerminatorFollowedByLabel` 以 `Air.getMainBody()` 的 body 身份为界，`Air.Legalize` 在 pass 之后追加的嵌套 source body 走上游 return；`legalizeFeatures` 的 `expand_*` 会注入这种嵌套 body）；`airZSwitchBr` 把 case/else 直接映射到 `z_label` 块并复用 `buildSwitchDispatch` 的 jump table/循环 switch/权重（派发后恢复 cursor，避免空 else 块上的自指 `br`）；`CondBrHint`/switch case 的冷落点走 `FuncGen.cold_z_labels` + `airZLabel`，条目由 `airZLabel` 的 `fetchRemove` 消费、`updateFunc` 在体末断言无残留；zfn 隐藏参数的真对齐/尺寸属性（`addZfnHiddenParamAttrs`）；zfn 的运行时调试记录（`airDbgParamPtr`、zfn 的 `dbg.value` 路径、源码 `DISubroutineType`）；`iterateParamTypes` 重构 |
 | `lib/std/zig/llvm/Builder.zig` | +7/−18 | cold 标记从 `llvm.assume` 的 `"cold"` operand bundle 改为 callsite `cold` 属性（`fnAttrs` 建组；文本与 bitcode 两条写出路径同步）；`Instruction.Call.Info` 去掉 `has_op_bundle_cold`，`ir.zig` 的 `ColdOperandBundle` abbrev 保留但不再写 |
 | `src/codegen/aarch64/Select.zig` | +15/−2 | backstop |
 | `src/arch/x86_64/CodeGen.zig` | +13/−8 | backstop ＋ `dbg_param_ptr` |

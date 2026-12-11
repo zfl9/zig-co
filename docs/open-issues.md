@@ -489,20 +489,22 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `17fb22f1994dc652c49b94e3e97ee8b0b7e87092c12c6a6c4df907ed74ef8385`
+指纹 `a602d734e555c53fe08c106b7046e45e80709fdd5cbbefb849d193ed9ea70f34`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
 本水线（2026-12-11 flat-control 的 body 判据）：codegen 侧的 z 终止符规则以
 `Air.getMainBody()` 的 body 身份为界——pass 的平坦主 body 走 `z_label` follower 规则，
 `Air.Legalize` 在 pass 之后追加的嵌套 source body（LLVM 后端只有 `int_from_float_safe` 两条
-`expand_*`）走上游 return，`is_zfn` 不再是判据。`EmittedBody.collectBodyTargets` 的拒绝臂
-改问 `TagSets.isSourceControl`；`branch-hints` 的 range 落点收窄到 switch 的 range-test 链
-（switch default 起、沿 `br i1` 的 false 臂），不再收全函数的 `br i1` 目标；新增
-`tests/zfn-trap-arm.zig` 钉住 `trap` 终止符的 follower。上一条水线的 label-based
-`z_switch_br` 收口内容不变：entry PC dispatch、user switch 与 loop switch head 统一为
-`z_switch_br`，case/else 直接命名 case body 的 `z_label`；cold hint 记录到 case/else label，
-由 `airZLabel` 在该块入口消费。AIR 边界由 `EmittedBody.assertZFnFlatControl`（pass 输出的
-zfn 扁平 body 无 source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`）
-双向守住。
+`expand_*`）走上游 return，`is_zfn` 不再是判据。body 身份依赖的三条邻居写在各自的改动点：
+legalize 原位替换/追加子体（父列表顺序不变）、它是 pass 后唯一的 AIR 重写、`setMainBody` 是
+zfn 主 body 的最后写者；`legalizeFeatures` 注明新 `expand_*` 会注入嵌套 body。
+`EmittedBody.collectBodyTargets` 的拒绝臂改问 `TagSets.isSourceControl`；`branch-hints` 的
+range 落点收窄到 switch 的 range-test 链（switch default 起、沿 `br i1` 的 false 臂），不再收
+全函数的 `br i1` 目标；新增 `tests/zfn-trap-arm.zig` 钉住 `trap` 终止符的 follower。上一条
+水线的 label-based `z_switch_br` 收口内容不变：entry PC dispatch、user switch 与 loop switch
+head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`；cold hint 记录到
+case/else label，由 `airZLabel` 在该块入口消费。AIR 边界由 `EmittedBody.assertZFnFlatControl`
+（pass 输出的 zfn 扁平 body 无 source control）与 `AirChecks.assertOrdinaryBodyClean`（普通 fn
+无 `z_*`）双向守住。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
@@ -510,12 +512,12 @@ zfn 扁平 body 无 source control）与 `AirChecks.assertOrdinaryBodyClean`（�
 - Debug 全量：`./work/run-tests.sh` **817/817 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
-- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑（未跑不隐含通过）；上一水线的读数保留在下一行。
+- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑（未跑不隐含通过）；最近一次读数在指纹
+  `7c9d982f`（各 `814/814`、`147/147`，用 git 历史查）。
 
-上一指纹 `7c9d982f98de12d510848698257e2298b3b389dbe845f3d268d0cbc9f1301f87`（label-based
-`z_switch_br` 收口 + 注释清扫与门钉）：Debug `816/816`、`147/147`、`157/157`；ReleaseFast
-`814/814`、`147/147`；ReleaseSmall `814/814`、`147/147`；结构门 `60/0/0`。更早的水线与过程归
-git。
+上一指纹 `17fb22f1994dc652c49b94e3e97ee8b0b7e87092c12c6a6c4df907ed74ef8385`（同一条 body
+判据的第一版）：Debug `817/817`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。
+更早的水线与过程归 git。
 
 未跑的面：`run-shape.sh`、`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
 帧字节与放置仪器，以及按需的 `check-c-opt-flags.sh`。本主题不改变帧版式与放置计数；这些模式的
