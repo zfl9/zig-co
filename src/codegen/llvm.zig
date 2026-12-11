@@ -38,6 +38,11 @@ const compilerRtIntAbbrev = target_util.compilerRtIntAbbrev;
 
 const Error = error{ OutOfMemory, CodegenFail };
 
+/// z-dialect: an `expand_*` feature here rewrites one instruction into a `block`. For a lowered
+/// zfn the pass has already run, so that `block` lands in the flat main body and codegen walks a
+/// nested source body it did not lay down. Those bodies keep upstream's terminator rule;
+/// `zTerminatorFollowedByLabel` keys on the main body, not on `is_zfn`. The two
+/// `int_from_float_safe` entries are the whole set today; a new entry adds the same shape.
 pub fn legalizeFeatures(_: *const std.Target) ?*const Air.Legalize.Features {
     return comptime &.initMany(&.{
         .expand_int_from_float_safe,
@@ -6369,7 +6374,10 @@ pub const FuncGen = struct {
     ///
     /// The main body's identity survives `Air.Legalize`: the pass writes it through
     /// `AirWriter.setMainBody`, and the legalizer replaces instructions in place and appends their
-    /// new children, so the same window in `air.extra` still names it.
+    /// new children, so the same window in `air.extra` still names it. The identity also rests on
+    /// legalize being the only AIR writer after the pass; a later stage that re-pointed
+    /// `ExtraIndex.main_block` would make this test follow the new list, and the follower layout
+    /// it is asking about would no longer be the pass's.
     fn isFlatMainBody(self: *FuncGen, body: []const Air.Inst.Index) bool {
         const main_body = self.air.getMainBody();
         return body.ptr == main_body.ptr and body.len == main_body.len;
