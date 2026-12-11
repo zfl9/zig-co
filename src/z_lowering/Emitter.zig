@@ -521,7 +521,6 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, contin
         try self.emitBody(body_id, self.done_label);
         self.cleanup_bodies_spliced += 1;
     }
-    return;
 }
 
 /// Save a yield's resume value out of the `.resuming` payload into the frame slot the plan reserved.
@@ -555,7 +554,6 @@ fn emitYieldResumeSave(
         access.task_ptr_inst, access.state_ptr_inst, payload_ptr, payload_load, slot_ptr, slot_store,
     });
     try self.redirectSaveReaders(inst, payload_load);
-    return;
 }
 
 /// Point the readers the prologue assigned to the save's payload load at it. They run after the
@@ -581,7 +579,6 @@ fn redirectSaveReaders(
         });
         if (self.tables.call_site_of.getPtr(reader)) |site| site.relinkArg(inst, payload_load.toRef());
     }
-    return;
 }
 
 /// The pc value a resume records: the continuation's ordinal, one past the entry, which is the
@@ -715,7 +712,6 @@ fn emitChildCall(self: *Emitter, z_inst: Air.Inst.Index, join: u32) FailureChann
         try self.emitLabel(guard_label);
         try self.emitCancelGuard(task_ty, z_inst, join);
     }
-    return;
 }
 
 /// One case of a source switch as `collectSwitchPlan` collected it. `item_start`/`range_start`
@@ -855,7 +851,6 @@ fn emitSwitch(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChannel.E
         try self.emitBody(case.body_id, join);
     }
     try self.emitBody(switch_plan.else_body_id, join);
-    return;
 }
 
 /// Collect a switch's case plan before the emitting walk appends anything. The case slices are
@@ -923,7 +918,6 @@ fn emitChild(
     try self.emitBody(child_id, falls_to);
     try self.markFraming();
     try self.emitLabel(join);
-    return;
 }
 
 /// Lay one value instruction down as it stands, and park a cross-suspend definition in its slot
@@ -1105,7 +1099,6 @@ fn emitBody(self: *Emitter, body_id: u32, join: ?u32) FailureChannel.Error!void 
     // after the body, so nothing needs to be branched to.
     const target = join orelse return;
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
-    return;
 }
 
 /// Lay down a conditional branch and the two arms it leads to.
@@ -1141,7 +1134,6 @@ fn emitCondBrArm(self: *Emitter, inst: Air.Inst.Index, join: ?u32) FailureChanne
     try self.emitted_body.append(self.gpa, branch);
     try self.emitBody(then_id, join);
     try self.emitBody(else_id, join);
-    return;
 }
 
 /// Lay down the two halves a `try` was lowered into, then walk the error arm.
@@ -1203,7 +1195,6 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
         try self.emitted_body.append(self.gpa, store);
         self.stores_laid += 1;
     }
-    return;
 }
 
 /// Lay down one child call and the label its done path lands on.
@@ -1216,7 +1207,6 @@ fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     try self.emitChildCall(inst, join);
     try self.markFraming();
     try self.emitLabel(join);
-    return;
 }
 
 /// Suspend the task for a `yield`, recording the continuation the driver re-enters through.
@@ -1249,7 +1239,6 @@ fn emitYield(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
             return self.failures.refuse(FailureChannel.decodeAirFailure("yield-task-ty"));
         try self.emitYieldResumeSave(task_ty, inst, slot);
     }
-    return;
 }
 
 /// Close a loop body by branching back to the body it repeats.
@@ -1258,7 +1247,6 @@ fn emitRepeat(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const loop_body_id = self.plan.loop_body_of.get(loop_inst) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-repeat"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.bodyLabel(loop_body_id)));
-    return;
 }
 
 /// Branch to a block, copying the carried value into the block's slot first when it has one.
@@ -1287,7 +1275,6 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const target = self.plan.join_label_of.get(target_block) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-br-join"));
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(target));
-    return;
 }
 
 /// Deliver a result and leave the body.
@@ -1321,7 +1308,6 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
         try self.emitted_body.append(self.gpa, store);
     }
     try self.emitted_body.append(self.gpa, try self.writer.appendZBr(self.done_label));
-    return;
 }
 
 /// Re-dispatch a loop switch: store this case's operand into the switch's slot and jump back to
@@ -1357,5 +1343,4 @@ fn emitSwitchDispatch(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error
         // returns to holds no comparison, and the branch is the whole instruction.
         try self.emitted_body.append(self.gpa, try self.writer.appendZBr(head_label));
     }
-    return;
 }

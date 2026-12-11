@@ -1473,7 +1473,6 @@ fn redirectRead(
     if (!outcome.ok) return self.failures.refuse(FailureChannel.operandWalkFailure("operand-walk", AirView.tagOf(self.sema, user)));
     alwaysAssert(outcome.found, "reader holds no reference to the value being redirected", .{});
     if (self.tables.call_site_of.getPtr(user)) |site| site.relinkArg(def, replacement);
-    return;
 }
 
 /// Point every reader of `def` at a load through the storage named by `source.slot`, or, when the

@@ -189,7 +189,6 @@ fn rewriteParamReaders(
     } else {
         try self.auditUses(inst_count, arg_inst);
     }
-    return;
 }
 
 /// Point the body's uses at the material that replaces a function-level value: a frame load for a
@@ -247,7 +246,6 @@ pub fn rewriteStorage(self: *BodyPrologue) FailureChannel.Error!void {
             try self.redirectUses(inst_count, ret_ptr_inst, scratch.toRef(), .ret_ptr_scratch);
         }
     }
-    return;
 }
 
 /// z-dialect: forward later user loads of one `alloc` to the first load of the same address.
@@ -621,7 +619,6 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
             }));
         }
     }
-    return;
 }
 
 /// Check the body's first `inst_count` instructions for a reference `old` that every insertion
@@ -649,7 +646,6 @@ fn auditUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index) FailureC
             }));
         }
     }
-    return;
 }
 
 /// Lay down a spilled definition's slot pointer in the prologue and record the store that fills
@@ -760,7 +756,6 @@ pub fn serveValueContainerReads(self: *BodyPrologue) FailureChannel.Error!void {
             });
         }
     }
-    return;
 }
 
 /// Pointer to a container's own slot: the entry-zone alloca when the deliveries and reads share one
@@ -898,7 +893,6 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             summary.load_count,
         });
     }
-    return;
 }
 
 /// A resume value is delivered out of band: the driver writes the argument into the task's
@@ -958,7 +952,6 @@ pub fn serveYieldReads(self: *BodyPrologue, task_arg: Air.Inst.Index) FailureCha
         }
         try self.serveGroupedYieldReads(inst, yield_ty, storage_ptr, entry_root);
     }
-    return;
 }
 
 /// Lay down one framed resume value's loads: one per group of readers, exactly like a spilled
@@ -1099,7 +1092,6 @@ pub fn serveZeroWidthReads(self: *BodyPrologue) FailureChannel.Error!void {
             try engine.serveReads(inst.*, ty, .{ .single = .z_inst });
         }
     }
-    return;
 }
 
 /// Issue the task's resume-payload pointer, once, when some yield reads its value straight from
@@ -1143,7 +1135,6 @@ pub fn emitDebugInfo(self: *BodyPrologue) FailureChannel.Error!void {
     // pass kept: a user `z_task`/`z_frame`/`z_result` with a home forces the whole hidden group to
     // a suffixed name that no emitted debug record owns.
     try self.emitHiddenDebugRecords();
-    return;
 }
 
 fn emitParamDebugRecords(self: *BodyPrologue) FailureChannel.Error!void {
