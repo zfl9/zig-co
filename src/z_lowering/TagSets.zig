@@ -219,8 +219,11 @@ pub fn isBodyContainer(tag: Air.Inst.Tag) bool {
 }
 
 /// True for a source control-flow tag: a body container, or a branch/jump the emitter rewrites
-/// before a body is laid down. A lowered body carries none of these -- its control flow is the
-/// label graph -- so the zfn boundary can reject every one by name.
+/// before a body is laid down. The body the pass lays down carries none of these -- its control
+/// flow is the label graph -- so the boundary assert can reject every one by name. The body
+/// `Air.Legalize` builds afterwards, at the codegen boundary, may hold them: its `expand_*`
+/// features rewrite one instruction into a nested source body (the LLVM backend's
+/// `int_from_float_safe` does), and that body follows the upstream rules rather than this one.
 pub fn isSourceControl(tag: Air.Inst.Tag) bool {
     return isBodyContainer(tag) or tag == .br or tag == .repeat or tag == .switch_dispatch;
 }
