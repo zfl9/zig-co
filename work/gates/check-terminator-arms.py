@@ -6,9 +6,14 @@ away leaves the instructions the pass placed after it unemitted. That is a trunc
 rejection: the function still compiles and the follower label block is simply never filled, which is
 why the rule needs a gate instead of a review habit.
 
-Twelve arms consult `zTerminatorFollowedByLabel` and return only when it says no. Three do not, each
-with its reason written beside it: `br` and `repeat` carry no same-body followers in the shapes the
-pass produces, and `switch_dispatch` is rewritten away in every body that could still carry one. The
+Twelve arms consult `zTerminatorFollowedByLabel` and return only when it says no. Only six of the
+consulting tags can stand in the flat main body -- `z_br`, `z_cond_br`, `z_switch_br`, `ret`,
+`trap` and `unreach` -- and those are the six whose answer decides between continuing and stopping.
+The other six (`cond_br`, `switch_br`, `loop_switch_br`, `loop`, `ret_safe`, `ret_load`) are source
+control or exits a lowered body does not carry; their calls are inert, because the check asks for
+the pass's flat main body rather than for `is_zfn`. Three arms do not consult at all, each with its
+reason written beside it: `br` and `repeat` carry no same-body followers in the shapes the pass
+produces, and `switch_dispatch` is rewritten away in every body that could still carry one. The
 split is a rule the compiler does not enforce -- a new no-return arm compiles fine with the wrong
 half of it, and the wrong half is the quiet one.
 
