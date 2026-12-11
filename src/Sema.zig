@@ -64,6 +64,19 @@ func_index: InternPool.Index,
 /// Sema-local state, no mutex needed.
 z_last_zcall: Air.Inst.Ref = .none,
 z_last_zcall_func: InternPool.Index = .none,
+/// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.z_tail_zcall`). It swaps
+/// with `code`/`func_index` at an inline call, because the bit describes the body whose ZIR is
+/// current: a pure-tail callee must inline its own site when it is itself merged into a caller.
+z_tail_zcall: bool = false,
+/// z-dialect: `analyzeCall` took the z-inline path for the site `expandZCall` is analyzing. The
+/// call has no `z_call` instruction to cut, so the site's consumer needs the signal before it
+/// starts looking for one. Nested sites save and restore it; the value read after `analyzeCall`
+/// returns is the outer site's own.
+z_site_inlined: bool = false,
+/// z-dialect: the callee's UserRet for the site `z_site_inlined` names. Only meaningful while
+/// that flag is set: `z_call`'s payload needs a type to put on the outer instruction, and an
+/// inlined site has no outer instruction, so its discard check uses this instead.
+z_inline_user_ret: Type = .void,
 /// Whether the type of func_index has a calling convention of `.naked`.
 func_is_naked: bool,
 /// Used to restore the error return trace when returning a non-error from a function.
@@ -8730,8 +8743,24 @@ fn expandZCall(sema: *Sema, site: ZCallSite) CompileError!Air.Inst.Ref {
         }
     }
 
+    const prev_z_site_inlined = sema.z_site_inlined;
+    sema.z_site_inlined = false;
+    defer sema.z_site_inlined = prev_z_site_inlined;
+
     const call_start: usize = block.instructions.items.len;
     const inner_call = try sema.analyzeCall(block, func, site.func_ty, site.callee_src, site.call_src, .auto, false, args_info, site.call_dbg_node, .z_call);
+    // z-dialect: the site merged its callee (`analyzeCall` decided from the body's pure-tail bit
+    // and the UserRet identity). There is no `z_call` and no inner `.call` to cut: the callee body
+    // is already in this block, its `ret` became the merge block's value, and the caller's return
+    // will store that value into the same result location. Clear the cleanup anchor so a later
+    // cleanup instruction cannot attach itself to a site that no longer exists.
+    if (sema.z_site_inlined) {
+        const user_ret_ty = sema.z_inline_user_ret;
+        sema.z_last_zcall = .none;
+        sema.z_last_zcall_func = .none;
+        if (site.ensure_result_used) try sema.ensureResultUsed(block, user_ret_ty, site.call_src);
+        return inner_call;
+    }
     // Port-note invariant made loud: analyzeCall only appends to the block list, so it must
     // not have shrunk below our entry point; the cut below drops only our own appended suffix.
     // (If upstream ever reuses or backfills here, this fires instead of silently miscutting.)
@@ -9648,11 +9677,6 @@ fn analyzeCall(
         }
     }
 
-    // This is whether we already know this to be an inline call.
-    // If so, then comptime-known arguments are propagated when evaluating generic parameter/return types.
-    // We might still learn that this call is inline *after* evaluating the generic return type.
-    const early_known_inline = inline_requested or block.isComptime();
-
     // These values are undefined if `func_val == null`.
     const fn_nav: InternPool.Nav, const fn_zir: Zir, const fn_tracked_inst: InternPool.TrackedInst.Index, const fn_zir_inst: Zir.Inst.Index, const fn_zir_info: Zir.FnInfo = if (func_val) |f| b: {
         const info = ip.indexToKey(f.toIntern()).func;
@@ -9662,6 +9686,25 @@ fn analyzeCall(
         const zir_info = file.zir.?.getFnInfo(resolved_func_inst.inst);
         break :b .{ nav, file.zir.?, info.zir_body_inst, resolved_func_inst.inst, zir_info };
     } else .{ undefined, undefined, undefined, undefined, undefined };
+
+    // z-dialect: a `zcall` site in a pure tail body may merge its callee's body in place of the
+    // site. The shape half of the predicate is the body's `z_tail_zcall` bit; this half is the
+    // site's: a direct, comptime-known callee whose body exists, no `noinline` directive to
+    // contradict, and no inferred error set, whose identity is per function and whose errors the
+    // merge path does not own. The type-identity half needs the
+    // callee's UserRet, which for a generic instance only exists after the arguments are known,
+    // so it is decided further down. This boolean only authorizes *preparing* to inline: it is
+    // what lets a generic callee's comptime arguments reach `generic_inst_map` so the UserRet
+    // can be evaluated.
+    const z_inline_possible = operation == .z_call and sema.z_tail_zcall and
+        !inline_requested and !block.isComptime() and func_val != null and
+        !func_ty_info.is_noinline and !func_ty_info.is_var_args and
+        !fn_zir_info.inferred_error_set and sema.fn_ret_ty_ies == null;
+
+    // This is whether we already know this to be an inline call.
+    // If so, then comptime-known arguments are propagated when evaluating generic parameter/return types.
+    // We might still learn that this call is inline *after* evaluating the generic return type.
+    const early_known_inline = inline_requested or block.isComptime() or z_inline_possible;
 
     // This is the `inst_map` used when evaluating generic parameters and return types.
     var generic_inst_map: InstMap = .{};
@@ -9875,9 +9918,48 @@ fn analyzeCall(
         };
     }
 
+    // z-dialect: the type-identity half of the pure-tail predicate. The callee and the caller
+    // must agree on the UserRet exactly: a coercion at the caller's `return` would make the site
+    // stop being that return's operand, and `callTailShape` would then give it a cancel guard
+    // whose cut the merge cannot preserve. `.eql` rather than "the coercion is the identity"
+    // keeps the predicate free of coercion reasoning; the cost is that error-set widening
+    // (`error{OOM}!T` to `anyerror!T`) and inferred sets do not inline.
+    var z_inline = false;
+    var z_callee_user_ret: Type = .void;
+    if (z_inline_possible) {
+        z_callee_user_ret = if (func_ty_info.is_generic)
+            try sema.evalZFnUserRetType(
+                block,
+                &generic_block,
+                fn_zir,
+                fn_zir_info,
+                fn_zir_inst,
+                &generic_inst_map,
+                false,
+                func_ty_info.return_type,
+                func_ret_ty_src,
+            )
+        else if (zcu.zUserRetTypeOf(func_val.?.toIntern())) |ret|
+            .fromInterned(ret)
+        else
+            // A non-generic zfn registers its UserRet at declaration time; an instance at
+            // instantiation. A miss here is an internal ordering bug, not a user error, but a
+            // loud failure is still better than silently not inlining.
+            return sema.fail(block, call_src, "zfn callee user return type not resolved yet", .{});
+
+        z_inline = z_callee_user_ret.eql(sema.fn_ret_ty, zcu);
+        if (z_inline and z_callee_user_ret.zigTypeTag(zcu) == .error_union) {
+            // An explicit spelling can still name another function's inferred set. The merge path
+            // analyzes the callee with `fn_ret_ty_ies = null`, so it cannot own that set's
+            // resolution; keep the site on the ordinary path.
+            const set = ip.errorUnionSet(z_callee_user_ret.toIntern());
+            if (ip.isInferredErrorSetType(set)) z_inline = false;
+        }
+    }
+
     if (call_dbg_node) |some| try sema.zirDbgStmt(block, some);
 
-    const is_inline_call = block.isComptime() or inline_requested;
+    const is_inline_call = block.isComptime() or inline_requested or z_inline;
 
     if (!is_inline_call) {
         if (sema.func_is_naked) return sema.failWithOwnedErrorMsg(block, msg: {
@@ -10216,6 +10298,7 @@ fn analyzeCall(
     const old_func_index = sema.func_index;
     const old_fn_ret_ty = sema.fn_ret_ty;
     const old_fn_ret_ty_ies = sema.fn_ret_ty_ies;
+    const old_z_tail_zcall = sema.z_tail_zcall;
     const old_error_return_trace_index_on_fn_entry = sema.error_return_trace_index_on_fn_entry;
     defer {
         sema.inst_map.deinit(gpa);
@@ -10226,17 +10309,23 @@ fn analyzeCall(
         sema.func_index = old_func_index;
         sema.fn_ret_ty = old_fn_ret_ty;
         sema.fn_ret_ty_ies = old_fn_ret_ty_ies;
+        sema.z_tail_zcall = old_z_tail_zcall;
         sema.error_return_trace_index_on_fn_entry = old_error_return_trace_index_on_fn_entry;
     }
     sema.inst_map = .{};
     sema.for_loop_states = .empty;
     sema.code = fn_zir;
     sema.func_index = func_val.?.toIntern();
-    sema.fn_ret_ty = if (fn_zir_info.inferred_error_set) try pt.errorUnionType(
+    // z-dialect: a merged body's `ret` must hand the callee's UserRet to the merge block; the
+    // machine return (DriveStatus) would make every user-value `ret` coerce to the wrong type.
+    // `fn_ret_ty_ies` stays null on the z path: the predicate excludes inferred sets, whose
+    // errors the ad-hoc set below collects only for upstream's own inline calls.
+    sema.fn_ret_ty = if (z_inline) z_callee_user_ret else if (fn_zir_info.inferred_error_set) try pt.errorUnionType(
         .fromInterned(.adhoc_inferred_error_set_type),
         resolved_ret_ty.errorUnionPayload(zcu),
     ) else resolved_ret_ty;
-    sema.fn_ret_ty_ies = if (fn_zir_info.inferred_error_set) &new_ies else null;
+    sema.fn_ret_ty_ies = if (z_inline) null else if (fn_zir_info.inferred_error_set) &new_ies else null;
+    sema.z_tail_zcall = if (z_inline) fn_zir_info.z_tail_zcall else false;
 
     try sema.inst_map.ensureSpaceForInstructions(gpa, fn_zir_info.param_body);
     for (args, 0..) |arg, arg_idx| {
@@ -10368,6 +10457,14 @@ fn analyzeCall(
 
     if (ensure_result_used) {
         try sema.ensureResultUsed(block, sema.typeOf(maybe_opv), call_src);
+    }
+
+    // z-dialect: publish the merge to the site's consumer. Reported after the body analysis, not
+    // at the decision: a nested site inside the merged body saves and restores the flag for its
+    // own call, and the value the consumer reads must be this site's, not the last nested one's.
+    if (z_inline) {
+        sema.z_site_inlined = true;
+        sema.z_inline_user_ret = z_callee_user_ret;
     }
 
     return maybe_opv;

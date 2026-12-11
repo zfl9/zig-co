@@ -30,16 +30,20 @@ zfn empty_child() Empty {
     return .{};
 }
 
+// The identity `@as` in each tail is folded by Sema, so the AIR site is still the pure direct
+// return this case pins; at the source level the return operand is the coercion node, which keeps
+// the site on the ordinary `zcall` path. The pure-tail merge is pinned by
+// `tests/zfn-tail-inline*.zig` instead.
 zfn scalar_tail(v: u32) u32 {
-    return zcall scalar_child(v);
+    return @as(u32, zcall scalar_child(v));
 }
 
 zfn aggregate_tail() [4]u8 {
-    return zcall aggregate_child();
+    return @as([4]u8, zcall aggregate_child());
 }
 
 zfn empty_tail() Empty {
-    return zcall empty_child();
+    return @as(Empty, zcall empty_child());
 }
 
 zfn root_pure(v: u32) u32 {

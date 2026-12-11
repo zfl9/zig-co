@@ -5,6 +5,10 @@
 // the block reached by the yielded edge. `tail` and `used` cover the two done tails: a pure return
 // (guard elided) and a result read before returning (guard retained); both must still record the
 // ordinal when the callee suspends.
+//
+// `tail`'s identity `@as` keeps the site on the ordinary `zcall` path while Sema still folds the
+// coercion, so the AIR tail is the pure direct return this gate is about; a plain
+// `return zcall callee(v)` would be merged at the source level and leave no site to inspect.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -19,7 +23,7 @@ zfn callee(v: u32) u32 {
 }
 
 zfn tail(v: u32) u32 {
-    return zcall callee(v);
+    return @as(u32, zcall callee(v));
 }
 
 zfn used(v: u32) u32 {

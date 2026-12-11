@@ -562,6 +562,12 @@ gate zcall-pc-store python3 "$G/check-zcall-pc-store.py"
 # run time -- the pre-optimization IR is the only evidence
 # (work/gates/check-zcall-tail-cancel.py).
 gate zcall-tail-cancel python3 "$G/check-zcall-tail-cancel.py"
+# Pure-tail zcall merge check: a `return zcall f(...)` site merges f's body at the source level, so
+# the wrapper's pre-optimization IR has no call to f and f's suspensions become the wrapper's. The
+# merge is invisible at run time, and the denied shapes (identity `@as`, `noinline`, a live errdefer,
+# a return type that differs from the callee's UserRet) must keep their call; the IR call edges are
+# the only evidence (work/gates/check-zcall-tail-inline.py).
+gate zcall-tail-inline python3 "$G/check-zcall-tail-inline.py"
 # Parameter-load placement check: a stored user parameter is materialized where its readers run. An
 # always-prologue load is the old baseline, not a correctness bug; a per-reader load that lands inside a
 # loop turns one load per drive into one per iteration. Both are invisible to the program's result, so the

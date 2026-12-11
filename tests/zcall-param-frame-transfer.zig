@@ -4,6 +4,11 @@
 // so the caller must not reload the stored values to fill argument positions after the label. The
 // `zcall-frame-transfer` gate asserts that shape on this case's pre-optimization IR, and the value
 // below proves the frame transfer survives the callee's suspension.
+//
+// The `@as` is an identity coercion, so Sema folds it and the AIR site is still a direct return.
+// At the source level it makes the site not the return's operand, which is what keeps this pin on
+// the ordinary `zcall` path: the pure-tail merge belongs to the plain `return zcall ...` spelling,
+// and a gate for the frame-transfer lowering must keep a call site to look at.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -18,7 +23,7 @@ zfn callee(a: u32, b: u32, c: u32) u32 {
 }
 
 zfn caller(a: u32, b: u32, c: u32) u32 {
-    return zcall callee(a, b, c);
+    return @as(u32, zcall callee(a, b, c));
 }
 
 pub fn main() !void {

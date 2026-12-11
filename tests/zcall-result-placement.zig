@@ -29,7 +29,10 @@ zfn two_reads(v: u32) u32 {
 }
 
 zfn direct_return(v: u32) u32 {
-    return zcall multi_yield(v);
+    // The identity coercion is folded by Sema, so the AIR site is still a direct return; at the
+    // source level it keeps the site off the pure-tail merge path, which is what leaves the
+    // `direct` placement with a site to report.
+    return @as(u32, zcall multi_yield(v));
 }
 
 zfn crossing(v: u32) u32 {

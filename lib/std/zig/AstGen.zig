@@ -86,11 +86,32 @@ const InnerError = error{ OutOfMemory, AnalysisFail };
 const ZFnScope = struct {
     is_zfn: bool,
     has_yield: bool,
+    /// `zfor` counts too: its condition emits implicit `zcall` sites and it carries `zcall`'s
+    /// placement rules, so the two families share the classification bit.
     has_call: bool,
+    /// z-dialect: whether a `zfor` was seen. A pure tail body cannot contain one: its condition
+    /// emits implicit `zcall` sites that are not source sites, and the tail test below would
+    /// otherwise have to count them (see `z_tail_zcall`).
+    has_zfor: bool = false,
     /// z-dialect: the first `@yield` node of this body. A `zfor` in a leaf reports the mix at the
     /// loop and names the earlier `@yield`, which is closer to both constructs than the function
     /// declaration the tail check would point at.
     first_yield_node: ?Ast.Node.Index = null,
+    /// z-dialect: source `zcall` sites emitted so far in this body. `zfor`'s implicit sites do
+    /// not pass through `noteZCall`, so this count is the source-site count by construction.
+    zcall_count: u32 = 0,
+    /// z-dialect: the source `zcall` site's ZIR ref and whether the site had no live plain defer
+    /// and no live errdefer. Compared against `final_ret_operand` at function exit to decide
+    /// `z_tail_zcall`.
+    tail_site: ?Zir.Inst.Ref = null,
+    tail_site_clean: bool = false,
+    /// z-dialect: operand of the most recently emitted `ret`, or null when that return has no
+    /// value operand on this axis (a bare `return`, `return error.X`, a `try`'s error arm, or the
+    /// implicit return at the end of a body). The tail test needs "the site is the ret operand",
+    /// not "the site is somewhere in the body": an intervening coercion, `try`, or result-location
+    /// store would keep the value from being the operand, and merging the callee body there
+    /// changes which reads the cancel guard would cut.
+    final_ret_operand: ?Zir.Inst.Ref = null,
 };
 /// z-dialect: the number of hidden zfn parameters appended to a zfn (task/frame/result).
 /// This is the single definition for the whole compiler: AstGen produces these parameters,
@@ -867,7 +888,7 @@ fn expr(gz: *GenZir, scope: *Scope, ri: ResultInfo, node: Ast.Node.Index) InnerE
         .call_comma,
         => {
             var buf: [1]Ast.Node.Index = undefined;
-            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, .call);
+            return callExpr(gz, scope, ri, .none, node, tree.fullCall(&buf, node).?, .call, null);
         },
 
         .z_call => return zCallExpr(gz, scope, ri, node),
@@ -4613,12 +4634,29 @@ fn fnDeclInner(
     try checkUsed(decl_gz, scope, params_scope);
 
     if (!body_gz.endsWithNoReturn()) {
+        astgen.noteZRetOperand(null);
+
         // As our last action before the return, "pop" the error trace if needed
         _ = try body_gz.addRestoreErrRetIndex(.ret, .always, decl_node);
 
         // Add implicit return at end of function.
         _ = try body_gz.addUnTok(.ret_implicit, .void_value, tree.lastToken(body_node));
     }
+
+    // z-dialect: the pure-tail fact. It is a source-body property, so it is decided once here and
+    // carried to Sema in the bits; the per-site type identity check happens there, because a
+    // generic instance's UserRet does not exist at AstGen time. "Final ret operand" is taken from
+    // the last `ret` emitted in this body: a site whose return is followed by another return in
+    // emission order is rejected, which is the conservative side of the same rule.
+    const z_tail_zcall = blk: {
+        if (!is_zfn) break :blk false;
+        const z_top = astgen.zfn_stack.items[z_scope_base];
+        if (z_top.has_yield or z_top.has_zfor or z_top.zcall_count != 1) break :blk false;
+        if (!z_top.tail_site_clean) break :blk false;
+        const site = z_top.tail_site orelse break :blk false;
+        const ret_operand = z_top.final_ret_operand orelse break :blk false;
+        break :blk ret_operand == site;
+    };
 
     const func_inst = try decl_gz.addFunc(.{
         .src_node = decl_node,
@@ -4637,6 +4675,7 @@ fn fnDeclInner(
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
         .is_zfn = is_zfn,
+        .is_z_tail_zcall = z_tail_zcall,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -5024,6 +5063,7 @@ fn testDecl(
 
     const block_result = try fullBodyExpr(&fn_block, &fn_block.base, .{ .rl = .none }, body_node, .normal);
     if (fn_block.isEmpty() or !fn_block.refIsNoReturn(block_result)) {
+        astgen.noteZRetOperand(null);
 
         // As our last action before the return, "pop" the error trace if needed
         _ = try fn_block.addRestoreErrRetIndex(.ret, .always, node);
@@ -6160,7 +6200,7 @@ fn tryExpr(
         var buf: [1]Ast.Node.Index = undefined;
         if (astgen.tree.fullCall(&buf, operand_node)) |full_call| {
             const res_ty: Zir.Inst.Ref = try ri.rl.resultType(parent_gz, operand_node) orelse .none;
-            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call, .call);
+            break :operand try callExpr(parent_gz, scope, operand_ri, res_ty, operand_node, full_call, .call, null);
         }
 
         // This could be a pointer or value depending on the `ri` parameter.
@@ -6178,6 +6218,7 @@ fn tryExpr(
         else => Zir.Inst.Tag.err_union_code,
     };
     const err_code = try else_scope.addUnNode(err_tag, operand, node);
+    astgen.noteZRetOperand(null);
     try genDefers(&else_scope, &fn_block.base, scope, .{ .both = err_code });
     try emitDbgStmt(&else_scope, try_lc);
     _ = try else_scope.addUnNode(.ret_node, err_code, node);
@@ -8380,6 +8421,7 @@ fn ret(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Inst.Ref
 
     const operand_node = tree.nodeData(node).opt_node.unwrap() orelse {
         // Returning a void value; skip error defers.
+        astgen.noteZRetOperand(null);
         try genDefers(gz, defer_outer, scope, .normal_only);
 
         // As our last action before the return, "pop" the error trace if needed
@@ -8395,6 +8437,7 @@ fn ret(gz: *GenZir, scope: *Scope, node: Ast.Node.Index) InnerError!Zir.Inst.Ref
         const ident_token = tree.nodeMainToken(operand_node) + 2;
         const err_name_str_index = try astgen.identAsString(ident_token);
         const defer_counts = countDefers(defer_outer, scope);
+        astgen.noteZRetOperand(null);
         if (!defer_counts.need_err_code) {
             try genDefers(gz, defer_outer, scope, .both_sans_err);
             try emitDbgStmt(gz, ret_lc);
@@ -10421,6 +10464,11 @@ fn callExpr(
     /// ZIR tag for the direct-callee case (`.call` normally; z-dialect `.z_call`
     /// for zcall expressions, which reuse the `Call` payload layout).
     direct_tag: Zir.Inst.Tag,
+    /// z-dialect: the call instruction's own ref, before `rvalue` may wrap it in an `as` node.
+    /// The pure-tail test compares `ret`'s operand against the *call*, and an enclosing `@as`
+    /// makes the returned value the coercion's ref instead; callers that do not need the
+    /// distinction pass null.
+    call_ref_out: ?*Zir.Inst.Ref,
 ) InnerError!Zir.Inst.Ref {
     const astgen = gz.astgen;
 
@@ -10524,6 +10572,7 @@ fn callExpr(
             });
         },
     }
+    if (call_ref_out) |out| out.* = call_inst;
     return rvalue(gz, ri, call_inst, node); // TODO function call with result location
 }
 
@@ -10567,6 +10616,7 @@ fn noteZFor(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
         return astgen.failNodeNotes(node, "zfn cannot mix zcall/zfor and @yield", .{}, &.{note});
     }
     top.has_call = true;
+    top.has_zfor = true;
 }
 
 /// z-dialect: registers `zcall`. It must be inside a zfn (compositor), otherwise it is rejected gracefully.
@@ -10574,6 +10624,16 @@ fn noteZCall(astgen: *AstGen, node: Ast.Node.Index) InnerError!void {
     const top = try zFnScopeTopOrFail(astgen, node, "zcall is not allowed outside a zfn");
     if (astgen.z_defer_depth > 0) return astgen.failNode(node, "zcall is not allowed in a defer or errdefer", .{});
     top.has_call = true;
+    top.zcall_count += 1;
+}
+
+/// z-dialect: remember the operand of a `ret` emitted into the current function body. Passing
+/// null marks a return whose operand is not a value ref (bare return, error return, error-path
+/// return, or the implicit return at the body's end), which keeps it from ever matching a site.
+fn noteZRetOperand(astgen: *AstGen, operand: ?Zir.Inst.Ref) void {
+    const top = astgen.zFnScopeTop() orelse return;
+    if (!top.is_zfn) return;
+    top.final_ret_operand = operand;
 }
 
 /// z-dialect: `@task()` must be inside any zfn (it reads the zfn task parameter; an ordinary fn has no
@@ -10639,13 +10699,14 @@ fn cloneZDefers(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
 /// (`abortCompilation`) when a recorded range was never spliced onto its site's cancel arm. The
 /// three layers therefore agree on the contract "no live plain defer -> no instruction -> no
 /// entry -> nothing to splice".
-fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!void {
+fn emitZDeferCleanup(gz: *GenZir, scope: *Scope) InnerError!ZBodyRange {
     const range = try cloneZDefers(gz, scope);
-    if (range.len == 0) return;
+    if (range.len == 0) return .{};
     _ = try gz.add(.{
         .tag = .z_defer_cleanup,
         .data = .{ .z_defer_cleanup = .{ .index = range.index, .len = range.len } },
     });
+    return range;
 }
 
 /// z-dialect: `zcall callee(args)`. The Ast is a single-node wrapper (.z_call{node = inner call}),
@@ -10671,10 +10732,18 @@ fn zCallExpr(
     // z-dialect: registers the compositor (must be inside a zfn; the mixing/empty checks live at the
     // fnDeclInner tail).
     try noteZCall(gz.astgen, node);
-    const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call);
+    var call_ref: Zir.Inst.Ref = .none;
+    const result = try callExpr(gz, scope, ri, .none, inner, full, .z_call, &call_ref);
     // z-dialect: cancel cleanup for the live plain defers at this site (Sema side-stores the clone
-    // range; the flat emitter splices it onto the cancel arm of this site's done path).
-    try emitZDeferCleanup(gz, scope);
+    // range; the flat emitter splices it onto the cancel arm of this site's done path). The clone's
+    // emptiness is reused as the plain half of the pure-tail test: the live set is the same walk
+    // `genDefers` performs, so asking it twice could drift from the cleanup the site actually gets.
+    const cleanup = try emitZDeferCleanup(gz, scope);
+    const fn_gz = gz.astgen.fn_block.?;
+    const defer_counts = countDefers(&fn_gz.base, scope);
+    const z_top = gz.astgen.zFnScopeTop().?;
+    z_top.tail_site = call_ref;
+    z_top.tail_site_clean = cleanup.len == 0 and !defer_counts.have_err;
     return result;
 }
 
@@ -12559,6 +12628,8 @@ const GenZir = struct {
             is_inferred_error: bool,
             is_noinline: bool,
             is_zfn: bool,
+            /// z-dialect: the body is a pure tail body (see `ZFnScope` and `Zir.Inst.FuncFancy.Bits`).
+            is_z_tail_zcall: bool = false,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12645,6 +12716,7 @@ const GenZir = struct {
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
                     .is_zfn = args.is_zfn,
+                    .z_tail_zcall = args.is_z_tail_zcall,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,
@@ -13705,8 +13777,14 @@ const GenZir = struct {
 
     fn addRet(gz: *GenZir, ri: ResultInfo, operand: Zir.Inst.Ref, node: Ast.Node.Index) !void {
         switch (ri.rl) {
-            .ptr => |ptr_res| _ = try gz.addUnNode(.ret_load, ptr_res.inst, node),
-            .coerced_ty => _ = try gz.addUnNode(.ret_node, operand, node),
+            .ptr => |ptr_res| {
+                gz.astgen.noteZRetOperand(ptr_res.inst);
+                _ = try gz.addUnNode(.ret_load, ptr_res.inst, node);
+            },
+            .coerced_ty => {
+                gz.astgen.noteZRetOperand(operand);
+                _ = try gz.addUnNode(.ret_node, operand, node);
+            },
             else => unreachable,
         }
     }

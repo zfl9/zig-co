@@ -4,6 +4,10 @@
 // counts, because a value assertion alone cannot tell a direct read from a spill that happens to
 // read back correctly.
 //
+// The identity `@as` keeps the site on the ordinary `zcall` path (Sema folds the coercion, so the
+// AIR shape is unchanged): a plain `return zcall idx(v)` is merged at the source level and the
+// operand read this case pins stops being an operand read.
+//
 // Expect: 42.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
@@ -20,7 +24,7 @@ zfn idx(v: u32) u32 {
 
 zfn operand_read(seed: u32) u32 {
     const v = seed + 1;
-    return zcall idx(v);
+    return @as(u32, zcall idx(v));
 }
 
 pub fn main() !void {

@@ -31,7 +31,10 @@ zfn store_arg(p: *u32) u32 {
 }
 
 zfn caller() u32 {
-    return zcall store_arg(&g);
+    // The identity coercion stays folded in AIR, so the site still delivers its result directly,
+    // while the source shape keeps the site off the pure-tail merge path: the argument transfer
+    // this case pins only happens when the site survives.
+    return @as(u32, zcall store_arg(&g));
 }
 
 const Shared = struct {
