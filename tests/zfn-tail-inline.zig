@@ -72,6 +72,7 @@ zfn exited_defer(v: u32) u32 {
 
 zfn eu_leaf(v: u32) error{OOM}!u32 {
     @yield();
+    if (v == 0) return error.OOM;
     return v + 1;
 }
 
@@ -145,6 +146,7 @@ zfn run(v: u32) u32 {
     const b = zcall top(v);
     const c = zcall exited_defer(v);
     const d = zcall eu_wrapper(v) catch 0;
+    const d_err = zcall eu_wrapper(0) catch 0;
     const e = zcall big_wrapper(v);
     const f = zcall live_errdefer(v) catch 0;
     const g = zcall widening_wrapper(v) catch 0;
@@ -153,7 +155,7 @@ zfn run(v: u32) u32 {
     const j = zcall noinline_wrapper(v);
     const k = zcall method_wrapper(.{ .base = v }, v);
     zcall void_wrapper(v);
-    return a + b + c + d + e.a + e.b + e.c + e.d + f + g + h + i + j + k;
+    return a + b + c + d + d_err + e.a + e.b + e.c + e.d + f + g + h + i + j + k;
 }
 
 pub fn main() !void {

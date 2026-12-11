@@ -426,7 +426,7 @@ store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`
   读 `frame_bytes=7132`、`zfn_insts=10590`、`zfn_blocks=3512`（pure-tail 形状整层合并）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  ⇒ 821 例 / 789 例有帧 / 1,453 帧，四组 19,286 B + padding 4,927 B = **24,213 B**（均帧 16.7 B）。
+  ⇒ 821 例 / 789 例有帧 / 1,453 帧，四组 19,290 B + padding 4,931 B = **24,221 B**（均帧 16.7 B）。
   读数在 `perf-baseline.md` §2.0 与 §3。
 - `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 9 例在两种模式下各
   **9/9 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel`／`zfn-tail-inline-ret-safe` 与六个
