@@ -15,7 +15,7 @@
 ## 0. 一句话模型
 
 `src/z_lowering` 把 **Sema 发出的、带 z 指令的 AIR 体**，就地改写成 **普通 AIR 体**：一个 zfn 变成
-一个使用 zfn ABI 的普通机器函数，一个含 `@resume`／`@cancel`／`@spawn` 的普通函数被就地展开。
+一个使用 zfn ABI 的普通机器函数，一个含 `@spawn`／`@resume`／`@cancel` 的普通函数被就地展开。
 改写分五段，**一条 zfn 体走全部五段，普通函数只走前两段**：
 
 ```

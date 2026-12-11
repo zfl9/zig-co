@@ -1130,10 +1130,12 @@ Ref 编码 bit31＝1 即指令号（先算术解码，勿猜）。
   `Type` 的规则约束：1:1 拼法优先，改了 handler 名就丢了“有同名 tag”这条线索。
 - **源级与 tag 分层**：关键字是 `zfn`／`zcall`／`zfor`；AST/ZIR/AIR tag 用 `z_*` 下划线形式（`.z_yield`、`.z_call`）。
   只有 tag 及其数据字段用 `z_call_*`（`z_call_count`、`z_call_inst`），源级调用图仍用 `zcall_edges`。
-- **tag 声明顺序按作用域分组**：`z_yield`／`z_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body），
-  然后 `z_spawn`／`z_resume`／`z_cancel`（`Air.isZAnyBodyTag`，任何 body）；ZIR 辅助类型随后
+- **tag 声明顺序按作用域分组**：`z_spawn`／`z_resume`／`z_cancel`（`Air.isZAnyBodyTag`，任何 body）与
+  `z_yield`／`z_call`／`z_task`（`Air.isZFnOnlyTag`，仅限 zfn body）各成一段，组间顺序不承载语义
+  （`Air.Inst.Tag` 的现有声明序是 zfn-only 段在前）；ZIR 辅助类型随后
   （`z_task_ty`／`z_resume_arg_ty`／`z_ctx_init_args_ty`／`z_defer_cleanup`）；pass 生成的
-  `z_label`／`z_br`／`z_cond_br`／`z_switch_br` 最后（`Air.isZInsertedTag`）。按 payload/打印器分组的 switch 臂保持组内序。
+  `z_label`／`z_br`／`z_cond_br`／`z_switch_br` 最后（`Air.isZInsertedTag`）。新 tag 放进自己那一段内部，
+  不插到别组中间；按 payload/打印器分组的 switch 臂保持组内序。
 - **常量跨文件单源**：`z_hidden_param_count` 定义在生产者 `AstGen.zig`（`pub`），其余文件从
   `std.zig.AstGen` 读取，同名字面量不得复写；`Type.isZFn`／`FuncType.is_zfn` 是唯一判别位，不另建旁表。
 

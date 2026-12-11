@@ -22,7 +22,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| `z-spec.md` ★ | **spec**：z 语言定义（`zfn`/`@yield`/`zcall`/`@spawn`/`@resume`/`@cancel`/`@Task`/`@task`）、`ZContext` 声明钩子、帧与 ABI、错误面、验收口径 |
+| `z-spec.md` ★ | **spec**：z 语言定义（`zfn`/`@spawn`/`@resume`/`@cancel`/`@yield`/`zcall`/`@task`/`@Task`）、`ZContext` 声明钩子、帧与 ABI、错误面、验收口径 |
 | `open-issues.md` ★ | **open 台账**：当前待办（症状/机理/修法/验收/回归钉）与当前水线；命令与口径见 `conventions.md` |
 | `closed-issues.md` ★ | **“不做”台账**：已评估、决定不做的方向与重开判据；已关闭实现的判词在 `z-spec.md`、源码注释与测试，本文不复制 |
 | `conventions.md` ★ | 工作规范：一次 bash 只做一种任务、kw-filter 口径、模式频率（日常 Debug / 里程碑 Release*）、合成 AIR 硬规则、命名规范（术语/后缀/失败通道）、ZIR 锁步、Agent 执行纪律 |

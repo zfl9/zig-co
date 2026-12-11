@@ -14,7 +14,7 @@
 | 词 | 指什么 |
 |---|---|
 | 纯尾 `zcall` | 站点是所在 body 最终 `ret` 的操作数（站点与 `ret` 之间没有值操作、分支、容器） |
-| 挂起类 z 元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel`／`@task` 是同步驱动原语，不产生挂起点 |
+| 挂起类 z 元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel` 是驱动原语，`@task` 是 zfn 内的 task 指针占位：四者都不产生挂起点 |
 | 纯尾体 | 唯一**挂起类** z 元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
 | 纯尾内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
 | `z_tail_zcall` | AstGen 对“这个 body 是纯尾体”的判定结果，随 `Zir.Inst.FuncFancy.Bits` 落地，供 Sema 读 |
@@ -101,8 +101,8 @@ inline_eligible(site) :=
 2. 该站点是 body 最终 `ret` 的操作数；
 3. **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描，见 §4.2）；
 4. 站点之前的同步代码不受限制——实参与上下文的预处理正是这类 body 的用途，也是它值得被内联的原因。
-   前缀里可以有 `@spawn`／`@resume`／`@cancel`／`@task`（同步驱动原语，`@task` 只是当前隐藏 task
-   指针参数的占位），它们不产生挂起点，也不与 `zcall`／`zfor` 构成分类混用；红线只有一条：不能再有
+   前缀里可以有 `@spawn`／`@resume`／`@cancel`（驱动原语）与 `@task`（当前隐藏 task 指针参数的
+   占位），它们都不产生挂起点，也不与 `zcall`／`zfor` 构成分类混用；红线只有一条：不能再有
    第二个挂起点。
 
 第 ⑤ 条是 Sema 侧的类型同一性：**两侧返回类型必须 `.eql`**。理由在 §5 前提 1：只要 `return` 处会
@@ -121,7 +121,7 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 
 **拼接不变量：** 判据 ① 与 ③ 合起来说的是“caller 在站点处不提供任何挂起类 z 元素，也不提供任何 defer
 逻辑”，所以内联是一个纯拼接：合并体的**挂起类** z 元素（`z_yield`／`z_call`）**种类与数量与 callee 完全
-相同**（caller 贡献 0，被替换的站点也不留）；同步前缀里的 `z_task`／`z_spawn`／`z_resume`／`z_cancel`
+相同**（caller 贡献 0，被替换的站点也不留）；同步前缀里的 `z_spawn`／`z_resume`／`z_cancel`／`z_task`
 不属于这条不变量，它们在合并体里照常各算一条。两者只在帧与结果落地上不同。这把“语义无变化”化简成
 一句可检验的话：*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的
 结果位置*；今天它只是跑在子帧里，结果由 callee 的 `ret` 直接写同一个位置。
@@ -145,7 +145,7 @@ callee 的帧收益不同：leaf 那一层（`pc`/`params`/`locals` + `child` �
 
 | 不变量 | 为什么成立 | 怎么测 |
 |---|---|---|
-| 挂起类 z 元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_task`／`z_spawn`／`z_resume`／`z_cancel` 另算 |
+| 挂起类 z 元素（`z_yield`／`z_call`）的种类与数量 = callee 的 | caller 贡献 0、站点被替换 | `z-inst-counts` 的 `z_yield`／`z_call` 逐 tag 对账；前缀的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 另算 |
 | 挂起点顺序 = callee 的 | 前缀无挂起 ⇒ 不参与 `plan.suspend_points` 编号 | `emit: … suspend_points=N` 与 pc 序 |
 | 切断目标重合 | 无后缀 ⇒ “切到合并体出口” ≡ “切到 callee 出口” + 那次 trivial hand-back | compositor callee 的取消路径钉子 |
 
@@ -333,7 +333,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   消失的是 callee 自己的 `pc`/`params`/`locals`，`child` 组的宽度（union）不变——两种形态各取一份。
 - `param-load`：`request` 的 5 个 def 消失（不再是独立 body 的参数），`read` 的 4 个不变。
 - z 普查（§4 拼接不变量）：内联后的 `read` 与 `request` 的**挂起类** tag（`z_yield`／`z_call`）逐 tag
-  相等；前缀自带的 `z_task`／`z_spawn`／`z_resume`／`z_cancel` 按自己的条数另计（合并体 = 前缀的这几项
+  相等；前缀自带的 `z_spawn`／`z_resume`／`z_cancel`／`z_task` 按自己的条数另计（合并体 = 前缀的这几项
   + callee 的挂起类 tag）。挂起类数量不同就是 merge 路径出了问题，而两个 body 的帧读数都会正常、看不出
   异常。
 - 挂起点顺序（§4.1 第二条不变量）：内联后的 `suspend_points` 与 callee 自己的逐项同序（前缀无挂起，

@@ -14,7 +14,7 @@
 
 | 词 | 定义 | 锚点 |
 |---|---|---|
-| `z dialect` | 本 fork 在官方 Zig 之上增加的语言扩展：新关键字、builtin 与配套类型／求值规则（`zfn`／`zcall`／`zfor`／`@spawn`／`@yield`／`@resume`／`@cancel`／`@task`／`@Task` 等）。它描述语言面，不指 lowering pass 或用户态驱动 | `docs/z-spec.md` §1；`src/AstGen.zig` 的 z token 分派 |
+| `z dialect` | 本 fork 在官方 Zig 之上增加的语言扩展：新关键字、builtin 与配套类型／求值规则（`zfn`／`@spawn`／`@resume`／`@cancel`／`@yield`／`zcall`／`zfor`／`@task`／`@Task` 等）。它描述语言面，不指 lowering pass 或用户态驱动 | `docs/z-spec.md` §1；`src/AstGen.zig` 的 z token 分派 |
 | `z coroutine` | 可自由挂起/恢复的执行模型（挂起点为 `zcall`／`@yield`）：由用户代码驱动、无自有栈的协程。编译器把 `zfn` lowering 为单个机器函数，状态放在显式帧中，恢复点由 pc／`switch` 分派；drive 在驱动者的普通栈上执行，挂起时不保存栈。源形态是 `zfn`，一次 `@spawn` 得到一个 task | `docs/z-spec.md` §1／§4；本表 `lowered zfn`／`frame`／`dispatch`／`z coroutine runtime` 行 |
 | `z primitive` | 模型对用户暴露的关键字与 builtin 集合；前端据此发 z instruction。`drive primitive` 是其中 `z_spawn`／`z_resume`／`z_cancel` 的语义子集，按 drive/segment 语义另立词条 | `docs/z-guide.md` §4；`Air.isZFrontendTag` |
 | `z coroutine ABI` | 围绕 z coroutine 的完整 ABI 契约：任务头布局与保留字段、`zfn ABI` 的隐藏参数与 `DriveStatus` 返回、`Result`／`ResumeArg` 载荷与终态，以及 root `ZContext` 的按名发现、校验与发布。`std.co` 只承载其中标准库侧的一部分 | `docs/z-spec.md` §1／§5；`Sema.getZTypes`；`TaskHead.resolve`；`lib/std/co.zig` |
@@ -50,7 +50,7 @@
 | zfn ABI | lowered zfn 的机器调用约定：隐藏参数尾（task/frame/result）与 `DriveStatus` 返回约定；它是 `z coroutine ABI` 中机器调用约定那一面。task 参数是 allocation base/head 指针，整条 zcall 链共用同一个 | `z_hidden_param_count` |
 | hidden regions（三区间） | 三个隐藏参数各自指向的字节区间：head（`[0, S)`）、frame（头之尾或 caller 的 `child` 槽）、result slot（root 的 `.done` 载荷或 caller 的结果槽）。ABI 的对齐／长度属性与“不声明 `noalias`”的裁定都以区间为单位：后端用这三个区间把对齐与长度重新声明到擦除后的参数上；不相交只在**访问**粒度成立，靠“状态只改 tag”与“不整块访问”两条不变量撑住 | `assertHiddenRegionsStayTyped` |
 | root zfn | `@spawn` 的目标 zfn；其 lowered zfn 由 `Task.entry` 指向 | `zirZSpawn` |
-| z instruction（z 指令） | 前端为 `z primitive` 发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_yield`/`z_call`/`z_spawn`/`z_resume`/`z_cancel`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
+| z instruction（z 指令） | 前端为 `z primitive` 发出的 AIR 指令，pass 的改写对象。pass 降低五个 frontend z instructions（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`）：drive/spawn 走 expansion 子阶段，yield/call 走 emitter；`z_task` 由 `lowerZTaskInst` 重写成 bitcast（不新增指令）；`z_task_ty` 是 ZIR 类型指令，不产生 AIR。body 里仍留下的即 unlowered z instruction（frontend z tags 由 `Air.isZFrontendTag` 判定）。不是汇编器伪操作 | `needsExpansionTag` / `Air.isZFrontendTag` / `Air.hasZTag` / `lowerZTaskInst` |
 | body tree（体树） | 对 Sema 原始体的递归扫描结果（纯读）：body 归属与挂起点表 | `BodyTree` |
 | insert / inserted | pass **插入**的 `z_label`/`z_br`/`z_cond_br`/`z_switch_br`（与 frontend z tag 相对：它们是留给后端的产物） | `Air.isZInsertedTag` |
 | segment（段） | 放置判据的单位：发射序 CFG 上**不穿任何挂起点**的一条执行路径。一个 drive 可以执行多个 segment（`zcall` callee 同步完成时），同一个 segment 也可以被循环执行多次。读与定义同 segment ⇔ **每一条** def→read 路径都不穿挂起点（即值不在任何挂起边上活跃）；定义在挂起点上时可用点是它的续点（它自己那次挂起不算），绕回定义重新执行的路径送的是新值、不算跨挂起。挂起点是**潜在**挂起：`zcall` 即使 callee 同步完成也切 segment；`@yield` 同时结束 segment 与 drive，`zcall` 只在 callee 返回 `yielded` 时结束 drive。与 drive 的分工：drive 是调用/频率单位，segment 是存活/放置单位 | `SuspensionGraph.classifyCrossing` / `SuspendCrossing.none` |

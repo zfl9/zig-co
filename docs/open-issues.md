@@ -101,12 +101,12 @@ caller 的返回类型 `.eql`（Sema 侧判）。
 `is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，内联后会在返回 error 值时跑）。⑤ 是类型
 同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，`error{OOM}!T` → `anyerror!T`），
 `ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，那类站点今天带 guard。站点之前的
-同步代码不受限制——实参与上下文预处理正是这类 body 的用途。前缀里可以有 `@spawn`／`@resume`／`@cancel`／
-`@task` 这些同步驱动原语（不产生挂起点，`@task` 只是当前隐藏 task 指针参数的占位），红线只有不能再有
+同步代码不受限制——实参与上下文预处理正是这类 body 的用途。前缀里可以有 `@spawn`／`@resume`／`@cancel`（驱动原语）与
+`@task`（当前隐藏 task 指针参数的占位），它们都不产生挂起点，红线只有不能再有
 第二个挂起点。
 
 **callee 形状不限的原因：** 站点是被**替换**掉的，不是与 callee 并存，所以合并体的挂起类 z 元素集合就是
-callee 的全部挂起类 z 元素（前缀的 `@spawn`／`@resume`／`@cancel`／`@task` 是同步驱动原语，照常留在
+callee 的全部挂起类 z 元素（前缀的 `@spawn`／`@resume`／`@cancel` 与 `@task` 都不产生挂起点，照常留在
 合并体里），而 callee 自己已通过 §1.1 的分类约束 ⇒ 不可能出现混用；**caller 的类变成 callee 的类**
 （leaf⇒leaf、compositor⇒compositor）。内联对 callee 透明：callee 的 body、帧类型与调用约定都不变，改写
 的是 caller 的 body；callee 自己的 lowered body 照旧发布，仍可作 `@spawn` 目标或被别的站点调用。两条工程

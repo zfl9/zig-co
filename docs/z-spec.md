@@ -63,12 +63,12 @@ zfn name(params) T { body }
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |
 |---|---|---|---|
-| @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
-| zcall | `zcall callee(args) -> T` | compositor 内 | 子帧内联的调用（callee 的帧进 caller 的 `child` 槽）；callee 返回任意 T |
-| zfor | `zfor (it) \|x\| { ... }` | compositor 内 | 可挂起迭代：每次条件求值发一条 `zcall` 驱动 `next`（`next` 必须是 zfn 且返回 optional）；不新增 ZIR tag，复用 `for_state`/`for_cond`/`for_capture` 与既有 `.z_call` 站点 |
 | @spawn | `@spawn(alloc, f, args[, init_args]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
+| @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
+| zcall | `zcall callee(args) -> T` | compositor 内 | 子帧内联的调用（callee 的帧进 caller 的 `child` 槽）；callee 返回任意 T |
+| zfor | `zfor (it) \|x\| { ... }` | compositor 内 | 可挂起迭代：每次条件求值发一条 `zcall` 驱动 `next`（`next` 必须是 zfn 且返回 optional）；不新增 ZIR tag，复用 `for_state`/`for_cond`/`for_capture` 与既有 `.z_call` 站点 |
 | @task | `@task() -> *@Task()` | **任意 zfn 内** | 拿当前 task 指针（取当前 lowered zfn 的 task 参数，pass 映射） |
 
 - `zfor` 的操作数与接收者正交：值操作数（非指针的迭代器值，含 `zfor (it)`、`zfor (make())`、
@@ -703,7 +703,7 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 
 > 与 `docs/conventions.md` §7 同源，语义侧重申分工边界。
 
-**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_yield`/`z_call`/`z_task`/`z_spawn`/`z_resume`/`z_cancel` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
+**分工**：`Sema` 只发类型正确的 `AIR` z 指令（`z_spawn`/`z_resume`/`z_cancel`/`z_yield`/`z_call`/`z_task` + 入口派发由 `z_lowering.zig` 用 `z_switch_br` 合成；跳转拼写 = `z_label`/`z_br`/`z_cond_br`/`z_switch_br`；pc 寻址只用稠密 `switch`，`z_labeladdr`/`z_indirectbr` 不在链路里），`frame` 布局/`spill`/`dispatch`/`driver` 全在 lowering pass（`src/z_lowering.zig` + `src/z_lowering/`）闭环；`Sema` 不展开控制流、不定帧版式。
 
 **命名/注释**：`z` 标记放在被限定的名词前（如 `getZContract`、`publishedTaskType`），关键字为 `zfn`/`zcall`/`zfor`，tag 保持 `z_*`；每处新增首行 `// z-dialect：` 段注（职责/时序/守卫原因）。`grep -rn "z-dialect\\|z_\\|isZFn" src/ lib/std` 即 `port` 补丁；lowering pass 只增不扩 `Sema`。
 

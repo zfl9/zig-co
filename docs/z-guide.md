@@ -117,14 +117,14 @@ pub const ZContext = struct {
 | 原语 | 可用位置 | 语义 |
 |---|---|---|
 | `zfn` | 容器内函数声明 | 可挂起函数；**必须**含 `@yield`、`zcall` 或 `zfor` ✓；**不**能 `@yield` 与 `zcall`/`zfor` 混用 ✓ |
-| `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
-| `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
-| `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
 | `@spawn(alloc, f, args[, init_args])` | 任意代码（普通 `fn` 亦可 ✓） | 分配 `Task` + 帧并驱动一次；失败（OOM）需自行处理 ✓；第 4 参是 `ZContext.init` 的实参元组 |
 | `@resume(t, arg)` | 任意代码 | 驱动一个**挂起中**（`.yielded`）的任务 ✓；**重复驱动终态任务是 UB** ✗ |
 | `@cancel(t, arg)` | 任意代码 | 置取消标志并驱动一次 ✓；前提：`t` 有效且不是当前 task 自己（自取消 = UB ✗），也不与其他 drive 未同步并发 ✗；`canceling` 已置位或终态任务 = no-op ✓（幂等，不追溯改判 ✓） |
-| `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
+| `@yield()` | `zfn` 内（非 comptime） | 挂起，返回到驱动；恢复后**返回** `ResumeArg` ✓ |
+| `zcall f(args)` | `zfn` 内（非 comptime） | 同栈调用另一个 `zfn` ✓；实参是**普通表达式** ✓；结果可跨挂起使用 ✓ |
+| `zfor (it) \|x\| { ... }` | `zfn` 内（非 comptime） | 驱动 `next` 是 `zfn` 的迭代器：条件处发 `zcall`，每轮可能挂起 ✓；普通 `for` 仍拒绝 zfn `next` ✓ |
 | `@task()` | `zfn` 内 | 取当前任务句柄 ✓（普通函数里用 ⇒ 编译错 ✓） |
+| `@Task()` | 任意代码 | 任务句柄类型 ✓（`t.state` ∈ `.spawning`/`.resuming`/`.yielded`/`.done`/`.canceled` ✓） |
 
 > **任务句柄的用户面边界** ✓：`@Task()` 是取**任务结构体类型**的内置接口，`@task()` 是取当前 zfn
 > 任务指针（`*@Task()`）的内置接口；嵌套 `zcall` 里 `@task()` 仍返回根任务，钉子
@@ -205,7 +205,7 @@ zfn session(ctx: *Ctx) u32 {
 **a) 语言层的“窄拒绝清单”** ✓（spec §5.2 ✓ —— 这三类是**有意**保留的拒绝 ✓）：
 
 * `defer` / `errdefer` **体内**挂起（`@yield`、`zcall` 或 `zfor`）✓；
-* **comptime 内**使用原语（`@yield`/`zcall`/`zfor`/`@spawn`/`@resume`/`@cancel`/`@task` ✓）；
+* **comptime 内**使用原语（`@spawn`/`@resume`/`@cancel`/`@yield`/`zcall`/`zfor`/`@task` ✓）；
 * **递归**（直接 ✓ 或间接 ✓）—— 指 `zcall` 链上的递归：调用点的子帧按值内联进父帧，环会让帧成为无限
   类型，所以前端在闭合环的那次调用上报错。`@spawn` 的递归（自 spawn / 互相 spawn）**不受此限** ✓：
   新 task 单独分配，发起 @spawn 的帧只存指针，环只是用户程序。
