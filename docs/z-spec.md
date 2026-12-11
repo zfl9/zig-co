@@ -332,6 +332,12 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
 - **result 指针由发起者提供**（spawn/resume/zcall 的 caller），callee 最终 return 时
   lowering 为 `result.* = value; return .done`（无 result 时传 null，跳过 store；
   内层 compositor 的取消臂不执行这条投递，见 §5.5 的「取消路径上的结果位置语义」条）
+- **结果投递沿用源 return 的 safety 判决**：源 `.ret_safe`（`Sema.analyzeRet` 按所在 block 的
+  `block.wantSafety()` 选定，含 `@setRuntimeSafety` scope）投递为 `.store_safe`；值静态为
+  `undefined` 且结果有运行期比特时，后端按安全模式填 `0xaa`（`-fvalgrind` 下同时 mark），与
+  普通函数 `airRet(..., safety=true)` 对结果槽的处理一致。`.ret` 仍是普通 `store`；共享退出尾的
+  两条 `.ret` 只携带 `DriveStatus`，看不到返回值，不是这条判决的落点。钉子：
+  `tests/zfn-ret-safe-fill.zig`（`mode-scope: safety-only`）。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 整数 0（入口 ✓，caller 可写），@yield/调用结果就绪后 = 该恢复点的稠密序号

@@ -1283,8 +1283,16 @@ fn emitBr(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
 /// the three ways that happened and stores only when it did not. A result with no runtime bits is
 /// the fourth shape and needs no store at all: `result_ptr` is null, the caller hands a null, and
 /// every reader names the type's one value.
+///
+/// The store, when there is one, carries the source return's safety decision: `Sema.analyzeRet`
+/// chose `.ret_safe` for a block that runs under runtime safety, including a scope narrowed by
+/// `@setRuntimeSafety`, so re-deriving the mode here would lose that scope. A statically
+/// `undefined` operand is then filled with `0xaa` by the backend, which is the same fill
+/// `airRet(..., safety=true)` performs for an ordinary function's result slot. The shared exit
+/// pair cannot carry it: its two `ret`s return the `DriveStatus`, not the user's value.
 fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const operand = InstView.dataAs(self.sema, inst, .un_op);
+    const source_tag = AirView.tagOf(self.sema, inst);
     // Four shapes reach a return, and only the last one stores. A `ret_load`'s composite went
     // through `ret_ptr`, which the prologue redirected at the caller's result location, so the
     // value is already in place. A `void` or zero-width result has no bytes: the driver reads
@@ -1294,7 +1302,7 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     // left is a value in hand -- a definition from an earlier segment, or a container's own
     // result, both reached as the read the rewrite placed here -- and that has to be stored.
     const needs_store = blk: {
-        if (AirView.tagOf(self.sema, inst) == .ret_load) break :blk false;
+        if (source_tag == .ret_load) break :blk false;
         if (!AirView.of(self.sema).typeOf(operand, &self.pt.zcu.intern_pool).hasRuntimeBits(self.pt.zcu)) break :blk false;
         const operand_inst = operand.toIndexAllowNone() orelse break :blk true;
         break :blk !self.tables.call_site_of.contains(operand_inst) and
@@ -1303,7 +1311,11 @@ fn emitRet(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     if (needs_store) {
         const result_ptr = self.result_ptr orelse
             return self.failures.refuse(FailureChannel.decodeAirFailure("body-walk-ret-result"));
-        const store = try self.writer.appendStore(result_ptr.ref, operand);
+        const store = switch (source_tag) {
+            .ret => try self.writer.appendStore(result_ptr.ref, operand),
+            .ret_safe => try self.writer.appendStoreSafe(result_ptr.ref, operand),
+            else => abortCompilation("a return that stores carries tag={s}", .{@tagName(source_tag)}),
+        };
         AirWriter.logAllocStore(self.sema, operand, .ret_store);
         try self.emitted_body.append(self.gpa, store);
     }

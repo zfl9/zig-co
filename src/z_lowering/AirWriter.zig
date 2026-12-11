@@ -100,6 +100,29 @@ pub fn appendSliceElemPtr(
 /// (an empty struct) the matching read is not, so this fails where the offending site is on the
 /// stack instead of inside the backend.
 pub fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendStoreTagged(lhs, rhs, .store);
+}
+
+/// The result delivery of a source return that ran under runtime safety. The tag is the whole
+/// difference from `appendStore`: for a statically `undefined` value the backend fills the
+/// destination with `0xaa` (and marks it under `-fvalgrind`) instead of leaving the bytes
+/// unconstrained, and every other value lowers to the same store. The safety decision belongs to
+/// the source tag this call is chosen from, never to a mode lookup here: the returned block may
+/// sit under `@setRuntimeSafety`, which a function-level mode query cannot see.
+pub fn appendStoreSafe(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu.SemaError!Air.Inst.Index {
+    return writer.appendStoreTagged(lhs, rhs, .store_safe);
+}
+
+fn appendStoreTagged(
+    writer: *AirWriter,
+    lhs: Air.Inst.Ref,
+    rhs: Air.Inst.Ref,
+    comptime tag: Air.Inst.Tag,
+) Zcu.SemaError!Air.Inst.Index {
+    switch (tag) {
+        .store, .store_safe => {},
+        else => @compileError("appendStoreTagged takes a store tag"),
+    }
     const zcu = writer.sema.pt.zcu;
     const pointee = AirView.of(writer.sema).typeOf(lhs, &zcu.intern_pool).childType(zcu);
     if (!pointee.hasRuntimeBits(zcu)) {
@@ -107,7 +130,7 @@ pub fn appendStore(writer: *AirWriter, lhs: Air.Inst.Ref, rhs: Air.Inst.Ref) Zcu
             @intFromEnum(lhs), @intFromEnum(pointee.toIntern()),
         });
     }
-    return writer.appendInst(.{ .tag = .store, .data = .{ .bin_op = .{
+    return writer.appendInst(.{ .tag = tag, .data = .{ .bin_op = .{
         .lhs = lhs,
         .rhs = rhs,
     } } });

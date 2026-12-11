@@ -56,10 +56,10 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 项 | 数 |
 |---|---|
 | 修改的上游文件 | **46** |
-| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,874 行） |
+| 新增文件 | **43**（`lib/std/co.zig` 167 行、`src/z_lowering.zig` 60 行、`src/z_lowering/` 41 个文件 25,884 行） |
 | 上游侵入 | **+6,566 / −371** |
-| 新增总量 | 26,101 + 6,566 = **32,667 行** |
-| lowering 占比 | (60 + 25,874) / 32,667 = **79.4%** |
+| 新增总量 | 26,111 + 6,566 = **32,677 行** |
+| lowering 占比 | (60 + 25,884) / 32,677 = **79.4%** |
 | 改写强度 | 371 / (6,566 + 371) = **5.3%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
@@ -67,7 +67,7 @@ lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFn
 
 有删除的文件 **31** 个，删除总计 371 行；其余 **15** 个文件是**纯加法**。
 
-读数时点：2026-12-11，上游 pin `e4cbd752`，源码 HEAD `375e707c`（本档提交前；`docs/` 不参与该 diff），树指纹 `b18b3005`，命令
+读数时点：2026-12-11，上游 pin `e4cbd752`，源码 HEAD `25259cf6`（本档提交前；`docs/` 不参与该 diff），树指纹 `3b874bb3`，命令
 （`work/fetch-upstream-baseline.sh` 先核对 pin，再跑同一条；排除项就是上面两笔非代码账）：
 
 ```sh

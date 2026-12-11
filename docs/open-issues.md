@@ -7,18 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### zfn 的 `ret_safe` 被折叠成普通结果 store，安全模式丢失 `0xaa` 填充
-
-**优先级：高。** 普通 fn 的 `ret_safe` 保持原样；差异只在 zfn 的结果投递。
-
-**当前状态：** 未修，无测试。`Emitter.emitRet` 把 `.ret`、`.ret_safe`、`.ret_load` 走同一条投递路径：有运行期结果且不是 call site 时发普通 `store` 到 `result` 指针，再 `z_br done`；最终退出是共享的两个 `.ret`。`EmittedBody.checkExitPair` 拒绝残留的 `.ret_safe`，所以该 tag 必须在这里被消费。
-
-**机理：** `Sema.analyzeRet` 在 `block.wantSafety()` 时选 `.ret_safe`。上游 `airRet(..., safety=true)` 在结果由 `ret_ptr` 承载时检查 operand 是否为 undefined：是则 `callMemSet(0xaa)` 填结果区，并在 valgrind 模式下通知。zfn 的用户结果不是函数返回槽，而是 `result: ?*T` 参数；`emitRet` 的普通 `store` 没有这层填充。普通值上 `store` 与 `store_safe` 生成相同 LLVM store，因此只有 `return undefined` 且结果有运行期比特时可观察。
-
-**边界：** `ret_load` 的结果已经在结果位置，不需要再 store，不属于本条。零位结果没有字节，也不触发。不要把 `checkExitPair` 放开；修的是结果投递，不是允许残留 `.ret_safe`。源 `.ret_safe` 已经是 `Sema.analyzeRet` 按所在 block 的 safety 做过的判决；修法必须沿用这个 tag，不能改用 `Sema.wantSafetyByMode` 重新判断，否则会丢掉 `@setRuntimeSafety` scope。
-
-**候选修法与验收：** 为 `AirWriter` 增加 `appendStoreSafe`（或等价 helper），`emitRet` 在源 tag 为 `.ret_safe` 且确实要 store 时发 `.store_safe`；不要把所有 pass 合成的 frame/spill store 都改成 `store_safe`。加一个 zfn 返回运行期 `undefined` 的用例；`tests/zst-empty-enum-uses.zig` 只覆盖零位，不覆盖本条。验收需要能在 IR 看到 `0xaa` 填充（或在 `-fvalgrind` 下看到 mark），并跑全量 `run-tests`/`run-reject`/`run-unit`/`gates`。
-
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
 **优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
@@ -489,9 +477,9 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `b18b30058ad9bb206780b669471265f8a12dbd44cb6f887b47947244101f56a4`
+指纹 `3b874bb336b29666b9c687cada4f33d9c61504e64814a2438ce699976a1b916f`
 （`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-11 flat-control 的 body 判据）：codegen 侧的 z 终止符规则以
+本水线（2026-12-11 zfn 结果投递的 safety 判决与 flat-control 的 body 判据）：codegen 侧的 z 终止符规则以
 `Air.getMainBody()` 的 body 身份为界——pass 的平坦主 body 走 `z_label` follower 规则，
 `Air.Legalize` 在 pass 之后追加的嵌套 source body（LLVM 后端只有 `int_from_float_safe` 两条
 `expand_*`）走上游 return，`is_zfn` 不再是判据；规则按它实际测的东西命名为 `hasZLabelFollower`
@@ -505,19 +493,23 @@ follower。上一条水线的 label-based `z_switch_br` 收口内容不变：ent
 与 loop switch head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`；cold hint
 记录到 case/else label，由 `airZLabel` 在该块入口消费。AIR 边界由
 `EmittedBody.assertZFnFlatControl`（pass 输出的 zfn 扁平 body 无 source control）与
-`AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`）双向守住。
+`AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`）双向守住。结果投递的 safety 判决同时成立：
+源 `.ret_safe` 在确实要 store 时投递 `.store_safe`（`AirWriter.appendStoreSafe`），值静态为
+`undefined` 时由后端在安全模式填 `0xaa`（`-fvalgrind` 下同时 mark）；`.ret` 仍是普通 `store`，
+安全判决取自源 tag（`@setRuntimeSafety` scope 保留），共享退出尾的两条 `.ret` 不是落点。钉子
+`tests/zfn-ret-safe-fill.zig`。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **817/817 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **818/818 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
 - 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
 - `-OReleaseFast`／`-OReleaseSmall`：本水线未跑（未跑不隐含通过）；最近一次读数在指纹
   `7c9d982f`（各 `814/814`、`147/147`，用 git 历史查）。
 
-上一指纹 `a602d734e555c53fe08c106b7046e45e80709fdd5cbbefb849d193ed9ea70f34`（同一条 body
-判据的第一版）：Debug `817/817`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的
+上一指纹 `b18b30058ad9bb206780b669471265f8a12dbd44cb6f887b47947244101f56a4`（同一条 body
+判据）：Debug `817/817`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的
 水线与过程归 git。
 
 未跑的面：`run-shape.sh`、`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
