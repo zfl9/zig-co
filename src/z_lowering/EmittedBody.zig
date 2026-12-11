@@ -89,7 +89,8 @@ fn collectBodyTargets(
     fallthrough_block: ?u32,
 ) !void {
     for (members) |inst| {
-        switch (AirView.tagOf(sema, inst)) {
+        const tag = AirView.tagOf(sema, inst);
+        switch (tag) {
             .z_br => {
                 const jump = InstView.payloadAs(sema, inst, .ty_pl_z_br);
                 return appendBranchTarget(label_block, jump.id, gpa, out);
@@ -112,12 +113,13 @@ fn collectBodyTargets(
             // The emitter rewrites every source control form into the label graph (see the doc
             // comment above). One surviving here means the emitted body does not match what this
             // graph assumes, and the fallthrough would answer for it with an edge the body does
-            // not have.
-            .br, .cond_br, .repeat, .switch_dispatch, .switch_br, .loop_switch_br => abortCompilation(
+            // not have. The boundary assert asks the same question of the same tags, so ask its
+            // predicate: a tag added to that set is refused here too, with no second list to keep
+            // in step.
+            else => if (TagSets.isSourceControl(tag)) abortCompilation(
                 "an emitted body still carries the source control instruction {s}",
-                .{@tagName(AirView.tagOf(sema, inst))},
+                .{@tagName(tag)},
             ),
-            else => {},
         }
     }
     if (fallthrough_block) |next_block| try out.append(gpa, next_block);
@@ -735,12 +737,17 @@ pub fn check(options: CheckOptions) FailureChannel.Error!void {
     return checker.verify();
 }
 
-/// Assert the flat-control boundary of a lowered zfn body: no source control-flow tag survives.
-/// The emitter rewrites containers (the `cond_br` and switch forms among them), `br`, `repeat` and
-/// `switch_dispatch` into the label graph, so one of them reaching this point means a body kind
-/// escaped the walk or an arm carried the instruction verbatim. The backend would then read a
-/// source body in a frame-shaped function, which is a miscompile rather than a rejection; abort
-/// instead.
+/// Assert the flat-control boundary of the body the pass emits: no source control-flow tag
+/// survives. The emitter rewrites containers (the `cond_br` and switch forms among them), `br`,
+/// `repeat` and `switch_dispatch` into the label graph, so one of them reaching this point means a
+/// body kind escaped the walk or an arm carried the instruction verbatim. The backend would then
+/// read a source body in a frame-shaped function, which is a miscompile rather than a rejection;
+/// abort instead.
+///
+/// The boundary is the pass's output. `Air.Legalize` runs later, at the codegen boundary, and its
+/// `expand_*` features may rewrite one instruction into a nested source body (the LLVM backend's
+/// `int_from_float_safe` does), so "the zfn body carries no source control" is not a property of
+/// the AIR codegen receives; the backend's follower rule asks for the flat main body instead.
 ///
 /// The scan is flat on purpose: a source container is itself the violation, so there is no child
 /// body to descend into. The lowered exit pair's native `ret`, `trap` and `unreach` are not source
