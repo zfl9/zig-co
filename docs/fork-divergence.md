@@ -60,7 +60,7 @@ git --git-dir=.git-upstream --work-tree=. diff 0.15.2 -U8 -- $UP -- <file>
 | 上游侵入 | **+6,566 / −371** |
 | 新增总量 | 26,101 + 6,566 = **32,667 行** |
 | lowering 占比 | (60 + 25,874) / 32,667 = **79.4%** |
-| 改写强度 | 371 / (6,566 + 371) = **5.4%** |
+| 改写强度 | 371 / (6,566 + 371) = **5.3%** |
 
 lowering pass 是门面加内部目录：`src/z_lowering.zig` 只重导 `lowerFnBody`，实现按职责放在
 `src/z_lowering/*.zig`，源码读取门通过 `lowering_sources` 把整个集合当作一个 pass 来索引。
