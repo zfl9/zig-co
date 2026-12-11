@@ -48,6 +48,10 @@ zfn name(params) T { body }
   - **完全无 z 元素 → 编译错**（无挂起点无意义；AstGen/ZIR 层扫描确认）
 - zcall 的 callee 必须是 zfn；普通 fn 调用用普通语法 `foo()`
   - callee 可为**限定名**或**方法**语法（`zcall ns.helper(v)` / `zcall obj.method(v)`）：receiver 作为**首个实参**传递，照常占用一个帧槽；callee 仍必须是 zfn
+- **纯尾 `zcall` 的站点合并（判据，不是诊断）**：body 的挂起类 z 元素恰好一条源码 `zcall`、该站点是
+  body 最终 `ret` 的操作数本身、且**站点处**没有 live plain defer 与 live errdefer 时，该站点在编译期把
+  callee 的 body 并入本函数，替换掉站点：没有子帧、没有参数副本、没有那次 call（展开规则与边界见 §5.2）。
+  不满足判据不是错误，只是走普通 `zcall`；本特性不新增任何诊断。
 
 > **zfn 内的 loop-switch dispatch（现行形状）**：`loop_switch_br` 进入 zfn 后被扁平化；lowering 的
 > head 把初始操作数存进 entry-zone stack 槽并开 label，随后用 label-based `z_switch_br` 派发，
@@ -266,7 +270,8 @@ Frame(f) = {
     child,     // zcall 子帧逻辑 union 单槽（帧内联，无动态分配；当年旧案：单字段 =
                // max child frame（按 `abiSize` 取最大，**等大保留先者** ⇒ 选择与候选顺序无关），
                // 槽的声明对齐取所有候选 `abiAlignment` 的最大；调用点内 bitcast 到各自 callee
-               // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃；布局对应旧 C 原型的 child union）
+               // 帧型（LLVM 零指令）；顺序 zcall 同时至多一个 child frame 活跃；布局对应旧 C 原型的 child union）。
+               // 纯尾合并的站点不产生 child 槽，也不产生参数槽（§5.2）
 };
 // 无 result 字段！结果由发起者提供的 result 指针承接（见 §1 §5.2 与 result 指针模型条）
 ```
@@ -511,6 +516,32 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
    (i) args 一次 vs 重传（上）；(ii) 析构由 defer 代（Zig 无构造语义，释放点一致）。
    dispatch/label/cancel/children-union 逐字同构（union 旧案同构）。）
 
+**纯尾站点的合并（现行）**：上表的 `return zcall f()` 站点在满足 §1.1 的形状判据时，**不发射 AIR
+`z_call`**，而是把 callee 的 body 就地并入 caller、替换该站点。判据分两半：
+
+- **形状（AstGen，源码级）**：① body 的挂起类 z 元素恰好一条源码 `zcall`——无 `@yield`、无 `zfor`
+  （`zfor` 的条件发隐式站点，且这些站点不是最终 `ret` 的操作数）；② 该站点是 body 最终 `ret` 的
+  **操作数本身**：站点与 `ret` 之间没有 coercion、`try`、块/容器或结果位置 store；identity 的 `@as`
+  也在此列（即使 Sema 后来把它折成恒等，源码形状仍不满足）；③ **站点处**的 live plain defer 与
+  live errdefer 均为空（按作用域链判，站点之前**已退出块**里的 defer 不算）；④ 站点之前的同步前缀
+  不受限，可以含 `@spawn`／`@resume`／`@cancel`／`@task`（它们不是挂起类元素）。
+- **类型同一性（Sema）**：callee 是 comptime 已知的直接调用（含方法语法；receiver 是普通实参）；
+  callee 的 UserRet 与 caller 的返回类型 `.eql`；callee 不是 `noinline`、不是变参；callee 的 UserRet
+  不含推断错误集（包括显式拼写指向另一个函数的推断集）；caller 自身没有活跃的推断错误集
+  （`fn_ret_ty_ies == null`）。
+
+合并后的 body 是“caller 的同步前缀 + callee 的 body 原样”：callee 的 `ret` 变成合并块的值，caller
+的 `ret` 把同一值写到同一结果位置。**挂起类 z 元素的种类与数量 = callee 的**（caller 贡献 0，站点被
+替换），所以 caller 的类变成 callee 的类；callee 自己的 lowered body 与帧定义不变，有消费者
+（`@spawn` 目标或别的未合并站点）时照旧发布。判据保证站点本来就在 `collectCallTails` 的
+`cancel_guard_elided` 里（continuation 是纯 return、无 cleanup child），因此取消切断（§5.5）与不合并
+时可观察等价：body 内部的切断点、顺序与 cleanup 集合不变，只是出口从 callee 的 `ret` 变成合并体的
+`ret`。
+
+**链式**：`F -> C -> D` 中 C 自己也是纯尾体时，合并后的 body 继续按同一判据内联到 D；判定按分析根独立
+进行，结论只由源码形状与类型同一性决定，不依赖优化档、缓存状态或分析顺序。callee 形状不限（leaf、
+compositor，站点数不限），因为站点是被替换而不是与 callee 并存。
+
 #### 5.3 leaf 的 @yield 展开
 1. 存自己 frame.pc = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`；地址按 `plan.suspend_points` 的顺序编）
 2. return .yielded（挂起，级联上浮到最近的 caller → … → resume/spawn 点）
@@ -622,6 +653,10 @@ cancel 的“切断”是一个**站点级**的契约，不是一个“函数级
 **一处容易读偏的地方**：上面第 4 条只保证“该位置里有值”，**不**保证那个值是本次调用的结果。
 所以 cleanup 里读它必须两义都接受（例如“已有值 → 照常清理；未变 → 清理上一次的”），把两者
 当作同一件事的代码在两个实现上会得到不同结果。
+
+**纯尾合并后的站点**：合并把 callee 的 body 放到 caller 的站点位置，guard 与 cleanup 集合随 body 原样
+保留；切断的目标从“callee 的 `ret` + caller 的尾巴”合并成“合并体的 `ret` + 合并体的尾巴”，二者由 §5.2
+的判据保证可观察等价。合并体里仍然存在的站点（来自 callee 的 compositor）按本节第 1–4 条各自切断。
 
 #### 5.6 state 流转总图
 ```

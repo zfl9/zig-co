@@ -77,85 +77,9 @@ pass 内正例。
 `tests/void-switch-ordinary.zig` 并从 `tests-bug/` 删除；`run-bug.sh` 不再包含该 exhibit，
 `gates.sh` 默认全量绿，且按 `port-checklist.md` §9 复核 pass 的折叠是否已冗余。
 
-### 纯尾 `zcall` 的站点内联（隐式判定）
-
-**主题：`frame.params` 优化面。** 本条与「no-crossing 用户参数改走机器实参」互补：本条消层，后者消每层剩余的槽／store／load；两者可以叠加。
-
-**现状：** 未实现。判定档在 `docs/discussions/2026-12-08-zcall-tail-inline.md`（读数、等价性论证、
-实现清单与踩坑）。内联点只能是 **Sema**：pass 只消费 AIR，看不到标记也不需要理解它；而且 callee
-的未-lowering AIR 在 pass 里不存在——`CallSite.decode` 必须先 `ensureFuncBodyUpToDate(callee)` 取
-帧类型才能定 child 槽，那一步已经把 callee 的 body 就地 lowering 成状态机。
-
-**裁定（用户裁定，2026-12-08）：** 判据放在 `zcall` 站点，由编译器**隐式、确定性**执行；不加
-关键字、不加内置函数，也不在注册处标记（否决理由见 `closed-issues.md` 的「在声明处标记 zfn 内联」
-条）。内联 = 把该站点 callee 的 body 并入 caller、消掉那条 `z_call`。
-
-**判据：** ① caller body 的**挂起类** z 元素（`zcall`、`zfor`、`@yield`）只有一条源码 `zcall`，无 `zfor`、无
-`@yield`（`zfor` 的隐式 `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数）；② 该站点是 body 最终
-`ret` 的操作数；③ **站点处**的 live plain defer 与 live errdefer 均为空（按作用域链判，不是整函数扫描）；
-④ callee 是 comptime 已知的直接调用（**形状不限**：leaf、compositor，站点数不限）；⑤ callee 的 UserRet 与
-caller 的返回类型 `.eql`（Sema 侧判）。
-
-①②③④ 是源码形状；③ 的两半性质不同：plain 的 live 为空等价于“该站点本来就在 `cancel_guard_elided` 里”
-（cleanup child ⇔ clone 非空），errdefer 的 live 为空是**语义必需**（有 live errdefer 时 continuation 带
-`is_non_err` 分支 ⇒ 今天 guard 保留 ⇒ 今天取消不跑 errdefer，内联后会在返回 error 值时跑）。⑤ 是类型
-同一性，不可省——只要 `return` 处会插一条 coercion（典型是错误集变宽，`error{OOM}!T` → `anyerror!T`），
-`ret` 的操作数就不是站点，`callTailShape` 落不到 `.direct_return`，那类站点今天带 guard。站点之前的
-同步代码不受限制——实参与上下文预处理正是这类 body 的用途。前缀里可以有 `@spawn`／`@resume`／`@cancel`（驱动原语）与
-`@task`（当前隐藏 task 指针参数的占位），它们都不产生挂起点，红线只有不能再有
-第二个挂起点。
-
-**callee 形状不限的原因：** 站点是被**替换**掉的，不是与 callee 并存，所以合并体的挂起类 z 元素集合就是
-callee 的全部挂起类 z 元素（前缀的 `@spawn`／`@resume`／`@cancel` 与 `@task` 都不产生挂起点，照常留在
-合并体里），而 callee 自己已通过 §1.1 的分类约束 ⇒ 不可能出现混用；**caller 的类变成 callee 的类**
-（leaf⇒leaf、compositor⇒compositor）。内联对 callee 透明：callee 的 body、帧类型与调用约定都不变，改写
-的是 caller 的 body；callee 自己的 lowered body 照旧发布，仍可作 `@spawn` 目标或被别的站点调用。两条工程
-注意：内联站点的 `recordZCallEdge` 必须保留（它使记录图成为帧嵌入图的超集，环检测与自递归尾 wrapper 的
-“recursive zfn” 诊断无需新逻辑）；`z_tail_zcall` 要跟着**当前正在分析的 body** 保存/恢复（inline 期间
-`sema.func_index`/`sema.code` 已是 callee 的），链式纯尾体因此会自然内联到不动点。判定按分析根独立进行：
-同一个 zfn 作为别的根时重新判定，结论只由源码形状与类型同一性决定。
-
-**等价性：** 内联是一个纯拼接，而且只**prepend**、不**append**：判据 ① 与 ③ 说的是 caller 在站点处不提供
-任何**挂起类** z 元素也不提供任何 defer 逻辑（后缀与 defer clone 都不存在）⇒ 合并体就是“caller 的同步
-前缀 + callee 的 body 原样”。因此**挂起类** z 元素（`z_yield`／`z_call`）的种类与数量与 callee 完全相同，
-挂起点顺序也相同；前缀的驱动原语不是挂起点，不参与 `suspend_points` 编号。“语义无变化”
-化简为*callee 的 body 在 caller 的帧里跑、实参绑定为 caller 的 SSA 值、结果交回 caller 的结果位置*，
-与今天跑在子帧里、结果由 callee 的 `ret` 写同一位置相比，只差帧与落地。这条语义义务靠**引用** pass 的
-既有裁定履行：满足判据的站点必然落进
-`PlanTables.collectCallTails` 的 `cancel_guard_elided`（`callTailShape` 得 `.direct_return`／
-`.zero_width_direct_return`，continuation 是纯 return，无 cleanup child），而 `z-spec.md` §5.5 步骤 4
-已授权该形状下 cut 与 no-cut 可观察等价；`.result` 投递意味着两侧写同一位置同一值。**这是证明上的借用，
-不是定义**：guard 省列与内联是两条独立轴
-（前者在仍存在的站点上省一条检查，后者删掉整层子帧与站点），各自有各自的收益，只是共享“该站点的
-取消切断在语义上是空的”这一个事实；因此源码级判据必须是 AIR 级省列判据的**子集**，由 probe 对账
-钉住（详见判定档 §5.1）。合并后 caller 的类变成 callee 的类（不混用）；pass 全部从 AIR tag 派生，
-不需要新输入，也不需要新 tag。
-
-**边界：** 多站点 caller 与“站点之后还有值操作”（结果投影）不放：前者撞 §1.1 的分类约束（合并体会同时
-有 `@yield` 与 `z_call`），后者不是等价变换（cut 会跳过的读与结果板 store 在内联后会执行）。站点处有
-live plain defer 也不放：它今天不在 `cancel_guard_elided` 里，内联后成立与否是一个新论证（合并体照常走
-正常退出、同一组 defer 跑一次，但要放弃“cleanup 读站点结果位置”这条现行语义）。要支持投影必须把站点
-边界结构化保留（一条新 AIR tag），不在本条内做。
-
-**候选修法与验收：** AstGen 记 `z_tail_zcall` 一个 bit（`Zir.Inst.FuncFancy.Bits` 的空位，`is_zfn` 旁）；
-③ 的两条 live 事实在站点处取（plain：让 `emitZDeferCleanup` 回报是否发出指令；errdefer：问一次作用域链的
-`genDefers` 错误面那一族）。站点计数只数源码 `zcall` 站点，`zfor` 的隐式 `zcall` 站点由“有无 `zfor`”
-独立排除（只靠站点计数会把它漏掉）。callee 形状不限 ⇒ 不需要发布 callee 的 shape bit。Sema 在 `expandZCall` 命中时
-走 `analyzeCall` 的既有 inline 路径、不发射 `z_call`，并修三处：`sema.fn_ret_ty` 用 callee 实例的 UserRet、
-`sema.z_last_zcall` 归零、尾随 `z_hidden_param_count` 个 undef 照旧传；另两条：内联站点的 `recordZCallEdge`
-保留（环检测不变），`z_tail_zcall` 跟着当前 body 保存/恢复（链式纯尾体内联到不动点）。收益是整层被内联的 callee body的
-`pc`/`params`/`locals` 与参数副本消失（leaf callee：本例 `frame-bytes` `read` 112 → 约 72、`session`
-128 → 约 88，参数 store 9 → 4；compositor callee：callee 自己的那三个字段消失，`child` union 宽度不变）。
-验收按 `frame-bytes` 的 `params`／`child` 组、`param-load` 计数与 `call-result-placement` 读数，不按墙钟；
-钉子见判定档 §9（正例、取消路径、UserRet 三形态 error union／大结构体／`void`、返回类型不一致与
-站点处 live errdefer 两个形状必须不内联、站点前已退出块的 `defer` 不阻止内联）。**本特性不新增诊断**：
-不满足判据只是不内联、走普通 `zcall` 路径，因此 `tests-reject/rej-zfn-inline.zig` 不变（`inline zfn`
-仍然非法——`cc = .inline` 会拿走内联必须保留的 runtime body）。落地时同批把判据写进 `z-spec.md`
-（§1.1 分类约束旁与 §5.2）。
-
 ### no-crossing 用户参数改走机器实参（减少每层 `frame.params` 落盘）
 
-**主题：`frame.params` 优化面。** 本条与「纯尾 `zcall` 的站点内联」互补：内联消层，本条消每层剩余的槽／store／load；两者可以叠加。
+**主题：`frame.params` 优化面。** 本条与已落地的纯尾 `zcall` 站点合并（`z-spec.md` §5.2）互补：合并消层，本条消每层剩余的槽／store／load；两者可以叠加。
 
 **术语：** `no-crossing` 指一个用户参数**只在 callee 的首次 drive 内被消费**（静态判据：以它的
 `.arg` 定义为源，每一个 reader 与它之间都没有挂起点跨越，`SuspendCrossing.none`）。判据是**流程上的
@@ -176,7 +100,7 @@ native target 混淆；`frame_slot` 这个拼法在源码里已被 `SpillAnalysi
 store 进 `children.c{k}.params`，callee 序言再按槽 load 回来（`CallSite.appendUserParamStores`、
 `TypeFacts.paramNeedsSlot`）。这份副本是跨 drive 恢复的持久状态，lower 侧消不掉。
 
-它是**参数开销的第二个杠杆**，与「纯尾 `zcall` 的站点内联」互补而不重叠：内联改的是**层数**（整个被
+它是**参数开销的第二个杠杆**，与纯尾 `zcall` 站点合并互补而不重叠：合并改的是**层数**（整个被
 内联体的传参路径消失——实参变成 caller 的 SSA 值，不再跨帧边界）；本条改的是**每层里哪些参数需要走
 `frame.params` 路径**（而不是机器实参路径）。两者叠起来的效果是：链路内联到一层，那一层里
 no-crossing 的参数也不再花钱。这也对应参数区（`params`）现在是帧里唯一还没被按需机制碰到的大
@@ -348,7 +272,7 @@ spawn 点报错。
 - **`@spawn` 前置条件**：`callee.cc == .zroot` **且** UserRet 与 Result eql（两条各自独立诊断）；
   预期 `rej-*` 首错漂移 ⇒ `annot` 门重钉。
 - **与纯尾内联正交**：`.zroot` 只标 task 入口角色，不改变 body 形状；被标记的 zfn 作为 caller 时，纯尾
-  `zcall` 的判定与内联照常发生（见「纯尾 `zcall` 的站点内联」条）。
+  `zcall` 的判定与内联照常发生（见 `z-spec.md` §5.2）。
 - **`zcall` 不看 cc**：`.zroot` 只标 task 入口资格，不限制这个 zfn 作为别的 zfn 的 callee；`zcall` 只
   按 callee 发布的 `ParamPassing` 事实决定实参走哪条通道（`.zroot` 的 callee 要有 erased 3 参入口，
   因此它的参数全是 `frame_arg`）。它的 lowered body 与帧照旧发布。
@@ -477,43 +401,44 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `3b874bb336b29666b9c687cada4f33d9c61504e64814a2438ce699976a1b916f`
-（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-11 zfn 结果投递的 safety 判决与 flat-control 的 body 判据）：codegen 侧的 z 终止符规则以
-`Air.getMainBody()` 的 body 身份为界——pass 的平坦主 body 走 `z_label` follower 规则，
-`Air.Legalize` 在 pass 之后追加的嵌套 source body（LLVM 后端只有 `int_from_float_safe` 两条
-`expand_*`）走上游 return，`is_zfn` 不再是判据；规则按它实际测的东西命名为 `hasZLabelFollower`
-（`true` 当平坦主 body 里的下一条指令是 `z_label`，终止符自己的 tag 不参与判断）。body 身份依赖
-的三条邻居写在各自的改动点：legalize 原位替换/追加子体（父列表顺序不变）、它是 pass 后唯一的
-AIR 重写、`setMainBody` 是 zfn 主 body 的最后写者；`legalizeFeatures` 注明新 `expand_*` 会注入
-嵌套 body。`EmittedBody.collectBodyTargets` 的拒绝臂改问 `TagSets.isSourceControl`；
-`branch-hints` 的 range 落点收窄到 switch 的 range-test 链（switch default 起、沿 `br i1` 的
-false 臂），不再收全函数的 `br i1` 目标；新增 `tests/zfn-trap-arm.zig` 钉住 `trap` 终止符的
-follower。上一条水线的 label-based `z_switch_br` 收口内容不变：entry PC dispatch、user switch
-与 loop switch head 统一为 `z_switch_br`，case/else 直接命名 case body 的 `z_label`；cold hint
-记录到 case/else label，由 `airZLabel` 在该块入口消费。AIR 边界由
-`EmittedBody.assertZFnFlatControl`（pass 输出的 zfn 扁平 body 无 source control）与
-`AirChecks.assertOrdinaryBodyClean`（普通 fn 无 `z_*`）双向守住。结果投递的 safety 判决同时成立：
-源 `.ret_safe` 在确实要 store 时投递 `.store_safe`（`AirWriter.appendStoreSafe`），值静态为
-`undefined` 时由后端在安全模式填 `0xaa`（`-fvalgrind` 下同时 mark）；`.ret` 仍是普通 `store`，
-安全判决取自源 tag（`@setRuntimeSafety` scope 保留），共享退出尾的两条 `.ret` 不是落点。钉子
-`tests/zfn-ret-safe-fill.zig`。
+指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-12 纯尾 `zcall` 站点合并）：`zcall` 站点在源码形状满足 §5.2 的纯尾判据、且
+callee 的 UserRet 与 caller 返回类型 `.eql` 时，Sema 把 callee 的 body 就地并入 caller，替换掉
+`z_call`：没有子帧、没有参数副本、没有那次 call。形状事实由 AstGen 的
+`Zir.Inst.FuncFancy.Bits.z_tail_zcall` 携带；Sema 的站点判定额外拒绝 `noinline`、变参、推断错误集
+（含显式拼写指向的推断集）、站点与 `ret` 之间有源码节点（含 identity `@as`）的形状。pass 与 AIR tag
+不变，callee 自己的 lowered body 与帧定义不变。钉子 `tests/zfn-tail-inline.zig`（leaf、链、已退出块
+的 defer、泛型、方法、三种 UserRet、error union、大聚合、void、identity `@as` 拒绝、`noinline` 拒绝、
+live errdefer 与类型变宽拒绝）与 `tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
+切断、live errdefer 的取消路径）；门 `zcall-tail-inline` 读优化前 IR 的 call edge。既有
+`zcall-param-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel-pure`／`zcall-result-placement`／
+`zcall-threadlocal-frozen-arg`／`zcall-operand-read-direct` 用 identity `@as` 把站点留在普通路径，
+继续钉 lowering 形状。判据与取舍见 `z-spec.md` §5.2 与
+`docs/discussions/2026-12-08-zcall-tail-inline.md` §10。
 当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **818/818 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **820/820 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
-- 结构门：`./work/gates.sh` **pass=60 red=0 skip=0**。
-- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑（未跑不隐含通过）；最近一次读数在指纹
-  `7c9d982f`（各 `814/814`、`147/147`，用 git 历史查）。
+- 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**（新增 `zcall-tail-inline`）。
+- 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`
+  读 `frame_bytes=7132`、`zfn_insts=10590`、`zfn_blocks=3512`（pure-tail 形状整层合并）。
+- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
+  ⇒ 820 例 / 788 例有帧 / 1,451 帧，四组 19,279 B + padding 4,921 B = **24,200 B**（均帧 16.7 B）。
+  读数在 `perf-baseline.md` §2.0 与 §3。
+- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 8 例在两种模式下各
+  **8/8 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel` 与六个改动过的 gate 钉子）。全量
+  Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
 
-上一指纹 `b18b30058ad9bb206780b669471265f8a12dbd44cb6f887b47947244101f56a4`（同一条 body
-判据）：Debug `817/817`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的
-水线与过程归 git。
+上一指纹 `3b874bb336b29666b9c687cada4f33d9c61504e64814a2438ce699976a1b916f`（zfn 结果投递的
+safety 判决与 flat-control 的 body 判据）：Debug `818/818`、`147/147`、`157/157`；结构门
+`60/0/0`；Release* 未跑。更早的水线与过程归 git。
 
-未跑的面：`run-shape.sh`、`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、
-帧字节与放置仪器，以及按需的 `check-c-opt-flags.sh`。本主题不改变帧版式与放置计数；这些模式的
-最近读数在指纹 `07f25890`／`4cabff5e`，用 git 历史查。
+未跑的面：`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、放置仪器
+（`call-result-placement`／`param-load`／`register-value-placement` 的全量汇总），以及按需的
+`check-c-opt-flags.sh`。新钉子的 `frame-bytes` 读数在
+`docs/discussions/2026-12-08-zcall-tail-inline.md` §10.7；全量帧字节已按上条重测，放置仪器的最近
+读数在指纹 `07f25890`／`4cabff5e`，用 git 历史查。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

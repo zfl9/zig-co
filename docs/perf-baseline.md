@@ -25,8 +25,8 @@
 
 | 问题 | 最近一次读数 | 水线与口径 |
 |---|---|---|
-| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7272／11682／4321** | 2026-12-06，`36f10d75`，156 例，Debug，`shape-matrix.py metrics`；与 2026-12-05（`d254d1bb`）逐项相同。`zfn_insts` 高于更早的 10498 是 zfn 调试记录（每条记录占一条 AIR 指令），不是运行时指令。本行只报当前总量 |
-| 全量 `tests/` 帧字节 | **23,316 B**（808 例语料／776 例有帧／1,420 帧，四组 18,491＋padding 4,825；均帧 16.4 B） | 2026-12-06，`36f10d75`，Debug，逐例 `--debug-log z_lowering`；`locals` 含合并后的 spill 槽。用例数或语料变化后不可与旧合计直接相减 |
+| 156 形状矩阵 `frame_bytes`／`zfn_insts`／`zfn_blocks` | **7132／10590／3512** | 2026-12-12，`d22e4eb5`，156 例，Debug，`shape-matrix.py metrics`。相较低水线 `36f10d75` 的 7272／11682／4321，差值来自 `tail-return--*` 的纯尾站点合并（整层 body 不再成为独立 zfn）；其余形状未变 |
+| 全量 `tests/` 帧字节 | **24,200 B**（820 例语料／788 例有帧／1,451 帧，四组 19,279＋padding 4,921；均帧 16.7 B） | 2026-12-12，`d22e4eb5`，Debug，逐例 `--debug-log z_lowering`；`locals` 含合并后的 spill 槽。语料较 808 例多两个纯尾测试，不可与旧合计直接相减 |
 | 每任务请求字节（头＋帧＋size-class） | **41.33／57.04（二次幂）／56.28（glibc）** | 2026-12-06，`36f10d75`，1,420 帧；头 `alloc_align` 已落地为 u16。与 2026-11-06 的 647 例口径不同，不能直接相减 |
 | 宽体 `zfn` 编译时间（仅这两个形状） | arms-400 **2.79／3.16 s**；seq-400 **2.82／2.88 s** | 2026-10-18，`1fc4a77b`；全新 cache、`-fno-emit-bin`，同形 ordinary 对照约 2.53 s |
 | 直接 `zcall` 的 caller 形状 | **AIR 57 条／513 B，优化前 IR 24 条** | 2026-11-08，`93edc616`，`tests/zcall-param-frame-transfer.zig`；修前快照见 §2.12／§2.20 |
@@ -162,6 +162,7 @@ ReleaseSmall 与 `-OReleaseFast -fstrip` 各 804/808，三条真红已经进入 
 | `6628696b` spawn 展开审计改读跨挂起 | 12426（Δ0） | 10.8 | 未复跑 | 未复跑 | 该审计只决定是否 abort；15 个展开 body 读到的 off-frame 值为 0 |
 | `decce64a` 直投 store 接受常量地址 | 13030（Δ0） | 10.9 | 未复跑 | 未复跑 | 恰好一例 stack→direct；全局钉 direct、threadlocal 钉 stack |
 | 帧组收成 `locals`＋`register-value-placement` | 13030（Δ0） | 10.9 | 未复跑 | 未复跑 | 记账口径统一；`locals` 4898＝3509＋1389，帧逐例 Δ0 |
+| 纯尾 `zcall` 站点合并（`d22e4eb5`） | 7132（相对 §2.0 上一行 −146 B） | 45.7 | 10590 合计（−1092） | 3512 合计（−809） | `tail-return--*` 的 callee body 并入 caller：没有 child 槽、参数副本与那次 call；全量语料 24,200 B／1,451 帧（均 16.7），与矩阵不同仪器，不可直接相减 |
 
 ## 4. 诚实边界
 

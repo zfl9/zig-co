@@ -358,3 +358,92 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   防止将来的投递改动让等价性论证静默失效。返回类型不一致（如 `error{OOM}!T` → `anyerror!T`）的
   形状也留一例，钉第 ⑤ 条——它必须**不内联**而不是内联后改语义。
 - `tests-reject/rej-zfn-inline.zig` 不变：本特性不新增诊断，非授权形状只走普通路径。
+
+## 10. 落地形状：判据的最终边界与取舍
+
+本节记录实现时补齐、但本文前面没有写死的边界。判据的权威表述在 `z-spec.md` §5.2；这里说明为什么
+是这些边界，以及拒绝过的替代形状。
+
+### 10.1 在文档判据之外额外拒绝的形状
+
+| 形状 | 为什么拒绝 | 代价 / 重开判据 |
+|---|---|---|
+| callee 声明 `noinline` | `noinline zfn` 是 AstGen 允许的声明（zfn 只禁 `inline`/`export`）。Sema 的既有 inline 路径对 `noinline` 直接报错，而站点合并就是一次源码级 inline；绕过该检查会让用户的指令失效。 | 这类站点走普通 `zcall`，参数副本与子帧保留。若语料出现必须合并的 `noinline` 纯尾站点，先裁定“zfn 的 `noinline` 是否只约束 LLVM”，再决定是否在合并路径里豁免。 |
+| callee 是变参 | 上游 inline 路径拒绝变参调用；zfn 变参没有语料，合并路径没有为此开新论证。 | 同上。 |
+| callee UserRet 含推断错误集 | 合并路径把 `sema.fn_ret_ty_ies` 置空，callee body 的错误无法写进它自己的推断集；而推断集的身份是 per-function，两个函数的推断集不会 `.eql`。显式拼写指向另一个函数的推断集也在此列。 | 推断集的纯尾 wrapper 走普通路径。若某天要用，需要先让合并路径携带 callee 的 IES owner（ad-hoc 集或 shadow），那是新的错误集所有权论证。 |
+| caller 自身有活跃的推断错误集 | 与上一条同一所有权问题：合并体在 caller 的 Sema 里分析，错误会落进 caller 的 set，但判据要求两侧类型完全同一，推断集永远不满足；显式拒绝让边界可读。 | 同上。 |
+
+`noinline` 与变参是**声明面**的额外条件，不是“类型同一性”的一部分；它们放在
+`z_inline_possible`（站点可行性）里，所以 `z_tail_zcall` 位仍如实描述源码形状。
+
+### 10.2 判据保持源码形状，不追 AIR 折后的形状
+
+`@as(u32, zcall f())` 在 Sema 里是恒等 coercion（`zirAs` 返回操作数），AIR 的 `ret` 操作数就是
+`z_call`；如果按 AIR 形状判，它应当合并。落地方案**不合并**：判据在 AstGen 看源码节点，站点与
+`return` 之间出现任何节点（包括 identity `@as`）都不满足“站点是 `ret` 的操作数本身”。理由有三条：
+
+1. 判据不依赖 coercion 是否恒等、类型布局或读者计数，任何优化档、任何数据类型下判决相同；
+2. 现有 pass 侧的 `direct_return` guard 省列门需要继续看到这类站点（`tests/zcall-tail-cancel-pure`
+   等用 identity `@as` 把站点留在普通路径），源码判据与 AIR 判据的重合面因此可测；
+3. 恒等 coercion 的收益只是多合一层，拒绝它没有语义代价，只有性能上的保守。
+
+**这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
+值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
+`ret` 的操作数恰好也是这个 `as`，`z_tail_zcall` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
+写进 `call_ref_out`；`tests/zfn-tail-inline.zig` 的 `coerced_tail` 与门 `zcall-tail-inline` 钉住
+“identity `@as` 不合并”。
+
+### 10.3 泛型与方法
+
+- **泛型 callee**：`z_inline_possible` 必须在参数分析**之前**为真，才能把 comptime 实参写进
+  `generic_inst_map`，供 `evalZFnUserRetType` 求实例的 UserRet。即使最终的 `.eql` 判定失败，这份
+  map 也只影响泛型形参/返回类型的求值（运行路径仍按 `args` 建实例），不会改变合法程序的行为。
+- **方法语法**：receiver 是 `args_info` 的 bound arg，`analyzeCall` 的 inline 路径照常把它映射到
+  首个形参；站点合并不需要额外分支。`tests/zfn-tail-inline.zig` 的 `method_wrapper` 钉住这一点。
+
+### 10.4 状态信号与嵌套
+
+- `sema.z_tail_zcall` 与 `code`/`func_index`/`fn_ret_ty` 同批保存和恢复：被合并的 callee 自己若是纯尾体，
+  它的站点必须在同一 Sema 里继续合并（链式到不动点）。
+- `z_site_inlined`/`z_inline_user_ret` 在 **body 分析之后**才置位，而不是在判定点。嵌套站点会保存并
+  恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。
+- `expandZCall` 在合并后清空 `z_last_zcall`/`z_last_zcall_func`：站点没有 `z_call`，后续 cleanup
+  指令不得挂到一个不存在的站点上。
+
+### 10.5 没有实现的拼接自检
+
+§7 第 11 条的可选自检（对 `child_block.instructions` 与合并后新增指令做逐 z tag 对账）没有落地。
+原因不是成本，而是**对账对象不可靠**：`resolveAnalyzedBlock` 在需要运行时 block 时把子 body 放进
+`air_extra` 的 `Air.Block`/`Air.DbgInlineBlock` 载荷，父 `block.instructions` 只多一条容器指令；只数
+父列表会把“子体在载荷里”误报成“merge 丢了 z tag”。要做对，需要沿 body tree 走嵌套体，那是
+`BodyTree`/`factors` 已有的能力，但会把这次改动扩到 pass 的审计面。当前证据链是：
+
+- `tests/zfn-tail-inline*.zig` 的值、错误、取消与 defer 断言；
+- 门 `zcall-tail-inline` 的 IR call-edge 对账；
+- 门 `zcall-tail-cancel` 仍覆盖 pass 的 `direct_return` 省列（identity `@as` 留下的站点）；
+- `frame-bytes` 读数显示合并体没有 child 槽、拒绝形状仍有 child 槽。
+
+重开判据：出现一次 merge 路径多插/少插 z 指令而上述测试全部通过的形状；那时把自检做成沿 body tree
+的普查，而不是数顶层列表。
+
+### 10.6 旧钉子的调整
+
+`zcall-param-frame-transfer`、`zcall-pc-store`、`zcall-tail-cancel-pure`、`zcall-result-placement`、
+`zcall-threadlocal-frozen-arg`、`zcall-operand-read-direct` 原来直接写 `return zcall ...`，正是本特性
+要合并的形状。合并后这些门看不到原来的 call/guard/参数传递，因此钉子改成 identity
+`@as(T, zcall ...)`：Sema 仍把它折成直接 return，AIR 形状不变，但源码判据不满足，站点留在普通路径。
+这是**测试形状**的调整，不是产品行为的变化；门要测的 lowering 形状没有变。
+
+### 10.7 读数
+
+`tests/zfn-tail-inline.zig`（Debug，`--debug-log z_lowering`，`frame-bytes.py`，指纹见提交的
+`build/stage3/.source-stamp`）：
+
+- 合并后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
+  `live_errdefer`/`widening_wrapper`：`pc=1 params=4 locals=0 child=8 total=16`。差值是子帧槽；
+  跨挂起的 callee 参数变成 caller 自己的 param 槽（同样的 4 B），参数副本与调用消失。
+- `run` 自身不是纯尾体，它的 12 个站点全部保留；帧是 `pc=1 params=4 locals=52 child=16 total=80`。
+  `child` 16 B 是这些未合并 callee 帧的最大者，`locals` 52 B 来自 `run` 自己与合并体带进来的局部量。
+  合并后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
+- 本语料没有事件循环 `read/session` 那种“每层参数副本”形状；本文 §1 的 `112 → 72` 是设计估算，
+  不是本测试的读数。当前可复现读数按上面的 `frame-bytes` 命令取。
