@@ -350,6 +350,11 @@ body 发 `.arg` 的判据同源。声明运行期参数 = 实例 `FuncType.param
   普通函数 `airRet(..., safety=true)` 对结果槽的处理一致。`.ret` 仍是普通 `store`；共享退出尾的
   两条 `.ret` 只携带 `DriveStatus`，看不到返回值，不是这条判决的落点。钉子：
   `tests/zfn-ret-safe-fill.zig`（`mode-scope: safety-only`）。
+  **纯尾合并的站点没有自己的 `ret` 投递**：合并后执行 store 的是 caller 的 `ret`，所以 safety
+  判决取 caller 的 `block.wantSafety()`，callee 的 `@setRuntimeSafety` 只覆盖合并后的 body 内部。
+  defined 值没有可观察差异；`undefined` 的 fill 归属钉在
+  `tests/zfn-tail-inline-ret-safe.zig`（caller safety-off + callee safety-on：合并后 slot 保持
+  poison，而非合并的 twin 由 callee 的 `ret` 填 `0xaa`；该形状在 ReleaseFast/Small 同样成立）。
 - 入口 dispatch：**恒稠密 `z_switch_br(frame.pc)`**（LLVM 层是 `switch`；无首入分支、零特殊技巧；`blockaddress` 与
   `indirectbr` 均为 0 ✓ —— 与 §1 §3 的帧草图一致，门见 `work/gates/check-dispatch-shape.py`）；
   pc 初始化/重置 = 0（entry label 的逻辑地址 ✓，caller 直接写），@yield/调用结果就绪后 = 该恢复点 label 的逻辑地址（`suspend_ordinal + 1`）

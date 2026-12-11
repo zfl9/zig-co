@@ -447,3 +447,20 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
   合并后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
 - 本语料没有事件循环 `read/session` 那种“每层参数副本”形状；本文 §1 的 `112 → 72` 是设计估算，
   不是本测试的读数。当前可复现读数按上面的 `frame-bytes` 命令取。
+
+### 10.8 结果 store 的 safety 归属
+
+合并把 callee 的 `ret` 变成合并块的值，真正写结果位置的是 **caller 的 `ret`**。因此 `undefined`
+结果的 safety fill 取 caller 的 `block.wantSafety()`：callee 的 `@setRuntimeSafety` 只覆盖合并后的
+body 内部，不再拥有那条 store。defined 值没有可观察差异；`undefined` 的读取本来就是 UB，fill 是
+store 所在 return 的调试属性。
+
+这是 §5 等价性表述需要补的一句：可观察行为相同的前提是 **defined 值**；`undefined` 的 fill 归属
+随 store 的 return 走。钉子 `tests/zfn-tail-inline-ret-safe.zig`：
+wrapper 是 safety-off、leaf 是 safety-on，合并后 slot 保持 poison；非合并的 twin
+`tests/zfn-ret-safe-fill.zig` 由 leaf 的 `ret` 填 `0xaa`。
+
+替代方案（把 callee 的 safety 判决 OR 进 caller 的 `ret`，或给 `br` 加 safety 位）没有采用：前者会把
+caller 的 `@setRuntimeSafety(false)` 覆盖掉，后者需要给 merge 路径加新标记，而收益只是给 UB 值的
+调试填充换一个 owner。重开判据：出现 defined 值上的 fill 差异，或用户裁定 fill 必须跟随 callee 的
+source return。

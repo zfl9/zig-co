@@ -409,8 +409,9 @@ callee 的 UserRet 与 caller 返回类型 `.eql` 时，Sema 把 callee 的 body
 （含显式拼写指向的推断集）、站点与 `ret` 之间有源码节点（含 identity `@as`）的形状。pass 与 AIR tag
 不变，callee 自己的 lowered body 与帧定义不变。钉子 `tests/zfn-tail-inline.zig`（leaf、链、已退出块
 的 defer、泛型、方法、三种 UserRet、error union、大聚合、void、identity `@as` 拒绝、`noinline` 拒绝、
-live errdefer 与类型变宽拒绝）与 `tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
-切断、live errdefer 的取消路径）；门 `zcall-tail-inline` 读优化前 IR 的 call edge。既有
+live errdefer 与类型变宽拒绝）、`tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
+切断、live errdefer 的取消路径）与 `tests/zfn-tail-inline-ret-safe.zig`（合并后的结果
+store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope）；门 `zcall-tail-inline` 读优化前 IR 的 call edge。既有
 `zcall-param-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel-pure`／`zcall-result-placement`／
 `zcall-threadlocal-frozen-arg`／`zcall-operand-read-direct` 用 identity `@as` 把站点留在普通路径，
 继续钉 lowering 形状。判据与取舍见 `z-spec.md` §5.2 与
@@ -419,17 +420,17 @@ live errdefer 与类型变宽拒绝）与 `tests/zfn-tail-inline-cancel.zig`（l
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **820/820 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **821/821 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**（新增 `zcall-tail-inline`）。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`
   读 `frame_bytes=7132`、`zfn_insts=10590`、`zfn_blocks=3512`（pure-tail 形状整层合并）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  ⇒ 820 例 / 788 例有帧 / 1,451 帧，四组 19,279 B + padding 4,921 B = **24,200 B**（均帧 16.7 B）。
+  ⇒ 821 例 / 789 例有帧 / 1,453 帧，四组 19,286 B + padding 4,927 B = **24,213 B**（均帧 16.7 B）。
   读数在 `perf-baseline.md` §2.0 与 §3。
-- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 8 例在两种模式下各
-  **8/8 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel` 与六个改动过的 gate 钉子）。全量
-  Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
+- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 9 例在两种模式下各
+  **9/9 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel`／`zfn-tail-inline-ret-safe` 与六个
+  改动过的 gate 钉子）。全量 Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
 
 上一指纹 `3b874bb336b29666b9c687cada4f33d9c61504e64814a2438ce699976a1b916f`（zfn 结果投递的
 safety 判决与 flat-control 的 body 判据）：Debug `818/818`、`147/147`、`157/157`；结构门
