@@ -108,7 +108,8 @@ entry domain，未改 `src/`。
 - `Emitter.emitCancelGuard`、`.cold` 分支、`cleanup_bodies_spliced`：真实 cancel arm 的
   合成与接线审计。
 - `PlanTables.cancel_guard_elided`、`collectCallTails` 的 cleanup child 检查：guard 是否可省
-  的语义判决。
+  的语义判决。cleanup child 存在时 guard 必须保留；只有无 cleanup 且 continuation 是纯
+  return 的站点才省略。普通 child 化不改变这个判决，也不改变 `.cold` 分支或 tail cut。
 - `PlanSession`/`FlatPlan` 的“cleanup 没有普通 join”：cleanup 走 done exit，不能伪装成
   普通 fall-through body。
 - `BodyPipeline` 的 cleanup splice 计数：wiring contract；可改名/泛化，但不要在没有等价
@@ -145,9 +146,11 @@ entry domain，未改 `src/`。
 - 结果位置测试保持 forwarded=6、computed=调用前值；cleanup load 不跨 zcall 提升。
 
 **风险与决策点。**
-- 最大的实际风险不是语义，而是 load 分组变化：删除 cleanup entry 优化可能增加 load 数量，
-  需要按 `check-param-load`/`check-value-container-load` 的读数决定是否引入通用 body-entry
-  load。先保证正确性，再决定优化。
+- 最大的实际风险不是语义，而是 load 分组变化：cancel guard 省略、`.cold` 分支和 cleanup
+  splice 不受影响；可能变化的是 cleanup entry load / 参数 entry-load 复用这一项。删除
+  cleanup entry 优化可能增加 load 数量，需要按 `check-param-load` /
+  `check-value-container-load` 的读数决定是否引入通用 body-entry load。先保证正确性，再决定
+  优化。
 - `z_call` 不能加入 `body_container`；`body_host` 是独立集合。否则会错误分配 join label
   或让 source-control 审计把 zcall 当成普通容器。
 - cleanup body 是 terminal child，不是普通 join arm；不要为了“像 try”把它接到调用点的
