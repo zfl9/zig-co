@@ -385,7 +385,17 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 1. 判据不依赖 coercion 是否恒等、类型布局或读者计数，任何优化档、任何数据类型下判决相同；
 2. 现有 pass 侧的 `direct_return` guard 省列门需要继续看到这类站点（`tests/zcall-tail-cancel-pure`
    等用 identity `@as` 把站点留在普通路径），源码判据与 AIR 判据的重合面因此可测；
-3. 恒等 coercion 的收益只是多合一层，拒绝它没有语义代价，只有性能上的保守。
+3. 恒等 coercion 的收益只是多合一层；当前选择是性能上的保守，不是语义上的不可能（见下段）。
+
+**identity `@as` 本身合并是安全的**：Sema 折掉后 AIR 的 `ret` 操作数就是 `z_call`，
+`callTailShape` 得到 `direct_return`，取消 guard 的省略与不合并时一致。拒绝它不是因为会改变语义，
+而是判据层的保守：`is_tail_zcall` 在 AstGen 还没有类型；Sema 分析 call 时也还没轮到外层 `@as`，
+`.eql` 只能比较 UserRet 与 caller 返回类型，不能证明 `@as` 会折成恒等。非恒等 `@as` 会在 call
+与 `ret` 之间留下 coercion，站点就不再是 AIR 的 direct return，merge 的 cancel-guard 证明不成立。
+要安全地收这一层，需要新增一条“`as` 目标类型等于 callee UserRet，并且该 `as` 确实折成恒等”的
+信号，并处理嵌套 `@as` 与结果位置；现有钉子也要从 identity `@as` 换成 `noinline` callee 来保留
+普通路径。重开判据：真实语料出现 `return @as(T, zcall f())` 的尾站点，且 frame/param 收益值得；
+届时先补信号与钉子，再改判据。
 
 **这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
 值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
