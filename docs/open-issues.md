@@ -93,7 +93,9 @@ entry domain，未改 `src/`。
   `partitionReaders`、`cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、
   `cleanupBodyRepeats`、`LoadAnchor.cleanup_entry` / `LoadAnchorKind.cleanup_entry`、
   `SlotReadSummary.cleanups`、`CleanupLoadSummary`，以及 `cleanupOwner`/`cleanupSite` 的
-  查询。读者按普通 body/edge 分组；`at_entry` 仍是参数源的普通 entry load，call-result /
+  查询。`cleanup_entry` 锚点/kind 直接消失；cleanup body 的第一个成员若要放 load，就是一个
+  普通 instruction anchor（或普通 `body_first` 分组），不存在新的 body-entry anchor/kind。
+  读者按普通 body/edge 分组；`at_entry` 仍是参数源的普通 entry load，call-result /
   value-container / alloc 走普通 `writeReaches`、`anchorDominatesReader` 和
   `anchorReachesInSegment`。cleanup 的“至多一次 / 无挂起”是结构事实，不再需要专门的
   `CleanupProof`。
