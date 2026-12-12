@@ -47,14 +47,13 @@ Six checks:
       name). A row without a pin, or a pin without a row, is a convention nobody checked.
   body_tag_agreement: the tags that own a *container* child body have to be the same
       set on three sides: the extra records Air.zig declares a body length for (upstream
-      derived, read through the liveness arms and the helpers they call), the tags whose
-      `walkBody` prong registers a body through `addBody`, and the emitter's container tag
-      list. A container the body tree walks but the emitter does not know gets no join label,
-      and one the emitter knows but the body tree does not walk is a label for a body that
-      does not exist. The cancel cleanup is deliberately outside that equality: its host is
-      the `z_call` site's own payload (a member-range pair, not an upstream body length) and
-      the emitter lays it down from the cancel arm, so that pair is pinned directly -- the
-      tree tables a `.cleanup_body` from the site payload and `emitCancelGuard` splices it.
+      derived, read through the liveness arms and the helpers they call), the emitter's
+      container tag list, and `TagSets.body_container`. The producer walk's host set is
+      `TagSets.body_host`, which is the container set plus the join-less `z_call` cleanup
+      host; `walkBody` registers exactly that set, and the difference from the container set
+      is pinned to `z_call`. The cancel cleanup itself is pinned separately: the tree tables
+      a `.cleanup_body` from the site's payload in `walkBody`, and `emitZCall` splices it
+      after the cancel guard.
   skip_zero_ref: a skipped form walks nothing and upstream must read nothing for the tags
       carrying it. A skipped form is one whose arm calls no walker method and returns the
       constant result that says so. No tag is refused: every `Air.Inst.Tag` has a schema form,
@@ -438,12 +437,12 @@ def body_shapes(air_file):
 
 
 def body_tree_tags(lower_file):
-    """Return the tags BodyTree.walkBody registers a container body for.
+    """Return the tags BodyTree.walkBody registers a body for.
 
-    A prong counts when it calls `addBody`. `walkBody` also has prongs that do work for a tag
-    without owning a container body (`.z_call` records the site whose payload names a cancel
-    cleanup, which `run` tables after this walk): counting every prong would report that tag as a
-    container and hide the distinction behind a coincidence.
+    A prong counts when it calls `addBody`. The `z_call` prong is a body host as well: its
+    `addBody` names `.cleanup_body` and is reached through `childBodies`. The host set is
+    `TagSets.body_host`; the gate compares it with the container set below and pins the one
+    difference.
     """
     tags = set()
     for prong_tags, span, is_else in indexed_prongs(lower_file, "walkBody"):
@@ -458,20 +457,20 @@ def body_tree_tags(lower_file):
 def cleanup_host_pins(lower_file):
     """Return whether both sides of the cancel-cleanup pairing are still stated.
 
-    The cleanup is the one body the tree tables with no upstream record: its host is the `z_call`
-    site's payload (a member-range pair, not a body length), and the emitter lays it down from that
-    site's cancel arm. The container equality above is a container rule, so this pairing is pinned
-    instead of being assumed absent: the tree tables it and the emitter splices it.
+    The cleanup is the one body host with no upstream body length: its host is the `z_call`
+    site's payload (a member-range pair), the body tree tables it from `walkBody`'s container
+    arm, and the emitter splices it in `emitZCall` after the cancel guard. The container
+    equality above is a container rule, so this pairing is pinned instead of assumed absent.
     """
     tables_it = False
     splices_it = False
     for function in lower_file.record["functions"]:
         span = function["body_span"]
-        if function["name"] == "scanBodies":
+        if function["name"] == "walkBody":
             for call in lower_file.expr.calls_named(span, "addBody"):
                 if ".cleanup_body" in lower_file.expr.parts(call):
                     tables_it = True
-        elif function["name"] == "emitCancelGuard":
+        elif function["name"] == "emitZCall":
             for call in lower_file.expr.calls_named(span, "childBodyId"):
                 if ".cleanup_body" in lower_file.expr.parts(call):
                     splices_it = True
@@ -1164,21 +1163,34 @@ def main(argv: list[str]) -> int:
         return 1
     body_tree = body_tree_tags(lower_file)
     emitter_body = declared_tag_list(lower_file, "const body_container = ")
-    for name, tags in (("body tree", body_tree), ("emitter", emitter_body)):
-        missing = sorted(upstream_body - tags)
-        extra = sorted(tags - upstream_body)
-        if missing:
-            problems.append(f"body tags: {name} is missing {missing} that upstream reads a body for")
-        if extra:
-            problems.append(f"body tags: {name} claims {extra}, which own no body upstream")
+    declared_hosts = declared_tag_list(lower_file, "const body_host = ")
+    missing = sorted(upstream_body - emitter_body)
+    extra = sorted(emitter_body - upstream_body)
+    if missing:
+        problems.append(f"body tags: emitter is missing {missing} that upstream reads a body for")
+    if extra:
+        problems.append(f"body tags: emitter claims {extra}, which own no body upstream")
+    if body_tree != declared_hosts:
+        problems.append(
+            "body tags: walkBody and TagSets.body_host disagree: walk=%s hosts=%s"
+            % (sorted(body_tree), sorted(declared_hosts))
+        )
+    if declared_hosts - emitter_body != {"z_call"}:
+        problems.append(
+            "body tags: body_host adds more than z_call to body_container: %s"
+            % sorted(declared_hosts - emitter_body)
+        )
+    if not emitter_body <= declared_hosts:
+        problems.append("body tags: body_container is not a subset of body_host: %s"
+                        % sorted(emitter_body - declared_hosts))
     tables_it, splices_it = cleanup_host_pins(lower_file)
     if not tables_it:
         problems.append(
-            "body tags: BodyTree.scanBodies no longer tables a .cleanup_body from its site payload"
+            "body tags: BodyTree.walkBody no longer tables a .cleanup_body from its site payload"
         )
     if not splices_it:
         problems.append(
-            "body tags: emitCancelGuard no longer splices the site's .cleanup_body"
+            "body tags: emitZCall no longer splices the site's .cleanup_body"
         )
 
     if problems:

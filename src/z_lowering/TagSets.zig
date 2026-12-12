@@ -21,6 +21,16 @@ const body_container = [_]Air.Inst.Tag{
     .loop_switch_br, .dbg_inline_block,
 };
 
+/// Tags that own a child body, with or without a join position. `z_call` owns its cancel cleanup
+/// but no ordinary join: the cleanup is a terminal child entered from the cancel arm, so it must
+/// not join `body_container` (join allocation and the source-control audit stay there). The body
+/// walks, the locator and the emitter's descent read this set instead.
+const body_host = [_]Air.Inst.Tag{
+    .block,          .loop,             .cond_br,      .@"try",
+    .try_cold,       .try_ptr,          .try_ptr_cold, .switch_br,
+    .loop_switch_br, .dbg_inline_block, .z_call,
+};
+
 /// Tags where a drive ends: the pc dispatch re-enters the body after one. The plan gives each a
 /// continuation label and a dense ordinal, the emission order records the same instructions in its
 /// own list, and the graph cuts its segments there; all three read this one set, so a suspend tag
@@ -161,8 +171,16 @@ comptime {
     // never also a laid-down value, and everything with no code in it is outside the register
     // values by construction.
     assertUnique("body_container", &body_container);
-    assertUnique("non_register", &non_register);
+    assertUnique("body_host", &body_host);
     assertDisjoint("body_container", &body_container, "non_register", &non_register);
+    assertSubset("body_container", &body_container, "body_host", &body_host);
+    // `body_host` adds exactly `z_call` to the containers. Anything else would either smuggle a
+    // join-less tag into the container set above or leave a host out of the walk that must reach it.
+    for (body_host) |tag| {
+        if (tag != .z_call and !contains(&body_container, tag)) {
+            @compileError(@tagName(tag) ++ " is in body_host but is neither a container nor z_call");
+        }
+    }
     assertSubset("suspend_point", &suspend_point, "non_register", &non_register);
     assertSubset("reads_nothing", &reads_nothing, "debug_record", &debug_record);
     assertSubset("debug_record", &debug_record, "non_register", &non_register);

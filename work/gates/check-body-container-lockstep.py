@@ -3,22 +3,23 @@
 
 `InstView.childBodies` says which instructions carry a body, `emitBody` says which ones it lays a body
 down for, `EmissionOrder.recordBody` says which ones the emission order descends into, and
-`TagSets.body_container` is the list the emitter's fallback arm reads to refuse a container it did not
-lay down. They are the same set seen from four ends, and the failures are not symmetric. Adding a
-container to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
+`TagSets.body_host` is the list of body-hosting tags (the containers plus the join-less `z_call`
+cleanup host). They are the same set seen from four ends, and the failures are not symmetric. Adding
+a host to `emitBody` alone makes the order check skip a body the emitter lays down. Adding one to
 `recordBody` alone gives the graph emission nodes and positions for a body the emitter never emits.
-Adding one to `childBodies` alone makes the emitter treat a container as a leaf, which drops the
-body's instructions and fails the emitted-body walk loudly. Adding one to `TagSets.body_container` alone
-is the quietest: the fallback arm is what refuses a container the switch above did not name, so a
-container missing from the list gets passed through to the backend as if it were a leaf instruction.
+Adding one to `childBodies` alone makes the emitter treat a host as a leaf, which drops the body's
+instructions and fails the emitted-body walk loudly. Adding one to `TagSets.body_host` alone is the
+quietest: the fallback arm is what refuses a container the switch above did not name, so a host
+missing from the list gets passed through to the backend as if it were a leaf instruction.
 
-So the rule is one set in four places: `TagSets.body_container`, `childBodies`' arms plus the two switch
+So the rule is one set in four places: `TagSets.body_host`, `childBodies`' arms plus the two switch
 tags its callers expand specially, the tags whose `emitBody` arm expands a body, and the tags whose
 `recordBody` arm recurses into a child. An `emitBody` arm counts as body-expanding when it calls
 `emitChild`, `emitBody` or `emitSwitch`, or hands the work to a helper that does. A `recordBody` arm
-counts when it calls `recordBody` itself. Both rules separate a container from `repeat`, whose arm
-names a loop body but appends a branch, and from `z_yield`/`z_call`, which record a suspend point
-without owning a body.
+counts when it calls `recordBody` itself. Both rules separate a body host from `repeat`, whose arm
+names a loop body but appends a branch, and from `z_yield`, which records a suspend point without
+owning a body. `z_call` is a host and a suspend point: its arm records the point and then descends
+into the cleanup child.
 
 Every one of those four is read from the source index: the arms are the switch cases the parser
 saw, not lines beginning with a dot, and `TagSets.body_container` is the array literal inside the member
@@ -27,12 +28,12 @@ pass has 157 lines whose string literals contain `{` or `}`, and a tag list is a
 whose elements a line scan cannot separate from the dotted paths around it.
 
 The two InstLoc walkers are a fifth consumer, not a fifth source of the set. They descend
-`Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new container there the way it
+`Air.Inst.Tag` through if/else chains, so the compiler cannot catch a new host there the way it
 catches a missing arm in an exhaustive switch. They must reach
-`(TagSets.body_container - {try, try_cold, try_ptr, try_ptr_cold}) | {z_call}`: try bodies are not
-located instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cleanup body
-is hosted by the `z_call` site rather than by a value container. The walkers' conditions and the
-`singleBodyWindow` switch are read through expression facts, not line scans.
+`TagSets.body_host - {try, try_cold, try_ptr, try_ptr_cold}`: try bodies are not located
+instruction bodies (`writeBodyAt`/`bodyContaining` refuse `.try_body`), and a cleanup body is hosted
+by the `z_call` site through `singleBodyWindow` like any other single-body host. The walkers'
+conditions and the `singleBodyWindow` switch are read through expression facts, not line scans.
 
 Usage:
     python3 work/gates/check-body-container-lockstep.py [--file src/z_lowering.zig]
@@ -52,6 +53,7 @@ from repo import REPO_ROOT  # noqa: E402 (sibling helper, located by its own mar
 from expression_facts import Expressions  # noqa: E402
 from zig_source_ast_client import SourceAstError  # noqa: E402
 
+HOST_LIST = "body_host"
 CONTAINER_LIST = "body_container"
 SWITCH_TAGS = {"switch_br", "loop_switch_br"}
 EXPANDS = ("emitChild(", "emitBody(", "emitSwitch(")
@@ -67,7 +69,6 @@ INST_LOC_HELPER = "singleBodyWindow"
 # Try bodies are not located instruction bodies; writeBodyAt/bodyContaining refuse .try_body. The
 # cleanup body has no tag of its own: its host is the z_call site, which is not a value container.
 INST_LOC_EXCLUDED = {"try", "try_cold", "try_ptr", "try_ptr_cold"}
-INST_LOC_CLEANUP_HOST = "z_call"
 # A method call on the emitter: the one hop an arm's meaning can depend on.
 HELPER_CALL = re.compile(r"self\.(\w+)\(")
 
@@ -223,7 +224,15 @@ def main() -> int:
     record = source_set.record
     source = source_set.source
 
-    listed = tag_list(record, source, CONTAINER_LIST)
+    listed = tag_list(record, source, HOST_LIST)
+    containers = tag_list(record, source, CONTAINER_LIST)
+    if not containers <= listed:
+        print("TagSets.body_host is missing containers: %s" % ", ".join(sorted(containers - listed)))
+        return 1
+    extra_hosts = listed - containers
+    if extra_hosts != {"z_call"}:
+        print("TagSets.body_host adds more than the z_call cleanup host: %s" % ", ".join(sorted(extra_hosts)))
+        return 1
     checks: set[str] = set()
     for tags, _body in arms_for(record, source, "childBodies", "inst_tag"):
         checks |= tags
@@ -269,12 +278,12 @@ def main() -> int:
     extra = sorted(listed - checks)
     if absent or extra:
         if absent:
-            print("TagSets.body_container is missing containers the walk knows: %s" % ", ".join(absent))
+            print("TagSets.body_host is missing hosts the walk knows: %s" % ", ".join(absent))
         if extra:
-            print("TagSets.body_container names tags that carry no body: %s" % ", ".join(extra))
+            print("TagSets.body_host names tags that carry no body: %s" % ", ".join(extra))
         return 1
 
-    expected = (listed - INST_LOC_EXCLUDED) | {INST_LOC_CLEANUP_HOST}
+    expected = listed - INST_LOC_EXCLUDED
     for name, reached in inst_loc_container_tags(record, source).items():
         missing = sorted(expected - reached)
         extra = sorted(reached - expected)
@@ -284,7 +293,7 @@ def main() -> int:
             if extra:
                 print("%s reaches beyond the body set: %s" % (name, ", ".join(extra)))
             return 1
-    print("body containers agree in all four places: %s" % " ".join(sorted(checks)))
+    print("body hosts agree in all four places: %s" % " ".join(sorted(checks)))
     print("InstLoc locators reach: %s" % " ".join(sorted(expected)))
     return 0
 

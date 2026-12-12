@@ -515,12 +515,6 @@ fn emitCancelGuard(self: *Emitter, task_ty: Type, z_inst: Air.Inst.Index, contin
         continuation_label,
         cancel_hints,
     ));
-    if (cleanup_body) |body_id| {
-        // The cleanup is a body like any other: its label, its members and the branch back to
-        // the retirement path all come from the ordinary walk.
-        try self.emitBody(body_id, self.done_label);
-        self.cleanup_bodies_spliced += 1;
-    }
 }
 
 /// Save a yield's resume value out of the `.resuming` payload into the frame slot the plan reserved.
@@ -1197,14 +1191,22 @@ fn emitTryArm(self: *Emitter, inst: Air.Inst.Index, tag: Air.Inst.Tag) FailureCh
     }
 }
 
-/// Lay down one child call and the label its done path lands on.
+/// Lay down one child call, its cancel cleanup when the site has one, and the label its done path
+/// lands on.
 ///
 /// The label's number is taken here, before the child call emits, because the call site draws
-/// numbers of its own from the same counter while it works.
+/// numbers of its own from the same counter while it works. The cleanup is emitted after the guard
+/// the child call lays down: the guard's cancel prong branches to the cleanup label, and the body
+/// then branches back to the retirement path itself. It is a terminal child, not a join arm, so it
+/// is spliced here rather than entered through a container.
 fn emitZCall(self: *Emitter, inst: Air.Inst.Index) FailureChannel.Error!void {
     const join = self.next_label;
     self.next_label += 1;
     try self.emitChildCall(inst, join);
+    if (self.body_tree.childBodyId(inst, .cleanup_body, .none)) |body_id| {
+        try self.emitBody(body_id, self.done_label);
+        self.cleanup_bodies_spliced += 1;
+    }
     try self.markFraming();
     try self.emitLabel(join);
 }

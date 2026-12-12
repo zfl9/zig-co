@@ -416,11 +416,12 @@ promotion / spill / placement"五行就是这张表。
 - **第一处**：`visit` 只剩两次 form 查询；要知道某个 tag 走哪半，读 `InstSchema.rows`，这里不会出现 tag。
 
 #### `BodyTree.zig`（609 行，11 pub，2 test）
-- **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）、`yield_sites`、
-  `cleanup_sites`；`max_body_nesting = 1024`；审计（`Audit`）与形状降级（`Reason`）。
+- **职责**：递归扫描 Sema 原始体，登记每个体的 `BodyInfo`（owner/kind/key）与 `yield_sites`；
+  `max_body_nesting = 1024`；审计（`Audit`）与形状降级（`Reason`）。cleanup 在正常 walk 中作为
+  `z_call` 的 child 登记，没有 post-walk 站点表。
 - **不做**：发射顺序（`EmissionOrder`）、标签分配（`FlatPlan`）。
-- **牵动**：`body-containers`（`walkBody` 的 8 个臂就是容器种类）、`test-scope`。
-- **第一处**：`walkBody` 的臂，每个臂借子体后调 `addBody`——8 个臂 = 8 种容器。
+- **牵动**：`body-containers`（`walkBody` 的 body host 臂：8 种容器加 `z_call` cleanup slot）、`test-scope`。
+- **第一处**：`walkBody` 的臂，每个臂借子体后调 `addBody`。
 
 ### 记录层
 

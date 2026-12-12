@@ -292,8 +292,8 @@ fn checkEmitOrder(
 /// its own invariant, never a shape a program can have.
 pub fn assertLowered(sema: *const Sema) void {
     // Cleanups are bodies this pass lays down too, and the expansion paths rewrite one when a z
-    // instruction inside a `defer` expands, so the self-description check reaches them through
-    // the sites that own them -- the same `.z_call` arm the search and the locator use.
+    // instruction inside a `defer` expands; the walk reaches them through the same child-body
+    // slots every other host uses.
     assertBodyShape(sema, AirView.mainBodyRef(sema).get(), 0);
 }
 
@@ -353,15 +353,6 @@ fn walkBodies(
             var case_iter = switch_payload.cases.caseCursor();
             while (case_iter.next()) |_| {}
             _ = switch_payload.cases.elseLabel();
-            continue;
-        }
-        // A cancel cleanup is not a container body: its range lives in the site's payload and an
-        // expansion re-points it, so a rewrite that left it pointing outside itself is caught here
-        // rather than by the emitter reading past the table.
-        if (tag == .z_call) {
-            if (InstView.payloadAs(sema, inst, .ty_pl_z_call).cleanup) |cleanup_body| {
-                walkBodies(sema, cleanup_body.get(), depth + 1, mode);
-            }
             continue;
         }
         switch (InstView.childBodies(sema, inst)) {

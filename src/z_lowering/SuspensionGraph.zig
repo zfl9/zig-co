@@ -29,11 +29,12 @@ const log = FailureChannel.log;
 /// `zcall` ends the drive only when the callee yields. One drive can therefore execute several
 /// segments, and a loop can execute one segment several times. A read executes with the value only
 /// when both halves hold, and each half alone is wrong in a way the corpus has a shape for:
-///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered from
-///     the cancel arm and from no ordinary instruction, so nothing reaches it: the read executes in
-///     the cancel drive, after the owning call site suspended, and sees the value only through the
-///     storage the producing segment wrote before it suspended (the state that call site paused on).
-///     Without this half a def read only there would look like it never leaves its segment.
+///   * the read is reachable from the definition at all (`reaches`). A cleanup body is entered only
+///     from the owning site's cancel arm, so the path to a read there crosses the site's own
+///     suspend bit: the read executes in the cancel drive, after that site suspended, and sees the
+///     value only through the storage the producing segment wrote before it suspended (the state
+///     that call site paused on). Without this half a def read only there would look like it never
+///     leaves its segment.
 ///   * no suspend point lies on a path from the definition to the read (`can_reach_suspend` against
 ///     `cut_rows`). Reachability alone would accept a read at the loop head that the back edge carries
 ///     past a suspension, and that read gets the storage the suspension destroyed.
@@ -484,11 +485,9 @@ fn classifyFromStart(
     alwaysAssert(start != EmissionOrder.no_node, "suspension query with no start node", .{});
     self.ensureScratch(start, cut_node);
     if (!isBitSet(self.cache.reach, use_node)) {
-        // No segment of the anchor reaches this read at all: it sits in a body entered from
-        // elsewhere (a cleanup body is entered from the cancel arm, from no ordinary instruction).
-        // The read executes in the cancel drive, after the owning call site suspended, so placement
-        // keeps the value in the frame; it sees the state that call site paused on (the latest
-        // write), not storage two segments share. Emission order is all that is left to classify
+        // No segment of the anchor reaches this read at all: it sits in a body this graph has no
+        // edge into, so a path outside the modeled control flow is the only way to execute it.
+        // Placement keeps the value in the frame; emission order is all that is left to classify
         // it, and the answer is not `reachable`: that is what keeps the event from naming this
         // shape after a loop. The comparison is strict because `start` is seeded into the reach
         // set, so a read there is never this branch.
@@ -757,17 +756,21 @@ fn fillCutRows(self: *SuspensionGraph, rows: []u64, cut_node: u32) void {
         // invariant, not a fourth answer: skipping the seed would leave every query about this
         // point answering for a suspension the graph does not cut at.
         alwaysAssert(suspend_bit != no_suspend_bit, "suspend node without a suspend bit: node={d}", .{node});
-        const continuation = self.resume_of[node];
-        if (continuation == EmissionOrder.no_node) continue;
-        // A definition that is itself the first instruction of the resumed segment is produced by
-        // that resume, so it does not cross it; seeding there would hand its bit to every
-        // successor.
-        if (continuation == cut_node) continue;
-        setSuspendBit(rowOf(rows, self.row_words, continuation), suspend_bit);
-        if (self.cache.cut_queued[continuation]) continue;
-        self.cache.cut_queued[continuation] = true;
-        self.query_stack[stack_len] = continuation;
-        stack_len += 1;
+        // Every successor of a suspend point is on the far side of that suspension. The resume
+        // continuation is the usual one, but a `z_call` also has a cancel edge into its cleanup
+        // child: a value defined before the site is read there in a different drive, so the site's
+        // bit must reach that entry too. Seeding only `resume_of` left the cancel arm outside every
+        // resume segment and let a pre-call definition look same-segment to a cleanup reader.
+        for (self.successors(node)) |successor| {
+            // A definition that is itself a far-side successor is produced by that edge, so it
+            // does not cross it; seeding there would hand its bit to every successor.
+            if (successor == cut_node) continue;
+            setSuspendBit(rowOf(rows, self.row_words, successor), suspend_bit);
+            if (self.cache.cut_queued[successor]) continue;
+            self.cache.cut_queued[successor] = true;
+            self.query_stack[stack_len] = successor;
+            stack_len += 1;
+        }
     }
     while (stack_len > 0) {
         stack_len -= 1;
@@ -979,12 +982,13 @@ fn closeCanReachSuspend(graph: *SuspensionGraph) void {
     }
 }
 
-/// Close `resume_reachable` under the edges: a node is in the set when some suspend point's
-/// continuation reaches it, the continuation itself included. The seeds are the continuations, and
-/// the walk is the plain multi-seed DFS of `fillReach`: reachability needs no dataflow, because a
-/// node's answer does not depend on the path that reached it. It borrows the graph's worklist stack
-/// for the same reason `closeCanReachSuspend` does: no query runs while the graph is still being
-/// built.
+/// Close `resume_reachable` under the edges: a node is in the set when some far-side successor of a
+/// suspend point reaches it, the successor itself included. The seeds are every successor, not only
+/// `resume_of`: a `z_call`'s cancel arm is a far-side successor too, and `fillCutRows` cuts a path
+/// that enters the anchor definition from any of them. The walk is the plain multi-seed DFS of
+/// `fillReach`: reachability needs no dataflow, because a node's answer does not depend on the path
+/// that reached it. It borrows the graph's worklist stack for the same reason
+/// `closeCanReachSuspend` does: no query runs while the graph is still being built.
 ///
 /// The set answers one question for the placement cache: whether cutting the anchor definition out of
 /// the resume rows can change them at all. Neither prune in `fillCutRows` can fire on a cut node
@@ -994,12 +998,12 @@ fn closeResumeReachable(graph: *SuspensionGraph) void {
     var stack_len: usize = 0;
     for (graph.suspend_nodes) |node| {
         if (node == EmissionOrder.no_node) continue;
-        const continuation = graph.resume_of[node];
-        if (continuation == EmissionOrder.no_node) continue;
-        if (isBitSet(graph.resume_reachable, continuation)) continue;
-        setBit(graph.resume_reachable, continuation);
-        graph.query_stack[stack_len] = continuation;
-        stack_len += 1;
+        for (graph.successors(node)) |successor| {
+            if (isBitSet(graph.resume_reachable, successor)) continue;
+            setBit(graph.resume_reachable, successor);
+            graph.query_stack[stack_len] = successor;
+            stack_len += 1;
+        }
     }
     while (stack_len > 0) {
         stack_len -= 1;
@@ -1117,6 +1121,18 @@ pub fn build(
                     return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-continuation", "inst={d}", .{@intFromEnum(inst)}));
                 graph.resume_of[node] = continuation;
                 try appendEdge(&edges, gpa, continuation);
+                // A zcall also owns a cancel arm: the guard branches into the cleanup child when
+                // the task's canceling flag is set at the site's done path. That is a real derived
+                // edge, not a resume edge -- the drive it opens is the cancel drive, and the
+                // cleanup's own fall-through ends it. The guard's branch is what witnesses the edge
+                // in the emitted body, so no special-case is needed there.
+                if (tag == .z_call) {
+                    if (body_tree.childBodyId(inst, .cleanup_body, .none)) |cleanup_body| {
+                        const entry = bodyContainerEntry(sema, body_tree, emission_order, node, cleanup_body) orelse
+                            return sink.refuse(FailureChannel.decodeAirFailureFmt("suspension-graph-cleanup", "inst={d}", .{@intFromEnum(inst)}));
+                        try appendEdge(&edges, gpa, entry);
+                    }
+                }
             },
             .block, .dbg_inline_block, .loop => {
                 const body_kind: BodyKind = switch (tag) {
@@ -1365,13 +1381,14 @@ fn referenceReaches(
 }
 
 /// The documented rule asked once per suspend point: a crossing exists when the start reaches the
-/// point and the point's continuation reaches the read without entering the definition again. The
+/// point and some far-side successor of the point reaches the read without entering the definition
+/// again. The far side is the resume continuation, and for a `z_call` also the cancel arm. The
 /// production query merges two row sets and then subtracts the definition's own point; this walks
 /// the two sides separately.
 ///
-/// One clause is a transcription rather than an independent derivation: the skip of a suspend point
-/// whose continuation is the anchor definition (`continuation == def_node`). The reason is the same
-/// sentence the production seed carries -- that value is produced by the resume -- so a differential
+/// One clause is a transcription rather than an independent derivation: the skip of a far-side
+/// successor that is the anchor definition (`successor == def_node`). The reason is the same
+/// sentence the production seed carries -- that value is produced by the edge -- so a differential
 /// mismatch there would prove nothing. The rule itself is pinned by the "a definition at a resume
 /// point does not inherit that suspension" test.
 fn referenceCrossing(
@@ -1393,10 +1410,16 @@ fn referenceCrossing(
     for (graph.suspend_nodes) |suspend_node| {
         if (suspend_node == EmissionOrder.no_node) continue;
         if (own_bit != no_suspend_bit and graph.suspend_bit[suspend_node] == own_bit) continue;
-        const continuation = graph.resume_of[suspend_node];
-        if (continuation == EmissionOrder.no_node or continuation == def_node) continue;
         if (!referenceReaches(graph, start, suspend_node, null, seen, stack)) continue;
-        if (!referenceReaches(graph, continuation, user_node, def_node, seen, stack)) continue;
+        var far_side_reaches = false;
+        for (graph.successors(suspend_node)) |successor| {
+            if (successor == def_node) continue;
+            if (referenceReaches(graph, successor, user_node, def_node, seen, stack)) {
+                far_side_reaches = true;
+                break;
+            }
+        }
+        if (!far_side_reaches) continue;
         if (suspend_node >= user_node) return .{ .crossing = .back_edge, .reachable = true };
         crossing = .forward;
     }
@@ -1406,6 +1429,7 @@ fn referenceCrossing(
 /// The read-to-read rule walked once per suspend point: no availability shift, no path cut back
 /// through the anchor, and no subtraction of the anchor's own suspension. A read at a suspend point
 /// is on its near side, and a loop that re-executes it puts the next execution on the far side.
+/// "Far side" is every successor of the point, matching the production seed.
 fn referenceReadCrossing(
     fixture: *const SuspendCrossingFixture,
     a: Air.Inst.Index,
@@ -1422,10 +1446,15 @@ fn referenceReadCrossing(
     var crossing: SuspendCrossing = .none;
     for (graph.suspend_nodes) |suspend_node| {
         if (suspend_node == EmissionOrder.no_node) continue;
-        const continuation = graph.resume_of[suspend_node];
-        if (continuation == EmissionOrder.no_node) continue;
         if (!referenceReaches(graph, a_node, suspend_node, null, seen, stack)) continue;
-        if (!referenceReaches(graph, continuation, b_node, null, seen, stack)) continue;
+        var far_side_reaches = false;
+        for (graph.successors(suspend_node)) |successor| {
+            if (referenceReaches(graph, successor, b_node, null, seen, stack)) {
+                far_side_reaches = true;
+                break;
+            }
+        }
+        if (!far_side_reaches) continue;
         if (suspend_node >= b_node) return .{ .crossing = .back_edge, .reachable = true };
         crossing = .forward;
     }

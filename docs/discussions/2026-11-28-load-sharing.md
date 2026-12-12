@@ -1,6 +1,10 @@
 # load 共享引擎（`SlotLoads`）：写模型、锚点与证明
 
-> 记录日期 2026-11-28；按当前树维护。本文说明 load 共享的写模型、分组规则、锚点判据与正确性
+> 记录日期 2026-11-28；按当前树维护。2026-12-13 起 cleanup body 是普通 child body，本文中
+> `CleanupProof`／`partitionReaders`／`cleanup_entry` 的段落描述的是旧形，现行机制见
+> `2026-12-13-cleanup-child-body.md`；其余 load 共享规则仍按本文。
+>
+> 本文说明 load 共享的写模型、分组规则、锚点判据与正确性
 > 证明，是设计记录，**不作判据**。现行规则在 `docs/maintenance.md` §1.2.8／§1.2.9、
 > `src/z_lowering/SlotLoads.zig` 与 `BodyPrologue.zig` 的注释；行为由 `tests/` 与
 > `work/gates/check-*-load.py` 钉住；读数在 `docs/perf-baseline.md`；不做的方向与重开判据在

@@ -26,9 +26,8 @@ const alwaysAssert = @import("./FailureChannel.zig").alwaysAssert;
 /// Loads laid down in front of an instruction, in the order `add` recorded them.
 ///
 /// The key is the instruction the loads must precede. That is usually a reader of the value, but
-/// two placements hoist one load above its readers and key on the dominating instruction instead: a
-/// cleanup body's first member (the body runs at most once per task) and the container that opens a
-/// loop (the load is its preheader). One instruction can read values that sit in different slots, so
+/// a preheader hoists one load above its readers and keys on the container that opens the loop. One
+/// instruction can read values that sit in different slots, so
 /// `add` appends; a list is never replaced.
 ///
 /// A load reads a slot pointer the prologue laid down before the body, so no load depends on another

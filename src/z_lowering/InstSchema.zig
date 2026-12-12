@@ -11,8 +11,8 @@
 //! spells each variant with `@FieldType(Air.Inst.Data, name)`, and the audit compares the two field
 //! lists, so adding or renaming a `Data` member stops the build until this table follows. The table
 //! covers the `Data` half of the payload plus the fixed extra records, trailing Ref/mask windows,
-//! the simple body-index windows and the switch case tables the pass decodes. Cancellation cleanup
-//! still keeps its own shape; that reader has not moved onto this table.
+//! the simple body-index windows and the switch case tables the pass decodes. A `z_call` cleanup is
+//! one of the simple body-index windows (`ty_pl_z_call`), so the same table serves it.
 //!
 //! This file is a leaf: it imports `Air.zig` and `TagSets.zig`, never `Sema`, `AirView` or
 //! `InstView`. The typed decoder in `InstView.zig` consumes the table; keeping the table type-free

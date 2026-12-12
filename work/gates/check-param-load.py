@@ -4,28 +4,24 @@
 The prologue used to load every stored parameter before dispatch, so a drive that never reads the
 parameter still paid the load. The placement rule now has three outcomes, one per reader context:
 
-  * ordinary readers are grouped by the anchor that dominates them without a suspension: one shared
-    field pointer in the prologue and one load at the earliest anchor that reaches its readers (the
-    same body, a dominating block, or an ancestor body); a reader-free drive pays nothing. A group
-    whose anchor repeats in a drive is moved to its container's preheader when every non-head drive
-    root that reaches the container stands at or before it and no suspend point stands between the
-    container and the reader. The head reader (`user == container`) is exempt from the root proof:
-    its parameter read is the initial store before the head label, and a dispatch jumps to that label
+  * readers are grouped by the anchor that dominates them without a suspension: one shared field
+    pointer in the prologue and one load at the earliest anchor that reaches its readers (the same
+    body, a dominating block, or an ancestor body); a reader-free drive pays nothing. A group whose
+    anchor repeats in a drive is moved to its container's preheader when every drive root that
+    reaches the container stands at or before it and no suspend point stands between the container
+    and the reader. The head reader (`user == container`) is exempt from the root proof: its
+    parameter read is the initial store before the head label, and a dispatch jumps to that label
     without re-running the store;
   * a repeating group whose preheader proof fails falls back to one entry load, laid down before the
     entry dispatch: it runs once per drive instead of once per iteration. The refused group records
     the failed proof as the event's `reason` (`root-not-before` or `anchor-crosses-suspend`). Once
-    that entry load exists it absorbs every ordinary group -- the load runs on every drive and the
-    source proved the slot already holds this drive's value -- so a parameter with a refused
-    preheader carries one load however many ordinary groups it had;
-  * a cleanup reader runs in a body the cancel arm enters at most once per task. It reuses an entry
-    load when one exists. Otherwise the body takes its own load: at the single anchor that covers
-    every reader when no reader repeats in a loop the cleanup runs, because the load then runs
-    exactly when a reader does and a skipped arm pays nothing; at the cleanup entry when the body
-    needs two or more anchors (two arms, or an arm plus a join reader) or contains a repeating
-    reader, where one entry load is never above the per-path or per-iteration count. A body or
-    preheader load is never reused there: a drive that resumes at a continuation past it reaches
-    the cleanup without running it.
+    that entry load exists it absorbs every group -- the load runs on every drive and the source
+    proved the slot already holds this drive's value -- so a parameter with a refused preheader
+    carries one load however many groups it had;
+  * a cleanup body is an ordinary child body. Its readers take the same grouping rules; a value
+    defined before the owning `z_call` is separated from a cleanup reader by that site's suspend
+    bit, so the load cannot be hoisted across the site. Cleanup readers no longer have their own
+    event rows, anchors or per-body proofs.
 
 The grouping is keyed on the group's anchor, not on its members: a pre-loop reader and a reader
 inside the loop share the pre-loop load, because that load already runs once per drive. Only a
@@ -35,20 +31,17 @@ This gate reads the pre-optimization IR of twenty-five corpus cases. The four or
 reader load (`late_done`), the entry load that a resume inside the loop can force (`sparse_read`),
 the switch-head preheader (`loop_switch`), and one load per side (`both_mut`). The boundary shapes
 pin a dispatch after a yield, a natural loop before the yields, a yield-before-loop continuation-root
-preheader, a yield-tail loop, a loop that breaks, a loop with a zcall, seven cleanup cases (owner
-outside a loop, a loop inside the cleanup body itself, an owner inside a loop whose reader falls
-back to the entry load, a cleanup reader sharing the parameter with a multi-root cycle reader, one
-cleanup body reading two parameters, a conditional reader in one arm, and two readers of one
-parameter in one cleanup block). Of the seven cleanup cases, `cleanup-loop` and `cleanup-multi-root`
-reuse an ordinary entry load and lay nothing on the cancel arm; `cleanup-inner-loop` lays its own
-entry row because the reader repeats in a loop the cleanup runs; and the other four ride a body
-anchor: `cleanup-outside`, `cleanup-two-params` and `cleanup-two-reads` under the one group that
-covers every reader, and `cleanup-conditional` inside the arm so a skipped arm pays nothing. The
-`two-reads-one-block` pin covers the body
-grouping: two readers of one parameter in one block share one load at the earlier of them, and the
-gate requires that load to have more than one use. The `body-before-loop` pin covers the anchor-keyed
-rule: a pre-loop reader and a loop reader share the pre-loop load, so the loop adds no second load. A
-parameter read in a loop and in a yield-separated second segment pins `one load per side`.
+preheader, a yield-tail loop, a loop that breaks, a loop with a zcall, and the ordinary cleanup
+shapes: `cleanup-loop`/`cleanup-multi-root` reuse an entry load, `cleanup-two-reads` shares a
+`body_first` load, `cleanup-outside`/`inner-loop` keep their per-reader counts, and
+`cleanup-two-params`/`cleanup-conditional` report one ordinary row per parameter. `plain` and
+`entry-reuse` below pin those counts; there is no cleanup row and every anchor is an ordinary one.
+
+The `two-reads-one-block` pin covers the body grouping: two readers of one parameter in one block
+share one load at the earlier of them, and the gate requires that load to have more than one use.
+The `body-before-loop` pin covers the anchor-keyed rule: a pre-loop reader and a loop reader share
+the pre-loop load, so the loop adds no second load. A parameter read in a loop and in a
+yield-separated second segment pins `one load per side`.
 
 The two non-reader anchors are pinned here as well. `zfn-param-branch-merge` reads the parameter
 once inside an `if` arm and once behind the join: the arm body is not single-entry, so its reader
@@ -74,9 +67,9 @@ proof still guards every non-head reader; its independent work is pinned by
 `zfn-register-value-load-root-in-loop` in the `register-value-load` gate.
 Every pin also requires each parameter load's result to be read: standing in the expected block is not
 a placement, and a load that serves nobody is exactly the shape a reader re-pointed by another rewrite
-leaves behind (the prologue's all-uses sweep across a cleanup or preheader reader is the case that
-produced it). The cases also prove the parameter slot is read-only: a store through the slot pointer
-would make later loads observe a different value than the load that filled them.
+leaves behind (the prologue's all-uses sweep across a group reader is the case that produced it). The
+cases also prove the parameter slot is read-only: a store through the slot pointer would make later
+loads observe a different value than the load that filled them.
 
 The frame prints its parameter slots after the `i8` program counter and its padding field, so the
 slots of a case with P parameters are fields 2 .. 2+P-1 in declaration order; the case table carries
@@ -123,13 +116,13 @@ CASES = (
     ("zfn-param-yield-tail", "reader", 1),
     ("zfn-param-break-loop", "reader", 1),
     ("zfn-param-zcall-loop", "entry-anchor", 1),
-    ("zfn-param-cleanup-outside", "cleanup-body", 1),
-    ("zfn-param-cleanup-loop", "cleanup-entry-reuse", 1),
-    ("zfn-param-cleanup-inner-loop", "cleanup-entry", 1),
-    ("zfn-param-cleanup-multi-root", "cleanup-entry-reuse", 1),
-    ("zfn-param-cleanup-two-params", "cleanup-body", 2),
-    ("zfn-param-cleanup-conditional", "cleanup-arm", 2),
-    ("zfn-param-cleanup-two-reads", "cleanup-two-reads", 1),
+    ("zfn-param-cleanup-outside", "plain", 1),
+    ("zfn-param-cleanup-loop", "entry-reuse", 1),
+    ("zfn-param-cleanup-inner-loop", "plain", 1),
+    ("zfn-param-cleanup-multi-root", "entry-reuse", 1),
+    ("zfn-param-cleanup-two-params", "plain", 2),
+    ("zfn-param-cleanup-conditional", "plain", 2),
+    ("zfn-param-cleanup-two-reads", "plain", 1),
     ("zfn-param-two-reads-one-block", "one-body", 1),
     ("zfn-param-loop-after-zcall", "preheader-pair", 1),
     ("zfn-param-loop-switch-zcall", "switch-head-preheader", 1),
@@ -139,6 +132,20 @@ CASES = (
     ("zfn-param-two-loops-skippable", "branch-two-loops", 2),
     ("zfn-param-entry-load-delivery", "entry-load-delivery", 2),
 )
+# The cleanup pins now run through the ordinary grouping: a cleanup body is a child body like
+# any other, so its readers share an ordinary entry/body anchor and the per-body cleanup rows no
+# longer exist. These maps pin the counts that ordinary grouping produces for each pin.
+PLAIN_EXPECT = {
+    "zfn-param-cleanup-outside": ((0, "def_reader", 3, 3),),
+    "zfn-param-cleanup-inner-loop": ((0, "def_reader", 3, 3),),
+    "zfn-param-cleanup-two-params": ((0, "def_reader", 2, 2), (1, "def_reader", 2, 2)),
+    "zfn-param-cleanup-conditional": ((0, "def_reader", 2, 2), (1, "def_reader", 2, 2)),
+    "zfn-param-cleanup-two-reads": ((0, "body_first", 4, 2),),
+}
+ENTRY_REUSE_EXPECT = {
+    "zfn-param-cleanup-loop": (2, 1),
+    "zfn-param-cleanup-multi-root": (5, 1),
+}
 # The frame prints its parameter slots after the pc and its padding field, so the slots of a case
 # with P parameters are fields 2 .. 2+P-1, in declaration order. Later fields are value containers,
 # not parameters, and are deliberately not matched.
@@ -273,86 +280,6 @@ def is_preheader(body: str, block: str) -> bool:
     return bool(block_branch_targets(body, block) & back_edge_targets(body))
 
 
-COLD_MARKER = re.compile(r"^call void @llvm\.assume\(i1 true\)(?: #\d+)?")
-
-
-def cleanup_entry_block(body: str, targets: set[str]) -> str | None:
-    """The block holding the cleanup body's first instruction.
-
-    The cancel guard branches to a block that may only forward into the body (`br label %...`), as
-    a conditional cleanup does: the entry load would be spliced in front of the body's first member,
-    which is in the block the forwarding chain reaches, not in the target itself. A cold cleanup
-    arm carries the marker call at its label's entry; the marker is not body work, so the forwarder
-    test skips it.
-    """
-    lines = body.splitlines()
-    for start_block in sorted(targets):
-        block = start_block
-        seen: set[str] = set()
-        while block not in seen:
-            seen.add(block)
-            span = block_bounds(lines, block)
-            if span is None:
-                return None
-            start, end = span
-            instructions = [
-                line.strip() for line in lines[start + 1:end]
-                if line.strip() and COLD_MARKER.match(line.strip()) is None
-            ]
-            if not instructions:
-                return block
-            if len(instructions) == 1 and instructions[0].startswith("br label %"):
-                label = BRANCH_TARGET.search(instructions[0])
-                if label is None:
-                    return None
-                block = label.group(1)
-                continue
-            return block
-    return None
-
-
-def conditional_targets(body: str, block: str) -> set[str]:
-    """The arms a conditional branch in `block` opens, empty for any other terminator."""
-    lines = body.splitlines()
-    span = block_bounds(lines, block)
-    if span is None:
-        return set()
-    start, end = span
-    terminator = ""
-    for line in reversed(lines[start:end]):
-        if line.strip():
-            terminator = line.strip()
-            break
-    if not terminator.startswith("br i1"):
-        return set()
-    return set(BRANCH_TARGET.findall(terminator))
-
-
-def cleanup_body_loads(case: str, body: str, param_fields: set[int],
-                       by_field: dict[int, list[tuple[str, str, int]]]):
-    """The one cancel-target load of every parameter field, from the IR blocks.
-
-    The cancel targets are the blocks the guard enters for a cancel; a body that lays one load in
-    that region has exactly one per field there. More than one would be the multi-group shape the
-    entry fallback serves, and none would mean the placement never happened.
-    """
-    targets = cancel_guard_targets(body)
-    if not targets:
-        sys.exit(f"{case}: no cancel guard target in the IR")
-    if set(by_field) != param_fields:
-        sys.exit(f"{case}: loads through fields {sorted(by_field)}, expected {sorted(param_fields)}")
-    found: dict[int, tuple[str, str, int]] = {}
-    for field, field_loads in sorted(by_field.items()):
-        in_targets = [entry for entry in field_loads if entry[0] in targets]
-        if len(in_targets) != 1:
-            sys.exit(
-                f"{case}: field {field} has {len(in_targets)} cleanup load(s) in cancel targets "
-                f"{sorted(targets)}: blocks={[block for block, _, _ in field_loads]}"
-            )
-        found[field] = in_targets[0]
-    return found
-
-
 def worker_func(log: str) -> int:
     """The function whose AIR is largest in this compile log: the case's worker.
 
@@ -442,11 +369,7 @@ def main(argv: list[str]) -> int:
         log = pins.text(case)
         func = worker_func(log)
         events = param_events(log, func)
-        # A cleanup row names its body; the ordinary row always names body 0, the parameter's own
-        # body. Classifying by body id keeps a body-local row (def_reader/body_first) out of the
-        # per-definition map even though its anchor kind is shared with ordinary rows.
-        cleanup = [event for event in events if int(event.group(3)) != 0]
-        ordinary = [event for event in events if int(event.group(3)) == 0]
+        ordinary = events
         events_by_def = {int(event.group(2)): event for event in ordinary}
         if len(events_by_def) != len(ordinary):
             sys.exit(f"{case}: two ordinary param-load lines name the same def in func {func}")
@@ -716,137 +639,35 @@ def main(argv: list[str]) -> int:
                     f"{case}: the branch load is read in {sorted(read_blocks)}, so it does not serve "
                     "both loops"
                 )
-        elif shape == "cleanup-entry":
-            # The cleanup body owns its load because no entry load exists, and the one body anchor
-            # it has would repeat: the entry row is the rule's answer, not a fallback from a refused
-            # proof. The event count and the IR's cancel-target loads are the two views of the same
-            # placement.
-            if not cleanup:
-                sys.exit(f"{case}: no cleanup-entry param-load event in the compile log")
-            targets = cancel_guard_targets(body)
-            if not targets:
-                sys.exit(f"{case}: no cancel guard target in the IR")
-            cleanup_blocks = [block for block in blocks if block in targets]
-            if len(cleanup_blocks) != len(cleanup):
-                sys.exit(
-                    f"{case}: {len(cleanup)} cleanup load event(s) but {len(cleanup_blocks)} "
-                    f"parameter load(s) in cancel targets {sorted(targets)}: blocks={blocks}"
-                )
-            if len(set(cleanup_blocks)) != len(cleanup_blocks):
-                sys.exit(f"{case}: more than one cleanup load in a body entry: {cleanup_blocks}")
-            if "Entry" in cleanup_blocks:
-                sys.exit(f"{case}: a cleanup load stayed in Entry: {cleanup_blocks}")
-            for event in cleanup:
-                if event.group(5) != "cleanup_entry":
-                    sys.exit(f"{case}: cleanup row kind {event.group(5)}, expected cleanup_entry")
-                if int(event.group(6)) < 1:
-                    sys.exit(f"{case}: a cleanup load has no reader: {event.group(0)}")
-        elif shape == "cleanup-body":
-            # One anchor covers the body's readers and none repeats, so the load rides there
-            # instead of at the cleanup entry. The per-body row names the surviving anchor kind,
-            # and the IR has exactly one load per field in the cancel region.
-            if not cleanup:
-                sys.exit(f"{case}: no cleanup body laid a load of its own")
-            for event in cleanup:
-                if event.group(5) not in ("def_reader", "body_first"):
-                    sys.exit(
-                        f"{case}: cleanup row kind {event.group(5)} is not the covering body "
-                        f"anchor the rule should choose: {event.group(0)}"
-                    )
-                if int(event.group(7)) != 1:
-                    sys.exit(f"{case}: cleanup row loads={event.group(7)}, expected one")
-            loads_in_body = cleanup_body_loads(case, body, param_fields, by_field)
-            if len(cleanup) != len(loads_in_body):
-                sys.exit(
-                    f"{case}: {len(cleanup)} cleanup row(s) for {len(loads_in_body)} field "
-                    f"load(s) in the cancel region: blocks={blocks}"
-                )
-            if case == "zfn-param-cleanup-outside":
-                expect_event(0, kind="def_reader", readers=3, loads=3)
-            elif case == "zfn-param-cleanup-two-params":
-                for def_idx in range(params):
-                    expect_event(def_idx, kind="def_reader", readers=2, loads=2)
-        elif shape == "cleanup-two-reads":
-            # Two readers in one cleanup block share one load at the first of them: the same count
-            # as the entry, and the callback's use count proves both readers ride it.
-            if not cleanup:
-                sys.exit(f"{case}: no cleanup body laid a load of its own")
-            for event in cleanup:
-                if event.group(5) != "body_first":
-                    sys.exit(f"{case}: cleanup row kind {event.group(5)}, expected body_first")
-                if int(event.group(6)) != 2:
-                    sys.exit(f"{case}: the cleanup load serves {event.group(6)} reader(s), expected two")
-            loads_in_body = cleanup_body_loads(case, body, param_fields, by_field)
-            for field, (_, line, _) in loads_in_body.items():
-                uses = load_use_count(body, line)
-                if uses < 2:
-                    sys.exit(f"{case}: the load through field {field} has {uses} use(s), so one reader does not share it")
-            expect_event(0, kind="body_first", readers=4, loads=2)
-        elif shape == "cleanup-arm":
-            # A conditional reader moves into the arm, so a cancel that skips the arm reads
-            # nothing. The entry would run the load on both cancels; the IR must show the load in a
-            # conditional arm, not in the block holding the body's first instruction.
-            if not cleanup:
-                sys.exit(f"{case}: no cleanup body laid a load of its own")
-            targets = cancel_guard_targets(body)
-            if not targets:
-                sys.exit(f"{case}: no cancel guard target in the IR")
-            entry_block = cleanup_entry_block(body, targets)
-            if entry_block is None:
-                sys.exit(f"{case}: no cleanup entry block in the IR")
-            reachable: set[str] = set()
-            lines = body.splitlines()
-            for target in targets:
-                reachable |= reachable_blocks(lines, target)
-            field = PARAM_FIELD_BASE
-            field_loads = [entry for entry in by_field.get(field, []) if entry[0] in reachable]
-            if len(field_loads) != 1:
-                sys.exit(f"{case}: field {field} carries {len(field_loads)} loads in the cleanup body, expected one")
-            block = field_loads[0][0]
-            if block == entry_block:
-                sys.exit(
-                    f"{case}: the load stands in the cleanup entry block {block}, so a skipped "
-                    "arm still pays it"
-                )
-            arm_blocks: set[str] = set()
-            for candidate in cancel_guard_targets(body) | {entry_block}:
-                arm_blocks |= conditional_targets(body, candidate)
-            for candidate in list(arm_blocks):
-                arm_blocks |= conditional_targets(body, candidate)
-            if block not in arm_blocks:
-                sys.exit(f"{case}: the load stands in {block}, not in a conditional arm inside the cleanup")
-            rows = [event for event in cleanup if int(event.group(2)) == 0]
-            if len(rows) != 1 or rows[0].group(5) != "def_reader" or int(rows[0].group(6)) != 1:
-                sys.exit(f"{case}: the conditional reader's row is not one def_reader row")
-            for def_idx in range(params):
-                expect_event(def_idx, kind="def_reader", readers=2, loads=2)
-        elif shape == "cleanup-entry-reuse":
-            # The entry load runs before the dispatch, so it already dominates every cleanup body
-            # and every ordinary group. The cleanup readers and the ordinary readers name it, and a
-            # second parameter load is the duplicate this pin exists to see gone; a
-            # A cleanup-entry param-load row would report a load that is not there.
-            if cleanup:
-                sys.exit(
-                    f"{case}: cleanup-entry param-load reports a load for a cleanup reader that should "
-                    f"reuse the entry load: {cleanup[0].group(0)}"
-                )
-            targets = cancel_guard_targets(body)
-            if not targets:
-                sys.exit(f"{case}: no cancel guard target in the IR")
-            if len(loads) != 1 or blocks[0] != "Entry":
-                sys.exit(
-                    f"{case}: expected one entry load for every ordinary and cleanup reader, "
-                    f"found {len(loads)} in {blocks}"
-                )
-            duplicates = [block for block in blocks if block in targets]
-            if duplicates:
-                sys.exit(
-                    f"{case}: a cleanup load was laid down although the entry load dominates the "
-                    f"cancel targets {sorted(targets)}: {duplicates}"
-                )
-            event = expect_event(0, kind="entry", loads=1)
+        elif shape == "plain":
+            expectations = PLAIN_EXPECT.get(case) or sys.exit(f"{case}: no plain expectation")
+            total_loads = 0
+            for def_idx, kind, readers, loads_want in expectations:
+                expect_event(def_idx, kind=kind, readers=readers, loads=loads_want)
+                total_loads += loads_want
+            if set(by_field) != param_fields:
+                sys.exit(f"{case}: loads through fields {sorted(by_field)}, expected {sorted(param_fields)}")
+            if len(loads) != total_loads:
+                sys.exit(f"{case}: IR has {len(loads)} parameter load(s), expected {total_loads}: {blocks}")
+            for field, field_loads in sorted(by_field.items()):
+                for _, line, _ in field_loads:
+                    if not load_result_is_read(body, line):
+                        sys.exit(f"{case}: field {field} carries a load whose result nobody reads")
+            if any(kind == "body_first" for _, kind, _, _ in expectations):
+                if not any(load_use_count(body, line) > 1 for _, entries in by_field.items() for _, line, _ in entries):
+                    sys.exit(f"{case}: the body_first anchor serves one reader; no load is shared")
+        elif shape == "entry-reuse":
+            readers, loads_want = ENTRY_REUSE_EXPECT.get(case) or sys.exit(f"{case}: no entry expectation")
+            if set(by_field) != param_fields:
+                sys.exit(f"{case}: loads through fields {sorted(by_field)}, expected {sorted(param_fields)}")
+            if len(loads) != loads_want or any(block != "Entry" for block in blocks):
+                sys.exit(f"{case}: expected {loads_want} entry load(s), found {len(loads)} in {blocks}")
+            event = expect_event(0, kind="entry", readers=readers, loads=loads_want)
             if event.group(8) not in ("root-not-before", "anchor-crosses-suspend"):
                 sys.exit(f"{case}: the reusable entry load does not name a refused preheader proof")
+            targets = cancel_guard_targets(body)
+            if any(block in targets for block in blocks):
+                sys.exit(f"{case}: a cleanup load duplicates the entry load in cancel targets {sorted(targets)}")
         else:
             sys.exit(f"{case}: unknown shape {shape}")
     return 0

@@ -407,7 +407,7 @@ pub fn emitFrameAccess(
 }
 
 /// One frame parameter's field pointer. The placement decides where the load lands: the prologue,
-/// a reader, a container preheader, or a cleanup entry; every load reads through this pointer.
+/// a reader, or a container preheader; every load reads through this pointer.
 pub fn emitParamFieldPtr(
     pt: Zcu.PerThread,
     writer: *AirWriter,
@@ -422,8 +422,8 @@ pub fn emitParamFieldPtr(
 
 /// A load of one frame parameter through its field pointer. The slot holds the argument's own type,
 /// so the load's type is the `.arg`'s: every placement reads through this one derivation -- the
-/// prologue, a cleanup entry, a container preheader, a reader, and the delivery that re-reads a
-/// parameter's destination after a continuation label.
+/// prologue, a container preheader, a reader, and the delivery that re-reads a parameter's
+/// destination after a continuation label.
 pub fn appendParamLoad(writer: *AirWriter, field_ptr: Air.Inst.Index, arg_inst: Air.Inst.Index) Zcu.SemaError!Air.Inst.Index {
     const arg_ty = InstView.dataAs(writer.sema, arg_inst, .arg).ty.toType();
     return writer.appendLoad(Air.internedToRef(arg_ty.toIntern()), field_ptr.toRef());

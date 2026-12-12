@@ -141,7 +141,7 @@ fn rawData(self: InstView) Air.Inst.Data; // 唯一 raw 成员读，`data()` 的
 ```
 
 导出面是 `dataAs`/`payloadAs`、`dataForm`、`fieldPtrOf`、`forEachExtraOperandRef`、
-`dataMemberBytes`、`windowAt`、`childBodies`、`zCallCleanup`、`switchFold`、`switchPayloadFits`，
+`dataMemberBytes`、`windowAt`、`childBodies`（含 `z_call` cleanup slot）、`switchFold`、`switchPayloadFits`，
 以及 `Switch`/`SwitchCase`/`Window`/`FieldPtr`/`PayloadLocation` 类型；`data`/`payload`/`rawData`
 是本文件内部的解码。`dataAs`/`payloadAs` 用 schema 的 form 校验 tag
 （`InstSchema.dataForm`/`payloadForm`），读错成员在此 `abortCompilation`，不落到字节上。
@@ -292,7 +292,7 @@ switch (AirView.tagOf(sema, inst)) {
 | 模块 | 知道什么 | 拥有的 API | 允许 import | 什么时候用 |
 |---|---|---|---|---|
 | `AirView` | `Air` 的两张表、`air_extra` 窗口边界、`Air.X` 头长度、body 偏移 | `of`/`tagOf`；`windowFits`/`assertExtraWindowFits`/`headerWordCount`/`headerOf`（`assertHeaderFits` 是 `headerOf` 内的私有守卫）；`BodyRef`/`BodyCursor`/`borrowBody`/`mainBodyRef` | 上游、`FailureChannel` | 只有解码层、审计层、写出层；上层不得调 `headerOf`/`extraData`，不得取 `air_instructions` 的 `Data` 列 |
-| `InstView` | `InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`、`zCallCleanup`、`switchFold`；私有 `rawData`（唯一 raw 成员读） | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView` |
+| `InstView` | `InstSchema` 的 tag→form 表、extra record 的合并形状、switch case 窗口 | `dataAs`/`payloadAs`；`Switch`/`SwitchCase`/`Window`；`fieldPtrOf`/`forEachExtraOperandRef`/`dataMemberBytes`；软解码 `childBodies`（含 `z_call` cleanup slot）、`switchFold`；私有 `rawData`（唯一 raw 成员读） | `AirView`、`InstSchema`、`FailureChannel`、`TypeFacts` | 所有载荷/Data 读；新增 consumer 只走这里；`tagOf` 仍走 `AirView` |
 | `AirWriter` | 预留/追加/无 gap、switch case 编码、`setPayload` 的 tag→字段映射 | 构造：`appendInst` + typed appender、`appendSwitchBr`、`setBlockBody`/`setMainBody`；storage：`dataPtrOf`/`setTag`/`setExtraWord`/`setPayload`/`appendSwitchPayload` | 上游、`AirView`、`FailureChannel` | 构造整条指令/整条记录；storage 原语只给 `InstWriter` 与自身；`setExtraWord` 另给 `TaskSpawn.expandSpawnOne` 回填 Sema 预留位（门按函数钉住） |
 | `InstWriter` | `InstView` 解码出的旧载荷形状 | `setData`/`setTag`；`replaceInlineBody`/`replaceCondArm`/`replaceSwitchArm`；`setZCallCleanup` | `InstView`、`AirWriter`、`InstSchema`、`FailureChannel` | 先读懂旧载荷再重写（body 窗口/switch arm/cleanup/Data 成员/tag 与 Data 同步改） |
 
@@ -367,13 +367,13 @@ InstWriter ──> InstView ──> InstSchema ──> Air / TagSets
 - schema 建模的载荷记录只经 `InstView.payloadAs` 解码，`air_extra` 只在 decode 证明过的窗口上
   按下标读。`air-data` 的 `payload_readers` 守住这条边界：raw reader 文件是 `InstView`/`AirView`/
   `Operands`、`AirWriter`/rollback，函数例外只有 `AirChecks.checkLowered` 的 `main_block` 头。
-  每种例外都有“为什么必须 raw”的注释；`z_call` cleanup 走 `InstView.zCallCleanup` 软解码。
+  每种例外都有“为什么必须 raw”的注释；`z_call` cleanup 走 `InstView.childBodies` 的 `z_call` slot 软解码。
 - `Air.Inst.Data` 的成员读经 `InstView.dataAs`，它用 schema 的 `DataForm` 校验 tag→成员，错成员
   在此 ICE。`air-data` 的 `data_readers` 禁止上层取 `air_instructions` 的 `Data` 列；逐指令的
   raw 成员读只在 `InstView.rawData`，`AirView` 不导出成员读。
 - switch 只经 `payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody` 解码；`EmissionOrder`、
   `EmittedBody`、`InstLoc` 不用 raw `unwrapSwitch`；编码只在 `AirWriter.appendSwitchPayload` 一份。
-- 固定容器与 `z_call` cleanup 的软解码入口分别是 `childBodies` 与 `zCallCleanup`，坏窗口降级为
+- 固定 body host（含 `z_call` cleanup slot）的软解码入口是 `childBodies`，坏窗口降级为
   具名审计而不是 panic；`AirChecks` 用同一软入口。`main_block` 头是表自身的索引，没有 tag 行可建模，
   是唯一的 raw 例外。
 - 写侧最小 `InstWriter`：`setData` + 三个 body/switch rewriter + `setZCallCleanup`；`AirWriter` 的
@@ -516,7 +516,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
 9. **switch**：`payloadAs(.pl_op_switch)` + `caseCursor`/`elseBody`；`switchFold` 在 `InstView`；
    编码只在 `AirWriter.appendSwitchPayload`；`InstWriter.replaceSwitchArm` 的 round-trip 单测
    钉住改一个臂后其余 case/hint/else 不变；上层没有 `unwrapSwitch`。
-10. **软解码**：`childBodies` 与 `zCallCleanup` 都带坏窗口降级；坏载荷走具名审计而不是 panic；
+10. **软解码**：`childBodies` 带坏窗口降级；坏载荷走具名审计而不是 panic；
     `AirChecks` 使用同一软入口。
 11. **写侧**：`InstWriter` 的最小面、`AirWriter.assertOwned` 的借用切片负例、`setMainBody` 边界、
     `appendInst` 字面量 tag/member 门、storage 原语调用层与四模块依赖方向的牙齿都在 `air-data`。
@@ -553,7 +553,7 @@ Data 成员读错但该成员窗口仍有 old Ref 的形状。
   `mainBodyRef`。`switchPayloadFits`/`switchFold`/`childBodies` 在 `InstView`。
 - `src/z_lowering/InstView.zig`：`FieldPtr`/`fieldPtrOf`/`Data`/`data`/`dataAs`/`rawData`/`InstView`/
   `Payload`/`payloadAs`/`Window`/`RefWindow`/`IndexWindow`/`Switch`/`SwitchCase`/
-  `switchPayloadFits`/`switchFold`/`childBodies`/`zCallCleanup`/`dataMemberBytes`/`dataForm`/`windowAt`。
+  `switchPayloadFits`/`switchFold`/`childBodies`/`dataMemberBytes`/`dataForm`/`windowAt`。
 - `src/z_lowering/InstWriter.zig`：`setData`/`setTag`、`replaceInlineBody`/`replaceCondArm`/
   `replaceSwitchArm`、`setZCallCleanup`。
 - `src/z_lowering/AirWriter.zig`：构造面（typed appender/`setBlockBody`/`setMainBody`）、storage

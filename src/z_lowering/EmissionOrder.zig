@@ -98,9 +98,8 @@ body_of_node: std.ArrayListUnmanaged(u32) = .empty,
 /// prologue starts from a reader instruction and needs the body without scanning every lowered
 /// try. The plan owns the try pairs, so `build` fills this once per rebuild.
 stand_in_body_of: InstTable = .{},
-/// Whether the recording already entered a body. The cleanup walk starts from the first cleanup body
-/// and covers everything after it, which includes the bodies its recursive walk already entered, so
-/// without this guard one body's members are recorded once per covering walk.
+/// Whether the recording already entered a body. A body reached through two payload shapes is
+/// still one body, so the guard keeps its members from being recorded twice.
 entered_bodies: std.ArrayListUnmanaged(bool) = .empty,
 
 /// Node id that names no instruction: control leaves the function here (a return, a trap), or a
@@ -201,44 +200,10 @@ pub fn bodyOfInst(self: *const EmissionOrder, user: Air.Inst.Index) u32 {
         });
 }
 
-/// Which cleanup body owns a body, if any. A cleanup is an entry domain of its own: the cancel arm
-/// enters it at most once per task, so a reader there is inserted at the cleanup entry rather than by
-/// the drive-cycle question. The owner chain of a body nested inside the cleanup reaches the same
-/// cleanup body id. A broken chain is an internal invariant break, not a body-table answer.
-const CleanupOwner = union(enum) { not_cleanup, body: u32 };
-
-/// The cleanup body that owns `body_id`, if any. A cleanup body is its own owner; a nested body
-/// reaches it through the owner chain, so a reader inside a loop inside a cleanup still answers
-/// the same body. The owner relation is a tree: a cycle, a missing owner, or an owner outside
-/// the body table means the body tree and the walk disagree, which is not a body-table answer.
-pub fn cleanupOwner(self: *const EmissionOrder, body_id: u32) CleanupOwner {
-    const body_tree = self.body_tree;
-    var current = body_id;
-    var steps: usize = 0;
-    while (true) {
-        if (@as(usize, current) >= body_tree.bodies.items.len) {
-            abortCompilation("body owner chain left the body table: body={d}", .{current});
-        }
-        if (steps > body_tree.bodies.items.len) {
-            abortCompilation("body owner chain does not terminate: body={d}", .{body_id});
-        }
-        const info = body_tree.bodies.items[current];
-        if (info.body_kind == .cleanup_body) return .{ .body = current };
-        const owner = info.owner orelse return .not_cleanup;
-        current = body_tree.body_of.get(owner) orelse
-            abortCompilation("a body owner is not a body member: body={d} owner={d}", .{
-                current, @intFromEnum(owner),
-            });
-        steps += 1;
-    }
-}
-
 /// The body that contains `body_id`'s owner instruction, or null for the function body. The owner
 /// relation is the body tree's, not a control-flow edge: a cleanup body's owner is the `z_call`
 /// site, so its parent is the calling body even though the cancel arm, not the call's fall-through,
-/// enters the cleanup. `anchorDominatesReader` guards that difference with the cleanup domain.
-/// `EmittedBody.cancelArmEnters` is the other reader: it asks whether a transfer enters a cleanup
-/// subtree, which walks this chain from both ends.
+/// enters the cleanup.
 pub fn parentBody(self: *const EmissionOrder, body_id: u32) ?u32 {
     const body_tree = self.body_tree;
     if (@as(usize, body_id) >= body_tree.bodies.items.len) {
@@ -267,22 +232,6 @@ fn bodyDepth(self: *const EmissionOrder, body_id: u32) u32 {
         current = parent;
     }
     return depth;
-}
-
-/// Whether both bodies stand in the same cleanup domain. A cleanup body is entered by the cancel
-/// arm, not by the call's fall-through, so an anchor outside it does not dominate a reader inside
-/// it (or the reverse), even though the body tree makes the cleanup a child of the calling body.
-fn sameCleanupDomain(self: *const EmissionOrder, a: u32, b: u32) bool {
-    return switch (self.cleanupOwner(a)) {
-        .not_cleanup => switch (self.cleanupOwner(b)) {
-            .not_cleanup => true,
-            .body => false,
-        },
-        .body => |cleanup| switch (self.cleanupOwner(b)) {
-            .not_cleanup => false,
-            .body => |other| other == cleanup,
-        },
-    };
 }
 
 /// Whether every path from the function entry to `reader` runs through `anchor`. The pair is
@@ -314,7 +263,6 @@ pub fn anchorDominatesReader(self: *const EmissionOrder, anchor: Air.Inst.Index,
     alwaysAssert(anchor_node < reader_node, "a later anchor cannot dominate an earlier reader: anchor={d} reader={d}", .{
         @intFromEnum(anchor), @intFromEnum(reader),
     });
-    if (!self.sameCleanupDomain(anchor_body, reader_body)) return false;
     var a = anchor_body;
     var r = reader_body;
     var a_depth = self.bodyDepth(a);
@@ -377,9 +325,8 @@ pub fn bodyKind(self: *const EmissionOrder, body_id: u32) BodyTree.BodyKind {
     return self.body_tree.bodies.items[body_id].body_kind;
 }
 
-/// The instruction that owns `body_id` -- the container whose child body this is -- or null for the
-/// function body and for a body no instruction owns. A cleanup body's owner is the `z_call` site its
-/// cancel arm belongs to, which `cleanupSite` answers with the body checks that question needs.
+/// The instruction that owns `body_id` -- the body host whose child this is, or the `z_call` whose
+/// cancel arm enters a cleanup -- or null for the function body and for a body no instruction owns.
 pub fn ownerOf(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
     if (@as(usize, body_id) >= self.body_tree.bodies.items.len) {
         abortCompilation("body owner asked for a body outside the table: body={d}", .{body_id});
@@ -398,44 +345,12 @@ pub fn instAt(self: *const EmissionOrder, node: u32) Air.Inst.Index {
     return self.order.items[node];
 }
 
-/// The `z_call` site a cleanup body was cloned for, which is the site its cancel arm belongs to.
-/// A load placed at the cleanup entry runs in the cancel drive, so a source whose only write is an
-/// ordinary instruction proves availability by dominating this site: every path to the site ran the
-/// write, and the cancel arm runs only after the site suspended. Callers ask only about a cleanup
-/// body that already has a reader; a non-cleanup body or a missing owner is an internal invariant
-/// break, not a body-table answer.
-///
-/// The site is the owner instruction, not `parentBody`'s answer: a cleanup body's parent is the
-/// calling body, but the site is the one instruction whose continuation the cancel arm replaces.
-pub fn cleanupSite(self: *const EmissionOrder, body_id: u32) Air.Inst.Index {
-    const body_tree = self.body_tree;
-    if (@as(usize, body_id) >= body_tree.bodies.items.len) {
-        abortCompilation("cleanup site asked for a body outside the table: body={d}", .{body_id});
-    }
-    const info = body_tree.bodies.items[body_id];
-    if (info.body_kind != .cleanup_body) {
-        abortCompilation("cleanup site asked for a non-cleanup body: body={d} kind={s}", .{ body_id, @tagName(info.body_kind) });
-    }
-    return info.owner orelse
-        abortCompilation("a cleanup body has no owning site: body={d}", .{body_id});
-}
-
-/// The first member of a tabled body. A load placed at a cleanup entry rides in front of this
-/// member, so `emitBody` lays it down before anything the cleanup itself emits, a container's own
-/// labels included. Callers ask only about a cleanup body that already has a reader, so an empty
-/// body or an entry the recording never saw is a failed body read, reported by the caller.
-pub fn firstMember(self: *const EmissionOrder, body_id: u32) ?Air.Inst.Index {
-    const node = self.bodyEntry(body_id) orelse return null;
-    if (node == no_node or node >= self.order.items.len) return null;
-    return self.order.items[node];
-}
-
 /// The outermost cycle container that encloses the reader and can carry its preheader load.
 /// A loop-switch head with no outer cycle is its own cycle container: the member hook emits the load
 /// before the switch's initial store and head label, and a dispatch jumps back past it. Callers
 /// ask only about a reader the graph reports as repeating within one drive, so the answer is
-/// always an enclosing loop (or the reader itself); a cleanup domain or a broken owner chain is
-/// an internal invariant break.
+/// always an enclosing loop (or the reader itself); a broken owner chain is an internal invariant
+/// break.
 pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst.Index {
     const body_tree = self.body_tree;
     var current = self.bodyOfInst(user);
@@ -449,15 +364,6 @@ pub fn cycleContainer(self: *const EmissionOrder, user: Air.Inst.Index) Air.Inst
             abortCompilation("body owner chain does not terminate: inst={d}", .{@intFromEnum(user)});
         }
         const info = body_tree.bodies.items[current];
-        // A cleanup body is an entry domain of its own: the cancel arm enters it, and a
-        // preheader in an ordinary body does not dominate that entry. Cleanup readers are
-        // classified before this query, so reaching one here means the two classifications
-        // disagree.
-        if (info.body_kind == .cleanup_body) {
-            abortCompilation("a cleanup reader reached the cycle-container query: inst={d}", .{
-                @intFromEnum(user),
-            });
-        }
         const owner = info.owner orelse break;
         switch (AirView.tagOf(self.sema, owner)) {
             .loop, .loop_switch_br => cycle_container = owner,
@@ -520,17 +426,6 @@ pub fn build(
     try self.prepare();
     if (try self.recordBody(0)) |failure| {
         return refuseRecord(sink, "emission-order", failure);
-    }
-    // A cleanup body is not reachable from the entry body, so it needs an explicit walk. Without
-    // it a cleanup reading the zcall result kept the z instruction operand, which nothing defines,
-    // and the emitted-body check refused the body. The bodies come from the body tree rather than a
-    // site list: the entered-body guard keeps a container first entered by another walk from being
-    // recorded again here.
-    for (self.body_tree.bodies.items, 0..) |info, body_id| {
-        if (info.body_kind != .cleanup_body) continue;
-        if (try self.recordBody(@intCast(body_id))) |failure| {
-            return refuseRecord(sink, "emission-order-cleanup", failure);
-        }
     }
     self.recordStandInBodies();
     alwaysAssert(
@@ -604,11 +499,11 @@ fn recordMember(
 }
 
 /// Record one body's members in emission order, descending into the children the emitter descends
-/// into. `entered_bodies` records entry, not completion: the cleanup walk covers bodies an earlier
-/// walk already entered, so the guard keeps one body's members from being recorded twice. A failed
-/// recording is not retried -- `build` returns on the first failure -- so the flag is never read
-/// after an incomplete descent. Null means this body and its children were recorded. A failure
-/// carries the body that found it and, when the read came from an instruction, that instruction.
+/// into. `entered_bodies` records entry, not completion: a body reached through two payload shapes
+/// is still one body, so the guard keeps its members from being recorded twice. A failed recording
+/// is not retried -- `build` returns on the first failure -- so the flag is never read after an
+/// incomplete descent. Null means this body and its children were recorded. A failure carries the
+/// body that found it and, when the read came from an instruction, that instruction.
 fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
     alwaysAssert(body_id < self.entered_bodies.items.len, "emission order entered an unknown body: body={d} len={d}", .{
         body_id, self.entered_bodies.items.len,
@@ -627,13 +522,25 @@ fn recordBody(self: *EmissionOrder, body_id: u32) Zcu.SemaError!?RecordFailure {
         // A suspend point is an ordinary member that also cuts the drive: it goes into the order
         // like any value and into `suspend_points`, which is the list the graph numbers its cut by.
         // Both questions are asked through `TagSets`, so a suspend tag added to that set reaches
-        // this walk without an arm here -- the two tables cannot disagree about the set.
-        if (TagSets.isSuspendPoint(AirView.tagOf(self.sema, inst))) {
+        // this walk without an arm here -- the two tables cannot disagree about the set. `z_call`
+        // is the one suspend point that also owns a child body, so it takes its own arm below.
+        if (TagSets.isSuspendPoint(AirView.tagOf(self.sema, inst)) and AirView.tagOf(self.sema, inst) != .z_call) {
             try self.recordMember(body_id, inst, &previous);
             try self.suspend_points.append(self.gpa, inst);
             continue;
         }
         switch (AirView.tagOf(self.sema, inst)) {
+            .z_call => {
+                // Record the site as the suspend point it is, then descend into the cleanup child
+                // the emitter lays down immediately after the site's cancel guard. The cleanup is
+                // a terminal child: its own fall-through ends the drive, so it is not an arm of a
+                // join. An empty cleanup range means the site owns no body and has no child.
+                try self.recordMember(body_id, inst, &previous);
+                try self.suspend_points.append(self.gpa, inst);
+                if (self.body_tree.childBodyId(inst, .cleanup_body, .none)) |child| {
+                    if (try self.recordBody(child)) |failure| return failure;
+                }
+            },
             .block => {
                 try self.recordMember(body_id, inst, &previous);
                 const child = self.body_tree.childBodyId(inst, .block_body, .none) orelse return .{

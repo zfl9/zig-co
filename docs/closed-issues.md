@@ -100,17 +100,21 @@ deep-nesting 四条同理：`locateNextExpansionRec`／`locateInstRec` 是容器
 
 **判词与依据：** **不做（用户裁定 2026-12-05）：这是对“把 cancel cleanup 前移到 Sema、由 Sema 生成普通 `if`／exit”的否决，不是对 lowering 内普通 child body 化的否决。取消退出与放置入口域在旧形状里会变成语义与放置层的约束；删掉 `.cleanup_body` 只会把特化换名。**
 
-当前 `open-issues.md` 的 cleanup body-host 方案不是本条的“完全体”，而是另一条形状：它保留
+cleanup body-host 方案不是本条的“完全体”，而是另一条形状：它保留
 `Emitter` 的 cancel flag load／`.cold` guard／done exit，保留 `PlanTables.cancel_guard_elided`，
 只在 lowering 把 cleanup 作为普通 child body 并增加 `z_call -> cleanup entry` 的 graph edge。
 因此本条针对旧形状的“退出不能是普通 `ret`”和“守卫省略分叉”不适用于它；它也不依赖本条的
-重开判据（spec 改写、无 store 退出原语、guard elision 统一）。当前方案的实施与验收在
-`open-issues.md` 的对应条目，不在本文件。
+重开判据（spec 改写、无 store 退出原语、guard elision 统一）。该方案已落地，现行机制与取舍见
+`docs/discussions/2026-12-13-cleanup-child-body.md`，不在本文件。
 
 把 cancel cleanup 前移到 Sema、作为 `zcall` 后的普通 `if (task.canceling) { … }`／exit，逐条检查的结果是：
 
 1. **退出不能是普通 `ret`。** `Emitter.emitRet` 对非 call-site 操作数会 store 结果；spec §5.5 与 `tests/cancel-cleanup-reads-result-location.zig` 钉住取消臂**不写**结果位置，保留上一次写入（`computed` 的 caller cleanup 读到的仍是调用前的 7）。合成 `ret undefined` 会在 cleanup 之后覆盖它；合成 `ret <call-result>` 只在 call-result 类型恰好等于本函数返回类型时成立，`zfor` 的 `next` 站点没有这样的值。要保住语义就得引入无 store 的退出原语（新的前端 tag 或等价物），特化没有消失。
-2. **cleanup 是“图外入口”。** `SuspensionGraph.fallOffBody` 对 `.cleanup_body` 返回 `no_node`，`classifyFromStart` 因此用“不可达 ⇒ crossing”把 cleanup reader 保守判成跨段；`SlotLoads.preheaderFor` 显式拒绝 cleanup group，`EmissionOrder.cycleContainer` 对 cleanup reader `abortCompilation`。改成真实 `cond_br` 边后，通用 `driveRootsAtOrBefore`／cycle 查询可能能回答 preheader 问题，但 `cleanup_entry` 的三条证明（cancel 臂至多一次、cleanup 内无挂起、投递在 cleanup 外）必须重写成通用 body-entry 版本。重写不彻底时，load 会被提到 cancel drive 不执行的 preheader 上，静默读未初始化槽——这不是编译错。
+2. **cleanup 是“图外入口”。** 现行 lowering 已把 cleanup 当普通 child body：`SuspensionGraph` 有真实
+   `z_call -> cleanup entry` 的 cancel edge，`fillCutRows`/`closeResumeReachable` 从挂起点的全部
+   successor 播种，`SlotLoads` 不再按 cleanup 域分组，所有 reader 使用普通锚点。本条只否决
+   “前移到 Sema、由 Sema 合成普通 `if`／exit”的旧形状；现行实现的机制见
+   `docs/discussions/2026-12-13-cleanup-child-body.md`。
 3. **守卫省略会分叉。** `PlanTables.collectCallTails` 的 `cancel_guard_elided` 只对没有 cleanup 的站点生效。cleanup 站点移到 Sema 后，lowering 仍要为其余站点保留 guard，于是出现两套 guard 机制；要统一就得把 elision 也搬进 Sema／计划层，动态次数（用户优先级第一）与代码量都变差。
 
 代价与收益：cleanup 特化面（含注释与证明）约 900 行，去掉注释后约 200–260 行（2026-12-05 读数）；替换成 Sema 合成 `block`／`cond_br`、无 store 退出与全 walker 维护后，净删约 250–400 行，约 lowering pass 的百分之一。动态执行次数没有收益（guard 仍要 task cast + canceling load + cond_br，cleanup 仍只跑一次）；live range／frame 的改善没有配对读数支持，当前 cleanup reader 的 frame 放置是保守侧。Sema 已是相对上游最大的侵入面（见 `fork-divergence.md`），新控制流合成与新 AIR tag 只会扩大它。
@@ -254,11 +258,12 @@ pass 只有发射序与挂起边，证明不出来的回退是恒等变换。
 
 **重开判据：** 出现一个反例，证明被移动的 preheader 在 resume 路径上仍然安全（例如续点被证明不会到达 reader，且不是 anchor 判据能覆盖的形状）；或 `driveRootsAtOrBefore` 的消费者归零（当前 `preheaderFor` 与非头 `classify` 仍在用）。
 
-### 把 param 的 entry load 拆给各普通组／cleanup 组
+### 把 param 的 entry load 拆给各普通组
 
-**判词与依据：** **不做：拆分只在 entry load 已存在时有意义，而 entry 是重复组 `preheaderFor` 被拒后的 fallback。** 被拒组的读者在环体里，挂回读者是每迭代一条；entry 每 drive 一条（`zfn-param-sparse-read` 钉住这个差别）。cleanup 侧拆出也不省：entry 仍在每个 drive 的 `Entry` 执行，body 锚点只在 cancel 路径再加一条。
+**判词与依据：** **不做：拆分只在 entry load 已存在时有意义，而 entry 是重复组 `preheaderFor` 被拒后的 fallback。** 被拒组的读者在环体里，挂回读者是每迭代一条；entry 每 drive 一条（`zfn-param-sparse-read` 钉住这个差别）。
 
-没有 entry load 时现状已是目标形态：单锚点覆盖且无环的 cleanup body 用 `def_reader`／`body_first`，多锚点或环内 reader 保留 `cleanup_entry`（`maintenance.md` §1.2.8–§1.2.9）。
+cleanup reader 已与普通 reader 同组：没有 entry load 时它们按普通 `def_reader`／`body_first`／
+`cycle_container` 落点，站点之前的 anchor 因 crossing 被拒（`maintenance.md` §1.2.8–§1.2.9）。
 
 **重开判据：** 出现一个形状：entry load 不再被任何重复组需要（所有组都能落在至多每 drive 一次的 body 锚点），拆分不增加动态次数；或 `at_entry` 的每 drive 语义改变，使 entry 不再是更便宜的落点。给出 pre-opt IR 与同机配对读数。
 

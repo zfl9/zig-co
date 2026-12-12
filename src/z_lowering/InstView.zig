@@ -704,25 +704,25 @@ pub fn childBodies(sema: *const Sema, inst: Air.Inst.Index) ChildBodies {
                 .bodies = .{ AirView.borrowBody(sema, header.end, header.data.body_len), null },
             } };
         },
+        // A `z_call` hosts its cancel cleanup as a terminal child body. An empty range is the
+        // site with no live plain defer: it hosts no body at all, so the walk has nothing to
+        // register and answers `none`. A range that does not fit the live table is the same
+        // named-audit downgrade as every other fixed container.
+        .z_call => blk: {
+            const payload_off = dataAs(sema, inst, .ty_pl).payload;
+            if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.ZCall)))
+                break :blk .{ .malformed = inst_tag };
+            const header = AirView.headerOf(sema, Air.ZCall, inst, payload_off);
+            if (header.data.cleanup_len == 0) break :blk .none;
+            if (!AirView.windowFits(extra_len, header.data.cleanup_off, header.data.cleanup_len))
+                break :blk .{ .malformed = inst_tag };
+            break :blk .{ .decoded = .{
+                .shape = .z_call,
+                .bodies = .{ AirView.borrowBody(sema, header.data.cleanup_off, header.data.cleanup_len), null },
+            } };
+        },
         else => .none,
     };
-}
-
-/// Decode a `z_call`'s cancel cleanup without aborting on a bad window. The header and its
-/// trailing member range are checked against the live table before a handle is made, so a payload
-/// Sema wrote wrong downgrades into the caller's named audit instead of an ICE inside the view.
-/// `none` covers both a zero-length cleanup and a non-`z_call` instruction.
-pub fn zCallCleanup(sema: *const Sema, inst: Air.Inst.Index) ZCallCleanup {
-    if (AirView.tagOf(sema, inst) != .z_call) return .none;
-    const extra_len = sema.air_extra.items.len;
-    const payload_off = dataAs(sema, inst, .ty_pl).payload;
-    if (!AirView.windowFits(extra_len, payload_off, AirView.headerWordCount(Air.ZCall)))
-        return .malformed;
-    const header = AirView.headerOf(sema, Air.ZCall, inst, payload_off);
-    if (header.data.cleanup_len == 0) return .none;
-    if (!AirView.windowFits(extra_len, header.data.cleanup_off, header.data.cleanup_len))
-        return .malformed;
-    return .{ .decoded = AirView.borrowBody(sema, header.data.cleanup_off, header.data.cleanup_len) };
 }
 
 /// Call `visit(ctx, target, location)` for every live instruction reference in the schema-declared
@@ -826,7 +826,7 @@ const SwitchFold = union(enum) {
 
 /// The fixed child-body shapes `childBodies` decodes. A switch is not one: its case count is
 /// variable and it decodes through `payloadAs(.pl_op_switch)`.
-const ChildShape = enum { block, loop, cond_br, try_body, try_ptr, inline_block };
+const ChildShape = enum { block, loop, cond_br, try_body, try_ptr, inline_block, z_call };
 
 /// One fixed container's child bodies. `malformed` names the tag whose window failed, so the
 /// audit can downgrade to its own reason instead of aborting inside the view; `none` is the
@@ -839,14 +839,6 @@ const ChildBodies = union(enum) {
         bodies: [2]?IndexWindow,
     },
     malformed: Air.Inst.Tag,
-};
-
-/// The cleanup body a `z_call` names. `malformed` lets the body-tree audit downgrade instead of
-/// aborting; `decoded` is an offset handle, so a later append cannot dangle the borrowed words.
-const ZCallCleanup = union(enum) {
-    none,
-    decoded: IndexWindow,
-    malformed,
 };
 
 /// One field pointer decoded: the base the field belongs to, the field index the instruction names,
@@ -1945,7 +1937,7 @@ test "the z call payload carries the call index and an optional cleanup body" {
     try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), cleanup.get()[0]);
 }
 
-test "the soft z call cleanup decode downgrades a bad window" {
+test "the child body walk decodes or downgrades the z call cleanup" {
     const gpa = std.testing.allocator;
     var sema: Sema = undefined;
     sema.air_instructions = .{};
@@ -1958,15 +1950,18 @@ test "the soft z call cleanup decode downgrades a bad window" {
         .ty = @enumFromInt(4),
         .payload = 0,
     } } });
-    try std.testing.expectEqual(ZCallCleanup.none, zCallCleanup(&sema, @enumFromInt(0)));
+    // An empty range means the site hosts no cleanup body: the walk registers nothing.
+    try std.testing.expectEqual(ChildBodies.none, childBodies(&sema, @enumFromInt(0)));
 
     try sema.air_extra.appendSlice(gpa, &.{ 1, 3, 8, 1, 11 });
     try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
         .ty = @enumFromInt(4),
         .payload = 4,
     } } });
-    switch (zCallCleanup(&sema, @enumFromInt(1))) {
-        .decoded => |cleanup| {
+    switch (childBodies(&sema, @enumFromInt(1))) {
+        .decoded => |decoded| {
+            try std.testing.expectEqual(ChildShape.z_call, decoded.shape);
+            const cleanup = decoded.bodies[0] orelse return error.TestUnexpectedResult;
             try std.testing.expectEqual(@as(u32, 1), cleanup.len);
             try std.testing.expectEqual(@as(Air.Inst.Index, @enumFromInt(11)), cleanup.get()[0]);
         },
@@ -1980,13 +1975,19 @@ test "the soft z call cleanup decode downgrades a bad window" {
         .ty = @enumFromInt(4),
         .payload = 9,
     } } });
-    try std.testing.expectEqual(ZCallCleanup.malformed, zCallCleanup(&sema, @enumFromInt(2)));
+    switch (childBodies(&sema, @enumFromInt(2))) {
+        .malformed => |bad_tag| try std.testing.expectEqual(Air.Inst.Tag.z_call, bad_tag),
+        else => return error.TestUnexpectedResult,
+    }
 
     try sema.air_instructions.append(gpa, .{ .tag = .z_call, .data = .{ .ty_pl = .{
         .ty = @enumFromInt(4),
         .payload = 999,
     } } });
-    try std.testing.expectEqual(ZCallCleanup.malformed, zCallCleanup(&sema, @enumFromInt(3)));
+    switch (childBodies(&sema, @enumFromInt(3))) {
+        .malformed => |bad_tag| try std.testing.expectEqual(Air.Inst.Tag.z_call, bad_tag),
+        else => return error.TestUnexpectedResult,
+    }
 }
 
 test "payload decodes switch cases and the else body" {

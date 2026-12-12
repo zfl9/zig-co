@@ -16,8 +16,10 @@ the most loads. Four rules are pinned here:
 - the refusals: a container defined inside the loop body keeps the body-local anchor
   (`zfn-value-container-loop-inner`), and two mutually exclusive arms with nothing read behind the
   join keep one load each (`zfn-value-container-sibling-arms`);
-- the cleanup rules: a cleanup body reads one entry load when its deliveries stand outside it, and
-  keeps its body grouping when a delivery stands inside.
+- the cleanup rule: a cleanup body is an ordinary child body. Its readers take the same
+  same-body/delivery coverage proofs; a container delivered inside the cleanup keeps its body
+  grouping, and a container delivered before the site is separated from a cleanup reader by the
+  site's suspend bit, so no load is hoisted across the site.
 
 The gear decides only where the slot lives: a container whose deliveries and reads share one segment
 keeps it in an entry-zone alloca, a container whose value crosses a suspension keeps it in a frame
@@ -29,12 +31,12 @@ container alloca to carry one load, that load's result to have both readers, and
 to keep the `stack` count. `zfn-value-container-frame-two-reads` delivers the same way, but both
 readers run after a `@yield`, so the container's slot is a frame field; the gate requires the frame
 field with two deliveries to carry one load with two readers and the event to keep `frame=1`.
-`cancel-cleanup-value-container-two-reads` reads the container twice in a cancel cleanup: a cleanup
-body has no suspension and its deliveries stand outside it, so the cancel guard's target block must
-carry one load for both cleanup readers, while the ordinary return path keeps its own load. The
-negative pin `cancel-cleanup-value-container-inner-delivery` defines the container inside the
-cleanup; its deliveries stand after the cleanup entry, so the cancel target must carry no container
-load and the two arm readers keep one load each. A fall back to per-reader placement would leave two
+`cancel-cleanup-value-container-two-reads` reads the container twice in a cancel cleanup: the two
+arms are mutually exclusive, so ordinary branch merging keeps one load per arm, and the ordinary
+return path also keeps one per arm (`(4,4)`). The negative pin
+`cancel-cleanup-value-container-inner-delivery` defines the container inside the cleanup; its
+deliveries stand after the cleanup entry, so the cleanup body keeps its own grouping and each arm
+reader keeps one load. A fall back to per-reader placement would leave two
 loads and pass every runtime assertion, which is why the IR is read at all.
 
 The stack pins hold their container in a `u64` slot and keep every other local narrower, so the
@@ -102,7 +104,7 @@ CASES = (
     Case("zfn-value-container-two-reads", "stack", (1, 1, 0), 1, 2, 1, "shared"),
     Case("zfn-value-container-frame-two-reads", "frame", (1, 0, 1), 1, 2, 1, "shared"),
     Case(
-        "cancel-cleanup-value-container-two-reads", "frame", (1, 0, 1), 1, 4, 3, "cleanup_entry"
+        "cancel-cleanup-value-container-two-reads", "frame", (1, 0, 1), 1, 4, 4, "loads", "def_reader"
     ),
     Case(
         "cancel-cleanup-value-container-inner-delivery", "stack", (2, 2, 0), 2, 4, 4, "cleanup_refused"
@@ -206,7 +208,7 @@ def check_case(run: Pins, case: Case) -> None:
     lines = body.splitlines()
     slots = slot_access(body, case.gear, case.pointee)
     candidates = [name for name, (stores, _) in slots.items() if stores >= 2]
-    if case.shape not in ("shared", "loads", "cleanup_entry", "cleanup_refused"):
+    if case.shape not in ("shared", "loads", "cleanup_refused"):
         sys.exit(f"{case.name}: unknown shape {case.shape!r}")
     if not candidates:
         sys.exit(f"{case.name}: no {case.gear} slot with two deliveries: the pin no longer reaches the shape")
@@ -258,76 +260,40 @@ def check_case(run: Pins, case: Case) -> None:
         for target in targets:
             inside |= reachable_blocks(lines, target)
 
-        if case.shape == "cleanup_entry":
-            if len(candidates) != 1:
-                sys.exit(
-                    f"{case.name}: expected one multi-delivery {case.gear} slot, "
-                    f"found {sorted(candidates)}"
-                )
-            name = candidates[0]
-            container_loads = slots[name][1]
-            if len(container_loads) < 2:
-                sys.exit(
-                    f"{case.name}: the container {name} carries {len(container_loads)} loads; "
-                    "the cleanup entry and the ordinary return path need separate loads"
-                )
-            cleanup_loads = [
+        inside_candidates: list[tuple[str, list[tuple[str, int]]]] = []
+        for name, (stores, loads) in slots.items():
+            if stores < 2:
+                continue
+            inside_loads = [
                 (result, index)
-                for result, index in container_loads
+                for result, index in loads
                 if block_of_line(lines, index) in inside
             ]
-            if len(cleanup_loads) != 1:
-                sys.exit(
-                    f"{case.name}: the cleanup subtree carries {len(cleanup_loads)} container loads, "
-                    "expected one at its entry"
-                )
-            result, load_index = cleanup_loads[0]
+            if inside_loads:
+                inside_candidates.append((name, inside_loads))
+        if len(inside_candidates) != 1:
+            sys.exit(
+                f"{case.name}: expected one multi-delivery slot in the cleanup subtree, "
+                f"found {sorted(name for name, _ in inside_candidates)}"
+            )
+        name, inside_loads = inside_candidates[0]
+        if len(inside_loads) != 2:
+            sys.exit(
+                f"{case.name}: the inner container {name} carries {len(inside_loads)} loads; "
+                "the two arm readers must keep one each"
+            )
+        for result, load_index in inside_loads:
             block = block_of_line(lines, load_index)
-            if block not in targets:
+            if block in targets:
                 sys.exit(
-                    f"{case.name}: {result} stands in {block}, "
-                    f"not at the cleanup entry {sorted(targets)}"
+                    f"{case.name}: {result} stands at the cleanup entry {block}, "
+                    "but its delivery is inside the cleanup body"
                 )
             uses = load_use_count(body, lines[load_index])
-            if uses != 2:
+            if uses != 1:
                 sys.exit(
-                    f"{case.name}: the cleanup load {result} serves {uses} readers; the pin has two"
+                    f"{case.name}: the arm load {result} serves {uses} readers; the pin has one"
                 )
-        else:
-            inside_candidates: list[tuple[str, list[tuple[str, int]]]] = []
-            for name, (stores, loads) in slots.items():
-                if stores < 2:
-                    continue
-                inside_loads = [
-                    (result, index)
-                    for result, index in loads
-                    if block_of_line(lines, index) in inside
-                ]
-                if inside_loads:
-                    inside_candidates.append((name, inside_loads))
-            if len(inside_candidates) != 1:
-                sys.exit(
-                    f"{case.name}: expected one multi-delivery slot in the cleanup subtree, "
-                    f"found {sorted(name for name, _ in inside_candidates)}"
-                )
-            name, inside_loads = inside_candidates[0]
-            if len(inside_loads) != 2:
-                sys.exit(
-                    f"{case.name}: the inner container {name} carries {len(inside_loads)} loads; "
-                    "the two arm readers must keep one each"
-                )
-            for result, load_index in inside_loads:
-                block = block_of_line(lines, load_index)
-                if block in targets:
-                    sys.exit(
-                        f"{case.name}: {result} stands at the cleanup entry {block}, "
-                        "but its delivery is inside the cleanup body"
-                    )
-                uses = load_use_count(body, lines[load_index])
-                if uses != 1:
-                    sys.exit(
-                        f"{case.name}: the arm load {result} serves {uses} readers; the pin has one"
-                    )
 
     log_text = log_path.read_text(errors="replace")
     found = PLACEMENT.search(log_text)
@@ -359,10 +325,6 @@ def check_case(run: Pins, case: Case) -> None:
         sys.exit(
             f"{case.name}: the event reports anchor_kind={events[0][2]}, "
             f"expected {case.anchor}"
-        )
-    if case.shape == "cleanup_refused" and any(event[2] == "cleanup_entry" for event in events):
-        sys.exit(
-            f"{case.name}: a cleanup_entry load was reported for a container delivered inside cleanup"
         )
 
 

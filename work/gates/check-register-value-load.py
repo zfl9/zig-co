@@ -106,9 +106,9 @@ CASES = (
     ("zfn-register-value-load-container-def", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-root-in-loop", ((1, 1),), {"def_reader"}, "reader"),
     ("zfn-register-value-load-branch-merge", ((2, 1),), {"branch"}, "branch"),
-    ("cancel-cleanup-spill-arm-reads", ((4, 3),), {"def_reader"}, "cleanup_arms"),
+    ("cancel-cleanup-spill-arm-reads", ((4, 4),), {"def_reader"}, ""),
 )
-ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "cleanup_entry", "branch"}
+ANCHOR_KINDS = {"def_reader", "continuation", "body_first", "cycle_container", "branch"}
 EVENT = re.compile(
     r"register-value-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
 )
@@ -315,42 +315,6 @@ def main(argv: list[str]) -> int:
                     f"{case}: {result} is read only in {sorted(consumer_blocks)}, none of them a "
                     f"target of the branch ({sorted(targets)}): the load is not in front of the branch"
                 )
-        if placement == "cleanup_arms":
-            # The value is read in both arms of an `if` inside a cancel cleanup. The arms cannot
-            # share a body-local anchor, so one load serving both has to ride at the cleanup entry,
-            # which the cancel guard's target block names: outside that block -- inside an arm, or
-            # inside a loop the cleanup runs -- is the per-reader fallback the pin exists to see
-            # gone.
-            lines = body.splitlines()
-            targets = cancel_guard_targets(body)
-            if not targets:
-                sys.exit(f"{case}: no cancel guard target in the IR")
-            inside: set[str] = set()
-            for target in targets:
-                inside |= reachable_blocks(lines, target)
-            for field in sorted(candidates):
-                found = [
-                    (result, line)
-                    for result, line in candidates[field][1]
-                    if block_of_line(lines, line) in inside
-                ]
-                if len(found) != 1:
-                    sys.exit(
-                        f"{case}: field {field} carries {len(found)} load(s) inside the cleanup body, "
-                        f"expected one at its entry: {[(block_of_line(lines, line), line) for _, line in found]}"
-                    )
-                result, line = found[0]
-                block = block_of_line(lines, line)
-                if block not in targets:
-                    sys.exit(
-                        f"{case}: field {field}'s cleanup load stands in {block}, not at the cleanup "
-                        f"entry {sorted(targets)}"
-                    )
-                if load_use_count(body, lines[line]) < 2:
-                    sys.exit(
-                        f"{case}: {result} at the cleanup entry serves one reader, so the two arms "
-                        "no longer share it"
-                    )
     return 0
 
 

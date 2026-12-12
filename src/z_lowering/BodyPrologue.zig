@@ -106,10 +106,10 @@ fn slotLoads(self: *BodyPrologue) SlotLoads {
 
 /// Rewrite one parameter's readers and lay down the loads they share. The parameter is the
 /// entry-available single-write slot: the caller wrote it before the first drive and the body never
-/// stores it, so an entry load is legal and a cleanup body can always read it. The all-uses sweep
-/// closes the parameter: it is the audit for a reference the users index did not report, and it has
-/// to run after every insertion. Between them it would re-point the readers whose own redirect has
-/// not been written yet -- cleanup groups and container preheaders both sit after the entry load --
+/// stores it, so an entry load is legal. The all-uses sweep closes the parameter: it is the audit
+/// for a reference the users index did not report, and it has to run after every insertion. Between
+/// them it would re-point the readers whose own redirect has not been written yet -- a container
+/// preheader sits after the entry load --
 /// and their `redirectRead` would then find nothing, silently leaving its load dead and reporting an
 /// insertion that did not happen. When an entry load exists, a remaining reference reaches that
 /// dominating load; otherwise `auditUses` performs the same sweep as a check only.
@@ -138,7 +138,7 @@ fn rewriteParamReaders(
         .ty = arg_ty,
         .ptr = field_ptr,
         .write = .before_body,
-        .availability = .{ .at_entry = true, .at_cleanup = .unconditional },
+        .availability = .{ .at_entry = true },
         .unshared = .def_reader,
     }, readers.items, entry_root);
     const summary = outcome.load;
@@ -165,21 +165,6 @@ fn rewriteParamReaders(
             summary.load_count,
         });
     }
-    for (outcome.cleanups) |cleanup| {
-        // One row per cleanup body that laid its own load: the entry fallback or the body anchor the
-        // rule chose. A body that reuses an ordinary entry load has no row, and the ordinary row's
-        // totals still count its readers.
-        log.debug("param-load: func={d} def={d} body_id={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
-            @intFromEnum(self.func_index),
-            @intFromEnum(arg_inst),
-            cleanup.body_id,
-            @intFromEnum(cleanup.anchor),
-            cleanup.kind.token(),
-            cleanup.readers,
-            cleanup.loads,
-        });
-    }
-    if (outcome.cleanups.len != 0) self.gpa.free(outcome.cleanups);
     if (summary.entry_load) |load| {
         // The emitter re-derives a store destination's parameter root at the continuation. The
         // entry load already names this drive's value there, so record it rather than making the
@@ -435,11 +420,6 @@ fn allocForwardShape(
 ) bool {
     const pos_of = &self.emission_order.pos_of;
     const store_node = pos_of.get(store) orelse return false;
-    const store_body = self.emission_order.bodyOfInst(store);
-    switch (self.emission_order.cleanupOwner(store_body)) {
-        .not_cleanup => {},
-        .body => return false,
-    }
     const source = loads[0];
     const source_node = pos_of.get(source) orelse return false;
     if (source_node <= store_node) return false;
@@ -511,20 +491,12 @@ fn allocPreheaderShape(
 ) ?Air.Inst.Index {
     const pos_of = &self.emission_order.pos_of;
     const store_node = pos_of.get(store) orelse return null;
-    switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(store))) {
-        .not_cleanup => {},
-        .body => return null,
-    }
     var container: ?Air.Inst.Index = null;
     var last_node = store_node;
     for (loads) |load| {
         const node = pos_of.get(load) orelse return null;
         if (node <= store_node) return null;
         if (node > last_node) last_node = node;
-        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(load))) {
-            .not_cleanup => {},
-            .body => return null,
-        }
         if (!self.graph.hasCycleWithinDrive(node)) return null;
         const found = self.emission_order.cycleContainer(load);
         if (container) |known| {
@@ -623,7 +595,7 @@ fn redirectUses(self: *BodyPrologue, inst_count: u32, old: Air.Inst.Index, new: 
 
 /// Check the body's first `inst_count` instructions for a reference `old` that every insertion
 /// should have redirected. This is the check-only half of `redirectUses`: a parameter whose readers
-/// all sit in cleanup bodies or loop preheaders has no dominating entry load to sweep a leftover
+/// all sit behind loop preheaders has no dominating entry load to sweep a leftover
 /// into, so `rewriteParamReaders` calls this instead of leaving the audit out. Records the emitter
 /// drops and stores the callee already filled carry refs on purpose, so the same membership and
 /// `isEmittedRead` gates as collection decide which instructions owe a redirect.
@@ -703,7 +675,7 @@ pub fn emitSpills(self: *BodyPrologue) FailureChannel.Error!void {
         }
         readers.items = readers.items[0..live];
         if (readers.items.len == 0) continue;
-        var groups = try engine.groupReaders(.{ .at = def }, .write_dominates_site, readers.items, .def_reader, entry_root);
+        var groups = try engine.groupReaders(.{ .at = def }, readers.items, .def_reader, entry_root);
         defer groups.deinit(self.gpa);
         const summary = try engine.installGroupedLoads(def, def_ty, slot_ptr, &groups, &refuseSpillRewrite);
         log.debug("register-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -728,8 +700,8 @@ fn refuseSpillRewrite(reader: Air.Inst.Index, err: FailureChannel.Error) Failure
 /// that stands in for one when the read stays in the same segment. The gear decides where the slot
 /// lives, not how its readers are served: a framed slot is issued and appended here, an alloca came
 /// from the planner, and both take the shared grouping pipeline (`serveSlotReads`): the body
-/// grouping's own anchor, a cycle container's preheader, a conditional branch, and the cleanup
-/// entry. The container's deliveries are the write model that pipeline reads
+/// grouping's own anchor, a cycle container's preheader, and a conditional branch. The container's
+/// deliveries are the write model that pipeline reads
 /// (`SlotWrite.deliveries`); a container whose value has no runtime bits has no slot
 /// (`SlotLayout` skipped it) and no store (`carriesValue` refuses it), so its readers name the
 /// type's one value instead.
@@ -866,10 +838,10 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // covering anchor (a reader in the same body, a block body's reader that reaches its
             // parent, or an ancestor-body reader), or at a cycle container's preheader when the body
             // repeats inside one drive. Readers no shared anchor dominates (the two arms of an `if`
-            // with no parent reader) keep one load each. A cleanup body's readers share one load at
-            // its entry: the call site is what the cleanup is cloned for, so this same `.at = z_inst`
-            // write point is the one the cleanup proof dominates (`CleanupProof.write_dominates_site`).
-            groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .def_reader, entry_root);
+            // with no parent reader) keep one load each. A cleanup child takes the same rule: the
+            // cancel edge from the site is a real graph edge, and the site's suspend bit keeps a
+            // cleanup load from being hoisted across it.
+            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .def_reader, entry_root);
         } else if (self.tables.loop_switch_delivery.contains(z_inst)) {
             // The loop switch's slot holds the operand the head dispatches on, and a re-entry writes
             // it again (`switch_dispatch`, and the head's own store). A re-entry is a back edge, not
@@ -882,7 +854,7 @@ pub fn serveCallResultReads(self: *BodyPrologue) FailureChannel.Error!void {
             // cannot cover keep their own loads.
             groups = try engine.groupByBody(readers.items, .def_reader, z_inst);
         } else {
-            groups = try engine.groupReaders(.{ .at = z_inst }, .write_dominates_site, readers.items, .continuation, entry_root);
+            groups = try engine.groupReaders(.{ .at = z_inst }, readers.items, .continuation, entry_root);
         }
         const summary = try engine.installGroupedLoads(z_inst, callee_result_ty, slot_ptr, &groups, null);
         log.debug("call-result-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1008,10 +980,9 @@ fn serveGroupedYieldReads(
     alwaysAssert(slot_readers.items.len != 0, "a framed resume value with no slot reader: inst={d} readers={d}", .{
         @intFromEnum(inst), readers.items.len,
     });
-    // No cleanup proof: a cleanup body is cloned for a `z_call` site and this dialect does not let a
-    // body mix `zcall` with `@yield` (`rej-mix-yield-zcall`), so no cleanup body holds a resume
-    // reader. The fallback is the conservative answer, not a missing one.
-    var groups = try engine.groupReaders(.{ .at = inst }, .none, slot_readers.items, .continuation, entry_root);
+    // The grouping is the ordinary one: this dialect does not let a body mix `zcall` with `@yield`
+    // (`rej-mix-yield-zcall`), so a cleanup clone never holds a resume reader.
+    var groups = try engine.groupReaders(.{ .at = inst }, slot_readers.items, .continuation, entry_root);
     defer groups.deinit(self.gpa);
     var summary = try engine.installGroupedLoads(inst, yield_ty, slot_ptr, &groups, null);
     // `readers` names every reader of the yield; the readers served by the save's payload load cost
@@ -1056,7 +1027,7 @@ fn serveDirectYieldReads(
     defer readers.deinit(self.gpa);
     try engine.collectEmittedReaders(inst, &readers);
     if (readers.items.len == 0) return;
-    var groups = try engine.groupReaders(.{ .at = inst }, .none, readers.items, .def_reader, entry_root);
+    var groups = try engine.groupReaders(.{ .at = inst }, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const summary = try engine.installGroupedLoads(inst, yield_ty, storage_ptr, &groups, null);
     log.debug("resume-value-load: def={d} anchor={d} anchor_kind={s} readers={d} loads={d}", .{
@@ -1305,15 +1276,22 @@ fn retagValueRecord(self: *BodyPrologue, inst: Air.Inst.Index, ptr: Air.Inst.Ref
     InstWriter.setData(self.sema, inst, .pl_op, .{ .payload = pl_op.payload, .operand = ptr });
 }
 
-fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!bool {
-    const body_id = self.emission_order.bodyOfInst(inst);
-    switch (self.emission_order.cleanupOwner(body_id)) {
-        .not_cleanup => return false,
-        .body => {
-            try self.dropDebugRecord(inst, "cleanup-clone");
-            return true;
-        },
+/// Whether a body is a cleanup body or nested inside one. A copy of a defer's debug record in a
+/// cleanup clone names the same source variable as the normal path; the normal path is the
+/// authoritative record, so the clone is dropped. The test walks the owner chain so a record in a
+/// loop or block inside the cleanup is recognized too.
+fn bodyInCleanup(self: *BodyPrologue, body_id: u32) bool {
+    var body = body_id;
+    while (true) {
+        if (self.emission_order.bodyKind(body) == .cleanup_body) return true;
+        body = self.emission_order.parentBody(body) orelse return false;
     }
+}
+
+fn dropCleanupRecord(self: *BodyPrologue, inst: Air.Inst.Index) FailureChannel.Error!bool {
+    if (!self.bodyInCleanup(self.emission_order.bodyOfInst(inst))) return false;
+    try self.dropDebugRecord(inst, "cleanup-clone");
+    return true;
 }
 
 fn dropDebugRecord(self: *BodyPrologue, inst: Air.Inst.Index, reason: []const u8) FailureChannel.Error!void {

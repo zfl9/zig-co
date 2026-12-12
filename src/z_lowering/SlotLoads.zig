@@ -2,29 +2,35 @@
 //!
 //! The loads that read one frame slot: which users are readers, where each load is inserted, and
 //! how many readers one load serves. The engine is source-agnostic -- a caller supplies the slot's
-//! write model (one point, or a container's deliveries) and availability, and the engine owns
-//! grouping, preheader promotion, entry fallback and cleanup insertion. It reads the emission
-//! order, the suspension graph and the plan tables; it never asks which frame-slot source the
-//! value came from.
+//! write model (one point, or a container's deliveries) and whether the slot already holds this
+//! drive's value at entry, and the engine owns grouping, preheader promotion, the entry fallback
+//! and the two synthetic anchors. It reads the emission order, the suspension graph and the plan
+//! tables; it never asks which frame-slot source the value came from.
 //!
 //! Public entries and the literal combinations each accepts. The parameter types are private, so
 //! these combinations are the contract; a new caller that passes a different pair is a new source,
 //! not a new spelling of an existing one.
 //!
-//! | entry | `SlotWrite` | `CleanupProof` | `LoadAnchorKind` | other |
-//! |---|---|---|---|---|
-//! | `insertSlotLoads` | `.before_body` | `.unconditional` | `.def_reader` | `at_entry = true` |
-//! | `groupReaders` | `.at` or `.deliveries` | `.write_dominates_site`, `.deliveries_outside_cleanup`, or `.none` | `.def_reader` or `.continuation` | -- |
-//! | `groupByBody` | -- | -- | `.def_reader` | `delivered_by` only for a loop-switch result |
-//! | `installGroupedLoads` | -- | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
-//! | `serveSlotReads` | `.deliveries` | `.deliveries_outside_cleanup` | `.def_reader` | one value container |
-//! | `serveReads` | -- | -- | -- | `ReadSource.slot` or `.single` |
-//! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | -- | the shared reader filter |
+//! | entry | `SlotWrite` | `LoadAnchorKind` | other |
+//! |---|---|---|---|
+//! | `insertSlotLoads` | `.before_body` | `.def_reader` | `at_entry = true` |
+//! | `groupReaders` | `.at` or `.deliveries` | `.def_reader` or `.continuation` | -- |
+//! | `groupByBody` | -- | `.def_reader` | `delivered_by` only for a loop-switch result |
+//! | `installGroupedLoads` | -- | every kind the groups carry | `on_refuse` only from `emitSpills` |
+//! | `serveSlotReads` | `.deliveries` | `.def_reader` | one value container |
+//! | `serveReads` | -- | -- | `ReadSource.slot` or `.single` |
+//! | `collectEmittedReaders` / `isEmittedRead` | -- | -- | the shared reader filter |
 //!
 //! `groupReaders` is the frame-slot, resume-value and call-result wrapper; `insertSlotLoads` is the
 //! parameter wrapper and the only entry that may create the entry load. `groupByBody` is called
 //! directly only by the loop-switch gear, whose slot a re-entry rewrites and which therefore skips
 //! the preheader. `installGroupedLoads` is the common install step, not a second grouping policy.
+//!
+//! A cleanup body is a body like any other here: its readers enter the same grouping and preheader
+//! rules, and its loads are ordinary body loads. The cancel arm is modeled by the suspension graph
+//! as a cancel edge out of the owning `z_call`, so a reader there is separated from an earlier
+//! definition by that site's suspend bit exactly as the storage rule requires. Nothing in this file
+//! asks whether a body is a cleanup body.
 
 const std = @import("std");
 const Air = @import("../Air.zig");
@@ -90,36 +96,12 @@ const SlotWrite = union(enum) {
     deliveries: ValueContainerDeliveries,
 };
 
-/// What a source proves about a cleanup body's entry. `none` keeps the readers in their own body
-/// groups, which is the conservative answer rather than a missing one.
-const CleanupProof = enum {
-    none,
-    /// The slot holds this drive's value in every cleanup body: the caller wrote it before the
-    /// first drive and nothing in the body rewrites it (a frame parameter).
-    unconditional,
-    /// The slot's only write point dominates the `z_call` site each cleanup body was cloned for.
-    /// Every path to that site ran the write, and the cancel arm runs only after the site
-    /// suspended, so the cleanup reads the value the site paused on. A single-store slot whose
-    /// store sits in a conditional arm the site may skip, or after the site, fails the proof and
-    /// keeps its readers on their own loads.
-    write_dominates_site,
-    /// Every delivery into the slot stands outside cleanup bodies, so the slot cannot change
-    /// between a cleanup body's entry and any reader in that body: the cancel arm enters the body
-    /// at most once and a cleanup body has no suspension. A delivery inside a cleanup body would
-    /// stand after the entry load and before the reader it serves, so that shape keeps its own
-    /// loads. The writes come from `SlotWrite.deliveries`; the write list is an over-approximation,
-    /// so a refusal here can only lose sharing, never read a changed slot.
-    deliveries_outside_cleanup,
-};
-
 const SlotAvailability = struct {
     /// Every drive entry already holds this drive's value, so an entry load may serve readers on
-    /// every drive. That is also the license for one entry load to absorb every ordinary group
-    /// once a refused preheader creates it: a reader standing after a body or container anchor
-    /// still finds this drive's value in the entry load.
+    /// every drive. That is also the license for one entry load to absorb every group once a
+    /// refused preheader creates it: a reader standing after a body or container anchor still
+    /// finds this drive's value in the entry load.
     at_entry: bool = false,
-    /// What a cleanup body may read at its entry.
-    at_cleanup: CleanupProof = .none,
 };
 
 /// One source's storage and availability answers. `ptr` is laid down by the caller; the engine adds
@@ -136,39 +118,26 @@ const SlotReadSpec = struct {
 
 /// Where a load may ride. `entry` has no instruction: its load is appended to the prologue material
 /// after the caller's slot pointer, which is before the entry dispatch, so it runs on every drive.
-/// `cleanup_entry` is the first member of a cleanup body; `inst` is any instruction in the emission
-/// order.
+/// `inst` is any instruction in the emission order.
 const LoadAnchor = union(enum) {
     entry,
-    cleanup_entry: struct {
-        body_id: u32,
-        first_inst: Air.Inst.Index,
-    },
     inst: Air.Inst.Index,
 
     /// The instruction a body-group anchor names. `groupByBody` creates only `.inst` anchors; the
-    /// entry and cleanup anchors come from the promotion and cleanup steps.
+    /// entry anchor comes from the promotion step.
     fn instOf(self: LoadAnchor) Air.Inst.Index {
         return self.instOrNull() orelse abortCompilation("a body group is anchored at a non-instruction", .{});
     }
 
-    /// The instruction anchor, or null for the two anchors the promotion and cleanup steps create.
-    /// Queries that walk every group answer null rather than abort: they have nothing to say about
-    /// an anchor whose load the group itself already owns.
+    /// The instruction anchor, or null for the entry anchor the promotion step creates. Queries
+    /// that walk every group answer null rather than abort: they have nothing to say about an
+    /// anchor whose load the group itself already owns.
     fn instOrNull(self: LoadAnchor) ?Air.Inst.Index {
         return switch (self) {
             .inst => |inst| inst,
-            .entry, .cleanup_entry => null,
+            .entry => null,
         };
     }
-};
-
-/// One cleanup body's readers. The cancel arm enters the body at most once per task; the first
-/// member is where the entry fallback rides.
-const CleanupReaders = struct {
-    body_id: u32,
-    first_inst: Air.Inst.Index,
-    readers: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 };
 
 /// What one preheader query answered. `admissible` names the chosen container; the other two
@@ -198,23 +167,11 @@ const PreheaderOutcome = union(enum) {
     ineligible,
 };
 
-/// One cleanup body's own load (the entry fallback or the body anchor the rule chose). A caller
-/// reports these on its per-definition event with `body_id`, so a body that reuses an ordinary
-/// entry load has no row here.
-const CleanupLoadSummary = struct {
-    body_id: u32,
-    anchor: Air.Inst.Index,
-    kind: LoadAnchorKind,
-    readers: u32,
-    loads: u32,
-};
-
-/// What one slot's load insertion came to: the first load's identity and totals, the reason an
-/// entry fallback recorded, and the cleanup bodies that laid their own load.
+/// What one slot's load insertion came to: the first load's identity and totals, and the reason an
+/// entry fallback recorded.
 const SlotReadSummary = struct {
     load: LoadSummary,
     reason: ?PreheaderVerdict = null,
-    cleanups: []CleanupLoadSummary = &.{},
 };
 
 /// Where a grouped load is anchored, and why. The token is the `register-value-load`,
@@ -235,13 +192,7 @@ const SlotReadSummary = struct {
 ///
 /// `entry` is the prologue material before the entry dispatch, where one load runs on every drive and
 /// may serve readers in several segments; only the parameter source produces it, because it is also
-/// the fallback a refused preheader takes there. `cleanup_entry` is a cleanup body's first member,
-/// where one load serves every reader the cancel arm reaches; any source whose `CleanupProof` holds
-/// produces it when the body cannot be served by one anchor or a reader repeats in a loop the
-/// cleanup runs (`appendCleanupGroup`). The per-definition events report it as their first anchor
-/// only when every reader stands in cleanup bodies -- the defer body's ordinary path is a reader
-/// too, so a corpus case reports an earlier anchor and the gate reads the cleanup load's block
-/// instead.
+/// the fallback a refused preheader takes there.
 ///
 /// `branch` and `delivery` are the two points a source names besides its readers. Both are ordinary
 /// instructions (`mergeBranchGroups` / `mergeDeliveryGroups`), so `LoadAnchor.inst` carries them.
@@ -258,7 +209,6 @@ const LoadAnchorKind = enum {
     body_first,
     cycle_container,
     entry,
-    cleanup_entry,
     branch,
     delivery,
 
@@ -269,7 +219,6 @@ const LoadAnchorKind = enum {
             .body_first => "body_first",
             .cycle_container => "cycle_container",
             .entry => "entry",
-            .cleanup_entry => "cleanup_entry",
             .branch => "branch",
             .delivery => "delivery",
         };
@@ -277,16 +226,14 @@ const LoadAnchorKind = enum {
 };
 
 /// One load and the readers it serves. `anchor` is where the load rides -- the group's earliest
-/// reader, the cycle container whose preheader carries it, the prologue material, or a cleanup
-/// body's first member -- and every member is redirected to that load. `absorbed` marks a group
-/// whose members moved into another group's load, either the entry load or an earlier anchor that
-/// covers them: it lays nothing down and every total skips it.
+/// reader, the cycle container whose preheader carries it, or the prologue material -- and every
+/// member is redirected to that load. `absorbed` marks a group whose members moved into another
+/// group's load, either the entry load or an earlier anchor that covers them: it lays nothing down
+/// and every total skips it.
 ///
 /// `members` owns its allocation. A merge copies the readers into the target's list and clears this
-/// one, so the source keeps its allocation for `ReaderGroups.deinit`; the one whole-list move (a
-/// cleanup entry group) appends the struct and sets the source's `members` to `.empty`, which
-/// transfers the allocation to the appended copy. `absorbed` alone neither frees nor clears
-/// `members`; a new merge path has to do one of the two.
+/// one, so the source keeps its allocation for `ReaderGroups.deinit`; `absorbed` alone neither frees
+/// nor clears `members`, so a new merge path has to do one of the two.
 const ReaderGroup = struct {
     anchor: LoadAnchor,
     kind: LoadAnchorKind,
@@ -335,10 +282,6 @@ pub const ReaderGroups = struct {
             if (group.absorbed) continue;
             const order: struct { rank: u8, node: u32 } = switch (group.anchor) {
                 .entry => .{ .rank = 0, .node = 0 },
-                .cleanup_entry => |entry| .{ .rank = 1, .node = pos_of.get(entry.first_inst) orelse
-                    abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
-                        @intFromEnum(entry.first_inst),
-                    }) },
                 .inst => |inst| .{ .rank = 1, .node = pos_of.get(inst) orelse
                     abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{
                         @intFromEnum(inst),
@@ -408,110 +351,42 @@ const ZeroWidthOrigin = enum {
     z_inst,
 };
 
-/// Index of the cleanup group for one body, appending the group when this is its first reader.
-fn cleanupGroupFor(
-    self: SlotLoads,
-    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
-    body_id: u32,
-    first_inst: Air.Inst.Index,
-) std.mem.Allocator.Error!usize {
-    for (cleanup.items, 0..) |body, index| {
-        if (body.body_id == body_id) return index;
-    }
-    try cleanup.append(self.gpa, .{
-        .body_id = body_id,
-        .first_inst = first_inst,
-    });
-    return cleanup.items.len - 1;
-}
-
-/// Split one slot's readers by cleanup domain. A cleanup body's first member is where its load
-/// rides; the body table and the walk agree on it, so a missing entry is a failed body read, not a
-/// grouping answer.
-fn partitionReaders(
-    self: SlotLoads,
-    readers: []Air.Inst.Index,
-    ordinary: *std.ArrayListUnmanaged(Air.Inst.Index),
-    cleanup: *std.ArrayListUnmanaged(CleanupReaders),
-) FailureChannel.Error!void {
-    for (readers) |reader| {
-        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(reader))) {
-            .not_cleanup => try ordinary.append(self.gpa, reader),
-            .body => |body_id| {
-                const first_inst = self.emission_order.firstMember(body_id) orelse
-                    return self.failures.refuse(FailureChannel.decodeAirFailureFmt("prologue-cleanup-entry", "body_id={d}", .{body_id}));
-                const index = try self.cleanupGroupFor(cleanup, body_id, first_inst);
-                try cleanup.items[index].readers.append(self.gpa, reader);
-            },
-        }
-    }
-}
-
-/// The entry group, when the insertion laid one down. Only a load in the prologue material, ahead
-/// of the entry dispatch, is safe to reuse from a cleanup body: every other load stands after some
-/// drive root, and a drive that resumes at a continuation past that root reaches the cleanup body
-/// without running it. This is also why a cleanup body never reuses a body or preheader load.
-fn entryGroup(groups: *const ReaderGroups) ?usize {
-    for (groups.groups.items, 0..) |group, index| {
-        if (group.absorbed) continue;
-        switch (group.anchor) {
-            .entry => return index,
-            .cleanup_entry, .inst => {},
-        }
-    }
-    return null;
-}
-
 /// Insert one slot's loads. The source supplies storage, write model and availability; the step
 /// order is `runGroupPipeline`, shared with `groupReaders`, and this wrapper adds the parameter
 /// source's entry fallback, the reported reason, and the installation:
 ///
-///   1. split the readers by cleanup domain;
-///   2. group the ordinary readers by the anchor that dominates them without a suspension;
-///   3. promote a group whose anchor repeats inside one drive to its container's preheader, or,
+///   1. group the readers by the anchor that dominates them without a suspension;
+///   2. promote a group whose anchor repeats inside one drive to its container's preheader, or,
 ///      when that proof fails and the source is available at entry, lay one entry load and move
-///      every ordinary group into it;
-///   4. merge every group whose final anchor covers it into that anchor's group, which is how a
+///      every group into it;
+///   3. merge every group whose final anchor covers it into that anchor's group, which is how a
 ///      preheader the promotion chose serves a group behind it;
-///   5. merge the groups a conditional branch or a delivery point covers into one load at that
+///   4. merge the groups a conditional branch or a delivery point covers into one load at that
 ///      point, when the point replaces at least two loads (`mergeBranchGroups`,
 ///      `mergeDeliveryGroups`);
-///   6. let each cleanup body reuse the entry load when one exists; otherwise place one load at
-///      the single body anchor that covers it, or at the cleanup entry when the body needs more
-///      than one anchor or a reader repeats;
-///   7. install one load per group and redirect every member.
+///   5. install one load per group and redirect every member.
 ///
 /// The one policy difference from `groupReaders` is `entry_fallback`: only the parameter source
-/// proved `at_entry`, so only it may absorb every ordinary group into one entry load when a
-/// preheader is refused. The other sources pass false and keep the group's own load.
+/// proved `at_entry`, so only it may absorb every group into one entry load when a preheader is
+/// refused. The other sources pass false and keep the group's own load.
 ///
-/// Step 3 keys on the group's anchor, not on its members: a group anchored by a reader outside the
+/// Step 2 keys on the group's anchor, not on its members: a group anchored by a reader outside the
 /// loop already runs at most once per drive and covers its repeating members, which is exactly the
 /// shape a pre-loop reader shares with a cycle reader. Only a group that starts inside the cycle
-/// has a frequency to trade. Step 4 belongs to the same question the other way around: a preheader
+/// has a frequency to trade. Step 3 belongs to the same question the other way around: a preheader
 /// the promotion chose can stand before a group whose own anchor did not cover it, and then one
 /// load serves both.
 ///
-/// Once a refusal creates the entry load, that load serves every ordinary group: it runs before the
-/// entry dispatch on every drive, and `SlotAvailability.at_entry` is the source's proof that the
-/// slot already holds this drive's value wherever a reader stands. A body or container load beside
-/// it would read the same value a second time, so every remaining group's members move into the
-/// entry group and their own loads are never laid. The refusal that created the entry load stays
-/// the reported `reason`; it answers why no preheader could carry the group that forced the
-/// fallback, not why the other groups moved.
-///
-/// Step 6 reuses only the entry load. A body or preheader load stands after some drive root, and a
-/// drive that resumes at a continuation past that root reaches the cleanup body without running it;
-/// the entry load is the one insertion laid down before the entry dispatch and therefore runs on
-/// every drive. A cleanup body that does not reuse it decides between the entry and one body anchor
-/// (`appendCleanupGroup`): the anchor wins when it covers every reader and none repeats, because the
-/// cancel arm enters the body once and the load then runs no more often than the entry load while
-/// starting later; the entry wins when the body needs two or more anchors, or when a loop would
-/// reload the body anchor per iteration.
+/// Once a refusal creates the entry load, that load serves every group: it runs before the entry
+/// dispatch on every drive, and `SlotAvailability.at_entry` is the source's proof that the slot
+/// already holds this drive's value wherever a reader stands. A body or container load beside it
+/// would read the same value a second time, so every remaining group's members move into the entry
+/// group and their own loads are never laid. The refusal that created the entry load stays the
+/// reported `reason`; it answers why no preheader could carry the group that forced the fallback,
+/// not why the other groups moved.
 const GroupPipelineResult = struct {
     groups: ReaderGroups,
     entry_reason: ?PreheaderVerdict,
-    cleanups: []CleanupLoadSummary,
 };
 
 /// The steps every grouped source runs, in the order the proofs require. `entry_fallback` is the
@@ -519,31 +394,17 @@ const GroupPipelineResult = struct {
 /// entry load only when the source proved the slot holds this drive's value at entry. Without that
 /// proof the group keeps its own load.
 ///
-/// The caller owns both returned allocations: `groups` through `ReaderGroups.deinit`, `cleanups`
-/// through `gpa.free`. The pipeline partitions the caller's reader list into its own ordinary and
-/// cleanup lists; `groupByBody` sorts the ordinary list in place, never the caller's slice.
+/// The caller owns the returned groups allocation (`ReaderGroups.deinit`). `groupByBody` sorts the
+/// caller's reader slice in place; every caller passes a mutable temporary it owns.
 fn runGroupPipeline(
     self: SlotLoads,
     write: SlotWrite,
-    cleanup: CleanupProof,
     unshared: LoadAnchorKind,
     readers: []Air.Inst.Index,
     entry_root: u32,
     entry_fallback: bool,
 ) FailureChannel.Error!GroupPipelineResult {
-    var ordinary: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
-    defer ordinary.deinit(self.gpa);
-    var cleanup_bodies: std.ArrayListUnmanaged(CleanupReaders) = .empty;
-    defer {
-        for (cleanup_bodies.items) |*body| body.readers.deinit(self.gpa);
-        cleanup_bodies.deinit(self.gpa);
-    }
-    try self.partitionReaders(readers, &ordinary, &cleanup_bodies);
-
-    var cleanup_summaries: std.ArrayListUnmanaged(CleanupLoadSummary) = .empty;
-    errdefer cleanup_summaries.deinit(self.gpa);
-
-    var groups = try self.groupByBody(ordinary.items, unshared, null);
+    var groups = try self.groupByBody(readers, unshared, null);
     errdefer groups.deinit(self.gpa);
 
     var entry_members: std.ArrayListUnmanaged(Air.Inst.Index) = .empty;
@@ -570,8 +431,8 @@ fn runGroupPipeline(
     }
     // The preheader step may have moved a group's anchor behind another group, which is a shape
     // `groupByBody` could not see: it compares anchors that are readers. Merging before the entry
-    // fallback keeps the walk over instruction anchors only; an entry load absorbs every ordinary
-    // group in one step, so running the merge after it would find nothing left to do.
+    // fallback keeps the walk over instruction anchors only; an entry load absorbs every group in
+    // one step, so running the merge after it would find nothing left to do.
     try self.mergeForwardGroups(&groups);
     // The two synthetic anchors join after the forward merge. A branch or a delivery point can be
     // earlier than a group's anchor without being a group's anchor, which is the one thing
@@ -580,12 +441,11 @@ fn runGroupPipeline(
     try self.mergeBranchGroups(&groups, write);
     try self.mergeDeliveryGroups(&groups, write);
     if (entry_members.items.len != 0) {
-        // One entry load serves every ordinary group, including the ones whose preheader proof
-        // succeeded: the load is one instruction in the prologue material, before the entry
-        // dispatch, and the source proved the slot already holds this drive's value. A group that
-        // keeps its own load beside it pays a second read of the same value. Each absorbed group
-        // keeps its own member allocation for `ReaderGroups.deinit`; the entry group owns the new
-        // list built here.
+        // One entry load serves every group, including the ones whose preheader proof succeeded:
+        // the load is one instruction in the prologue material, before the entry dispatch, and the
+        // source proved the slot already holds this drive's value. A group that keeps its own load
+        // beside it pays a second read of the same value. Each absorbed group keeps its own member
+        // allocation for `ReaderGroups.deinit`; the entry group owns the new list built here.
         for (groups.groups.items) |*group| {
             if (group.absorbed) continue;
             try entry_members.appendSlice(self.gpa, group.members.items);
@@ -598,25 +458,9 @@ fn runGroupPipeline(
         });
         entry_members = .empty;
     }
-    for (cleanup_bodies.items) |*body| {
-        if (entryGroup(&groups)) |index| {
-            try groups.groups.items[index].members.appendSlice(self.gpa, body.readers.items);
-            continue;
-        }
-        const reader_count: u32 = @intCast(body.readers.items.len);
-        const placement = try self.appendCleanupGroup(write, cleanup, body, &groups, unshared);
-        if (placement) |load| try cleanup_summaries.append(self.gpa, .{
-            .body_id = body.body_id,
-            .anchor = load.anchor,
-            .kind = load.kind,
-            .readers = reader_count,
-            .loads = 1,
-        });
-    }
     return .{
         .groups = groups,
         .entry_reason = entry_reason,
-        .cleanups = try cleanup_summaries.toOwnedSlice(self.gpa),
     };
 }
 
@@ -628,14 +472,12 @@ pub fn insertSlotLoads(
 ) FailureChannel.Error!SlotReadSummary {
     var result = try self.runGroupPipeline(
         spec.write,
-        spec.availability.at_cleanup,
         spec.unshared,
         readers,
         entry_root,
         spec.availability.at_entry,
     );
     defer result.groups.deinit(self.gpa);
-    errdefer self.gpa.free(result.cleanups);
     const load = try self.installGroupedLoads(spec.def, spec.ty, spec.ptr, &result.groups, null);
     // A cycle-container first load is admissible by construction; an entry first load carries the
     // refusal that moved it there. A body-first load has no single refusal to report.
@@ -644,142 +486,13 @@ pub fn insertSlotLoads(
         .cycle_container => .admissible,
         else => null,
     };
-    return .{ .load = load, .reason = reason, .cleanups = result.cleanups };
+    return .{ .load = load, .reason = reason };
 }
 
-/// Where one cleanup body's load rides when it lays one down: the entry fallback or the single
-/// covering body anchor. A proof that refuses the entry leaves the body's groups unreported.
-const CleanupPlacement = struct {
-    anchor: Air.Inst.Index,
-    kind: LoadAnchorKind,
-};
-
-/// Append the group one cleanup body's readers need, and report where its load rides when the body
-/// lays one down (the entry fallback or the single covering anchor).
-///
-/// The entry load is the fallback, not the default. `cleanupEntryAdmissible` proves the slot holds
-/// this drive's value at the body's first member, so a load may ride there. When one body-local
-/// anchor covers every reader and no reader repeats, that anchor is the better placement: the
-/// cancel arm enters the body once, and without a cycle the anchor runs at most once, the same
-/// count as the entry load, while it skips the paths that never reach a reader and keeps the value
-/// live only from the anchor to its readers. The entry load stays when no one anchor covers the
-/// body -- two arms, or an arm plus a reader behind the join, would put two loads on one path --
-/// and when a reader sits in a loop the cleanup runs, where the entry's one load beats one per
-/// iteration. Without the proof the readers keep the body-local grouping the shared emission order
-/// still proves, which is one load per covering anchor inside the cleanup and never a missing
-/// insertion.
-fn appendCleanupGroup(
-    self: SlotLoads,
-    write: SlotWrite,
-    proof: CleanupProof,
-    body: *CleanupReaders,
-    groups: *ReaderGroups,
-    unshared: LoadAnchorKind,
-) FailureChannel.Error!?CleanupPlacement {
-    // The grouping answers both placements: one group is the body-local answer, and two or more
-    // are the reason the entry load exists.
-    var body_groups = try self.groupByBody(body.readers.items, unshared, null);
-    defer body_groups.deinit(self.gpa);
-    if (self.cleanupEntryAdmissible(write, proof, body)) {
-        if (body_groups.groups.items.len == 1 and !self.cleanupBodyRepeats(body)) {
-            const group = &body_groups.groups.items[0];
-            const placement: CleanupPlacement = .{ .anchor = group.anchor.instOf(), .kind = group.kind };
-            try groups.groups.append(self.gpa, group.*);
-            group.members = .empty;
-            return placement;
-        }
-        const members = body.readers;
-        body.readers = .empty;
-        try groups.groups.append(self.gpa, .{
-            .anchor = .{ .cleanup_entry = .{ .body_id = body.body_id, .first_inst = body.first_inst } },
-            .kind = .cleanup_entry,
-            .members = members,
-        });
-        return .{ .anchor = body.first_inst, .kind = .cleanup_entry };
-    }
-    // The proof refused the entry; every covering anchor inside the body still lays its own load,
-    // and a body needing several of them has no single placement a caller could report. The IR
-    // gates pin those loads by their cancel-target blocks.
-    for (body_groups.groups.items) |*group| {
-        try groups.groups.append(self.gpa, group.*);
-        group.members = .empty;
-    }
-    return null;
-}
-
-/// Whether one cleanup body's readers can run more than once per cancel. The cancel arm enters the
-/// body at most once per task, but a loop the cleanup itself runs can execute a reader again, and
-/// that is the shape the entry load is for: it runs once instead of once per iteration.
-fn cleanupBodyRepeats(self: SlotLoads, body: *const CleanupReaders) bool {
-    for (body.readers.items) |reader| {
-        if (self.readerRepeatsWithinDrive(reader)) return true;
-    }
-    return false;
-}
-
-/// Whether the slot holds this drive's value at `body`'s entry.
-///
-/// `unconditional` is the caller-written parameter: the storage predates the first drive and no
-/// body store can rewrite it. `write_dominates_site` is every source with one write point: the
-/// write has to dominate the `z_call` site the body was cloned for, which is the instruction whose
-/// continuation the cancel arm replaces. The proof is asked of the ordinary body tree, so a write
-/// inside a cleanup body answers `false` (it stands in another cleanup domain), and the position
-/// guard refuses a write laid down at or after the site before dominance is even asked, because
-/// `anchorDominatesReader` asserts the order rather than answering it.
-fn cleanupEntryAdmissible(
-    self: SlotLoads,
-    write: SlotWrite,
-    proof: CleanupProof,
-    body: *const CleanupReaders,
-) bool {
-    switch (proof) {
-        .none => return false,
-        .unconditional => return true,
-        .write_dominates_site => {
-            const inst = switch (write) {
-                // A parameter's slot is filled before the first drive; no instruction in the body
-                // names that write, and none rewrites the slot.
-                .before_body => return true,
-                .at => |inst| inst,
-                // This proof is the single-write one; a multi-write source must use
-                // `deliveries_outside_cleanup`.
-                .deliveries => return false,
-            };
-            const site = self.emission_order.cleanupSite(body.body_id);
-            const pos_of = &self.emission_order.pos_of;
-            const inst_node = pos_of.get(inst) orelse
-                abortCompilation("a slot write is not in the emission order: inst={d}", .{@intFromEnum(inst)});
-            const site_node = pos_of.get(site) orelse
-                abortCompilation("a cleanup site is not in the emission order: inst={d}", .{@intFromEnum(site)});
-            if (inst_node >= site_node) return false;
-            return self.emission_order.anchorDominatesReader(inst, site);
-        },
-        .deliveries_outside_cleanup => {
-            const writes = switch (write) {
-                .deliveries => |deliveries| deliveries.writes,
-                .before_body, .at => return false,
-            };
-            for (writes) |inst| {
-                switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(inst))) {
-                    .not_cleanup => {},
-                    // The cancel arm runs cleanup bodies in an order the emission order does not
-                    // model, so any delivery in any cleanup body refuses the entry load. The
-                    // reader's own body is the common case; a sibling cleanup body could have run
-                    // first and changed the slot, which the entry load would then read instead of
-                    // the value the per-reader loads see.
-                    .body => return false,
-                }
-            }
-            return true;
-        },
-    }
-}
-
-/// Whether one drive (or one cancel arm) can execute this reader more than once. The graph answers
-/// the loop question on emission edges: a `@yield` cuts the back edge, a `zcall` does not, and a
-/// loop inside a cleanup body is a cycle like any other -- the cancel arm enters the body once,
-/// but the loop can run the reader again. The reader came from `UsersIndex`, so its node exists; a
-/// miss is an internal invariant break.
+/// Whether one drive can execute this reader more than once. The graph answers the loop question
+/// on emission edges: a `@yield` cuts the back edge, a `zcall` does not, and a loop inside any child
+/// body is a cycle like any other. The reader came from `UsersIndex`, so its node exists; a miss is
+/// an internal invariant break.
 fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
     const node = self.emission_order.pos_of.get(user) orelse
         abortCompilation("a reader is not in the emission order: inst={d}", .{
@@ -815,22 +528,17 @@ fn readerRepeatsWithinDrive(self: SlotLoads, user: Air.Inst.Index) bool {
 /// it. A value container has one write per delivery (`deliveries`); its proof asks the container
 /// instead (`valueContainerReaches`), and the same answer serves the branch merge.
 ///
-/// Every frame-slot source and the value-container source take this wrapper, and it owns the
-/// cleanup split: readers in a cleanup body cannot share a load with readers outside it (the cancel
-/// arm is a drive of its own), so each
-/// body is answered separately (`appendCleanupGroup`) while the ordinary readers take the grouping
-/// and the preheader. The parameter source runs the same pipeline with `entry_fallback` true
-/// (`insertSlotLoads`), so the step order has one definition.
+/// Every frame-slot source and the value-container source take this wrapper. The parameter source
+/// runs the same pipeline with `entry_fallback` true (`insertSlotLoads`), so the step order has one
+/// definition.
 pub fn groupReaders(
     self: SlotLoads,
     write: SlotWrite,
-    cleanup: CleanupProof,
     readers: []Air.Inst.Index,
     unshared: LoadAnchorKind,
     entry_root: u32,
 ) FailureChannel.Error!ReaderGroups {
-    const result = try self.runGroupPipeline(write, cleanup, unshared, readers, entry_root, false);
-    self.gpa.free(result.cleanups);
+    const result = try self.runGroupPipeline(write, unshared, readers, entry_root, false);
     return result.groups;
 }
 
@@ -925,11 +633,10 @@ pub fn groupByBody(
 /// merging the chain one link at a time would leave a load the chain's first anchor could carry.
 ///
 /// Only a group anchored at an instruction takes part. An entry load is laid down before the entry
-/// dispatch and its group absorbs every ordinary group on its own (`insertSlotLoads`), and a
-/// cleanup body's group reuses that load or keeps its own -- a body or preheader load can stand after
-/// a drive root that a drive resuming at the cleanup's site did not run. The target is searched among
-/// every other group, not only the ones created before this one: the creation order follows the
-/// readers, and the preheader step may move a later group's anchor behind an earlier group's.
+/// dispatch and its group absorbs every other group on its own (`insertSlotLoads`). The target is
+/// searched among every other group, not only the ones created before this one: the creation order
+/// follows the readers, and the preheader step may move a later group's anchor behind an earlier
+/// group's.
 fn mergeForwardGroups(self: SlotLoads, groups: *ReaderGroups) std.mem.Allocator.Error!void {
     const pos_of = &self.emission_order.pos_of;
     var merged = true;
@@ -1092,7 +799,7 @@ fn groupsReadTwice(self: SlotLoads, groups: *const ReaderGroups, moves: []const 
 /// through reaches). `groupByBody` cannot name a shared anchor for them -- an arm body is not
 /// single-entry, so the arm reader does not dominate the join reader, and each reader opens a group
 /// of its own -- and `mergeForwardGroups` only merges into anchors that already exist, which are
-/// readers, preheaders and cleanup entries. The `cond_br` instruction is the anchor both readers
+/// readers and preheaders. The `cond_br` instruction is the anchor both readers
 /// share, and the pair of proofs the body grouping asks of a reader already answers for it:
 /// `anchorDominatesReader` places it before the arm it opens and before the join, and
 /// `anchorReachesInSegment` refuses a suspension on any path from it to a member -- which is also
@@ -1109,8 +816,7 @@ fn groupsReadTwice(self: SlotLoads, groups: *const ReaderGroups, moves: []const 
 /// its `loop`; neither kind is a conditional body, yet both stand inside one. Stopping there would
 /// hide the branch from exactly the shapes whose arm contains a block or a loop -- for example two
 /// loops whose first one is behind a conditional, where the branch is the only anchor the two
-/// loop preheaders share. It stops at a cleanup body instead: the cancel arm is a domain of its own,
-/// so no branch outside it can cover a reader inside it.
+/// loop preheaders share.
 ///
 /// The branch earns the anchor only when both conditions hold:
 ///   * it replaces at least two loads (the groups merged into it), or the static count is unchanged
@@ -1144,9 +850,6 @@ fn mergeBranchGroups(self: SlotLoads, groups: *ReaderGroups, write: SlotWrite) F
                             break;
                         }
                     },
-                    // A cleanup body is entered by the cancel arm, which is not a drive: no branch
-                    // outside it can cover a reader inside it, so the walk stops at its boundary.
-                    .cleanup_body => break,
                     else => {},
                 }
                 body = self.emission_order.parentBody(body) orelse break;
@@ -1180,8 +883,8 @@ fn branchMergeAt(
     defer moves.deinit(self.gpa);
     for (groups.groups.items, 0..) |*group, index| {
         if (group.absorbed) continue;
-        // An entry or cleanup group is never absorbed: its load runs once per drive (or once per
-        // task) and a branch load would run on every path through the branch instead.
+        // An entry group is never absorbed: its load runs once per drive and a branch load would
+        // run on every path through the branch instead.
         const anchor = group.anchor.instOrNull() orelse continue;
         const anchor_node = pos_of.get(anchor) orelse
             abortCompilation("a grouped load anchor is not in the emission order: inst={d}", .{@intFromEnum(anchor)});
@@ -1324,9 +1027,9 @@ fn preheaderAdmissible(
 /// repetition inside the drive, and a write point that runs before the preheader.
 ///
 /// `refused` names an admissibility proof that failed; it is the reason an entry fallback reports.
-/// `ineligible` covers the answers no fallback depends on: a cleanup member, a member that does not
-/// repeat, two containers, a write point at or after the container, or a delivery set whose
-/// container does not reach the preheader.
+/// `ineligible` covers the answers no fallback depends on: a member that does not repeat, two
+/// containers, a write point at or after the container, or a delivery set whose container does not
+/// reach the preheader.
 ///
 /// The frequency argument is positional, not measured: the anchor is the container and the members
 /// are inside its body, so the load runs at most once per entry instead of once per reader per
@@ -1335,14 +1038,6 @@ fn preheaderFor(self: SlotLoads, group: *const ReaderGroup, write: SlotWrite, en
     const pos_of = &self.emission_order.pos_of;
     var cycle_container: ?Air.Inst.Index = null;
     for (group.members.items) |member| {
-        // A cleanup body is entered by the cancel arm, which is not a drive; the shared graph
-        // deliberately has no edge into it, and `cycleContainer` refuses the query. Readers there
-        // keep their own loads, which is the conservative side of a question the graph cannot
-        // answer.
-        switch (self.emission_order.cleanupOwner(self.emission_order.bodyOfInst(member))) {
-            .not_cleanup => {},
-            .body => return .ineligible,
-        }
         const node = pos_of.get(member) orelse
             abortCompilation("a read the users index reported has no node: inst={d}", .{@intFromEnum(member)});
         if (!self.graph.hasCycleWithinDrive(node)) return .ineligible;
@@ -1406,7 +1101,6 @@ pub fn installGroupedLoads(
                 try self.emitted_body.append(self.gpa, load);
                 entry_load = load;
             },
-            .cleanup_entry => |entry| try self.loads_before.add(self.gpa, entry.first_inst, load),
             .inst => |anchor| try self.loads_before.add(self.gpa, anchor, load),
         }
         for (group.members.items) |user| {
@@ -1423,7 +1117,6 @@ pub fn installGroupedLoads(
     return .{
         .anchor = switch (first_group.anchor) {
             .entry => def,
-            .cleanup_entry => |entry| entry.first_inst,
             .inst => |inst| inst,
         },
         .kind = first_group.kind,
@@ -1577,12 +1270,10 @@ fn fallbackSlotReads(
 /// The slot has one static write per delivery, so the single-write preheader guard does not apply;
 /// `SlotWrite.deliveries` carries the container instead, and `valueContainerReaches` answers the
 /// three anchors that read one (the body grouping's own anchor, a cycle container's preheader, and
-/// a conditional branch) by asking whether the container dominates the point. Readers in a cleanup
-/// body cannot share an ordinary anchor (the cancel arm is a drive of its own), but they need no
-/// per-write dominance proof: a cleanup body has no suspension and a delivery inside it is the only
-/// write that could change the slot between its entry and a reader, so
-/// `CleanupProof.deliveries_outside_cleanup` places one entry load exactly when every delivery
-/// stands outside cleanup bodies. A shape no proof covers keeps one load per reader.
+/// a conditional branch) by asking whether the container dominates the point. A reader in a
+/// cleanup body takes the same grouping: the cancel edge out of the site is a real graph edge, and
+/// the suspend bit it crosses is what keeps a load from being hoisted across the site. A shape no
+/// proof covers keeps one load per reader.
 ///
 /// The gear that chose the slot pointer does not enter the proof: a stack slot only has to last one
 /// segment and a frame slot holds the delivered value across suspends, so the same positional
@@ -1603,7 +1294,7 @@ pub fn serveSlotReads(
     const entry_root = self.emission_order.bodyEntry(0) orelse
         return self.failures.refuse(FailureChannel.decodeAirFailure("prologue-body-entry"));
     const write: SlotWrite = .{ .deliveries = .{ .container = def, .writes = writes } };
-    var groups = try self.groupReaders(write, .deliveries_outside_cleanup, readers.items, .def_reader, entry_root);
+    var groups = try self.groupReaders(write, readers.items, .def_reader, entry_root);
     defer groups.deinit(self.gpa);
     const load = try self.installGroupedLoads(def, def_ty, slot_ptr, &groups, null);
     return .{ .load = load };

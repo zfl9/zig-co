@@ -1,6 +1,6 @@
 // A parameter read only inside one arm of an `if` in a cancel cleanup. The cleanup runs at most
 // once per task and the arm may be skipped, so the load rides at the reader: a cancel that leaves
-// the arm out reads nothing. The cleanup entry would have run the load on every cancel instead.
+// the arm out reads nothing, so the ordinary per-arm grouping is the right answer.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

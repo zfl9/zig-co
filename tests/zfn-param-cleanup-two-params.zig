@@ -1,5 +1,5 @@
 // A cleanup body reading two parameters: each parameter's single reader anchors its own load, so
-// both stand in front of their uses instead of at the cleanup entry. The entry is still one per
+// both stand in front of their uses as ordinary body loads. The entry load is still one per
 // task, so the cost is one load per parameter per cancel, never one per drive; the normal
 // (non-cancel) defer path keeps its per-reader loads.
 const std = @import("std");

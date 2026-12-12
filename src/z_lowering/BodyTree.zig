@@ -34,12 +34,6 @@ bodies: std.ArrayListUnmanaged(BodyInfo) = .empty,
 /// stood when the walk started.
 body_of: InstTable = .{},
 yield_sites: std.ArrayListUnmanaged(YieldSite) = .empty,
-/// The `z_call` sites whose payload names a cancel cleanup, in the order the walk met them. A
-/// cleanup is a body like any other -- the plan gives it a label and the emission order places it
-/// -- but it is entered from the site's cancel arm and from no ordinary instruction, so it is
-/// tabled after the body the entry point reaches and named here rather than discovered by a
-/// container.
-cleanup_sites: std.ArrayListUnmanaged(Air.Inst.Index) = .empty,
 complete: bool = true,
 /// First downgrade a shape caused (sticky; resident for forensics). Only a reason no table can
 /// contradict lives here: it is worded as a construct the program wrote.
@@ -136,7 +130,6 @@ pub fn deinit(self: *BodyTree, gpa: std.mem.Allocator) void {
     self.bodies.deinit(gpa);
     self.body_of.deinit(gpa);
     self.yield_sites.deinit(gpa);
-    self.cleanup_sites.deinit(gpa);
 }
 
 /// Downgrade on a shape (the first downgrade reason stays sticky, and the downgrade is loud).
@@ -161,7 +154,8 @@ fn childAudit(tag: Air.Inst.Tag) Audit {
         .@"try", .try_cold => .air_table_try,
         .try_ptr, .try_ptr_cold => .air_table_try_ptr,
         .dbg_inline_block => .air_table_inline,
-        else => abortCompilation("childAudit got non-container {s}", .{@tagName(tag)}),
+        .z_call => .air_table_cleanup,
+        else => abortCompilation("childAudit got non-host {s}", .{@tagName(tag)}),
     };
 }
 
@@ -174,12 +168,11 @@ fn bodySlot(bodies: [2]?AirView.BodyRef, index: usize) AirView.BodyRef {
 
 /// Start a fresh walk on this tree. The allocation is reused in place because `PlanSession` owns
 /// the tree and rebuilds it after a spawn expansion; clearing every scan-owned field here keeps a
-/// second scan from inheriting bodies, yield sites, cleanup sites, or a stale downgrade. `deinit`
-/// cannot do this: it leaves the ArrayLists undefined, so a later `deinit` would be unsafe.
+/// second scan from inheriting bodies, yield sites, or a stale downgrade. `deinit` cannot do this:
+/// it leaves the ArrayLists undefined, so a later `deinit` would be unsafe.
 fn resetForScan(self: *BodyTree, gpa: std.mem.Allocator, inst_count: u32) Zcu.SemaError!void {
     self.bodies.clearRetainingCapacity();
     self.yield_sites.clearRetainingCapacity();
-    self.cleanup_sites.clearRetainingCapacity();
     self.complete = true;
     self.reason = .none;
     self.audit = .none;
@@ -216,8 +209,8 @@ pub fn bodyKind(self: *const BodyTree, body_id: u32) BodyKind {
     return self.bodies.items[body_id].body_kind;
 }
 
-/// Register every body of one function: the main body, every child a walked body owns, and every
-/// cancel cleanup (which no container references, so the entry-rooted walk alone cannot reach it).
+/// Register every body of one function: the main body and every child a walked body owns,
+/// including the cancel cleanup a `z_call` hosts.
 pub fn scanBodies(
     self: *BodyTree,
     sema: *const Sema,
@@ -232,26 +225,6 @@ pub fn scanBodies(
         .key = .none,
     });
     try self.walkBody(sema, 0, main_body, 0);
-    // Table one body per cancel cleanup. The site's payload names the member range, so walking
-    // the cleanup registers its own containers and gives the plan the body label and join
-    // labels it needs; the emitter then lays it down through `emitBody` like any other body,
-    // which is what keeps a cross-suspend read inside the cleanup ahead of the instruction that
-    // reads it. The bodies are tabled after everything the entry point reaches, in the order
-    // the walk met the sites (AIR creation order): a cleanup is entered from its site's cancel
-    // arm, an entry domain of its own, and keeping their ids at the end keeps body numbering
-    // and the emission order's node numbering independent of the representation.
-    //
-    // A defer body cannot hold a `z_call` (AstGen bans suspension there), so the list does not
-    // grow while it is being tabled; the index form keeps that from being load-bearing.
-    var site_pos: usize = 0;
-    while (site_pos < self.cleanup_sites.items.len) : (site_pos += 1) {
-        const site = self.cleanup_sites.items[site_pos];
-        // The site was listed only when its payload named a non-empty range, so a null window
-        // here means the walk and the decode disagree about the same record.
-        const cleanup = InstView.payloadAs(sema, site, .ty_pl_z_call).cleanup orelse
-            return abortCompilation("a tabled cleanup site has no recorded range: site={d}", .{@intFromEnum(site)});
-        try self.addBody(sema, site, .cleanup_body, .none, cleanup.get(), 0);
-    }
     // Self-audit: every flat z_yield must be tabled (slipping the net = walker blind
     // spot). Only a walk that finished can answer the count: a shape downgrade stops it
     // below the nesting cap, so the yields in the part it never reached are unvisited by
@@ -332,7 +305,7 @@ fn walkBody(
                 .inst = inst,
                 .body = body_id,
             }),
-            .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .dbg_inline_block => {
+            .block, .loop, .cond_br, .@"try", .try_cold, .try_ptr, .try_ptr_cold, .dbg_inline_block, .z_call => {
                 switch (InstView.childBodies(sema, inst)) {
                     .none => {},
                     .malformed => |bad_tag| self.downgradeAudit(childAudit(bad_tag)),
@@ -345,6 +318,7 @@ fn walkBody(
                         },
                         .try_body, .try_ptr => try self.addBody(sema, inst, .try_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
                         .inline_block => try self.addBody(sema, inst, .inline_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
+                        .z_call => try self.addBody(sema, inst, .cleanup_body, .none, bodySlot(decoded.bodies, 0).get(), nest_depth),
                     },
                 }
             },
@@ -360,15 +334,6 @@ fn walkBody(
                     try self.addBody(sema, inst, .case_body, .{ .case_idx = switch_case.index }, switch_case.body.get(), nest_depth);
                 }
                 try self.addBody(sema, inst, .switch_else_body, .none, switch_payload.cases.elseBody().get(), nest_depth);
-            },
-            // The site's payload names the cancel cleanup's members. The typed soft decode
-            // bounds the header and the member range before the site is tabled, so a payload
-            // Sema wrote wrong audits instead of being read out of bounds; the body itself is
-            // tabled after the entry body's walk, so the ids stay put.
-            .z_call => switch (InstView.zCallCleanup(sema, inst)) {
-                .none => {},
-                .malformed => self.downgradeAudit(.air_table_cleanup),
-                .decoded => try self.cleanup_sites.append(gpa, inst),
             },
             else => {},
         }
@@ -412,10 +377,9 @@ pub fn tabledBodyRef(sema: *const Sema, body_tree: *const BodyTree, body_id: u32
 }
 
 /// Collect every member carrying `want` over every body the body tree tabled, ascending by index.
-/// The body list comes from the body tree, not from a recursion over container payloads: a cancel
-/// cleanup is a body like any other -- the plan labels it and the emitter lays it down -- but no
-/// container references it, so a main-body-rooted recursion is blind to its members, and a
-/// `@task()` or a labeled switch inside a `defer` was refused for exactly that reason. The
+/// The body list comes from the body tree, not from a recursion over container payloads: the tree
+/// tables every body host, including the `z_call` cleanup slot that a main-body-rooted recursion
+/// would miss. The
 /// indexes are sorted so the numbering is the one the old whole-array scan produced, unchanged
 /// wherever the two agree on the set.
 pub fn collectTaggedMembers(
@@ -478,7 +442,10 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         // A cleanup's members are the ones Sema recorded for the site, in the same `air_extra`
         // shape every other body has; the site's payload names the range, so the re-point every
         // expansion does is visible here without a table to keep in step.
-        .cleanup_body => return cleanupBodyOf(sema, owner),
+        .cleanup_body => return InstView.payloadAs(sema, owner, .ty_pl_z_call).cleanup orelse abortCompilation(
+            "cleanup body without a recorded range: owner={d}",
+            .{@intFromEnum(owner)},
+        ),
         .block_body, .loop_body => return InstView.payloadAs(sema, owner, .ty_pl_block).body,
         .then_body, .else_body => {
             const cond = InstView.payloadAs(sema, owner, .pl_op_cond_br);
@@ -509,21 +476,6 @@ fn bodyRefFromOwner(sema: *const Sema, body_tree: *const BodyTree, body_id: u32)
         .switch_else_body => return switchArmOf(sema, owner, null),
         .main => return null,
     }
-}
-
-/// Members of a cancel cleanup, read from the owning site's payload. The range is re-pointed by
-/// `writeCleanupBody`, so this reads it live rather than caching it: a `BodyRef` handle stays valid
-/// across later appends, and every read re-checks it against the live table.
-pub fn cleanupBodyOf(sema: *const Sema, owner: Air.Inst.Index) BodyRef {
-    const owner_tag = AirView.tagOf(sema, owner);
-    if (owner_tag != .z_call)
-        abortCompilation("cleanup body needs a z_call owner, found {s}: owner={d}", .{
-            @tagName(owner_tag), @intFromEnum(owner),
-        });
-    return InstView.payloadAs(sema, owner, .ty_pl_z_call).cleanup orelse abortCompilation(
-        "cleanup body without a recorded range: owner={d}",
-        .{@intFromEnum(owner)},
-    );
 }
 
 // The tables the body tree reads back are Sema's, so a mismatch is a compiler bug: splitting the
@@ -558,7 +510,6 @@ test "resetForScan clears every scan-owned field" {
     defer tree.deinit(gpa);
     try tree.bodies.append(gpa, .{ .owner = null, .body_kind = .main, .key = .none });
     try tree.yield_sites.append(gpa, .{ .inst = @enumFromInt(0), .body = 0 });
-    try tree.cleanup_sites.append(gpa, @enumFromInt(1));
     try tree.body_of.reset(gpa, 1);
     tree.body_of.set(@enumFromInt(0), 0, "body_of");
     tree.complete = false;
@@ -569,7 +520,6 @@ test "resetForScan clears every scan-owned field" {
 
     try std.testing.expectEqual(@as(usize, 0), tree.bodies.items.len);
     try std.testing.expectEqual(@as(usize, 0), tree.yield_sites.items.len);
-    try std.testing.expectEqual(@as(usize, 0), tree.cleanup_sites.items.len);
     try std.testing.expect(tree.complete);
     try std.testing.expectEqual(Reason.none, tree.reason);
     try std.testing.expectEqual(Audit.none, tree.audit);

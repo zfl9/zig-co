@@ -25,10 +25,10 @@ const log = FailureChannel.log;
 
 /// Expand the body's z_resume/z_cancel z instructions one by one, wherever the search reaches them: the
 /// main body, block/loop bodies, both cond arms, every switch case and its else body, and the
-/// cancel cleanups -- the one body kind no container references (a defer's clone, so only a zfn
-/// body has one). The drive itself is driver-side work, so this runs for both body kinds: the
-/// driver expansion handles every function's drives, and a zfn body reaches its own sites and
-/// cleanups the same way an ordinary body does (cancel sets canceling + skips already-set branches).
+/// cancel cleanup child of a `z_call` (a defer's clone, so only a zfn body has one). The drive
+/// itself is driver-side work, so this runs for both body kinds: the driver expansion handles every
+/// function's drives, and a zfn body reaches its own sites and cleanups the same way an ordinary
+/// body does (cancel sets canceling + skips already-set branches).
 /// The task operand only has to be a `*@Task()` value: the lowered zfn address is read back
 /// from the task head (the spawn expansion stored it there), so the spawn may live in any
 /// function and the operand may arrive from a local, a container or a parameter.

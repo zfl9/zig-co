@@ -1,5 +1,5 @@
 // Two reads of one parameter in the same cleanup block. The cancel arm enters the body once, so one
-// load at the first reader serves both: the same dynamic count as a load at the cleanup entry, with
+// load at the first reader serves both: the same dynamic count as any other body-first load, with
 // the value live only from the reader. The normal return path's two readers share their own load.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

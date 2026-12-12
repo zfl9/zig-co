@@ -1,7 +1,7 @@
 // Two readers of one value container in the two arms of an `if` inside the cleanup of a later zcall.
 // The block delivers before the defer is registered and the cleanup runs at most once per task, so
-// one load at the cleanup entry serves both arms; the arms cannot share a body-local load, and the
-// ordinary return path keeps one load per arm. The runtime result pins the values; the
+// the arms are mutually exclusive, so ordinary branch merging keeps one load per arm; the normal
+// return path also keeps one load per arm. The runtime result pins the values; the
 // pre-optimization IR pin lives in `check-value-container-load.py`.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");

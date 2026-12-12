@@ -366,24 +366,17 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   帧首字段恒为 pc 而至少为 1：仪器拿它做取模除数，读到 0 会崩，不会给出错答。
 - `frame-padding: pc= params= locals= child= tail=...` —— 每个分组的 padding。
 - 四个 `*_load` 事件（`param-load`／`register-value-load`／`resume-value-load`／`call-result-load`）共用
-  `src/z_lowering/SlotLoads.zig` 的八项 `LoadAnchorKind` 枚举：`def_reader`／`continuation`／
-  `body_first`／`cycle_container`／`entry`／`cleanup_entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
+  `src/z_lowering/SlotLoads.zig` 的七项 `LoadAnchorKind` 枚举：`def_reader`／`continuation`／
+  `body_first`／`cycle_container`／`entry`／`branch`／`delivery`。下面各事件的“闭集”是该事件
   可产生的子集，不是枚举全集。`anchor` 是该定义第一条 load 所在组的落点：指令锚点报那条 AIR 指令，
-  `cleanup_entry` 报 cleanup body 首成员，`entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报
-  最早那条，`loads` 数全部。形参的 cleanup 组若不是最早，由同一 `param-load` 事件补一条
-  `body_id` 指向该 cleanup body 的行；它的 `anchor_kind` 是该 body 自己的落点（`cleanup_entry`，
-  或单锚点覆盖时那个锚点的 `def_reader`／`body_first`）。普通行的 `body_id` 是形参自己的 body
-  （0），读日志的工具按这个区分两类行；其他来源的 cleanup 落点由 IR 门按 cancel target 块钉住。
+  `entry` 没有指令、用 def 作哨兵；一个定义分处多个锚点时仍只报最早那条，`loads` 数全部。
+  cleanup body 的 reader 与普通 reader 走同一套分组，不再有 cleanup 专用 anchor kind，也不再有
+  `body_id != 0` 的补充行；`body_id` 仍保留为形参自己 body 的编号（当前为 0）。
 - `param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
-  —— 每个有 reader 的形参按 `(def, body)` 一行：`body_id` 是普通 body 或 cleanup body，`anchor`
-  是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`cleanup_entry` 时是 cleanup body 的
-  首成员，`branch` 时是那条 `cond_br`），`anchor_kind` 是闭集 `def_reader`／`body_first`／
-  `cycle_container`／`entry`／`cleanup_entry`／`branch`。一个形参可以在普通行之外再有多条 cleanup
-  行，每条报自己的 `body_id` 与真实落点：环内 reader 或需要多个锚点的 body 是
-  `cleanup_entry loads=1`，单锚点覆盖的 body 是 `def_reader`／`body_first loads=1`；参数已经有
-  entry load 时 cleanup 组复用它，没有额外行（`zfn-param-cleanup-loop` 与
-  `zfn-param-cleanup-multi-root` 钉复用形状）。
-  `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余普通组
+  —— 每个有 reader 的形参一行：`body_id` 是形参自己的 body（0），`anchor`
+  是这组 reader 的第一条 load 的落点（`entry` 时是 def 本身，`branch` 时是那条 `cond_br`），
+  `anchor_kind` 是闭集 `def_reader`／`body_first`／`cycle_container`／`entry`／`branch`。
+  `readers` 含 cleanup reader，`loads` 是该形参真正铺下的条数（首条 load 为 `entry` 时其余组
   全部并入，所以通常为 1）。`reason` 只在首条 load 为 `entry`（`root-not-before`／
   `anchor-crosses-suspend`，即 preheader 两问之一的否）或 `cycle_container`（`admissible`）时出现。
   它同时是插入判定的诊断和 `perf-baseline.md` 的 census 读数；`param-load` 门钉落点。
@@ -408,9 +401,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `continuation`（槽在 yield 续点之后才被填），未共享的直投放置报 `def_reader`；两种放置共用
   `groupReaders`／`preheaderFor` 的分组，所以 `body_first`（覆盖全组的最早 anchor，同 body 或它支配的
   block/父体 reader）与 `cycle_container`（环 preheader，drive 内重复的组）也都在这个事件里。
-  `cleanup_entry` 与 `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
-  （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`），所以这个事件不会报
-  `cleanup_entry`。`delivery`（恢复点）要成立得有一条路径读到两个组的读者：
+  `delivery` 在枚举全集里；resume value 的 cleanup reader 不可构造
+  （zfn 不能混用 `zcall` 与 `@yield`，`tests-reject/rej-mix-yield-zcall.zig`）。`delivery`（恢复点）
+  要成立得有一条路径读到两个组的读者：
   `tests/zfn-resume-value-load-direct-switch.zig` 钉住 `@yield` 后接 `switch` 的形状（case reader 与
   join reader 都由 yield 恢复点前的一条 load 服务，`readers=2 loads=1`）。
   `readers/loads` 是两种放置共同的收益观测面：`readers` 数该 `@yield` 的全部 reader，`loads` 只数帧槽
@@ -429,8 +422,9 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
   `.stack`（entry-zone alloca，读全在同段）与 `.frame`（`call_result` 帧槽，读跨挂起）都走与落槽
   register value 相同的分组，报 `body_first`／`cycle_container`／`def_reader`／`branch`（`.frame` 的未共享
   锚点报 `continuation`；条件分支沿属主链穿过臂内的 `block`／`loop` body，`labeled-block-break`
-  这种没有条件分支可用的形状在恢复点报 `delivery`）；cleanup body 的 reader 在写点（call 站点）支配 owning `z_call` 时共读首成员的一条
-  `cleanup_entry` load；`.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
+  这种没有条件分支可用的形状在恢复点报 `delivery`）；cleanup body 的 reader 与普通 reader 一样
+  由 `groupByBody`/`preheaderFor` 分组，站点之前的值因 crossing 不会与 cleanup reader 共组；
+  `.direct`（`switch_dispatch` 的 loop-switch 槽）在同一个 case body 内共享
   （`body_first`），跨 body 只在支配证明成立时共享——该槽同时是环的操作数槽，重入会写入另一个
   操作数，所以 load 不能提到环前；但同一 body 的成员按发射序执行，重入会先重跑最早 reader 及其
   load。`readers/loads` 是这一半的
@@ -439,7 +433,7 @@ pass 的安全网不能取决于编译器自己是怎么构建的，所以 alway
 - `value-container-load: def=... anchor=... anchor_kind=... readers=... loads=...` —— 有运行期位的值容器
   按 def 一行（reader 可跨 body，事件不带 body 字段），与 `call-result-load` 同形：`.stack` 与
   `.frame` 两挡共用 `SlotLoads.serveSlotReads` 的同一条判据——普通 reader 共享同一 body 的最早
-  reader 锚点，cleanup reader 在投递都在 cleanup body 之外时共读 cleanup entry 一条——挡位仍由
+  reader 锚点，cleanup reader 走同一套 `anchorDominatesReader`/`anchorReachesInSegment` 证明——挡位仍由
   `value-container-placement` 记。`readers` 是容器值的 reader 数，`loads` 是实际铺下的条数；
   无运行期位的容器没有 load，也没有这一行。
   `check-value-container-load.py`（门 `value-container-load`）拿它和 pre-opt IR 的共享 load 对账。

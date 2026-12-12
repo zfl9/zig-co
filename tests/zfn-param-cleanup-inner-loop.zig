@@ -1,8 +1,7 @@
-// A parameter read in a `defer` whose body contains a loop: the cleanup runs at most once per task,
-// so its reader shares one load at the cleanup entry, and the loop repeats inside that one entry
-// without moving the load back to the prologue or into the loop. The same `defer` body is also laid
-// down on the normal return path, where its reader is an ordinary one inside a loop and gets the
-// container's preheader load; the two placements serve different readers and coexist.
+// A parameter read in a `defer` whose body contains a loop. The cleanup copy and the normal defer
+// copy are ordinary child bodies now: the cleanup reader is not grouped with a pre-site anchor
+// (the site's suspend separates them), and the loop's reader keeps its own body load. The normal
+// return path's copy is an ordinary loop reader and can share a container preheader.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 

@@ -112,9 +112,7 @@ RUN_ROOT = "work/log/gate-call-result-load"
 # hoisted to the loop's preheader), `split_body` (a block reader and its parent reader keep their
 # own loads in distinct blocks), `two_loops` (one preheader load for two loops behind the call),
 # `branch` (one load in front of a conditional for two loops the branch opens), `delivery` (one
-# load at the call's resume point for a block whose `break` bypasses its reader), `cleanup_arms`
-# (one load at a cleanup entry for two arms) and `cleanup_loop` (a cleanup entry load outside the
-# loop that reads it).
+# load at the call's resume point for a block whose `break` bypasses its reader).
 CASES = (
     ("zfn-call-result-load-same-segment", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-if-arms", (2, 2), "def_reader", "per_arm"),
@@ -129,8 +127,8 @@ CASES = (
     ("zfn-call-result-load-parent-loop", (2, 1), "body_first", "shared"),
     ("zfn-call-result-load-two-loops", (2, 1), "cycle_container", "two_loops"),
     ("zfn-call-result-load-two-loops-skippable", (2, 1), "branch", "branch"),
-    ("cancel-cleanup-call-result-arm-reads", (4, 3), "continuation", "cleanup_arms"),
-    ("cancel-cleanup-call-result-inner-loop", (2, 2), "cycle_container", "cleanup_loop"),
+    ("cancel-cleanup-call-result-arm-reads", (4, 4), "continuation", "per_arm"),
+    ("cancel-cleanup-call-result-inner-loop", (2, 2), "cycle_container", "loop"),
 )
 EVENT = re.compile(
     r"call-result-load: def=(\d+) anchor=(\d+) anchor_kind=([a-z_]+) readers=(\d+) loads=(\d+)"
@@ -537,57 +535,6 @@ def main(argv: list[str]) -> int:
                         f"{case}: {result} does not reach {missed} from its own block, so it cannot "
                         "be the load those readers share"
                     )
-            elif shape == "cleanup_arms" or shape == "cleanup_loop":
-                # The result is read in a cancel cleanup. One load can serve every reader in the
-                # body only from the body's entry: the arms of an `if` in the cleanup cannot share a
-                # body-local anchor, and a load inside a loop the cleanup runs is reloaded per
-                # iteration. The cancel guard's target block names the entry, and the reachable set
-                # from it names the subtree -- a load anywhere else under that target is the
-                # per-reader fallback the pin exists to see gone.
-                targets = cancel_guard_targets(body)
-                if not targets:
-                    sys.exit(f"{case}: no cancel guard target in the IR")
-                inside: set[str] = set()
-                for target in targets:
-                    inside |= reachable_blocks(lines, target)
-                in_cleanup = [
-                    (result, index)
-                    for result, index in counted
-                    if block_of_line(lines, index) in inside
-                ]
-                if len(in_cleanup) != 1:
-                    sys.exit(
-                        f"{case}: the cleanup body carries {len(in_cleanup)} result load(s), "
-                        f"expected one at its entry: "
-                        f"{[(block_of_line(lines, index), result) for result, index in in_cleanup]}"
-                    )
-                result, index = in_cleanup[0]
-                block = block_of_line(lines, index)
-                if block not in targets:
-                    sys.exit(
-                        f"{case}: {result} stands in {block}, not at the cleanup entry "
-                        f"{sorted(targets)}"
-                    )
-                consumers = consumers_of[result]
-                if any(block_of_line(lines, line) not in inside for line in consumers):
-                    sys.exit(
-                        f"{case}: {result} is read outside the cleanup subtree, so it is not the "
-                        "load that serves those readers"
-                    )
-                if shape == "cleanup_arms" and len(consumers) < 2:
-                    sys.exit(
-                        f"{case}: {result} at the cleanup entry serves one reader, so the two arms "
-                        "no longer share it"
-                    )
-                if shape == "cleanup_loop":
-                    loop = enclosing_loop(lines, consumers)
-                    if loop is None:
-                        sys.exit(f"{case}: {result}: no back edge encloses its readers")
-                    if loop[0] < index < loop[1]:
-                        sys.exit(
-                            f"{case}: {result} stands inside the loop the cleanup runs, so the "
-                            "slot is reloaded per iteration instead of once at the entry"
-                        )
         if shape == "per_arm":
             blocks = {block_span(lines, index)[0] for _, index in loads}
             if len(blocks) != len(loads):

@@ -7,197 +7,6 @@
 
 ## 1. 当前 open 条目
 
-### cleanup body 的普通 child body 化（最高优先级）
-
-**优先级：最高。** 用户裁定（2026-12-12）。AstGen 关联已统一：cleanup 范围随站点 payload 走，
-不再有独立的 cleanup 指令与 Sema anchor；lowering 仍把 cleanup 当独立 entry domain，本条目剩下
-的是把它纳入普通 child body。
-
-**当前形态。**
-- 显式 `zcall`：AstGen 把站点处 live plain defers 的 clone 范围直接写进站点自己的 ZIR payload——
-  direct 路径是 `.z_call` + `Zir.Inst.ZCall`，field 路径是 `.z_field_call` + `Zir.Inst.ZFieldCall`，
-  两者都带 `cleanup_index/len`。Sema 经 `zCallCleanupBody` 解码，`expandZCall` 在站点建好后调
-  `attachZCallCleanup` 把成员分析进 `air_extra`、范围写进 `Air.ZCall.cleanup_off/len`；没有
-  独立的 cleanup 指令、没有 Sema anchor、没有 positional 关联。空 live set 写 `(0, 0)`，
-  不产生 AIR cleanup。tail-merge 的站点必定干净（`is_tail_zcall` 要求 `tail_site_clean`），
-  因此 merged site 不携带 cleanup；若 payload 与 bit 矛盾，`expandZCall` 直接 panic。
-- `zfor`：`ForCond.cleanup_index/len` 保留原有来源，`zirForCond` 用同一条
-  `zCallCleanupBody` → `expandZCall` 读取契约，不再有“生成站点后再关联”的第二步。
-- AIR/lowering：`Air.ZCall` 已带 `cleanup_off/len`；`BodyTree` / `EmissionOrder` / `InstLoc` /
-  `SlotLoads` / `Emitter` 都把 cleanup 当独立 entry domain 收录，不是“未收录”。这个独立
-  domain 是实现形状，不是语义必然：`try` 的错误臂同样从站点的条件边进入，却已经作为普通
-  child body 参与分析。cleanup 也应走同一条路。
-
-**现在做：把 cancel arm / cleanup body 纳入普通 child body。**
-
-**模型。**
-- `try` 的错误臂和 zcall 的 cancel arm 都是站点处的条件 child body。`Air.Try` 本身不是
-  terminator，而是带 implied edge 的值指令；`z_call` 同理：它拥有 cleanup child body，cancel
-  edge 指向 cleanup entry，cleanup 以 done exit 结束，没有普通 join。
-- 对分析层来说，cleanup body 与 `try` 的错误臂完全同型：`BodyTree` 正常登记为 child，
-  `EmissionOrder` 正常排序，`SlotLoads` 按普通 body/dominance/cycle 规则处理；两者都以
-  terminal 路径结束（try 错误臂 return error，cleanup 走 done exit），不回到调用点的
-  continuation。
-- 两者只在语义来源上不同：进入条件（`is_err` vs done path 上的 `task.canceling`）、clone
-  集合（defers + errdefers vs plain defers）、生产者（Sema/`Air.Try` vs Emitter 的 cancel
-  guard）、cold 提示（try 默认不是 cold，只有 `try_cold`；zcall cleanup arm 是 `.cold`）。
-  这些差异不进入 body/load 分析模型，因此 cleanup load 的数量变化是预期内的，不需要
-  cleanup-specific 处理。
-- 不需要为了分析而在 AIR 里物理合成 `z_cond_br`，也不需要把整个 zcall expansion 前移。
-  `Emitter.emitCancelGuard` 继续合成真实的 `.cold` 分支和 body splice；分析层只需要一条
-  `z_call -> cleanup entry` 的普通条件边，以及一个普通 child body slot。这样改动比移动
-  frame/task/call expansion 小，且保留 emitter 对 ABI 细节的独占。
-- 显式 `zcall` 和 `zfor` 条件站点产生的 cleanup body 共用这一模型；`zfor` 只是站点来源
-  不同（loop header 的条件 `z_call`），body/edge/load 规则与显式 zcall 相同。
-- `closed-issues.md` 的 2026-12-05 判词只否决“把 cleanup 前移到 Sema、由 Sema 生成普通
-  `if`／exit”的旧形状，不是否决本方案。本方案保留 Emitter 的 cancel guard／done exit 和
-  `PlanTables.cancel_guard_elided`，只普通化 lowering 的 body 模型；旧条目的 no-store exit／
-  两套 guard 反对不适用于这里。
-- 区分 `body_host` 和 `body_container`：`z_call` 拥有 child body，但没有普通 join label
-  （cleanup 退出 done），不能直接并入 `TagSets.body_container`，否则 `FlatPlan` 的 join /
-  source-control 语义会错。新增 `body_host = body_container ∪ {z_call}`；join 和
-  source-control 继续读 `body_container`，body walk / locator / emitter 读 `body_host`。
-  `z_call` 继续留在 `suspend_point` 和 `non_register`；它与 `body_container` 的“不重叠”
-  约束不再适用于 `body_host`，但 `body_container` 自身的审计保留。
-
-**可以删除的特殊处理。**
-- `BodyTree` / `InstView`：把 cleanup 变成 `childBodies` 的一个普通 body slot。`BodyTree`
-  在正常 walk 中 `addBody(site, .cleanup_body, ...)`，删除 `cleanup_sites`、`scanBodies` 的
-  post-walk 表、`zCallCleanup` 软解码和 `cleanupBodyOf` 的独立站点路径；`InstSchema` 的
-  `ty_pl_z_call` 已经承载 cleanup range，更新注释即可，不必新增 payload form。malformed
-  window 仍走现有的 `air_table_cleanup` 审计，`BodyKind.cleanup_body` 保留为 body role。
-- `InstLoc`：把 `singleBodyWindow` 扩为包含 `z_call`（body kind `cleanup_body`），
-  `valueContainerBody`/`writeValueContainerBody` 统一读/写 cleanup body；删除两个 locator
-  中的 `z_call` 分支、`bodyContaining`/`writeBodyAt` 的 cleanup 臂、`writeCleanupBody` 和
-  module-level 的 `(body_container - try) ∪ {z_call}` 特例。`InstWriter.setZCallCleanup` 仍是
-  该 body 的 payload writer，不是第二个 locator。
-- `EmissionOrder`：`recordBody` 在 `z_call` 的 suspend 记录之后正常递归 cleanup child；删除
-  `build` 的 cleanup 补扫、`cleanupOwner`、`cleanupSite`、`sameCleanupDomain`、
-  `anchorDominatesReader` 的 cleanup domain 检查、`cycleContainer` 的 cleanup abort，以及
-  `parentBody`/`firstMember`/`ownerOf` 里针对 cleanup 的特殊说明。cleanup 的 body id 不再
-  固定排在所有入口可达 body 之后；依赖 id 顺序的测试/日志要同步。
-- `SuspensionGraph` / `EmittedBody`：`build` 给 `z_call` 增加一条到 cleanup entry 的
-  cancel edge；`resume_of` 仍只指 continuation，cleanup 的 fall-through 仍是 `no_node`
-  （取消退出，不回到调用点）。删除“cleanup 不可达”的 crossing 特例、`EmittedBody.cancelArmEnters`
-  以及对应的边界检查例外；graph 的 `expect`/`checkDerived` 现在能直接见证 guard 到 cleanup
-  的转移。
-- `SlotLoads`：删除 `CleanupProof`、`SlotAvailability.at_cleanup`、`CleanupReaders`、
-  `partitionReaders`、`cleanupGroupFor`、`appendCleanupGroup`、`cleanupEntryAdmissible`、
-  `cleanupBodyRepeats`、`LoadAnchor.cleanup_entry` / `LoadAnchorKind.cleanup_entry`、
-  `SlotReadSummary.cleanups`、`CleanupLoadSummary`，以及 `cleanupOwner`/`cleanupSite` 的
-  查询。`cleanup_entry` 锚点/kind 直接消失；cleanup body 的第一个成员若要放 load，就是一个
-  普通 instruction anchor（或普通 `body_first` 分组），不存在新的 body-entry anchor/kind。
-  读者按普通 body/edge 分组；`at_entry` 仍是参数源的普通 entry load，call-result /
-  value-container / alloc 走普通 `writeReaches`、`anchorDominatesReader` 和
-  `anchorReachesInSegment`。cleanup 的“至多一次 / 无挂起”是结构事实，不再需要专门的
-  `CleanupProof`。
-- `BodyPrologue`：删除参数源的 `.at_cleanup = .unconditional`、call-result 的
-  `write_dominates_site` 选择和 cleanup 注释；`allocForwardShape` / `allocPreheaderShape`
-  对 cleanup body 的提前拒绝直接删除，cleanup 就是普通 child body，由普通
-  `anchorDominatesReader` / `anchorReachesInSegment` / `hasCycleWithinDrive` /
-  `cycleContainer` 回答；证明不足时退回 per-load 保守形态，若仍需要额外规则，应写成通用的
-  “terminal child body”规则，不能恢复 cleanup-specific 判断。
-  `dropCleanupRecord` 是克隆 defer 的 debug 记录策略。AstGen 的 live set 机制两者相同，
-  差异在 Sema 的分析位置：普通 `.defer` 在正常退出点直接 `analyzeBodyInner(block, defer_body)`，
-  成员进入当前 AIR block，携带源 lexical scope / 正常控制流；cleanup 在
-  `attachZCallCleanup` 里 `makeSubBlock()` 后把成员放进 `air_extra`，成为挂在 zcall 上的
-  cancel-only side body，只有 cancel arm 进入，没有源 lexical scope。普通路径记录是权威的；
-  cleanup 是对同一段 defer ZIR body 的第二次分析，同一 defer 还可在多个 zcall 站点重复
-  clone，`dbg_var_*` 因此在 cleanup 副本里重复，故正常路径保留、cleanup clone 以
-  `cleanup-clone` 丢弃。errdefer 不进入 cleanup clone（`normal_only`）。它只影响 debug 记录，
-  不影响 load/order/guard；保留时用 body ancestor 判断（cleanup body 及其嵌套 body），不再
-  依赖 `cleanupOwner`。是否给 cleanup 建立独立 lexical scope/重名处理是另一个 debug 议题。
-- `AirChecks`：删除 `walkBodies` 的 `z_call` cleanup 特判，改用包含 cleanup slot 的通用
-  `childBodies`；`assertLowered` 的注释同步。
-- `TagSets` 与门：新增 `body_host`，`check-body-container-lockstep` 用它核对
-  `childBodies`/`emitBody`/`recordBody`，`check-suspension-graph-arms` 继续把 `z_call` 当
-  suspend point（cancel edge 不是 resume），`check-tag-placement` 仍把 `z_call` 当
-  non-register；load 门（`check-param-load`、`check-value-container-load`、
-  `check-register-value-load`）如果不再出现 `cleanup_entry`，按普通 `body_first`/
-  `def_reader` 更新。cleanup 已是普通 child body，load 数量变化是预期内的，不引入
-  cleanup-specific 补丁，也不为 cleanup 单独增加 body-entry load。
-
-**保留的语义点（不是可删除的 domain）。**
-- `BodyKind.cleanup_body`、`childBodyId`、`BodyTree.bodyRefById`：body role 和发射接线仍需。
-- `Emitter.emitCancelGuard`、`.cold` 分支、`cleanup_bodies_spliced`：真实 cancel arm 的
-  合成与接线审计。
-- `PlanTables.cancel_guard_elided`、`collectCallTails` 的 cleanup child 检查：guard 是否可省
-  的语义判决。cleanup child 存在时 guard 必须保留；只有无 cleanup 且 continuation 是纯
-  return 的站点才省略。普通 child 化不改变这个判决；有 cleanup 的保留 guard 走 `.cold`，
-  无 cleanup 的保留 guard 走 `.unlikely`，两者都不得退化。
-- `PlanSession`/`FlatPlan` 的“cleanup 没有普通 join”：cleanup 走 done exit，不能伪装成
-  普通 fall-through body。
-- `BodyPipeline` 的 cleanup splice 计数：wiring contract；可改名/泛化，但不要在没有等价
-  审计时删除。
-- `InstWriter.setZCallCleanup` / `AirWriter.setZCallCleanup`：payload 写入原语。
-- 结果位置可观察性：取消不切 frame、不写 undef；cleanup 读到 last write。不是 leaf/comp
-  二分：leaf 的 `ret`、forwarding comp 的内层 delivery 都可能写 result location；
-  computing comp 自己的终态 store 被跳过。`tests/cancel-cleanup-reads-result-location.zig`
-  继续钉 forwarded=6、computed=调用前值；cleanup 里的 load 不能被提到 zcall 之前，按普通
-  call effect（可能写 result location 及别名）处理。
-
-**落地后仍保留的 cancel / cleanup 代码。**
-- 表示/解码：`BodyKind.cleanup_body`、`bodyRefById`、`childBodies` 的 z_call body slot、
-  single-body host 的 locator/writer、`InstWriter`/`AirWriter.setZCallCleanup`、
-  `Audit.air_table_cleanup`。必要：它们说明 zcall payload 带一个 body，并把 body 读/写回来；
-  不是 load/order domain。
-- 控制流：`SuspensionGraph` 的 `z_call -> cleanup entry` cancel edge；cleanup 的 terminal
-  fall-through / 无普通 join（`PlanSession`、`FlatPlan`）；`Emitter.emitCancelGuard` 的
-  cancel flag load、`.cold` 分支和 cleanup splice。必要：这些就是 cancel arm 的真实语义。
-- 优化/语义：`PlanTables.cancel_guard_elided` / `collectCallTails` 的 guard 省略判决
-  （有 cleanup child 必保留，无 cleanup 且纯 return 才省略）、tail cut、cleanup splice、
-  result location 可观察性。它们与本次 child-body 化正交，**不得退化**；测试/门应继续钉住。
-- Wiring：`cleanup_bodies_spliced` 与 `BodyPipeline.verify` 的 tabled/spliced 计数。必要：
-  防止 cleanup 未发射；可改名/泛化，但不能在没有等价审计时删除。
-- Debug：`BodyPrologue.dropCleanupRecord` 的 `cleanup-clone` 丢弃。它是克隆 defer 的 debug
-  记录策略，不是 load/order/guard 语义；机制本身不变，只把 `cleanupOwner` 判定换成 body
-  ancestor 判断（cleanup body 及其嵌套 body），是否泛化到其他 cloned body 另行决定。
-  `try` 错误臂是 source-level error path，不是 cleanup clone；它的 debug 记录不按
-  `cleanup-clone` 丢弃。不要把这条 debug 策略泛化成所有 cloned body。
-- 不应再保留：`cleanup_sites`、`cleanupOwner`、`sameCleanupDomain`、`cleanupSite`、
-  `CleanupProof`、`cleanup_entry`、`cancelArmEnters`、zcall cleanup 的独立 discovery/locator
-  分支，以及 `allocForwardShape`/`allocPreheaderShape` 对 cleanup body 的提前拒绝。后两者若
-  确实需要保守处理，应写成通用的 terminal child body 规则。
-
-**实施顺序。**
-1. 引入 `body_host`，让 `InstView.childBodies` 返回 z_call cleanup slot；`BodyTree` 在正常
-   walk 中登记 child；`InstLoc` 改走 `singleBodyWindow`。先保持 AIR/发射行为不变，更新
-   body-host/locator 门。
-2. `EmissionOrder` 正常递归 z_call child，删除 cleanup 补扫与 domain；同步 body id 顺序相关
-   的测试/日志。
-3. `SuspensionGraph` 加 cancel edge，cleanup fall-through 保持 terminal；删除
-   `EmittedBody.cancelArmEnters`。
-4. `SlotLoads`/`BodyPrologue` 去掉 cleanup proof/anchor，改普通分组；cleanup load 就是
-   普通 child body 的 load，数量变化是预期内的，按普通 anchor 更新 load 门，不恢复
-   cleanup-specific 的 proof/domain，也不为 cleanup 单独增加 body-entry load。
-5. `AirChecks`/`TagSets`/load 门/文档同步；跑全量。
-
-**验收。**
-- `tests/cancel-cleanup-*`、`tests/cancel-*`、`tests/defer-zcall-result.zig`、显式 zcall 与
-  zfor 的 cleanup 形状、`tests/zfn-tail-inline.zig` 的 `live_defer` 拒绝形状全部绿。
-- `run-tests` / `run-reject` / `run-unit` / `gates` 全量；body-host 门、suspension graph 门、
-  tag placement 门、load 门同步。
-- 发射序中 cleanup 作为普通 child body 可见；`cleanup_sites`/`cleanupOwner`/
-  `sameCleanupDomain`/`cleanupSite`/`CleanupProof`/`cleanup_entry` 等 cleanup domain 与
-  special-proof 无残留引用（body role、emitter guard、wiring audit 除外）。
-- 结果位置测试保持 forwarded=6、computed=调用前值；cleanup load 不跨 zcall 提升。
-
-**风险与决策点。**
-- load 分组变化是预期内的，不是需要特殊干预的回归：cleanup 已是普通 child body，按普通
-  body/edge 分组；若 load 数量变化，按普通 anchor 更新 load 门即可，不引入 cleanup-specific
-  补丁，也不为 cleanup 单独增加 body-entry load。cancel guard 省略、`.cold` 分支和 cleanup
-  splice 不受影响。
-- `z_call` 不能加入 `body_container`；`body_host` 是独立集合。否则会错误分配 join label
-  或让 source-control 审计把 zcall 当成普通容器。
-- cleanup body 是 terminal child，不是普通 join arm；不要为了“像 try”把它接到调用点的
-  continuation。
-- 结果位置的 forwarding/alias 规则属于普通 call effect，不能因为 cleanup 是 cancel 路径就
-  跳过；这是 `SlotLoads` 迁移时最容易漏掉的一条。
-
-**落地入口。** 先读 `docs/conventions.md`（构建、测试、commit 纪律）、本文件 §2 的当前水线和
-`docs/z-spec.md` 的相关语义；AstGen 关联统一已完成并与 body 模型化分开提交，本项单独 commit，
-每步按 §2 命令全量回归。
-
 ### zfn 扁平化丢失 `CondBr` 的 coverage point
 
 **优先级：待评估。** `@branchHint` 本体不丢；本条只涉及 `-ffuzz`/sancov 的 coverage point。
@@ -592,47 +401,24 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 
 ## 2. 当前水线（唯一基准）
 
-指纹 `7a193202cd8b099dc5b988a02f617342da122eb70b6c40aa39613e24f57b89c7`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
-本水线（2026-12-12 纯尾 `zcall` 站点合并）：`zcall` 站点在源码形状满足 §5.2 的纯尾判据、且
-callee 的 UserRet 与 caller 返回类型 `.eql` 时，Sema 把 callee 的 body 就地并入 caller，替换掉
-`z_call`：没有子帧、没有参数副本、没有那次 call。形状事实由 AstGen 的
-`Zir.Inst.FuncFancy.Bits.is_tail_zcall` 携带；Sema 的站点判定额外拒绝 `noinline`、变参、推断错误集
-（含显式拼写指向的推断集）、站点与 `ret` 之间有源码节点（含 identity `@as`、`+ 0`、字段访问、
-`try`、`catch`、`orelse`）的形状。pass 与 AIR tag 不变，callee 自己的 lowered body 与帧定义不变。
-钉子 `tests/zfn-tail-inline.zig`（leaf、链、已退出块的 defer、泛型、方法、三种 UserRet、error union、
-大聚合、void；identity `@as`、后处理结果、`noinline`、live plain defer、live errdefer、类型变宽、
-callee/caller 推断错误集的拒绝）、`tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
-切断、live errdefer 的取消路径）与 `tests/zfn-tail-inline-ret-safe.zig`（合并后的结果
-store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope）；门 `zcall-tail-inline` 读优化前 IR 的 call edge。既有
-`zcall-param-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel-pure`／`zcall-result-placement`／
-`zcall-threadlocal-frozen-arg`／`zcall-operand-read-direct` 用 identity `@as` 把站点留在普通路径，
-继续钉 lowering 形状。判据与取舍见 `z-spec.md` §5.2 与
-`docs/discussions/2026-12-08-zcall-tail-inline.md` §10。
-当前树的指纹以 `build/stage3/.source-stamp` 为准（`docs/`、`tests/`、`work/` 不在指纹范围内；
-任何 `src/`、`lib/std/` 编辑都会前进它）。
+指纹 `57e15c5e1d5e45854ec788fb76c217915ca01205d324e517c90b40f15dc1dd32`（`build/stage3/.source-stamp`；内容指纹，`LC_ALL=C`，跨机可比）。
+本水线（2026-12-13 cleanup body 普通 child body 化）：`TagSets.body_host = body_container ∪ {z_call}`
+是 body 走查的集合；`z_call` 继续留在 `body_container` 之外（没有普通 join），也继续是 suspend
+point 与 non-register。`InstView.childBodies` 解码 `z_call` 的 cleanup slot，`BodyTree` 在正常 walk
+中登记 `cleanup_body`，`InstLoc.singleBodyWindow` 统一读写，`EmissionOrder` 在站点后递归，
+`SuspensionGraph` 建 `z_call -> cleanup entry` 的真实 cancel edge，`Emitter.emitZCall` 在 guard 后
+splice。`SlotLoads` 只保留普通 proof/domain 与锚点，cleanup reader 走普通
+`groupByBody`/`preheaderFor`/merge；graph 的 `fillCutRows` 与 `closeResumeReachable` 从挂起点的
+全部 successor（不只 `resume_of`）播种，使站点前的定义与 cleanup reader 判 crossing。判据、取舍与
+每颗钉子的读数变化见 `docs/discussions/2026-12-13-cleanup-child-body.md`。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **821/821 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **822/822 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
-- 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**（新增 `zcall-tail-inline`）。
-- 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`
-  读 `frame_bytes=7132`、`zfn_insts=10590`、`zfn_blocks=3512`（pure-tail 形状整层合并）。
-- 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  ⇒ 821 例 / 789 例有帧 / 1,464 帧，四组 19,457 B + padding 4,964 B = **24,421 B**（均帧 16.7 B）。
-  读数在 `perf-baseline.md` §2.0 与 §3。
-- `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 9 例在两种模式下各
-  **9/9 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel`／`zfn-tail-inline-ret-safe` 与六个
-  改动过的 gate 钉子）。全量 Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
-
-当前水线的编译指纹在上一指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`
-上只做了标识符改名，没有行为变化；上列读数包含测试增补后的复测。
-更早的水线 `3b874bb3...`（zfn 结果投递的 safety 判决与 flat-control 的 body 判据）：Debug
-`818/818`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的过程归 git。
-
-未跑的面：`gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、`run-probe.sh`、放置仪器
-（`call-result-placement`／`param-load`／`register-value-placement` 的全量汇总），以及按需的
-`check-c-opt-flags.sh`。新钉子的 `frame-bytes` 读数在
-`docs/discussions/2026-12-08-zcall-tail-inline.md` §10.7；全量帧字节已按上条重测，放置仪器的最近
-读数在指纹 `07f25890`／`4cabff5e`，用 git 历史查。
+- 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**。
+- 本指纹未重取的面：`run-shape.sh`、全量帧字节（`ZIG_CO_NO_BATCH=1` 的 frame-bytes 汇总）、
+  `gates/sweep.sh`、`probe-zfn-debug.sh`、`run-bug.sh`、放置仪器全量汇总，以及 `-OReleaseFast`／
+  `-OReleaseSmall` 全量。上一水线的形状/帧读数在指纹 `7a193202` 上测得（见 git 与
+  `perf-baseline.md`），不迁移为本指纹读数。
 
 适用范围：每条读数在它标注的指纹上测得；未跑的模式不隐含通过。内存与墙钟读数跨机不可比。

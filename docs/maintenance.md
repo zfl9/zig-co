@@ -23,7 +23,7 @@
 门面加内部目录算一个 pass：源码读取门通过 `lowering_sources` 把两者合并索引，
 `import-boundaries` 禁止外部直接 import 内部文件。
 
-内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`/`zCallCleanup` 软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
+内部文件按职责落位：`FailureChannel.zig`（失败通道、日志与断言基础层）、`AirView.zig`（raw AIR/extra 视图：tag/data、header/bounds、body 读取）、`InstView.zig`（typed AIR 视图：`Data`/`Payload`（Data + fixed extra + trailing Ref/mask + body index + switch case 窗口；消费入口 `payloadAs`，`Payload` 的 variant 名与 `InstSchema.PayloadForm` 同枚举）、typed windows（`Window.get` 的借用切片与文件根 `windowAt`）、switch 校验、`childBodies`（含 `z_call` cleanup slot）软解码、`switchFold`、`fieldPtrOf` 与用于漏参考审计的 `PayloadLocation`/`forEachExtraOperandRef`）、`InstSchema.zig`（tag → Data/Payload 形式的唯一表；`InstView` 消费）、`AirWriter.zig`（AIR 原地写与 body 追加的唯一归口）、`InstWriter.zig`（先读旧载荷再重写：`setTag`/`setData`、inline body、cond/switch arm、`z_call` cleanup；`InstLoc` 的写回委托它）、`TypeFacts.zig`（共享类型事实与类型派生值）、
 `Operands.zig`（操作数与载荷窗口走查）、`BodyTree.zig`（body 树与 body 读取）、
 `InstTable.zig`（dense 指令索引表）、`UsersIndex.zig`（def→users 反向边与游标）、
 `TagSets.zig`（tag 分类）、`FlatPlan.zig`（标签与续点）、`LoweredTry.zig`（try 替身的类型、表与生产者）、`FrameSignature.zig`（spawn 展开后的重建证明）、`SpillRecord.zig`（spill 数据记录，不含分析）、
@@ -97,12 +97,12 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
   的穷尽 switch 用的是**空 else 体**（`wantSafety()` 为假时 `else_body = &.{}`），`bodyContainerEntry` 把空体
   拼成 fall-through，那条派生边会落到可达的 join 上，“目标不可达即豁免”因此失去落点。判定只有
   `InstView.switchFold` 一处，`Emitter.emitSwitch` 与 `SuspensionGraph` 的 switch 臂同读。
-- **豁免按“进入”判断，按压缩后的落点判断会漏。** 图故意没有 cancel 边，清理体的入口由发射出的 cancel
-  guard 分支进入；`EmittedBody.cancelArmEnters` 因此问的是“这条转移是否进入 cleanup 子树”（从目标 body
-  沿 owner 链找 cleanup 祖先，再从源 body 的祖先链确认源在子树外），而不是目标的 body kind。清理体
-  首成员若是 emitter 不发 run 的容器（包住 labeled switch 的 `block`），`entryNode` 会沿标签链走进它的
-  子 body；剥离调试信息后 `Sema.zirDbgStmt` 一条 `dbg_stmt` 都不发（`-fstrip`，`-OReleaseSmall` 默认
-  带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
+- **cancel edge 与“进入”判断已在图上统一。** `SuspensionGraph` 为 `z_call` 建 `z_call -> cleanup entry`
+  的真实 cancel 边，发射出的 cancel guard 分支就是这条边的 witness。清理体首成员若是 emitter 不发
+  run 的容器（包住 labeled switch 的 `block`），
+  `entryNode` 会沿标签链走进它的子 body；`collectTargets` 同样穿过无 run 的节点，所以边检查看到的是
+  同一条转移。剥离调试信息后 `Sema.zirDbgStmt` 一条 `dbg_stmt` 都不发（`-fstrip`，`-OReleaseSmall`
+  默认带），原本挡住压缩的 mark 消失，这个形状只在剥离构建里到达断言。
 
 这两类形状都只在矩阵不构建的模式里出现，门 `release-lowering` 是它们的自动面：
 用两种模式各编一遍钉住的形状，见 `work/gates/check-release-lowering.sh`。
@@ -145,7 +145,7 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - `TagSets.body_container`、`InstView.childBodies` 的成员链、`emitBody` 的 `emitChild` / `emitSwitch` 臂三处同时登记；
   `check-body-container-lockstep.py` 把“三个枚举必须同集合”做成门。
 - `InstLoc.locateNextExpansionRec` / `locateInstRec` 也必须到达同一组 body-hosting tag：
-  `(TagSets.body_container - {try, try_cold, try_ptr, try_ptr_cold}) ∪ {z_call}`。`try` body 不由
+  `TagSets.body_host - {try, try_cold, try_ptr, try_ptr_cold}`。`try` body 不由
   InstLoc 定位/写回（`writeBodyAt`/`bodyContaining` 对 `.try_body` 直接 abort），cleanup body
   由 `z_call` 站点承载；同一门把这两条 if/else 链与 `singleBodyWindow` 的 switch 一起对表。
 - `EmissionOrder`：`recordMember` 的链要跨过子 body，`body_of_node` 记录 stand-in 节点所属的 body，
@@ -176,14 +176,14 @@ pass 的每个新 AIR tag、挂起点或容器，都要回答三个问题。少�
 - 测试：容器形状至少一条值断言 + 一条放置/计数钉；如果新 tag 只改变控制流，还要一条能区分
   “边接上了”与“边漏了”的 `local-*` 或 `live-across-suspend` 用例。
 
-**cleanup 不是 container，但也是 body。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，成员范围是
-`Air.ZCall.cleanup_{off,len}` 里的一对原位词：`Air.setZCallCleanupRange` 是唯一写入原语，两个写入点是 Sema
-的 `attachZCallCleanup`（首次登记，由 `expandZCall` 从站点 payload 的范围转入）与 `writeCleanupBody`（展开后重指）；body 句柄统一经 `cleanupBodyOf` 现读，
-而三个以 main body 为根的扫描器（`assertBodyShape`／`locateNextExpansionRec`／`locateInstRec`）各自
-有一条 `.z_call` 臂直接读这对词。
-它从站点的 cancel arm 进入，不从普通控制流进入，所以：`BodyTree.scanBodies` 在入口 body 走完之后才登记它
-（`cleanup_sites`）；`buildEmissionAnalysis` 对每个 `.cleanup_body` 单独起走。新增任何“从 main body 递归”的扫描器都必须
-补上同样的臂，而 `InstView.childBodies`／`isBodyContainer` 不收 `.z_call`：它不是值容器，只是 body 的宿主；pass 侧的 typed 软解码入口是 `InstView.zCallCleanup`。
+**cleanup 不是 container，但也是 body host。** `BodyKind.cleanup_body` 的 owner 是拥有它的 `z_call`，
+成员范围是 `Air.ZCall.cleanup_{off,len}` 里的一对原位词：`Air.setZCallCleanupRange` 是唯一写入原语，
+写入点是 Sema 的 `attachZCallCleanup`（首次登记）与 `InstWriter.setZCallCleanup`（展开后重指）。
+`InstView.childBodies` 把 `z_call` 与 block/loop/inline 一样当 body host：空范围返回 `none`，坏窗口
+返回 `malformed`；`BodyTree` 在正常 walk 中登记它，`InstLoc.singleBodyWindow` 经同一入口读写，
+`EmissionOrder` 在站点后递归。`z_call` 不是 `body_container`（没有普通 join），但属于
+`TagSets.body_host`；body 走查、locator、emitter 下降读 `body_host`，join/source-control 仍读
+`body_container`。新增“从 main body 递归”的扫描器应走 `childBodies`，不要再为 `z_call` 加独立臂。
 
 #### 1.2.3 新增 z 原语或隐藏操作数
 
@@ -373,9 +373,16 @@ pass 看到的 AIR 操作数必须覆盖该原语的全部真实操作数；`Use
 有槽形参的 load 不是帧版式的一部分：它由 `BodyPrologue.rewriteStorage` 按 reader 的执行位置插入。
 形参是 `SlotLoads.insertSlotLoads` 的第一个来源：引擎只读 `SlotReadSpec`（`def`／`ty`／`ptr`／
 `write`／`availability`／`unshared`）与 reader 集，不按来源分支。`write = .before_body` 表示槽在首驱
-之前已由调用者写好；`availability = .{ .at_entry = true, .at_cleanup = .unconditional }` 表示每个
-drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源走 `groupReaders`，形参走同一份
-`groupByBody`／`preheaderFor`。改这条规则时同步：
+之前已由调用者写好；`availability = .{ .at_entry = true }` 表示每个 drive 的 entry 都持有该值。
+帧槽来源走 `groupReaders`，形参走同一份 `groupByBody`／`preheaderFor`。
+
+cleanup body 不再有独立的 reader 域：它的 reader 与普通 reader 一起排序、分组。站点之前的 anchor
+不能服务 cleanup reader，这条由 `SuspensionGraph` 回答：cancel arm 是 `z_call` 的远侧 successor，
+`fillCutRows` 在每个 successor 上播种站点 bit，`anchorReachesInSegment` 因此把跨站点的 reader 判成
+crossing。`SlotLoads` 只按普通 body/edge 规则分组；cleanup reader 没有专用 proof、domain 或
+anchor。
+
+改这条规则时同步：
 
 - `SuspensionGraph.hasCycleWithinDrive`：`is_yield` 由 `SuspensionGraph.build` 按 tag 填；新增
   caller suspend point 时确认它的 tag 是否切出边（`@yield` 切、`zcall` 留）。
@@ -387,124 +394,34 @@ drive 的 entry 都持有该值、cleanup body 也可以直接读。帧槽来源
   `preheaderAdmissible` 在同一处回答第二问（`anchorReachesInSegment`），并在进查询之前豁免头
   reader（`user == container`）：头的读是 head label 之前的初始 store，dispatch 跳到 head label
   不重跑该 store，臂内的续点也不重执行 head，所以 preheader load 在每条读参数的路径上都已执行。
-- `EmissionOrder.cleanupOwner`／`EmissionOrder.cleanupSite`：前者沿 body-tree 属主链找到
-  `.cleanup_body` 并返回 cleanup body id，两条插入路径都按 body id 分组 reader；后者返回该 body
-  克隆自的那个 `z_call` 站点（`BodyInfo.owner`），是“写点支配 owning zcall site”这条窄证明的
-  被支配端。cleanup 只由 cancel arm 进入一次，不查 owning zcall site 的环频率，也不因 cleanup
-  内部循环退回序言。**只有 entry load 可以复用**：它在 entry dispatch 之前，每个 drive 都执行；
-  body／preheader load 都站在某个 drive root 之后，从 continuation 进入的 drive 可能没执行它，
-  所以 cleanup 组不能复用它。没有 entry load 时，来源自己的 `availability.at_cleanup` 决定能否
-  在首成员发一条 load（`CleanupProof`：`unconditional` 是形参，`write_dominates_site` 是单写点
-  来源，`deliveries_outside_cleanup` 是 `value_container` 的多投递槽，`none` 保持 body 内分组）。
-- `SlotLoads.readerRepeatsWithinDrive`：引擎对**组的 anchor** 提问，不对每个 reader 提问。anchor
-  在环外的组已经每 drive 至多执行一次，它覆盖的环内 reader 不需要 preheader；只有 anchor 自己在环内
-  的组才有频率可换。`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`。cleanup 域、缺 body、
-  属主链断/环都是内部不变量（`abortCompilation`），不是可回退的答案。
-- 插入规则（`SlotLoads.insertSlotLoads`）：
-  1. `partitionReaders` 按 `cleanupOwner` 把 reader 分成普通组与每个 cleanup body；
-  2. 普通 reader 按发射序排序后走 `groupByBody`（`anchorDominatesReader` + `anchorReachesInSegment`；
-     同一 body 是最早 reader 的特例，祖先 body 的 anchor 覆盖子 body）；
-  3. 对每个 anchor 在环内的组调 `preheaderFor(group, write)`：`chosen` 把锚点换成容器；
-     `refused` 且 `availability.at_entry` 时把组员并入一条 **entry** load（原组标记 `absorbed`，
-     不再铺自己的 load），并把其余所有普通组（包括已经取到容器 preheader 的）一并并入：entry
-     load 在 entry dispatch 之前、每个 drive 都执行，`at_entry` 的证明就是“读到它的 reader 都
-     已经在槽里看到本 drive 的值”，再铺一条只会读同一个值两次；`ineligible` 或来源没有 entry
-     可用时保留 body anchor。回退的理由由 `refused` 带回，`param-load.reason` 打印它
-     （`root-not-before` / `anchor-crosses-suspend`）；
-  4. `mergeForwardGroups` 按**最终**锚点再收口一次：每个非 absorbed 组，若某个更早锚点的组
-     （锚点在发射序中更前）能覆盖它的全部组员（`anchorDominatesReader` + `anchorReachesInSegment`），
-     就把它并入最近的这类锚点。只允许前向合并（目标锚点必须更早），所以一条 load 不会从“每 drive
-     一次”变成“每轮一次”；重复直到没有组移动，这样链上的中间锚点收进来的组员能跟着它的锚点继续
-     前移。只在指令锚点之间做：entry 组自己吸收普通组；cleanup 组在这一步之后才加入（step 6），
-     不参与前向合并；
-  5. `mergeBranchGroups`／`mergeDeliveryGroups` 把合成锚点能覆盖的组并成一条：前者是组员所在
-     条件臂那个 `cond_br`，后者是来源写点（挂起点）恢复到的指令。两者都只在“换掉至少两条 load
-     且某条路径能读到其中两个组的读者”（`groupsReadTwice`）时成立；条件臂本身见 §1.2.9；
-  6. 每个 cleanup body：有 entry 组则并入；否则 `appendCleanupGroup` 先按来源的 `CleanupProof`
-     决定 body 能否读 entry（`unconditional` 形参、`write_dominates_site` 写点支配 owning
-     zcall site、`deliveries_outside_cleanup` 投递都在 cleanup 外）。能读 entry 时再问收益：
-     body 内 `groupByBody` 只得到一个组且没有 reader 落在 cleanup 内的环里，就把 load 挂在该组
-     锚点（读者或 `body_first`），因为 cancel arm 只进入 body 一次、无环时该锚点至多执行一次，
-     与 entry 同次数而 live range 更短，读者在条件臂内时还能整条跳过；否则（两个臂、臂 + join
-     等需要多个锚点，或 reader 在环里）才在首成员发一条 cleanup entry load。证明不成立时按
-     cleanup 域内的 `groupByBody` 各一条；
-  7. `installGroupedLoads` 每非 absorbed 组一条 load：entry 组 append 到 `emitted_body`（在 field
-     pointer 之后、dispatch 之前），`cleanup_entry` 与指令 anchor 走 `loads_before.add`；
-     `firstGroup` 把 entry 排在所有指令之前，事件报它。
-  形参没有 def store，`preheaderFor` 的 `write` 守卫（`before_body`）直接通过。图节点、属主链、
-  首成员缺失一律 abort。
-- `SlotLoads.isEmittedRead` 跳过的 `emitsNothing`／`store_filled` 是“不是 reader”，不是回退；但
-  `store_filled` 只说明那条 store 不发射，**不**说明它不读操作数——它的目的指针仍是一条真实
-  的 use，`callResultLocation` 的 admit 条件就是要覆盖这一点（见 §1.2.3）：`.operand` 臂靠 entry 重定向或
-  链接期常量，`.param` 臂在续点重读 param 槽。所以被准入的 store 不再是 reader 时，它的目的
-  指针**不靠**本节的插入。
-- **投放点的重发不是第五种插入**：`Emitter.replayDeliveryPlace` 在 continuation 上重发
-  `compileDeliveryPlace` 编好的步骤（根 + `field_ptr`／`bitcast`／`slice_elem_ptr`）。形参根先查
-  `PlanTables.param_entry_load`：该参数已有 entry load 时直接使用它，否则自己发 `field_ptr` + `load`
-  （与本节共用 `emitParamFieldPtr`／`appendParamLoad` 这一份类型推导）。只有 entry load 可以复用：
-  它在 entry dispatch 之前、每个 drive 都执行；body／preheader load 站在某个 drive root 之后，
-  从 continuation 进入的 drive 可能没执行。这些指令都不登记
-  进 `loads_before`、不进入插入决策、也不被 all-uses sweep 看见。它们的存在由
-  `StoreDestinationOrigin.rederived` 决定：改插入规则时不要顺手指望它们会跟随，改
-  `DeliveryStep` 或发射那一半时也不要忘了准入是另一半。钉子：
-  `tests/zcall-store-delivery-param-target.zig` 与 `...-param-target-loop.zig`（`param` 根，`direct=1`），
-  `tests/zfn-param-entry-load-delivery.zig`（同一参数已有 entry load，交付复用，IR 只允许一条参数 load），
-  `...-derived-param-cast.zig`（`param` 根 + `bitcast` 步骤，`direct=1`），
-  `...-derived-field.zig`（`local` 根 + 投影，`direct=1`），`...-global-field.zig`（`constant_or_abi_arg` 根，
-  前端把 `&g.field` 折成 interned 常量，`direct=1`），`...-threadlocal-target.zig`（`nav` 根，
-  `direct=1`）与 `...-threadlocal-field.zig`（`nav` 根 + 投影，`direct=1`），
-  `...-derived-param-field.zig` 与 `...-derived-index.zig`（底部是 `load` 的 place，退回 slot，
-  `direct=0`），反向对照 `...-rewritten-cell.zig`（同样底部是 `load`，`direct=0`）。
-- `rewriteStorage` 的序言 all-uses sweep（`redirectUses`）只能在**全部**插入之后跑：它收的是
-  users index 没报出来的引用，放在中间会把 cleanup 组／容器 preheader 的 reader 先改到 entry load，
-  后续 `redirectRead` 找不到引用（它已用 `alwaysAssert` 要求确实替换一个），load 变死而事件仍报
-  未发生的插入。新增一种插入时，它的重定向必须排在这条 sweep 之前。没有 entry load 时
-  `auditUses` 只做同一趟检查。
-- 两张 splice 表的写侧与覆盖：`SpliceTables.LoadsBefore.add` 只追加（一个锚点可挂多条 load）；
-  `StoreByDef.set` 拒绝同一 def 的第二个 store（`alwaysAssert`）。新增登记点必须同时给出 emitter
-  落点，因为 `Emitter.assertSplicesLaid` 在 walk 结束时要求每张表的登记总数等于已铺下条数；
-  `emitTryArm` 另断言 try flag 不跨挂起——它的唯一读者是紧邻分支，而载荷之外的 stand-in 没有
-   store 查询点。
-- 测试：`work/gates/check-param-load.py` 的 shapes 覆盖 body（`late`／`reader`／
-  `one-body`）、entry 回退（`entry-anchor`，`reason` 必须是两问之一的否）、容器 preheader
-  （`preheader`／`preheader-continuation`，每个参数一条且同一容器）、anchor-keyed 分组
-  （`body-before-loop`：`n` 的环条件读走 preheader，`k` 的环前读一条服务环内 reader，环内不再加
-  load）、二次收口（`two-loops`：两个无条件顺序循环各读一次，每个参数只剩一条 preheader load 且
-  被两条读共同使用；`branch-two-loops`：第一个环在带花括号的条件臂里，前向合并拒绝后由
-  `mergeBranchGroups` 把两组并到分支前的一条 load，两个环 reader 仍共用它）、switch head
-  （`switch-preheader`／`switch-head-preheader`，后者还要求 head 的 store 消费该
-  load）与 cleanup（`cleanup-entry`：环里的 reader 保留 entry；`cleanup-entry-reuse`：复用形状
-  要求整参数只剩一条 Entry load（普通组也并入该 load），cancel target 内没有第二条 load、也没有
-  cleanup 行；`cleanup-body`：单锚点覆盖的 body 把 load 挂在读者，cleanup 行的
-  `anchor_kind` 必须是 `def_reader`／`body_first`，IR 里每个参数在 cancel 区恰好一条；
-  `cleanup-two-reads` 还要求这条 load 有两条 use；`cleanup-arm` 要求条件 reader 的 load 不在
-  cleanup 首指令所在块，而在条件臂里）。每个 pin 的每条 load 都必须被读；
-  普通来源的 cleanup entry 落点由 `register-value-load` 门的 `cleanup_arms` 与 `call-result-load`
-  门的 `cleanup_arms`／`cleanup_loop` 钉住（`CleanupProof.write_dominates_site` 的正例两侧）；
-  `value_container` 的 cleanup 落点由 `value-container-load` 门的 `cleanup_entry`／`cleanup_refused`
-  按 cancel target 块钉住（`deliveries_outside_cleanup` 的正例与 cleanup 内投递的反例）。
-  参数槽必须只读。判据本身由 `zfn-param-loop-after-zcall`（形参 `param-load.anchor` 与同一环
-  `call-result-load.anchor` 是同一个 id）与 `zfn-param-loop-switch-zcall`（head 形状报
-  `anchor_kind=cycle_container reason=admissible`，IR 里 switch 消费的是 head 槽的 load）钉住。非头
-  reader 的 root 判据仍由 `register-value-load` 门的
-  `zfn-register-value-load-root-in-loop` 钉住。牙齿 `sweep.sh` 的 `param_load_pair`
-  （改日志让 `param-load.anchor` 与 call result 的 anchor 分开）、`param_load_reason`
-  （把 head 的 `reason=admissible` 换成 `root-not-before`）、`param_load_two_loops`
-  （把 `two-loops` 的 `loads=1` 改成 `loads=2`，收口判据必须在计数行上变红）与
-  `param_load_two_loops_branch`（把 `branch-two-loops` 的 `anchor_kind=branch` 换成
-  `cycle_container`，属主链上溯判据必须在 event 上变红）与 `param_load_cleanup_body`
-  （把 cleanup 行的 `anchor_kind=def_reader` 换成 `cleanup_entry`，收益判据必须在 body 行上变红）。
-- 日志：`param-load: func=... def=... body_id=... anchor=... anchor_kind=... readers=... loads=... [reason=...]`
-  每个有 reader 的形参按 `(def, body)` 一行，`anchor` 是这条 load 的落点（`entry` 时是 def 本身，
-  `cleanup_entry` 时是 cleanup body 首成员），`anchor_kind` 是闭集 `def_reader`／`body_first`／
-  `cycle_container`／`entry`／`cleanup_entry`／`branch`，`readers` 含 cleanup reader，`loads` 是该形参真正
-  铺下的条数（有 entry load 时普通组全部并入，所以通常是 1）；`reason` 只在首条 load 是
-  `entry`（两问之一的否）或 `cycle_container`（`admissible`）时出现。cleanup body 真的铺下自己的
-  load 时再出一条行，`body_id` 是该 cleanup body、`anchor_kind` 是它真实的落点（`cleanup_entry`
-  或 body 锚点的 `def_reader`／`body_first`），复用 entry load 的组没有这一行；普通行的
-  `body_id` 是形参自己的 body（0），读日志的工具按这个区分两类行。原有的独立
-  `param-cleanup-load` 已并入本事件；改字段先改 `log-schema` 与读它的工具。
-  `BodyTree.loop_depth`/`enclosing_loop` 已退役，不要按旧词法环写规则。
+- `SlotLoads.runGroupPipeline`：
+  1. 按发射序排序 reader（`UsersIndex` 给的是指令序，不是发射序），走 `groupByBody`
+     （`anchorDominatesReader` + `anchorReachesInSegment`；同一 body 的最早 reader 是基本情形，
+     ancestor body 的 anchor 覆盖子 body）；
+  2. 对每个 anchor 在环内的组调 `preheaderFor`：`chosen` 把锚点换成容器；`refused` 且
+     `availability.at_entry` 时把组员并入一条 **entry** load，并把其余所有组（包括已经取到
+     容器 preheader 的）一并并入：entry load 在 entry dispatch 之前、每个 drive 都执行，
+     `at_entry` 的证明就是“读到它的 reader 都已在槽里看到本 drive 的值”；`ineligible` 或来源
+     没有 entry 可用时保留 body anchor；
+  3. `mergeForwardGroups` 按最终锚点再收口一次，只允许前向合并；
+  4. `mergeBranchGroups`／`mergeDeliveryGroups` 把合成锚点能覆盖的组并成一条，要求
+     `groupsReadTwice`（互斥两臂、join 不读的形状保持各一条）；
+  5. `installGroupedLoads` 每非 absorbed 组一条 load；entry 组 append 到 `emitted_body`，
+     指令锚点走 `loads_before.add`。
+- `SlotLoads.readerRepeatsWithinDrive`：对组的 anchor 提问，不对每个 reader 提问。anchor 在环外的
+  组已经每 drive 至多执行一次，它覆盖的环内 reader 不需要 preheader；只有 anchor 在环内的组才有
+  频率可换。`cycleContainer` 取最外层 `.loop`／`.loop_switch_br`；缺 body、属主链断/环都是内部
+  不变量（`abortCompilation`）。
+- `SuspensionGraph` 的 `fillCutRows` 与 `closeResumeReachable` 都从挂起点的**全部 successor** 播种，
+  不只 `resume_of`。这是 cleanup 普通化的关键：cancel arm 是远侧边，值在站点前定义、cleanup 内读取
+  时必须判 crossing，否则 spill slot pointer 会在 resume 路径上不支配。`resume_of`、`is_continuation`
+  与 drive-root 语义不变。
+- 事件：`param-load` 仍按 def 一行，`body_id` 是形参自己的 body（0），不再有 cleanup 补充行。
+  `anchor_kind` 是七项闭集；cleanup reader 的落点就是它所在组的普通锚点。
+- 钉子：`zfn-param-cleanup-*` 读普通落点（`def_reader`／`body_first`／`cycle_container`／`entry`）；
+  cleanup reader 在站点前的写点不再有单独的“写点支配站点”证明，跨站点由 graph 判 crossing。
+  `check-param-load.py` 的 cleanup 形状按普通 `plain`／`entry-reuse` 更新；`tests/zfn-param-cleanup-*`
+  的注释同步。
 
 #### 1.2.9 改帧槽 load 插入
 
@@ -521,38 +438,20 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   .crossing == .none`），回答“锚点到组员之间有没有挂起点”。**不要**用对称的 `isSameSegment` 替代：
   它答的是“两条读能不能同段”，第二个方向对“load 压在锚点上”这件事没有意义。`unknown` 与
   “锚点到不了 reader”都算跨挂起（各付一条 load）。单测钉方向、挂起点上的 reader 与不可达 reader。
-- `SlotLoads.groupReaders`：先按 cleanup 域拆分（`partitionReaders`），再按 `pos_of` 排序（`UsersIndex` 给的是指令序，不是发射序），对每个
+- `SlotLoads.groupReaders`：按 `pos_of` 排序（`UsersIndex` 给的是指令序，不是发射序），对每个
   reader 选**最近的、能覆盖它的已有组**：`anchorDominatesReader(anchor, reader)` 为真（同 body 按发射
   序；block/inline body 的锚点须先于所有回到该容器的 branch；祖先 body 的锚点天然在子 body 之前；
   两个 sibling 子 body 的锚点须在无分支的 block 链上），再要求
   `anchorReachesInSegment(anchor, reader)`（`.direct` 用 `...Delivered` 减掉交付自己的挂起）。
   覆盖不到才开新组。跨 body 的支配证明由 `anchorDominatesReader` 给出，细节在它的注释。
-- `SlotLoads.appendCleanupGroup`／`cleanupEntryAdmissible`：cleanup body 的 reader 不能与域外
-  reader 共组（cancel arm 是独立 drive），所以每个 body 单独回答。证明是来源给的 `CleanupProof`：
-  `unconditional`（形参：槽在首驱前已写好）或 `write_dominates_site`（单写点来源：写点支配 body
-  克隆自的那个 `z_call` 站点，`EmissionOrder.cleanupSite` 给出它）。后者的位置守卫先比发射序
-  （`anchorDominatesReader` 断言顺序而不是回答它），再问支配；证明在普通 body tree 里做，所以写点在
-  另一个 cleanup body 里会因 `sameCleanupDomain` 失败，写点在站点之后会因位置守卫失败。
-  证明成立只说明槽在 body 首成员处已持有本 drive 的值，不说明 entry 是收益最好的落点。收益判据：
-  cleanup 每 task 至多进入一次、body 内没有挂起点，所以无环时 `groupByBody` 若只得到一个锚点，该
-  锚点至多每次 cancel 执行一次，与 entry 同动态次数而 live range 更短，且 reader 在条件臂内时整条
-  load 可以跳过；这种情况把 load 挂在该组锚点，只报一条 body 行。需要多个锚点时（两个 `if` 臂、
-  臂 + join 等）一条 entry load 比每路径两条少，reader 落在 cleanup 自己的环里时 entry 又比每轮
-  一条少，这两种情况才保留首成员的一条 `cleanup_entry`。证明不成立时退回 cleanup 域内的
-  `groupByBody`（同 body 的 reader 仍共享，跨臂不共享）。
-  拒绝形状（写点在未取的臂内、写点在站点之后）对这两个来源不可构造：defer 只能命名作用域内、
-  词法上已在它之前的指令，闭包值经 block 结果逃逸时写点是支配站点的 block 指令，resume value
-  的 cleanup reader 又因 zfn 不能混用 `zcall` 与 `@yield` 而不能构造（`tests-reject/rej-mix-yield-zcall.zig`）。
-  两侧钉子：entry 侧是 `cancel-cleanup-spill-arm-reads`（两臂共一条 entry load，`readers=4 loads=3`）与
-  `cancel-cleanup-call-result-arm-reads`／`cancel-cleanup-call-result-inner-loop`；
-  `value_container` 的 entry 侧是 `cancel-cleanup-value-container-two-reads`（两臂共一条 entry load），
-  反例是 `cancel-cleanup-value-container-inner-delivery`（cleanup 内投递，body 分组）。body 锚点侧：
-  `zfn-param-cleanup-outside`（单读，`def_reader`）、`zfn-param-cleanup-two-reads`（同 block 两读共享
-  `body_first`）、`zfn-param-cleanup-two-params`（每参数各挂自己的读者）、
-  `zfn-param-cleanup-conditional`（条件臂内，跳过的臂不读）；环内 reader 的反例仍是
-  `zfn-param-cleanup-inner-loop`（`cleanup_entry`）。牙齿 `register_value_load_cleanup`／
-  `call_result_load_cleanup` 把 entry load 移回读者位置，门必须报 `not at the cleanup entry`；
-  `param_load_cleanup_body` 把 body 行改成 `cleanup_entry`，门必须报 `not the covering body anchor`。
+- cleanup reader 没有独立分组：它进入上面的 `groupByBody`／`preheaderFor`／三个 merge，与普通 reader
+  同一套证明。站点之前的 anchor 之所以不能服务 cleanup reader，是 `SuspensionGraph` 的 crossing 判据
+  （cancel arm 是远侧 successor，站点 bit 在 cleanup entry 上播种），不是 `SlotLoads` 的专用 proof。
+  cleanup 内的两个互斥臂因此按普通分支合并判据处理：没有路径读到两组的，各留一条 load（不再是
+  “cleanup entry 一条”）；同 block 的两读仍由 `body_first` 共享；环内 reader 仍可走
+  `cycle_container`。形参已有 entry load 时，它照常吸收 cleanup reader；没有 entry load 时 cleanup
+  reader 就是普通组，没有独立的证明或站点查询。
+
 - `SlotLoads.mergeForwardGroups`：`preheaderFor` 把锚点换成容器之后，按**最终**锚点再收口一次。
   两个无条件顺序循环、同一值各读一次，在 `groupByBody` 看来是两个组（第一个环的体 reader 不支配
   第二个环的 reader），移到容器 preheader 之后第一个容器就支配了第二个组的 reader：不回头合并就
@@ -561,8 +460,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   往后移会让一条每 drive 一次的 load 变成每轮一次，而 preheader 的全部理由就是反方向。目标取最近的
   此类锚点，并重复到不动（链上中间锚点收进来的组员能跟着继续前移）。目标并不限于**创建更早**的组：
   组按 reader 位置创建，preheader 会把后建组的锚点移到更早的位置，所以搜索覆盖所有其他组，只由
-  “锚点更早”这一条判据过滤。只处理指令锚点：entry 组自己
-  吸收普通组，cleanup 组只能复用 entry load。第一个环在条件里（不支配第二个环）时 `anchorDominatesReader`
+  “锚点更早”这一条判据过滤。只处理指令锚点：entry 组自己吸收普通组；cleanup 组也是普通组，
+  没有单独的复用规则。第一个环在条件里（不支配第二个环）时 `anchorDominatesReader`
   拒绕，前向合并留两条——但 `mergeBranchGroups` 随后会把两组并到条件分支前的同一条 load，见下条与
   `zfn-param-two-loops-skippable`。
 - `SlotLoads.mergeBranchGroups`／`mergeDeliveryGroups`：两个**合成**锚点，都只按名字取、不搜索。
@@ -570,8 +469,8 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `then_body`／`else_body` 就问一次它的属主 `cond_br`（内层先试）；`block`／`loop`／case body 不是
   条件体，但要**穿过它们继续上溯**：带花括号的 `if` 臂在 AIR 里是 `block` 容器，环体又在 `loop` 之下，
   停在第一个非条件体上会让这两种形状永远找不到分支（`zfn-param-two-loops-skippable` 与
-  `zfn-call-result-load-two-loops-skippable` 钉住两个来源的同一形状）。上溯到 cleanup body 为止：
-  cancel arm 是独立域，cleanup 外的条件分支不能覆盖 cleanup 内的 reader。`mergeDeliveryGroups` 的候选是
+  `zfn-call-result-load-two-loops-skippable` 钉住两个来源的同一形状）。cleanup body 不再截断上溯；
+  跨站点的分支候选取不到 reader 时，`anchorReachesInSegment` 与 `anchorDominatesReader` 会拒绝。`mergeDeliveryGroups` 的候选是
   `SuspensionGraph.resumeOf(site)` 给出的恢复指令（站点必须是 `TagSets.isSuspendPoint`，且
   `EmissionOrder.instAt` 落回同一个发射序；resume value 的 `@yield` 也走这里，`@yield` 后接 `switch`
   的 pin 报 `delivery`）。判据仍是 `groupByBody` 对 reader 问的那两条：`anchorCoversGroup`
@@ -590,7 +489,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   环体不执行时的取舍同类。**这不是指令级支配分析**：候选由 body tree／`resume_of` 指名，问题仍由
   现有的 body 级查询回答，`closed-issues.md` 拒绝的“为所有指令建 dominator 树”没有做，也不需要。
 - `SlotLoads.preheaderFor`：这几条证明同时在手才允许把组锚点换成容器——每个组员
-  `hasCycleWithinDrive`（清理体先按 `cleanupOwner` 排除，`cycleContainer` 会拒绝该链）、所有组员
+  `hasCycleWithinDrive`（cleanup 内的环同样是环）、所有组员
   `cycleContainer` 相同（最外层环）、写点在容器指令之前（`SlotWrite.at` 的 node <
   `container_node`；`before_body` 直接通过；多投递容器的 `valueContainerReaches` 要求容器支配
   容器指令、投递都在它之前且锚点不在容器 body 内，容器体内的 def 因此被拒）、
@@ -603,7 +502,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `zfn-register-value-load-root-in-loop` 钉住。
 - `SlotLoads.installGroupedLoads`：所有分组来源共用这一份发射——每个非 absorbed 组一条
   `appendLoad`，`entry` 组 append 到 `emitted_body`（在 field pointer 之后、dispatch 之前），
-  `cleanup_entry` 组挂到首成员，指令 anchor 走 `loads_before.add`，再对全组 `redirectRead`；返回
+  指令 anchor 走 `loads_before.add`，再对全组 `redirectRead`；返回
   `LoadSummary` 供调用方打印自己的计数行（事件名的字面量必须留在 `log` 调用处，
   `check-log-schema.py` 只认字面格式串）。`redirectRead` 内置“必须替换到引用”的
   `alwaysAssert`，所以 load 不可能没使用者；`assertSplicesLaid` 仍对“登记的总数 == 铺下的条数”兜底。
@@ -648,14 +547,14 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   判据三条：容器与全部投递都在锚点之前（load 与 reader 之间没有后一次投递）、容器支配锚点、锚点不在
   容器自己的 body 里（在容器体内时容器已跑但还没有投递）。投递表是过近似（`br` 的操作数由 call／yield
   交付时，store 在 callee／driver 那边），所以位置测试只会多拒绝、不会读到旧值。
-  因此 `serveSlotReads` 直接把 reader 交给共享的 `groupReaders`（不再有单独的窄规则），锚点集合是：
+  因此 `serveSlotReads` 直接把 reader 交给共享的 `groupReaders`，锚点集合是：
   同 body／跨单入口 body 的 `groupByBody` 锚点（`body_first`／`def_reader`）、drive 内重复组的环容器
-  preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`），以及 cleanup 域内的
-  `appendCleanupGroup`。分支锚点仍要求 `groupsReadTwice`：互斥两臂、join 不读的形状保持两臂各一条。
+  preheader（`cycle_container`）、条件两臂与 join 共享的 `cond_br`（`branch`）。cleanup reader 也走这
+  几条；站点之前的 anchor 由 `anchorReachesInSegment` 判 crossing，不进入同一组。分支锚点仍要求
+  `groupsReadTwice`：互斥两臂、join 不读的形状保持两臂各一条。
   拒绝形状：容器定义在环体内（投递在 preheader 之后，`valueContainerReaches` 的位置测试失败，组留在
-  环体内 `body_first`）；容器定义在条件臂内（容器不支配分支，分支合并拒绝）；cleanup 体内有投递时
-  `deliveries_outside_cleanup` 拒绝，退回 cleanup 域内的 `groupByBody`（同 body 的 reader 仍可共享，
-  跨臂各留一条）。cleanup body 没有挂起点、每 task 至多进入一次，这部分判据不变。
+  环体内 `body_first`）；容器定义在条件臂内（容器不支配分支，分支合并拒绝）；cleanup 体内有投递时，
+  容器自身在 cleanup 内，cleanup 内的 reader 仍按普通 body 分组，站点前/后的跨域共享由 graph 拒绝。
   挡位只决定槽在哪，判据与 load 落点两者共用：同段的槽是 entry-zone alloca（`.stack`），跨挂起的槽
   是帧字段（`.frame`）。容器读回 load 报 `value-container-load`（`def`／`anchor`／`anchor_kind`／
   `readers`／`loads`，`.stack` 与 `.frame` 两挡共用），`work/gates/check-value-container-load.py`
@@ -714,7 +613,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   只在至少一条 load 时打印；`resume-value-load` 同形，逐 `@yield` 一行，frame 与 direct 两种放置
   共用这个事件（同一个 `@yield` 只出现在其中一行）；`call-result-load` 同形，服务 `call_result`
   的读回，三个挡位都报。`anchor_kind` 是闭集
-  `def_reader`／`continuation`／`body_first`／`cycle_container`／`cleanup_entry`／`branch`／`delivery`，
+  `def_reader`／`continuation`／`body_first`／`cycle_container`／`branch`／`delivery`，
   一个 def 的 load 分处多个锚点时报最早的
   那条（所以 `continuation` 也可能带着 `readers > loads` 的行：那是该 def 的第二个组共享了）。发射条件改了就同时改 `check-log-schema.py` 与
   `failure-handling.md` 的清单。
@@ -722,14 +621,14 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
   `tests/zfn-value-container-two-reads.zig`（同段，所有投递在同一 body 的 join 之前）的容器 alloca
   与 `tests/zfn-value-container-frame-two-reads.zig`（投递在 `@yield` 之前、两个 reader 在恢复之后）
   的容器帧字段，各要求“两个投递的槽只有一条 load、load 的结果有两个 use”；cleanup 正例
-  `cancel-cleanup-value-container-two-reads` 要求 cancel target 块只有一条 load 服务两臂，反例
-  `cancel-cleanup-value-container-inner-delivery` 要求 cleanup 内定义的容器没有 entry load、两臂
+  `cancel-cleanup-value-container-two-reads` 要求 cleanup 两臂按普通规则各一条 load（`(4,4)`），反例
+  `cancel-cleanup-value-container-inner-delivery` 要求 cleanup 内定义的容器按普通 body 分组、两臂
   各一条；四个 case 同时要求 `value-container-placement` 的 `stack`／`frame` 计数不变。回退到
   per-reader 时运行结果仍正确，只有 IR 会红。
   `work/gates/check-register-value-load.py`（门 `register-value-load`）读 9 个
   pin 的 pre-opt IR 与 `register-value-load` 计数行，断言“每条 frame-slot load 都被读”“IR 的静态
   load 数 == 计数行”“组锚点在 def 之后”以及每个 pin 的 `(readers, loads, anchor_kind)` 与落点
-  （reader／preheader／cleanup entry／branch：后者要求 load 站在条件分支自己的块里，读者分处该分支
+  （reader／preheader／branch：后者要求 load 站在条件分支自己的块里，读者分处该分支
   两块）；`tests/zfn-register-value-load-*` 是正反成对的语料（同段、夹 `@yield`、
   夹 `zcall`、两 `if` 臂、循环内、容器内 def，以及 `zfn-register-value-load-root-in-loop`：
   loop-switch 另一个 case 的 `zcall` 续点经 dispatch 回到 head，root 判据独自拒绝 preheader，load
@@ -799,7 +698,7 @@ preheader，证明不出来的组退回每 reader 一条。改动范围是 `Fram
 | reason / 日志字段漂移 | `log-schema`、`check-live-across-suspend-reach.py` |
 | 源码注释引用文档 | `check-source-doc-refs.py` |
 | release 下 UB 的两种拼法（`unreachable`／`.?`） | `check-optional-unwraps.py`（门 `unwrap`）：整份 pass 源码，注释与字面量先抹空，`test` 声明按源码索引的 span 豁免；新站点固定用 `FailureChannel.requirePresent` 或 `abortCompilation` |
-| 形参 load 落点漂移 | `param-load`（含 `cleanup_entry` 行）、`SuspensionGraph` 环/drive 根单测 |
+| 形参 load 落点漂移 | `param-load`、`SuspensionGraph` 环/drive 根单测 |
 | 直投 store 的目的地准入与投放点取值漂移 | `check-placement-reach.py` 的十六例精确计数（十三例 `zcall-store-delivery-*` 逻辑形状 + 三例线程投递），含写两次与运行期索引两例反向对照；`StoreDestinationOrigin.undecided` 残留由 emitter 的 `abortCompilation` 闸住 |
 | 帧槽 load 的分组与锚点漂移 | `register-value-load` 门（`check-register-value-load.py`，九个 pin 的 `(readers, loads, anchor_kind)` 与 IR 静态 load 数，含 `branch` 锚点的落点）＋ `tests/zfn-register-value-load-*`；`SlotLoads.groupByBody`／`EmissionOrder.anchorDominatesReader` 与 `SuspensionGraph.anchorReachesInSegment` 单测 |
 | resume value 的 load 落点漂移 | `resume-value-load` 门（`check-resume-value-load.py`：七个 pin，direct 4 ＋ frame 3；IR load 数、读者归属、每个 pin 的 `anchor_kind` 与落点形状）＋ `tests/zfn-resume-value-load-*`；`BodyPrologue.serveGroupedYieldReads`／`serveDirectYieldReads` → `groupReaders`／`preheaderFor` 的判据 |

@@ -1,8 +1,8 @@
 // A call result from an earlier completed zcall, read in both arms of an `if` inside the cleanup of
 // a later zcall. The callee fills the slot before the later site is reached and the cleanup runs at
-// most once per task, so both arms read one load laid down at the cleanup entry; the arms cannot
-// share a load of their own, which is why the entry anchor is what serves them. The normal return
-// path keeps one load per arm.
+// most once per task, but the arms are mutually exclusive: ordinary branch merging refuses to put
+// one load in front of them (no path reads both), so each arm keeps its own load. The normal return
+// path also keeps one load per arm.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
