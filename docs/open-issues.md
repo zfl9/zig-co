@@ -420,7 +420,7 @@ store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope
 任何 `src/`、`lib/std/` 编辑都会前进它）。
 
 - `./work/build.sh` **BUILD OK**（增量，stage3 Debug）。
-- Debug 全量：`./work/run-tests.sh` **821/821 PASS**；`./work/run-reject.sh` **147/147 REJECT**；
+- Debug 全量：`./work/run-tests.sh` **821/821 PASS**；`./work/run-reject.sh` **148/148 REJECT**；
   `./work/run-unit.sh` **157/157 PASS**。
 - 结构门：`./work/gates.sh` **pass=61 red=0 skip=0**（新增 `zcall-tail-inline`）。
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`

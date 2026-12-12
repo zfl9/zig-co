@@ -558,3 +558,24 @@ lowering pass 对它的处理分两层：
 `dbg_inline_block` 算在内）。取消判定只看 `z_call`；合并站点没有 `z_call`，内部站点各自按
 `callTailShape` 判定。代价是调试信息少一个 inline scope，行/变量记录仍在扁平体里；这对
 `inline fn` 调用本来就是这样，不是纯尾合并新引入的。
+
+### 10.11 递归检测没有被站点合并绕过
+
+`expandZCall` 在决定是否内联**之前**调用 `recordZCallEdge`：外层站点先记下
+`caller -> callee`，然后才进入 `analyzeCall`。内联期间 `sema.func_index` 被换成 callee，
+所以 callee body 里的嵌套站点记的是 `callee -> nested`；`analyzeCall` 结束恢复外层
+`func_index`。全局表 `zcu.zcall_edges` 只增不减，`recordZCallEdge` 对重复边去重，
+`hasZCallPath` 在持锁的同一临界区里做可达性查询。合并掉的边不会从表里删除。
+
+因此这张图是**源码调用图**，不是合并后的帧嵌入图：它保留了被合并的边，是对后者的可达性
+过近似。合并后若仍存在一条帧嵌入边 `F -> ... -> X`，它在源码图里对应一条经过若干已合并边的
+路径；后者的环必然对应源码图的环，所以不会漏报。代价是纯尾环也被拒：Lua 式
+`return zcall self(...)` 的站点本来会把子帧消掉，但 `z-spec.md` §5.2 把“递归”列为窄拒绝，
+当前语义是**不支持递归 zfn**，与帧大小无关；错误信息的“无限帧类型”说明是未合并边的通用理由，
+纯尾环的拒绝是语言规则。
+
+`tests-reject/rej-zfn-recursive-tail.zig` 钉一个间接纯尾环（`a -> b -> a`，两个站点都是
+`return zcall`）：外层站点已经在内联 `b` 的 body，内层站点在 `b` 的 `func_index` 下记边，
+环仍然闭合；诊断落在内层站点，并带 “called inline here” 的调用链。若以后要把纯尾递归也
+放行，这张图必须改成合并后的图（或把边检查推迟到合并决定之后），那是新的语义设计，不是
+当前实现的遗漏。
