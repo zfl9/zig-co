@@ -137,7 +137,7 @@ inline fn spawnRefusal(
 /// an append may reallocate the array a borrowed slice points into. A site that does not fit the
 /// expansion refuses before any copy is made, so the refusal path allocates nothing.
 const SpawnSite = struct {
-    /// The z instruction's own type, `Eu = !*@Task()`: the rewritten value and the `*Task`
+    /// The z instruction's own type, `Eu = error{OutOfMemory}!*@Task()`: the rewritten value and the `*Task`
     /// payload pointer are interned from it.
     error_union_ty: Type,
     /// The new task's head type (`@Task()`), the allocation's first region.

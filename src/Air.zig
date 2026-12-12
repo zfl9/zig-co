@@ -942,7 +942,7 @@ pub const Inst = struct {
         /// void_value). Result type = *@Task() (the pass maps it to the zfn task param).
         z_task,
         /// `@spawn(alloc, f, args)`: task creation z instruction. Uses the `ty_pl` field with the
-        /// `ZSpawn` payload. Result type = `!*@Task()`. size backfilled by the pass.
+        /// `ZSpawn` payload. Result type = `error{OutOfMemory}!*@Task()`. size backfilled by the pass.
         z_spawn,
         /// `@resume(task, arg)`: resume z instruction. Uses the `ty_pl` field, payload is `Bin`
         /// (lhs = task, rhs = arg). Result type = void.
@@ -1377,7 +1377,7 @@ pub fn setZCallCleanupRange(extra: *std.ArrayListUnmanaged(u32), payload: u32, r
 /// z-dialect `@spawn` z instruction payload (stored in extra, passed via `ty_pl.payload`):
 /// the values Sema derived for the site, followed by the trailing `init` arguments. At expansion
 /// the pass turns it into allocator adjudication + head init + the child's first drive. Result
-/// type = `!*@Task()`.
+/// type = `error{OutOfMemory}!*@Task()`.
 ///
 /// NOTE: shares its name with `Zir.Inst.ZSpawn`, which is a different payload at a different
 /// stage (the ZIR-side node carries allocator/callee/args as written by the frontend). This side

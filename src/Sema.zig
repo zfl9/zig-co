@@ -8299,7 +8299,8 @@ fn getZContractInner(sema: *Sema, block: *Block, src: LazySrcLoc) CompileError!Z
     zcu.z_ctx_ty = ctx_ty.toIntern();
     zcu.z_on_finish_nav = on_finish_nav;
     zcu.z_on_finish_ptr_ty = on_finish_ptr_ty;
-    // `!*@Task()`: explicit error set (spawn failure only OOM, no deduction needed).
+    // `error{OutOfMemory}!*@Task()`: explicit set (spawn failure is only the allocation, no
+    // deduction needed).
     const str_oom = try ip.getOrPutString(gpa, pt.tid, "OutOfMemory", .no_embedded_nulls);
     const oom_set_ty = Type.fromInterned(try ip.getErrorSetType(gpa, pt.tid, &.{str_oom}));
     const spawn_ret_ty = try pt.errorUnionType(oom_set_ty, task_ptr_ty);
@@ -8981,7 +8982,8 @@ fn zirZCall(sema: *Sema, block: *Block, inst: Zir.Inst.Index) CompileError!Air.I
         .cleanup_body = sema.zCallCleanupBody(extra.data.cleanup_index, extra.data.cleanup_len),
     });
 }
-/// z-dialect: `@spawn(alloc, f, args)` -> z_spawn z instruction (type `!*@Task()`). Design: Sema
+/// z-dialect: `@spawn(alloc, f, args)` -> z_spawn z instruction
+/// (type `error{OutOfMemory}!*@Task()`). Design: Sema
 /// analyzes the child's first `.call` (reusing arg checks / generic instantiation / body
 /// queueing) and leaves it in the block flow; that call is the first drive. The z instruction
 /// chains `{allocator, first_call}` and the pass expands it into alloc + head init + first drive.

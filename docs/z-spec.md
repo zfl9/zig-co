@@ -67,7 +67,7 @@ zfn name(params) T { body }
 #### 1.2 原语（全部独立 ZIR tag）
 | 原语 | 语法 | 可用位置 | 语义 |
 |---|---|---|---|
-| @spawn | `@spawn(alloc, f, args[, init_args]) -> !*@Task()` | 任意 | 创建并立即执行 root task |
+| @spawn | `@spawn(alloc, f, args[, init_args]) -> error{OutOfMemory}!*@Task()` | 任意 | 创建并立即执行 root task |
 | @resume | `@resume(t, arg) -> void` | 任意 | 恢复挂起的 task |
 | @cancel | `@cancel(t, arg) -> void` | 任意 | canceling=true + resume（幂等薄封装） |
 | @yield | `@yield() -> ResumeArg` | leaf 内 | 挂起；返回本次 resume 注入的 arg |
@@ -437,7 +437,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
      固定类型，零 frame 布局依赖）
      —— 终局标记（`canceling ? .canceled : .done`）**先于**任何 `on_finish` 钩子写入，
      见下方“终态通知顺序不变式”
-7. 返回 `!*@Task()`
+7. 返回 `error{OutOfMemory}!*@Task()`
 
 **终态通知顺序不变式（判据）**：终局一旦判定，**先提交终态 tag，再调用户钩子（`on_finish`），
 钩子之后 pass 不再触碰该 task 的任何内存**。理由（与 §5.1 的 init 顺序同构：先内部、后外部）：
@@ -462,7 +462,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
   `zcall` 子帧回卷**不产生** task 终态（终态只在 root lowered zfn 结束时发生）。此为**框架义务**，
   须有实现期自检覆盖（机制属实现细节）。
 - **释放内存：允许，责任在驱动者**（已裁决）：钩子内（含经任何途径）释放内存后，**驱动者不得再读
-  该 task** —— 含 `@spawn` 首次驱动即终态时那个返回值（`!*@Task()` 契约不变，该返回值在此情况下
+  该 task** —— 含 `@spawn` 首次驱动即终态时那个返回值（`error{OutOfMemory}!*@Task()` 契约不变，该返回值在此情况下
   不可用，此为同一条规则而非特例）。框架侧无 UAF（钩子是最后一个动作）。
 - **框架不得在钩子后访问 task（实现义务）**：钩子 call 之后不得有任何指向该 task 的字段访问，
   违反即**响亮拒降**。
@@ -471,7 +471,7 @@ root 的 `result` 就是 `state.done` 的载荷，与 `task` 读写的 `.resumin
 - **释放内存：允许，责任在驱动者（已裁决）**：钩子内调用 `task.free(allocator)` **合法**——框架侧无 UAF
   （钩子是最后一个动作）；但**驱动者自行承担义务**：钩子释放后**不得再读该 task**。
   - 含 **`@spawn` 首次驱动即终态**的实例：钩子释放后，`@spawn` 表达式仍会返回该 task 指针
-    （`!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
+    （`error{OutOfMemory}!*@Task()` 契约不变）⇒ 该返回值在这种情况下不可用。此为**同一条规则**的实例，不另设特例。
   - **推荐模式：ctx 自建引用计数**（对译 C++ `z_Task::ref_count = 2`；Zig 无析构函数，
     `z_Ref` 无法直接移植，故框架不内建任何 refcount 字段）——用户声明 `refs: u32 = 2`
     （一份给**执行流**、一份给**创建者**）；`on_finish` 释放执行流那份（框架保证在终态调用它，
