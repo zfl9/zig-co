@@ -406,10 +406,11 @@ dispatch：comptime 已知目标直接 `br`、jump table、`switch` 到 case blo
 callee 的 UserRet 与 caller 返回类型 `.eql` 时，Sema 把 callee 的 body 就地并入 caller，替换掉
 `z_call`：没有子帧、没有参数副本、没有那次 call。形状事实由 AstGen 的
 `Zir.Inst.FuncFancy.Bits.is_tail_zcall` 携带；Sema 的站点判定额外拒绝 `noinline`、变参、推断错误集
-（含显式拼写指向的推断集）、站点与 `ret` 之间有源码节点（含 identity `@as`）的形状。pass 与 AIR tag
-不变，callee 自己的 lowered body 与帧定义不变。钉子 `tests/zfn-tail-inline.zig`（leaf、链、已退出块
-的 defer、泛型、方法、三种 UserRet、error union、大聚合、void、identity `@as` 拒绝、`noinline` 拒绝、
-live errdefer 与类型变宽拒绝）、`tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
+（含显式拼写指向的推断集）、站点与 `ret` 之间有源码节点（含 identity `@as`、`+ 0`、字段访问、
+`try`、`catch`、`orelse`）的形状。pass 与 AIR tag 不变，callee 自己的 lowered body 与帧定义不变。
+钉子 `tests/zfn-tail-inline.zig`（leaf、链、已退出块的 defer、泛型、方法、三种 UserRet、error union、
+大聚合、void；identity `@as`、后处理结果、`noinline`、live plain defer、live errdefer、类型变宽、
+callee/caller 推断错误集的拒绝）、`tests/zfn-tail-inline-cancel.zig`（leaf 取消、compositor 两站点的
 切断、live errdefer 的取消路径）与 `tests/zfn-tail-inline-ret-safe.zig`（合并后的结果
 store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope）；门 `zcall-tail-inline` 读优化前 IR 的 call edge。既有
 `zcall-param-frame-transfer`／`zcall-pc-store`／`zcall-tail-cancel-pure`／`zcall-result-placement`／
@@ -426,14 +427,14 @@ store 属于 caller 的 `ret`，`undefined` 的 fill 取 caller 的 safety scope
 - 形状矩阵：`./work/run-shape.sh` **156/156 PASS**；`python3 work/shape-matrix.py metrics`
   读 `frame_bytes=7132`、`zfn_insts=10590`、`zfn_blocks=3512`（pure-tail 形状整层合并）。
 - 全量帧字节：`ZIG_CO_NO_BATCH=1 ZIG_CO_ZFLAGS="--debug-log z_lowering" ./work/run-tests.sh`
-  ⇒ 821 例 / 789 例有帧 / 1,457 帧，四组 19,346 B + padding 4,939 B = **24,285 B**（均帧 16.7 B）。
+  ⇒ 821 例 / 789 例有帧 / 1,464 帧，四组 19,457 B + padding 4,964 B = **24,421 B**（均帧 16.7 B）。
   读数在 `perf-baseline.md` §2.0 与 §3。
 - `-OReleaseFast`／`-OReleaseSmall`：本水线未跑全量；新特性与相关钉子的 9 例在两种模式下各
   **9/9 PASS**（`zfn-tail-inline`／`zfn-tail-inline-cancel`／`zfn-tail-inline-ret-safe` 与六个
   改动过的 gate 钉子）。全量 Release* 的最近一次读数在指纹 `7c9d982f`，用 git 历史查。
 
-当前水线的读数在上一指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`
-测得；本次只改标识符名，没有行为变化，未复测。
+当前水线的编译指纹在上一指纹 `d22e4eb5926b66360969ba44a6b3afd31dd832b0f1820e9b968b2012488c6487`
+上只做了标识符改名，没有行为变化；上列读数包含测试增补后的复测。
 更早的水线 `3b874bb3...`（zfn 结果投递的 safety 判决与 flat-control 的 body 判据）：Debug
 `818/818`、`147/147`、`157/157`；结构门 `60/0/0`；Release* 未跑。更早的过程归 git。
 

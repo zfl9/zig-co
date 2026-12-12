@@ -12,9 +12,10 @@ carry one function per shape:
     callee, a leaf whose cancellation is observed, and a compositor callee with two sites (the
     wrapper keeps the compositor's two calls to its own leaf, because those sites are not pure
     tails);
-  * denied: an identity `@as` around the site (the predicate is source-syntactic), a `noinline`
-    callee, a live plain `defer`, a live `errdefer` at the site, a return type that differs from
-    the callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set
+  * denied: an identity `@as` around the site (the predicate is source-syntactic), a
+    post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
+    live plain `defer`, a live `errdefer` at the site, a return type that differs from the
+    callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set
     owners (callee and caller). Each still calls its callee.
 
 Blind spots, by construction:
@@ -49,12 +50,17 @@ EXPECT = {
     "zfn-tail-inline": {
         "leaf_wrapper": {},
         "coerced_tail": {"leaf": 1},
+        "add_zero": {"leaf": 1},
+        "field_tail": {"big_leaf": 1},
         "noinline_wrapper": {"noinline_leaf": 1},
         "method_wrapper": {},
         "top": {},
         "exited_defer": {},
         "live_defer": {"leaf": 1},
         "eu_wrapper": {},
+        "try_tail": {"eu_leaf": 1},
+        "catch_tail": {"eu_leaf": 1},
+        "orelse_tail": {"opt_leaf": 1},
         "generic_wrapper": {},
         "big_wrapper": {},
         "void_wrapper": {},

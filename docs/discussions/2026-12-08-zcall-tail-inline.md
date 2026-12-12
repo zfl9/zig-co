@@ -410,6 +410,15 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 写进 `call_ref_out`；`tests/zfn-tail-inline.zig` 的 `coerced_tail` 与门 `zcall-tail-inline` 钉住
 “identity `@as` 不合并”。
 
+同一钉子组还用 `add_zero`（`zcall leaf(v) + 0`）、`field_tail`（`(zcall big_leaf(v)).a`）、
+`try_tail`（`try zcall eu_leaf(v)`）、`catch_tail`（`zcall eu_leaf(v) catch 0`）与
+`orelse_tail`（`zcall opt_leaf(v) orelse 0`）覆盖“结果被后处理”的形状：返回语句的操作数分别是
+加法、字段值、`try` 块、`catch` 块和 `orelse` 块，都不是原始 call ref。`try` 还会在错误臂发射
+一条 `ret` 并把 `final_ret_operand` 记成 null，因此即使外层 `ret` 的操作数碰巧是 call ref，站点
+也不可能成为 body 的最终 ret 操作数。注意 `zcall f().field` 的 `zcall` 前缀会把字段访问吃进自己的
+操作数（报 “zcall operand must be a function call”），源码必须写成 `(zcall f()).field`；带括号的
+写法在 AST 上仍是字段访问，判据同样拒绝。
+
 ### 10.3 泛型与方法
 
 - **泛型 callee**：`z_inline_possible` 必须在参数分析**之前**为真，才能把 comptime 实参写进
@@ -459,8 +468,9 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 - 合并后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
   `live_errdefer`/`widening_wrapper`：`pc=1 params=4 locals=0 child=8 total=16`。差值是子帧槽；
   跨挂起的 callee 参数变成 caller 自己的 param 槽（同样的 4 B），参数副本与调用消失。
-- `run` 自身不是纯尾体，它的 16 个站点全部保留；帧是 `pc=1 params=4 locals=80 child=16 total=104`。
-  `child` 16 B 是这些未合并 callee 帧的最大者，`locals` 80 B 来自 `run` 自己与合并体带进来的局部量。
+- `run` 自身不是纯尾体，它的 21 个站点全部保留；帧是 `pc=1 params=4 locals=100 child=24 total=136`。
+  `child` 24 B 是这些未合并 callee 帧的最大者（`try`/`catch`/`orelse` 的站点也会留下子帧），
+  `locals` 100 B 来自 `run` 自己与合并体带进来的局部量。
   合并后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
 - 本语料没有事件循环 `read/session` 那种“每层参数副本”形状；本文 §1 的 `112 → 72` 是设计估算，
   不是本测试的读数。当前可复现读数按上面的 `frame-bytes` 命令取。

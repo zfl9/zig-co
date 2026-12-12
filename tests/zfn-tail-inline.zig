@@ -3,12 +3,13 @@
 // authorized shapes and the values they produce: a leaf callee, a chain of pure-tail wrappers, a
 // call with a `defer` in an already-exited block, and the three UserRet forms (error union, large
 // aggregate, void). The `zfn-tail-inline` gate reads the pre-optimization IR and asserts that each
-// merged wrapper no longer calls its callee, while the seven denied shapes still do.
+// merged wrapper no longer calls its callee, while the twelve denied shapes still do.
 //
 // The denied shapes are here for the other direction: an identity `@as` around the site, a
-// `noinline` callee, a live plain `defer`, a live `errdefer`, a return type that differs from the
-// callee's UserRet, and the two inferred-error-set owners (callee and caller) must stay on the
-// ordinary path. None is a diagnostic; they simply do not merge.
+// post-processed result (`+ 0`, field access, `try`, `catch`, `orelse`), a `noinline` callee, a
+// live plain `defer`, a live `errdefer`, a return type that differs from the callee's UserRet,
+// and the two inferred-error-set owners (callee and caller) must stay on the ordinary path.
+// None is a diagnostic; they simply do not merge.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -42,6 +43,19 @@ zfn leaf_wrapper(v: u32) u32 {
 // about whether a given coercion is the identity, so a caller written this way keeps the call.
 zfn coerced_tail(v: u32) u32 {
     return @as(u32, zcall leaf(v));
+}
+
+// Denied: the site is followed by an arithmetic operation. The return's operand is the addition,
+// not the raw call ref; merging would have to splice the callee before the addition, which is not
+// a tail position.
+zfn add_zero(v: u32) u32 {
+    return zcall leaf(v) + 0;
+}
+
+// Denied: field access is a post-processing operation. The return's operand is the field value,
+// not the call ref.
+zfn field_tail(v: u32) u32 {
+    return (zcall big_leaf(v)).a;
 }
 
 // Denied: the callee carries `noinline`. The merge is a source-level rewrite of the caller, but
@@ -87,6 +101,29 @@ zfn eu_leaf(v: u32) error{OOM}!u32 {
 
 zfn eu_wrapper(v: u32) error{OOM}!u32 {
     return zcall eu_leaf(v);
+}
+
+zfn opt_leaf(v: u32) ?u32 {
+    @yield();
+    if (v == 0) return null;
+    return v + 1;
+}
+
+// Denied: `try` inserts an error check and an error-path return after the site. The outer return's
+// operand is the try block, not the call ref; AstGen also records the error-path return with a null
+// operand, so the site cannot be the body's final ret operand either.
+zfn try_tail(v: u32) error{OOM}!u32 {
+    return try zcall eu_leaf(v);
+}
+
+// Denied: `catch` wraps the site in a block; the return's operand is the block result.
+zfn catch_tail(v: u32) u32 {
+    return zcall eu_leaf(v) catch 0;
+}
+
+// Denied: `orelse` is the optional analogue of `catch`; the return's operand is the block result.
+zfn orelse_tail(v: u32) u32 {
+    return zcall opt_leaf(v) orelse 0;
 }
 
 const Holder = struct {
@@ -184,8 +221,14 @@ zfn run(v: u32) u32 {
     const i = zcall coerced_tail(v);
     const j = zcall noinline_wrapper(v);
     const k = zcall method_wrapper(.{ .base = v }, v);
+    const o = zcall add_zero(v);
+    const p = zcall field_tail(v);
+    const q = zcall try_tail(v) catch 0;
+    const r = zcall catch_tail(v);
+    const s = zcall orelse_tail(v);
     zcall void_wrapper(v);
-    return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k;
+    return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k +
+        o + p + q + r + s;
 }
 
 pub fn main() !void {
@@ -197,7 +240,7 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 199) return error.Want199,
+        .done => |value| if (value != 253) return error.Want253,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
