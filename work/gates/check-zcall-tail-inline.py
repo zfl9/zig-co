@@ -13,8 +13,9 @@ carry one function per shape:
     wrapper keeps the compositor's two calls to its own leaf, because those sites are not pure
     tails);
   * denied: an identity `@as` around the site (the predicate is source-syntactic), a `noinline`
-    callee, a live `errdefer` at the site, and a return type that differs from the callee's UserRet
-    (`error{OOM}!u32` widened to `anyerror!u32`). Each still calls its callee.
+    callee, a live plain `defer`, a live `errdefer` at the site, a return type that differs from
+    the callee's UserRet (`error{OOM}!u32` widened to `anyerror!u32`), and the two inferred-error-set
+    owners (callee and caller). Each still calls its callee.
 
 Blind spots, by construction:
   * it reads a fixed symbol list, so renaming a pin's functions fails the lookup instead of passing;
@@ -52,12 +53,15 @@ EXPECT = {
         "method_wrapper": {},
         "top": {},
         "exited_defer": {},
+        "live_defer": {"leaf": 1},
         "eu_wrapper": {},
         "generic_wrapper": {},
         "big_wrapper": {},
         "void_wrapper": {},
         "live_errdefer": {"eu_leaf": 1},
         "widening_wrapper": {"widening_leaf": 1},
+        "ies_wrapper": {"ies_leaf": 1},
+        "ies_caller": {"eu_leaf": 1},
     },
     "zfn-tail-inline-cancel": {
         "cancel_root": {},

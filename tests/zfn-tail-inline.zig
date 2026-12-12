@@ -3,11 +3,12 @@
 // authorized shapes and the values they produce: a leaf callee, a chain of pure-tail wrappers, a
 // call with a `defer` in an already-exited block, and the three UserRet forms (error union, large
 // aggregate, void). The `zfn-tail-inline` gate reads the pre-optimization IR and asserts that each
-// merged wrapper no longer calls its callee, while the two denied shapes still do.
+// merged wrapper no longer calls its callee, while the seven denied shapes still do.
 //
-// The denied shapes are here for the other direction: a live `errdefer` at the site and a return
-// type that differs from the callee's UserRet must stay on the ordinary path. Neither is a
-// diagnostic; they simply do not merge.
+// The denied shapes are here for the other direction: an identity `@as` around the site, a
+// `noinline` callee, a live plain `defer`, a live `errdefer`, a return type that differs from the
+// callee's UserRet, and the two inferred-error-set owners (callee and caller) must stay on the
+// ordinary path. None is a diagnostic; they simply do not merge.
 const std = @import("std");
 const Heap = @import("lib/Heap.zig");
 
@@ -24,6 +25,7 @@ pub const ZContext = struct {
 };
 
 var exited_defer_ran: u32 = 0;
+var live_defer_ran: u32 = 0;
 var errdefer_ran: bool = false;
 
 zfn leaf(v: u32) u32 {
@@ -67,6 +69,13 @@ zfn exited_defer(v: u32) u32 {
         // block the merge. It still runs at the block's own exit.
         defer exited_defer_ran += 1;
     }
+    return zcall leaf(v);
+}
+
+// Denied: the plain defer is live at the site. The callee's body must not move inside the defer's
+// scope; the ordinary path keeps the defer on the caller's block exit.
+zfn live_defer(v: u32) u32 {
+    defer live_defer_ran += 1;
     return zcall leaf(v);
 }
 
@@ -129,6 +138,24 @@ zfn live_errdefer(v: u32) error{OOM}!u32 {
     return zcall eu_leaf(v);
 }
 
+// Denied: the callee's inferred error set is per function, and the merge path cannot own its
+// resolution.
+zfn ies_leaf(v: u32) !u32 {
+    @yield();
+    if (v == 0) return error.IES;
+    return v + 1;
+}
+
+zfn ies_wrapper(v: u32) !u32 {
+    return zcall ies_leaf(v);
+}
+
+// Denied: the caller itself has an active inferred error set, so the merged body would analyze
+// under the caller's set ownership.
+zfn ies_caller(v: u32) !u32 {
+    return zcall eu_leaf(v);
+}
+
 // Denied: `error{OOM}!u32` widens to `anyerror!u32` at the wrapper's return. A merge would make
 // the site stop being the return's operand, so the type identity is a precondition, not a
 // convenience.
@@ -148,14 +175,17 @@ zfn run(v: u32) u32 {
     const d = zcall eu_wrapper(v) catch 0;
     const d_err = zcall eu_wrapper(0) catch 0;
     const e = zcall big_wrapper(v);
+    const l = zcall live_defer(v);
     const f = zcall live_errdefer(v) catch 0;
     const g = zcall widening_wrapper(v) catch 0;
+    const m = zcall ies_wrapper(v) catch 0;
+    const n = zcall ies_caller(v) catch 0;
     const h = zcall generic_wrapper(v);
     const i = zcall coerced_tail(v);
     const j = zcall noinline_wrapper(v);
     const k = zcall method_wrapper(.{ .base = v }, v);
     zcall void_wrapper(v);
-    return a + b + c + d + d_err + e.a + e.b + e.c + e.d + f + g + h + i + j + k;
+    return a + b + c + d + d_err + e.a + e.b + e.c + e.d + l + f + g + m + n + h + i + j + k;
 }
 
 pub fn main() !void {
@@ -167,9 +197,10 @@ pub fn main() !void {
     defer task.free(alloc);
     while (task.state == .yielded) @resume(task, {});
     switch (task.state) {
-        .done => |value| if (value != 166) return error.Want166,
+        .done => |value| if (value != 199) return error.Want199,
         else => return error.WantDone,
     }
     if (exited_defer_ran != 1) return error.ExitedDeferMustRun;
+    if (live_defer_ran != 1) return error.LiveDeferMustRun;
     if (errdefer_ran) return error.ErrdeferMustNotRun;
 }

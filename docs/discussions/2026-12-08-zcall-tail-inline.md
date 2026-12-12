@@ -459,8 +459,8 @@ coercion，要么就是编译错。真正需要显式 cast 的写法本来就把
 - 合并后的 leaf wrapper：`pc=1 params=4 locals=0 child=0 total=8`；被拒绝的
   `live_errdefer`/`widening_wrapper`：`pc=1 params=4 locals=0 child=8 total=16`。差值是子帧槽；
   跨挂起的 callee 参数变成 caller 自己的 param 槽（同样的 4 B），参数副本与调用消失。
-- `run` 自身不是纯尾体，它的 13 个站点全部保留；帧是 `pc=1 params=4 locals=68 child=16 total=96`。
-  `child` 16 B 是这些未合并 callee 帧的最大者，`locals` 68 B 来自 `run` 自己与合并体带进来的局部量。
+- `run` 自身不是纯尾体，它的 16 个站点全部保留；帧是 `pc=1 params=4 locals=80 child=16 total=104`。
+  `child` 16 B 是这些未合并 callee 帧的最大者，`locals` 80 B 来自 `run` 自己与合并体带进来的局部量。
   合并后的 compositor body 的 locals 因此进 caller 的 `locals`，而不是一层新的 child 槽。
 - 本语料没有事件循环 `read/session` 那种“每层参数副本”形状；本文 §1 的 `112 → 72` 是设计估算，
   不是本测试的读数。当前可复现读数按上面的 `frame-bytes` 命令取。
