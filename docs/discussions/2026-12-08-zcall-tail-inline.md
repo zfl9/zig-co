@@ -397,6 +397,13 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 普通路径。重开判据：真实语料出现 `return @as(T, zcall f())` 的尾站点，且 frame/param 收益值得；
 届时先补信号与钉子，再改判据。
 
+这也是一个语言规则上的简化选择：在 `return` 位置，签名的 Ret 类型已经是表达式的期望类型，
+`return f()` 本身就会执行同样的 coercion。`@as` 只做隐式 coercion，不能替代
+`@intCast`/`@ptrCast`/`@bitCast`；所以 `return @as(T, f())` 要么是恒等，要么是 return 也会做的
+coercion，要么就是编译错。真正需要显式 cast 的写法本来就把 cast 放在 call 与 return 之间，
+不满足“站点是 ret 操作数”的形状，不属于这条判据。保留源码形状判据，规则可以只用一句话描述，
+代价是罕见的冗余 `@as` 拼写不合。
+
 **这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
 值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
 `ret` 的操作数恰好也是这个 `as`，`is_tail_zcall` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
