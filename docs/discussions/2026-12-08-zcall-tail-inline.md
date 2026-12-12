@@ -17,7 +17,7 @@
 | 挂起类 z 元素 | `zcall`／`zfor`／`@yield`：只有它们产生挂起点（`zfor` 每次条件求值发一条隐式 `zcall` 驱动 `next`）。`@spawn`／`@resume`／`@cancel` 是驱动原语，`@task` 是 zfn 内的 task 指针占位：四者都不产生挂起点 |
 | 纯尾体 | 唯一**挂起类** z 元素是纯尾 `zcall` 的 zfn body（同步前缀可以带驱动原语，见 §4） |
 | 纯尾内联 | 把该站点的 callee body **拼接**到站点位置、**替换**掉那条 `z_call` AIR 指令 |
-| `z_tail_zcall` | AstGen 对“这个 body 是纯尾体”的判定结果，随 `Zir.Inst.FuncFancy.Bits` 落地，供 Sema 读 |
+| `is_tail_zcall` | AstGen 对“这个 body 是纯尾体”的判定结果，随 `Zir.Inst.FuncFancy.Bits` 落地，供 Sema 读 |
 
 ## 1. 代价在哪：每层 `zcall` 的参数副本
 
@@ -89,12 +89,12 @@ child 的 union 取最大），**`params` 是唯一仍然“全量”的组**：
 
 ```
 inline_eligible(site) :=
-    caller.z_tail_zcall             // AstGen 在 fnDeclInner 尾部判定
+    caller.is_tail_zcall            // AstGen 在 fnDeclInner 尾部判定
   ∧ callee 是直接调用（comptime 已知函数值）      // 形状不限，见下
   ∧ callee 的 UserRet .eql caller 的返回类型      // Sema 侧判，理由见下
 ```
 
-`caller.z_tail_zcall` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
+`caller.is_tail_zcall` 展开为四条**源码形状**事实，全部在 AstGen 就知道：
 
 1. body 内**挂起类** z 元素恰好一个，且是一条源码 `zcall`（无 `zfor`、无 `@yield`）；`zfor` 的隐式
    `zcall` 站点也属挂起类：它的站点不是最终 `ret` 的操作数，且一个 `zfor` 会发多条站点；
@@ -254,7 +254,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 - **帧布局**：caller 不再为这个站点追加“被内联的 callee body的整层”，而是把它的内容直接拿上来——leaf 时是
   `pc`/`params`/`locals` 全部进 caller 的 `locals`（本例 `Req`，48 B）且 `child` 槽消失；compositor 时是它
   自己的 `pc`/`params`/`locals` 消失，它的 children 成为 caller 的 children（union 宽度不变）。
-- **链式 wrapper 自然到不动点**：`z_tail_zcall` 是“当前正在分析的 body”的事实（inline 期间
+- **链式 wrapper 自然到不动点**：`is_tail_zcall` 是“当前正在分析的 body”的事实（inline 期间
   `sema.func_index`/`sema.code` 都是 callee 的），所以 `F → C → D` 里若 C 自己也是纯尾体，内联会在
   同一次分析里继续走到 D（每一步都是同一个判据、同一条等价性引理）。判定的起点是 Sema 的分析根与引用
   传播链：`F` 作根时得到“F 的同步前缀 + C 的同步前缀 + D 的 body”；同一个 `C` 若自己成为分析根，会
@@ -271,7 +271,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 ## 7. 实现清单
 
 1. **AstGen**：`ZFnScope` 加四项观察（站点计数 / 有无 `zfor` / 站点处 live plain defer 与 live errdefer
-   是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾合成 `z_tail_zcall` 一个 bit。live 集合
+   是否为空 / 最终 `ret` 的操作数是不是该站点），`fnDeclInner` 收尾合成 `is_tail_zcall` 一个 bit。live 集合
    在站点处取：plain 的那一半就是 `emitZDeferCleanup` 已经克隆的集合（让它回报是否发出指令），errdefer 的
    那一半问一次作用域链（`genDefers` 错误面那一族）。因 callee 形状不限，不需要发布 callee 的 shape bit。
    站点计数只数源码 `zcall` 站点；`zfor` 的隐式 `zcall` 站点必须由“有无 `zfor`”这一项独立排除——只靠
@@ -291,7 +291,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
    `param_body` 项做 `inst_map.get(...)`（参数 debug 记录），漏映射即 panic。
 7. **不设 `cc = .inline`**：那会让 callee 没有 runtime body，`@spawn(alloc, f, args)` 与不内联的站点
    一起失效；内联必须是站点级决策，callee 的 body 必须照旧存在。
-8. **`z_tail_zcall` 跟着 body 走**：inline 期间 `sema.func_index`/`sema.code` 已被换成 callee 的，所以这个
+8. **`is_tail_zcall` 跟着 body 走**：inline 期间 `sema.func_index`/`sema.code` 已被换成 callee 的，所以这个
    bit 要与它们同批保存/恢复（否则链式 wrapper 只内联一层）。
 9. **保留内联站点的 `recordZCallEdge`**：`expandZCall` 在决策之前就记过一条边，它使记录图成为帧嵌入图的
    超集（`F→C→…` 对应内联后的 `F→…`），环检测（含自递归尾 wrapper 的 “recursive zfn” 诊断）无需新逻辑。
@@ -374,7 +374,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 | caller 自身有活跃的推断错误集 | 与上一条同一所有权问题：合并体在 caller 的 Sema 里分析，错误会落进 caller 的 set，但判据要求两侧类型完全同一，推断集永远不满足；显式拒绝让边界可读。 | 同上。 |
 
 `noinline` 与变参是**声明面**的额外条件，不是“类型同一性”的一部分；它们放在
-`z_inline_possible`（站点可行性）里，所以 `z_tail_zcall` 位仍如实描述源码形状。
+`z_inline_possible`（站点可行性）里，所以 `is_tail_zcall` 位仍如实描述源码形状。
 
 ### 10.2 判据保持源码形状，不追 AIR 折后的形状
 
@@ -389,7 +389,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 
 **这正是 `callExpr` 需要一个“原始 call ref”输出的原因**：`callExpr` 返回的是 `rvalue` 处理后的
 值，外层 `@as` 会让它变成 `as` 节点。`zCallExpr` 若拿返回值当站点，就会把 `as` 的 ref 当作站点，
-`ret` 的操作数恰好也是这个 `as`，`z_tail_zcall` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
+`ret` 的操作数恰好也是这个 `as`，`is_tail_zcall` 被误置为真。`callExpr` 现在把 call 指令自身的 ref
 写进 `call_ref_out`；`tests/zfn-tail-inline.zig` 的 `coerced_tail` 与门 `zcall-tail-inline` 钉住
 “identity `@as` 不合并”。
 
@@ -403,7 +403,7 @@ AIR 级省列判据的子集**；对现行判据这个子集关系可证（⑤ �
 
 ### 10.4 状态信号与嵌套
 
-- `sema.z_tail_zcall` 与 `code`/`func_index`/`fn_ret_ty` 同批保存和恢复：被合并的 callee 自己若是纯尾体，
+- `sema.is_tail_zcall` 与 `code`/`func_index`/`fn_ret_ty` 同批保存和恢复：被合并的 callee 自己若是纯尾体，
   它的站点必须在同一 Sema 里继续合并（链式到不动点）。
 - `z_site_inlined`/`z_inline_user_ret` 在 **body 分析之后**才置位，而不是在判定点。嵌套站点会保存并
   恢复 `z_site_inlined`；若在外层判定点置位，内层站点递归时会把外层的信号盖掉。

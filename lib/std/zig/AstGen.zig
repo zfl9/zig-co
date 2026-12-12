@@ -91,7 +91,7 @@ const ZFnScope = struct {
     has_call: bool,
     /// z-dialect: whether a `zfor` was seen. A pure tail body cannot contain one: its condition
     /// emits implicit `zcall` sites that are not source sites, and the tail test below would
-    /// otherwise have to count them (see `z_tail_zcall`).
+    /// otherwise have to count them (see `is_tail_zcall`).
     has_zfor: bool = false,
     /// z-dialect: the first `@yield` node of this body. A `zfor` in a leaf reports the mix at the
     /// loop and names the earlier `@yield`, which is closer to both constructs than the function
@@ -102,7 +102,7 @@ const ZFnScope = struct {
     zcall_count: u32 = 0,
     /// z-dialect: the source `zcall` site's ZIR ref and whether the site had no live plain defer
     /// and no live errdefer. Compared against `final_ret_operand` at function exit to decide
-    /// `z_tail_zcall`.
+    /// `is_tail_zcall`.
     tail_site: ?Zir.Inst.Ref = null,
     tail_site_clean: bool = false,
     /// z-dialect: operand of the most recently emitted `ret`, or null when that return has no
@@ -4648,7 +4648,7 @@ fn fnDeclInner(
     // generic instance's UserRet does not exist at AstGen time. "Final ret operand" is taken from
     // the last `ret` emitted in this body: a site whose return is followed by another return in
     // emission order is rejected, which is the conservative side of the same rule.
-    const z_tail_zcall = blk: {
+    const is_tail_zcall = blk: {
         if (!is_zfn) break :blk false;
         const z_top = astgen.zfn_stack.items[z_scope_base];
         if (z_top.has_yield or z_top.has_zfor or z_top.zcall_count != 1) break :blk false;
@@ -4675,7 +4675,7 @@ fn fnDeclInner(
         .is_inferred_error = is_inferred_error,
         .is_noinline = is_noinline,
         .is_zfn = is_zfn,
-        .is_z_tail_zcall = z_tail_zcall,
+        .is_tail_zcall = is_tail_zcall,
         .noalias_bits = noalias_bits,
         .proto_hash = proto_hash,
     });
@@ -12629,7 +12629,7 @@ const GenZir = struct {
             is_noinline: bool,
             is_zfn: bool,
             /// z-dialect: the body is a pure tail body (see `ZFnScope` and `Zir.Inst.FuncFancy.Bits`).
-            is_z_tail_zcall: bool = false,
+            is_tail_zcall: bool = false,
 
             /// Ignored if `body_gz == null`.
             proto_hash: std.zig.SrcHash,
@@ -12716,7 +12716,7 @@ const GenZir = struct {
                     .is_inferred_error = args.is_inferred_error,
                     .is_noinline = args.is_noinline,
                     .is_zfn = args.is_zfn,
-                    .z_tail_zcall = args.is_z_tail_zcall,
+                    .is_tail_zcall = args.is_tail_zcall,
                     .has_any_noalias = args.noalias_bits != 0,
 
                     .has_cc_ref = args.cc_ref != .none,

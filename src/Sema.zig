@@ -64,10 +64,10 @@ func_index: InternPool.Index,
 /// Sema-local state, no mutex needed.
 z_last_zcall: Air.Inst.Ref = .none,
 z_last_zcall_func: InternPool.Index = .none,
-/// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.z_tail_zcall`). It swaps
+/// z-dialect: the body under analysis is a pure tail body (`Zir.FnInfo.is_tail_zcall`). It swaps
 /// with `code`/`func_index` at an inline call, because the bit describes the body whose ZIR is
 /// current: a pure-tail callee must inline its own site when it is itself merged into a caller.
-z_tail_zcall: bool = false,
+is_tail_zcall: bool = false,
 /// z-dialect: `analyzeCall` took the z-inline path for the site `expandZCall` is analyzing. The
 /// call has no `z_call` instruction to cut, so the site's consumer needs the signal before it
 /// starts looking for one. Nested sites save and restore it; the value read after `analyzeCall`
@@ -9688,7 +9688,7 @@ fn analyzeCall(
     } else .{ undefined, undefined, undefined, undefined, undefined };
 
     // z-dialect: a `zcall` site in a pure tail body may merge its callee's body in place of the
-    // site. The shape half of the predicate is the body's `z_tail_zcall` bit; this half is the
+    // site. The shape half of the predicate is the body's `is_tail_zcall` bit; this half is the
     // site's: a direct, comptime-known callee whose body exists, no `noinline` directive to
     // contradict, and no inferred error set, whose identity is per function and whose errors the
     // merge path does not own. The type-identity half needs the
@@ -9696,7 +9696,7 @@ fn analyzeCall(
     // so it is decided further down. This boolean only authorizes *preparing* to inline: it is
     // what lets a generic callee's comptime arguments reach `generic_inst_map` so the UserRet
     // can be evaluated.
-    const z_inline_possible = operation == .z_call and sema.z_tail_zcall and
+    const z_inline_possible = operation == .z_call and sema.is_tail_zcall and
         !inline_requested and !block.isComptime() and func_val != null and
         !func_ty_info.is_noinline and !func_ty_info.is_var_args and
         !fn_zir_info.inferred_error_set and sema.fn_ret_ty_ies == null;
@@ -10298,7 +10298,7 @@ fn analyzeCall(
     const old_func_index = sema.func_index;
     const old_fn_ret_ty = sema.fn_ret_ty;
     const old_fn_ret_ty_ies = sema.fn_ret_ty_ies;
-    const old_z_tail_zcall = sema.z_tail_zcall;
+    const old_is_tail_zcall = sema.is_tail_zcall;
     const old_error_return_trace_index_on_fn_entry = sema.error_return_trace_index_on_fn_entry;
     defer {
         sema.inst_map.deinit(gpa);
@@ -10309,7 +10309,7 @@ fn analyzeCall(
         sema.func_index = old_func_index;
         sema.fn_ret_ty = old_fn_ret_ty;
         sema.fn_ret_ty_ies = old_fn_ret_ty_ies;
-        sema.z_tail_zcall = old_z_tail_zcall;
+        sema.is_tail_zcall = old_is_tail_zcall;
         sema.error_return_trace_index_on_fn_entry = old_error_return_trace_index_on_fn_entry;
     }
     sema.inst_map = .{};
@@ -10325,7 +10325,7 @@ fn analyzeCall(
         resolved_ret_ty.errorUnionPayload(zcu),
     ) else resolved_ret_ty;
     sema.fn_ret_ty_ies = if (z_inline) null else if (fn_zir_info.inferred_error_set) &new_ies else null;
-    sema.z_tail_zcall = if (z_inline) fn_zir_info.z_tail_zcall else false;
+    sema.is_tail_zcall = if (z_inline) fn_zir_info.is_tail_zcall else false;
 
     try sema.inst_map.ensureSpaceForInstructions(gpa, fn_zir_info.param_body);
     for (args, 0..) |arg, arg_idx| {

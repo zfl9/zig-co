@@ -2771,7 +2771,7 @@ pub const Inst = struct {
             /// the `z_call`. The bit describes the source body; the
             /// per-site type identity check stays in Sema, because a generic instance's UserRet
             /// is only known once the instance is instantiated.
-            z_tail_zcall: bool,
+            is_tail_zcall: bool,
             _: u21 = undefined,
         };
     };
@@ -5148,9 +5148,9 @@ pub const FnInfo = struct {
     ret_ty_is_generic: bool,
     total_params_len: u32,
     inferred_error_set: bool,
-    /// `z_tail_zcall` of `FuncFancy.Bits`; false for the `func` / `func_inferred` encodings, which
+    /// `is_tail_zcall` of `FuncFancy.Bits`; false for the `func` / `func_inferred` encodings, which
     /// cannot carry z-dialect functions.
-    z_tail_zcall: bool,
+    is_tail_zcall: bool,
 };
 
 pub fn getParamBody(zir: Zir, fn_inst: Inst.Index) []const Zir.Inst.Index {
@@ -5201,7 +5201,7 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
         ret_ty_body: []const Inst.Index,
         ret_ty_is_generic: bool,
         ies: bool,
-        z_tail_zcall: bool,
+        is_tail_zcall: bool,
     } = switch (tags[@intFromEnum(fn_inst)]) {
         .func, .func_inferred => |tag| blk: {
             const inst_data = datas[@intFromEnum(fn_inst)].pl_node;
@@ -5235,7 +5235,7 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
                 .body = body,
                 .ret_ty_is_generic = extra.data.ret_ty.is_generic,
                 .ies = tag == .func_inferred,
-                .z_tail_zcall = false,
+                .is_tail_zcall = false,
             };
         },
         .func_fancy => blk: {
@@ -5274,7 +5274,7 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
                 .body = body,
                 .ret_ty_is_generic = extra.data.bits.ret_ty_is_generic,
                 .ies = extra.data.bits.is_inferred_error,
-                .z_tail_zcall = extra.data.bits.z_tail_zcall,
+                .is_tail_zcall = extra.data.bits.is_tail_zcall,
             };
         },
         else => unreachable,
@@ -5298,7 +5298,7 @@ pub fn getFnInfo(zir: Zir, fn_inst: Inst.Index) FnInfo {
         .total_params_len = total_params_len,
         .ret_ty_is_generic = info.ret_ty_is_generic,
         .inferred_error_set = info.ies,
-        .z_tail_zcall = info.z_tail_zcall,
+        .is_tail_zcall = info.is_tail_zcall,
     };
 }
 
