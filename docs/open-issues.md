@@ -101,7 +101,8 @@ entry domain，未改 `src/`。
   suspend point（cancel edge 不是 resume），`check-tag-placement` 仍把 `z_call` 当
   non-register；load 门（`check-param-load`、`check-value-container-load`、
   `check-register-value-load`）如果不再出现 `cleanup_entry`，按普通 `body_first`/
-  `def_reader` 更新，或引入下述通用 body-entry load。
+  `def_reader` 更新。cleanup 已是普通 child body，load 数量变化是预期内的，不引入
+  cleanup-specific 补丁，也不为 cleanup 单独增加 body-entry load。
 
 **保留的语义点（不是可删除的 domain）。**
 - `BodyKind.cleanup_body`、`childBodyId`、`BodyTree.bodyRefById`：body role 和发射接线仍需。
@@ -129,10 +130,9 @@ entry domain，未改 `src/`。
    的测试/日志。
 3. `SuspensionGraph` 加 cancel edge，cleanup fall-through 保持 terminal；删除
    `EmittedBody.cancelArmEnters`。
-4. `SlotLoads`/`BodyPrologue` 去掉 cleanup proof/anchor，改普通分组；先接受普通分组可能
-   增加的 load，若 load 门显示必须保留“一次 cleanup entry load”，再把它实现成对任意
-   conditional child body 都成立的 **通用 body-entry load**（普通 `writeReaches` +
-   `anchorReachesInSegment` 证明），绝不恢复 cleanup-specific 的 proof/domain。
+4. `SlotLoads`/`BodyPrologue` 去掉 cleanup proof/anchor，改普通分组；cleanup load 就是
+   普通 child body 的 load，数量变化是预期内的，按普通 anchor 更新 load 门，不恢复
+   cleanup-specific 的 proof/domain，也不为 cleanup 单独增加 body-entry load。
 5. `AirChecks`/`TagSets`/load 门/文档同步；跑全量。
 
 **验收。**
@@ -146,11 +146,10 @@ entry domain，未改 `src/`。
 - 结果位置测试保持 forwarded=6、computed=调用前值；cleanup load 不跨 zcall 提升。
 
 **风险与决策点。**
-- 最大的实际风险不是语义，而是 load 分组变化：cancel guard 省略、`.cold` 分支和 cleanup
-  splice 不受影响；可能变化的是 cleanup entry load / 参数 entry-load 复用这一项。删除
-  cleanup entry 优化可能增加 load 数量，需要按 `check-param-load` /
-  `check-value-container-load` 的读数决定是否引入通用 body-entry load。先保证正确性，再决定
-  优化。
+- load 分组变化是预期内的，不是需要特殊干预的回归：cleanup 已是普通 child body，按普通
+  body/edge 分组；若 load 数量变化，按普通 anchor 更新 load 门即可，不引入 cleanup-specific
+  补丁，也不为 cleanup 单独增加 body-entry load。cancel guard 省略、`.cold` 分支和 cleanup
+  splice 不受影响。
 - `z_call` 不能加入 `body_container`；`body_host` 是独立集合。否则会错误分配 join label
   或让 source-control 审计把 zcall 当成普通容器。
 - cleanup body 是 terminal child，不是普通 join arm；不要为了“像 try”把它接到调用点的
